@@ -234,7 +234,7 @@ with:
   0 and has no entry.
 - the orchestrator's own loop, permanent (open question 2).
 
-So the ledger started with 7 sites to migrate (5 after PR 2), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
+So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
 
 Each run prints every entry with its measured count, and permanent entries are marked `non-shrinking`.
 `permanent` is a print label and a rule-3/4 invariant (it never changes), not a lock: a permanent entry can still be

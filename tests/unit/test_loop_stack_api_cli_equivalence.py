@@ -329,7 +329,8 @@ def test_cli_sim_pain_bus_override_wins(monkeypatch: pytest.MonkeyPatch) -> None
 def test_main_impl_hands_the_helper_its_own_components() -> None:
     """The ``_main_impl`` -> ``_run_cli_agentic_loop`` hop, pinned from the AST: each keyword is fed the variable that
     held that component in the pre-migration call, so a swap (``nac=_cli_pain_bus``) or a dropped component fails
-    here instead of passing every helper test silently (Executor review NIT, PR 2)."""
+    here instead of passing every helper test silently (Executor review NIT, PR 2). When ``_main_impl`` is decomposed
+    or its ``_cli_*`` locals renamed, update the pinned map below to the new caller and names."""
     import ast
 
     from maxim import cli
