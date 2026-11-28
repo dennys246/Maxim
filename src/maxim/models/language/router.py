@@ -134,30 +134,34 @@ def _maybe_dispatch_backend_class(provider_type: str) -> type | None:
 
 
 _stray_frame_markers = 0
+_prompt_guard_lock = threading.Lock()  # guards both process counters here (#1749)
 
 
-def _neutralize_stray_frame_markers(text: str) -> str:
+def _neutralize_stray_frame_markers(text: str) -> tuple[str, int]:
     """The last line of the untrusted-content frame (Session R, rule 2 backstop): every router call's system and user
     text, each on its own, with an UNBALANCED frame marker neutralized in place, never deleted (a deletion here could
     remove instructions; balanced frames are untouched). The prompt builders drop partial frames before this; a
-    marker that reaches here is a cut site they missed, so the first one is logged and the rest counted."""
+    marker that reaches here is a cut site they missed, so the first one is logged and the rest counted. Returns
+    ``(text, markers neutralized)``; the router adds the count to its session record (``prompt_guard_counts``, #1749)."""
     global _stray_frame_markers
     from maxim.utils.content_safety import defang_frame_markers, may_hold_marker
 
     if not text or not may_hold_marker(text):  # zero-width characters ignored (#1519): ``TOO\u200bL_OUTPUT`` too
-        return text
+        return text, 0
 
     text, n = defang_frame_markers(text, unbalanced_only=True)
     if n:
-        _stray_frame_markers += n
-        if _stray_frame_markers == n:
+        with _prompt_guard_lock:  # a router serves several threads (#1749): an unlocked += loses counts
+            _stray_frame_markers += n
+            first = _stray_frame_markers == n
+        if first:
             logger.warning(
                 "LLM prompt carried %d unbalanced untrusted-content frame marker(s), neutralized in place: a cut site "
                 "that does not drop partial frames (Session R). Further ones counted in "
-                "maxim.models.language.router._stray_frame_markers",
+                "the router's prompt_guard_counts() and the sim report's stray_frame_markers",
                 n,
             )
-    return text
+    return text, n
 
 
 # The in-process provider types: the only lanes that run under the offline latch (``_refuse_offline_lanes``).
@@ -168,29 +172,34 @@ _IN_PROCESS_TYPES = frozenset(LLAMA_CPP_PROVIDER_TYPES + _TORCH_TYPES)
 _segment_split_refused = 0  # tool prompts sent whole to the user message (logged once, then counted)
 
 
-def _split_prompt_segments(tool_prompt: str) -> tuple[str, str]:
-    """``(stable_prefix, dynamic)`` of a tool prompt: PromptBuilder emits ``<stable>\\x1e<dynamic>`` with exactly one
-    delimiter, and the stable prefix goes into the system message, which the cloud redaction filter does not section.
-    Fails closed: a prompt with more than one delimiter, or whose prefix holds a private section's header, is all
-    dynamic (every delimiter a line break), so all of it passes through the section redaction."""
+def _split_prompt_segments(tool_prompt: str) -> tuple[str, str, bool]:
+    """``(stable_prefix, dynamic, refused)`` of a tool prompt: PromptBuilder emits ``<stable>\\x1e<dynamic>`` with
+    exactly one delimiter, and the stable prefix goes into the system message, which the cloud redaction filter does not
+    section. Fails closed: a prompt with more than one delimiter, or whose prefix holds a private section's header, is
+    all dynamic (every delimiter a line break), so all of it passes through the section redaction; ``refused`` is then
+    True, and the router counts it in its session record (``prompt_guard_counts``, #1749), since such a prompt is never
+    cached."""
     global _segment_split_refused
     from maxim.agents.prompt_builder import PROMPT_SEGMENT_DELIMITER
     from maxim.utils.cloud_redaction import has_private_section
 
     count = tool_prompt.count(PROMPT_SEGMENT_DELIMITER)
     if count == 0:
-        return "", tool_prompt
+        return "", tool_prompt, False
     stable, dynamic = tool_prompt.split(PROMPT_SEGMENT_DELIMITER, 1)
     if count == 1 and not has_private_section(stable):
-        return stable, dynamic
-    _segment_split_refused += 1
-    if _segment_split_refused == 1:
+        return stable, dynamic, False
+    with _prompt_guard_lock:
+        _segment_split_refused += 1
+        first = _segment_split_refused == 1
+    if first:
         logger.warning(
             "A tool prompt carried %d segment delimiter(s) or a private section in its cacheable prefix: sent whole as "
-            "the user message. Further ones counted in maxim.models.language.router._segment_split_refused",
+            "the user message, uncached. Further ones counted in the router's prompt_guard_counts() and the sim report's "
+            "prompt_split_refused",
             count,
         )
-    return "", tool_prompt.replace(PROMPT_SEGMENT_DELIMITER, "\n")
+    return "", tool_prompt.replace(PROMPT_SEGMENT_DELIMITER, "\n"), True
 
 
 class LLMRouter:
@@ -243,6 +252,10 @@ class LLMRouter:
         self._cloud_allowed, self._cloud_block_reason = self._validate_cloud_config()
         self._session_cost: float = 0.0  # Accumulates cost for hard ceiling check
         self._session_cost_exceeded = False  # Once True, all requests rejected
+        # This session's fail-closed prompt guards (#1749), read by the sim report: a prompt the cache split refused
+        # (sent whole, never cached) and unbalanced frame markers neutralized. A router serves several threads.
+        self._prompt_guard_lock = threading.Lock()
+        self._prompt_guards: dict[str, int] = {"prompt_split_refused": 0, "stray_frame_markers": 0}
         # (provider, model) pairs whose CostTracker.record already WARNed this
         # session — repeat failures drop to DEBUG so a metered lane with a
         # broken pricing table doesn't flood the log once per call.
@@ -288,6 +301,18 @@ class LLMRouter:
         """Whether the hard session ceiling has been hit."""
         return self._session_cost_exceeded
 
+    def _count_prompt_guard(self, key: str, n: int) -> None:
+        if n:
+            with self._prompt_guard_lock:
+                self._prompt_guards[key] += n
+
+    def prompt_guard_counts(self) -> dict[str, int]:
+        """This session's fail-closed prompt guards (#1749): ``prompt_split_refused``, tool prompts sent whole to the
+        user message (prompt caching off for them), and ``stray_frame_markers``, unbalanced frame markers neutralized.
+        Reset with :meth:`reset_session_cost`."""
+        with self._prompt_guard_lock:
+            return dict(self._prompt_guards)
+
     def reset_session_cost(self) -> None:
         """Reset session cost accumulator and provider backoff state.
 
@@ -300,6 +325,8 @@ class LLMRouter:
         """
         self._session_cost = 0.0
         self._session_cost_exceeded = False
+        with self._prompt_guard_lock:
+            self._prompt_guards = dict.fromkeys(self._prompt_guards, 0)
         for state in self._provider_states.values():
             state.backoff_until = 0.0
             state.consecutive_errors = 0
@@ -1116,7 +1143,11 @@ class LLMRouter:
     ) -> tuple[str, dict[str, Any] | None]:
         if not self.enabled():
             return "", None
-        system, user = _neutralize_stray_frame_markers(system), _neutralize_stray_frame_markers(user)
+        (system, n_system), (user, n_user) = (
+            _neutralize_stray_frame_markers(system),
+            _neutralize_stray_frame_markers(user),
+        )
+        self._count_prompt_guard("stray_frame_markers", n_system + n_user)
 
         # Hard session cost ceiling — once exceeded, ALL requests rejected
         policy = self._routing_policy
@@ -2492,7 +2523,8 @@ Return JSON exactly like:
         # into the user message. Payloads without the delimiter (followup
         # prompts, legacy callers) carry no stable prefix — everything stays in
         # the user message exactly as before.
-        stable_prefix, tool_prompt = _split_prompt_segments(tool_prompt)
+        stable_prefix, tool_prompt, split_refused = _split_prompt_segments(tool_prompt)
+        self._count_prompt_guard("prompt_split_refused", int(split_refused))
 
         if is_planning_mode:
             # PLANNING MODE: Allow proposal text followed by JSON
