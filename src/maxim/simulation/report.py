@@ -99,8 +99,8 @@ class SimulationReport:
     # builder got wrong; nonzero means look. Additive keys.
     prompt_split_refused: int = 0
     stray_frame_markers: int = 0
-    # Backend exceptions outside the typed BackendError taxonomy that the router's safety net caught (#1749, the
-    # same unread-counter pattern; ``lane_metrics.metrics_snapshot``). Process-wide, like ``lane_breakdown``.
+    # Backend exceptions outside the typed BackendError taxonomy that the routers' safety net caught this run (#1749,
+    # the same unread-counter pattern; ``LLMRouter.session_unclassified_errors``, summed like the guards above).
     backend_unclassified_errors: int = 0
 
     # Lane / latency breakdown (from MetricsRegistry — populated when at least
@@ -485,18 +485,11 @@ def _run_costs(llm_router: Any | None, aut_router: Any | None) -> dict[str, Any]
     }
 
 
-def _backend_unclassified_errors() -> int:
-    """Backend exceptions outside the typed taxonomy caught by ``LLMRouter._try_provider``'s safety net, this process
-    (``lane_metrics.metrics_snapshot``; nonzero means the taxonomy has a gap)."""
-    from maxim.models.language.lane_metrics import metrics_snapshot
-
-    return int(metrics_snapshot()["backend_unclassified_errors_total"]["count"])
-
-
 def _prompt_guards(*routers: Any | None) -> dict[str, int]:
-    """The run's fail-closed prompt guard counts (#1749), summed over its distinct routers
-    (``LLMRouter.prompt_guard_counts``); a stand-in without the method counts 0."""
-    totals = {"prompt_split_refused": 0, "stray_frame_markers": 0}
+    """The run's fail-closed counts (#1749), summed over its distinct routers: the prompt guards
+    (``LLMRouter.prompt_guard_counts``) and the safety net's untyped backend errors
+    (``LLMRouter.session_unclassified_errors``). A stand-in without them counts 0."""
+    totals = {"prompt_split_refused": 0, "stray_frame_markers": 0, "backend_unclassified_errors": 0}
     for router in routers:
         counts = getattr(router, "prompt_guard_counts", None)
         if not callable(counts):
@@ -504,6 +497,7 @@ def _prompt_guards(*routers: Any | None) -> dict[str, int]:
         for key, n in counts().items():
             if key in totals:
                 totals[key] += int(n)
+        totals["backend_unclassified_errors"] += int(getattr(router, "session_unclassified_errors", 0) or 0)
     return totals
 
 
@@ -690,7 +684,6 @@ def build_report(
         aut_causal_links=aut_links,
         aut_nac_summary=nac_summary,
         **costs,
-        backend_unclassified_errors=_backend_unclassified_errors(),
         lane_breakdown=lane_breakdown,
         latency_p50_ms=latency_p50_ms,
         latency_p99_ms=latency_p99_ms,

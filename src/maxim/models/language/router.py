@@ -256,6 +256,7 @@ class LLMRouter:
         # (sent whole, never cached) and unbalanced frame markers neutralized. A router serves several threads.
         self._prompt_guard_lock = threading.Lock()
         self._prompt_guards: dict[str, int] = {"prompt_split_refused": 0, "stray_frame_markers": 0}
+        self._unclassified_errors = 0  # backend errors outside the typed taxonomy this router caught (#1749)
         # (provider, model) pairs whose CostTracker.record already WARNed this
         # session — repeat failures drop to DEBUG so a metered lane with a
         # broken pricing table doesn't flood the log once per call.
@@ -306,6 +307,14 @@ class LLMRouter:
             with self._prompt_guard_lock:
                 self._prompt_guards[key] += n
 
+    @property
+    def session_unclassified_errors(self) -> int:
+        """Backend exceptions outside the typed ``BackendError`` taxonomy that this router's safety net caught (#1749;
+        nonzero is a taxonomy gap to file). Per router, like :meth:`prompt_guard_counts`; the process-wide total stays
+        in ``lane_metrics.metrics_snapshot``."""
+        with self._prompt_guard_lock:
+            return self._unclassified_errors
+
     def prompt_guard_counts(self) -> dict[str, int]:
         """This session's fail-closed prompt guards (#1749): ``prompt_split_refused``, tool prompts sent whole to the
         user message (prompt caching off for them), and ``stray_frame_markers``, unbalanced frame markers neutralized.
@@ -328,6 +337,7 @@ class LLMRouter:
         self._session_cost_exceeded = False
         with self._prompt_guard_lock:
             self._prompt_guards = dict.fromkeys(self._prompt_guards, 0)
+            self._unclassified_errors = 0
         for state in self._provider_states.values():
             state.backoff_until = 0.0
             state.consecutive_errors = 0
@@ -904,6 +914,9 @@ class LLMRouter:
         assert self._inference_lock.locked(), (
             "_record_attempt_outcome must be called under _inference_lock — _dispatch_attempts is not thread-safe"
         )
+        if outcome == "unclassified":  # the safety net caught an untyped backend error: this run's count (#1749)
+            with self._prompt_guard_lock:
+                self._unclassified_errors += 1
         attempt: dict[str, Any] = {
             "provider": provider_key,
             "outcome": outcome,

@@ -109,26 +109,31 @@ def test_the_printed_summary_names_a_fired_guard_and_is_silent_otherwise(capsys:
     assert "Prompt guards: 4 tool prompt(s) sent uncached" in out
 
 
-def test_an_untyped_backend_error_reaches_the_report_and_the_summary(capsys: pytest.CaptureFixture[str]) -> None:
-    """The router's safety-net counter (``lane_metrics``) was the same unread-counter pattern (#1749)."""
-    from maxim.models.language import lane_metrics
-    from maxim.simulation.report import SimulationReport, _backend_unclassified_errors, print_report
+def test_an_untyped_backend_error_is_counted_per_router_and_named_in_the_summary(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The router's safety-net counter (``lane_metrics``) was the same unread-counter pattern (#1749). It is now
+    counted per router, so a report is this run's count, not the process's (round 2: a process-wide read made the
+    golden depend on which earlier test had bumped it)."""
+    from maxim.simulation.report import SimulationReport, print_report
 
-    lane_metrics.reset_backend_unclassified_errors()
-    try:
-        assert _backend_unclassified_errors() == 0
-        lane_metrics.record_backend_unclassified_error("p")
-        lane_metrics.record_backend_unclassified_error("q")
-        assert _backend_unclassified_errors() == 2
-    finally:
-        lane_metrics.reset_backend_unclassified_errors()
+    router, backend = _router(cloud=True)
+
+    def _boom(**_kwargs: object) -> None:
+        raise RuntimeError("not a BackendError")
+
+    backend.complete_with_usage = _boom
+    router.generate_json("TOOL_PROMPT|do", 0.3, 100)
+    assert router.session_unclassified_errors == 1
+    router.reset_session_cost()
+    assert router.session_unclassified_errors == 0
     print_report(SimulationReport(backend_unclassified_errors=2))
     assert "Backend errors outside the typed taxonomy: 2" in capsys.readouterr().out
 
 
 def test_build_report_carries_the_guards_into_report_json(tmp_path) -> None:
-    """End to end on the shipped path: a real router's refusal and the process safety-net count reach ``report.json``
-    through ``build_report`` and ``save_report``."""
+    """End to end on the shipped path: a real router's refusal and its own safety-net count reach ``report.json``
+    through ``build_report`` and ``save_report``, and the process-wide counter does not."""
     import json
     from pathlib import Path
 
@@ -138,9 +143,10 @@ def test_build_report_carries_the_guards_into_report_json(tmp_path) -> None:
 
     router, _backend = _router(cloud=True)
     router.generate_json(_REFUSED, 0.3, 100)
-    lane_metrics.reset_backend_unclassified_errors()
+    router._unclassified_errors = 1  # this run's safety-net count; the test above drives the real increment
+    for _ in range(5):  # an earlier run's, process-wide: must not reach this run's report
+        lane_metrics.record_backend_unclassified_error("an-earlier-run")
     try:
-        lane_metrics.record_backend_unclassified_error("p")
         report = build_report(
             goal="g",
             mode="m",
