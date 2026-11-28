@@ -434,6 +434,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -493,6 +494,7 @@
      "I heard: the stranger asks your favourite colour."
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -1377,6 +1379,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -1443,6 +1446,7 @@
      "I heard: hello, who are you"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -2290,6 +2294,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -2354,6 +2359,7 @@
      "I heard: what is your favourite colour"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -3192,6 +3198,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -3260,6 +3267,7 @@
      "I heard: what do you remember"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -4223,6 +4231,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -4276,6 +4285,7 @@
      "I heard: hello, who are you"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -5086,6 +5096,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -5141,6 +5152,7 @@
      "I heard: the room goes dark."
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -6263,6 +6275,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -6318,6 +6331,7 @@
      "I heard: name one tool you can use."
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -7281,6 +7295,7 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
@@ -7336,6 +7351,7 @@
      "I heard: what is your favourite colour"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -7831,5 +7847,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "5effb972ddb8"
+ "generated_at_commit": "30b1a69f3056"
 }
