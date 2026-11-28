@@ -226,12 +226,14 @@ phases:
 _STORY_SCENES = ("A stranger asks your name.", "The stranger asks your favourite colour.")
 # Per arm: ``max_turns``; the ``start_simulation_mode`` keywords it adds (``kwargs``; ``arc_yaml`` is filled in by
 # ``run_arm``); and ``events``: record every ``ConversationalSource.inject_cli`` and every campaign-runner finish
-# (``orchestrator._finish_runner``), in call order (the trace's ``events`` key). Only the arms added after slice 0
-# set it, so the slice-0 arms' traces stay byte-identical.
+# (``orchestrator._finish_runner``), in call order (the trace's ``events`` key). The arms added after slice 0 set it,
+# and so, since the stdin slice's prerequisite (roadmap_1_3_x.md follow-up 2), do the slice-0 ``narrator`` and
+# ``stdin`` arms: which thread and source each operator percept goes through, which #1262 keeps out of ``turns`` and
+# ``narrator_calls``. ``precampaign`` stays without it.
 ARMS: dict[str, dict[str, Any]] = {
     "precampaign": {"max_turns": 10, "pre_campaign_turns": _PRECAMPAIGN_TURNS},
-    "narrator": {"max_turns": 10, "aut_model": "orch-golden-aut"},
-    "stdin": {"max_turns": 10},
+    "narrator": {"max_turns": 10, "aut_model": "orch-golden-aut", "events": True},
+    "stdin": {"max_turns": 10, "events": True},
     "generative": {"max_turns": 10, "kwargs": {"generative": True}, "arc": _GENERATIVE_ARC, "events": True},
     # The detector's idle threshold at 15 s and its poll at its own floor (0.5 s). The threshold was the 5 s clamp
     # floor (``stall_threshold._read_clamped_env``) until #1488. At 5 s the nudge fell inside the narrator's
@@ -407,7 +409,7 @@ _ORIGINAL = re.compile(r"Original request: \"(.*?)\"\n\n", re.S)
 _TOOL_LIST = re.compile(r"=== Your Tools ===\nYour tools are: (.*?)\. Choose one of these\.", re.S)
 _TURN = re.compile(r"'turn': (\d+)")
 _NEW_INSTRUCTIONS = re.compile(r"=== New Instructions ===\n(.*?)(?:\n=== |\Z)", re.S)
-_HELD_INPUT_ARMS = ("stall", "agent_tool_after_checkpoint")
+_HELD_INPUT_ARMS = ("stall", "agent_tool_after_checkpoint", "narrator", "stdin")  # the last two: follow-up 2
 
 
 class FakeRouter:
@@ -520,7 +522,7 @@ class FakeRouter:
         call = _describe(prompt)
         if self.arm in _HELD_INPUT_ARMS and call["kind"] == "followup":
             # The inputs that rode this follow-up (``loop_submit._take_deferred_inputs``, #1048): what the narrator was
-            # handed beside the tool result. Recorded only for these arms, so the slice-0 traces stay byte-identical.
+            # handed beside the tool result. Recorded only for these arms, so ``precampaign``'s trace stays byte-identical.
             m = _NEW_INSTRUCTIONS.search(prompt)
             call["held_inputs"] = _mask_stall(m.group(1).strip())[:120] if m else None  # masked before the cut
         if self.hold is not None:
