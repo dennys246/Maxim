@@ -46,6 +46,7 @@ from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import note_system_outcome, set_aside_run_end
 from maxim.runtime.loop_state import operational_mode
 from maxim.runtime.loop_types import ActionFollowup
+from maxim.runtime.tool_dispatch import cap_gate_refusal, gate_refusal_of
 from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_parallel
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
@@ -327,8 +328,13 @@ def execute_pending_tick(
                 observation=observation,
                 human_involved=False,
             )
-            if _outcome.followup is not None:
-                ctrl.pending_action_followup = _outcome.followup
+            _followup = _outcome.followup
+            if gate_refusal_of(_outcome.result) is not None:  # a gate refused it: §4's refusal cap (#1549)
+                _followup = cap_gate_refusal(
+                    ctrl, aut_mode=aut_mode, proposal=ctrl.pending_proposal, action=action, error=_outcome.error
+                )
+            if _followup is not None:
+                ctrl.pending_action_followup = _followup
 
             ctrl.pending_proposal = None
 

@@ -233,7 +233,7 @@ arrive: executor denials return before pain is booked, and NAc is booked downstr
 | `recent_outcomes`, `llm_worker.record_outcome` (the reasoning carryover), `context_pool` | booked | **booked**, as `book_machine_refusal` does, so the model is told the tool was refused |
 | `_tools_hallucinated` (feeds `failed_tools` hint, `MAXIM_TOOL_FAILURE_HINTS`) | booked | booked, unchanged for every gate kind, mode included, so the hint keeps working |
 | Hippocampus episode (`capture_loop_action`) | booked | booked (owner decision 2026-10-31): memory of a refusal, no credit |
-| `AutonomyController` audit log (`log_action`), which `max_consecutive_failures` counts | booked | booked: the counter that SEES a model that keeps naming a refused tool (the red gate drives it). Correction, review round 2026-10-31: its violation is severity `error`, and no approval blocker acts on it today, so it stops nothing (#1549). `_consecutive_failures` only lengthens the hint |
+| `AutonomyController` audit log (`log_action`), which `max_consecutive_failures` counts | booked | booked: the counter that SEES a model that keeps naming a refused tool (the red gate drives it). Correction, review round 2026-10-31: its violation is severity `error`, and no approval blocker acts on it today, so it stops nothing. What stops that model now is §4's refusal follow-up cap, which gate refusals share (#1549, owner decision 2026-11-27) `_consecutive_failures` only lengthens the hint |
 | `actions.jsonl` / `ActionRecord` / pulse | `success=False`, no kind | an optional `error_kind` (the enum `.value`). It is a full contract change, Session S's, so a hand-off: the producer `simulation/sinks.py`, the `actions.jsonl` header 1.2 → 1.3 with `console/run_store.py`'s version gate, the pydantic `console/schemas.py::ActionRecord` field, regenerated `console/openapi.json` and `contract_surface.json`, and the contract-version note to pulse. Shipping only the schema field would leave it always null |
 
 - **What counts as refused.** `record_outcome` gains `refused: ToolErrorKind | None`, **keyword-only and required**
@@ -277,8 +277,8 @@ arrive: executor denials return before pain is booked, and NAc is booked downstr
 - **Who may produce a gate kind.** An AST test pins that `GATE_REFUSAL_KINDS` members are constructed only in
   `runtime/executor.py` (and the `OFFLINE` mapping there). A tool body returning `MODE` cannot exempt itself from NAc.
 - **Out of scope, stated.** The parallel batch's autonomy `can_execute_action` rejection is a machine refusal that
-  books an NAc negative today, which is inconsistent with #1185. It is pre-existing and filed as a follow-up (#1550) for an
-  owner line.
+  books an NAc negative, which looked inconsistent with #1185. Owner line (2026-11-27, #1550): it books as §4's hard
+  rejection does (audit entry, "Rejected by autonomy:" label, NAc negative), so the two autonomy paths share one rule.
 - **The behavioural red gate is the enforcement, not this table.** For each kind in `GATE_REFUSAL_KINDS`, a refusal
   is driven through `execute_and_learn` **and** `execute_parallel_actions`, with spies on `NAc.observe`, the pain
   bus's publish, `ToolPainBridge`, `PlanHistoryBridge`, goal credit and cluster reward.
