@@ -407,6 +407,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -1352,6 +1353,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -2267,6 +2269,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -3171,6 +3174,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -4204,6 +4208,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -5069,6 +5074,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -6248,6 +6254,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -7268,6 +7275,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -7847,5 +7855,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "30b1a69f3056"
+ "generated_at_commit": "b7b7e910b3dc"
 }
