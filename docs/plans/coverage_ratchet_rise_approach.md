@@ -1,9 +1,11 @@
 # Approach note: noise tolerance on the coverage band's upper side (#1786 item 3)
 
-Status: DRAFT v3.
+Status: DRAFT v4.
 - Round 1 of the adversarial design pass ran on v1 and found it DO-NOT-BUILD; that verdict is folded in at §5.
 - Round 2 ran on v2 and found it BUILD-WITH-FIXES: the tolerance cap, the NOTE channel, the seven flipping tests
   and the S9 precondition. Those are folded in at §3, §4, §6 and §7.
+- A three-lens round (Executor, Architecture, Wire integrity) ran on v3. Its findings are folded here: the
+  strict-first D1, the decision's record, the red gate's XPASS, the NOTE caller and the S9 counting. v4.
 
  This is a GATE change (CLAUDE.md, "Faster without lowering the bar" (1)), and the owner decides
 (§6). It was written 2026-11-28 by maxim-37. #1786 items 1, 2 and 4 stay with the gates lane.
@@ -83,7 +85,13 @@ The nightly, `--merge-floors`, prepr and `_reuse_wiring_rules` compute no "rose"
 **The NOTE inside the tolerance needs a channel.** `floor_head_rules` returns failures only, so a NOTE cannot be
 appended to its output. Doing that would make it a failure, which fails closed but defeats the change. The build
 adds a separate return value (or a sibling `floor_head_notes`), and `main`'s caller prints it as
-`coverage: NOTE: <scope> is <x> pt over its floor, inside the noise tolerance; raise it to …`.
+`coverage: NOTE: <scope> is <x> pt over its floor, inside the noise tolerance (optional: raise it to …)`.
+- **The NOTE never points at `--pins-from-run`.** Inside the tolerance, `pins_from_run`'s `rose` is false, so the
+  pinner would print "nothing to pin" (Wire-integrity lens). The NOTE names the value; raising it is optional and
+  done by hand.
+- `floor_head_notes` takes the same `only=` filter as `floor_head_rules`, so `--local` with `only=set()` notes
+  nothing it does not gate.
+- The module-docstring paragraphs that describe the "raise it to" hint get the tolerance wording too.
 
 It applies on every run: PRs, pushes to main, and the nightly.
 
@@ -99,14 +107,14 @@ Unchanged:
 | Input or attack | Effect | Bound |
 |---|---|---|
 | A floor left loose by noise | It can now sit up to `BAND + upper_tolerance` above its pin before anyone is forced to raise it | At most +0.1 pt per scope, capped at TICK, so small scopes and file floors gain at most 0.1 pt. **Not cumulative:** the head rule compares the measurement with the committed percent, so the slack is a property of the current state, not a sum of PR deltas. Pins cannot ratchet down: `changed_floor_problems` keeps LOWERING exact, and a raised pin must be at least `round_down(m − k)`. Confirmed in round 2. |
-| A rise followed by a fall (M60's D1 attack) | Today a fall can hide inside band + k (the k is the below-floor tolerance). After the change, inside band + 2k. | It is still bounded, unlike M60b's unbounded slack, which is why D1 does not apply. The added escape is one noise tick per scope. |
+| A rise followed by a fall (M60's D1 attack) | Today a fall can hide inside band + k (the k is the below-floor tolerance). After the change, inside band + k + min(k, TICK). | It is still bounded, unlike M60b's unbounded slack, which is why D1 does not apply. The added escape is one noise tick per scope. |
 | A PR that edits `lint_coverage.py` | The PR runs its own copy of the lint | Covered by review of `scripts/`, the same as any ratchet edit. The tests pin the new comparison (§7). |
 | The scope's statement count | Uncapped k in points explodes on small scopes (the `K_MIN` = 5 statements floor) | Capped at TICK (§3). A small scope's upper allowance is at most 0.1 pt, the same as a large one's, while its lower side keeps today's k unchanged. |
-| M22/#1645's S9 revert trigger | S9 counts "ratchet failures a re-run clears" in the first 20 post-sharding `unit-tests` runs. A tolerance would suppress that signal. | **Precondition for building:** confirm from the run history that S9's 20-run window has closed, and record the count on the PR. If it is still open, the build waits. |
+| M22/#1645's S9 revert trigger | S9 counts "ratchet failures a re-run clears" in the first 20 post-sharding `unit-tests` runs. A tolerance would suppress that signal. | **Precondition for building:** confirm from the run history that S9's 20-run window has closed, and record the count on the PR. If it is still open, the build waits. **Do §1's noise failures count as S9 events?** Not as written: S9 counts a failure that a re-run *of the same commit* clears, and §1's pairs are different heads (a PR merge commit against main's tip). The build PR checks the 20-run window's own record rather than this table. |
 | The #1640 reuse path, `--local`, a missing measurement | Unchanged | No new input. |
 
 **The net:**
-- The tightness guarantee goes from "floor within band + k of truth" to "within band + 2k".
+- The tightness guarantee goes from "floor within band + k of truth" to "within band + k + min(k, TICK)".
 - A real fall is still bounded per scope, and nothing becomes unbounded.
 - No fail-open path is introduced, only a bounded widening of one noise tick.
 
@@ -128,24 +136,39 @@ Round 1 also named the narrow alternative this note now proposes: k on the band'
 
 ## 6. Owner decisions (recommended first, strict by default)
 
-1. **D1, adopt the upper-side tolerance.**
-   - **Recommended: yes, the same k as the lower side** (`below_tolerance`, unchanged).
-   - The stricter alternative is no change: today's behaviour, with about 4 extra CI rounds this morning.
-   - Note that this amends the 2026-10-04 owner decision "fails when measured > floor + 1.0", so it is yours to
-     make, and it gets a DECISIONS.md line.
+1. **D1, adopt the capped upper-side tolerance `min(k in points, TICK)`.**
+   - **(a) The strict option, listed first by rule: no change.** Today's behaviour stands. A noise swing over the
+     band costs a floors-only round, about 5 minutes with #1640's reuse, or about 30 when a main merge rides
+     along.
+   - **(b) Adopt the capped tolerance. This is what I recommend, which departs from the strict default.**
+     - Why depart: this is not a claim resting on weak evidence. The asymmetry (k forgiven below the floor, none
+       above) is a property of the code, readable in `floor_head_rules`.
+     - The added slack is bounded at 0.1 pt per scope, does not accumulate, and round 2 confirmed it.
+     - The morning's five failures illustrate the cost; they are not the proof.
+     - If you would rather have more evidence first, take (a). Item 1's harvester (#1786, gates lane) will give
+       the rate of noise-only band failures across a month. Re-decide then.
+   - It amends the 2026-10-04 owner decision "fails when measured > floor + 1.0". That decision is recorded in
+     the `scripts/lint_coverage.py` module docstring ("Owner decisions (2026-10-04)") and is not in DECISIONS.md.
+     The build PR therefore edits that docstring paragraph, and adds a DECISIONS.md entry that names both the
+     original decision and this amendment.
 2. **D2, the size of the tolerance.**
    - **Recommended: `min(k in points, TICK)`.** That is k for large scopes, capped at 0.1 pt, so small scopes and
      file floors gain almost nothing.
    - The looser alternative is uncapped k. Round 2 rejected it, because it gives 10 pt or more on a 50-statement
      file floor.
    - The stricter alternative is `K_MIN` statements only. It would not clear the overall cases (106 statements).
+   - The uncapped option, rejected in round 2, is NOT on offer under D1.
 
 ## 7. PR slicing (one PR)
 
 0. **Precondition:** S9's window has closed (§4).
-1. **Red gate first,** `xfail(strict=True)`, in `tests/unit/test_lint_coverage.py`:
-   - on a large scope (at least 10,000 statements), `BAND` plus half a tick passes and `BAND` plus two ticks fails;
-   - on a 50-statement file floor, `BAND` plus 0.2 pt still fails (the cap).
+1. **Tests first,** in `tests/unit/test_lint_coverage.py`:
+   - **The red gate, `xfail(strict=True)`:** a large scope (at least 10,000 statements) at `BAND` plus half a tick
+     PASSES. This is the only assertion that is red today.
+   - **Plain tests, green before and after (the Executor lens found that a strict xfail would XPASS at once):**
+     - a large scope at `BAND` plus two ticks FAILS;
+     - a 50-statement file floor at `BAND` plus 0.2 pt FAILS (the cap);
+     - the pinner pins nothing for a scope inside the tolerance (`pins_from_measurement`).
 2. **Seven existing tests flip** under the change, which round 2 verified in a scratch copy. Their fixture scopes
    are 10 to 100 statements. They are:
    - `test_a_floor_more_than_the_band_below_the_measurement_FAILS`;
@@ -159,7 +182,10 @@ Round 1 also named the narrow alternative this note now proposes: k on the band'
    The cap shrinks this set; re-run to see which remain. **Enlarge the fixtures past the tolerance; never loosen an
    assertion.** Each one must still prove a rise past the band fails.
 3. **The comparison change** in `floor_head_rules` and the `--pins-from-run` "rose" line, plus:
-   - the NOTE channel (§3);
+   - the NOTE channel (§3). **Decided: a sibling `floor_head_notes(...)`, not a second return value**, so the
+     three existing call sites of `floor_head_rules` and its tests keep their shape. The `--local` branch of
+     `main`, which today prints every non-gating `floor_head_rules` string as a note, prints `floor_head_notes`
+     too, as does the CI path;
    - `pins_from_run_main`'s "no scope more than {BAND} pt above" message, reworded to name the tolerance;
    - the docstring's §1 paragraph on "every run".
 
@@ -169,8 +195,8 @@ Round 1 also named the narrow alternative this note now proposes: k on the band'
    - a DECISIONS.md line;
    - a `changelog.d` fragment if a `src/` file is touched (none is planned; this is `scripts/` only).
 
-It gets a three-lens review, because the ratchet is a gate in `scripts/` and it imports nothing from `maxim.*`, but
-CLAUDE.md treats a gate as in scope. It also gets an adversarial delta round on this v2.
+The build PR gets a three-lens review. The ratchet is in `scripts/` and imports nothing from `maxim.*`, but
+CLAUDE.md puts a gate in scope. The note itself had two adversarial rounds and one three-lens round (v3 → v4).
 
 ## 8. Related gaps (recorded, not fixed here)
 
@@ -181,7 +207,7 @@ CLAUDE.md treats a gate as in scope. It also gets an adversarial delta round on 
 - **prepr's verdict through a pipe.** A session pushed after prepr refused, because `prepr … | tail && git push`
   tested `tail`'s exit code. Candidate fix: prepr writes its verdict and HEAD to a file, and a gated-push script
   checks the verdict is PASS, HEAD matches the tested head, the branch is 0 behind main, and the tree is clean. That
-  is a mechanization-backlog row.
+  is mechanization-backlog row M103, added in this commit.
 
 ## 9. Out of scope
 
