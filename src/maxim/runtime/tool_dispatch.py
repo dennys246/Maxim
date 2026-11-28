@@ -958,8 +958,10 @@ def execute_parallel_actions(
 
     # The learning-tier fields are internal to the credit loop above; the
     # returned dicts have a documented shape (tool, success, result, error,
-    # params) that callers and the LLM-facing history rely on.
+    # params, refused) that callers and the LLM-facing history rely on.
+    # ``refused``: a dispatch gate refused it, for the batch's refusal cap (``batch_followup``, #1549).
     for pr in parallel_results:
+        pr["refused"] = pr.get("_refused") is not None
         for key in [k for k in pr if k.startswith("_")]:
             del pr[key]
 
@@ -1140,8 +1142,9 @@ def book_machine_refusal(
 #: 2026-10-22): the model may re-plan twice; a third refusal in the same turn ends it.
 MAX_REJECTION_FOLLOWUPS = 2
 
-#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550): the refusal-chain
-#: test (:func:`_is_refusal`) and ``console.handle._describe_silent_turn`` key on it.
+#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550), which the
+#: refusal-chain test (:func:`_is_refusal`) keys on. ``console.handle._describe_silent_turn`` and ``agent_loop``
+#: carry their own copy of the literal (a test pins that they still match it).
 AUTONOMY_REJECTION_PREFIX = "Rejected by autonomy"
 
 
@@ -1215,7 +1218,12 @@ def book_hard_rejection(
     )
     logger.info("Hard rejection recorded for LLM: %s", rejection_msg)
     return _refusal_followup(
-        ctrl, aut_mode, proposal, tool_name, rejection_msg, block_params=action.get("params") or {}
+        ctrl,
+        aut_mode,
+        proposal,
+        tool_name,
+        rejection_msg,
+        blocks=[(tool_name, rejection_msg, action.get("params") or {})],
     )
 
 
@@ -1227,11 +1235,11 @@ def _is_refusal(outcome: dict[str, Any] | None) -> bool:
 
 
 def _refusal_followup(
-    ctrl: Any, aut_mode: str, proposal: Any, tool_name: str, message: str, *, block_params: Any
+    ctrl: Any, aut_mode: str, proposal: Any, tool_name: str, message: str, *, blocks: list[tuple[str, str, Any]]
 ) -> ActionFollowup | None:
     """The refusal follow-up cap :func:`book_hard_rejection` documents, shared with :func:`cap_gate_refusal` (#1549):
     a ``refused`` follow-up while the chain is under :data:`MAX_REJECTION_FOLLOWUPS`, else ``None`` (the turn ends),
-    recording a BLOCKED action through the run's executor when ``block_params`` is not None."""
+    recording each of ``blocks`` (tool name, reason, params) as a BLOCKED action through the run's executor."""
     if aut_mode == "substrate-primary":
         return None
     if ctrl.rejection_followups < MAX_REJECTION_FOLLOWUPS:
@@ -1245,8 +1253,8 @@ def _refusal_followup(
             timestamp=time.time(),
         )
     record_block = getattr(ctrl.executor, "record_block", None)  # the run's InstrumentedExecutor, given a sink
-    if block_params is not None and callable(record_block):
-        record_block(tool_name, message, dict(block_params))
+    for blocked_tool, reason, params in blocks if callable(record_block) else ():
+        record_block(blocked_tool, reason, dict(params))
     logger.info("Rejection cap reached (%d) for this turn: ending it on %s", MAX_REJECTION_FOLLOWUPS, tool_name)
     return None
 
@@ -1275,7 +1283,7 @@ def cap_gate_refusal(
     if not _is_refusal(previous):
         ctrl.rejection_followups = 0
     message = f"Refused (the tool did not run): {redact_urls(str(error or 'refused by a dispatch gate'))}"
-    return _refusal_followup(ctrl, aut_mode, proposal, tool_name, message, block_params=None)
+    return _refusal_followup(ctrl, aut_mode, proposal, tool_name, message, blocks=[])
 
 
 def capped_execute_and_learn(
@@ -1307,10 +1315,11 @@ def batch_followup(
 ) -> ActionFollowup | None:
     """The follow-up for a parallel batch (#1549): ``batched_exploration``'s ``process`` follow-up, unless every
     action was refused (by a gate or the autonomy level, :func:`_is_refusal`); that batch goes through §4's refusal
-    cap like a single refusal. At the cap, a batch with an autonomy rejection writes a blocked record (the executor
-    recorded none for it, and a Talk turn settles on a record); one refused only by gates already has its records."""
-    refused = [_is_refusal({"refused": r.get("_refused"), "error": r.get("error")}) for r in results]
-    if not results or not all(refused):
+    cap like a single refusal. At the cap, each autonomy-rejected action writes its blocked record, under its own
+    tool name and its "Rejected by autonomy:" reason, as §4's does (the executor recorded none for it; a Talk turn
+    settles on a record and ``_describe_silent_turn`` names the tool from it); a gate-refused one already has its
+    record."""
+    if not results or not all(_is_refusal(r) for r in results):
         return ActionFollowup(
             tool="batched_exploration",
             result=combined,
@@ -1321,11 +1330,13 @@ def batch_followup(
         )
     if not _is_refusal(previous):
         ctrl.rejection_followups = 0
-    rejected = any(str(r.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX) for r in results)
+    blocks = [
+        (str(r.get("tool")), str(r["error"]), r.get("params") or {})
+        for r in results
+        if str(r.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX)
+    ]
     message = f"Refused (no tool in the batch ran):\n{combined}"
-    return _refusal_followup(
-        ctrl, aut_mode, proposal, "batched_exploration", message, block_params={} if rejected else None
-    )
+    return _refusal_followup(ctrl, aut_mode, proposal, "batched_exploration", message, blocks=blocks)
 
 
 @dataclasses.dataclass(frozen=True)

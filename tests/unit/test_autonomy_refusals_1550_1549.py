@@ -305,9 +305,9 @@ def test_a_machine_approved_gate_refusal_is_capped_like_any_other() -> None:
 def test_a_batch_whose_every_action_was_refused_goes_through_the_cap() -> None:
     from maxim.runtime.tool_dispatch import MAX_REJECTION_FOLLOWUPS, batch_followup
 
-    rejected = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: no", "_refused": None}
-    gated = {"tool": GONE, "success": False, "error": "not in this mode", "_refused": object()}
-    ran = {"tool": PROBE, "success": True, "error": None, "_refused": None}
+    rejected = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: no", "refused": False}
+    gated = {"tool": GONE, "success": False, "error": "not in this mode", "refused": True}
+    ran = {"tool": PROBE, "success": True, "error": None, "refused": False}
     proposal = SimpleNamespace(triggering_input="hello")
 
     def _batch(ctrl: Any, results: list[dict[str, Any]], previous: Any) -> Any:
@@ -321,8 +321,9 @@ def test_a_batch_whose_every_action_was_refused_goes_through_the_cap() -> None:
     assert _batch(ctrl, [rejected, ran], None).followup_type == "process"  # one action ran: not a refused batch
     ctrl.rejection_followups = MAX_REJECTION_FOLLOWUPS
     refused_before = {"refused": True}
-    assert _batch(ctrl, [rejected], refused_before) is None  # capped: the turn ends
-    ctrl.executor.record_block.assert_called_once()  # no executor record for an autonomy rejection: write one
+    assert _batch(ctrl, [rejected, gated], refused_before) is None  # capped: the turn ends
+    # no executor record for an autonomy rejection: write §4's, under the refused tool and its own reason
+    ctrl.executor.record_block.assert_called_once_with(PROBE, "Rejected by autonomy: no", {})
     ctrl.executor.record_block.reset_mock()
     assert _batch(ctrl, [gated], refused_before) is None
     ctrl.executor.record_block.assert_not_called()  # the executor recorded each gate-refused call already
@@ -333,7 +334,7 @@ def test_a_refused_batch_after_an_action_that_ran_starts_a_new_chain() -> None:
 
     ctrl = _ctrl([], MAX_REJECTION_FOLLOWUPS)  # a capped chain earlier, then an action ran
     ran = {"tool": PROBE, "success": True, "error": None, "refused": False}
-    rejected = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: no", "_refused": None}
+    rejected = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: no", "refused": False}
     followup = batch_followup(
         ctrl, aut_mode="llm-primary", proposal=None, results=[rejected], combined="R", previous=ran
     )
@@ -362,3 +363,50 @@ def test_a_batch_with_a_rejected_action_does_not_report_all_succeeded(monkeypatc
     )
     [complete] = [data for event, data in events if event == "parallel_batch_complete"]
     assert complete["all_succeeded"] is False
+
+
+def test_a_capped_batch_of_rejected_tools_is_named_as_not_allowed_in_the_chat() -> None:
+    """The cap's blocked records are what Talk's silent-turn line reads (#1413): it names the refused tools as not
+    allowed here, never a ``batched_exploration`` pseudo-tool as failed (round 2, architecture + wire lenses)."""
+    from maxim.console.handle import _describe_silent_turn
+    from maxim.runtime.tool_dispatch import MAX_REJECTION_FOLLOWUPS, batch_followup
+    from maxim.simulation.sinks import RecordingSink
+
+    sink = RecordingSink()
+    ctrl = _ctrl([], MAX_REJECTION_FOLLOWUPS)
+    ctrl.executor.record_block.side_effect = lambda tool, reason, params: sink.record(
+        SimpleNamespace(tool_name=tool, block_reason=reason, blocked=True, tool_args=params)
+    )
+    results = [
+        {"tool": "bash", "success": False, "error": "Rejected by autonomy: forbidden", "refused": False},
+        {"tool": "bash", "success": False, "error": "Rejected by autonomy: forbidden", "refused": False},
+    ]
+    assert (
+        batch_followup(
+            ctrl, aut_mode="llm-primary", proposal=None, results=results, combined="R", previous={"refused": True}
+        )
+        is None
+    )
+    line = _describe_silent_turn({"actions": list(sink.actions)})
+    assert "bash is not allowed here" in line and "batched_exploration" not in line
+
+
+def test_the_copies_of_the_autonomy_label_match_the_constant() -> None:
+    """``console.handle`` and ``agent_loop`` carry their own copy of the label the refusal chain keys on."""
+    from pathlib import Path
+
+    import maxim
+    from maxim.runtime.tool_dispatch import AUTONOMY_REJECTION_PREFIX
+
+    root = Path(maxim.__file__).parent
+    for rel in ("console/handle.py", "runtime/agent_loop.py"):
+        assert f'"{AUTONOMY_REJECTION_PREFIX}' in (root / rel).read_text(encoding="utf-8"), rel
+
+
+def test_a_batch_refused_a_third_time_in_the_real_loop_leaves_no_follow_up(monkeypatch, tmp_path):
+    """The REAL loop: three batches whose every action the mode gate refuses. The first two re-plan; the third hits
+    the cap and CLEARS the pending follow-up (the turn ends), never keeping the earlier one alive."""
+    batch = {k: _proposal(GONE, parallel=[{"tool_name": GONE, "params": {"n": 2}}], rid=f"b{k}") for k in range(3)}
+    obs, _capped = _gate_loop(monkeypatch, tmp_path, batch, steps=4)
+    assert obs.executed == []
+    assert obs.ctrl.pending_action_followup is None

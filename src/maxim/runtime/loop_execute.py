@@ -278,7 +278,7 @@ def execute_pending_tick(
                 combined=combined_results,
                 previous=_previous,
             )
-            ctrl.pending_action_followup = _batch_followup or ctrl.pending_action_followup
+            ctrl.pending_action_followup = _batch_followup  # None at the cap: the turn ends (#1549)
             logger.info("Batched exploration complete, queuing followup for LLM")
 
             # Clear proposal - will be handled via followup

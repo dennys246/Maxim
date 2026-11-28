@@ -97,7 +97,7 @@ def _followup_synthetic_input(followup: Any) -> str:
     external, and so is a tool that declares ``untrusted_output`` (recalled or stored text). The query
     is quoted so it cannot shift the parser's ``']: `` split, and the header's tool name is ``safe_tool_name``'s
     (#1549 review): a refused follow-up names the tool the MODEL chose, which may carry a line break or a header,
-    outside the frame, and any character outside the parser's ``[\w-]`` would turn it into a ``process`` prompt.
+    outside the frame, and any character outside the parser's ``[\\w-]`` would turn it into a ``process`` prompt.
     """
     from maxim.modes.definitions import output_is_external
     from maxim.utils.content_safety import frame_tool_output, safe_tool_name
