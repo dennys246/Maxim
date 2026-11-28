@@ -2062,9 +2062,10 @@ def _run_cli_agentic_loop(
             state_home=getattr(args, "_sim_tmpdir", None),  # a --sim run's state goes with its sandbox
             consolidation=None,  # the loop's default session-end
             # _cli_agentic_llm_worker sets the coach and embodiment on the worker exactly when --embodiment is given
-            # (and the run is not a --sim): stated here from the same embodiment_ref. The coach object is the one it
-            # built, so it can only be read back from the worker.
-            acting_coach=llm_worker.acting_coach if llm_worker is not None else None,
+            # (and the run is not a --sim): both stated here from the same embodiment_ref. Without it the statement is
+            # "no coach", a real check; with it the coach object is the one that helper built, so only that case reads
+            # it back from the worker.
+            acting_coach=llm_worker.acting_coach if llm_worker is not None and embodiment_ref is not None else None,
             is_embodied=llm_worker is not None and embodiment_ref is not None,
             max_steps=max_steps,
             run_id=run_id,
@@ -2748,7 +2749,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
                 args._sim_source = source
                 args._sim_sink = sink
-                args._sim_scenario_file = scenario_file
                 args._sim_tmpdir = sim_tmpdir
                 break  # Process one scenario, let the main loop handle it
 

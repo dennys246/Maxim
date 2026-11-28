@@ -7,7 +7,10 @@
 - **api** (``maxim.run``): driven through the real ``api.run``. The api tests were written against the pre-migration
   code and pass on it unchanged (run on a scratch copy of ``origin/main`` before the migration).
 - **cli**: the loop and the ``--sim`` verdict moved out of ``_main_impl`` into ``cli.py::_run_cli_agentic_loop``
-  (rule T), so these drive that helper. ``_CLI_STATES`` is the keyword set the pre-migration call passed, read from it.
+  (rule T), so these drive that helper; the old code had no seam to drive, so the CLI half is not run against it.
+  ``_CLI_STATES`` is the keyword set the pre-migration call passed, read from it. Driving the helper cannot see a
+  swapped argument at the ``_main_impl`` hop, so ``test_main_impl_hands_the_helper_its_own_components`` pins that
+  call's keyword-to-variable map from the source.
 
 The comparison is on VALUES. Each site names the arguments it states. Every other loop argument must equal the loop's
 own default, so the move cannot add a subsystem. The one stated value that is not the literal default is
@@ -240,7 +243,17 @@ def test_cli_embodiment_is_stated_from_embodiment_ref_and_matches_the_worker(mon
     assert len(calls) == 1
     # A worker that is embodied when no --embodiment was given disagrees with the statement: loud
     with pytest.raises(ValueError, match="is_embodied"):
-        _cli_call(SimpleNamespace(), llm_worker=_worker(coach=coach, embodied=True), embodiment_ref=None)
+        _cli_call(SimpleNamespace(), llm_worker=_worker(coach=None, embodied=True), embodiment_ref=None)
+
+
+def test_cli_states_no_coach_without_embodiment_so_a_stray_coach_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without ``--embodiment`` the CLI states ``acting_coach=None`` itself (not read back from the worker), so a
+    worker holding a coach it should not have disagrees with the statement and the call raises before the loop."""
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    with pytest.raises(ValueError, match="acting_coach"):
+        _cli_call(SimpleNamespace(), llm_worker=_worker(coach=object(), embodied=False), embodiment_ref=None)
+    assert calls == []
 
 
 def test_cli_without_a_worker_states_no_coach_and_not_embodied(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -311,3 +324,44 @@ def test_cli_sim_pain_bus_override_wins(monkeypatch: pytest.MonkeyPatch) -> None
     _cli_call(SimpleNamespace(_sim_pain_bus="override"), llm_worker=_worker())
     [merged] = calls
     assert merged["pain_bus"] == "override"
+
+
+def test_main_impl_hands_the_helper_its_own_components() -> None:
+    """The ``_main_impl`` -> ``_run_cli_agentic_loop`` hop, pinned from the AST: each keyword is fed the variable that
+    held that component in the pre-migration call, so a swap (``nac=_cli_pain_bus``) or a dropped component fails
+    here instead of passing every helper test silently (Executor review NIT, PR 2)."""
+    import ast
+
+    from maxim import cli
+
+    tree = ast.parse(Path(cli.__file__).read_text(encoding="utf-8"))
+    [main] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_main_impl"]
+    calls = [
+        n
+        for n in ast.walk(main)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_run_cli_agentic_loop"
+    ]
+    assert len(calls) == 1, f"_main_impl calls _run_cli_agentic_loop {len(calls)} times"
+    [call] = calls
+    assert [ast.unparse(a) for a in call.args] == ["args"]
+    got = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
+    assert got == {
+        "agent": "agentic_agent",
+        "environment": "env",
+        "state": "state",
+        "memory": "memory",
+        "decision_engine": "decision_engine",
+        "executor": "executor",
+        "autonomy_controller": "autonomy_controller",
+        "llm_worker": "llm_worker",
+        "hippocampus": "_cli_hippocampus",
+        "memory_hub": "_cli_memory_hub",
+        "pain_bus": "_cli_pain_bus",
+        "nac": "_cli_nac",
+        "bio_enrichment_pipeline": "_cli_bio_enrichment",
+        "thought_gate": "_cli_thought_gate",
+        "evaluators": "evaluators",
+        "max_steps": "epochs_value",
+        "run_id": "run_id",
+        "embodiment_ref": "_embodiment_ref",
+    }

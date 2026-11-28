@@ -6,7 +6,7 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1054
+      "lines": 1053
     },
     {
       "file": "src/maxim/cli_parser.py",
