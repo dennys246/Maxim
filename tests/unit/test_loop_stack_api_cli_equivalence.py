@@ -1,0 +1,313 @@
+"""The api and cli loop sites, characterized across their move onto ``bootstrap.run_loop_stack`` (#1840, PR 2).
+
+``docs/plans/loop_stack_builder.md``: a migration changes nothing the loop receives. Each test replaces
+``agent_loop.run_agentic_loop`` with a recorder at its home, so it sees the call whichever caller makes it
+(``run_loop_stack`` looks the loop up at call time).
+
+- **api** (``maxim.run``): driven through the real ``api.run``. The api tests were written against the pre-migration
+  code and pass on it unchanged (run on a scratch copy of ``origin/main`` before the migration).
+- **cli**: the loop and the ``--sim`` verdict moved out of ``_main_impl`` into ``cli.py::_run_cli_agentic_loop``
+  (rule T), so these drive that helper. ``_CLI_STATES`` is the keyword set the pre-migration call passed, read from it.
+
+The comparison is on VALUES. Each site names the arguments it states. Every other loop argument must equal the loop's
+own default, so the move cannot add a subsystem. The one stated value that is not the literal default is
+``response_policy=None`` where the old call passed nothing. ``loop_setup`` treats ``None`` and unset the same when
+there is no ``percept_source`` (both checks are ``percept_source``-gated), so that pair counts as equal.
+"""
+
+from __future__ import annotations
+
+import inspect
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from tests.unit.test_api_core import mocked_run_runtime  # noqa: F401  (the api fixture)
+
+_POSITIONAL = ("agent", "environment", "state", "memory", "decision_engine", "executor")
+_MISSING = object()
+
+
+def _loop_signature() -> inspect.Signature:
+    """The REAL loop's signature, read before any test patches ``agent_loop.run_agentic_loop`` with a recorder."""
+    from maxim.runtime import agent_loop
+
+    return inspect.signature(agent_loop.run_agentic_loop)
+
+
+_LOOP_SIG = _loop_signature()
+
+
+def _recorder() -> tuple[list[dict[str, Any]], Any]:
+    calls: list[dict[str, Any]] = []
+
+    def loop(*args: Any, **kwargs: Any) -> None:
+        calls.append({**dict(zip(_POSITIONAL, args, strict=False)), **kwargs})
+
+    return calls, loop
+
+
+def _assert_rest_is_default(merged: dict[str, Any], states: set[str]) -> None:
+    """Every loop argument outside ``states`` is absent or the loop's own default."""
+    from maxim.runtime.loop_setup import RESPONSE_POLICY_UNSET
+
+    sig = _LOOP_SIG
+    unknown = set(merged) - set(sig.parameters)
+    assert not unknown, f"the loop was handed keywords it does not take: {sorted(unknown)}"
+    for name, param in sig.parameters.items():
+        if name in states:
+            continue
+        got = merged.get(name, _MISSING)
+        if got is _MISSING:
+            continue
+        if name == "response_policy" and param.default is RESPONSE_POLICY_UNSET:
+            # None == unset without a percept_source (loop_setup's two checks are both percept_source-gated)
+            assert merged.get("percept_source") is None and got is None, f"response_policy={got!r}"
+            continue
+        assert got == param.default, f"the loop got {name}={got!r}, not its default {param.default!r}"
+
+
+# ── api: maxim.run ─────────────────────────────────────────────────────────────
+
+# The keywords api.run passed before the migration (api.py, the pre-#1840 call).
+_API_STATES = {
+    *_POSITIONAL,
+    "autonomy_controller",
+    "llm_worker",
+    "evaluators",
+    "stop_event",
+    "hippocampus",
+    "memory_hub",
+    "pain_bus",
+    "state_home",
+}
+
+
+def _run_api(rt: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, instance: Any = None) -> dict[str, Any]:
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    if instance is not None:
+        monkeypatch.setattr(rt.api, "_build_run_executor", lambda **kw: (rt.executor, instance))
+    home = tmp_path / "home"
+    rt.api.run(model="test-profile", goal="look around", home_dir=str(home), learning=instance is not None)
+    [merged] = calls
+    return merged
+
+
+def test_api_run_states_its_old_arguments_and_nothing_else(
+    mocked_run_runtime: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    merged = _run_api(mocked_run_runtime, monkeypatch, tmp_path)
+    assert _API_STATES <= set(merged), sorted(_API_STATES - set(merged))
+    assert merged["executor"] is mocked_run_runtime.executor
+    assert merged["state"] is mocked_run_runtime.state
+    assert merged["evaluators"] == []
+    assert isinstance(merged["stop_event"], threading.Event)
+    # learning=False: no instance, so no hippocampus, hub or pain bus
+    assert merged["hippocampus"] is None and merged["memory_hub"] is None and merged["pain_bus"] is None
+    _assert_rest_is_default(merged, _API_STATES)
+    for name in ("bio_enrichment_pipeline", "thought_gate", "default_network", "run_id", "percept_source"):
+        assert merged.get(name) is None, f"api.run gained {name} (#1844 is the owner's call)"
+
+
+def test_api_run_hands_the_loop_the_instances_subsystems_and_the_hub_the_agent_holds(
+    mocked_run_runtime: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    inst = SimpleNamespace(
+        hippocampus=MagicMock(name="hippocampus"),
+        memory_hub=MagicMock(name="hub"),
+        pain_bus=MagicMock(name="pain"),
+        shutdown=lambda: None,
+    )
+    merged = _run_api(mocked_run_runtime, monkeypatch, tmp_path, instance=inst)
+    assert merged["hippocampus"] is inst.hippocampus
+    assert merged["memory_hub"] is inst.memory_hub
+    assert merged["pain_bus"] is inst.pain_bus
+    assert getattr(merged["agent"], "memory_hub", inst.memory_hub) is inst.memory_hub  # wired before the call
+    _assert_rest_is_default(merged, _API_STATES)
+
+
+# ── cli: _run_cli_agentic_loop ─────────────────────────────────────────────────
+
+# The keywords the CLI's call passed before the migration (cli.py::_main_impl, the pre-#1840 call).
+_CLI_STATES = {
+    *_POSITIONAL,
+    "autonomy_controller",
+    "llm_worker",
+    "hippocampus",
+    "memory_hub",
+    "evaluators",
+    "max_steps",
+    "run_id",
+    "percept_source",
+    "response_policy",
+    "action_sink",
+    "pain_bus",
+    "bio_enrichment_pipeline",
+    "thought_gate",
+    "stop_event",
+    "state_home",
+}
+
+
+class _Agent:
+    def __init__(self, hub: Any = None) -> None:
+        self.memory_hub = hub
+
+
+def _worker(*, coach: Any = None, embodied: bool = False) -> Any:
+    w = MagicMock(name="llm_worker")
+    w.acting_coach = coach
+    w.is_embodied = embodied
+    return w
+
+
+def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: Any = None, agent: Any = None) -> int:
+    from maxim import cli
+
+    return cli._run_cli_agentic_loop(
+        args,
+        agent=agent if agent is not None else _Agent(hub),
+        environment="env",
+        state="state",
+        memory="memory",
+        decision_engine="de",
+        executor="executor",
+        autonomy_controller="autonomy",
+        llm_worker=llm_worker,
+        hippocampus="hippo",
+        memory_hub=hub,
+        pain_bus="pain",
+        nac="nac",
+        bio_enrichment_pipeline="enrich",
+        thought_gate="gate",
+        evaluators=["ev"],
+        max_steps=7,
+        run_id="run-1",
+        embodiment_ref=embodiment_ref,
+    )
+
+
+def test_cli_states_its_old_arguments_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    worker = _worker()
+    hub = MagicMock(name="hub")
+    rc = _cli_call(SimpleNamespace(), llm_worker=worker, hub=hub)
+    assert rc == 0
+    [merged] = calls
+    assert _CLI_STATES <= set(merged), sorted(_CLI_STATES - set(merged))
+    expected = {
+        "environment": "env",
+        "state": "state",
+        "memory": "memory",
+        "decision_engine": "de",
+        "executor": "executor",
+        "autonomy_controller": "autonomy",
+        "hippocampus": "hippo",
+        "pain_bus": "pain",  # no --sim: the bio-stack's own bus
+        "bio_enrichment_pipeline": "enrich",
+        "thought_gate": "gate",
+        "evaluators": ["ev"],
+        "max_steps": 7,
+        "run_id": "run-1",
+        "percept_source": None,
+        "action_sink": None,
+        "response_policy": None,
+        "state_home": None,
+    }
+    for name, value in expected.items():
+        assert merged[name] == value, (name, merged[name])
+    assert merged["llm_worker"] is worker and merged["memory_hub"] is hub
+    assert isinstance(merged["stop_event"], threading.Event) and not merged["stop_event"].is_set()
+    _assert_rest_is_default(merged, _CLI_STATES)
+    worker.stop.assert_called_once_with()
+
+
+def test_cli_embodiment_is_stated_from_embodiment_ref_and_matches_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    coach = object()
+    assert _cli_call(SimpleNamespace(), llm_worker=_worker(coach=coach, embodied=True), embodiment_ref="b/r") == 0
+    assert len(calls) == 1
+    # A worker that is embodied when no --embodiment was given disagrees with the statement: loud
+    with pytest.raises(ValueError, match="is_embodied"):
+        _cli_call(SimpleNamespace(), llm_worker=_worker(coach=coach, embodied=True), embodiment_ref=None)
+
+
+def test_cli_without_a_worker_states_no_coach_and_not_embodied(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    assert _cli_call(SimpleNamespace(), llm_worker=None, embodiment_ref="b/r") == 0
+    [merged] = calls
+    assert merged["llm_worker"] is None
+
+
+def test_cli_hub_mismatch_is_refused_before_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    worker = _worker()
+    with pytest.raises(ValueError, match="memory hub"):
+        _cli_call(SimpleNamespace(), llm_worker=worker, hub=MagicMock(name="hub"), agent=_Agent(None))
+    assert calls == []
+    worker.stop.assert_called_once_with()  # the finally still stops the worker
+
+
+def test_cli_loop_raise_still_stops_the_worker_and_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(**_kw: Any) -> None:
+        raise RuntimeError("loop died")
+
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", boom)
+    worker = _worker()
+    with pytest.raises(RuntimeError, match="loop died"):
+        _cli_call(SimpleNamespace(), llm_worker=worker)
+    worker.stop.assert_called_once_with()
+
+
+@pytest.mark.parametrize("passed, rc", [(True, 0), (False, 1)])
+def test_cli_sim_run_wires_the_scenario_reuses_the_pain_bus_and_returns_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, passed: bool, rc: int
+) -> None:
+    from maxim import cli
+
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    reports: list[dict[str, Any]] = []
+    order: list[str] = []
+    monkeypatch.setattr(
+        cli,
+        "_report_scenario_validation",
+        lambda a, src, sink, **kw: reports.append({"src": src, "sink": sink, **kw}) or passed,
+    )
+    monkeypatch.setattr("maxim.simulation.sim_logger.disable_sim_logging", lambda: order.append("log") or None)
+    monkeypatch.setattr(cli, "_cleanup_sim_sandbox", lambda a: order.append("cleanup"))
+    args = SimpleNamespace(_sim_source="SRC", _sim_sink="SINK", _sim_tmpdir="/tmp/sbx")
+    worker = _worker()
+    assert _cli_call(args, llm_worker=worker) == rc
+    [merged] = calls
+    assert merged["percept_source"] == "SRC" and merged["action_sink"] == "SINK"
+    assert merged["response_policy"] is None
+    assert merged["state_home"] == "/tmp/sbx"
+    assert merged["pain_bus"] == "pain" and args._sim_pain_bus == "pain"  # the bio-stack's bus, reused (F2)
+    assert args._sim_hippo == "hippo"
+    assert reports == [{"src": "SRC", "sink": "SINK", "nac": "nac", "memory_hub": None, "executor": "executor"}]
+    assert order == ["log", "cleanup"]
+    worker.stop.assert_called_once_with()
+
+
+def test_cli_sim_pain_bus_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``getattr(args, "_sim_pain_bus", None) or pain_bus``: a bus set on args before the call is the one the loop
+    gets (the reuse step only runs with a sim source)."""
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    _cli_call(SimpleNamespace(_sim_pain_bus="override"), llm_worker=_worker())
+    [merged] = calls
+    assert merged["pain_bus"] == "override"
