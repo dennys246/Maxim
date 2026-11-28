@@ -1253,8 +1253,9 @@ def _refusal_followup(
             timestamp=time.time(),
         )
     record_block = getattr(ctrl.executor, "record_block", None)  # the run's InstrumentedExecutor, given a sink
-    for blocked_tool, reason, params in blocks if callable(record_block) else ():
-        record_block(blocked_tool, reason, dict(params))
+    if callable(record_block):
+        for blocked_tool, reason, params in blocks:
+            record_block(blocked_tool, reason, dict(params))
     logger.info("Rejection cap reached (%d) for this turn: ending it on %s", MAX_REJECTION_FOLLOWUPS, tool_name)
     return None
 
@@ -1292,7 +1293,9 @@ def capped_execute_and_learn(
     """The run's ``execute_and_learn`` (``loop_setup._bind_execute_and_learn``), with a gate refusal's follow-up
     capped (#1549): every caller (§4, a confirmed action, an approved plan, the PLANNING drain) assigns the
     outcome's ``followup``, and a machine approval has no person to stop a model that keeps naming a refused tool.
-    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires."""
+    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. Known gap (#1845,
+    owner decision owed): a SUPERVISED confirmation a sim's response policy answers arrives as fresh user input,
+    which resets the count (``LoopController.note_user_input``), so that path re-plans on every confirmation."""
     previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None
     outcome = learn(**kwargs)
     if gate_refusal_of(outcome.result) is None:
@@ -1323,7 +1326,7 @@ def batch_followup(
         return ActionFollowup(
             tool="batched_exploration",
             result=combined,
-            original_query=getattr(proposal, "triggering_input", None),
+            original_query=str(getattr(proposal, "triggering_input", "") or ""),
             followup_type="process",
             mode=operational_mode(ctrl.executor, ctrl.state),
             timestamp=time.time(),
