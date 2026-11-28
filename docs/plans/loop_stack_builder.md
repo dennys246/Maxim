@@ -9,7 +9,9 @@
 > **Migration status (#1840):** PR 1 (#1842, merged 2026-11-28) built `run_loop_stack` and the lint and migrated talk.
 > PR 2 migrates `api.py::run` and the CLI agent, whose call now lives in `cli.py::_run_cli_agentic_loop`. Both keep
 > their component sets; the gaps are #1844 (api passes no enrichment pipeline or thought gate) and #1841 (api's
-> `robot=` run, like talk, is never marked embodied). The ledger then holds 5 sites to migrate plus the 2 permanent
+> `robot=` run, like talk, is never marked embodied). PR 3 migrates the embodied runtime, whose call now lives in
+> `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap is #1851 (its bio stack's pain bus, enrichment pipeline and
+> thought gate never reach the loop). The ledger then holds 4 sites to migrate plus the 2 permanent
 > entries. The site table below is the 2026-11-27 count, before any migration.
 
 ## Owner decisions, 2026-11-27 (verbatim)
@@ -234,7 +236,7 @@ with:
   0 and has no entry.
 - the orchestrator's own loop, permanent (open question 2).
 
-So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
+So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
 
 Each run prints every entry with its measured count, and permanent entries are marked `non-shrinking`.
 `permanent` is a print label and a rule-3/4 invariant (it never changes), not a lock: a permanent entry can still be

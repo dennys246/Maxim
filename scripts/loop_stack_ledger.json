@@ -1,13 +1,5 @@
 [
   {
-    "file": "src/maxim/embodied_runtime/agentic_runtime.py",
-    "qualname": "AgenticRuntimeMixin._start_agentic_runtime.<locals>._worker",
-    "count": 1,
-    "ref": "#1840",
-    "reason": "the embodied (Reachy) runtime, unmigrated; no AgentInstance, its own bio-stack, no pain bus today",
-    "permanent": false
-  },
-  {
     "file": "src/maxim/simulation/interactive.py",
     "qualname": "_run_scenario_turn",
     "count": 1,
