@@ -387,9 +387,9 @@ class AgenticRuntimeMixin:
         """The ``maxim.agentic`` thread's body: the robot's loop through ``bootstrap.run_loop_stack`` (#1840), then the
         worker stop. Moved out of ``_start_agentic_runtime`` (rule T), where it was the ``_worker`` closure; the
         ``self`` reads (pacing, protocol registry, DoA adapter) still happen here, on this thread, at loop start."""
-        from maxim.runtime.bootstrap import run_loop_stack
-
         try:
+            from maxim.runtime.bootstrap import run_loop_stack
+
             run_loop_stack(
                 agent=agent,
                 environment=environment,
@@ -424,8 +424,10 @@ class AgenticRuntimeMixin:
                 state_home=None,
                 consolidation=None,
                 # no acting coach is ever set here (a separate, flag-gated decision); embodied identity is the
-                # executor carrying a body, the rule _start_agentic_runtime sets is_embodied by (FearGatedExecutor
-                # forwards .embodiment)
+                # executor carrying a body, the rule _start_agentic_runtime marks the worker by. It marks the worker
+                # BEFORE _robot_fear_gate wraps the executor, and FearGatedExecutor forwards .embodiment, so the two
+                # agree; if either rule is edited alone, run_loop_stack refuses and the robot runs with no loop
+                # (warned below)
                 acting_coach=None,
                 is_embodied=llm_worker is not None and getattr(executor, "embodiment", None) is not None,
                 max_steps=0,  # Unlimited
@@ -483,6 +485,7 @@ class AgenticRuntimeMixin:
                 build_state,
                 build_tool_registry,
             )
+            from maxim.runtime import agent_loop  # noqa: F401  (a loop that cannot import refuses here, before startup)
             from maxim.runtime.bootstrap import build_default_network
         except Exception as e:
             warn("Agentic runtime unavailable: %s", e, logger=self.log)

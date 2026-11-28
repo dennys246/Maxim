@@ -15,6 +15,7 @@ the site's set must be the loop's own default, so the move cannot add a subsyste
 from __future__ import annotations
 
 import ast
+import inspect
 import logging
 import threading
 from pathlib import Path
@@ -267,6 +268,12 @@ def test_start_hands_the_loop_thread_its_own_components() -> None:
         "on_step": "_on_step",
         "aut_mode": "self._robot_aut_mode()",
     }
+    # the thread binds _loop_stack to the method's keywords before its try/finally runs, so a missing or misspelled key
+    # would raise outside it (the worker never stopped): the keys must be exactly the method's parameters
+    from maxim.embodied_runtime.agentic_runtime import AgenticRuntimeMixin
+
+    params = inspect.signature(AgenticRuntimeMixin._run_embodied_agentic_loop).parameters
+    assert set(got) == {n for n in params if n != "self"}
     threads = [n for n in ast.walk(start) if isinstance(n, ast.Call) and ast.unparse(n.func) == "threading.Thread"]
     [thread] = threads
     kws = {kw.arg: ast.unparse(kw.value) for kw in thread.keywords}
