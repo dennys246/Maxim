@@ -43,9 +43,9 @@ WHAT IS RECORDED. Only causally ordered facts:
     Measured 2026-10-17: the AUT NAc's writes (``credit_goal``, ``update_eligibility``) all run on ``sim.aut``,
     the narrator NAc's ``update_eligibility`` on the calling thread (``MainThread``);
   - any ``sim.*`` thread still alive after the run, and every thread the run started that outlives it;
-  - for the arms added after slice 0 only (so the slice-0 traces stay byte-identical): ``events`` (every
-    ``inject_cli`` with its source and thread, and every campaign-runner finish with the stop state), the
-    narrator follow-ups' ``held_inputs`` (stall), ``post_sim_reads`` (new_goal), ``handle`` (the adopted agent's
+  - for the arms added after slice 0, and (since the stdin slice's prerequisite) the slice-0 ``narrator`` and
+    ``stdin`` arms: ``events`` (every ``inject_cli`` with its source and thread, and every campaign-runner finish
+    with the stop state), the narrator follow-ups' ``held_inputs`` (stall, narrator, stdin), ``post_sim_reads`` (new_goal), ``handle`` (the adopted agent's
     registry and pain bus before, during and after: persistent_agent) and ``imagination`` (the trigger's calls
     and its teardown).
 
