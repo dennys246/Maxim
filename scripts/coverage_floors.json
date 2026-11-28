@@ -72,8 +72,8 @@
       "missing": 96
     },
     "maxim/hardware": {
-      "percent": 87.4,
-      "missing": 329
+      "percent": 88.6,
+      "missing": 322
     },
     "maxim/harm": {
       "percent": 40.2,
@@ -190,8 +190,8 @@
       "missing": 204
     },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 76.8,
-      "missing": 241
+      "percent": 78.3,
+      "missing": 229
     },
     "src/maxim/simulation/sim_teardown.py": {
       "percent": 88.7,
