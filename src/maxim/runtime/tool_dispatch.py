@@ -205,9 +205,18 @@ def gate_refusal_of(result: Any) -> ToolErrorKind | None:
     return kind if isinstance(kind, ToolErrorKind) and kind in GATE_REFUSAL_KINDS else None
 
 
-def _append_recent_outcome(recent_outcomes: list[dict[str, Any]], max_recent: int, entry: dict[str, Any]) -> None:
-    """One outcome onto the prompt's recent outcomes, trimmed to the newest ``max_recent``."""
-    recent_outcomes.append(entry)
+def _append_recent_outcome(
+    recent_outcomes: list[dict[str, Any]],
+    max_recent: int,
+    entry: dict[str, Any],
+    *,
+    untrusted_output: bool,
+    refused: ToolErrorKind | None,
+) -> None:
+    """One outcome onto the prompt's recent outcomes, trimmed to the newest ``max_recent``. It carries
+    ``untrusted_output`` (#1519) and ``refused``, whether a dispatch gate refused it, for the refusal-chain test
+    (:func:`_is_refusal`, #1549)."""
+    recent_outcomes.append({**entry, "untrusted_output": bool(untrusted_output), "refused": refused is not None})
     if len(recent_outcomes) > max_recent:
         recent_outcomes.pop(0)
 
@@ -289,12 +298,7 @@ def record_outcome(
     nac = _learning_nac(nac, refused)
     ts = time.time()
     entry = {"tool": tool_name, "success": success, "result": result_summary, "error": error, "timestamp": ts}
-    # ``refused`` marks a gate refusal for the refusal-chain test (``_is_refusal``, #1549)
-    _append_recent_outcome(
-        recent_outcomes,
-        max_recent,
-        {**entry, "untrusted_output": bool(untrusted_output), "refused": refused is not None},
-    )
+    _append_recent_outcome(recent_outcomes, max_recent, entry, untrusted_output=untrusted_output, refused=refused)
 
     if llm_worker is not None:
         llm_worker.record_outcome(
@@ -358,12 +362,7 @@ def record_outcome(
     # tool's own report wins, because it is the only party that measured
     # what happened; absent a report, mechanical success means POSITIVE
     # (the historical contract every existing tool relies on).
-    if embodiment_failed or not success:
-        learn_valence = _V.NEGATIVE
-    elif outcome_valence is not None:
-        learn_valence = outcome_valence
-    else:
-        learn_valence = _V.POSITIVE
+    learn_valence = _learn_valence(embodiment_failed, success, outcome_valence)
     learn_success = learn_valence is _V.POSITIVE
 
     # Validate + fold the legacy scalar AFTER the always-on sinks (a
@@ -617,6 +616,16 @@ def _require_agent_id(agent_id: object) -> None:
         )
 
 
+def _learn_valence(embodiment_failed: bool, success: bool, outcome_valence: "_V | None") -> "_V":
+    """The valence :func:`record_outcome` LEARNS from (the comment above its call says why): harm or a mechanical
+    failure is NEGATIVE, else the tool's own report, else POSITIVE (moved out of it, rule T for #1549)."""
+    if embodiment_failed or not success:
+        return _V.NEGATIVE
+    if outcome_valence is not None:
+        return outcome_valence
+    return _V.POSITIVE
+
+
 def _learning_nac(nac: Any | None, refused: ToolErrorKind | None) -> Any | None:
     """The NAc ``record_outcome`` may book to: None for a gate refusal (#1315 item 3), which no person made and which
     teaches nothing about the action; a kind that is not a gate kind is a caller's mistake, refused loudly."""
@@ -843,8 +852,14 @@ def execute_parallel_actions(
             if not can_exec:  # booked as §4's hard rejection is (#1550): audited, labelled, NAc negative
                 logger.warning("Parallel action %s rejected: %s", tool_name, reason)
                 parallel_results.append(  # first, so a raising audit below cannot replace the rejection
-                    {"tool": tool_name, "success": False, "error": f"Rejected by autonomy: {reason}", "result": None}
+                    {
+                        "tool": tool_name,
+                        "success": False,
+                        "error": f"{AUTONOMY_REJECTION_PREFIX}: {reason}",
+                        "result": None,
+                    }
                 )
+                all_succeeded = False
                 autonomy_controller.log_action(
                     action_type="rejected",
                     action=parallel_action,
@@ -1125,6 +1140,10 @@ def book_machine_refusal(
 #: 2026-10-22): the model may re-plan twice; a third refusal in the same turn ends it.
 MAX_REJECTION_FOLLOWUPS = 2
 
+#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550): the refusal-chain
+#: test (:func:`_is_refusal`) and ``console.handle._describe_silent_turn`` key on it.
+AUTONOMY_REJECTION_PREFIX = "Rejected by autonomy"
+
 
 def book_hard_rejection(
     *,
@@ -1173,7 +1192,7 @@ def book_hard_rejection(
     if not _is_refusal(ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None):
         ctrl.rejection_followups = 0
     # Record rejection so LLM knows not to re-propose
-    rejection_msg = f"Rejected by autonomy: {reason}"
+    rejection_msg = f"{AUTONOMY_REJECTION_PREFIX}: {reason}"
     tool_name = action.get("tool_name", "unknown")
     rec_outcome(
         agent_id=agent_id,
@@ -1204,7 +1223,7 @@ def _is_refusal(outcome: dict[str, Any] | None) -> bool:
     """Whether a recent outcome is a refusal that continues a refusal chain: §4's hard rejection (or a batched one,
     #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain."""
     outcome = outcome or {}
-    return bool(outcome.get("refused")) or str(outcome.get("error") or "").startswith("Rejected by autonomy")
+    return bool(outcome.get("refused")) or str(outcome.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX)
 
 
 def _refusal_followup(
@@ -1233,7 +1252,13 @@ def _refusal_followup(
 
 
 def cap_gate_refusal(
-    ctrl: Any, *, aut_mode: str, proposal: Any, action: dict[str, Any], error: str | None
+    ctrl: Any,
+    *,
+    aut_mode: str,
+    proposal: Any,
+    action: dict[str, Any],
+    error: str | None,
+    previous: dict[str, Any] | None,
 ) -> ActionFollowup | None:
     """The follow-up for an action a dispatch gate refused (``gate_refusal_of``), already booked by
     :func:`execute_and_learn` (#1549; owner decision 2026-11-27): §4's refusal cap, not a new mechanism. The model is
@@ -1241,13 +1266,66 @@ def cap_gate_refusal(
     either kind; then the turn ends. Before, a ``process`` tool's follow-up fired on every refusal, so a model that
     kept naming a refused tool looped without end, and the ``max_consecutive_failures`` violation it raised
     (severity ``error``) stopped nothing. No blocked record at the cap: the executor already recorded the refused
-    call, so a second record would count the one action twice."""
+    call, so a second record would count the one action twice.
+
+    ``previous``: the newest recent outcome BEFORE the refused action was dispatched (the caller's snapshot), the
+    one the chain test reads, as :func:`book_hard_rejection` reads its own before booking. Not ``[-2]``:
+    ``execute_and_learn`` books a second entry when a step after its booking raises."""
     tool_name = action.get("tool_name", "unknown")
-    # The chain test reads the outcome BEFORE this one, which execute_and_learn has already booked.
-    if not _is_refusal(ctrl.recent_outcomes[-2] if len(ctrl.recent_outcomes) > 1 else None):
+    if not _is_refusal(previous):
         ctrl.rejection_followups = 0
     message = f"Refused (the tool did not run): {redact_urls(str(error or 'refused by a dispatch gate'))}"
     return _refusal_followup(ctrl, aut_mode, proposal, tool_name, message, block_params=None)
+
+
+def capped_execute_and_learn(
+    learn: Callable[..., "ExecutionOutcome"], *, ctrl: Any, aut_mode: str, **kwargs: Any
+) -> "ExecutionOutcome":
+    """The run's ``execute_and_learn`` (``loop_setup._bind_execute_and_learn``), with a gate refusal's follow-up
+    capped (#1549): every caller (§4, a confirmed action, an approved plan, the PLANNING drain) assigns the
+    outcome's ``followup``, and a machine approval has no person to stop a model that keeps naming a refused tool.
+    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires."""
+    previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None
+    outcome = learn(**kwargs)
+    if gate_refusal_of(outcome.result) is None:
+        return outcome
+    action = kwargs["action"]
+    followup = cap_gate_refusal(
+        ctrl, aut_mode=aut_mode, proposal=kwargs.get("proposal"), action=action, error=outcome.error, previous=previous
+    )
+    return dataclasses.replace(outcome, followup=followup)
+
+
+def batch_followup(
+    ctrl: Any,
+    *,
+    aut_mode: str,
+    proposal: Any,
+    results: list[dict[str, Any]],
+    combined: str,
+    previous: dict[str, Any] | None,
+) -> ActionFollowup | None:
+    """The follow-up for a parallel batch (#1549): ``batched_exploration``'s ``process`` follow-up, unless every
+    action was refused (by a gate or the autonomy level, :func:`_is_refusal`); that batch goes through §4's refusal
+    cap like a single refusal. At the cap, a batch with an autonomy rejection writes a blocked record (the executor
+    recorded none for it, and a Talk turn settles on a record); one refused only by gates already has its records."""
+    refused = [_is_refusal({"refused": r.get("_refused"), "error": r.get("error")}) for r in results]
+    if not results or not all(refused):
+        return ActionFollowup(
+            tool="batched_exploration",
+            result=combined,
+            original_query=getattr(proposal, "triggering_input", None),
+            followup_type="process",
+            mode=operational_mode(ctrl.executor, ctrl.state),
+            timestamp=time.time(),
+        )
+    if not _is_refusal(previous):
+        ctrl.rejection_followups = 0
+    rejected = any(str(r.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX) for r in results)
+    message = f"Refused (no tool in the batch ran):\n{combined}"
+    return _refusal_followup(
+        ctrl, aut_mode, proposal, "batched_exploration", message, block_params={} if rejected else None
+    )
 
 
 @dataclasses.dataclass(frozen=True)

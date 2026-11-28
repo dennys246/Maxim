@@ -95,16 +95,18 @@ def _followup_synthetic_input(followup: Any) -> str:
     the batched-exploration path, and ``LoopController``'s human-confirmed path), so no producer
     can bypass the frame. ``batched_exploration`` may contain fetched pages, so it is framed as
     external, and so is a tool that declares ``untrusted_output`` (recalled or stored text). The query
-    is quoted so it cannot shift the parser's ``']: `` split.
+    is quoted so it cannot shift the parser's ``']: `` split, and the header's tool name is ``safe_tool_name``'s
+    (#1549 review): a refused follow-up names the tool the MODEL chose, which may carry a line break or a header,
+    outside the frame, and any character outside the parser's ``[\w-]`` would turn it into a ``process`` prompt.
     """
     from maxim.modes.definitions import output_is_external
-    from maxim.utils.content_safety import frame_tool_output
+    from maxim.utils.content_safety import frame_tool_output, safe_tool_name
 
     tool = followup.tool
     external = output_is_external(tool, untrusted_output=followup.untrusted_output)
     result = frame_tool_output(tool, followup.result or "", external=external)
     query = str(followup.original_query or "").replace("'", "\u2019")
-    return f"[ACTION_FOLLOWUP type={followup.followup_type} tool={tool} mode={followup.mode} query='{query}']: {result}"
+    return f"[ACTION_FOLLOWUP type={followup.followup_type} tool={safe_tool_name(tool)} mode={followup.mode} query='{query}']: {result}"
 
 
 def prepare_submission(
