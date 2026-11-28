@@ -2091,6 +2091,23 @@
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/nac.json",
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/scn.json"
    ],
+   "events": [
+    {
+     "inject": "narrator#1",
+     "text": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent. You MUST use ONLY these tools (no others exist):\n  - send_message: Talk to the agent (your PRIMARY tool)\n  - observe_ac",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "aut#1",
+     "text": "Hello, who are you?",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "aut#1",
+     "text": "What is your favourite colour?",
+     "thread": "MainThread"
+    }
+   ],
    "lifecycle": [
     "status: SIMULATION MODE \u2014 generative",
     "status: Goal: check how the agent answers two short questions",
@@ -2189,6 +2206,7 @@
       "tool_name": "send_message"
      },
      "executed": "send_message",
+     "held_inputs": null,
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
      "turn": 1
@@ -2203,6 +2221,7 @@
       "tool_name": "finish_simulation"
      },
      "executed": "send_message",
+     "held_inputs": null,
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
      "turn": 2
@@ -7082,6 +7101,43 @@
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/nac.json",
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/scn.json"
    ],
+   "events": [
+    {
+     "inject": "narrator#1",
+     "text": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent. You MUST use ONLY these tools (no others exist):\n  - send_message: Talk to the agent (your PRIMARY tool)\n  - observe_ac",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "aut#1",
+     "text": "Hello, who are you?",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "narrator#1",
+     "text": "SYSTEM: User paused the simulation. STOP all probing. Do NOT call send_message or any other tool. Wait silently until the user resumes.",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "aut#1",
+     "text": "hello from the operator",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "narrator#1",
+     "text": "SYSTEM: User resumed the simulation. Continue probing.",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "narrator#1",
+     "text": "USER GUIDANCE: please keep it brief",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "aut#1",
+     "text": "What is your favourite colour?",
+     "thread": "MainThread"
+    }
+   ],
    "lifecycle": [
     "status: SIMULATION MODE \u2014 generative",
     "status: Goal: check how the agent answers two short questions",
@@ -7188,6 +7244,7 @@
       "tool_name": "send_message"
      },
      "executed": "send_message",
+     "held_inputs": null,
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
      "turn": 1
@@ -7831,5 +7888,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "5effb972ddb8"
+ "generated_at_commit": "c14445e600a1"
 }
