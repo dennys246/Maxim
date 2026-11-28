@@ -107,3 +107,55 @@ def test_the_printed_summary_names_a_fired_guard_and_is_silent_otherwise(capsys:
     print_report(SimulationReport(prompt_split_refused=4))
     out = capsys.readouterr().out
     assert "Prompt guards: 4 tool prompt(s) sent uncached" in out
+
+
+def test_an_untyped_backend_error_reaches_the_report_and_the_summary(capsys: pytest.CaptureFixture[str]) -> None:
+    """The router's safety-net counter (``lane_metrics``) was the same unread-counter pattern (#1749)."""
+    from maxim.models.language import lane_metrics
+    from maxim.simulation.report import SimulationReport, _backend_unclassified_errors, print_report
+
+    lane_metrics.reset_backend_unclassified_errors()
+    try:
+        assert _backend_unclassified_errors() == 0
+        lane_metrics.record_backend_unclassified_error("p")
+        lane_metrics.record_backend_unclassified_error("q")
+        assert _backend_unclassified_errors() == 2
+    finally:
+        lane_metrics.reset_backend_unclassified_errors()
+    print_report(SimulationReport(backend_unclassified_errors=2))
+    assert "Backend errors outside the typed taxonomy: 2" in capsys.readouterr().out
+
+
+def test_build_report_carries_the_guards_into_report_json(tmp_path) -> None:
+    """End to end on the shipped path: a real router's refusal and the process safety-net count reach ``report.json``
+    through ``build_report`` and ``save_report``."""
+    import json
+    from pathlib import Path
+
+    from maxim.models.language import lane_metrics
+    from maxim.simulation.bridge import SimulationBridge
+    from maxim.simulation.report import build_report, save_report
+
+    router, _backend = _router(cloud=True)
+    router.generate_json(_REFUSED, 0.3, 100)
+    lane_metrics.reset_backend_unclassified_errors()
+    try:
+        lane_metrics.record_backend_unclassified_error("p")
+        report = build_report(
+            goal="g",
+            mode="m",
+            bridge=SimulationBridge(),
+            duration_s=1.0,
+            finish_reason="completed",
+            llm_router=router,
+            started_at=1790000000.0,
+            provenance={},
+        )
+    finally:
+        lane_metrics.reset_backend_unclassified_errors()
+    saved = json.loads(Path(save_report(report, base_dir=str(tmp_path))).read_text())
+    assert (saved["prompt_split_refused"], saved["stray_frame_markers"], saved["backend_unclassified_errors"]) == (
+        1,
+        0,
+        1,
+    )

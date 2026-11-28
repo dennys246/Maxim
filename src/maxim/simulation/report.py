@@ -99,6 +99,9 @@ class SimulationReport:
     # builder got wrong; nonzero means look. Additive keys.
     prompt_split_refused: int = 0
     stray_frame_markers: int = 0
+    # Backend exceptions outside the typed BackendError taxonomy that the router's safety net caught (#1749, the
+    # same unread-counter pattern; ``lane_metrics.metrics_snapshot``). Process-wide, like ``lane_breakdown``.
+    backend_unclassified_errors: int = 0
 
     # Lane / latency breakdown (from MetricsRegistry — populated when at least
     # one LLM call landed). Each lane name maps to its snapshot dict
@@ -482,6 +485,14 @@ def _run_costs(llm_router: Any | None, aut_router: Any | None) -> dict[str, Any]
     }
 
 
+def _backend_unclassified_errors() -> int:
+    """Backend exceptions outside the typed taxonomy caught by ``LLMRouter._try_provider``'s safety net, this process
+    (``lane_metrics.metrics_snapshot``; nonzero means the taxonomy has a gap)."""
+    from maxim.models.language.lane_metrics import metrics_snapshot
+
+    return int(metrics_snapshot()["backend_unclassified_errors_total"]["count"])
+
+
 def _prompt_guards(*routers: Any | None) -> dict[str, int]:
     """The run's fail-closed prompt guard counts (#1749), summed over its distinct routers
     (``LLMRouter.prompt_guard_counts``); a stand-in without the method counts 0."""
@@ -679,6 +690,7 @@ def build_report(
         aut_causal_links=aut_links,
         aut_nac_summary=nac_summary,
         **costs,
+        backend_unclassified_errors=_backend_unclassified_errors(),
         lane_breakdown=lane_breakdown,
         latency_p50_ms=latency_p50_ms,
         latency_p99_ms=latency_p99_ms,
@@ -1095,6 +1107,10 @@ def print_report(report: SimulationReport, *, session_dir: Path | str | None = N
         lines.append(
             f"  Prompt guards: {report.prompt_split_refused} tool prompt(s) sent uncached (cache split refused), "
             f"{report.stray_frame_markers} stray frame marker(s) neutralized"
+        )
+    if report.backend_unclassified_errors:  # #1749: the router's safety net caught an untyped backend error
+        lines.append(
+            f"  Backend errors outside the typed taxonomy: {report.backend_unclassified_errors} (a gap to file)"
         )
 
     # Latency summary — only show when at least one LLM call completed.

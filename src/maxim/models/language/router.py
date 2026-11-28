@@ -309,7 +309,8 @@ class LLMRouter:
     def prompt_guard_counts(self) -> dict[str, int]:
         """This session's fail-closed prompt guards (#1749): ``prompt_split_refused``, tool prompts sent whole to the
         user message (prompt caching off for them), and ``stray_frame_markers``, unbalanced frame markers neutralized.
-        Reset with :meth:`reset_session_cost`."""
+        Like :attr:`session_cost`, the counts live as long as the router (a sim builds one per run) unless
+        :meth:`reset_session_cost` clears them, so a caller reusing one router across runs sums them."""
         with self._prompt_guard_lock:
             return dict(self._prompt_guards)
 
