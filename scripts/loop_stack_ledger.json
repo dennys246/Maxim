@@ -1,13 +1,5 @@
 [
   {
-    "file": "src/maxim/simulation/interactive.py",
-    "qualname": "_run_scenario_turn",
-    "count": 1,
-    "ref": "#1840",
-    "reason": "the interactive scenario turn, unmigrated; forwards **kwargs, so a new caller of this wrapper is an accepted blind spot until it migrates",
-    "permanent": false
-  },
-  {
     "file": "src/maxim/simulation/minecraft_harness.py",
     "qualname": "run_minecraft_aut",
     "count": 1,

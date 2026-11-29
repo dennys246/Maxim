@@ -179,11 +179,6 @@
       "lines": 299
     },
     {
-      "file": "src/maxim/simulation/interactive.py",
-      "qualname": "run_interactive_sim",
-      "lines": 244
-    },
-    {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
       "lines": 1786

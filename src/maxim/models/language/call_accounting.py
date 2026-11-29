@@ -17,8 +17,8 @@ per router built, for the process's lifetime.
 
 What this does NOT establish: which model served the agent under test. Calls are attributed to routers, not
 to agents, and today part of the AUT runs on the narrator's router (#1228); see
-docs/plans/baseline_floors_b0.md §B0b. Calls that bypass the router (``simulation_generator.py`` and
-``interactive.py``'s ``LLMAgent`` continuation call ``backend.complete`` directly) are not counted.
+docs/plans/baseline_floors_b0.md §B0b. Calls that bypass the router (``simulation_generator.py``'s ``LLMAgent`` calls ``backend.complete`` directly) are
+not counted.
 """
 
 from __future__ import annotations

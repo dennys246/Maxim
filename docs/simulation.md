@@ -16,7 +16,6 @@ src/maxim/simulation/
     tools.py                   # Orchestrator tools (send_message, spawn_sub_simulation, extend_simulation, ...)
     response_policy.py         # ResponsePolicy (auto-approve/reject/delayed)
     report.py                  # SimulationReport builder, persistence, LLM roundup
-    interactive.py             # Conversational REPL (rewired for multi-turn)
     validation.py              # 15 expectation types (behavioral, metric, bio-system)
     instrumented_executor.py   # InstrumentedExecutor wrapper
     simulation_generator.py    # LLM-powered natural language → YAML generation
@@ -167,15 +166,6 @@ Defined in `conversational_source.py`. A `PerceptSource` implementation for the 
 4. After the pipeline processes the turn, the user is prompted again: "Simulated, what happens next?"
 
 `is_exhausted()` returns `False` -- conversational sources are infinite until the user types `quit` or `/new`.
-
-## interactive.py
-
-The interactive simulation module (`interactive.py`) has been rewritten around conversational multi-turn interaction rather than per-scenario execution. Key design points:
-
-- **Single boot**: the pipeline boots once and stays running across multiple turns.
-- **Contextual continuation**: each turn builds on the conversation history.
-- **Commands**: `/new` (reset context), `/save` (persist session), `/status` (show state), `quit` (end).
-- **Session consolidation**: memory promotion and hippocampus compaction are deferred to conversation end (`quit` or `/new`), not triggered after each turn. This avoids expensive consolidation work between rapid interactive turns.
 
 ## ActionSink Protocol and RecordingSink
 

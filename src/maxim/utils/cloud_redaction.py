@@ -184,16 +184,18 @@ class RedactionResult:
     policy: str
 
 
-# What the LLM router actually sent in each successful cloud call made under ``record_dispatches`` (the caller's
-# context, carried into the router's worker thread by ``contextvars.copy_context``). A caller that must know whether
-# a section reached the model (the inbound acknowledgement) reads it instead of the prompt it built.
-_DISPATCHES: ContextVar[list[RedactionResult] | None] = ContextVar("maxim_redaction_dispatches", default=None)
+# One entry per backend call that ANSWERED (non-empty text) under ``record_dispatches`` (the caller's context, carried
+# into the router's worker thread by ``contextvars.copy_context``): what a cloud call sent after redaction, or ``None``
+# for a call that was not redacted (a local or self-hosted backend). A caller that must know whether a section reached
+# the model (the inbound acknowledgement) reads it instead of the prompt it built, and an entry of either kind proves
+# a model read the prompt even when the router could not use the reply (#1750).
+_DISPATCHES: ContextVar[list[RedactionResult | None] | None] = ContextVar("maxim_redaction_dispatches", default=None)
 
 
 @contextmanager
-def record_dispatches() -> Iterator[list[RedactionResult]]:
-    """Collect the redaction result of every successful cloud call made in this context (a local call adds none)."""
-    sink: list[RedactionResult] = []
+def record_dispatches() -> Iterator[list[RedactionResult | None]]:
+    """Collect one entry per call in this context that answered: its redaction result, or ``None`` if unredacted."""
+    sink: list[RedactionResult | None] = []
     token = _DISPATCHES.set(sink)
     try:
         yield sink
@@ -202,9 +204,9 @@ def record_dispatches() -> Iterator[list[RedactionResult]]:
 
 
 def note_dispatch(result: RedactionResult | None) -> None:
-    """Record what a successful call sent (the router calls it; ``None`` is a call that was not redacted)."""
+    """Record a call that answered (the router calls it on non-empty text): what it sent, ``None`` if unredacted."""
     sink = _DISPATCHES.get()
-    if sink is not None and result is not None:
+    if sink is not None:
         sink.append(result)
 
 
