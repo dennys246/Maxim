@@ -24,7 +24,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from maxim.doctor.checks import CheckResult
@@ -681,6 +681,33 @@ def _build_run_executor(
     return _api_instance.executor, _api_instance
 
 
+class _RunBioParts(NamedTuple):
+    """The learning instance's subsystems :func:`run` hands the loop; all None when ``learning=False``."""
+
+    hippocampus: Any
+    memory_hub: Any
+    pain_bus: Any
+    bio_enrichment_pipeline: Any
+    thought_gate: Any
+
+
+def _run_bio_parts(instance: Any | None, agent: Any) -> _RunBioParts:
+    """:func:`run`'s read of its learning instance (F5), wiring the agent's memory to the instance's hub first, as
+    talk and the orchestrator do. ``with_bio_stack=True`` always builds the bio stack, so its two fields are read
+    directly: a renamed field raises here, never a silent None (#1844)."""
+    if instance is None:
+        return _RunBioParts(None, None, None, None, None)
+    if instance.memory_hub is not None:
+        agent.wire_memory_hub(instance.memory_hub)
+    return _RunBioParts(
+        hippocampus=instance.hippocampus,
+        memory_hub=instance.memory_hub,
+        pain_bus=instance.pain_bus,
+        bio_enrichment_pipeline=instance.bio_stack.bio_enrichment_pipeline,
+        thought_gate=instance.bio_stack.thought_gate,
+    )
+
+
 def _run_preflight(goal: str | None, robot: str | None, *, headless: bool) -> tuple[str | None, str | None]:
     """:func:`run`'s first step: engage the offline latch (before any subprocess or socket, #1315 item 10), then
     normalise and check ``goal`` and ``robot``."""
@@ -813,11 +840,6 @@ def run(
     _api_instance: Any | None = None
     _robot: RobotController | None = None
     _robot_lease: _RunRobotLease | None = None
-    _headless_hippocampus = None
-    _headless_memory_hub = None
-    _headless_pain_bus = None
-    _headless_enrichment = None
-    _headless_thought_gate = None
     stop_event = threading.Event()
 
     if not _RUN_LOCK.acquire(blocking=False):
@@ -880,15 +902,7 @@ def run(
         executor, _api_instance = _build_run_executor(
             learning=learning, tool_registry=tool_registry, effective_home=effective_home, home_dir=home_dir
         )
-        if _api_instance is not None:
-            _headless_hippocampus = _api_instance.hippocampus
-            _headless_memory_hub = _api_instance.memory_hub
-            _headless_pain_bus = _api_instance.pain_bus
-            # with_bio_stack=True always builds the bio stack: a renamed field raises here, never a silent None
-            _headless_enrichment = _api_instance.bio_stack.bio_enrichment_pipeline
-            _headless_thought_gate = _api_instance.bio_stack.thought_gate
-            if _headless_memory_hub is not None:
-                agent.wire_memory_hub(_headless_memory_hub)
+        bio = _run_bio_parts(_api_instance, agent)
 
         evaluators = build_evaluators()
 
@@ -913,13 +927,13 @@ def run(
             executor=executor,
             autonomy_controller=autonomy,
             llm_worker=llm_worker,
-            hippocampus=_headless_hippocampus,
-            memory_hub=_headless_memory_hub,
-            pain_bus=_headless_pain_bus,
+            hippocampus=bio.hippocampus,
+            memory_hub=bio.memory_hub,
+            pain_bus=bio.pain_bus,
             # The memory-read path, as talk and the cli take it (#1844; the gap #438 closed for talk): the loop gates
             # its whole enrichment block on these two. learning=False builds no bio-stack, so both stay None.
-            bio_enrichment_pipeline=_headless_enrichment,
-            thought_gate=_headless_thought_gate,
+            bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
+            thought_gate=bio.thought_gate,
             default_network=None,  # headless: no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,

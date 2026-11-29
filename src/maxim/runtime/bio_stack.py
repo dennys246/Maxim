@@ -73,8 +73,8 @@ class BioStack:
     reaction_bus: ReactionBus
     cerebellum: Any  # Cerebellum | None — optional dep
     default_network: Any  # DefaultNetwork | None — optional dep
-    thought_gate: Any  # ThoughtGate | None — PFC deliberation gate
-    bio_enrichment_pipeline: Any  # BioEnrichmentPipeline | None — PFC enrichment
+    thought_gate: Any  # ThoughtGate — PFC deliberation gate (never None: a failed build raises)
+    bio_enrichment_pipeline: Any  # BioEnrichmentPipeline — PFC enrichment (never None)
     distributor: Any  # TemporalCreditDistributor | None — temporal credit
 
     def save_cerebellum(self) -> None:
