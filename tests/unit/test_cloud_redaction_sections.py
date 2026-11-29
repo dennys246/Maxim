@@ -441,7 +441,8 @@ def test_a_data_section_must_say_whether_it_has_a_header() -> None:
 
 class _RedactingLLM:
     """Stands in for the router: a cloud call records what it sent (``note_dispatch``, as
-    ``LLMRouter._invoke_backend_noted`` does) after strict redaction; a local call records nothing."""
+    ``LLMRouter._invoke_backend_noted`` does) after strict redaction. The real router also records a local call that
+    answered, as ``None`` (#1750); this stand-in does not, which is harmless because it always returns a dict."""
 
     def __init__(self, cloud: bool) -> None:
         self.cloud = cloud
