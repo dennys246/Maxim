@@ -41,7 +41,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
-      "lines": 774
+      "lines": 740
     },
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",

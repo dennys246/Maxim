@@ -345,6 +345,108 @@ class AgenticRuntimeMixin:
             warn("Failed to create FearAgent/FearGatedExecutor: %s", e, logger=self.log)
         return fear_agent, executor
 
+    def _robot_aut_mode(self) -> str:
+        """The live loop's proposer from robots.yaml ``config.aut_mode`` (moved out of ``_start_agentic_runtime``,
+        rule T, #1840)."""
+        # Proposer mode (Exp 49 arm C, 2026-08-04): robots.yaml
+        # `config: {aut_mode: substrate-primary}` runs the live loop on the
+        # substrate proposer (NAc.recommend_action over the SEM repertoire —
+        # no LLM in the action path). Default (absent/invalid) stays
+        # llm-primary, byte-identical to before; invalid values warn rather
+        # than silently degrading to a different proposer.
+        _aut_cfg = getattr(getattr(self, "_resolved_robot_config", None), "config", None) or {}
+        _aut_mode = str(_aut_cfg.get("aut_mode") or "llm-primary").strip().lower()
+        if _aut_mode not in ("llm-primary", "substrate-primary"):
+            self.log.warning(
+                "robots.yaml aut_mode=%r is not a known mode — using llm-primary", _aut_cfg.get("aut_mode")
+            )
+            _aut_mode = "llm-primary"
+        if _aut_mode != "llm-primary":
+            self.log.info("Agentic loop proposer: %s (robots.yaml aut_mode)", _aut_mode)
+        return _aut_mode
+
+    def _run_embodied_agentic_loop(
+        self,
+        *,
+        agent: Any,
+        environment: Any,
+        state: Any,
+        memory: Any,
+        decision_engine: Any,
+        executor: Any,
+        autonomy_controller: Any,
+        llm_worker: Any,
+        default_network: Any,
+        memory_hub: Any,
+        evaluators: Any,
+        run_id: str,
+        stop_event: Any,
+        on_step: Any,
+        aut_mode: str,
+    ) -> None:
+        """The ``maxim.agentic`` thread's body: the robot's loop through ``bootstrap.run_loop_stack`` (#1840), then the
+        worker stop. Moved out of ``_start_agentic_runtime`` (rule T), where it was the ``_worker`` closure; the
+        ``self`` reads (pacing, protocol registry, DoA adapter) still happen here, on this thread, at loop start."""
+        try:
+            from maxim.runtime.bootstrap import run_loop_stack
+
+            run_loop_stack(
+                agent=agent,
+                environment=environment,
+                state=state,
+                memory=memory,
+                decision_engine=decision_engine,
+                executor=executor,
+                autonomy_controller=autonomy_controller,
+                llm_worker=llm_worker,
+                default_network=default_network,
+                hippocampus=memory_hub.hippocampus if memory_hub else None,
+                memory_hub=memory_hub,
+                # the bio stack builds a pain bus, enrichment pipeline and thought gate that this loop has never
+                # been handed, and there is no imagination trigger: stated, not changed (owner Q1): #1851
+                pain_bus=None,
+                bio_enrichment_pipeline=None,
+                thought_gate=None,
+                imagination_trigger=None,
+                evaluators=evaluators,
+                protocol_registry=self._protocol_registry,
+                # Stage 3 (live_audio_orient_wiring.md): the DoA feed's
+                # adapter, when the feed started; None → loop builds its
+                # own NullSimulationAdapter, byte-identical to before.
+                sim_adapter=getattr(self, "_doa_sim_adapter", None),
+                aut_mode=aut_mode,
+                substrate_telemetry=None,
+                substrate_policy=None,
+                substrate_action_gate=None,
+                percept_source=None,
+                action_sink=None,
+                response_policy=None,
+                state_home=None,
+                consolidation=None,
+                # no acting coach is ever set here (a separate, flag-gated decision); embodied identity is the
+                # executor carrying a body, the rule _start_agentic_runtime marks the worker by. It marks the worker
+                # BEFORE _robot_fear_gate wraps the executor, and FearGatedExecutor forwards .embodiment, so the two
+                # agree; if either rule is edited alone, run_loop_stack refuses and the robot runs with no loop
+                # (warned below)
+                acting_coach=None,
+                is_embodied=llm_worker is not None and getattr(executor, "embodiment", None) is not None,
+                max_steps=0,  # Unlimited
+                run_id=run_id,
+                stop_event=stop_event,
+                on_step=on_step,
+                idle_sleep_s=0.1,
+                target_hz=_compute_target_hz(self._capabilities) if hasattr(self, "_capabilities") else 10.0,
+            )
+        except Exception as e:
+            warn("Agentic runtime loop failed: %s", e, logger=self.log)
+        finally:
+            # Clean up LLM worker
+            if llm_worker is not None:
+                try:
+                    llm_worker.stop()
+                except Exception:
+                    pass
+
     @staticmethod
     def _share_llm_with_exec_agent(agent: Any, llm_router: Any, llm_worker: Any) -> None:
         """Hand the runtime's late-built LLM to the agent's ExecAgent (``ExecAgent.adopt_router``, #1228; it used to set
@@ -383,8 +485,8 @@ class AgenticRuntimeMixin:
                 build_state,
                 build_tool_registry,
             )
+            from maxim.runtime import agent_loop  # noqa: F401  (a loop that cannot import refuses here, before startup)
             from maxim.runtime.bootstrap import build_default_network
-            from maxim.runtime.agent_loop import run_agentic_loop
         except Exception as e:
             warn("Agentic runtime unavailable: %s", e, logger=self.log)
             return
@@ -1069,63 +1171,29 @@ class AgenticRuntimeMixin:
                     except Exception:
                         pass
 
-        # Proposer mode (Exp 49 arm C, 2026-08-04): robots.yaml
-        # `config: {aut_mode: substrate-primary}` runs the live loop on the
-        # substrate proposer (NAc.recommend_action over the SEM repertoire —
-        # no LLM in the action path). Default (absent/invalid) stays
-        # llm-primary, byte-identical to before; invalid values warn rather
-        # than silently degrading to a different proposer.
-        _aut_cfg = getattr(getattr(self, "_resolved_robot_config", None), "config", None) or {}
-        _aut_mode = str(_aut_cfg.get("aut_mode") or "llm-primary").strip().lower()
-        if _aut_mode not in ("llm-primary", "substrate-primary"):
-            self.log.warning(
-                "robots.yaml aut_mode=%r is not a known mode — using llm-primary", _aut_cfg.get("aut_mode")
-            )
-            _aut_mode = "llm-primary"
-        if _aut_mode != "llm-primary":
-            self.log.info("Agentic loop proposer: %s (robots.yaml aut_mode)", _aut_mode)
-
-        def _worker() -> None:
-            try:
-                run_agentic_loop(
-                    agent,
-                    env,
-                    state,
-                    memory,
-                    decision_engine,
-                    executor,
-                    autonomy_controller=autonomy_controller,
-                    llm_worker=llm_worker,
-                    default_network=default_network,
-                    hippocampus=memory_hub.hippocampus if memory_hub else None,
-                    memory_hub=memory_hub,
-                    evaluators=evaluators,
-                    max_steps=0,  # Unlimited
-                    run_id=run_id,
-                    stop_event=stop_event,
-                    on_step=_on_step,
-                    idle_sleep_s=0.1,
-                    target_hz=_compute_target_hz(self._capabilities) if hasattr(self, "_capabilities") else 10.0,
-                    protocol_registry=self._protocol_registry,
-                    # Stage 3 (live_audio_orient_wiring.md): the DoA feed's
-                    # adapter, when the feed started; None → loop builds its
-                    # own NullSimulationAdapter, byte-identical to before.
-                    sim_adapter=getattr(self, "_doa_sim_adapter", None),
-                    aut_mode=_aut_mode,
-                )
-            except Exception as e:
-                warn("Agentic runtime loop failed: %s", e, logger=self.log)
-            finally:
-                # Clean up LLM worker
-                if llm_worker is not None:
-                    try:
-                        llm_worker.stop()
-                    except Exception:
-                        pass
+        _loop_stack = {
+            "agent": agent,
+            "environment": env,
+            "state": state,
+            "memory": memory,
+            "decision_engine": decision_engine,
+            "executor": executor,
+            "autonomy_controller": autonomy_controller,
+            "llm_worker": llm_worker,
+            "default_network": default_network,
+            "memory_hub": memory_hub,
+            "evaluators": evaluators,
+            "run_id": run_id,
+            "stop_event": stop_event,
+            "on_step": _on_step,
+            "aut_mode": self._robot_aut_mode(),
+        }
 
         self.log.info("Bootstrap: total startup (%.1fms)", (time.time() - _t_boot) * 1000)
 
-        t = threading.Thread(target=_worker, name="maxim.agentic", daemon=True)
+        t = threading.Thread(
+            target=self._run_embodied_agentic_loop, kwargs=_loop_stack, name="maxim.agentic", daemon=True
+        )
         self._agentic_thread = t
         t.start()
 
