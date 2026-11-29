@@ -374,7 +374,9 @@ def _drive_parallel(rig: Rig, action: dict[str, Any], drive_relief_only: bool) -
         drive_relief_only=drive_relief_only,
     )
     require(len(results) == 1, f"the batch returned {len(results)} results")
-    require(not str(results[0]["error"]).startswith("Rejected:"), "the autonomy gate, not the executor, refused")
+    require(  # the batch's autonomy rejection label (#1550)
+        not str(results[0]["error"]).startswith("Rejected by autonomy"), "the autonomy gate, not the executor, refused"
+    )
 
 
 def _nac_state(nac: NAc) -> dict[str, str]:
