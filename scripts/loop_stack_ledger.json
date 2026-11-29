@@ -1,21 +1,5 @@
 [
   {
-    "file": "src/maxim/api.py",
-    "qualname": "run",
-    "count": 1,
-    "ref": "#1840",
-    "reason": "headless api.run, unmigrated (loop_stack_builder.md: api/cli migrate next); passes no enrichment pipeline or thought gate today, a gap its migration names",
-    "permanent": false
-  },
-  {
-    "file": "src/maxim/cli.py",
-    "qualname": "_main_impl",
-    "count": 1,
-    "ref": "#1840",
-    "reason": "the CLI agent, unmigrated (loop_stack_builder.md: api/cli migrate next)",
-    "permanent": false
-  },
-  {
     "file": "src/maxim/embodied_runtime/agentic_runtime.py",
     "qualname": "AgenticRuntimeMixin._start_agentic_runtime.<locals>._worker",
     "count": 1,

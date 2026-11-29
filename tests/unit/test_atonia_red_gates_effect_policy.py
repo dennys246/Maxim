@@ -956,6 +956,21 @@ def test_item3_auto_sense_checks_both_direct_calls(which: str) -> None:
 # ══ O1 / V10: the maxim.run seam ════════════════════════════════════════
 
 
+class _HubAgent:
+    """A fake ``MaximAgent`` with a REAL ``memory_hub`` that ``wire_memory_hub`` sets: ``run_loop_stack`` checks it
+    against the hub handed to the loop (#1840), so a spec'd ``MagicMock`` (which has no such attribute) cannot stand in."""
+
+    def __init__(self) -> None:
+        self.memory_hub: Any = None
+        self.robot: Any = None
+
+    def wire_robot(self, robot: Any) -> None:
+        self.robot = robot
+
+    def wire_memory_hub(self, memory_hub: Any) -> None:
+        self.memory_hub = memory_hub
+
+
 def _drive_maxim_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, learning: bool) -> SimpleNamespace:
     """Run the REAL ``maxim.run`` with its real ``build_tool_registry`` and executor build (``build_executor``, or
     ``AgentFactory.create_full_agent`` when ``learning``), the LLM, agent and loop mocked; return the executor the
@@ -966,16 +981,15 @@ def _drive_maxim_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, learnin
     loop_calls: list[dict[str, Any]] = []
     router = SimpleNamespace(n_ctx=8192, get_token_counter=lambda: None)
     worker = MagicMock(name="llm_worker")
+    worker.acting_coach = None  # LLMWorker's defaults: run_loop_stack reads both (#1840)
+    worker.is_embodied = False
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(api, "_validate_model", lambda model: None)
     monkeypatch.setattr(api, "_resolve_model", lambda model: model)
     monkeypatch.setattr(api, "configure", lambda **kwargs: None)
     monkeypatch.setattr("maxim.runtime.lane_backends.build_primary_router", lambda **_kw: (router, None))
     monkeypatch.setattr("maxim.agents.llm_worker.LLMWorker", lambda **kw: worker)
-    monkeypatch.setattr(
-        "maxim.agents.maxim_agent.MaximAgent",
-        lambda **kw: MagicMock(name="agent", spec=["wire_robot", "wire_memory_hub"]),
-    )
+    monkeypatch.setattr("maxim.agents.maxim_agent.MaximAgent", lambda **kw: _HubAgent())
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", lambda **kw: loop_calls.append(kw))
     home = tmp_path / "home"
     try:

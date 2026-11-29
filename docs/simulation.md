@@ -155,7 +155,7 @@ Key semantics:
 - `is_exhausted()` is `True` only for finite sources (scenarios, replays). Live sources always return `False`.
 - `capabilities` tells the pipeline which subsystems to activate (e.g., `{"vision", "cli"}`).
 
-To implement a new source, create a class satisfying this protocol and pass it as the `percept_source` parameter to `run_agentic_loop()`, together with `response_policy=` (required with a `percept_source`, #1185): the sim's `ResponsePolicy` (a `SimulationBridge`'s `bridge.response_policy`), or `None` when nothing should answer its gating prompts, with a comment saying why.
+To implement a new source, create a class satisfying this protocol and pass it as the `percept_source` parameter to `bootstrap.run_loop_stack()` (the one sanctioned caller of `run_agentic_loop()`, #1840), together with `response_policy=` (required with a `percept_source`, #1185): the sim's `ResponsePolicy` (a `SimulationBridge`'s `bridge.response_policy`), or `None` when nothing should answer its gating prompts, with a comment saying why.
 
 ## ConversationalSource
 
