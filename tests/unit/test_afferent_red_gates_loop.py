@@ -444,6 +444,8 @@ def drive_loop(
             extra["thought_gate"] = gate_obj
         if pipeline is not None:
             extra["bio_enrichment_pipeline"] = pipeline
+        # extras only ADD the components this pass wires: one the rig itself set would be silently overridden
+        assert all(rig.kwargs.get(k) is None for k in extra), sorted(k for k in extra if rig.kwargs.get(k) is not None)
         AL.run_agentic_loop(
             agent,
             FileSystemEnv(str(workspace)),

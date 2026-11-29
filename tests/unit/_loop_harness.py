@@ -45,6 +45,7 @@ import subprocess  # noqa: F401
 import sys
 import threading
 import types
+from unittest import mock
 import time
 import uuid
 from pathlib import Path
@@ -379,9 +380,7 @@ def minecraft_loop_kwargs(
     from maxim.simulation import minecraft_harness as MH
 
     got: list[dict[str, Any]] = []
-    real = AL.run_agentic_loop
-    AL.run_agentic_loop = lambda **kw: got.append(kw)  # type: ignore[assignment]
-    try:
+    with mock.patch.object(AL, "run_agentic_loop", lambda **kw: got.append(kw)):
         MH._run_minecraft_loop(
             aut,
             types.SimpleNamespace(memory_hub=aut.bio.memory_hub),  # run_loop_stack's hub check reads only this
@@ -389,15 +388,15 @@ def minecraft_loop_kwargs(
             None,
             None,
             None,
-            autonomy_controller=autonomy_controller or MH._harness_autonomy_controller(),
+            autonomy_controller=MH._harness_autonomy_controller()
+            if autonomy_controller is None
+            else autonomy_controller,
             max_steps=max_steps,
             stop_event=stop_event,
             target_hz=target_hz,
             substrate_telemetry=substrate_telemetry,
             substrate_policy=substrate_policy,
         )
-    finally:
-        AL.run_agentic_loop = real  # type: ignore[assignment]
     (kwargs,) = got
     return {k: v for k, v in kwargs.items() if k not in _LOOP_POSITIONALS}
 

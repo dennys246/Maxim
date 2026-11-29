@@ -89,7 +89,7 @@ identity, the things a site can silently lack:
 | parameter | why STACK |
 |---|---|
 | `agent`, `environment`, `state`, `memory`, `decision_engine`, `executor` | the loop's six positionals; every site builds its own |
-| `autonomy_controller` | the permission posture; the loop's default is PLANNING, which silently executes no body affordance (`minecraft_harness._loop_kwargs` comment, Exp 60) |
+| `autonomy_controller` | the permission posture; the loop's default is PLANNING, which silently executes no body affordance (`minecraft_harness._harness_autonomy_controller` docstring, Exp 60) |
 | `llm_worker` | `None` makes a substrate-only loop |
 | `hippocampus`, `memory_hub`, `pain_bus` | the memory session and pain learning; `None` silently loses both |
 | `bio_enrichment_pipeline`, `thought_gate` | `None` gates off the whole enrichment block and multi-cycle deliberation (the talk case) |
@@ -311,6 +311,7 @@ error.
 | a new wrapper `def my_loop(**kw)` | the stack moves into its callers | caught: the wrapper's load is a new, unlisted site |
 | a wrapper `def easy_loop(pain_bus=None, ...)` calling `run_loop_stack(pain_bus=pain_bus, ...)` | a default re-hides the omission | caught for a bare Name: a STACK value that is a defaulted parameter of any enclosing def is a finding (positional or keyword-only default, or a nested def's outer parameter); a parameter with no default is allowed |
 | the same default reached other than as a bare Name: local reassignment (`p = pain_bus; run_loop_stack(pain_bus=p)`), a dataclass or NamedTuple field default (`cfg.pain_bus`, the plausible accidental route), `kw.get("pain_bus")`, `pain_bus or None`, a walrus | the rule sees only a bare Name | **accepted blind spots** (delta round 1), named in the lint's docstring. The scope walk ignores non-parameter bindings, which fails closed: a defaulted parameter rebound before the call, a comprehension variable, or an inner def's local shadowing the parameter is still flagged; rename it |
+| a defaulted parameter of a CALLER (`def run_x(pain_bus=None): _helper(pain_bus=pain_bus)`, `_helper` calling `run_loop_stack(pain_bus=pain_bus)` with `pain_bus` required) | a default re-hides the omission one call up | **accepted blind spot** (PR 5 review): the rule reads enclosing defs, not callers. Its one instance is `run_minecraft_aut`'s `substrate_telemetry`/`substrate_policy`, optional per-run instruments whose `None` is the loop's own default |
 | `loop_setup.build_loop_run` | builds a run's setup outside the guarded names | **accepted blind spot**: running the loop still needs `_run_agentic_loop_body`, which is guarded |
 | a new caller of an allow-listed wrapper (`_run_scenario_turn` until PR 4 deleted it, `_loop_kwargs` until PR 5 replaced it; none remain) | the old entry stays | **accepted blind spot** until that wrapper migrates; its `reason` says so |
 | a line-keyed ledger | lines drift | not used: keyed by `file::qualname` |

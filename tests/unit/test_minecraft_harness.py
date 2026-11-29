@@ -29,21 +29,33 @@ from tests.policy_helpers import TEST_POLICY
 class TestLoopKwargsPins:
     @staticmethod
     def _recorded(tmp_path, monkeypatch, **run):
-        """What ``run_minecraft_aut`` hands the loop, recorded at ``agent_loop.run_agentic_loop`` (#1840)."""
+        """What ``run_minecraft_aut`` hands the loop, recorded at ``agent_loop.run_agentic_loop`` (#1840). Each bio
+        component is its own sentinel, so dropping one to ``None`` fails the identity pins (PR 5 review)."""
+        from maxim.agents import maxim_agent
         from maxim.runtime import agent_loop
 
         class _Stub:
             pass
+
+        class _Agent:  # the real wire_memory_hub calls into the hub; the pin needs only the hub it was handed
+            memory_hub = None
+
+            def __init__(self, **_: object) -> None:
+                pass
+
+            def wire_memory_hub(self, hub: object) -> None:
+                self.memory_hub = hub
 
         aut = _Stub()
         aut.agent_id = "pin"
         aut.executor = object()
         aut.percept_source = object()
         aut.bio = _Stub()
-        aut.bio.pain_bus = aut.bio.memory_hub = aut.bio.hippocampus = None
+        aut.bio.pain_bus, aut.bio.memory_hub, aut.bio.hippocampus = object(), object(), object()
         aut.bio.on_session_end = lambda: None
         aut.persistence_dir = str(tmp_path / "aut")
         calls: list[dict] = []
+        monkeypatch.setattr(maxim_agent, "MaximAgent", _Agent)
         monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda **kw: calls.append(kw))
         run_minecraft_aut(aut, max_steps=5, target_hz=2.0, **run)
         (kwargs,) = calls
@@ -89,6 +101,8 @@ class TestLoopKwargsPins:
         }
         positionals = {"agent", "environment", "state", "memory", "decision_engine", "executor"}
         assert kwargs["executor"] is aut.executor and kwargs["percept_source"] is aut.percept_source
+        assert kwargs["pain_bus"] is aut.bio.pain_bus and kwargs["hippocampus"] is aut.bio.hippocampus
+        assert kwargs["memory_hub"] is aut.bio.memory_hub and kwargs["agent"].memory_hub is aut.bio.memory_hub
         assert kwargs["response_policy"] is None and kwargs["max_steps"] == 5 and kwargs["target_hz"] == 2.0
         _assert_rest_is_default(kwargs, harness | positionals)
 
