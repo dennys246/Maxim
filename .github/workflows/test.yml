@@ -1312,7 +1312,7 @@ jobs:
           # Allow list:
           #   - agents/llm_agent.py: grandfathered — LLMAgent is a
           #     pre-router standalone llama.cpp agent still wired into
-          #     simulation_generator/interactive. Migrating it onto the
+          #     simulation_generator. Migrating it onto the
           #     router is tracked follow-up work, not a drive-by change.
           #   - agents/exec_agent.py: line-scoped to the PROPOSED_GOAL_TOOL
           #     constant import only (a future backend-class import in the

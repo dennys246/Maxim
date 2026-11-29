@@ -105,28 +105,6 @@ _generator_agent = None
 _generator_profile = None
 
 
-def warm_generator(llm_profile: str | None = None) -> None:
-    """Pre-load the scenario generator LLM.
-
-    Call during startup to avoid cold-load latency on first generation.
-    """
-    global _generator_agent, _generator_profile
-    from maxim.agents.llm_agent import LLMAgent
-
-    if _generator_agent is None or _generator_profile != llm_profile:
-        logger.info("Pre-loading simulation generator LLM (profile=%s)...", llm_profile)
-        _generator_agent = LLMAgent(
-            profile=llm_profile,
-            system_prompt=SYSTEM_PROMPT,
-            temperature=0.1,
-            max_tokens=4096,
-        )
-        _generator_profile = llm_profile
-        # Trigger lazy model load
-        _generator_agent._get_backend()
-        logger.info("Simulation generator LLM ready")
-
-
 def generate_scenario(
     description: str,
     output_path: Path | None = None,

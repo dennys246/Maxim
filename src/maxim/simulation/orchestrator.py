@@ -176,9 +176,8 @@ def _prepare_sim_workspace(stamp: str | None = None) -> tuple[Path, Path, str]:
     - ``log_path`` — ``<sim_workspace>/sim_agent_<stamp>.jsonl`` for
       ``enable_sim_logging``.
 
-    Resolved through :func:`maxim.utils.paths.resolve_user_state` — the same
-    precedent as ``interactive.py``'s sandbox dir — so ``MAXIM_DATA_HOME`` is
-    honoured. This used to be ``Path("data") / "sim_sandbox"`` relative to
+    Resolved through :func:`maxim.utils.paths.resolve_user_state`, so
+    ``MAXIM_DATA_HOME`` is honoured. This used to be ``Path("data") / "sim_sandbox"`` relative to
     the CWD, which a hosted sandbox with a read-only root and only the data
     home writable cannot serve. Extracted from ``start_simulation_mode`` so
     the mkdir is testable without booting a simulation.
