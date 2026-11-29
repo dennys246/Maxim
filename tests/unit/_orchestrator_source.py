@@ -141,6 +141,10 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("orchestrator.py", "_display_status_counts"),
     ("orchestrator.py", "_aut_percept_source_for"),
     ("orchestrator.py", "_record_liveness_abort"),
+    # #863 step 2 (#1838, rule T): the SEM discovery trace and the unwrapped SEM_TRACE emit (P1 and P2b; both move
+    # with build_aut / wire_aut_late to sim_aut_build.py, docs/plans/orchestrator_simrun_approach.md §5)
+    ("orchestrator.py", "_trace_sem_tools"),
+    ("orchestrator.py", "_sem_trace"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -196,6 +200,14 @@ NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
     ("tools.py", "_action_summary"): (
         "#1261: the narrator-facing per-action summary, factored out of SendMessageTool, ExtendSimulationTool and "
         "SpawnSubSimulationTool (three identical copies) to add the utterance; not orchestrator run code"
+    ),
+    ("tools.py", "_aut_error_text"): (
+        "#1843 (#863's fail-loud loop): a dead sub-AUT's exception, reduced and cut for the narrator, shared by "
+        "SpawnSubSimulationTool's sub-report and ExtendSimulationTool's output; tool output, not orchestrator run code"
+    ),
+    ("report.py", "_prompt_guards"): (
+        "#1749: the run's fail-closed counts (refused prompt-cache splits, stray frame markers, untyped backend "
+        "errors) summed over its routers for _run_costs; report assembly, not orchestrator run code"
     ),
     ("report.py", "_offline_stamp"): (
         "#1315 item 10b (owner decision V27): an offline run's provenance lists its refusals and degraded "

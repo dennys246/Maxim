@@ -3,8 +3,8 @@
   "band": 1.0,
   "min_package_statements": 200,
   "overall": {
-    "percent": 75.6,
-    "missing": 25351
+    "percent": 76.6,
+    "missing": 24653
   },
   "packages": {
     "maxim/<root>": {
@@ -60,8 +60,8 @@
       "missing": 460
     },
     "maxim/embodied_runtime": {
-      "percent": 56.8,
-      "missing": 1416
+      "percent": 57.9,
+      "missing": 1368
     },
     "maxim/embodiment": {
       "percent": 84.7,
@@ -72,8 +72,8 @@
       "missing": 96
     },
     "maxim/hardware": {
-      "percent": 87.4,
-      "missing": 329
+      "percent": 88.6,
+      "missing": 322
     },
     "maxim/harm": {
       "percent": 40.2,
@@ -144,8 +144,8 @@
       "missing": 54
     },
     "maxim/runtime": {
-      "percent": 82.4,
-      "missing": 2664
+      "percent": 82.8,
+      "missing": 2607
     },
     "maxim/salience": {
       "percent": 71.0,
@@ -156,8 +156,8 @@
       "missing": 292
     },
     "maxim/simulation": {
-      "percent": 79.3,
-      "missing": 2258
+      "percent": 81.9,
+      "missing": 1951
     },
     "maxim/spatial": {
       "percent": 40.1,
@@ -186,12 +186,12 @@
       "missing": 0
     },
     "src/maxim/models/language/router.py": {
-      "percent": 81.8,
-      "missing": 204
+      "percent": 83.0,
+      "missing": 195
     },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 76.8,
-      "missing": 241
+      "percent": 78.3,
+      "missing": 229
     },
     "src/maxim/simulation/sim_teardown.py": {
       "percent": 88.7,

@@ -607,6 +607,7 @@ def test_the_router_split_keeps_one_clean_delimiter() -> None:
     assert _split_prompt_segments("=== Available Tools ===\n- respond\x1edyn") == (
         "=== Available Tools ===\n- respond",
         "dyn",
+        False,
     )
 
 

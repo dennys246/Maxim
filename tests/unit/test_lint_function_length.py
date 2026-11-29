@@ -785,6 +785,21 @@ def test_t_a_deleted_pinned_function_does_not_judge_unrelated_new_code(tmp_path,
     assert run(root, capsys)[0] == 0
 
 
+def test_t_deleting_a_whole_pinned_file_with_its_entry_passes(tmp_path, monkeypatch, capsys):
+    """#1840 PR 4: the touch rule's new-def scan read every changed file at HEAD, so a branch deleting a file crashed
+    the lint (FileNotFoundError) instead of judging it; a deleted file has no HEAD defs to judge."""
+    root = make_repo(
+        tmp_path,
+        monkeypatch,
+        {"src/maxim/a.py": fn("big", 210) + "\n\n" + fn("small", 10), "src/maxim/b.py": fn("other", 10)},
+        baseline({A: 210}),
+    )
+    (root / "src/maxim/a.py").unlink()
+    _write(root, "src/maxim/b.py", fn("other", 10, tag="q"))  # an edited survivor is still scanned
+    head(root, None, {})
+    assert run(root, capsys)[0] == 0
+
+
 def test_t_a_rename_into_a_name_that_existed_at_base_is_followed(tmp_path, monkeypatch, capsys):
     """Delta review SHOULD-FIX 1: the successor may take a qualname its file already had, if that def changed."""
     root = make_repo(
