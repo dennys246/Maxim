@@ -1993,6 +1993,108 @@ def _cleanup_sim_sandbox(args: Any) -> None:
             print(f"  Warning: failed to clean sandbox: {e}")
 
 
+def _run_cli_agentic_loop(
+    args: Any,
+    *,
+    agent: Any,
+    environment: Any,
+    state: Any,
+    memory: Any,
+    decision_engine: Any,
+    executor: Any,
+    autonomy_controller: Any,
+    llm_worker: Any,
+    hippocampus: Any,
+    memory_hub: Any,
+    pain_bus: Any,
+    nac: Any,
+    bio_enrichment_pipeline: Any,
+    thought_gate: Any,
+    evaluators: Any,
+    max_steps: int,
+    run_id: str,
+    embodiment_ref: Any,
+) -> int:
+    """The CLI agent's loop, through ``bootstrap.run_loop_stack`` (#1840), then a ``--sim`` scenario's verdict; returns
+    the exit code. Moved out of ``_main_impl`` (rule T), which builds every component; this states the full stack, the
+    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends."""
+    from maxim.runtime.bootstrap import run_loop_stack
+
+    # Check for simulation mode — wire percept_source and action_sink
+    sim_source = getattr(args, "_sim_source", None)
+    sim_sink = getattr(args, "_sim_sink", None)
+
+    # In sim mode, reuse the bio-stack's PainBus for headless
+    # pain routing.  Pre-F2 this built a SECOND PainBus on
+    # the same hippocampus/nac — review fix (Arch #1) caught
+    # the double-subscription.  The bio-stack already has
+    # hippocampus + nac subscribers wired.
+    if sim_source is not None:
+        _reuse_bio_pain_bus_for_sim(args, pain_bus=pain_bus, hippocampus=hippocampus, nac=nac)
+
+    try:
+        run_loop_stack(
+            agent=agent,
+            environment=environment,
+            state=state,
+            memory=memory,
+            decision_engine=decision_engine,
+            executor=executor,
+            autonomy_controller=autonomy_controller,
+            llm_worker=llm_worker,
+            hippocampus=hippocampus,
+            memory_hub=memory_hub,
+            pain_bus=getattr(args, "_sim_pain_bus", None) or pain_bus,
+            bio_enrichment_pipeline=bio_enrichment_pipeline,
+            thought_gate=thought_gate,
+            default_network=None,  # the CLI agent has no reactive behaviours
+            imagination_trigger=None,
+            evaluators=evaluators,
+            protocol_registry=None,
+            sim_adapter=None,
+            aut_mode="llm-primary",
+            substrate_telemetry=None,
+            substrate_policy=None,
+            substrate_action_gate=None,
+            percept_source=sim_source,
+            action_sink=sim_sink,
+            response_policy=None,  # a scripted scenario has no response policy: it answers no prompt
+            state_home=getattr(args, "_sim_tmpdir", None),  # a --sim run's state goes with its sandbox
+            consolidation=None,  # the loop's default session-end
+            # _cli_agentic_llm_worker sets the coach and embodiment on the worker exactly when --embodiment is given
+            # (and the run is not a --sim): both stated here from the same embodiment_ref. Without it the statement is
+            # "no coach", a real check; with it the coach object is the one that helper built, so only that case reads
+            # it back from the worker.
+            acting_coach=llm_worker.acting_coach if llm_worker is not None and embodiment_ref is not None else None,
+            is_embodied=llm_worker is not None and embodiment_ref is not None,
+            max_steps=max_steps,
+            run_id=run_id,
+            stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
+        )
+    finally:
+        if llm_worker:
+            llm_worker.stop()
+
+    # If simulation mode, validate expectations and report
+    if sim_source is not None and sim_sink is not None:
+        passed = _report_scenario_validation(
+            args, sim_source, sim_sink, nac=nac, memory_hub=memory_hub, executor=executor
+        )
+
+        # Save sim log and disable logging
+        from maxim.simulation.sim_logger import disable_sim_logging
+
+        saved_log = disable_sim_logging()
+        if saved_log:
+            print(f"  Simulation log saved: {saved_log}")
+
+        _cleanup_sim_sandbox(args)  # Clean up simulation sandbox (but preserve the log)
+
+        return 0 if passed else 1
+
+    return 0
+
+
 def _main_impl(argv: Sequence[str] | None = None) -> int:
     """Original ``main`` body.  Wrapped by :func:`main` for typed-error surfacing."""
     # Detect Blackwell GPU and apply GStreamer guards BEFORE any CUDA-touching
@@ -2629,10 +2731,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
             # (all_results / any_failed removed — unused; batch scenario
             # result aggregation is handled by ScenarioRunner directly)
 
-            from maxim.simulation.sim_logger import (
-                enable_sim_logging,
-                disable_sim_logging,
-            )
+            from maxim.simulation.sim_logger import enable_sim_logging
 
             sim_log_path = str(sim_workspace / f"sim_log_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
             enable_sim_logging(log_path=sim_log_path, debug=_sim_debug)
@@ -2650,7 +2749,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
                 args._sim_source = source
                 args._sim_sink = sink
-                args._sim_scenario_file = scenario_file
                 args._sim_tmpdir = sim_tmpdir
                 break  # Process one scenario, let the main loop handle it
 
@@ -2738,7 +2836,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     build_state,
                     build_tool_registry,
                 )
-                from maxim.runtime.agent_loop import run_agentic_loop
                 from maxim.utils.structured_logging import configure_agentic_verbosity
 
                 # Agentic console output is ON by default (unless --no-agentic-console).
@@ -2977,65 +3074,29 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                         if llm_worker:
                             llm_worker.stop()
 
-                # Check for simulation mode — wire percept_source and action_sink
-                sim_source = getattr(args, "_sim_source", None)
-                sim_sink = getattr(args, "_sim_sink", None)
-
-                # In sim mode, reuse the bio-stack's PainBus for headless
-                # pain routing.  Pre-F2 this built a SECOND PainBus on
-                # the same hippocampus/nac — review fix (Arch #1) caught
-                # the double-subscription.  The bio-stack already has
-                # hippocampus + nac subscribers wired.
-                if sim_source is not None:
-                    _reuse_bio_pain_bus_for_sim(
-                        args, pain_bus=_cli_pain_bus, hippocampus=_cli_hippocampus, nac=_cli_nac
-                    )
-
-                try:
-                    run_agentic_loop(
-                        agentic_agent,
-                        env,
-                        state,
-                        memory,
-                        decision_engine,
-                        executor,
-                        autonomy_controller=autonomy_controller,
-                        llm_worker=llm_worker,
-                        hippocampus=_cli_hippocampus,
-                        memory_hub=_cli_memory_hub,
-                        evaluators=evaluators,
-                        max_steps=epochs_value,
-                        run_id=run_id,
-                        percept_source=sim_source,
-                        response_policy=None,  # a scripted scenario has no response policy: it answers no prompt
-                        action_sink=sim_sink,
-                        pain_bus=getattr(args, "_sim_pain_bus", None) or _cli_pain_bus,
-                        bio_enrichment_pipeline=_cli_bio_enrichment,
-                        thought_gate=_cli_thought_gate,
-                        stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
-                        state_home=getattr(args, "_sim_tmpdir", None),  # a --sim run's state goes with its sandbox
-                    )
-                finally:
-                    if llm_worker:
-                        llm_worker.stop()
-
-                # If simulation mode, validate expectations and report
-                if sim_source is not None and sim_sink is not None:
-                    scenario_file = getattr(args, "_sim_scenario_file", None)
-                    passed = _report_scenario_validation(
-                        args, sim_source, sim_sink, nac=_cli_nac, memory_hub=_cli_memory_hub, executor=executor
-                    )
-
-                    # Save sim log and disable logging
-                    saved_log = disable_sim_logging()
-                    if saved_log:
-                        print(f"  Simulation log saved: {saved_log}")
-
-                    _cleanup_sim_sandbox(args)  # Clean up simulation sandbox (but preserve the log)
-
-                    return 0 if passed else 1
-
-                return 0
+                # The loop, through the one sanctioned caller (bootstrap.run_loop_stack, #1840), then a --sim
+                # scenario's verdict: moved out of _main_impl (rule T).
+                return _run_cli_agentic_loop(
+                    args,
+                    agent=agentic_agent,
+                    environment=env,
+                    state=state,
+                    memory=memory,
+                    decision_engine=decision_engine,
+                    executor=executor,
+                    autonomy_controller=autonomy_controller,
+                    llm_worker=llm_worker,
+                    hippocampus=_cli_hippocampus,
+                    memory_hub=_cli_memory_hub,
+                    pain_bus=_cli_pain_bus,
+                    nac=_cli_nac,
+                    bio_enrichment_pipeline=_cli_bio_enrichment,
+                    thought_gate=_cli_thought_gate,
+                    evaluators=evaluators,
+                    max_steps=epochs_value,
+                    run_id=run_id,
+                    embodiment_ref=_embodiment_ref,
+                )
 
             # ── Server mode: LLM server + proxy, no agent loop ──────────
             if mode == "server":

@@ -183,6 +183,9 @@ class _RunTestWorker:
         self.kwargs = kwargs
         self.started = False
         self.stopped = False
+        # LLMWorker's own defaults: run_loop_stack reads both (#1840)
+        self.acting_coach = None
+        self.is_embodied = False
         self.__class__.instances.append(self)
 
     def start(self):
@@ -198,10 +201,14 @@ class _RunTestAgent:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.goal = SimpleNamespace(robot=None)
+        self.memory_hub = None  # a real attribute: run_loop_stack checks it against the loop's hub (#1840)
         self.__class__.instances.append(self)
 
     def wire_robot(self, robot):
         self.goal.robot = robot
+
+    def wire_memory_hub(self, memory_hub):
+        self.memory_hub = memory_hub
 
 
 @pytest.fixture
