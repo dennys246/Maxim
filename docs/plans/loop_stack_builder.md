@@ -32,7 +32,7 @@ raise; that entry point just becomes less capable than its siblings (the `build_
 | site (file::qualname) | AgentInstance | hub wired (where) | enrich · gate | hippo · hub · pain | DN | imagin. | coach · embodied | percept · sink · policy | evaluators | state_home | protocol_reg | aut_mode | sim_adapter | run_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `console/handle.py::MaximHandle._launch_talk_loop.<locals>._worker` | ✓ | before the thread, if hub | ✓ ✓ | ✓ ✓ ✓ | — | — | — · — | bridge ✓ ✓ ✓ | — | — | — | default | — | — |
-| `api.py::run` | only if learning (`_build_run_executor`) | before, if hub | **— —** | ✓ ✓ ✓ (None without instance) | — | — | — · — | — | ✓ | ✓ | — | default | — | — |
+| `api.py::run` | only if learning (`_build_run_executor`) | before, if hub | ✓ ✓ only if learning (#1844; was **— —**) | ✓ ✓ ✓ (None without instance) | — | — | — · — | — | ✓ | ✓ | — | default | — | — |
 | `cli.py::_main_impl` | ✓ | before, if hub (`cli.py:2852`) | ✓ ✓ | ✓ ✓ ✓ (a sim's `_sim_pain_bus` overrides, `cli.py:3001`) | — | — | ✓ ✓ only when `embodiment_ref` (`cli.py:318`) | sim ✓ ✓ None | ✓ | sim tmpdir | — | default | — | ✓ |
 | `embodied_runtime/agentic_runtime.py::AgenticRuntimeMixin._start_agentic_runtime.<locals>._worker` | **none** (own `build_bio_stack`) | at bio build (`:473`) | **— —** | ✓ ✓ **—** | ✓ | — | — · ✓ when the executor has a body (`:928`) | — | ✓ | — | ✓ | ✓ | ✓ (DoA) | ✓ |
 | `simulation/interactive.py::_run_scenario_turn` | caller's | caller's | via `**kwargs` | via `**kwargs` | ? | ? | ? | ✓ ✓ None | ? | ✓ | ? | ? | — | ✓ |

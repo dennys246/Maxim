@@ -1,1 +1,2 @@
-`maxim.run(learning=True)` now hands the loop its bio stack's enrichment pipeline and thought gate, as talk and the CLI do, so a headless learning run recalls memories into its prompt and gets PFC deliberation (#1844). `learning=False` is unchanged.
+- **`maxim.run(learning=True)` now recalls memories into its prompt** (#1844): the loop is handed the bio stack's
+  enrichment pipeline and thought gate, as talk and the CLI already are. `learning=False` is unchanged.

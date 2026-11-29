@@ -816,6 +816,8 @@ def run(
     _headless_hippocampus = None
     _headless_memory_hub = None
     _headless_pain_bus = None
+    _headless_enrichment = None
+    _headless_thought_gate = None
     stop_event = threading.Event()
 
     if not _RUN_LOCK.acquire(blocking=False):
@@ -882,9 +884,11 @@ def run(
             _headless_hippocampus = _api_instance.hippocampus
             _headless_memory_hub = _api_instance.memory_hub
             _headless_pain_bus = _api_instance.pain_bus
+            # with_bio_stack=True always builds the bio stack: a renamed field raises here, never a silent None
+            _headless_enrichment = _api_instance.bio_stack.bio_enrichment_pipeline
+            _headless_thought_gate = _api_instance.bio_stack.thought_gate
             if _headless_memory_hub is not None:
                 agent.wire_memory_hub(_headless_memory_hub)
-        _api_bio_stack = getattr(_api_instance, "bio_stack", None)
 
         evaluators = build_evaluators()
 
@@ -899,7 +903,7 @@ def run(
             state.data["pending_cli_input"] = goal
 
         # The one sanctioned loop caller (#1840): every subsystem run() leaves out is stated None, each the loop's own
-        # default, so this call's component set is unchanged (docs/plans/loop_stack_builder.md).
+        # default (docs/plans/loop_stack_builder.md); #1844 added the bio stack's memory-read path when learning.
         run_loop_stack(
             agent=agent,
             environment=env,
@@ -914,8 +918,8 @@ def run(
             pain_bus=_headless_pain_bus,
             # The memory-read path, as talk and the cli take it (#1844; the gap #438 closed for talk): the loop gates
             # its whole enrichment block on these two. learning=False builds no bio-stack, so both stay None.
-            bio_enrichment_pipeline=getattr(_api_bio_stack, "bio_enrichment_pipeline", None),
-            thought_gate=getattr(_api_bio_stack, "thought_gate", None),
+            bio_enrichment_pipeline=_headless_enrichment,
+            thought_gate=_headless_thought_gate,
             default_network=None,  # headless: no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
