@@ -431,7 +431,6 @@ def _state_home_args(rel: str) -> list[str | None]:
         ("cli.py", ["getattr(args, '_sim_tmpdir', None)"]),
         ("simulation/orchestrator.py", ["sim_tmpdir", "sim_tmpdir"]),  # the AUT, then the narrator
         ("simulation/tools.py", ["self._sim_tmpdir"]),  # the sub-AUT: its parent sim's sandbox
-        ("simulation/interactive.py", ["run_tmpdir"]),
         # the data home (minecraft_harness passes it through _loop_kwargs, pinned in test_minecraft_harness)
         # talk states it explicitly since it calls run_loop_stack (loop_stack_builder.md PR 1): still the data home
         ("console/handle.py", ["None"]),
