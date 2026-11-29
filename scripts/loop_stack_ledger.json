@@ -1,13 +1,5 @@
 [
   {
-    "file": "src/maxim/simulation/minecraft_harness.py",
-    "qualname": "run_minecraft_aut",
-    "count": 1,
-    "ref": "#1840",
-    "reason": "the Minecraft AUT, unmigrated; its _loop_kwargs dict must be expanded into explicit keywords when it migrates",
-    "permanent": false
-  },
-  {
     "file": "src/maxim/simulation/orchestrator.py",
     "qualname": "start_simulation_mode",
     "count": 1,

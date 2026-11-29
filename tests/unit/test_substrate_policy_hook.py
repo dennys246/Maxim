@@ -191,20 +191,17 @@ def test_a_policy_drives_the_harness_loop_to_the_executor(aut):
     assert any(str(t).endswith("escape_water") for t in executed), executed
 
 
-def test_harness_kwargs_carry_the_policy_only_when_given(aut):
+def test_harness_loop_gets_the_policy_as_given(aut):
+    """``substrate_policy`` reaches the loop as given, and the loop's own default (``None``) when not (#1840: the
+    harness states it at its one loop call; before, the key was left out, which the loop read as ``None``)."""
     import threading as _t
 
-    from maxim.simulation.minecraft_harness import _loop_kwargs
+    from tests.unit._loop_harness import minecraft_loop_kwargs
 
-    base = _loop_kwargs(aut, max_steps=1, stop_event=_t.Event(), target_hz=4.0)
-    assert "substrate_policy" not in base
+    assert minecraft_loop_kwargs(aut, max_steps=1, stop_event=_t.Event(), target_hz=4.0)["substrate_policy"] is None
     policy = _Policy()
-    assert (
-        _loop_kwargs(aut, max_steps=1, stop_event=_t.Event(), target_hz=4.0, substrate_policy=policy)[
-            "substrate_policy"
-        ]
-        is policy
-    )
+    got = minecraft_loop_kwargs(aut, max_steps=1, stop_event=_t.Event(), target_hz=4.0, substrate_policy=policy)
+    assert got["substrate_policy"] is policy
 
 
 @pytest.mark.parametrize("pick_extra", [{}, {"confidence": None}])
