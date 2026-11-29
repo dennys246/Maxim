@@ -54,6 +54,7 @@ from maxim.runtime.tool_dispatch import (
     book_hard_rejection,
     book_machine_refusal,
     book_refusal,
+    capped_execute_and_learn,
     execute_and_learn,
 )
 from maxim.utils.logging import log_swallowed_exception
@@ -409,13 +410,15 @@ def _bind_execute_and_learn(
     nac: Any,
     memory_hub_enabled: bool,
     tool_overlay: Mapping[str, Mapping[str, Any]],
+    aut_mode: str,
 ) -> Callable[..., ExecutionOutcome]:
     """The run's ``tool_dispatch.execute_and_learn`` with every per-run argument bound, like ``rec_outcome``
     (#1133). The loop's own handles are read off ``ctrl``, which holds the same objects the loop does for
     the whole run (the setup built it from them). ``memory_hub`` is ``None`` when the hub's session did
     not start: that is how the function knows to skip the plan outcome. ``tool_overlay`` is the run's own tool
-    descriptions (``LoopRun.tool_overlay``, #1260), bound as ``overlay``."""
-    return functools.partial(
+    descriptions (``LoopRun.tool_overlay``, #1260), bound as ``overlay``. Wrapped in
+    ``tool_dispatch.capped_execute_and_learn`` (#1549), so every caller's gate-refusal follow-up is capped."""
+    learn = functools.partial(
         execute_and_learn,
         agent=ctrl.agent,
         agent_name=agent_name,
@@ -438,6 +441,7 @@ def _bind_execute_and_learn(
         run_id=ctrl.run_id,
         overlay=tool_overlay,
     )
+    return functools.partial(capped_execute_and_learn, learn, ctrl=ctrl, aut_mode=aut_mode)
 
 
 def _bind_book_refusal(
@@ -665,6 +669,7 @@ def build_loop_run(
         nac=_loop_nac,
         memory_hub_enabled=memory_hub_enabled,
         tool_overlay=_tool_overlay,
+        aut_mode=aut_mode,
     )
     _book_refusal = _bind_book_refusal(ctrl, agent_id=_loop_agent_id, rec_outcome=_rec_outcome, nac=_loop_nac)
     _book_machine_refusal = _bind_book_machine_refusal(ctrl, agent_id=_loop_agent_id, rec_outcome=_rec_outcome)

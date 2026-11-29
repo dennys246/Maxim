@@ -209,10 +209,12 @@ def test_execute_and_learn_is_bound_to_the_runs_own_handles(monkeypatch, tmp_pat
     arguments are left for the caller."""
     import inspect
 
-    from maxim.runtime.tool_dispatch import execute_and_learn
+    from maxim.runtime.tool_dispatch import capped_execute_and_learn, execute_and_learn
 
     run = _build(monkeypatch, tmp_path)
-    bound = run.execute_and_learn
+    capped = run.execute_and_learn  # the gate-refusal cap wraps the binding (#1549), on the run's own controller
+    assert capped.func is capped_execute_and_learn and capped.keywords["ctrl"] is run.ctrl
+    (bound,) = capped.args
     assert bound.func is execute_and_learn
     kw = bound.keywords
     for name, value in {
@@ -244,7 +246,7 @@ def test_execute_and_learn_gets_the_hub_only_when_its_session_started(monkeypatc
     ticket = SimpleNamespace(generation=1, start_stats={}) if has_ticket else None
     session = BioSession(memory_hub=hub, hippocampus=None, ticket=ticket)
     run = _build(monkeypatch, tmp_path, memory_hub=hub, session=session)
-    assert run.execute_and_learn.keywords["memory_hub"] is (hub if has_ticket else None)
+    assert run.execute_and_learn.args[0].keywords["memory_hub"] is (hub if has_ticket else None)  # inside the cap
 
 
 def test_book_refusal_is_bound_to_the_runs_own_handles(monkeypatch, tmp_path):
@@ -308,7 +310,7 @@ def test_both_bindings_carry_the_runs_real_nac_worker_and_outcome_window(monkeyp
     nac, worker = object(), SimpleNamespace(name="worker")
     run = _build(monkeypatch, tmp_path, memory_hub=_Hub([], nac=nac), llm_worker=worker)
     assert run.nac is nac
-    for bound in (run.execute_and_learn, run.book_refusal):
+    for bound in (run.execute_and_learn.args[0], run.book_refusal):  # the binding inside the cap (#1549)
         kw = bound.keywords
         assert kw["nac"] is nac, bound.func.__name__
         assert kw["llm_worker"] is worker, bound.func.__name__
