@@ -197,6 +197,34 @@ def _migrate_legacy_hippocampus_file(p: Path | None) -> None:
                 logger.warning("Failed to migrate hippocampus persistence: %s", e)
 
 
+def _build_pfc_pair(
+    *, ec: Any, nac: Any, hippocampus: Any, atl: Any, memory_hub: Any, agent_id: str
+) -> tuple[Any, Any]:
+    """:func:`build_bio_stack`'s step 4e: the ThoughtGate and the BioEnrichmentPipeline, returned in that order.
+
+    Non-optional when bio-stack is active. ThoughtGate gates on novelty × salience × energy. BioEnrichmentPipeline
+    enriches text via hippocampus, NAc, ATL, EC. Both depend only on systems already constructed (no try/except:
+    failure propagates). Owner 2026-11-29 (#1844 review): this used to log a WARNING and leave both None, so a
+    learning run silently lost its recall path; the docstring was the contract, now the code keeps it."""
+    from maxim.integration.bio_enrichment import BioEnrichmentPipeline
+    from maxim.runtime.gating import TextSalienceScorer
+    from maxim.runtime.thought_gate import ThoughtGate
+
+    text_scorer = TextSalienceScorer(ec=ec, nac=nac)
+    bio_enrichment_pipeline = BioEnrichmentPipeline(
+        scorer=text_scorer,
+        hippocampus=hippocampus,
+        nac=nac,
+        atl=atl,
+        ec=ec,
+        encoder=getattr(memory_hub, "_encoder", None),
+        trace_agent_id=agent_id,  # logging only: the trace says whose recall it was (Exp 63)
+    )
+    thought_gate = ThoughtGate(scorer=text_scorer)
+    logger.info("ThoughtGate + BioEnrichmentPipeline constructed in bio-stack")
+    return thought_gate, bio_enrichment_pipeline
+
+
 def build_bio_stack(
     *,
     persistence_dir: Path | str | None = None,
@@ -605,32 +633,10 @@ def build_bio_stack(
 
     reaction_bus.subscribe_all(_distribute_reward_from_reaction)
 
-    # -- Step 4e: ThoughtGate + BioEnrichmentPipeline -----------------------
-    # Non-optional when bio-stack is active.  ThoughtGate gates on
-    # novelty × salience × energy.  BioEnrichmentPipeline enriches text
-    # via hippocampus, NAc, ATL, EC.  Both depend only on systems already
-    # constructed above (no try/except — failure propagates).
-    thought_gate = None
-    bio_enrichment_pipeline = None
-    try:
-        from maxim.integration.bio_enrichment import BioEnrichmentPipeline
-        from maxim.runtime.gating import TextSalienceScorer
-        from maxim.runtime.thought_gate import ThoughtGate
-
-        _text_scorer = TextSalienceScorer(ec=ec, nac=nac)
-        bio_enrichment_pipeline = BioEnrichmentPipeline(
-            scorer=_text_scorer,
-            hippocampus=hippocampus,
-            nac=nac,
-            atl=atl,
-            ec=ec,
-            encoder=getattr(memory_hub, "_encoder", None),
-            trace_agent_id=agent_id,  # logging only: the trace says whose recall it was (Exp 63)
-        )
-        thought_gate = ThoughtGate(scorer=_text_scorer)
-        logger.info("ThoughtGate + BioEnrichmentPipeline constructed in bio-stack")
-    except Exception as e:
-        logger.warning("ThoughtGate/BioEnrichmentPipeline construction failed: %s", e)
+    # -- Step 4e: ThoughtGate + BioEnrichmentPipeline (_build_pfc_pair) -----
+    thought_gate, bio_enrichment_pipeline = _build_pfc_pair(
+        ec=ec, nac=nac, hippocampus=hippocampus, atl=atl, memory_hub=memory_hub, agent_id=agent_id
+    )
 
     # -- Step 5: DefaultNetwork (optional) ---------------------------------
     default_network = None

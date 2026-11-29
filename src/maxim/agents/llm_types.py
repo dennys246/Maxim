@@ -206,9 +206,9 @@ class LLMRequest:
     # (LLMWorker) at construction; consumers (prompt_builder) read it.
     is_embodied: bool = field(default=False, compare=False)
 
-    # Whether the loop that submitted this request can DELIBERATE: continue a ``ready_to_act: false`` answer with
-    # another enrichment cycle (#1052). Set by the planning loop from "has a bio-enrichment pipeline" (owner
-    # decision 2026-10-02: per loop). False: the prompt neither offers "keep thinking" nor carries the PFC
+    # Whether this turn of the loop that submitted the request can DELIBERATE: continue a ``ready_to_act: false``
+    # answer with another enrichment cycle (#1052). Set by the planning loop from "has a bio-enrichment pipeline and
+    # this turn's PFC gate passed" (per loop 2026-10-02, per turn since #1054, owner 2026-11-29). False: the prompt neither offers "keep thinking" nor carries the PFC
     # preamble, since such an answer could only be dropped as a planning failure (the sim narrator). None (any
     # other caller): today's behaviour.
     deliberation_available: bool | None = field(default=None, compare=False)

@@ -126,7 +126,7 @@
     {
       "file": "src/maxim/runtime/bio_stack.py",
       "qualname": "build_bio_stack",
-      "lines": 475
+      "lines": 453
     },
     {
       "file": "src/maxim/runtime/bootstrap.py",
@@ -421,7 +421,8 @@
     "slice 8 re-merged onto #1835 (#1743, 2026-11-27): _run_agentic_loop_body 1072 -> 936, the same 136 lines slice 8 moved out on its own base (1078 -> 942).",
     "#1801 (2026-11-25, rule T, no exemption): record_outcome 385 -> 381: its agent_id guard moved to tool_dispatch._require_agent_id, paying for the URL reduction of error at its top and before the NAc summary cut.",
     "#1601 (2026-11-27, rule T, no exemption): _main_impl 1098 -> 1094: its profiles.yml check and the new llm.json routing check moved together to cli._require_valid_model_config, paying for the llm.json check added beside it.",
-    "#1549 (2026-11-28, rule T, no exemption): record_outcome 381 -> 376: the recent-outcome stamp (untrusted_output and the new refused flag) moves into tool_dispatch._append_recent_outcome, and the learning valence's if/elif/else into tool_dispatch._learn_valence, paying for the refused stamp the refusal-chain test reads."
+    "#1549 (2026-11-28, rule T, no exemption): record_outcome 381 -> 376: the recent-outcome stamp (untrusted_output and the new refused flag) moves into tool_dispatch._append_recent_outcome, and the learning valence's if/elif/else into tool_dispatch._learn_valence, paying for the refused stamp the refusal-chain test reads.",
+    "bio_stack.py::build_bio_stack tightened 475 -> 453 on 2026-11-29 (#1844 review fold, owner decision, rule T, no exemption): step 4e's ThoughtGate + BioEnrichmentPipeline build moved to bio_stack._build_pfc_pair, paying for dropping its try/except (a failed build now raises instead of a WARNING and a silent None pair)."
   ],
   "touch_exemptions": [
     {
