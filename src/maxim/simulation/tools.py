@@ -1156,7 +1156,8 @@ class InjectPainTool(Tool):
         intensity, error = _unit_interval_arg(kwargs, "intensity", 0.5)
         if error is not None:
             return ToolOutput(success=False, error=error)
-        self._bridge.inject_pain(pain_type=pain_type, intensity=intensity)
+        if not self._bridge.inject_pain(pain_type=pain_type, intensity=intensity):
+            return ToolOutput(success=False, error="the run ended while the operator had it paused: no pain was sent")
         return ToolOutput(
             success=True,
             output={
@@ -1555,6 +1556,8 @@ class SpawnSubSimulationTool(Tool):
             response_timeout=120.0,
             stop_event=self._stop_event,
             spinner_prefix="│  ",
+            # One operator /pause holds the sub-simulation's dispatches too (#1262).
+            pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
         )
         sub_env = FileSystemEnv(self._sim_tmpdir)
         sub_state = RuntimeState()
