@@ -24,6 +24,9 @@ from maxim.utils.logging import log_swallowed_exception
 
 logger = logging.getLogger(__name__)
 
+# send_and_wait's ``not_sent`` value for a dispatch the operator's pause held until the run ended (#1262).
+NOT_SENT_PAUSED = "paused"
+
 
 def read_substrate_actions_per_turn_env() -> int | None:
     """Parse ``MAXIM_SUBSTRATE_ACTIONS_PER_TURN`` → per-turn budget or None.
@@ -60,11 +63,16 @@ class PauseGate:
     """An operator pause that the dispatch path enforces (#1262).
 
     ``/pause`` used to be only a percept asking the narrator to stop, queued behind its follow-up chain, so the next
-    probe still reached the agent under test. The gate holds every dispatch to the AUT (:meth:`SimulationBridge.send_and_wait`
-    and :meth:`SimulationBridge.inject_pain`, whoever calls them: the narrator's tools, the DM and campaign runners,
-    the fixture orchestrator) until ``/resume``, or until the run ends. A sub-simulation's bridge shares its parent's
-    gate, and the stall detector reads the same gate, so one pause stops the whole run. The operator's own free text
-    goes straight to the AUT's percept source and is never held."""
+    probe still reached the agent under test. The gate holds every dispatch to the AUT until ``/resume``, or until the
+    run ends: :meth:`SimulationBridge.send_and_wait` and :meth:`SimulationBridge.inject_pain` (the narrator's tools,
+    the DM, campaign and generative runners), and the narrator's embodiment tools and the cradle mother's tick
+    through :meth:`SimulationBridge.hold_dispatch`. A sub-simulation's bridge shares its parent's gate, and the stall
+    detector reads the same gate, so one pause stops the whole run. The operator's own free text goes straight to the
+    AUT's percept source and is never held.
+
+    Only a bridge whose gate is paused holds anything: a bridge nothing pauses (the console's talk, a fixture run)
+    passes straight through. A hold ends on ``/resume``, the run's ``stop_event`` or :meth:`SimulationBridge.finish`.
+    A dispatch that cleared the gate just before ``/pause`` still goes through."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -206,6 +214,11 @@ class SimulationBridge:
     def _run_ended(self) -> bool:
         return bool(self._stop_event and self._stop_event.is_set()) or self._finished.is_set()
 
+    def hold_dispatch(self) -> bool:
+        """Wait out an operator pause before acting on the AUT (#1262). True: go ahead (at once when not paused);
+        False: the run ended during the pause, so do nothing."""
+        return self.pause_gate.hold(ended=self._run_ended)
+
     def send_and_wait(
         self,
         text: str,
@@ -216,7 +229,31 @@ class SimulationBridge:
         novelty: float = 0.7,
     ) -> dict[str, Any]:
         """Inject a percept and block until the AUT responds or timeout (see :meth:`_send_and_wait`). The turn
-        counts as in progress for the whole call, exceptions included."""
+        counts as in progress for the whole call, exceptions included.
+
+        An operator pause holds the call BEFORE the turn opens (#1262), so nothing the AUT does while paused (its
+        replies to the operator's own messages) is counted as this turn's, and the pause is not in its duration. A
+        run that ends during the pause sends nothing: the turn is not counted, and the result carries
+        ``not_sent=NOT_SENT_PAUSED`` with no actions.
+        """
+        if self.paused:
+            self._spinner.set_planning_window(False)
+            self._spinner.start(f"Turn {self._turn_count + 1}: paused, held until /resume")
+        if not self.hold_dispatch():
+            from maxim.simulation.sim_logger import sim_log
+
+            sim_log("EXEC", f"Bridge.send_and_wait: the run ended while paused; turn {self._turn_count + 1} not sent")
+            self._spinner.stop(f"Turn {self._turn_count + 1}: not sent (the run ended while paused)")
+            return {
+                "turn": self._turn_count,
+                "response": None,
+                "actions": [],
+                "blocked": [],
+                "timed_out": False,
+                "noop_count": 0,
+                "duration_ms": 0.0,
+                "not_sent": NOT_SENT_PAUSED,
+            }
         self._turn_active.set()
         try:
             return self._send_and_wait(text, timeout=timeout, settle_s=settle_s, salience=salience, novelty=novelty)
@@ -244,8 +281,10 @@ class SimulationBridge:
                 "actions": list[ActionRecord], # all actions since inject
                 "blocked": list[ActionRecord], # actions that were blocked
                 "timed_out": bool,
+                "noop_count": int,             # _deliberation_noop markers, left out of timed_out
                 "duration_ms": float,
             }
+            (:meth:`send_and_wait` adds ``not_sent`` when an operator pause held the call until the run ended.)
         """
         start = time.time()
         action_count_before = len(self.action_sink.actions)
@@ -258,24 +297,6 @@ class SimulationBridge:
         sim_log("EXEC", f"Bridge.send_and_wait ENTER turn={self._turn_count + 1} text_len={len(text)}")
         self._spinner.set_planning_window(False)
         self._spinner.start(f'Turn {self._turn_count + 1}: Sending to AUT — "{short_text}"')
-
-        # An operator /pause holds the dispatch until /resume (#1262). A run that ends during the pause sends nothing:
-        # the turn is not counted, and the caller sees ``not_sent``.
-        if self.pause_gate.paused:
-            self._spinner.update(f"Turn {self._turn_count + 1}: paused, held until /resume")
-        if not self.pause_gate.hold(ended=self._run_ended):
-            sim_log("EXEC", f"Bridge.send_and_wait: the run ended while paused; turn {self._turn_count + 1} not sent")
-            self._spinner.stop(f"Turn {self._turn_count + 1}: not sent (the run ended while paused)")
-            return {
-                "turn": self._turn_count,
-                "response": None,
-                "actions": [],
-                "blocked": [],
-                "timed_out": False,
-                "noop_count": 0,
-                "duration_ms": (time.time() - start) * 1000,
-                "not_sent": "paused",
-            }
 
         # Wait for any pending user prompt to resolve before injecting.
         # Without this, the orchestrator's next probe preempts the
@@ -406,7 +427,7 @@ class SimulationBridge:
         Held while the operator has the run paused (#1262). Returns False, having sent nothing, when the run ends
         during the pause.
         """
-        if not self.pause_gate.hold(ended=self._run_ended):
+        if not self.hold_dispatch():
             logger.info("Pain signal %r not sent: the run ended while paused", pain_type)
             return False
         self.percept_source.inject_pain(pain_type=pain_type, intensity=intensity, **context)

@@ -524,6 +524,9 @@ def run_generative_campaign(
         if finish is not None:
             finish_reason = finish
             break
+        # An operator pause holds the whole turn, the cradle mother's tick included, not only the send (#1262).
+        if not bridge.hold_dispatch():
+            break
 
         if narrator.is_done and not narrative:
             break
@@ -609,6 +612,8 @@ def run_generative_campaign(
                 novelty=0.7,
                 timeout=aut_timeout,
             )
+            if bridge_result.get("not_sent"):  # the run ended during the operator's pause
+                break
             last_aut_response = bridge_result.get("response", "") or ""
             if bridge_result.get("timed_out"):
                 log.info(

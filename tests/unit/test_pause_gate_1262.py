@@ -108,11 +108,76 @@ def test_a_sub_simulation_bridge_sharing_the_gate_is_paused_by_the_same_pause() 
     assert sub.paused is False
 
 
-def test_the_sub_simulation_tool_hands_its_parents_gate_to_the_sub_bridge() -> None:
-    """The spawn site passes the parent's gate (read from source: building a real sub-simulation needs a full AUT)."""
-    import inspect
-
+def test_the_sub_simulation_tool_hands_its_parents_gate_to_the_sub_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The spawn site builds the sub-bridge on the parent's gate. The constructor is captured, then refused, so no
+    sub-AUT is built."""
+    from maxim.simulation import bridge as bridge_mod
     from maxim.simulation.tools import SpawnSubSimulationTool
 
-    src = inspect.getsource(SpawnSubSimulationTool._run_sub_simulation)
-    assert "pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None" in src
+    seen: dict = {}
+
+    class _Captured(Exception):
+        pass
+
+    def _capture(*_a, **kwargs):
+        seen.update(kwargs)
+        raise _Captured
+
+    parent = SimulationBridge(stop_event=threading.Event())
+    monkeypatch.setattr(bridge_mod, "SimulationBridge", _capture)
+    tool = SpawnSubSimulationTool(llm_router=None, stop_event=threading.Event(), parent_bridge=parent, sim_tmpdir="/x")
+    with pytest.raises(_Captured):
+        tool._run_sub_simulation("goal", policy=None)
+    assert seen["pause_gate"] is parent.pause_gate
+
+
+def test_what_the_aut_does_while_paused_is_not_the_held_turns(bridge: SimulationBridge) -> None:
+    """The review's silent-wrong case: the operator talks to the AUT while paused, and the AUT replies. The held probe,
+    once resumed, must not take that reply as its own response, nor count the pause in its duration."""
+    from maxim.simulation.sinks import ActionRecord
+
+    bridge.pause_gate.pause()
+    out: list = []
+    t = _send_in_thread(bridge, "the narrator's probe", out)
+    time.sleep(0.15)
+    assert bridge.turn_in_progress is False, "a held send is not a turn in progress"
+    bridge.action_sink.record(
+        ActionRecord(
+            timestamp=time.time(),
+            tool_name="respond",
+            tool_args={"message": "reply to the operator"},
+            result_success=True,
+        )
+    )
+    time.sleep(2 * _HELD_S)  # the pause lasts about 0.95 s; the resumed turn itself waits out its 0.3 s timeout
+    bridge.pause_gate.resume()
+    t.join(timeout=5)
+    result = out[0]
+    assert all(a.tool_args.get("message") != "reply to the operator" for a in result["actions"])
+    assert result["response"] != "reply to the operator"
+    assert result["duration_ms"] < 2 * _HELD_S * 1000, "the pause is not part of the turn's duration"
+
+
+def test_send_message_reports_a_probe_the_pause_never_sent(bridge: SimulationBridge) -> None:
+    from maxim.simulation.tools import SendMessageTool
+
+    bridge.pause_gate.pause()
+    bridge._stop_event.set()
+    out = SendMessageTool(bridge=bridge).execute(text="probe")
+    assert out.success is False and "paused" in (out.error or "")
+    assert _injected(bridge) == []
+
+
+def test_an_embodiment_tool_waits_out_the_pause_and_refuses_when_the_run_ends(bridge: SimulationBridge) -> None:
+    from maxim.simulation.tools import DamageComponentTool
+
+    tool = DamageComponentTool(embodiment=object(), entity_map=None, hold_dispatch=bridge.hold_dispatch)
+    bridge.pause_gate.pause()
+    result: list = []
+    t = threading.Thread(target=lambda: result.append(tool.execute(component="torso", amount=0.1)), daemon=True)
+    t.start()
+    time.sleep(_HELD_S)
+    assert t.is_alive() and result == [], "damage reached the AUT while paused"
+    bridge._stop_event.set()
+    t.join(timeout=5)
+    assert result[0].success is False and "paused" in (result[0].error or "")
