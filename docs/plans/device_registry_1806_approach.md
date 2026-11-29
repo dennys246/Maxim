@@ -398,7 +398,8 @@ On macOS, an empty `find_robots` result is reported as "none found, or Local Net
   - **`ConnectionMixin._soft_reconnect`** owns `_degrade_capabilities`, sets `_live_stop_event` and produces the typed exit.
 
   Nothing **ever retries an identity failure**. A test covers the "robot swapped mid-run" case.
-- **A reconnect that would newly lose media** (safety delta-4 F3) **degrades; it does not stop.** Reconnects pass `media_required=False`, so a Wi-Fi blip or DHCP renew never ends the run. `_restore_capabilities` already re-derives `has_vision`. The controller logs a WARNING naming the reason and emits a run-report event marking the blind interval, so a perception run's results are never read as sighted. Ending the run at the next safe point instead would be an owner policy option.
+- **A reconnect that would newly lose media** (safety delta-4 F3) **stops the run at its next safe point** (D16, owner 2026-11-29; it no longer degrades). The text below is the superseded v8 default.
+  - *Superseded:* it **degrades; it does not stop.** Reconnects pass `media_required=False`, so a Wi-Fi blip or DHCP renew never ends the run. `_restore_capabilities` already re-derives `has_vision`. The controller logs a WARNING naming the reason and emits a run-report event marking the blind interval, so a perception run's results are never read as sighted. Ending the run at the next safe point instead would be an owner policy option.
 
 ## 5. Fixes folded in (same root cause or exposed by it; not filed)
 
@@ -479,6 +480,7 @@ The impact is **safety**, not only security. The strict choice is the default ev
 - **PR 1, the pin: four PRs** (owner, 2026-11-27; the scope below came to about 1,000+ `src/` lines, too large for one review round). In merge order:
   - **1a, schema and types.** The typed entry fields, strict keys, typed scalars, the `connection_mode`/`tunnel`/`media_backend` load checks, `_format_version` refuse-newer, and `hardware/devices_types.py` (`DevicePin` and the typed errors). **Until 1b, a pinned entry refuses to connect**, with a typed error naming the build. That is fail-closed, so no build trusts a pin it has not verified. Nothing writes `hardware_id:` before PR 2.
   - **1b, the identity check.** The registry's `expected_identity=`, `verified_identity()` and the reuse refusal; the controller's §4.3 sequence; the §4.5 reconnect handling. It lifts 1a's interim refusal.
+    - **Split again** (owner, 2026-11-29; the scope came to ≈600–700 `src/` lines). **1b-i, the strict core (≈350):** the registry contract, the typed errors, `refusal()`'s identity checks, the controller's steps 1–3 with the divergence path and the onboard proof, §4.5's identity-failure handling, lifting 1a's refusal, and closing 1a's unpinned-tunnel LOCAL residual (§4.2 M9-2). Its media rule is the strictest safe one: a pinned networked connect forces `no_media` unless `wlan_ip` equals the dialled literal, and it is refused if **any** proxy is configured. **1b-ii, the relaxations (≈300):** the `wlan_ip` REST re-probe, E2's re-acquire ordering, the per-library proxy resolvers and `NO_PROXY` hints, and §4.5's media-loss stop (D16). Each step is fail-closed; nothing writes a pin before PR 2.
   - **1c, selection.** `--device`, `MAXIM_DEVICE`, its re-exec rule, `--unpinned`, the conflict refusal and the pinned-registry refusal, all in one PR (the v5 ordering rule holds). It also carries the resolver returning `(target, explicit_host)`, the doctor non-legacy walk, and the PR 0 checklist below.
   - **1d, the library.** `maxim.devices` read verbs and `open_controller`, the `LAYER_RULES` and audit entries, `device_state.json`, the sanitiser, and `maxim device list|show|check`.
 
@@ -529,6 +531,10 @@ Docs updated in the same PRs: `robot-setup.md`, `getting_started.md`, `cli-refer
   - *Taken:* deny **file-tool** writes to the whole control-plane set (`~/.config/maxim/`, `<data_home>/robots.yaml`, `<data_home>/util/device_state.json`) in every mode, in PR 0. v4 implements this through the #957 seam, because `check_write_permission` is unwired (#1811). Singularity's `bash` remains a stated residual. That is about 30 `src/` lines plus tests. Singularity keeps full access to everything else. An agent should never be able to rewrite its own trust anchors.
   - *Alternative:* deny only this design's two files now, and decide the config directory separately.
   - This is a security fix that changes singularity's documented reach, which is why it is an owner decision.
+
+**Taken 2026-11-29 (owner took the recommendation on the first, the strict option on the second):**
+- **D15.** PR 1b splits into 1b-i (strict core) and 1b-ii (relaxations), as §8 says.
+- **D16.** §4.5: a mid-run reconnect that would newly lose media **stops the run at its next safe point**, with a typed exit naming the lost camera. It does not degrade. This replaces the degrade-and-mark-blind default in §4.5, and a perception run never continues blind.
 
 ## 10. Disposition of round-1 findings (DRAFT v1)
 
