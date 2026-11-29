@@ -871,7 +871,7 @@ def test_a_recalled_texts_outcome_is_labelled_external_like_its_follow_up():
     assert not output_is_external("memory_recall", untrusted_output=False)
     outcomes: list[dict[str, Any]] = []
     _append_recent_outcome(
-        outcomes, 5, {"tool": "memory_recall", "success": True, "result": "x", "untrusted_output": True}
+        outcomes, 5, {"tool": "memory_recall", "success": True, "result": "x"}, untrusted_output=True, refused=None
     )
     prompt = _prompt(_Context().inner, recent_outcomes=outcomes)
     assert "tool=memory_recall source=external, untrusted" in prompt, prompt[-600:]

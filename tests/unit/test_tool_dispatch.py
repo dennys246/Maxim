@@ -596,7 +596,7 @@ class TestExecuteParallelActions:
         assert [
             (kw["drive_potential_diff"], kw["drive_credit_withheld"], kw["drive_relief_channel"]) for kw in seen
         ] == [(0.3, True, "audio")]
-        assert set(results[0]) == {"tool", "params", "success", "result", "error"}
+        assert set(results[0]) == {"tool", "params", "success", "result", "error", "refused"}  # refused: #1549
 
 
 class TestAgentIdAttribution:
@@ -1064,4 +1064,4 @@ class TestParallelPathCarriesTheTier:
         """The tier fields are internal to the credit loop; callers and the
         LLM-facing history rely on the documented key set."""
         _, results = self._run({"outcome_valence": "neutral"})
-        assert set(results[0]) == {"tool", "params", "success", "result", "error"}
+        assert set(results[0]) == {"tool", "params", "success", "result", "error", "refused"}  # refused: #1549
