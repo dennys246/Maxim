@@ -186,8 +186,8 @@
       "missing": 0
     },
     "src/maxim/models/language/router.py": {
-      "percent": 81.8,
-      "missing": 204
+      "percent": 83.0,
+      "missing": 195
     },
     "src/maxim/simulation/orchestrator.py": {
       "percent": 78.3,
