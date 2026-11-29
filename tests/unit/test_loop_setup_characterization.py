@@ -437,7 +437,8 @@ def _state_home_args(rel: str) -> list[str | None]:
         ("console/handle.py", ["None"]),
         # home_dir, else the data home (_api_home): D15's home_dir half, owner decision 2026-11-18
         ("api.py", ["effective_home"]),
-        ("embodied_runtime/agentic_runtime.py", [None]),
+        # the robot states it explicitly since it calls run_loop_stack (#1840 PR 3): still the data home
+        ("embodied_runtime/agentic_runtime.py", ["None"]),
     ],
 )
 def test_each_loop_caller_passes_the_state_home_it_owns_1264(rel, expected):
