@@ -884,6 +884,7 @@ def run(
             _headless_pain_bus = _api_instance.pain_bus
             if _headless_memory_hub is not None:
                 agent.wire_memory_hub(_headless_memory_hub)
+        _api_bio_stack = getattr(_api_instance, "bio_stack", None)
 
         evaluators = build_evaluators()
 
@@ -911,9 +912,10 @@ def run(
             hippocampus=_headless_hippocampus,
             memory_hub=_headless_memory_hub,
             pain_bus=_headless_pain_bus,
-            # run() wires neither, though the bio-stack has both when learning (the gap #438 closed for talk): #1844
-            bio_enrichment_pipeline=None,
-            thought_gate=None,
+            # The memory-read path, as talk and the cli take it (#1844; the gap #438 closed for talk): the loop gates
+            # its whole enrichment block on these two. learning=False builds no bio-stack, so both stay None.
+            bio_enrichment_pipeline=getattr(_api_bio_stack, "bio_enrichment_pipeline", None),
+            thought_gate=getattr(_api_bio_stack, "thought_gate", None),
             default_network=None,  # headless: no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
