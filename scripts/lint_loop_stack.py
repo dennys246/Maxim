@@ -42,7 +42,11 @@ scope exits 2.
 **Accepted blind spots:** a computed string (``"run_" + x``), ``exec``/``eval``, a new caller of a wrapper that is
 already allow-listed (its entry's ``reason`` names it), and, for the defaulted-parameter rule, which sees only a
 bare Name value: local reassignment (``p = pain_bus; run_loop_stack(pain_bus=p)``), a dataclass or NamedTuple field default
-(``cfg.pain_bus``, the plausible accidental route), ``kw.get("pain_bus")``, ``pain_bus or None``, and a walrus. The rule's scope walk ignores non-parameter bindings, which fails closed: a
+(``cfg.pain_bus``, the plausible accidental route), ``kw.get("pain_bus")``, ``pain_bus or None``, and a walrus; and a
+default one CALL up: the rule reads the enclosing defs, not callers, so a public function whose defaulted parameter it
+passes to a helper with that parameter required is not flagged (``minecraft_harness.run_minecraft_aut``'s
+``substrate_telemetry=None``/``substrate_policy=None`` into ``_run_minecraft_loop``: optional per-run instruments
+whose ``None`` is the loop's own default, #1840 PR 5). The rule's scope walk ignores non-parameter bindings, which fails closed: a
 defaulted parameter rebound before the call, a comprehension variable, or an inner def's local that shadows the
 parameter is still flagged. The answer is to rename. **Residual:** the same PR can widen this file's constants and
 their pins in ``tests/unit/test_lint_loop_stack.py`` together; review is the guard.
