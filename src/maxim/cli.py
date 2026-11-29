@@ -1378,7 +1378,7 @@ def _validate_sim_only_flags(args: Any) -> None:
 
 def _sim_value_kind(value: str) -> str:
     """What a ``--sim`` value selects: ``"yaml"`` (a scenario or campaign file), the legacy aliases ``"agent"``,
-    ``"research"`` and ``"benchmark"``, ``"interactive"`` (the REPL; ``--sim`` with no value), else ``"goal"`` (a goal
+    ``"research"`` and ``"benchmark"``, ``"interactive"`` (an interactive generative sim; ``--sim`` with no value), else ``"goal"`` (a goal
     string for the generative campaign). The goal-string dispatch and ``--sim-script`` decide by it; a few older
     sites (``_declare_run_mode``, the benchmark and REPL checks) still compare the value inline."""
     value = value.strip()
