@@ -67,6 +67,8 @@ def _answering(router_backend: Any, content: str) -> None:
 
 @pytest.mark.parametrize("cloud", [False, True], ids=["local", "cloud"])
 def test_an_unusable_reply_counts_the_turn_that_showed_the_messages(cloud: bool) -> None:
+    """``[local]`` guards the producer change (``note_dispatch`` records an unredacted call); ``[cloud]`` guards only
+    the worker's reading, since a cloud call was always recorded."""
     router, backend = _relaxed_cloud_router() if cloud else _router(cloud=False)
     _answering(backend, "{this is not json")
     inbox, _proposal = _run_one_turn(router)

@@ -268,7 +268,8 @@ def _no_model_read_it(response: Any, sent: Sequence[RedactionResult | None]) -> 
     """Whether no model read the planning prompt, so its held messages were not shown (#1750). A timeout says nothing
     certain (its abandoned call may still answer), so it counts as unread. A reply the router could not use (JSON it
     could not salvage) still came from a backend that answered, ``sent`` has its entry, and the turn showed the
-    messages without acting on them. An empty answer is a failed attempt to the router, never recorded, so unread."""
+    messages without acting on them. An empty answer is a failed attempt to the router, never recorded, so unread; a
+    whitespace-only one is text to the router, recorded, so it counts (a model did read the prompt)."""
     if isinstance(response, dict):
         return bool(response.get("_timeout"))
     return not sent
@@ -1436,7 +1437,7 @@ class LLMWorker:
                     timeout_override=request.timeout_override,
                 )
         if _no_model_read_it(response, sent):
-            # No model reply (a timeout, a stop, every provider failed or answered empty): nothing was shown.
+            # No backend answered (a timeout, every provider failed or answered empty): nothing was shown.
             request.inbound_rendered_ids = []
         elif _record_inbound_rendered(request, prompt, sent) and not self._inbound_withheld_logged:
             self._inbound_withheld_logged = True

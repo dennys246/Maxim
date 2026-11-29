@@ -29,7 +29,10 @@ if TYPE_CHECKING:
 
 
 class LLMBackend(Protocol):
-    """Protocol for LLM backends that can generate JSON responses."""
+    """Protocol for LLM backends that can generate JSON responses.
+
+    A call that ANSWERED also calls ``cloud_redaction.note_dispatch`` (``LLMRouter`` does), so a ``None`` reply the
+    caller could not use is told apart from no call (#1750); a backend that does not reads as no call, the safe side."""
 
     def generate_json(
         self,
