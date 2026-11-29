@@ -29,7 +29,7 @@ edit, so the recipe is re-composed here from the harness's exported pieces): the
 ``run_agentic_loop``, substrate-primary, on the canonical builders, single-threaded on the harness's
 GLOBAL step clock (``_StepClock``), the loop's module graph pre-imported and a first import inside the
 window refused (``ImportedInsideWindow``), EC node ids pinned to a counter. Two rigs:
-  * ``minecraft`` -- ``build_minecraft_aut`` + ``_loop_kwargs`` against ``_HurtWorld``, a subclass of
+  * ``minecraft`` -- ``build_minecraft_aut`` + the harness's recorded loop kwargs against ``_HurtWorld``, a subclass of
     the harness's ``_ScriptedWorld`` whose health can drop at a chosen step-clock time (gate (d), and
     the characterization's two arms).
   * ``body`` -- ``build_bio_stack`` + ``build_executor(entity_ref=...)`` on a drifting cradle body
@@ -69,6 +69,7 @@ from tests.unit._loop_harness import (  # noqa: E402
     _ScriptedWorld,
     _StepClock,
     assert_this_checkout,
+    minecraft_loop_kwargs,
     preimport_loop_graph,
 )
 
@@ -178,7 +179,7 @@ def minecraft_rig(
     def build(*, max_steps: int, stop_event: threading.Event, target_hz: float, telemetry: Any) -> Rig:
         from maxim.runtime import loop_setup as LS
         from maxim.runtime import substrate_proposal as SP
-        from maxim.simulation.minecraft_harness import _loop_kwargs, build_minecraft_aut
+        from maxim.simulation.minecraft_harness import build_minecraft_aut
 
         world = _HurtWorld(clock, submerged=submerged, hurt_after=hurt_after)
         aut = build_minecraft_aut(
@@ -193,7 +194,7 @@ def minecraft_rig(
                 aut.bio.nac.record_cluster_fear(MC_AGENT, world_cluster, "drive:oxygen", 1.0)
             if seed_reward:
                 aut.bio.nac.update_cluster_reward(MC_AGENT, world_cluster, f"tool:{seed_tool}", reward=2.0)
-        kwargs = _loop_kwargs(
+        kwargs = minecraft_loop_kwargs(  # what _run_minecraft_loop hands the loop, recorded there
             aut, max_steps=max_steps, stop_event=stop_event, target_hz=target_hz, substrate_telemetry=telemetry
         )
         return Rig(executor=aut.executor, bio=aut.bio, kwargs=kwargs, world=world, percept_source=aut.percept_source)
@@ -450,8 +451,8 @@ def drive_loop(
             build_memory(),
             build_decision_engine(),
             executor,
-            **rig.kwargs,
-            **extra,
+            # the rig's set, then the components this pass adds on top (the minecraft rig states them all as None)
+            **{**rig.kwargs, **extra},
         )
         new_modules = sorted(m for m in set(sys.modules) - modules_before if m == "maxim" or m.startswith("maxim."))
         if new_modules:

@@ -5,7 +5,7 @@ reused by the decomposition's later characterization arms (slice 4's PLANNING ar
 percept-bearing arm; ``docs/plans/roadmap_1_3_x.md`` §"The decomposition").
 
 WHAT IT DRIVES. The real loop in ``aut_mode="substrate-primary"`` with the Minecraft harness's own
-kwargs (``minecraft_harness._loop_kwargs``: AUTONOMOUS, full consolidation) on the canonical
+loop call (``minecraft_harness._run_minecraft_loop``: AUTONOMOUS, full consolidation) on the canonical
 builders (``build_minecraft_aut``), the loop building its OWN sensor encoder. Single-threaded: the
 bridge is ``_ScriptedWorld``, an in-process client passed through ``build_minecraft_aut(client=)``
 whose state is a pure function of the step clock -- no socket, no reader thread, no sync pump.
@@ -44,6 +44,7 @@ import queue  # noqa: F401
 import subprocess  # noqa: F401
 import sys
 import threading
+import types
 import time
 import uuid
 from pathlib import Path
@@ -358,6 +359,49 @@ def _wrap(obj: Any, name: str, record: Any) -> None:
     setattr(obj, name, spy)
 
 
+_LOOP_POSITIONALS = ("agent", "environment", "state", "memory", "decision_engine", "executor")
+
+
+def minecraft_loop_kwargs(
+    aut: Any,
+    *,
+    max_steps: int,
+    stop_event: threading.Event,
+    target_hz: float,
+    autonomy_controller: Any = None,
+    substrate_telemetry: Any = None,
+    substrate_policy: Any = None,
+) -> dict[str, Any]:
+    """The keywords ``minecraft_harness._run_minecraft_loop`` hands the loop, RECORDED at the loop (the shipped call,
+    never a copy of it), without the six positionals: for a test that composes its own loop call with extra
+    components on top of the harness's set. ``autonomy_controller`` defaults to the harness's own posture."""
+    from maxim.runtime import agent_loop as AL
+    from maxim.simulation import minecraft_harness as MH
+
+    got: list[dict[str, Any]] = []
+    real = AL.run_agentic_loop
+    AL.run_agentic_loop = lambda **kw: got.append(kw)  # type: ignore[assignment]
+    try:
+        MH._run_minecraft_loop(
+            aut,
+            types.SimpleNamespace(memory_hub=aut.bio.memory_hub),  # run_loop_stack's hub check reads only this
+            None,
+            None,
+            None,
+            None,
+            autonomy_controller=autonomy_controller or MH._harness_autonomy_controller(),
+            max_steps=max_steps,
+            stop_event=stop_event,
+            target_hz=target_hz,
+            substrate_telemetry=substrate_telemetry,
+            substrate_policy=substrate_policy,
+        )
+    finally:
+        AL.run_agentic_loop = real  # type: ignore[assignment]
+    (kwargs,) = got
+    return {k: v for k, v in kwargs.items() if k not in _LOOP_POSITIONALS}
+
+
 def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     """Drive the real loop for one arm; return the raw trace (canonicalise with ``canonical_json``)."""
     assert_this_checkout()
@@ -365,13 +409,16 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     from maxim.agents.maxim_agent import MaximAgent
     from maxim.decisions import nac as nac_mod
     from maxim.environment.filesystem_env import FileSystemEnv
-    from maxim.runtime import agent_loop as AL
     from maxim.runtime import loop_setup as LS
     from maxim.runtime import substrate_proposal as SP
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
     from maxim.runtime.state import RuntimeState
     from maxim.similarity import ec as ec_mod
-    from maxim.simulation.minecraft_harness import _loop_kwargs, build_minecraft_aut
+    from maxim.simulation.minecraft_harness import (
+        _harness_autonomy_controller,
+        _run_minecraft_loop,
+        build_minecraft_aut,
+    )
 
     spec = ARMS[arm]
     clock = _StepClock()
@@ -506,20 +553,19 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
         state.data["mode"] = "active"
         state.data["active_goal"] = "survive in the world"
         _wrap(state, "save_json", _bump("persists"))
-        AL.run_agentic_loop(
+        _run_minecraft_loop(  # the harness's own loop call (run_minecraft_aut's), every component it states
+            aut,
             agent,
             FileSystemEnv(str(workspace)),
             state,
             build_memory(),
             build_decision_engine(),
-            aut.executor,
-            **_loop_kwargs(
-                aut,
-                max_steps=spec["max_steps"],
-                stop_event=threading.Event(),
-                target_hz=4.0,
-                substrate_telemetry=_Telemetry(),
-            ),
+            autonomy_controller=_harness_autonomy_controller(),
+            max_steps=spec["max_steps"],
+            stop_event=threading.Event(),
+            target_hz=4.0,
+            substrate_telemetry=_Telemetry(),
+            substrate_policy=None,
         )
         # maxim.* only: those are the modules whose import-time defaults would bind the step clock. A lazy
         # stdlib import (e.g. importlib.readers) varies by platform and Python version and would make the
