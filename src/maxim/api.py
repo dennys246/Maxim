@@ -828,7 +828,6 @@ def run(
         _validate_model(model)
 
         from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
-        from maxim.runtime.agent_loop import run_agentic_loop
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_environment,
@@ -836,6 +835,7 @@ def run(
             build_memory,
             build_state,
             build_tool_registry,
+            run_loop_stack,
         )
 
         configure(verbosity=verbosity)
@@ -897,7 +897,9 @@ def run(
         if goal is not None:
             state.data["pending_cli_input"] = goal
 
-        run_agentic_loop(
+        # The one sanctioned loop caller (#1840): every subsystem run() leaves out is stated None, each the loop's own
+        # default, so this call's component set is unchanged (docs/plans/loop_stack_builder.md).
+        run_loop_stack(
             agent=agent,
             environment=env,
             state=state,
@@ -906,12 +908,30 @@ def run(
             executor=executor,
             autonomy_controller=autonomy,
             llm_worker=llm_worker,
-            evaluators=evaluators,
-            stop_event=stop_event,
             hippocampus=_headless_hippocampus,
             memory_hub=_headless_memory_hub,
             pain_bus=_headless_pain_bus,
+            # run() wires neither, though the bio-stack has both when learning (the gap #438 closed for talk): #1844
+            bio_enrichment_pipeline=None,
+            thought_gate=None,
+            default_network=None,  # headless: no reactive behaviours
+            imagination_trigger=None,
+            evaluators=evaluators,
+            protocol_registry=None,
+            sim_adapter=None,
+            aut_mode="llm-primary",
+            substrate_telemetry=None,
+            substrate_policy=None,
+            substrate_action_gate=None,
+            percept_source=None,  # not a sim
+            action_sink=None,
+            response_policy=None,
             state_home=effective_home,  # #1264: home_dir owns the run's state file (D15)
+            consolidation=None,  # the loop's default session-end
+            # _start_run_worker never sets the coach or embodiment, though robot= wires a body: #1841's gap, stated here
+            acting_coach=None,
+            is_embodied=False,
+            stop_event=stop_event,
         )
     except KeyboardInterrupt:
         logger.info("Agent loop interrupted by user.")
