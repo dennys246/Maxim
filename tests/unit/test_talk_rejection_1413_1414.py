@@ -435,6 +435,27 @@ def test_take_tick_input_preempts_for_the_loops_reply_but_keeps_the_count():
     assert ctrl.pending_action_followup is None and (ctrl.rejection_turn, ctrl.rejection_followups) == ("hi", 0)
 
 
+@pytest.mark.parametrize(("strategy", "preempted"), [("multi_step", True), ("fallback", True), ("llm", False)])
+def test_take_tick_input_preempts_a_multi_step_or_fallback_proposal(strategy: str, preempted: bool):
+    """The moved preemption's second half: a new input drops a pending multi-step or fallback proposal (the
+    bash -> follow-up loop it exists for) and keeps any other, the loop's own reply included (#1845 moved it)."""
+    from types import SimpleNamespace
+
+    from maxim.runtime.loop_controller import LoopController
+    from maxim.runtime.loop_perception import UserInput
+
+    logged: list[str] = []
+    proposal = SimpleNamespace(strategy_used=strategy, action={"tool_name": "bash"})
+    ctrl = SimpleNamespace(rejection_turn="news?", rejection_followups=2, pending_action_followup=None)
+    ctrl.pending_proposal = proposal
+    ctrl.note_user_input = lambda text: LoopController.note_user_input(ctrl, text)
+    sim = SimpleNamespace(log=lambda _kind, text: logged.append(text))
+    LoopController.take_tick_input(ctrl, "yes", UserInput(None, None, "yes", False, "", loop_reply=True), sim)
+    assert (ctrl.pending_proposal is None) is preempted
+    assert logged == (["Preempted pending bash proposal for new CLI input"] if preempted else [])
+    assert ctrl.rejection_followups == 2  # the loop's reply keeps the count either way
+
+
 def test_a_mixed_turn_names_the_failure_and_the_refusal_separately():
     """A tool that really failed and another that was refused: neither is mislabelled (review N2)."""
     from types import SimpleNamespace
