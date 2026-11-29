@@ -1275,7 +1275,8 @@ class LLMRouter:
     def _invoke_backend_noted(self, **kwargs: Any) -> tuple[str, dict[str, Any] | None]:
         """:meth:`_invoke_backend`, and on a non-empty answer the dispatch's served call, built from this attempt's
         own provider, model, backend and temperature (baseline floors B0), and what the attempt sent
-        (``cloud_redaction.note_dispatch``: a caller under ``record_dispatches`` learns which sections were redacted)."""
+        (``cloud_redaction.note_dispatch``: a caller under ``record_dispatches`` learns that a model answered, and
+        which sections were redacted, ``None`` for an unredacted call; #1750)."""
         text, usage = self._invoke_backend(**kwargs)
         if text:
             note_dispatch(kwargs["redaction_result"])
