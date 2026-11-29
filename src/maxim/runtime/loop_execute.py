@@ -36,7 +36,6 @@ Characterization: ``tests/unit/test_loop_execute_characterization.py`` (written 
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -44,8 +43,7 @@ from typing import Any
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import note_system_outcome, set_aside_run_end
-from maxim.runtime.loop_state import operational_mode
-from maxim.runtime.loop_types import ActionFollowup
+from maxim.runtime.tool_dispatch import batch_followup
 from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_parallel
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
@@ -251,6 +249,7 @@ def execute_pending_tick(
         parallel_actions = getattr(ctrl.pending_proposal, "parallel_actions", [])
         if parallel_actions:
             all_parallel_actions = ctrl.pending_proposal.get_parallel_actions()
+            _previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None  # the refusal chain's (#1549)
             _par_results, combined_results = _execute_parallel(
                 agent_id=_loop_agent_id,
                 actions=all_parallel_actions,
@@ -270,15 +269,16 @@ def execute_pending_tick(
                 proposal=ctrl.pending_proposal,
             )
 
-            # Queue as a followup for the next LLM call
-            ctrl.pending_action_followup = ActionFollowup(
-                tool="batched_exploration",
-                result=combined_results,
-                original_query=ctrl.pending_proposal.triggering_input,
-                followup_type="process",
-                mode=operational_mode(executor, state),
-                timestamp=time.time(),
+            # Queue as a followup for the next LLM call; a batch whose every action was refused is capped (#1549)
+            _batch_followup = batch_followup(
+                ctrl,
+                aut_mode=aut_mode,
+                proposal=ctrl.pending_proposal,
+                results=_par_results,
+                combined=combined_results,
+                previous=_previous,
             )
+            ctrl.pending_action_followup = _batch_followup  # None at the cap: the turn ends (#1549)
             logger.info("Batched exploration complete, queuing followup for LLM")
 
             # Clear proposal - will be handled via followup
@@ -327,7 +327,7 @@ def execute_pending_tick(
                 observation=observation,
                 human_involved=False,
             )
-            if _outcome.followup is not None:
+            if _outcome.followup is not None:  # a gate refusal's is capped by the run's binding (#1549)
                 ctrl.pending_action_followup = _outcome.followup
 
             ctrl.pending_proposal = None
