@@ -789,17 +789,17 @@ CRITICAL RULES:
         "followup_type": "process",  # LLM should process directory listing
     },
     "internet_search": {
-        "description": "Search the internet for REAL-TIME information. USE THIS for: sports scores, weather, news, current events, prices, or anything requiring up-to-date data. IMPORTANT: Always include the CURRENT DATE in queries for time-sensitive information!",
+        "description": "Search the internet for REAL-TIME information. USE THIS for: sports scores, weather, news, current events, prices, or anything requiring up-to-date data. IMPORTANT: For time-sensitive information, include the current date given in this prompt, when there is one, in your queries.",
         "params": {
-            "query": "Search query - MUST include current date for time-sensitive queries (e.g., 'Broncos score January 25 2025')"
+            "query": "Search query - for time-sensitive queries, include the current date given in this prompt, when there is one"
         },
-        "example": {"tool_name": "internet_search", "params": {"query": "Denver Broncos game score January 25 2025"}},
+        "example": {"tool_name": "internet_search", "params": {"query": "Denver Broncos game score"}},
         "followup_type": "engage",  # Synthesize results AND offer follow-ups
     },
     "web_search": {
-        "description": "Alias for internet_search - Search the web for real-time information. Include current date in queries!",
-        "params": {"query": "Search query with date"},
-        "example": {"tool_name": "internet_search", "params": {"query": "NFL scores January 25 2025"}},
+        "description": "Alias for internet_search - Search the web for real-time information. Include the date given in this prompt, when there is one, in time-sensitive queries.",
+        "params": {"query": "Search query (with the prompt's date, when there is one, if time-sensitive)"},
+        "example": {"tool_name": "internet_search", "params": {"query": "NFL scores"}},
         "followup_type": "engage",  # Synthesize results AND offer follow-ups
     },
     "http_fetch": {

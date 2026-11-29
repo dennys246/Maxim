@@ -11,7 +11,6 @@ import json as _json
 import logging
 import functools
 import re
-from datetime import datetime
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +18,7 @@ from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.llm_context import _load_foundational_context
 from maxim.agents.llm_fallback import ReasoningCarryover
 from maxim.agents.llm_types import LLMRequest, ModeInfo
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.agents.prompt_budgeter import (
     PromptBudgeter,
     SectionPriority,
@@ -183,7 +183,7 @@ def build_modification_section(mod: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def build_identity_section(mode: ModeInfo, request: LLMRequest, date_str: str, time_str: str) -> str:
+def build_identity_section(mode: ModeInfo, request: LLMRequest) -> str:
     """Build the system identity and operational state section."""
     # When the AUT has an embodied body, use an exploration-focused identity
     # instead of "robot assistant". This prevents 14B models from falling
@@ -254,6 +254,19 @@ def build_identity_section(mode: ModeInfo, request: LLMRequest, date_str: str, t
         pass
 
     return "\n".join(lines)
+
+
+# What ANSWER_ONLY sends in place of its clock line when the port declares no calendar (owner, PR 2, 2026-11-29): the
+# router splits the payload at its first blank line, so a time-free line keeps that split right for every question.
+NO_CALENDAR_ANSWER_CONTEXT = "No calendar date or time is available."
+
+
+def calendar_strings(port: PerceivedTime) -> tuple[str, str] | None:
+    """Today's date and time as every prompt renders them, read from *port*; None when it declares no calendar (I1)."""
+    now = port.now()
+    if now is None:
+        return None
+    return now.strftime("%A, %B %d, %Y"), now.strftime("%I:%M %p")
 
 
 def build_datetime_section(date_str: str, time_str: str) -> str:
@@ -1139,7 +1152,10 @@ class PromptBuilder:
         n_ctx: int,
         token_counter: Any,
         tool_index: Any = None,
+        *,
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ) -> None:
+        self._port = port  # the only calendar a prompt renders (I1, world clock A-pre PR 2)
         self._llm = llm
         self._reasoning_carryover = reasoning_carryover
         self._n_ctx = n_ctx
@@ -1199,12 +1215,11 @@ class PromptBuilder:
             if question_text.endswith("?"):
                 question_text = question_text[:-1].strip()
 
-        now = datetime.now()
-        date_str = now.strftime("%A, %B %d, %Y")
-        time_str = now.strftime("%I:%M %p")
+        clock = calendar_strings(self._port)
 
         # No canned answer here (#1689): every input with a question reaches the model. Both prompts carry the date and
-        # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line.
+        # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line. Under
+        # a port that declares no calendar neither does (I1): the section is left out, and ANSWER_ONLY's block says so.
         if not request.use_tool_prompting or not request.available_tools:
             if request.deferred_inputs:  # only a planning-liveness loop carries them, and it prompts with tools
                 logger.warning(
@@ -1215,11 +1230,12 @@ class PromptBuilder:
             if question_text:
                 # The router splits the payload at its FIRST blank line: this builder's clock line, then the question.
                 label = _request_source_label(request)  # a voice question is labelled here too (#1519)
-                answer_only = f"ANSWER_ONLY|Today is {date_str}. The time is {time_str}.\n\n{label}{question_text}"
+                context = f"Today is {clock[0]}. The time is {clock[1]}." if clock else NO_CALENDAR_ANSWER_CONTEXT
+                answer_only = f"ANSWER_ONLY|{context}\n\n{label}{question_text}"
                 return _no_segment_delimiter(answer_only)
             return ""
 
-        return self._build_tool_aware_prompt(request, question_text, date_str, time_str)
+        return self._build_tool_aware_prompt(request, question_text, clock)
 
     def build_budget_context(self) -> str:
         if not hasattr(self._llm, "get_cost_tracker"):
@@ -1298,8 +1314,7 @@ class PromptBuilder:
         self,
         request: LLMRequest,
         question_text: str,
-        date_str: str,
-        time_str: str,
+        clock: tuple[str, str] | None,
     ) -> str:
         """Build a comprehensive tool-aware prompt for complex reasoning."""
         from maxim.utils.filesystem_policy import get_effective_cwd
@@ -1323,13 +1338,13 @@ class PromptBuilder:
         # Add sections by category. Each helper appends to ``budgeter`` in-place
         # so this orchestrator stays a flat sequence — easy to read and reorder.
         self._add_mandatory_sections(budgeter, request, question_text)
-        self._add_critical_sections(budgeter, request, question_text, date_str, time_str, effective_cwd, is_rt)
+        self._add_critical_sections(budgeter, request, question_text, effective_cwd, is_rt)
         self._add_pfc_preamble_section(budgeter, request)
         self._add_acting_coach_section(budgeter, request)
         self._add_entity_context_section(budgeter, request)
         self._add_cluster_bias_annotation_section(budgeter, request)
         self._add_grayscale_tools_section(budgeter, request)
-        self._add_guidance_sections(budgeter, request, date_str, time_str)
+        self._add_guidance_sections(budgeter, request, clock)
         self._add_context_sections(budgeter, request, question_text)
         self._add_perception_sections(budgeter, request)
         budgeter.add(  # #1481: inbound comms, framed; dropped whole under pressure, and then not acknowledged
@@ -1451,8 +1466,6 @@ class PromptBuilder:
         budgeter: PromptBudgeter,
         request: LLMRequest,
         question_text: str,
-        date_str: str,
-        time_str: str,
         effective_cwd: str,
         is_rt: bool,
     ) -> None:
@@ -1478,7 +1491,7 @@ class PromptBuilder:
             )
         budgeter.add(
             "identity",
-            build_identity_section(mode, request, date_str, time_str),
+            build_identity_section(mode, request),
             SectionPriority.CRITICAL,
             cacheable=True,
             source="builder",
@@ -1798,8 +1811,7 @@ class PromptBuilder:
         self,
         budgeter: PromptBudgeter,
         request: LLMRequest,
-        date_str: str,
-        time_str: str,
+        clock: tuple[str, str] | None,
     ) -> None:
         """Tool guidance + datetime + cost budget. Mostly IMPORTANT priority."""
         mode_name = request.mode.name
@@ -1822,9 +1834,8 @@ class PromptBuilder:
             cacheable=True,
             source="builder",
         )
-        budgeter.add(
-            "datetime", build_datetime_section(date_str, time_str), SectionPriority.IMPORTANT, source="builder"
-        )
+        if clock is not None:  # a port that declares no calendar renders no datetime section (I1)
+            budgeter.add("datetime", build_datetime_section(*clock), SectionPriority.IMPORTANT, source="builder")
 
         budget_context = self.build_budget_context()
         if budget_context:
@@ -2386,9 +2397,14 @@ Your response (use tool_name "respond"):"""
         return f"TOOL_PROMPT|{prompt}"
 
     def _build_engage_prompt(self, tool_name: str, query: str, section: str, mode_name: str) -> str:
-        now = datetime.now()
-        date_str = now.strftime("%A, %B %d, %Y")
-        time_str = now.strftime("%I:%M %p")
+        clock = calendar_strings(self._port)
+        # Under a port that declares no calendar the date block is left out whole (I1).
+        date_block = (
+            f'CURRENT DATE: {clock[0]} at {clock[1]}\n(Use this date context when interpreting results about "today" or'
+            " recent events)\n\n"
+            if clock
+            else ""
+        )
 
         if mode_name == "active-assistance":
             engagement_instruction = (
@@ -2403,10 +2419,7 @@ Your response (use tool_name "respond"):"""
 
         prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
 
-CURRENT DATE: {date_str} at {time_str}
-(Use this date context when interpreting results about "today" or recent events)
-
-Original user request: "{query}"
+{date_block}Original user request: "{query}"
 
 Search Results:
 {section}

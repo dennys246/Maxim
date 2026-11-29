@@ -480,12 +480,10 @@ def test_the_interactive_identity_names_only_the_agents_tools(monkeypatch: pytes
     from maxim.agents.prompt_builder import build_identity_section, names_tool_outside
 
     _sim_session(monkeypatch, interactive=True)
-    narrator = build_identity_section(
-        ModeInfo(name="live", goal="g", context_prompt=""), _request(NARRATOR_TOOLS), "d", "t"
-    )
+    narrator = build_identity_section(ModeInfo(name="live", goal="g", context_prompt=""), _request(NARRATOR_TOOLS))
     assert "INTERACTIVE MODE" in narrator and names_tool_outside(narrator, NARRATOR_TOOLS) == []
     full = build_identity_section(
-        ModeInfo(name="live", goal="g", context_prompt=""), _request({"request_interaction", "set_scene"}), "d", "t"
+        ModeInfo(name="live", goal="g", context_prompt=""), _request({"request_interaction", "set_scene"})
     )
     assert "Only use request_interaction when" in full and "Use set_scene to describe" in full
 

@@ -120,21 +120,19 @@ class TestBuildIdentitySection:
         return req
 
     def test_basic_identity(self):
-        result = build_identity_section(self._make_mode(), self._make_request(), "Monday", "10:00 AM")
+        result = build_identity_section(self._make_mode(), self._make_request())
         assert "Maxim" in result
         assert "PASSIVE" in result
         assert "AWAKE" in result
 
     def test_sleeping_state(self):
-        result = build_identity_section(self._make_mode(), self._make_request(sleeping=True), "Monday", "10:00 AM")
+        result = build_identity_section(self._make_mode(), self._make_request(sleeping=True))
         assert "SLEEP" in result
 
     def test_mode_goal_included(self):
         result = build_identity_section(
             self._make_mode(goal="explore the environment"),
             self._make_request(),
-            "Monday",
-            "10:00 AM",
         )
         assert "explore the environment" in result
 
@@ -144,7 +142,7 @@ class TestBuildIdentitySection:
         directive. Prevents 14B models from interpreting the agent as a
         chatbot and looping on the (now-suppressed) `respond` tool.
         """
-        result = build_identity_section(self._make_mode(), self._make_request(is_embodied=True), "Monday", "10:00 AM")
+        result = build_identity_section(self._make_mode(), self._make_request(is_embodied=True))
         assert "body in a world" in result
         assert "physical tools" in result
         assert "robot assistant" not in result
