@@ -569,13 +569,26 @@ class RobotsConfigError(ConfigurationError):
     """The operator's ``robots.yaml`` cannot be read as a robot registry, so no robot run can know which robot it
     means (#1806 PR 0).
 
-    Raised by ``hardware/config.py``: a YAML parse error, a top level or entry that is not a mapping, ``config:
-    null``, a data home that cannot be resolved, or a relative ``MAXIM_DATA_HOME``. A missing file is not an error
-    (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
+    Raised by ``hardware/config.py``: a YAML parse error or a duplicate key, a top level or entry that is not a
+    mapping, ``config: null``, a data home that cannot be resolved, or a relative ``MAXIM_DATA_HOME`` (PR 0); an
+    unknown root or entry key, a mistyped value, more than one primary, a malformed or newer ``_format_version``, or
+    a LOCAL media backend on a networked Reachy entry (PR 1a). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
     fails instead of running headless or connecting with defaults. ``maxim doctor`` reports it as a warning.
     """
 
     fix_hint = "Fix robots.yaml (or move it aside), then run `maxim doctor` to check it."
+
+
+class RobotPinUnverifiable(RobotsConfigError):
+    """A robots.yaml entry pins ``hardware_id:``, and this build cannot yet verify a pin on connect (#1806 PR 1a).
+
+    Interim, fail-closed: PR 1a parses the pin and PR 1b verifies it, so until then a pinned entry is refused rather
+    than connected unverified. The file itself is valid, which is why ``fix_hint`` differs from the parent's. A
+    subclass of :class:`RobotsConfigError`, so the CLI's exit-2 path and doctor's row handle it unchanged. PR 1b
+    deletes this class.
+    """
+
+    fix_hint = "Set 'hardware_id: unpinned' (or remove the line) to connect without the check, or upgrade Maxim."
 
 
 class CampaignUnloadable(MaximError, ValueError):
@@ -647,6 +660,24 @@ class InvalidConfigError(ConfigurationError):
     """Configuration value is invalid."""
 
     pass
+
+
+class LLMRoutingConfigInvalid(InvalidConfigError):
+    """llm.json's routing sections cannot be applied as written, so no run can know which model a lane serves (#1601).
+
+    Raised, naming the file or the entry, by:
+    - ``models/language/config.py::llm_json_routing_sections``: an llm.json that exists but does not parse, a root
+      that is not an object, or a ``tiers``/``functions`` section that is not an object;
+    - ``runtime/lane_models.py::require_valid_llm_routing``: a malformed ``tiers`` entry, a field no lane reads yet
+      (``device``, ``max_workers``), or any ``functions`` entry (the function router routes nothing yet, #1833);
+    - ``runtime/lane_backends.py``'s tier overlay: a lane's ``tiers`` ``model_profile`` that differs from the session's
+      model, which every lane the build starts serves instead (owner decision 2026-11-27: the conflict refuses).
+
+    Refused up front at run start like :class:`UserProfilesInvalid`, and in :data:`CONFIG_REFUSALS`, so no broad
+    handler turns it into a run without the LLM. ``maxim doctor`` still runs and reports it.
+    """
+
+    fix_hint = "Fix llm.json (or move it aside), then run `maxim doctor` to check it."
 
 
 class InvalidAgentIdError(InvalidConfigError, ValueError):
@@ -786,6 +817,17 @@ class AgentLoopError(MaximRuntimeError):
     pass
 
 
+CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid)
+"""A model config that cannot be applied as written (#1601). It is not an outage, so it never degrades to "run
+without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
+
+RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REFUSALS)
+"""The one tuple a broad ``except Exception`` around starting or building the LLM re-raises: every refusal
+(:data:`SECURITY_REFUSALS`) and every model config that cannot be applied as written (:data:`CONFIG_REFUSALS`). A
+build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
+review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
+
+
 __all__ = [
     # Base
     "MaximError",
@@ -842,10 +884,14 @@ __all__ = [
     "ConfigDirUnreadable",
     "UserProfilesInvalid",
     "RobotsConfigError",
+    "RobotPinUnverifiable",
     "CliOptionsRefused",
     "ComponentNotFoundError",
     "MissingConfigError",
     "InvalidConfigError",
+    "LLMRoutingConfigInvalid",
+    "CONFIG_REFUSALS",
+    "RUN_REFUSALS",
     "InvalidAgentIdError",
     "AgentConfigContradiction",
     # Hardware

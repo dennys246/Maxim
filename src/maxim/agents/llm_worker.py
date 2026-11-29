@@ -245,7 +245,7 @@ def _normalize_request_context(ctx: dict[str, Any] | None) -> Any:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _record_inbound_rendered(request: LLMRequest, prompt: str, sent: Sequence[RedactionResult] = ()) -> bool:
+def _record_inbound_rendered(request: LLMRequest, prompt: str, sent: Sequence[RedactionResult | None] = ()) -> bool:
     """Which held inbound messages this call showed the model WHOLE (#1481, delta1 N1, delta2 P2/P4): a frame the
     budgeter dropped, or ``drop_unbalanced_frames`` cut, is not complete in the text sent and does not count; nor does
     any frame when a cloud call (``sent``, from ``cloud_redaction.record_dispatches``) redacted the inbound section, so
@@ -255,7 +255,7 @@ def _record_inbound_rendered(request: LLMRequest, prompt: str, sent: Sequence[Re
     from maxim.utils.content_safety import frame_is_whole
 
     rendered = [entry_id for nonce, entry_id in request.inbound_frame_ids.items() if frame_is_whole(prompt, nonce)]
-    withheld = bool(rendered) and any("inbound_messages" in r.categories_redacted for r in sent)
+    withheld = bool(rendered) and any(r is not None and "inbound_messages" in r.categories_redacted for r in sent)
     if withheld:
         rendered = []
     request.inbound_rendered_ids = rendered
@@ -263,6 +263,17 @@ def _record_inbound_rendered(request: LLMRequest, prompt: str, sent: Sequence[Re
         request.inbound_counted = True
         request.inbound_feed.note_rendered(rendered)
     return withheld
+
+
+def _no_model_read_it(response: Any, sent: Sequence[RedactionResult | None]) -> bool:
+    """Whether no model read the planning prompt, so its held messages were not shown (#1750). A timeout says nothing
+    certain (its abandoned call may still answer), so it counts as unread. A reply the router could not use (JSON it
+    could not salvage) still came from a backend that answered, ``sent`` has its entry, and the turn showed the
+    messages without acting on them. An empty answer is a failed attempt to the router, never recorded, so unread; a
+    whitespace-only one is text to the router, recorded, so it counts (a model did read the prompt)."""
+    if isinstance(response, dict):
+        return bool(response.get("_timeout"))
+    return not sent
 
 
 def _sim_log_raw_response(response: Any) -> None:
@@ -1367,8 +1378,9 @@ class LLMWorker:
         except Exception as e:
             try:
                 from maxim.simulation.sim_logger import sim_log
+                from maxim.utils.http import redact_urls  # an LLM error can carry user:pw@ or a private path (#997)
 
-                sim_log("EXEC", f"LLMProposal EXCEPTION: {type(e).__name__}: {str(e)}")
+                sim_log("EXEC", f"LLMProposal EXCEPTION: {type(e).__name__}: {redact_urls(str(e))}")
             except Exception:
                 pass
             latency_ms = (time.time() - start_time) * 1000
@@ -1430,8 +1442,8 @@ class LLMWorker:
                     request_context=request_context,
                     timeout_override=request.timeout_override,
                 )
-        if not isinstance(response, dict) or response.get("_timeout"):
-            # No model reply (a timeout, a stop, every provider failed): nothing was shown, so nothing is counted.
+        if _no_model_read_it(response, sent):
+            # No backend answered (a timeout, every provider failed or answered empty): nothing was shown.
             request.inbound_rendered_ids = []
         elif _record_inbound_rendered(request, prompt, sent) and not self._inbound_withheld_logged:
             self._inbound_withheld_logged = True

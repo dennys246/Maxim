@@ -176,9 +176,8 @@ def _prepare_sim_workspace(stamp: str | None = None) -> tuple[Path, Path, str]:
     - ``log_path`` — ``<sim_workspace>/sim_agent_<stamp>.jsonl`` for
       ``enable_sim_logging``.
 
-    Resolved through :func:`maxim.utils.paths.resolve_user_state` — the same
-    precedent as ``interactive.py``'s sandbox dir — so ``MAXIM_DATA_HOME`` is
-    honoured. This used to be ``Path("data") / "sim_sandbox"`` relative to
+    Resolved through :func:`maxim.utils.paths.resolve_user_state`, so
+    ``MAXIM_DATA_HOME`` is honoured. This used to be ``Path("data") / "sim_sandbox"`` relative to
     the CWD, which a hosted sandbox with a read-only root and only the data
     home writable cannot serve. Extracted from ``start_simulation_mode`` so
     the mkdir is testable without booting a simulation.
@@ -661,7 +660,7 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
     that slot held no router and built none. The scene manifest and the campaign runners (generative, DM, fixture)
     generate the world, so they stay on the narrator's ``llm_router`` (owner decision D, recorded in
     ``docs/plans/baseline_floors_b0.md``)."""
-    from maxim.exceptions import SECURITY_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS
     from maxim.models.language.types import AutRouterUnavailable, BackendError, LocalModelUnavailable
     from maxim.runtime.lane_backends import build_run_router
 
@@ -671,7 +670,7 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
         aut_router, _ = build_run_router(logger=logger, profile=aut_model)
     except LocalModelUnavailable:
         raise
-    except SECURITY_REFUSALS:  # a leader or offline refusal is itself the typed refusal; never re-wrapped (#1315)
+    except RUN_REFUSALS:  # a refusal, or an llm.json this build cannot apply (#1601), is itself typed: never re-wrapped
         raise
     except Exception as e:
         logger.error("AUT router for '%s' could not be built: %s; the run refuses (#1228)", aut_model, e)
@@ -764,11 +763,12 @@ def _build_run_llms(
     before it. A refusal releases the run's serving registration (``release_start_provenance``), as the stop refusal
     does: a held one would stamp every later sim ``concurrent_sims``; an AUT build that fails any other way refuses the
     same way (``AutRouterUnavailable``, #1228), and so does a leader or offline refusal from either build
-    (``SECURITY_REFUSALS``, #1315 item 10a)."""
-    from maxim.exceptions import SECURITY_REFUSALS
+    (``SECURITY_REFUSALS``, #1315 item 10a), or a model config that cannot be applied as written (``CONFIG_REFUSALS``,
+    #1601)."""
+    from maxim.exceptions import RUN_REFUSALS
     from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 
-    refusals: tuple[type[BaseException], ...] = (LocalModelUnavailable, AutRouterUnavailable, *SECURITY_REFUSALS)
+    refusals: tuple[type[BaseException], ...] = (LocalModelUnavailable, AutRouterUnavailable, *RUN_REFUSALS)
     try:
         llm_router = _build_shared_router(llm_profile, warm=False)
         aut_router = _build_aut_router(aut_model, llm_router, warm=False)
@@ -996,6 +996,31 @@ def _register_research_tools(orch_registry: Any, experiment_log: Any, sim_tmpdir
     orch_registry.register(QueryExperimentsTool(experiment_log))
     logger.info("Research tools registered (record_experiment, query_experiments)")
     return experiment_log
+
+
+def _sem_trace(message: str) -> None:
+    """Emit one ``SEM_TRACE`` line. Unwrapped on purpose (#863): ``sim_log`` is contained since #868 (it never
+    raises), so a ``try`` here could only swallow a fault in the CALLER's construction of ``message``."""
+    from maxim.simulation.sim_logger import sim_log
+
+    sim_log("SEM_TRACE", message)
+
+
+def _trace_sem_tools(all_tools: list[str], active_tools: list[str], keep_active: set[str], entity_map: Any) -> None:
+    """The SEM discovery trace: the registered, active and goal-selected tools, then each entity and its
+    modulators' affordances. Every read is typed (tool-name lists, ``EntityMap.list_entities()``, ``Entity.name`` /
+    ``entity_type`` / ``modulators``, ``Modulator.affordances``), so a fault here is a defect and surfaces (#863;
+    this was a ``try: ... except Exception: pass`` in ``start_simulation_mode``)."""
+    _sem_trace(f"All registered tools ({len(all_tools)}): {', '.join(sorted(all_tools))}")
+    _sem_trace(f"Active tools ({len(active_tools)}): {', '.join(sorted(active_tools))}")
+    _sem_trace(f"Goal-selected (top-k): {', '.join(sorted(keep_active))}")
+    _sem_trace(f"Entities: {', '.join(e.name + '(' + e.entity_type + ')' for e in entity_map.list_entities())}")
+    # Log affordances per entity
+    for ent in entity_map.list_entities():
+        for mod_name, mod in ent.modulators.items():
+            aff_names = list(mod.affordances.keys())
+            if aff_names:
+                _sem_trace(f"  {ent.name}.{mod_name}: affordances={', '.join(aff_names)}")
 
 
 def start_simulation_mode(
@@ -1635,27 +1660,7 @@ def start_simulation_mode(
             _deactivated_count,
         )
         # Trace: log all registered tools for debugging SEM availability
-        try:
-            from maxim.simulation.sim_logger import sim_log
-
-            sim_log("SEM_TRACE", f"All registered tools ({len(_all_tools)}): {', '.join(sorted(_all_tools))}")
-            sim_log("SEM_TRACE", f"Active tools ({len(_active_tools)}): {', '.join(sorted(_active_tools))}")
-            sim_log("SEM_TRACE", f"Goal-selected (top-k): {', '.join(sorted(_keep_active))}")
-            sim_log(
-                "SEM_TRACE",
-                f"Entities: {', '.join(e.name + '(' + e.entity_type + ')' for e in _aut_entity_map.list_entities())}",
-            )
-            # Log affordances per entity
-            for _ent in _aut_entity_map.list_entities():
-                for _mod_name, _mod in _ent.modulators.items():
-                    _aff_names = list(_mod.affordances.keys())
-                    if _aff_names:
-                        sim_log(
-                            "SEM_TRACE",
-                            f"  {_ent.name}.{_mod_name}: affordances={', '.join(_aff_names)}",
-                        )
-        except Exception:
-            pass
+        _trace_sem_tools(_all_tools, _active_tools, _keep_active, _aut_entity_map)
 
     # AUT PainBus subscriptions are now handled by build_bio_stack above
     # (Wave 3: pre-built pain_bus= parameter subscribes standard learners).
@@ -2058,22 +2063,12 @@ def start_simulation_mode(
 
                 for _self_entity in _aut_entity_map.list_self_entities():
                     encode_entity_affordances(_self_entity, _aut_encoder, agent_id=_aut_agent_id)
-
-            logger.info("AUT ImaginationTrigger wired (ComponentIndex + EntityDesigner + DN arousal gate)")
-            try:
-                from maxim.simulation.sim_logger import sim_log
-
-                sim_log("SEM_TRACE", f"ImaginationTrigger ACTIVE — enabled={aut_imagination_trigger._enabled}")
-            except Exception:
-                pass
         except Exception as e:
             logger.warning("ImaginationTrigger construction failed: %s", e)
-            try:
-                from maxim.simulation.sim_logger import sim_log
-
-                sim_log("SEM_TRACE", f"ImaginationTrigger FAILED: {e}")
-            except Exception:
-                pass
+            _sem_trace(f"ImaginationTrigger FAILED: {e}")
+        else:  # outside the try: a fault building the ACTIVE trace is not a construction failure (#863)
+            logger.info("AUT ImaginationTrigger wired (ComponentIndex + EntityDesigner + DN arousal gate)")
+            _sem_trace(f"ImaginationTrigger ACTIVE — enabled={aut_imagination_trigger._enabled}")
 
     # ── Scene manifest pre-trigger (Phase 1: SEM World Enrichment) ───────
     # Before the first turn, generate a scene entity inventory from the
