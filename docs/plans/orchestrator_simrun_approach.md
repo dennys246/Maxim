@@ -699,6 +699,9 @@ the second case.
 > process-wide cancellation set, and every later LLM call in a long-lived process would raise `BackendDown`. The
 > normal path's `run_roundup` resets it (and, after PR A, on every branch).
 
+> **DECIDED 2026-11-29 (owner), both recommendations taken:** Q4, the ledger matches the normal path, and the race
+> gets its own approach note, filed `silent-wrong`; Q5 (b), the ledger rides in PR B.
+
 4. **Who restores an adopted agent's lease when the AUT may still be running.** v4 takes it **out of PR B** (D2-W1,
    D2-W2; the divergence rule).
    - Two attempts have each failed review in a new way:
