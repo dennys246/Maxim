@@ -262,6 +262,8 @@ After a run, open `~/.maxim/sim_reports/{session_id}/report.json`. The key field
 | `total_input_tokens` / `total_output_tokens` | Input / output tokens for the whole run, counted the same way | 10k–200k cloud |
 | `narrator_cost_usd`, `narrator_input_tokens`, `narrator_output_tokens` | The narrator's router's share of the totals | equals the totals in a one-model run |
 | `aut_cost_usd`, `aut_input_tokens`, `aut_output_tokens` | The AUT's own router's share (two-model runs only) | 0 in a one-model run, where the AUT shares the narrator's router |
+| `prompt_split_refused`, `stray_frame_markers` | Fail-closed prompt guards that fired, summed over the run's routers: tool prompts sent whole and uncached because their cacheable prefix held a private section or more than one delimiter, and unbalanced untrusted-content frame markers neutralized | 0 in a healthy run; nonzero means a prompt builder needs a look, and the printed summary says so |
+| `backend_unclassified_errors` | Backend exceptions outside the typed `BackendError` taxonomy that the run's routers' safety net caught | 0 in a healthy run; nonzero is a taxonomy gap to file, named in the printed summary |
 | `finish_reason` | How the session ended | `max_turns`, `cancel`, `completed`, `error` |
 | `llm_finish_status` | Orchestrator's verdict on the goal | `completed`, `failed`, `inconclusive`, `blocked`, `stuck`, `aborted` |
 

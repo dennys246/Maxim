@@ -205,6 +205,10 @@ NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
         "#1843 (#863's fail-loud loop): a dead sub-AUT's exception, reduced and cut for the narrator, shared by "
         "SpawnSubSimulationTool's sub-report and ExtendSimulationTool's output; tool output, not orchestrator run code"
     ),
+    ("report.py", "_prompt_guards"): (
+        "#1749: the run's fail-closed counts (refused prompt-cache splits, stray frame markers, untyped backend "
+        "errors) summed over its routers for _run_costs; report assembly, not orchestrator run code"
+    ),
     ("report.py", "_offline_stamp"): (
         "#1315 item 10b (owner decision V27): an offline run's provenance lists its refusals and degraded "
         "fallbacks; report assembly, not orchestrator run code"

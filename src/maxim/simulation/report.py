@@ -94,6 +94,14 @@ class SimulationReport:
     aut_cost_usd: float = 0.0
     aut_input_tokens: int = 0
     aut_output_tokens: int = 0
+    # The run's fail-closed prompt guards (#1749), summed over the same routers: tool prompts the cache split refused
+    # (sent whole to the user message, so never cached) and unbalanced frame markers neutralized. Each is a prompt a
+    # builder got wrong; nonzero means look. Additive keys.
+    prompt_split_refused: int = 0
+    stray_frame_markers: int = 0
+    # Backend exceptions outside the typed BackendError taxonomy that the routers' safety net caught this run (#1749,
+    # the same unread-counter pattern; ``LLMRouter.session_unclassified_errors``, summed like the guards above).
+    backend_unclassified_errors: int = 0
 
     # Lane / latency breakdown (from MetricsRegistry — populated when at least
     # one LLM call landed). Each lane name maps to its snapshot dict
@@ -473,7 +481,24 @@ def _run_costs(llm_router: Any | None, aut_router: Any | None) -> dict[str, Any]
         "aut_cost_usd": round(aut[0], 4),
         "aut_input_tokens": aut[1],
         "aut_output_tokens": aut[2],
+        **_prompt_guards(llm_router, aut_router if aut_router is not llm_router else None),
     }
+
+
+def _prompt_guards(*routers: Any | None) -> dict[str, int]:
+    """The run's fail-closed counts (#1749), summed over its distinct routers: the prompt guards
+    (``LLMRouter.prompt_guard_counts``) and the safety net's untyped backend errors
+    (``LLMRouter.session_unclassified_errors``). A stand-in without them counts 0."""
+    totals = {"prompt_split_refused": 0, "stray_frame_markers": 0, "backend_unclassified_errors": 0}
+    for router in routers:
+        counts = getattr(router, "prompt_guard_counts", None)
+        if not callable(counts):
+            continue
+        for key, n in counts().items():
+            if key in totals:
+                totals[key] += int(n)
+        totals["backend_unclassified_errors"] += int(getattr(router, "session_unclassified_errors", 0) or 0)
+    return totals
 
 
 def _tool_usage(all_actions: list[Any]) -> tuple[dict[str, int], dict[str, float], list[str]]:
@@ -1070,6 +1095,15 @@ def print_report(report: SimulationReport, *, session_dir: Path | str | None = N
     if report.cost_usd > 0:
         lines.append(
             f"  Cost: ${report.cost_usd:.4f} ({report.total_input_tokens + report.total_output_tokens} tokens)"
+        )
+    if report.prompt_split_refused or report.stray_frame_markers:  # #1749: a fail-closed guard fired; say so
+        lines.append(
+            f"  Prompt guards: {report.prompt_split_refused} tool prompt(s) sent uncached (cache split refused), "
+            f"{report.stray_frame_markers} stray frame marker(s) neutralized"
+        )
+    if report.backend_unclassified_errors:  # #1749: the router's safety net caught an untyped backend error
+        lines.append(
+            f"  Backend errors outside the typed taxonomy: {report.backend_unclassified_errors} (a gap to file)"
         )
 
     # Latency summary — only show when at least one LLM call completed.
