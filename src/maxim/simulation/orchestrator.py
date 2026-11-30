@@ -538,9 +538,21 @@ def _register_narrator_sim_tools(
     # writes target_effect deltas through the SEM mechanics path.
     # Only registered when embodiment is active (--embodiment flag).
     if _aut_embodiment is not None:
-        orch_registry.register(OrchestratorActorTool(embodiment=_aut_embodiment, entity_map=_aut_entity_map))
-        orch_registry.register(DamageComponentTool(embodiment=_aut_embodiment, entity_map=_aut_entity_map))
-        orch_registry.register(SetEntitySensorTool(embodiment=_aut_embodiment, entity_map=_aut_entity_map))
+        orch_registry.register(
+            OrchestratorActorTool(
+                embodiment=_aut_embodiment, entity_map=_aut_entity_map, hold_dispatch=bridge.hold_dispatch
+            )
+        )
+        orch_registry.register(
+            DamageComponentTool(
+                embodiment=_aut_embodiment, entity_map=_aut_entity_map, hold_dispatch=bridge.hold_dispatch
+            )
+        )
+        orch_registry.register(
+            SetEntitySensorTool(
+                embodiment=_aut_embodiment, entity_map=_aut_entity_map, hold_dispatch=bridge.hold_dispatch
+            )
+        )
     orch_registry.register(spawn_tool)
     orch_registry.register(ExtendSimulationTool(main_bridge=bridge, spawn_tool=spawn_tool))
     orch_registry.register(
@@ -2480,8 +2492,6 @@ def start_simulation_mode(
 
     _is_interactive = get_interactive_mode() == InteractiveMode.ON
 
-    _paused = [False]  # Mutable container for closure
-
     def _process_line(line: str) -> bool:
         """Process a completed line of user input. Returns True to break the loop."""
         line = line.strip()
@@ -2494,8 +2504,7 @@ def start_simulation_mode(
             _stop_by_operator(stop_event, operator_stop)
             return True
         elif line.lower() == "/pause":
-            if not _paused[0]:
-                _paused[0] = True
+            if bridge.pause_gate.pause():  # every dispatch to the AUT is held until /resume (#1262)
                 orchestrator_source.inject_cli(
                     "SYSTEM: User paused the simulation. STOP all probing. "
                     "Do NOT call send_message or any other tool. "
@@ -2508,8 +2517,7 @@ def start_simulation_mode(
                     display.set_status(status="PAUSED")
                 _emit("Simulation paused — type to talk to the agent, /resume to continue", "turn")
         elif line.lower() == "/resume":
-            if _paused[0]:
-                _paused[0] = False
+            if bridge.pause_gate.resume():
                 orchestrator_source.inject_cli(
                     "SYSTEM: User resumed the simulation. Continue probing.",
                     salience=1.0,
@@ -2624,7 +2632,7 @@ def start_simulation_mode(
                 _emit(f"You: {line}", "user")
             # When interactive or paused, free text goes directly
             # to the AUT as a user percept (conversational input).
-            elif _is_interactive or _paused[0]:
+            elif _is_interactive or bridge.paused:
                 bridge.percept_source.inject_cli(
                     line,
                     salience=0.9,
@@ -2694,7 +2702,7 @@ def start_simulation_mode(
         max_turns=max_turns,
         is_interactive=_is_interactive,
         is_observe_only=_is_observe_only,
-        paused=_paused,
+        pause_gate=bridge.pause_gate,
         sim_prompt_handler=_sim_prompt_handler,
         display_status=display_status,
         emit=_emit,
