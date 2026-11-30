@@ -389,3 +389,440 @@ It would walk nested defs and lambdas, and would come to about 60 lines (A-DNB1)
    - **Step 1 under D7:** `SimRun` (step 1) is a verbatim move, so under D7 it merges after any 1.3.5 behaviour fix
      that touches `orchestrator.py`. It is built and reviewed now, then rebased. The unpack keeps that rebase
      cheap. Accept that rather than an exception to D7.
+
+## 8. Setup-abort teardown (#1839; owner decision 6), the design pass owed before the §10 slice
+
+Measured on origin/main at `6d7ab71b`, and line numbers are at that commit. This is v4, converged after three delta rounds. It folds the round-1 review
+(executor E8, architecture A8, wire W8) and delta rounds 1 and 2 (D1-*, D2-*). §8.7 lists what each finding
+changed.
+
+### 8.1 The window and what leaks
+
+**The window opens at `capture_start_provenance` (line 1134), not at P0** (E8-DNB2, A8-DNB1, W8-S2). That call
+registers the run in `serving_provenance._ACTIVE`, and so does every later raise up to the main `try`. A
+registration that stays held stamps a later sim on another thread `concurrent_sims`, which is silent-wrong
+provenance. Today only the two refusal paths release it by hand (`_build_run_llms`'s `except` and
+`_await_llm_ready_or_refuse`), and the report build releases it on the normal path. The window closes at
+`setup_abort.handoff()`, the line before `end_run(_tail)` (line 2797).
+
+| Resource | Started | Phase | Normal-path release | Abort step |
+|---|---|---|---|---|
+| serving registration | `capture_start_provenance` (1134) | P0- | `save_run_report` | `release_start_provenance` |
+| adopted agent's tool lease | `_adopt_persistent_agent` (1147) | P0 | `release_run_resources` | `restore_adopted_lease` (AUT stopped only) |
+| sim logging + its JSONL file | `_open_sim_workspace` (1214) | P0 | `release_run_resources` (last) | `stop_sim_logging` |
+| sandbox | `_setup_sim_sandbox` (1219) | P0 | `release_run_resources` | `cleanup_sandbox` |
+| throwaway AUT instance (hub session, concept extractor) | `create_full_agent` (1400) | P1 | the AUT loop's own session end (`integration/session_end.py`), once the AUT thread runs (D1-E2) | `shut_down_aut_instance`, abort-only, always after `JOIN_AUT_THREAD` (D2-E1); never for an adopted agent |
+| AUT `MaximAgent`'s `plan-logger` and `plan-dashboard` threads | `_aut_maxim_agent` (always a fresh agent, line 1304) | P1 | **none today**: no stop API (#1263, E8-DNB1) | `stop_plan_threads`, on both paths from PR A |
+| AUT `LLMWorker` (`Lane-large-dispatch`, `WorkerPool-GC`) | constructed at 1676, started at 1682 | P1 | `_wait_for_run` | `stop_llm_worker` |
+| narrator `MaximAgent`'s plan threads | `MaximAgent(...)` (1737) | P2a | **none today** (#1263) | `stop_plan_threads`, on both paths from PR A |
+| narrator `LLMWorker` | constructed at 1810, started at 1816 | P2a | `_wait_for_run` | `stop_llm_worker` |
+| DefaultNetwork's pain-bus subscriber (adopted agent) | `build_default_network` (1842) | P2b | `release_run_resources` | `unsubscribe_dn_pain_bridge` (AUT stopped only) |
+| narrator instance's session | `create_full_agent` (1867) | P2b | `_wait_for_run` | `shut_down_orch_instance` |
+| imagination session | `ImaginationTrigger(...)` (1953) | P2b | `release_run_resources` | `end_imagination_session` (AUT stopped only) |
+| AUT thread | `aut_thread.start()` (2301) | P3 | `_wait_for_run` (5 s, or 300 s adopted) | `join_aut_thread` |
+| stdin reader | `stdin_thread.start()` (2650) | P6 | `_wait_for_run` (`stop_reader`, first; #1541) | `join_stdin_reader` |
+| DM thread | `_dm_thread.start()` (2655) | P6 (built in P4) | `_wait_for_run` (5 s) | `join_dm_thread` |
+| stall thread | `stall_thread.start()` (2686) | P7 head | none: daemon, ends on `stop_event` | the stop stage only |
+| bridge spinner thread | `bridge._spinner.start(...)` (2694) | P7 head | the main `try`'s `finally` | `stop_spinner`, abort-only (W8-N9, E8-S7) |
+| process-wide LLM cancellation | `request_shutdown()` in the stop stage | — | `run_roundup`'s `reset_shutdown()`, but only with a router and under the cost ceiling (D1-W2: a defect, fixed in PR A) | `reset_llm_cancellation`, abort-only (as built: a `TEARDOWN_STEPS` step, §8.8) |
+
+**The plan threads leak on the normal path too** (issue #1263, open). Two are built per run: `PlanLogger` and
+`PlanDashboard`, both created in `MaximAgent.__init__` (`agents/maxim_agent.py`). Each runs a thread with no stop
+API. That shares #1839's root cause, so under "filing is not fixing" it is fixed here, in PR A (§8.4). Both classes
+get a `stop()` that:
+- unsubscribes its bus handlers first (D1-A3; D1-W4 would leave them, but the bus outlives the agent for any caller
+  that shares it), then puts a sentinel on the queue and joins the thread. The queued `history.md` and
+  `ACTIVE_PLAN.md` writes flush instead of dropping, and no event can land behind the sentinel (D2-W3);
+- is idempotent.
+
+Only the two sim sites call it (the AUT agent and the narrator). The `MaximAgent`s built by `cli.py` and `api.py` are
+untouched. (As built, PR A's review widened this to every per-run `MaximAgent`; §8.8.)
+
+**Out of scope, named on purpose.** The normal path never undoes these either, so they are process state, not run
+resources (E8-N9):
+- `_arm_sandboxed_aut_subprocess_tools` (the `MAXIM_ALLOW_BASH` setdefault);
+- `register_agent_nickname`;
+- the `HippocampusTracer`/`NacTracer` attaching to an adopted agent's stores under `--debug`;
+- the exp44 `install_capture`.
+
+### 8.2 The shape: a shared step table, abort-only steps, and a decorator-owned ledger
+
+```python
+# sim_teardown.py
+TEARDOWN_STEPS = (          # walked by end_run AND the abort, in today's end_run order (D1-E1, D1-A1, D1-W1)
+    JOIN_STDIN_READER, JOIN_AUT_THREAD, JOIN_DM_THREAD, STOP_LLM_WORKER, SHUT_DOWN_ORCH_INSTANCE,
+    STOP_PLAN_THREADS,      # new in PR A (#1263)
+    RESTORE_ADOPTED_LEASE, UNSUBSCRIBE_DN_PAIN_BRIDGE, CLEANUP_SANDBOX, END_IMAGINATION_SESSION, STOP_SIM_LOGGING,
+)
+ABORT_ONLY_STEPS = (        # (step, runs after, normal-path counterpart); end_run never walks them (D2-A-N1: order as data)
+    (STOP_SPINNER, None, "the main try's finally"),                               # first
+    (SHUT_DOWN_AUT_INSTANCE, SHUT_DOWN_ORCH_INSTANCE, "the AUT loop's session end"),
+    (RELEASE_START_PROVENANCE, STOP_SIM_LOGGING,
+     "save_run_report -> run_provenance -> serving_provenance (_release_sim)"),   # D2-A-N2
+    (RESET_LLM_CANCELLATION, RELEASE_START_PROVENANCE, "run_roundup"),            # last (as built: in TEARDOWN_STEPS, §8.8)
+)
+ABORT_ORDER = merge(TEARDOWN_STEPS, ABORT_ONLY_STEPS)  # built once; the drift test asserts it
+
+@setup_abort_guarded                       # sim_abort.py; functools.wraps keeps the signature (W8-N6)
+def start_simulation_mode(goal, ...):
+    setup_abort = current_setup_abort()    # P0-, on the line after _carried_settings(locals())
+    start_provenance = capture_start_provenance(...)
+    setup_abort.arm(RELEASE_START_PROVENANCE, start_provenance)
+    ...
+    aut_llm_worker = LLMWorker(...)
+    setup_abort.arm(STOP_LLM_WORKER, aut_llm_worker)        # after construction, BEFORE start() (E8-S4)
+    aut_llm_worker.start()
+    ...
+    setup_abort.handoff()
+    report, report_dir, duration, finish_reason = end_run(_tail)
+```
+
+- **Two tables, because the two paths do not release the same things in one order.**
+  - `TEARDOWN_STEPS` is exactly what `_wait_for_run` and `release_run_resources` run today, in today's order. Both
+    become walks over it, so `save_run_report` and `run_roundup` keep their places after it:
+    - `_wait_for_run` walks `JOIN_STDIN_READER` through `STOP_PLAN_THREADS`, its last step and bounded like the
+      others;
+    - `release_run_resources` walks the rest.
+
+    On the stopped path `STOP_PLAN_THREADS` can run while the AUT is still live. That is safe: the step drains its
+    queue and unsubscribes first, and nothing reads a run's plan threads afterwards, because
+    `_aut_maxim_agent` builds a fresh agent per run (D2-E3).
+  - The four abort-only steps have a normal-path counterpart that is not a release step:
+    - the provenance token is consumed by `run_provenance` inside the report stamp, and releasing it first would
+      stamp every normal report `concurrent_sims`;
+    - the cancellation reset is part of `run_roundup`;
+    - the spinner is stopped by the `try`'s `finally`;
+    - the AUT instance's session is ended by its own loop.
+
+    The abort walks `ABORT_ORDER`, built from both tables.
+  - `arm()` only fills a slot. A step may hold several resources (two `LLMWorker`s, two plan-thread pairs), released
+    in the order they were armed, which keeps `aut_llm_worker` before `orch_llm_worker`.
+  - Two text pins hold: `JOIN_STDIN_READER` comes first (`test_stdin_reader_stops_1541`), and
+    `quiet_console_handlers` stays in `_signal_shutdown`'s own body (`test_logging_helpers`).
+- **`SHUT_DOWN_AUT_INSTANCE` always runs on abort, after `JOIN_AUT_THREAD`, and never for an adopted agent** (D2-E1,
+  replacing v3's "only if the AUT thread never started"). That gate leaked in two cases: the throwaway instance opens
+  its own session at construction (`agent_factory.py::_adopt_bio_stack`), and `_aut_worker` can die before
+  `run_agentic_loop` takes the session over, or the loop exits at once on the already-set `stop_event`.
+  - It runs `shutdown(consolidation="lightweight", deadline=bound, loop_wait=<bound, or a zero Deadline>)`.
+  - `_end_or_hand_over` covers every case:
+    - the instance still holds the session: it ends it;
+    - a loop took the session over: the after-steps are handed to that loop's end, and the zero `loop_wait` means
+      nothing waits (this removes the 60 s cap D1-E2 raised);
+    - the loop has already ended: it runs the after-steps itself.
+- **The stop stage** runs before any step and never waits:
+  - it calls `signal_run_stop`, factored out of `_signal_shutdown` and called by it: `request_shutdown()`,
+    `stop_event.set()`, `bridge.finish()`, `orchestrator_source.finish()`;
+  - it arms once `stop_event`, `bridge` and `orchestrator_source` exist (line 1210);
+  - before then, only the steps run.
+- **It is stop-aware** (A8-S2, W8-S3, E8-S5). The ledger reads `current_stop()` once. If a stop is pending, every
+  wait gets `bound = stop.deadline.share(_SIM_TAIL_SHARE)`, as `_end_stopped_run` passes it: the joins,
+  `STOP_LLM_WORKER` (its `WorkerPool.stop` joins for up to about 6 s), `STOP_PLAN_THREADS` (its drain-join has a
+  timeout; D2-E2), and both instance shutdowns
+  (`deadline=bound, loop_wait=bound`). `RESET_LLM_CANCELLATION` goes through `reset_unless_stopped`, so a pending
+  process stop keeps its cancellation set.
+- **The AUT-live skip.** `RESTORE_ADOPTED_LEASE`, `UNSUBSCRIBE_DN_PAIN_BRIDGE` and `END_IMAGINATION_SESSION` are
+  skipped, and logged by name, when the AUT may still be running. That covers two cases:
+  - `JOIN_AUT_THREAD`'s bounded join expired (the `release_run_resources(aut_running=True)` rule);
+  - the join was cut short by an interrupt (D1-E3).
+
+  §8.6 Q4 says who restores the lease afterwards.
+- **Faults and interrupts** (E8-S6, W8-S3, D1-E3, D1-E6):
+  - A step that raises `Exception` is logged at WARNING through `log_swallowed_exception(site=...)`, and the rest
+    still run.
+  - A `KeyboardInterrupt`, inside a step or between steps in the ledger's own loop, cancels the remaining waits
+    only. The waits are the joins, `STOP_LLM_WORKER`, `STOP_PLAN_THREADS` and the instance shutdowns. The non-waiting steps still run:
+    sandbox, logging off, provenance release and cancellation reset. The AUT-live steps are skipped.
+  - The original exception is then re-raised with a **bare `raise`** in the decorator's `except BaseException:`,
+    so its `__cause__` and `__context__` survive (D1-A2). The steps' own faults are caught inside, so they cannot
+    chain onto it. The second interrupt is logged.
+- **One summary line** is emitted just before `STOP_SIM_LOGGING`, so it lands in the run's JSONL (D3-A-N2). It names
+  the original exception and every step that ran, was skipped or was cut short; the two steps after it log to the
+  process log only. It is at
+  ERROR for a fault, and at WARNING for a typed refusal (`RUN_REFUSALS`, `StopStillPending`) now that the two
+  ad-hoc refusal releases go through the ledger (D1-A-N3). The build checks the tests that assert no ERROR on a
+  refusal.
+- **`BaseException` counts.** A Ctrl+C or a `SystemExit` during setup tears down (E8-N11, with its own test).
+- **Guards against misuse:**
+  - `current_setup_abort()` raises when no ledger is bound. It never returns a no-op ledger, so a registration
+    made off-thread or from an undecorated stand-in fails loudly.
+  - `arm()` after `handoff()` raises.
+  - `handoff()` twice raises.
+- **Forgetting `handoff()` is caught statically first** (A8-S3). `test_handoff_precedes_every_return` walks
+  `start_simulation_mode`'s AST and checks two things: `setup_abort.handoff()` occurs exactly once, and no
+  top-level `Return` precedes it. Today the only returns are at lines 2804 and 2811, both after `end_run`.
+- **The runtime backstop.** A normal return with the ledger still armed runs the steps first, then raises
+  `SetupAbortNotHandedOff(RuntimeError)`. That class is never in `RUN_REFUSALS`, and `cli.py`'s campaign branch
+  would print it as "Failed to load campaign" (W8-N8).
+- **Forgetting a registration is caught by a census** (A8-S4, D1-A-N2, D1-W7).
+  - `test_every_start_is_armed` matches `<name>.start()` by receiver name in `start_simulation_mode` and every
+    builder. It checks that each one is armed under that name in the same block: a worker before its `start()`, a
+    `Thread` after it, since `join` on an unstarted thread raises.
+  - It allowlists `stall_thread` (stop stage only) and `bridge._spinner` (armed by name).
+  - It cannot check types, and its "no armed name is re-bound later" check is per function. A caller's later unpack
+    under the same name is not flagged, which the bundles' unpack rule (§3) keeps harmless.
+  - Threads started inside `create_full_agent` (the concept extractor) and `MaximAgent` (the plan threads) are out
+    of its reach. They are covered by the instance and plan-thread steps.
+  - Arming a worker before `start()` is safe: `LLMWorker.stop` works on an unstarted worker. The E8-S4 test pins
+    it (D1-W6).
+- **The lease is armed on the line after `_adopt_persistent_agent` returns** (D2-A-S1). A raise inside adoption, before
+  the arm, is covered by the handle's safety net, which §8.6 Q4 leaves unchanged.
+- **`arm()` binds its arguments when it is called** (A8-N4). A resource is armed after its final binding: for
+  example `aut_router` after `_warm_aut_router`, and never an `aut_executor` that P2b re-binds.
+- **The ledger uses no `ExitStack`.** The two tables replace it, and the plain ledger in `sim_abort.py` is about 60
+  lines. It is its own module: `sim_teardown.py` is 810 lines, and the decorator and ContextVar are a separate
+  concern (A8-N2).
+- **Why a ContextVar and not a parameter** (A8-N3):
+  - A parameter would appear in `_carried_settings(locals())`, and would break `inspect.signature` parity with
+    `NEW_RUN_CARRIES` (`test_new_slice_1453_1454_1457`).
+  - The ContextVar is read once, on the line after `_carried_settings`, and is a plain local from there on.
+  - Builders take it under strict rule (d) as an explicit `setup_abort=setup_abort` keyword. Their call sites show
+    the dependency, which is rule (d)'s intent.
+- **The new-goal recursion** (line 2804) re-enters through the module global, which is the decorated function, so
+  it opens its own ledger. The outer one has already handed off. Threads do not inherit the ContextVar.
+
+**Alternatives rejected:**
+- a `try` around setup re-indents about 1,660 lines (1134–2797), the text the slices move verbatim, and it ends
+  their swallow and move credit;
+- renaming the body behind a thin wrapper renames the function that `release_gates.json`'s immutable `site` keys,
+  the function-length pin, `_orchestrator_source.py` and the tests' patches all name;
+- `atexit` or finalizers never fire in a long-lived process, which is the case #1839 is about;
+- a typed handle returned only by registering would also catch a forgotten registration, but it rewrites each start
+  line, so it is not verbatim move text. The census catches the same mistake.
+
+### 8.3 Shared per-resource callables
+
+`sim_teardown.py` gains one function per step in both tables, and both paths call them. In `release_run_resources`
+and `_wait_for_run`, the inline blocks become walks over `TEARDOWN_STEPS`. Order, logging and messages stay the
+same, and each `except` whose key changes takes a `swallow_moves.json` record. Each new function is 200 lines or
+fewer. The existing callers keep their signatures, so `test_bounded_stop_sim_1438` and
+`test_stdin_reader_stops_1541` keep passing unchanged.
+
+`test_sim_abort.py::test_teardown_steps_cannot_drift` asserts three things:
+- `_wait_for_run` followed by `release_run_resources` performs exactly the `TEARDOWN_STEPS` releases, in that
+  order;
+- each abort-only step's named counterpart still exists and still does that release: the token pop, followed
+  across modules along `save_run_report` → `report.py::run_provenance` → `serving_provenance.py::serving_provenance`
+  → `_release_sim`; `reset_shutdown` in `run_roundup`; `_spinner.stop` in the main `try`'s `finally`. It also
+  asserts `ABORT_ORDER`;
+- every step is armed at least once in `start_simulation_mode` and the builders, each resource under its own key
+  (W8-N7: `STOP_LLM_WORKER` is armed twice).
+
+### 8.4 Where it lands, and its cost
+
+**Two PRs** (A8-N1):
+1. **PR A, a behaviour PR before §10** (D1-E4, D1-A3, D1-W4). It contains:
+   - the `TEARDOWN_STEPS` table and the shared callables (behaviour-neutral on their own: the same releases in the
+     same order);
+   - **two behaviour changes, each with its own test and fragment:**
+     - `PlanLogger.stop()` and `PlanDashboard.stop()` (`planning/`, a second subsystem in the review), with
+       `STOP_PLAN_THREADS` on the normal path, `Refs #1263`. The `memctx_*` pool part of #1263 stays open.
+     - `run_roundup` resets the LLM cancellation on every path through `reset_unless_stopped`, including the
+       no-router and cost-ceiling branches. Today those leave the flag set, and the console's talk loop then raises
+       `BackendDown` (D1-W2: same pattern, so it is fixed here).
+
+   The golden changes in `threads_left_alive` for all 8 arms. The direct assertion `"plan-logger" in
+   t["threads_left_alive"]["added"]` in `test_orchestrator_characterization_golden.py` is inverted, and its #1263
+   paragraph rewritten. The fixture is regenerated in its own commit, naming `threads_left_alive` as the only key
+   that changed. Rule T does not apply: none of these functions is pinned. (Wrong: it does; §8.8.)
+2. **PR B, the §10 slice.** Its commits:
+   1. characterization;
+   2. the verbatim P6 move;
+   3. `sim_abort.py` (its own coverage floor; a `_FENCED` entry, because it reads `Deadline`; entries in
+      `EXTRACTION_MODULES` and the §5 import-closure test);
+   4. the arm lines, in the moved stdin code and in the still-inline code.
+
+   The ledger is behaviour, merged in the same PR as a verbatim move. D7 still holds per commit: no arm line is in a
+   move commit. Whether owner decision 6 covers that is asked in §8.6 Q5 (D1-A-N4).
+
+**Rule T, measured over the PR against its merge-base, as net shrink** (A8-S5, D1-A-N1). Lines added at the call
+site count both as touched and as span, so the condition is `207 − added ≥ touched`.
+- **Touched:**
+  - the P6 call site and its unpack lines under strict rule (d);
+  - the decorator, the ContextVar read and `handoff()`: 3 lines;
+  - about 18 arm lines, including those that ruff wraps or that sit under `if _adopted is not None:`.
+- With `added ≈ touched`, the bound is about 104 touched lines, which leaves the call site about 78 lines or fewer.
+  It is measured when the move is built. If it is larger, the PR is re-planned before it opens, not given an
+  exemption.
+
+**The residual leak, accepted** (D3-E-N1). Two cases can let the throwaway hub's concept extractor outlive an
+abort:
+- a second Ctrl+C cuts the instance shutdowns, which are waits;
+- a stop bound expires while the after-steps are deferred to the AUT loop, and `SessionOwnership.abandon` drops them.
+
+This is the interrupt policy's intent, and the same as the normal stopped path. The Q4 note's abandon work covers
+the second case.
+
+**No re-indent.** The later slices move arm lines as move text, unchanged, together with the resource they arm.
+
+### 8.5 Tests
+
+**PR A:**
+- the drift test's order and counterpart assertions;
+- the plan threads' `stop()`: the queue drains, the handlers are unsubscribed, and a second call is harmless;
+- the cancellation reset on the no-router and cost-ceiling paths, and its refusal under a pending stop;
+- the inverted golden assertion.
+
+**PR B (commit 4):**
+- **A raise at each boundary**: before P0 (in `_build_run_llms`), P0, P1, P2a, P2b, P3, P4, P6 and the P7 head.
+  - Each runs through `_orch_harness.py`, on both a throwaway AUT and an adopted agent.
+  - Each asserts that the original exception propagates **with its `__cause__`**, and that the serving
+    registration is released.
+  - Each asserts that no thread the run started is alive after a bounded wait. With PR A in, a normal run leaves
+    none of its own threads.
+  - Each asserts that sim logging is off and that the LLM cancellation is reset.
+  - On the adopted agent, each also asserts that the persistent pain bus's subscriber count is back to its
+    baseline and that the lease is restored.
+  - **These assertions run inside the arm, before `_GlobalState.restore()`** (W8-S5). Otherwise its sim-logging
+    restore (added by #1838 for this case) hides a missing step. `restore` then fails if a run left sim logging on,
+    and its #1839 comment is rewritten.
+- **A stop during setup**: a raise under `request_stop(deadline)`. Every wait is bounded, and the abort finishes
+  within the tail's share.
+- **A second Ctrl+C**, both inside the AUT join and between two steps: the remaining waits are cut, the AUT-live
+  steps are skipped, and the non-waiting steps and the original exception survive.
+- **A builder raising partway**: the moved stdin code raises after `stdin_thread.start()`, and the reader is still
+  joined. Likewise a worker whose `start()` raises halfway.
+- **The AUT dying before its loop takes the session**: a raise in `_aut_worker` before `run_agentic_loop` leaves no
+  `concept-extractor-worker` thread (D2-E1).
+- **A refusal through the ledger** logs WARNING, not ERROR.
+- **The two static tests** (`test_handoff_precedes_every_return`, `test_every_start_is_armed`), the runtime
+  backstop, and the arms half of the drift test.
+- **Deletion probes**: delete each arm line, and confirm that its boundary test or the census fails.
+
+### 8.6 Open questions
+
+> **DECIDED 2026-11-29 (owner), every recommendation taken:**
+> 1. yes, the narrator instance's shutdown runs on abort;
+> 2. yes, `request_shutdown()` is in the abort's `stop` stage;
+> 3. #1262 lands as its own behaviour PR before the §10 verbatim move.
+>
+> v2 adds `RESET_LLM_CANCELLATION` to decision 2. Without it, the abort, which has no roundup, would leave the
+> process-wide cancellation set, and every later LLM call in a long-lived process would raise `BackendDown`. The
+> normal path's `run_roundup` resets it (and, after PR A, on every branch).
+
+> **DECIDED 2026-11-29 (owner), both recommendations taken:** Q4, the ledger matches the normal path, and the race
+> gets its own approach note, filed `silent-wrong`; Q5 (b), the ledger rides in PR B.
+
+4. **Who restores an adopted agent's lease when the AUT may still be running.** v4 takes it **out of PR B** (D2-W1,
+   D2-W2; the divergence rule).
+   - Two attempts have each failed review in a new way:
+     - v2's `aut_still_running` attribute would strip the registry for good if both sides skipped;
+     - v3's `run_after_session_end` deferral is dropped by `SessionOwnership.abandon` exactly when the stop bound
+       expires. Its ungated handle probe reads the persistent agent's own open talk session as a live loop, and
+       so disables the handle's safety net for a raise in P0–P2.
+   - Each fix moves further into `integration/` (session ownership, a new after-step kind that survives abandon),
+     which is the bio-memory brief's area and needs its own lens.
+   - The race is not the ledger's. It is the normal path's since the 300 s join (`release_run_resources(aut_running=True)`,
+     then `console/handle.py::_restore_campaign_lease`), and the ledger only inherits it.
+   - **Recommended:**
+     - the ledger does exactly what the normal path does: it skips under a live AUT, logged by name, and leaves the
+       handle's safety net unchanged;
+     - the race gets its own approach note, with the wire lens's design as its starting point: an abandon-surviving
+       after-step kind for in-memory steps, and the handle deferring its own restore through
+       `run_after_session_end`;
+     - it is filed `silent-wrong`, with `Deferred because: design-pass:<that note>`, and the note is written next
+       in this line, before PR B opens. A `silent-wrong` issue past 7 days needs a committed owner exception, so the
+       clock starts at filing (D3-W-N1).
+     - The note's scope also covers `AgentInstance.shutdown`'s own hand-over to a live loop, which the same
+       `SessionOwnership.abandon` drop affects (D3-A-N1).
+   - **Alternative:** build that design into PR B, which widens it into `integration/`.
+5. **D7 and PR B** (D1-A-N4, D2-A-N4). PR B merges the ledger, a behaviour change, in the same PR as the P6 verbatim
+   move. The two options trade one rule against another:
+   - **(a) Strict under D7: the ledger lands as its own PR after PR B.** Its arm lines in still-inline code then
+     touch `start_simulation_mode` with no move to pay for them, so they need a self-approved `touch_exemptions`
+     record or a further extraction.
+   - **(b) Strict under rule T: the ledger rides in PR B. Recommended.** The P6 move's shrink pays for the arm lines,
+     so no exemption is needed, and owner decision 6 says the teardown is built "into the slices". D7 still holds per
+     commit: no arm line is in a move commit.
+
+   Confirm (b), or choose (a).
+
+### 8.7 Folds
+
+**Round 1 (v1 → v2):**
+
+| Finding | Change |
+|---|---|
+| E8-DNB2, A8-DNB1, W8-S2 | the window opens at 1134; `RELEASE_START_PROVENANCE`; the two ad-hoc releases folded in |
+| E8-DNB3, A8-S1, W8-S1 | one ordered step table replaces the two-ExitStack LIFO (corrected in v3) |
+| E8-DNB1 | AUT instance row; plan threads get `stop()`; the thread test diffs against the normal path |
+| A8-S2, W8-S3, E8-S5 | a stop-aware bound on every wait |
+| E8-S6, W8-S3 | a second-interrupt policy |
+| E8-S4 | workers armed before `start()`, threads after |
+| E8-S7, W8-N9 | spinner step |
+| A8-S3, E8-N10, W8-N8 | static `handoff` test first; the backstop runs the steps, then raises; unbound or late use raises |
+| A8-S4, A8-N4 | start/arm census; arm after the final binding |
+| A8-S5 | rule-T inequality |
+| A8-N1 | PR A / PR B split |
+| A8-N2, A8-N3, W8-N6 | module placement, `_FENCED`, closure test, `functools.wraps`, the ContextVar's justification |
+| W8-S5 | assert inside the arm, before `_GlobalState.restore` |
+| W8-N7 | each step armed, each resource key distinct |
+| E8 Q2 | `RESET_LLM_CANCELLATION` |
+| E8-N9 | out-of-scope process state named |
+
+**Delta round 1 (v2 → v3):**
+
+| Finding | Change |
+|---|---|
+| D1-E1 (DNB), D1-A1, D1-W1 | `TEARDOWN_STEPS` becomes the shared slice in today's order; four `ABORT_ONLY_STEPS` with named counterparts; the drift test checks the counterparts |
+| D1-E2, D1-W3 | `SHUT_DOWN_AUT_INSTANCE` is abort-only, runs only if the AUT thread never started, and runs lightweight and bounded |
+| D1-E3, D1-E6 | a cut join counts as AUT-live; `STOP_LLM_WORKER` counts as a wait; an interrupt between steps is treated the same |
+| D1-A2 | a bare `raise` keeps `__cause__` |
+| D1-E4, D1-A3, D1-W4 | PR A is a behaviour PR: plan-thread `stop()` (drains, unsubscribes, idempotent), `Refs #1263`, the inverted golden assertion |
+| D1-W2 | the normal path's missing cancellation reset is fixed in PR A |
+| D1-W5, D1-E5 | Q4 changes to the hub's `run_after_session_end` deferral, plus the handle's ungated session probe |
+| D1-A-N1 | rule T stated as net shrink: call site about 78 lines or fewer |
+| D1-A-N2, D1-W6, D1-W7 | the census's real scope and allowlist |
+| D1-A-N3 | refusals log WARNING |
+| D1-A-N4 | Q5 asks the D7 reading |
+
+**Delta round 2 (v3 → v4):**
+
+| Finding | Change |
+|---|---|
+| D2-E1 | `SHUT_DOWN_AUT_INSTANCE` always runs on abort (lightweight, zero `loop_wait`), routed by `_end_or_hand_over`; plus a test for an AUT worker that dies early |
+| D2-E2, D2-E3 | `STOP_PLAN_THREADS` is a bounded wait at the end of `_wait_for_run`, and is safe on the stopped path |
+| D2-W1, D2-W2 | Q4 leaves PR B: the ledger matches the normal path, and the pre-existing race gets its own design note (divergence rule) |
+| D2-W3 | plan-thread `stop()`: unsubscribe, then the sentinel, then the join |
+| D2-A-S1 | covered by Q4 leaving PR B (the handle is unchanged); the lease is armed right after adoption |
+| D2-A-N1, D2-A-N2 | `ABORT_ORDER` as data, asserted; the provenance counterpart's call chain named |
+| D2-A-N3 | `STOP_PLAN_THREADS` is the last step of `_wait_for_run`, under the stop bound (with D2-E3) |
+| D2-A-N4 | Q5 shows both options, the strict-under-D7 one first |
+
+**Delta round 3: converged on all three lenses.** Its NITs are folded: the summary line goes out before logging stops
+(D3-A-N2), the Q4 note's scope and its 7-day clock (D3-A-N1, D3-W-N1), and the residual leak is stated (D3-E-N1).
+
+### 8.8 As built in PR A (2026-11-29), and what changes for PR B
+
+PR A's three-lens review (round 1 plus two delta rounds, converged) changed five things this design states. Each
+earlier passage carries a one-line pointer here; PR B builds on this section where the two differ.
+
+1. **One step shape, one walker.** Every step is `fn(*resource, bound=, aut_running=)`, listed in
+   `sim_teardown.STEP_FUNCTIONS`, and `walk_steps(steps, resources, *, bound, aut_running)` is the only dispatcher:
+   the tail feeds it each step's resource tuples from the `SimTail` (`_TAIL_RESOURCES`), and PR B's ledger feeds it
+   the tuples it armed. A step's status line (`_STEP_STATUS`) is printed by the walker. **`walk_steps` already
+   isolates faults per step** (`log_swallowed_exception(site=...)`), on the normal path too, so §8.2's "a step that
+   raises is logged, and the rest still run" is PR A's, not the ledger's; PR B adds only the interrupt policy.
+2. **`RESET_LLM_CANCELLATION` is a `TEARDOWN_STEPS` step, not abort-only.** It is the release walk's second-to-last
+   step, before `STOP_SIM_LOGGING` (still last), so it runs before the report save on the normal path, and a save that
+   raises out of `end_run` no longer leaves the flag set. `run_roundup` no longer resets. `ABORT_ONLY_STEPS` is now
+   three entries (`STOP_SPINNER`, `SHUT_DOWN_AUT_INSTANCE`, `RELEASE_START_PROVENANCE`), and the drift test's
+   counterpart for the reset is gone. `ABORT_ONLY_STEPS` and the counterpart half of the drift test land in PR B with
+   the ledger that reads them; PR A adds no table without a consumer.
+3. **A new step, `TEAR_DOWN_SUB_SIMULATION`**, after `JOIN_DM_THREAD`: `SpawnSubSimulationTool.tear_down_sub(bound=)`
+   ends the narrator's last sub-run (its bridge, worker, thread and agent's plan writers). Before, only the next spawn
+   or `finish_simulation` did, so a stopped or capped run left it alive; §8.1's table had no row for it. Its resources
+   are started at run time, not setup, so PR B's census does not see them; the step covers them on both paths. The
+   tool holds each sub-run resource from the moment it exists, so a sub-run that raises is still torn down.
+4. **#1263's plan writers are stopped at every per-run `MaximAgent`**, not only the sim's two (same root cause, so
+   folded under "filing is not fixing"): the sub-simulation's agent, the console talk loop (its worker's `finally`),
+   `maxim.run()` (`_tear_down_run(agent=)`) and the Minecraft harness. `cli.py` stays out: one agent per process.
+   `MaximAgent.stop_plan_threads(*, deadline=)` caps each join when it starts.
+5. **Rule T applies to PR A.** `start_simulation_mode` builds the `SimTail`, so its three new keywords (`aut_agent`,
+   `orch_agent`, `spawn_tool`) touch it; the `/help` text moved out to `_emit_help` pays for them (1786 → 1757).
+
+**§8.1's out-of-scope list gains one entry:** `call_accounting.reserve_agent_id` (#1227), which `_stamp_aut_agent_id`
+calls at P0-. Its set is process-wide, never released and exempt from the identity cap, one id per adopted agent: a
+bounded cost, and process state like `register_agent_nickname`, so the ledger does not undo it.
+
+**Owed to PR B from PR A's review:** split the combined AUT-live skip warning (lease restore plus DN unsubscribe) into
+one line per step, since the ledger can arm the lease without the DN bridge (architecture NIT 3).
