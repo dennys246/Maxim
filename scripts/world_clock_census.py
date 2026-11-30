@@ -96,16 +96,24 @@ PLACEMENT_RULES: tuple[Rule, ...] = (
     Rule(_ANY, "models/language/router.py", _ANY, _HOT),
     Rule(_ANY, "cli.py", _ANY, _HOT),
     Rule(_ANY, "runtime/loop_setup.py", _ANY, _HOT, empty_today="no clock site today; kept to fence the hot file"),
-    Rule(_ANY, "tools/introspection.py", r"^TemporalPatternsTool\.", "PR 3: SCN-derived render (D-WC2)"),
+    Rule(
+        _ANY, "tools/introspection.py", r"^TemporalPatternsTool\.", "port-gated since PR 3: SCN-derived render (D-WC2)"
+    ),
     Rule(
         _ANY,
         "agents/statistician_agent.py",
         r"(_assess_with_temporal_context|summarize_for_context)$",
-        "PR 3: [TEMPORAL] (D-WC2)",
+        "port-gated since PR 3: [TEMPORAL] (D-WC2)",
     ),
     # Promotion asks the SCN for phase coherence: credit-side, on the host calendar (D-WC2 revised).
     Rule(_ANY, "agents/statistician_agent.py", r"get_promotion_candidates$", _SCN_REG),
-    Rule(_ANY, "retrieval/temporal_signal.py", _ANY, "PR 3: relative dates (D-WC2)"),
+    Rule(_ANY, "retrieval/temporal_signal.py", _ANY, "port-gated since PR 3: relative dates (D-WC2)"),
+    Rule(
+        _ANY,
+        "simulation/introspection.py",
+        r"^Observer\.temporal_patterns$",
+        "port-gated since PR 3: current_phase (D-WC2)",
+    ),
     # Readers of the stamps the allowlist places with the stamp half, in functions that read no clock themselves: the
     # retention scorers and the association weight (and, for TemporalAwareStrategy, the SCN's bins).
     Rule(_ANY, "memory/hippocampus_retrieval.py", r"_compute_association_weight$", _STAMP_HALF),
