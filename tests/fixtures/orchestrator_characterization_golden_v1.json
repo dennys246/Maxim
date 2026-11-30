@@ -881,12 +881,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -1826,12 +1821,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -2766,12 +2756,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -3755,16 +3740,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -4635,12 +4611,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -5626,12 +5597,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -6769,12 +6735,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -7853,12 +7814,7 @@
     }
    ],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -7912,5 +7868,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "31f03d4dfbe9"
+ "generated_at_commit": "abd966bc7424"
 }
