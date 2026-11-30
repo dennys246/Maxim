@@ -535,6 +535,7 @@ Docs updated in the same PRs: `robot-setup.md`, `getting_started.md`, `cli-refer
 **Taken 2026-11-29 (owner took the recommendation on the first, the strict option on the second):**
 - **D15.** PR 1b splits into 1b-i (strict core) and 1b-ii (relaxations), as §8 says.
 - **D16.** §4.5: a mid-run reconnect that would newly lose media **stops the run at its next safe point**, with a typed exit naming the lost camera. It does not degrade. This replaces the degrade-and-mark-blind default in §4.5, and a perception run never continues blind.
+- **D16′ (owner, 2026-11-30, after the 1b-ii review round; all three lenses asked).** D16 stops the run only on **proof** that the camera can no longer be the pinned robot's: another `hardware_id` or the sim flags at `wlan_ip`, a `wlan_ip` that fails the address hygiene, no `wlan_ip`, a proxy configured, or a re-acquire the daemon refused. A **network failure** at `wlan_ip` (a timeout, a refused connection, a re-acquire POST that never got an answer) on a reconnect is `DeviceUnreachable`, retried like any other blip; when the retries run out the run degrades as an unreachable robot does.
 
 ## 10. Disposition of round-1 findings (DRAFT v1)
 
