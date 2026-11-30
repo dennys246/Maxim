@@ -669,6 +669,7 @@ def test_run_shutdowns_bio_instance(tmp_path, mocked_run_runtime, monkeypatch):
         hippocampus=None,
         memory_hub=None,
         pain_bus=None,
+        bio_stack=SimpleNamespace(bio_enrichment_pipeline=None, thought_gate=None),  # run() reads both (#1844)
         shutdown=MagicMock(),
     )
 
@@ -1035,7 +1036,12 @@ class _CapturingFactory:
     def create_full_agent(self, config, *, tool_registry):
         self.__class__.configs.append(config)
         return SimpleNamespace(
-            executor=MagicMock(), hippocampus=None, memory_hub=None, pain_bus=None, shutdown=MagicMock()
+            executor=MagicMock(),
+            hippocampus=None,
+            memory_hub=None,
+            pain_bus=None,
+            bio_stack=SimpleNamespace(bio_enrichment_pipeline=None, thought_gate=None),  # run() reads both (#1844)
+            shutdown=MagicMock(),
         )
 
 
