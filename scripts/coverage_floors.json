@@ -193,6 +193,10 @@
       "percent": 96.2,
       "missing": 2
     },
+    "src/maxim/simulation/sim_abort.py": {
+      "percent": 98.6,
+      "missing": 2
+    },
     "src/maxim/simulation/orchestrator.py": {
       "percent": 78.3,
       "missing": 229

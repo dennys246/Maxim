@@ -44,6 +44,7 @@ FILES=(
     src/maxim/simulation/stall_detector.py
     src/maxim/simulation/stdin_lines.py
     src/maxim/simulation/operator_input.py
+    src/maxim/simulation/sim_abort.py
     src/maxim/bridges/
     src/maxim/planning/
 )

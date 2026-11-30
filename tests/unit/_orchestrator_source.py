@@ -164,6 +164,12 @@ PARTS: tuple[tuple[str, str], ...] = (
     # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
     # operator command parser and the line reader stay nested in it)
     ("operator_input.py", "start_operator_input"),
+    # #1839 PR B (2026-11-30): the setup-abort ledger's stop stage, factored out of _signal_shutdown (which calls it),
+    # and the three abort-only release steps (new code: the ledger walks them, end_run never does)
+    ("sim_teardown.py", "signal_run_stop"),
+    ("sim_teardown.py", "stop_spinner"),
+    ("sim_teardown.py", "shut_down_aut_instance"),
+    ("sim_teardown.py", "release_start_provenance"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
