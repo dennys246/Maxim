@@ -81,6 +81,7 @@ _PREIMPORT: tuple[str, ...] = (
     "maxim.embodiment.component_registry",
     "maxim.tools.registry",
     # lazily imported during a run (measured 2026-10-05)
+    "maxim.models.language.mesh_trace",  # #1227: the normalized identity generates a request id (2026-11-29)
     "maxim.agents.percept_factory",
     "maxim.agents.permissions",
     "maxim.decisions.temporal_credit",
@@ -406,6 +407,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     assert_this_checkout()
     preimport_loop_graph()
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.decisions import nac as nac_mod
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import loop_setup as LS
@@ -546,7 +548,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
         aut.executor.execute = _execute
         workspace = home / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        agent = MaximAgent(shared_router=None)
+        agent = MaximAgent(shared_router=None, role=CallRole.AUT)
         agent.wire_memory_hub(hub)
         state = RuntimeState()
         state.data["mode"] = "active"

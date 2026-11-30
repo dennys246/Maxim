@@ -33,6 +33,7 @@ from maxim.runtime.sim_adapter import NullSimulationAdapter
 from maxim.runtime.tool_policy import ToolPolicy
 from maxim.tools.base import Tool, ToolOutput
 from maxim.tools.registry import ToolRegistry
+from maxim.utils.call_identity import CallRole
 
 AGENT_ID = "fallback_1691"
 GOAL = "help the user"
@@ -114,7 +115,7 @@ def _worker_proposal(llm: Any) -> Any:
         triggering_input="can you look to your left",
         deliberation_available=False,
     )
-    worker = LLMWorker(llm=llm, n_ctx=8192)
+    worker = LLMWorker(llm=llm, n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
         proposal = worker._process_request(request)

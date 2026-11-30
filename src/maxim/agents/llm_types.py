@@ -246,6 +246,11 @@ class LLMRequest:
     inbound_rendered_ids: list[int] = field(default_factory=list, compare=False)
     inbound_counted: bool = field(default=False, compare=False)
 
+    # #1227: the RequestContext bound on the submitting thread (``LLMWorker.submit_context``), re-entered by the pool
+    # job (``LLMWorker._process_request``). A value, never a ``contextvars.Context``: a D13 requeue racing a hung
+    # original runs it twice at once, which a Context cannot do. None: nothing was bound (the call is unattributed).
+    identity: Any = field(default=None, compare=False)
+
     def __post_init__(self):
         # Sort by negative priority (higher priority first), then by timestamp
         self.sort_index = (-self.priority, self.timestamp)

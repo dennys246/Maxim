@@ -465,13 +465,16 @@ class MaximHandle:
                 return self._talk_bridge  # another caller won the race
 
             from maxim.agents.llm_worker import LLMWorker
+            from maxim.utils.call_identity import CallRole
 
             workspace = self._workspace
             workspace.mkdir(parents=True, exist_ok=True)
 
             generation = config_generation()  # read BEFORE the build: a write during it rebuilds next time
             router = _build_talk_router()
-            worker = LLMWorker(llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter())
+            worker = LLMWorker(
+                llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter(), role=CallRole.AGENT
+            )
             worker.start()
             try:
                 bridge = self._launch_talk_loop(worker, workspace)
@@ -490,6 +493,7 @@ class MaximHandle:
         """
         from maxim.agents.maxim_agent import MaximAgent
         from maxim.environment.filesystem_env import FileSystemEnv
+        from maxim.utils.call_identity import CallRole
         from maxim.runtime.bootstrap import build_decision_engine, build_memory, run_loop_stack
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
@@ -541,7 +545,8 @@ class MaximHandle:
         enrichment = getattr(bio_stack, "bio_enrichment_pipeline", None)
         thought_gate = getattr(bio_stack, "thought_gate", None)
 
-        agent = MaximAgent(shared_router=worker.router)  # talk's own router, never a second, private one (#1228)
+        # talk's own router, never a second, private one (#1228); the persistent agent's own cognition (#1227)
+        agent = MaximAgent(shared_router=worker.router, role=CallRole.AGENT)
         if self.instance.memory_hub is not None:
             # Connects MemoryAgent → hippocampus, registers the promotion
             # source + deletion callback. The orchestrator does this for
@@ -555,6 +560,7 @@ class MaximHandle:
                 # The one sanctioned loop caller (docs/plans/loop_stack_builder.md): every stack component is
                 # stated, so what talk leaves out is written down here, not silently absent.
                 run_loop_stack(
+                    identity=self.agent_id,  # #1227: the handle's persistent agent_id, bound on this thread
                     agent=agent,
                     environment=FileSystemEnv(str(workspace)),
                     state=state,

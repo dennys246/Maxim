@@ -16,6 +16,7 @@ import pytest
 
 from maxim.agents.prompt_builder import PROMPT_SEGMENT_DELIMITER
 from maxim.utils.cloud_redaction import CloudRedactionFilter
+from maxim.utils.call_identity import CallRole
 
 JSON_TRAILER = "Respond with ONLY a valid JSON object. No text before or after the JSON."
 SECRET = "SENTINEL_LOCKER_4417"
@@ -29,7 +30,7 @@ class _NoLLM:
 def _builder(n_ctx: int = 8192) -> Any:
     from maxim.agents.llm_worker import LLMWorker
 
-    return LLMWorker(llm=_NoLLM(), n_ctx=n_ctx)._prompt_builder
+    return LLMWorker(llm=_NoLLM(), n_ctx=n_ctx, role=CallRole.AUT)._prompt_builder
 
 
 def _request(*, context: Any = None, feed: Any = None, **kw: Any) -> Any:
@@ -266,7 +267,7 @@ def test_every_private_section_survives_a_forged_header() -> None:
     from maxim.agents.percept_factory import make_text_percept
     from maxim.runtime.loop_external import ExternalInbox
 
-    worker = LLMWorker(llm=_NoLLM(), n_ctx=16384)
+    worker = LLMWorker(llm=_NoLLM(), n_ctx=16384, role=CallRole.AUT)
     worker.record_outcome("read_file", _forged("CARRY"), True, "ok")
     context = StructuredContext(timestamp=time.time())
     context.detected_speech = [_forged("SPEECH")]
@@ -335,7 +336,7 @@ def test_headerless_sections_after_a_private_one_survive(tmp_path, monkeypatch) 
 
     (tmp_path / "notes.txt").write_text("x")
     monkeypatch.setattr(fsp, "get_effective_cwd", lambda: str(tmp_path))
-    worker = LLMWorker(llm=_NoLLM(), n_ctx=16384)
+    worker = LLMWorker(llm=_NoLLM(), n_ctx=16384, role=CallRole.AUT)
     worker.record_outcome("read_file", "looked", True, "SENTINEL_CARRY")
     context = StructuredContext(timestamp=time.time())
     context.body_state = "energy low, SENTINEL_BODY"
@@ -386,7 +387,7 @@ def test_every_private_header_in_the_prompt_is_a_section_header(tmp_path, monkey
     (tmp_path / ".maxim_workspace").mkdir()
     (tmp_path / ".maxim_workspace" / "draft.md").write_text("x")
     monkeypatch.setattr(fsp, "get_effective_cwd", lambda: str(tmp_path))
-    worker = LLMWorker(llm=_NoLLM(), n_ctx=32768)
+    worker = LLMWorker(llm=_NoLLM(), n_ctx=32768, role=CallRole.AUT)
     worker.record_outcome("read_file", "r", True, "ok")
     context = StructuredContext(timestamp=time.time())
     context.detected_speech = ["hello"]
@@ -464,7 +465,7 @@ def test_inbound_messages_are_acknowledged_only_when_sent(cloud: bool, caplog) -
 
     inbox = ExternalInbox()
     inbox.on_percept(make_text_percept(f"gate code {SECRET}", source="comms:twilio:sms", sender="+15550001111"))
-    worker = LLMWorker(llm=_RedactingLLM(cloud), n_ctx=8192)
+    worker = LLMWorker(llm=_RedactingLLM(cloud), n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
         proposals = [worker._process_request(_request(feed=inbox)) for _ in range(2)]
@@ -624,7 +625,7 @@ def test_the_router_and_worker_acknowledge_only_what_was_sent(cloud: bool) -> No
     inbox = ExternalInbox()
     inbox.on_percept(make_text_percept(f"gate code {SECRET}", source="comms:twilio:sms", sender="+15550001111"))
     router, backend = _router(cloud)
-    worker = LLMWorker(llm=router, n_ctx=8192)
+    worker = LLMWorker(llm=router, n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
         proposal = worker._process_request(_request(feed=inbox))
@@ -655,7 +656,7 @@ def test_a_call_with_no_reply_counts_no_render(answer: Any) -> None:
 
     inbox = ExternalInbox()
     inbox.on_percept(make_text_percept("hello", source="comms:twilio:sms", sender="+15550001111"))
-    worker = LLMWorker(llm=_ScriptedLLM(answer), n_ctx=8192)
+    worker = LLMWorker(llm=_ScriptedLLM(answer), n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
         proposal = worker._process_request(_request(feed=inbox))

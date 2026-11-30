@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 
 class _Router:
@@ -70,7 +71,9 @@ def _spawn_a_dying_sub_aut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> t
     from maxim.tools.base import Effect
     from maxim.tools.registry import ToolRegistry
 
-    tool = SpawnSubSimulationTool(llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     policy = ToolPolicy.only(["spawn_sub_simulation"], ceiling=Effect.ALL, reason="#1843 sub-AUT failure probe")
     out = Executor(ToolRegistry([tool]), policy=policy).execute(
         {"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}}
@@ -110,7 +113,7 @@ def test_extending_a_dead_sub_aut_says_so_without_waiting(tmp_path: Path, monkey
 def test_a_sub_aut_dying_during_an_extension_is_named(tmp_path: Path) -> None:
     from maxim.simulation.tools import ExtendSimulationTool, SpawnSubSimulationTool
 
-    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path))
+    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), role=CallRole.AUT)
 
     class _Bridge:
         def send_and_wait(self, goal: str) -> dict[str, Any]:

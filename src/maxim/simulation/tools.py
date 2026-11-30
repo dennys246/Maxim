@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.tools.base import Effect, Tool, ToolErrorKind, ToolOutput, current_policy
 from maxim.tools.registry import EffectAdmission
+from maxim.utils.call_identity import CallRole
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
 
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from maxim.simulation.introspection import Observer
 
 logger = logging.getLogger(__name__)
+
+#: The sub-simulation AUT's ``agent_id`` (#1227): bound on its ``sim.sub_aut`` thread, distinct from the parent AUT's.
+SUB_SIM_AUT_AGENT_ID = "sim_sub_aut"
 
 
 #: The narrator's own tool descriptions, layered over ``modes.definitions.TOOL_DESCRIPTIONS`` for the narrator ONLY
@@ -1397,6 +1401,8 @@ class SpawnSubSimulationTool(Tool):
 
     ``llm_router`` is the router the sub-AUT runs on, all of it (its ExecAgent, FearAgent and LLMWorker): the
     sub-AUT is an agent under test, so the orchestrator hands it the run's AUT router (owner decision A, #1228).
+    ``role`` (REQUIRED, keyword-only, #1227) is whose cognition those components' calls are, ``CallRole.AUT`` for a
+    sub-AUT: each of them binds it, independent of the router handed in.
     """
 
     name = "spawn_sub_simulation"
@@ -1421,8 +1427,12 @@ class SpawnSubSimulationTool(Tool):
         *,
         sim_tmpdir: str,  # required (#1264): the sub-AUT's workspace and state root, never a CWD-relative "."
         sandbox_dirs: list[str] | None = None,
+        role: CallRole,
     ) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"SpawnSubSimulationTool: role= must be a CallRole, got {role!r} (#1227)")
         super().__init__()
+        self._role = role
         self._llm_router = llm_router
         self._stop_event = stop_event
         self._parent_bridge = parent_bridge
@@ -1575,7 +1585,7 @@ class SpawnSubSimulationTool(Tool):
             response_output=sub_response_output,
         )
         sub_engine = build_decision_engine()
-        sub_agent = MaximAgent(shared_router=self._llm_router)  # the sub-AUT's router (#1228)
+        sub_agent = MaximAgent(shared_router=self._llm_router, role=self._role)  # the sub-AUT's router (#1228)
         sub_autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(
@@ -1606,7 +1616,7 @@ class SpawnSubSimulationTool(Tool):
             from maxim.agents.fear_agent import FearAgent
             from maxim.runtime.fear_gate import FearGatedExecutor
 
-            fear_agent = FearAgent(llm=self._llm_router)
+            fear_agent = FearAgent(llm=self._llm_router, role=self._role)  # the sub-AUT's own gate (#1227)
             sub_executor = FearGatedExecutor(sub_executor, fear_agent)
         except Exception:
             pass  # Best-effort — FearAgent may not be available
@@ -1619,31 +1629,41 @@ class SpawnSubSimulationTool(Tool):
                 stale_threshold_s=30.0,
                 n_ctx=self._llm_router.n_ctx,
                 token_counter=self._llm_router.get_token_counter(),
+                role=self._role,  # the sub-AUT's planning (#1227)
             )
             sub_worker.start()
 
         # Start sub-AUT thread
         sub_error: list[Exception] = []
+        # #1227 (owner decision I9): the sub-AUT's thread binds its OWN agent_id (a Thread copies no contextvars, so
+        # it would otherwise run unbound), keeping the parent run's session_id, read here on the spawning thread.
+        from maxim.utils.http import context_scope, current_context, new_request_context
+
+        _parent_ctx = current_context()
+        sub_ctx = new_request_context(
+            agent_id=SUB_SIM_AUT_AGENT_ID, session_id=_parent_ctx.session_id if _parent_ctx is not None else None
+        )
 
         def _sub_aut():
             try:
-                run_agentic_loop(
-                    sub_agent,
-                    sub_env,
-                    sub_state,
-                    sub_memory,
-                    sub_engine,
-                    sub_executor,
-                    autonomy_controller=sub_autonomy,
-                    llm_worker=sub_worker,
-                    max_steps=0,
-                    stop_event=self._stop_event,
-                    target_hz=2.0,
-                    percept_source=sub_bridge.percept_source,
-                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                    action_sink=sub_bridge.action_sink,
-                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
-                )
+                with context_scope(sub_ctx):
+                    run_agentic_loop(
+                        sub_agent,
+                        sub_env,
+                        sub_state,
+                        sub_memory,
+                        sub_engine,
+                        sub_executor,
+                        autonomy_controller=sub_autonomy,
+                        llm_worker=sub_worker,
+                        max_steps=0,
+                        stop_event=self._stop_event,
+                        target_hz=2.0,
+                        percept_source=sub_bridge.percept_source,
+                        response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                        action_sink=sub_bridge.action_sink,
+                        state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
+                    )
             except Exception as e:
                 # The sub-AUT's loop died. Say so, loudly and in the sub-report: the narrator would otherwise see only
                 # a timeout from send_and_wait below (the main AUT worker's aut_died, 2026-08-19; #1843 review: a

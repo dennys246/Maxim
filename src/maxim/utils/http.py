@@ -50,6 +50,7 @@ import httpcore
 import httpx
 
 from maxim import _offline
+from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, CallRole  # noqa: F401  (re-exported for readers)
 from maxim.utils.net import AddressPolicy
 from maxim.utils.net import is_public_address as _is_public_address
 from maxim.utils.net import redact_urls, url_origin, url_scrubbed
@@ -245,9 +246,17 @@ class HTTPEndpoint:
 class RequestContext:
     """Multi-agent routing + observability bundle.
 
-    Set via :func:`set_context` at the request boundary. Read automatically
-    by :func:`_build_headers` and the logging formatter. Callers don't have
-    to thread this through function signatures — use the contextvar.
+    Bound at the request boundary via :func:`context_scope` (``set_context`` for the few allowlisted writers) and
+    read automatically by :func:`_build_headers`. Callers don't thread it through function signatures.
+
+    Identity (#1227): ``agent_id`` is WHO, bound only by a run or thread boundary. ``role`` is WHOSE COGNITION,
+    filled only by the router's per-dispatch claim (``utils/call_identity.py::claim_call_role``, from a
+    component's ``role_scope``), never by a boundary. ``component`` is which code path; a request dict's legacy
+    ``"agent"`` / ``"agent_id"`` keys feed it and can never set ``agent_id`` or ``role``
+    (``llm_worker._normalize_request_context``).
+
+    SHAPE-FROZEN at 1.0 (CC3): no ``extra`` escape hatch, because a dict a request could write into would be a new
+    channel for identity, which is the defect #1227 closes. A new field comes by PR.
     """
 
     request_id: str
@@ -255,6 +264,15 @@ class RequestContext:
     session_id: str | None = None
     lane: str | None = None
     parent_request_id: str | None = None
+    role: str | None = None
+    component: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.role is not None and self.role not in _CALL_ROLE_VALUES:
+            raise ValueError(f"RequestContext: unknown role {self.role!r} (one of {sorted(_CALL_ROLE_VALUES)})")
+
+
+_CALL_ROLE_VALUES = frozenset(r.value for r in CallRole)
 
 
 _current_context: ContextVar[RequestContext | None] = ContextVar(

@@ -274,9 +274,16 @@ class TestDispatchExhausted:
         use ``_normalize_request_context`` instead of reading
         ``ctx.get("agent")`` inline — this test locks in the
         canonical-shim delegation.
+
+        #1227 (owner decision I1): the record's ``agent_id`` is the BOUND
+        one, never the request dict's; the dict's legacy ``"agent"`` label
+        lands as ``component``, and ``role`` is the dispatch's claim
+        (``unattributed`` here: no component bound a role_scope).
         """
         import dataclasses
         import logging
+
+        from maxim.utils.http import context_scope, new_request_context
 
         cfg = dataclasses.replace(
             LLMConfig(),
@@ -303,14 +310,14 @@ class TestDispatchExhausted:
                     "_candidate_providers",
                     return_value=(["a", "b"], "local_only", {}),
                 ):
-                    with router._inference_lock:
+                    with router._inference_lock, context_scope(new_request_context(agent_id="npc-mother")):
                         text, usage = router._complete_text_locked(
                             "",
                             "hi",
                             temperature=0.0,
                             max_tokens=1,
                             request_context={
-                                "agent_id": "npc-mother",
+                                "agent": "llm_worker",
                                 "session_id": "sim-42",
                                 "request_id": "req-abc",
                                 "lane": "large",
@@ -340,6 +347,11 @@ class TestDispatchExhausted:
         # Per-attempt breakdown must include both providers' outcomes
         assert "overloaded" in serialized, "provider A outcome missing"
         assert "timeout" in serialized, "provider B outcome missing"
+        # #1227: the identity fields, exactly (a substring check would pass on the dict label landing anywhere).
+        data = rec.data
+        assert data["agent_id"] == "npc-mother"
+        assert data["component"] == "llm_worker"
+        assert data["role"] == "unattributed"
 
     def test_successful_dispatch_does_not_emit_exhausted_log(self, caplog):
         """Sanity: a happy-path dispatch must not emit the aggregated
@@ -579,3 +591,78 @@ class TestRequestContextForwarding:
             )
         call = backend.complete_with_usage.call_args
         assert "request_context" not in call.kwargs
+
+
+# ─── #1227: the cloud audit reads the normalized identity ─────────────────
+
+
+class TestCloudAuditIdentity:
+    """#1227 §3.8: ``_emit_cloud_audit`` read the raw request dict's ``"agent"`` key, so an AUT planning call inside
+    a correctly bound scope was audited as ``llm_worker``. Now ``agent`` is the BOUND agent_id, with ``role`` and
+    ``component`` beside it, and every line carries ``_format_version`` so a reader can tell a pre-#1227 line."""
+
+    def _emit(self, request_context):
+        from maxim.utils.cloud_redaction import RedactionResult
+
+        router = LLMRouter(LLMConfig())
+        router._audit_logger = MagicMock()
+        router._emit_cloud_audit(
+            provider_key="anthropic",
+            model="m",
+            usage={"input_tokens": 3, "output_tokens": 2},
+            cost_usd=0.01,
+            redaction=RedactionResult(system="", user="", categories_sent=[], categories_redacted=[], policy="default"),
+            request_context=request_context,
+        )
+        (entry,) = [c.args[0] for c in router._audit_logger.write.call_args_list]
+        return entry
+
+    def test_agent_is_the_bound_id_and_the_dict_label_is_the_component(self):
+        from maxim.utils.http import context_scope, new_request_context
+        from maxim.utils.call_identity import CallRole, reset_dispatch_role
+        from maxim.utils.call_identity import set_dispatch_role
+
+        role_token = set_dispatch_role(CallRole.AUT)  # what the router's dispatch claim binds
+        try:
+            with context_scope(new_request_context(agent_id="sim_aut")):
+                entry = self._emit({"agent": "llm_worker", "request_id": "req-1"})
+        finally:
+            reset_dispatch_role(role_token)
+        assert entry.agent == "sim_aut"
+        assert entry.role == "aut"
+        assert entry.component == "llm_worker"
+        assert entry.request_id == "req-1"
+
+    def test_an_unbound_call_is_audited_unattributed_never_as_its_dict_label(self):
+        entry = self._emit({"agent": "exec_agent"})
+        assert entry.agent == "unattributed"
+        assert entry.role == "unattributed"
+        assert entry.component == "exec_agent"
+
+    def test_every_audit_line_carries_format_version_and_the_identity_fields(self, tmp_path):
+        import json
+
+        from maxim.utils.cloud_audit import CloudAuditEntry, CloudAuditLogger
+
+        path = tmp_path / "cloud_audit.jsonl"
+        CloudAuditLogger(str(path)).write(
+            CloudAuditEntry(
+                timestamp=1.0,
+                provider="anthropic",
+                model="m",
+                data_categories_sent=[],
+                data_categories_redacted=[],
+                input_tokens=1,
+                output_tokens=1,
+                estimated_cost_usd=0.0,
+                request_id="r",
+                agent="sim_aut",
+                redaction_policy="default",
+                role="aut",
+                component="llm_worker",
+            )
+        )
+        (line,) = path.read_text().splitlines()
+        record = json.loads(line)
+        assert record["_format_version"] == "1.0"
+        assert (record["agent"], record["role"], record["component"]) == ("sim_aut", "aut", "llm_worker")

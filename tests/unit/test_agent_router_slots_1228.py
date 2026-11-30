@@ -20,6 +20,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 
 class _Router:
@@ -59,6 +60,19 @@ def test_exec_agent_requires_its_router_choice() -> None:
         ExecAgent(AgentBus(), MagicMock(name="memory"))  # type: ignore[call-arg]
 
 
+def test_maxim_and_exec_agent_require_a_call_role() -> None:
+    """#1227: the component that thinks names whose cognition it is; a missing or untyped role is a TypeError."""
+    from maxim.agents.bus import AgentBus
+    from maxim.agents.exec_agent import ExecAgent
+    from maxim.agents.maxim_agent import MaximAgent
+
+    with pytest.raises(TypeError, match="role"):
+        MaximAgent(shared_router=None)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="role="):
+        ExecAgent(AgentBus(), MagicMock(name="memory"), shared_router=None, role="aut")  # type: ignore[arg-type]
+    assert MaximAgent(shared_router=None, role=CallRole.AUT).exec_agent.role is CallRole.AUT
+
+
 def _record_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Spy every way ExecAgent could build an LLM of its own; recorded, not raised (``_ensure_router`` catches a
     config error and returns None, which would hide a raise)."""
@@ -86,7 +100,7 @@ def test_none_builds_no_router_and_no_private_llm(monkeypatch: pytest.MonkeyPatc
     from maxim.agents.maxim_agent import MaximAgent
 
     built = _record_builds(monkeypatch)
-    agent = MaximAgent(shared_router=None)
+    agent = MaximAgent(shared_router=None, role=CallRole.AGENT)
     assert agent.exec_agent._ensure_router() is None
     assert agent.exec_agent._ensure_router(consent="ask") is None
     assert agent.exec_agent._ensure_llm() is None
@@ -101,7 +115,7 @@ def test_only_build_own_builds_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
     from maxim.agents.maxim_agent import MaximAgent
 
     built = _record_builds(monkeypatch)
-    agent = MaximAgent(shared_router=EA.BUILD_OWN)
+    agent = MaximAgent(shared_router=EA.BUILD_OWN, role=CallRole.AGENT)
     assert agent.exec_agent._ensure_router() is None  # the build was attempted (and refused by the spy)
     assert built == ["load_llm_config"]
 
@@ -112,7 +126,7 @@ def test_a_handed_router_is_the_exec_agents(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(EA, "consented_router", lambda *a, **k: (_ for _ in ()).throw(AssertionError("built")))
     router = _Router("mine")
-    agent = MaximAgent(shared_router=router)
+    agent = MaximAgent(shared_router=router, role=CallRole.AGENT)
     assert agent.exec_agent._ensure_router() is router
 
 
@@ -121,7 +135,7 @@ def test_adopt_router_hands_a_late_router_and_worker() -> None:
     agent's to stop. A router the agent already holds is kept."""
     from maxim.agents.maxim_agent import MaximAgent
 
-    agent = MaximAgent(shared_router=None)
+    agent = MaximAgent(shared_router=None, role=CallRole.AGENT)
     late, worker = _Router("late"), MagicMock(name="worker")
     agent.exec_agent.adopt_router(late, worker)
     assert agent.exec_agent._ensure_router() is late
@@ -146,9 +160,9 @@ def test_a_bypassed_exec_agent_override_is_warned_once(
     monkeypatch.setattr(R, "load_llm_config", _cfg)
     monkeypatch.setattr(R, "_OVERRIDE_READ", None)
     with caplog.at_level(logging.WARNING, logger="maxim.agents.exec_agent_router"):
-        MaximAgent(shared_router=_Router("small"))
-        MaximAgent(shared_router=_Router("small"))
-        MaximAgent(shared_router=_Router("big"))  # the override's own profile: nothing bypassed
+        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
+        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
+        MaximAgent(shared_router=_Router("big"), role=CallRole.AGENT)  # the override's own profile: nothing bypassed
     warned = [r for r in caplog.records if "agent_profiles.exec_agent" in r.getMessage()]
     assert len(warned) == 1, [r.getMessage() for r in warned]
     assert len(reads) == 1  # read once per llm.json identity, not per constructor
@@ -177,9 +191,9 @@ def test_an_llm_json_edit_reaches_the_override_warning(
 
     with caplog.at_level(logging.WARNING, logger="maxim.agents.exec_agent_router"):
         _write("small", 1_700_000_000)
-        MaximAgent(shared_router=_Router("small"))  # the override's own profile: nothing bypassed
+        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)  # the override's own profile: nothing bypassed
         _write("big", 1_700_000_100)
-        MaximAgent(shared_router=_Router("small"))
+        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
     warned = [r.getMessage() for r in caplog.records if "agent_profiles.exec_agent" in r.getMessage()]
     assert len(warned) == 1 and "'big'" in warned[0], warned
 
@@ -193,7 +207,11 @@ def test_starting_an_agent_handed_none_warns_once_naming_build_own(
     from maxim.agents.maxim_agent import MaximAgent
 
     monkeypatch.setattr(R, "_NO_ROUTER_START_WARNED", False)
-    agents = [MaximAgent(shared_router=None), MaximAgent(shared_router=None), MaximAgent(shared_router=_Router("r"))]
+    agents = [
+        MaximAgent(shared_router=None, role=CallRole.AGENT),
+        MaximAgent(shared_router=None, role=CallRole.AGENT),
+        MaximAgent(shared_router=_Router("r"), role=CallRole.AGENT),
+    ]
     try:
         with caplog.at_level(logging.WARNING, logger="maxim.agents.exec_agent_router"):
             for agent in agents:
@@ -307,7 +325,9 @@ def test_a_sub_simulation_agent_runs_on_the_router_it_is_handed(
         lambda self, goal: {"turn": 0, "response": None, "actions": [], "blocked": [], "timed_out": False},
     )
     aut = _Router("aut")
-    tool = SpawnSubSimulationTool(llm_router=aut, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=aut, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     policy = ToolPolicy.only(["spawn_sub_simulation"], ceiling=Effect.ALL, reason="#1228 slot probe")
     Executor(ToolRegistry([tool]), policy=policy).execute(
         {"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}}

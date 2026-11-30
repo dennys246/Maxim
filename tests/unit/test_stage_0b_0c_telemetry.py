@@ -187,15 +187,19 @@ class TestInstrumentedExecutorTelemetry:
         assert rec.session_id == "20260515_120000"
         assert rec.entity_class == "food"
 
-    def test_no_context_bound_yields_none_fields(self) -> None:
+    def test_no_context_bound_yields_unattributed_agent(self) -> None:
         """Unit tests / non-sim runtime paths don't bind RequestContext.
-        InstrumentedExecutor must not raise — record gets None fields."""
+        InstrumentedExecutor must not raise. #1227: the unbound agent is
+        NAMED ``unattributed`` (the name every identity reader uses), never
+        blank; the session stays None."""
+        from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID
+
         sink = RecordingSink()
         executor = InstrumentedExecutor(_StubExecutor(), sink)
         # No set_context call — current_context() returns None.
         executor.execute({"tool_name": "respond", "params": {}})
         rec = sink.actions[-1]
-        assert rec.agent_id is None
+        assert rec.agent_id == UNATTRIBUTED_AGENT_ID
         assert rec.session_id is None
         assert rec.entity_class is None  # respond is verb-only
 
@@ -288,9 +292,10 @@ class TestSaveActionLog:
         lines = log_path.read_text().splitlines()
         header = json.loads(lines[0])
         # Plan release_0_9_1.md § "Cross-cutting: persistence schema": "1.1" was
-        # the 0b minor bump from unversioned ("0.x"); "1.2" added per-action credit.
-        assert _ACTIONS_JSONL_FORMAT_VERSION == "1.2"
-        assert header["_format_version"] == "1.2"
+        # the 0b minor bump from unversioned ("0.x"); "1.2" added per-action credit; "1.3" the bound
+        # agent_id, "unattributed" instead of null (#1227).
+        assert _ACTIONS_JSONL_FORMAT_VERSION == "1.3"
+        assert header["_format_version"] == "1.3"
         assert header["_record_kind"] == "header"
         assert header["session_id"] == "sid"
 
@@ -360,7 +365,7 @@ class TestSaveActionLog:
         assert log_path is not None
         lines = log_path.read_text().splitlines()
         assert len(lines) == 1
-        assert json.loads(lines[0])["_format_version"] == "1.2"
+        assert json.loads(lines[0])["_format_version"] == "1.3"
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -711,3 +716,58 @@ def _reset_sim_logger_state() -> Any:
     disable_sim_logging()
     yield
     disable_sim_logging()
+
+
+class TestSimLogIdentityCarrier:
+    """#1227 (owner decision I4): a sim_log line's implicit ``agent_id`` and its ``[AUT]``/``[ORCH]`` tag derive from
+    the RAW bound ``RequestContext``, the carrier the pool job and the router's helper thread propagate, and the ONLY
+    one: ``sim_agent_context`` keeps no id of its own, so a line never shows an id other than the one its call
+    carried."""
+
+    def _records(self, emit) -> list[dict[str, Any]]:
+        from maxim.simulation.sim_logger import register_sim_sink, unregister_sim_sink
+
+        seen: list[dict[str, Any]] = []
+        register_sim_sink(seen.append)
+        try:
+            emit()
+        finally:
+            unregister_sim_sink(seen.append)
+        return seen
+
+    def test_the_bound_request_context_wins_over_the_legacy_carrier(self) -> None:
+        from maxim.simulation.sim_logger import sim_agent_context, sim_log
+        from maxim.utils.http import context_scope
+
+        def emit() -> None:
+            with context_scope(new_request_context(agent_id="sim_aut")), sim_agent_context("stale-legacy-id"):
+                sim_log("EXEC", "planning call")
+
+        (rec,) = self._records(emit)
+        assert rec["agent_id"] == "sim_aut"
+
+    def test_sim_agent_context_carries_no_id_of_its_own(self) -> None:
+        """One carrier (#1227 review SF-4): ``sim_agent_context`` is a no-op, so a line outside any bound
+        ``RequestContext`` carries no agent_id even inside it."""
+        from maxim.simulation.sim_logger import current_agent_id, sim_agent_context, sim_log
+
+        def emit() -> None:
+            with sim_agent_context("sim_orchestrator"):
+                assert current_agent_id() is None
+                sim_log("EXEC", "unbound line")
+
+        (unbound,) = self._records(emit)
+        assert "agent_id" not in unbound  # raw: an unbound line omits the id rather than inventing one
+
+    def test_the_tag_comes_from_the_identity_not_the_thread_name(self) -> None:
+        from maxim.simulation import sim_logger as sl
+
+        sl.register_agent_nickname("adopted-aut-7", "AUT")
+        try:
+            assert sl._identity_tag("adopted-aut-7") == "[AUT]"
+            assert sl._identity_tag("sim_orchestrator") == "[ORCH]"
+            assert sl._identity_tag("npc-mother") == ""
+            assert sl._identity_tag(None) == ""
+        finally:
+            with sl._nickname_lock:
+                sl._agent_nicknames.pop("adopted-aut-7", None)

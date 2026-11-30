@@ -585,7 +585,11 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
 
             logger.debug("LLM shutdown signal cleared for sim roundup")
             reset_shutdown()
-            analyze_simulation(report, llm_router=llm_router)
+            from maxim.utils.http import context_scope, new_request_context
+
+            # The roundup is the world's, on the orchestrator's id (#1227): it runs after every other scope closed.
+            with context_scope(new_request_context(agent_id="sim_orchestrator")):
+                analyze_simulation(report, llm_router=llm_router)
             save_report(report, base_dir=report_dir)
         except Exception:
             display_status("LLM roundup skipped (model unavailable after shutdown)")

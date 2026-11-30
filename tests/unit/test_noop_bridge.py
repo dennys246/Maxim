@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 from maxim.simulation.sinks import ActionRecord, RecordingSink
+from maxim.utils.call_identity import CallRole
 
 
 class TestRecordingSinkNoop:
@@ -172,7 +173,9 @@ def test_the_sub_simulation_report_counts_no_marker_as_an_action(monkeypatch, tm
     from maxim.tools.registry import ToolRegistry
     from tests.policy_helpers import TEST_POLICY
 
-    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     executor = build_executor(ToolRegistry([tool]), pain_bus=None, policy=TEST_POLICY)
     out = executor.execute({"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}})
     if tool._sub_thread is not None:
