@@ -153,8 +153,9 @@ class _RecordingBridge:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def inject_pain(self, **kw) -> None:
+    def inject_pain(self, **kw) -> bool:
         self.calls.append(kw)
+        return True  # sent: the bridge returns False only for a run that ended during a pause (#1262)
 
 
 @pytest.mark.parametrize("bad", [7, -0.1, float("nan"), "high"])

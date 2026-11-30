@@ -289,8 +289,15 @@
           "id": "1262",
           "ref": "#1262",
           "scope": "/pause is a state the dispatch path enforces, not a percept the narrator is asked to obey: while a run is paused, no narrator send_message reaches the agent under test.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_pause_gate_1262.py::test_a_send_while_paused_is_held_until_resume",
+            "tests/unit/test_pause_gate_1262.py::test_what_the_aut_does_while_paused_is_not_the_held_turns",
+            "tests/unit/test_pause_gate_1262.py::test_send_message_reports_a_probe_the_pause_never_sent"
+          ],
+          "red_gate": {
+            "commit": "44aab2a2795bb790631ae718dafb7d3ce04db1eb",
+            "nodeid": "tests/unit/test_pause_gate_1262.py::test_a_send_while_paused_is_held_until_resume"
+          }
         },
         {
           "id": "1263.plan-writers",
