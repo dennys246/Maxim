@@ -91,6 +91,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_warm_aut_router"),
+    # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
+    ("orchestrator.py", "_run_sim_aut"),
     # the §11 slice (2026-10-30): the stall detector, from a nested closure to stall_detector.py::StallDetector (its
     # methods, by BARE name: ``_function`` requires exactly one def of that name in the file, so a second ``run`` or
     # ``__init__`` there fails loudly, never silently picks one) and the nudge-example builder nested beside it

@@ -190,8 +190,8 @@
       "missing": 195
     },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 78.3,
-      "missing": 229
+      "percent": 79.6,
+      "missing": 216
     },
     "src/maxim/simulation/sim_teardown.py": {
       "percent": 88.7,
