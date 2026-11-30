@@ -16,7 +16,7 @@ The decisions here are named **I1–I10** so they do not collide with B0's owner
 wrong even where the boundary binds it.
 
 **How the AUT's own calls lose the id.**
-- `orchestrator._aut_worker` binds `context_scope(agent_id=<aut id>)` on `sim.aut`.
+- `orchestrator._run_sim_aut` (was `_aut_worker`, moved by #1840 PR 7) binds `context_scope(agent_id=<aut id>)` on `sim.aut`.
 - The AUT's planning calls run in `runtime/worker_pool.py`: an executor, a dispatcher, `_wait_then_dispatch` and
   `prefetch-early` threads. None of them copies the context.
 - The job `LLMWorker._process_request` sends `request_context={"agent": "llm_worker"}`.

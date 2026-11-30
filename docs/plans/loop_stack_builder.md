@@ -21,8 +21,13 @@
 > (`SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut`) with its component set unchanged (no bio stack:
 > every subsystem stated `None`), and gives `test_noop_bridge` and `test_agent_router_slots_1228` the real `memory_hub`
 > and worker attributes plus the loop-reached assertions this note listed (and `test_sub_sim_aut_error_1843` and the atonia
-> sub-sim rig the same fake fixes, found by running them). The ledger then holds 1 site to migrate (the
-> sim AUT, after 1.3.5) plus the 2 permanent entries. The site table below is the 2026-11-27 count, before any migration.
+> sub-sim rig the same fake fixes, found by running them). PR 7 migrates the orchestrator's sim AUT (owner,
+> 2026-11-30: built now rather than after 1.3.5, since the SimRun plan keeps `_aut_worker` inline and maxim-e6 handed it
+> over): the nested `_aut_worker`'s body moved with its comments to the module-level `orchestrator._run_sim_aut`, its
+> loop call rewritten onto `run_loop_stack` with the component set unchanged (rule T, `start_simulation_mode` 1786 ->
+> 1708); `tests/unit/test_loop_stack_orch_aut_equivalence.py` pins it through the real `start_simulation_mode` (plain,
+> embodied and persistent-agent arms; it also passes on the unmigrated call). The ledger then holds only the 2 permanent
+> entries. The site table below is the 2026-11-27 count, before any migration.
 
 ## Owner decisions, 2026-11-27 (verbatim)
 
@@ -246,7 +251,7 @@ with:
   0 and has no entry.
 - the orchestrator's own loop, permanent (open question 2).
 
-So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5, 1 after PR 6), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
+So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5, 1 after PR 6, 0 after PR 7), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
 
 Each run prints every entry with its measured count, and permanent entries are marked `non-shrinking`.
 `permanent` is a print label and a rule-3/4 invariant (it never changes), not a lock: a permanent entry can still be

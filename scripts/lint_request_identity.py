@@ -181,9 +181,10 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"context_scope": 1, "new_request_context": 1},
         "the orchestrator's own loop under agent_id=sim_orchestrator",
     ),
-    (_O, "start_simulation_mode.<locals>._aut_worker"): (
+    (_O, "_run_sim_aut"): (
         {"context_scope": 1, "new_request_context": 1},
-        "the AUT thread binds the stamped AUT id (_aut_agent_id, note §3.7 pass 4 SF-1)",
+        "the AUT thread binds the stamped AUT id (_aut_agent_id, note §3.7 pass 4 SF-1; moved out of "
+        "start_simulation_mode's nested _aut_worker by #1840 PR 7)",
     ),
     ("src/maxim/simulation/tools.py", "SpawnSubSimulationTool._run_sub_simulation"): (
         {"new_request_context": 1},

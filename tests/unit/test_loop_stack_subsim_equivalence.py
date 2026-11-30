@@ -88,7 +88,10 @@ def test_the_sub_aut_states_its_old_arguments_and_nothing_else(
         llm_router=router, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
     )
     executor = build_executor(ToolRegistry([tool]), pain_bus=None, policy=TEST_POLICY)
-    out = executor.execute({"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}})
+    from maxim.utils.http import context_scope, new_request_context
+
+    with context_scope(new_request_context(agent_id="sim_aut", session_id="parent-session")):  # the parent AUT's
+        out = executor.execute({"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}})
     if tool._sub_thread is not None:
         tool._sub_thread.join(timeout=10)
     assert out.success, out
@@ -97,6 +100,7 @@ def test_the_sub_aut_states_its_old_arguments_and_nothing_else(
     from maxim.simulation.tools import SUB_SIM_AUT_AGENT_ID
 
     assert bound[0] is not None and bound[0].agent_id == SUB_SIM_AUT_AGENT_ID, bound  # #1227: identity=, bound
+    assert bound[0].session_id == "parent-session", bound  # carried onto the thread by context_scope(sub_ctx)
     assert _SUBSIM_STATES <= set(merged), sorted(_SUBSIM_STATES - set(merged))
     assert (merged["llm_worker"] is not None) is with_router
     assert merged["max_steps"] == 0 and merged["target_hz"] == 2.0

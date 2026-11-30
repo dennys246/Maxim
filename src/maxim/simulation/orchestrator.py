@@ -2318,111 +2318,33 @@ def start_simulation_mode(
     aut_error: list[Exception] = []
 
     def _aut_worker() -> None:
-        # Stage 0b (release_0_9_1.md): bind RequestContext on the AUT
-        # thread via context_scope() so InstrumentedExecutor.execute(),
-        # recommend_action's sim_recommend_action emitter, and any
-        # other downstream code reading utils/http.py::current_context()
-        # see the right agent_id + session_id pair. ContextVars are
-        # per-thread; the main-thread binding doesn't reach here
-        # without copy_context. context_scope is a context manager —
-        # its __exit__ resets the binding even on exception, which is
-        # what the pre-merge review (architecture lens I5) recommended
-        # over manual set_context/reset_context in try/finally so
-        # future sim entry points cannot forget the reset.
-        # Bound BEFORE sim_agent_context so the typed RequestContext
-        # and the sim_logger contextvar agree on agent identity.
-        #
-        # NOTE: this binding is correct for the current sim topology
-        # (one AUT, one orch, no AgentFactory sub-agents in the sim
-        # path). If NPCs spawned via AgentFactory start producing
-        # ActionRecords in this orchestrator session, every record
-        # will carry agent_id="sim_aut" instead of the NPC's per-agent
-        # stash id. Bio-lens nice-to-have: per-spawn context_scope
-        # inside the NPC's tool-dispatch boundary would be the fix
-        # when that surface ships.
-        from maxim.utils.http import context_scope, new_request_context
-
-        try:
-            with context_scope(new_request_context(agent_id=_aut_agent_id, session_id=session_id)):
-                with sim_agent_context(_aut_agent_id):
-                    # Thalamic-relay stage 4 (thalamus_relay_design_pass.md):
-                    # opt-in audio-orient channel. When MAXIM_SIM_AUDIO_ORIENT is
-                    # set, multiplex a synthetic-DoA AzimuthDoASource into the AUT
-                    # percept stream via the first-slice composite; the bridge
-                    # keeps injecting into (and finishing) the underlying
-                    # ConversationalSource child, so termination is unchanged.
-                    # Default OFF → byte-identical (bare bridge.percept_source).
-                    _aut_percept_source = _aut_percept_source_for(bridge, _aut_agent_id)
-                    run_agentic_loop(
-                        aut_agent,
-                        aut_env,
-                        aut_state,
-                        aut_memory,
-                        aut_decision_engine,
-                        aut_executor,
-                        autonomy_controller=aut_autonomy,
-                        llm_worker=aut_llm_worker,
-                        default_network=aut_default_network,
-                        hippocampus=aut_hippocampus,
-                        memory_hub=aut_memory_hub,
-                        max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
-                        stop_event=stop_event,
-                        target_hz=2.0,
-                        percept_source=_aut_percept_source,
-                        response_policy=bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                        state_home=sim_tmpdir,  # the AUT's state file stays in the sim sandbox (#1264)
-                        action_sink=bridge.action_sink,
-                        pain_bus=aut_pain_bus,
-                        imagination_trigger=aut_imagination_trigger,
-                        bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
-                        thought_gate=_aut_thought_gate,
-                        aut_mode=aut_mode,
-                        substrate_telemetry=aut_substrate_telemetry,
-                        # Turn-scoped action budget (S6 apparatus bound) —
-                        # only meaningful in substrate-primary; the gate is
-                        # a no-op passthrough when the env is unset because
-                        # the bridge was constructed without a budget.
-                        substrate_action_gate=(
-                            bridge.substrate_action_allowed if aut_mode == "substrate-primary" else None
-                        ),
-                        # HANDLE seam (a), branch 5: a persistent agent must
-                        # NOT get the sim default ("lightweight") — its
-                        # session-end consolidation is explicit "full" (#427).
-                        consolidation="full" if persistent_agent is not None else None,
-                    )
-        except Exception as e:
-            aut_error.append(e)
-            logger.error("AUT loop failed: %s", e)
-            # The AUT thread is DEAD from here on. Pre-2026-08-19 `aut_error`
-            # was write-only (appended, never read), so the orchestrator kept
-            # probing a corpse: `send_and_wait` increments `turn_count` BEFORE
-            # waiting, so turn progress kept resetting the hard-abort's clock
-            # and the campaign ran to full length emitting empty turns — a
-            # plausible-looking low-action RESULT rather than a failure
-            # (pre-merge review, architecture lens B1 / executor lens F4).
-            # Surface it the same way every other fatal sim condition is
-            # surfaced, so a dead AUT can never be mistaken for data.
-            try:
-                if not bridge.finish_context:
-                    bridge.finish_context.update(
-                        {
-                            "status": "aut_died",
-                            "reason": f"{type(e).__name__}: {e}",
-                            "summary": (
-                                f"The agent-under-test's loop raised {type(e).__name__} and its "
-                                f"thread exited; every later turn would be empty. Terminating "
-                                f"instead of reporting turns nothing produced."
-                            ),
-                            "initiated_by": "aut_worker",
-                        }
-                    )
-            except Exception as ctx_err:
-                logger.debug("finish_context update failed: %s", ctx_err)
-            try:
-                bridge.finish()
-            except Exception as fin_err:
-                logger.debug("bridge.finish failed: %s", fin_err)
-            stop_event.set()
+        _run_sim_aut(
+            aut_error=aut_error,
+            aut_agent=aut_agent,
+            aut_env=aut_env,
+            aut_state=aut_state,
+            aut_memory=aut_memory,
+            aut_decision_engine=aut_decision_engine,
+            aut_executor=aut_executor,
+            aut_autonomy=aut_autonomy,
+            aut_llm_worker=aut_llm_worker,
+            aut_default_network=aut_default_network,
+            aut_hippocampus=aut_hippocampus,
+            aut_memory_hub=aut_memory_hub,
+            aut_pain_bus=aut_pain_bus,
+            aut_imagination_trigger=aut_imagination_trigger,
+            aut_bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
+            _aut_thought_gate=_aut_thought_gate,
+            aut_mode=aut_mode,
+            aut_substrate_telemetry=aut_substrate_telemetry,
+            persistent_agent=persistent_agent,
+            bridge=bridge,
+            stop_event=stop_event,
+            sim_tmpdir=sim_tmpdir,
+            session_id=session_id,
+            _aut_agent_id=_aut_agent_id,
+            entity_ref=entity_ref,
+        )
 
     aut_thread = threading.Thread(target=_aut_worker, name="sim.aut", daemon=True)
     aut_thread.start()
@@ -2943,6 +2865,162 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
             _aud_nov,
         )
     return _aut_percept_source
+
+
+def _run_sim_aut(
+    *,
+    aut_error: list[Exception],
+    aut_agent: Any,
+    aut_env: Any,
+    aut_state: Any,
+    aut_memory: Any,
+    aut_decision_engine: Any,
+    aut_executor: Any,
+    aut_autonomy: Any,
+    aut_llm_worker: Any,
+    aut_default_network: Any,
+    aut_hippocampus: Any,
+    aut_memory_hub: Any,
+    aut_pain_bus: Any,
+    aut_imagination_trigger: Any,
+    aut_bio_enrichment_pipeline: Any,
+    _aut_thought_gate: Any,
+    aut_mode: Any,
+    aut_substrate_telemetry: Any,
+    persistent_agent: Any,
+    bridge: Any,
+    stop_event: Any,
+    sim_tmpdir: Any,
+    session_id: Any,
+    _aut_agent_id: Any,
+    entity_ref: str | None,
+) -> None:
+    """The sim AUT thread's body: its loop, started through ``run_loop_stack`` (#1840), and the dead-AUT surfacing
+    when the loop raises. Moved out of ``start_simulation_mode``'s nested ``_aut_worker`` (rule T); each keyword
+    carries the local name it had there (orchestrator_simrun_approach.md, strict rule (d))."""
+    from maxim.runtime.bootstrap import run_loop_stack
+    from maxim.simulation.sim_logger import sim_agent_context
+
+    # Stage 0b (release_0_9_1.md): bind RequestContext on the AUT
+    # thread via context_scope() so InstrumentedExecutor.execute(),
+    # recommend_action's sim_recommend_action emitter, and any
+    # other downstream code reading utils/http.py::current_context()
+    # see the right agent_id + session_id pair. ContextVars are
+    # per-thread; the main-thread binding doesn't reach here
+    # without copy_context. context_scope is a context manager —
+    # its __exit__ resets the binding even on exception, which is
+    # what the pre-merge review (architecture lens I5) recommended
+    # over manual set_context/reset_context in try/finally so
+    # future sim entry points cannot forget the reset.
+    # Bound BEFORE sim_agent_context so the typed RequestContext
+    # and the sim_logger contextvar agree on agent identity.
+    #
+    # NOTE: this binding is correct for the current sim topology
+    # (one AUT, one orch, no AgentFactory sub-agents in the sim
+    # path). If NPCs spawned via AgentFactory start producing
+    # ActionRecords in this orchestrator session, every record
+    # will carry agent_id="sim_aut" instead of the NPC's per-agent
+    # stash id. Bio-lens nice-to-have: per-spawn context_scope
+    # inside the NPC's tool-dispatch boundary would be the fix
+    # when that surface ships.
+    from maxim.utils.http import context_scope, new_request_context
+
+    try:
+        with context_scope(new_request_context(agent_id=_aut_agent_id, session_id=session_id)):
+            with sim_agent_context(_aut_agent_id):
+                # Thalamic-relay stage 4 (thalamus_relay_design_pass.md):
+                # opt-in audio-orient channel. When MAXIM_SIM_AUDIO_ORIENT is
+                # set, multiplex a synthetic-DoA AzimuthDoASource into the AUT
+                # percept stream via the first-slice composite; the bridge
+                # keeps injecting into (and finishing) the underlying
+                # ConversationalSource child, so termination is unchanged.
+                # Default OFF → byte-identical (bare bridge.percept_source).
+                _aut_percept_source = _aut_percept_source_for(bridge, _aut_agent_id)
+                # #1840: started through run_loop_stack with every keyword stated. The component set is the one the
+                # direct run_agentic_loop call passed (owner decision 1, 2026-11-27); a subsystem it never passed is
+                # stated as the loop's own default. start_simulation_mode's B3 block gives the worker a coach and a
+                # body exactly when the run has an entity_ref and an LLM worker: both are stated here from that same
+                # entity_ref, so a worker embodied any other way fails run_loop_stack's check. With no LLM (no model
+                # found and none named) the worker is None, and the statement is no coach and no body (as cli does).
+                run_loop_stack(
+                    identity=_aut_agent_id,  # #1227: the stamped AUT id, the same one this thread's scope binds
+                    agent=aut_agent,
+                    environment=aut_env,
+                    state=aut_state,
+                    memory=aut_memory,
+                    decision_engine=aut_decision_engine,
+                    executor=aut_executor,
+                    autonomy_controller=aut_autonomy,
+                    llm_worker=aut_llm_worker,
+                    hippocampus=aut_hippocampus,
+                    memory_hub=aut_memory_hub,
+                    pain_bus=aut_pain_bus,
+                    bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
+                    thought_gate=_aut_thought_gate,
+                    default_network=aut_default_network,
+                    imagination_trigger=aut_imagination_trigger,
+                    evaluators=None,
+                    protocol_registry=None,
+                    sim_adapter=None,
+                    aut_mode=aut_mode,
+                    substrate_telemetry=aut_substrate_telemetry,
+                    substrate_policy=None,
+                    # Turn-scoped action budget (S6 apparatus bound) —
+                    # only meaningful in substrate-primary; the gate is
+                    # a no-op passthrough when the env is unset because
+                    # the bridge was constructed without a budget.
+                    substrate_action_gate=(
+                        bridge.substrate_action_allowed if aut_mode == "substrate-primary" else None
+                    ),
+                    percept_source=_aut_percept_source,
+                    action_sink=bridge.action_sink,
+                    response_policy=bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                    state_home=sim_tmpdir,  # the AUT's state file stays in the sim sandbox (#1264)
+                    # HANDLE seam (a), branch 5: a persistent agent must
+                    # NOT get the sim default ("lightweight") — its
+                    # session-end consolidation is explicit "full" (#427).
+                    consolidation="full" if persistent_agent is not None else None,
+                    acting_coach=(
+                        aut_llm_worker.acting_coach if aut_llm_worker is not None and entity_ref is not None else None
+                    ),
+                    is_embodied=aut_llm_worker is not None and entity_ref is not None,
+                    max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
+                    stop_event=stop_event,
+                    target_hz=2.0,
+                )
+    except Exception as e:
+        aut_error.append(e)
+        logger.error("AUT loop failed: %s", e)
+        # The AUT thread is DEAD from here on. Pre-2026-08-19 `aut_error`
+        # was write-only (appended, never read), so the orchestrator kept
+        # probing a corpse: `send_and_wait` increments `turn_count` BEFORE
+        # waiting, so turn progress kept resetting the hard-abort's clock
+        # and the campaign ran to full length emitting empty turns — a
+        # plausible-looking low-action RESULT rather than a failure
+        # (pre-merge review, architecture lens B1 / executor lens F4).
+        # Surface it the same way every other fatal sim condition is
+        # surfaced, so a dead AUT can never be mistaken for data.
+        try:
+            if not bridge.finish_context:
+                bridge.finish_context.update(
+                    {
+                        "status": "aut_died",
+                        "reason": f"{type(e).__name__}: {e}",
+                        "summary": (
+                            f"The agent-under-test's loop raised {type(e).__name__} and its "
+                            f"thread exited; every later turn would be empty. Terminating "
+                            f"instead of reporting turns nothing produced."
+                        ),
+                        "initiated_by": "aut_worker",
+                    }
+                )
+        except Exception as ctx_err:
+            logger.debug("finish_context update failed: %s", ctx_err)
+        try:
+            bridge.finish()
+        except Exception as fin_err:
+            logger.debug("bridge.finish failed: %s", fin_err)
+        stop_event.set()
 
 
 def _record_liveness_abort(e: Any, bridge: Any) -> None:
