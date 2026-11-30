@@ -17,6 +17,7 @@ from maxim.utils.logging import configure_logging, log_swallowed_exception, warn
 from maxim.data.camera.display import prepare_display, show_photo
 from maxim.inference.observation import display_detections, passive_observation
 from maxim.inference.transcribe_audio import load_whisper_config, watch_and_transcribe
+from maxim.exceptions import DeviceConnectRefused
 from maxim.utils.optional_deps import OptionalDependencyError, optional_dependency_installed
 from maxim.utils.gpu_compat import detect_blackwell
 from maxim.embodied_runtime.workers import MotorQueue, QueuedMotion, run_motion
@@ -36,6 +37,8 @@ class MediaLoopMixin:
     log: logging.Logger  # set by the host (Selfy.__init__)
     sleeping: bool  # the robot's sleep state; the host and the loop both write it
     _robot: Optional[RobotController]  # set by the host (Selfy.__init__); None without a robot
+    # #1806 §4.5: the refusal that ended this run (ConnectionMixin._end_run_on_refusal sets it; the same declaration)
+    _run_refusal: DeviceConnectRefused | None = None
 
     def live(
         self,

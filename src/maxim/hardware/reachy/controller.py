@@ -777,10 +777,10 @@ class ReachyMiniController(RobotController):
         except OptionalDependencyError as e:
             # A missing SDK is a local setting: typed (exit 2) with the optional-deps message and its fix hint intact,
             # chained to the original (reviews A2, D2E4), so the CLI needs no OptionalDependencyError branch.
-            refused = DeviceConfigRefused(str(e))
-            logger.error("Refused to connect pinned robot %s: %s", self._robot_id, refused)
-            self._fail_connect(str(refused))
-            raise refused from e
+            missing = DeviceConfigRefused(str(e))
+            logger.error("Refused to connect pinned robot %s: %s", self._robot_id, missing)
+            self._fail_connect(str(missing))
+            raise missing from e
         except Exception as e:  # noqa: BLE001 - wrapped typed and re-raised, never swallowed (§4.3 step 4)
             refused = DeviceUnreachable(f"connecting pinned robot {self._robot_id!r} failed: {type(e).__name__}: {e}")
             logger.error("%s", refused)
