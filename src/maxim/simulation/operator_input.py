@@ -98,7 +98,7 @@ def start_operator_input(
                 if display is not None:
                     display.set_status(status="")
                 _emit("Simulation resumed", "turn")
-        elif line.lower().startswith("/new "):
+        elif line.lower() == "/new" or line.lower().startswith("/new "):
             new_goal = line[5:].strip()
             if new_goal:
                 orchestrator_source.inject_cli(
@@ -119,7 +119,7 @@ def start_operator_input(
                 novelty=0.5,
             )
             display_status("Report requested...")
-        elif line.lower().startswith("/display "):
+        elif line.lower() == "/display" or line.lower().startswith("/display "):
             tier_name = line[9:].strip().lower()
             if tier_name in ("clean", "bio", "debug"):
                 from maxim.simulation.sim_logger import set_display_tier

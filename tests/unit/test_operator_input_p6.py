@@ -16,9 +16,10 @@ Two runs, module-scoped: non-interactive (``InteractiveMode.OFF``, the line read
 reader, a recording display, and an interactive DM campaign whose runner is faked, so ``_dm_thread`` exists and its
 start can be ordered against the reader's).
 
-PINNED AS-IS (characterization, not endorsement): ``/new`` and ``/display`` with no argument are stripped before the
-match, so they miss the ``"/new "``/``"/display "`` prefixes and go out as free text (``USER GUIDANCE: /new``). The
-``if new_goal:`` false branch is unreachable for that reason.
+Changed after the move (#1839 PR B, its own commit): ``/new`` and ``/display`` with no argument used to miss the
+``"/new "``/``"/display "`` prefixes (the line is stripped before the match) and go out to the narrator as free text
+(``USER GUIDANCE: /new``). They now reach their own branches: ``/new`` alone hands the narrator no goal, and
+``/display`` alone shows its usage.
 """
 
 from __future__ import annotations
@@ -366,9 +367,11 @@ def test_new_with_a_goal_hands_the_narrator_the_new_goal(plain: Any) -> None:
 
 
 @pytest.mark.timeout(180)
-def test_new_without_a_goal_is_stripped_into_free_text(plain: Any) -> None:
-    assert plain("/new   ") is False
-    assert plain.injects == [("narrator", "USER GUIDANCE: /new", {"salience": 0.7, "novelty": 0.6})]
+@pytest.mark.parametrize("line", ["/new", "/new   ", "/NEW"])
+def test_new_without_a_goal_hands_the_narrator_nothing(plain: Any, line: str) -> None:
+    """Before #1839 PR B's fix this went out as ``USER GUIDANCE: /new`` (the stripped line missed ``"/new "``)."""
+    assert plain(line) is False
+    assert plain.injects == []
     assert plain.rec["statuses"] == []
 
 
@@ -397,6 +400,15 @@ def test_display_with_a_valid_tier_switches_it(plain: Any, tier: str) -> None:
 def test_display_with_an_invalid_tier_shows_the_usage(plain: Any) -> None:
     assert plain("/display loud") is False
     assert plain.tiers == []
+    assert plain.emits == [("Usage: /display clean|bio|debug", "turn")]
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("line", ["/display", "/display   "])
+def test_display_without_a_tier_shows_the_usage(plain: Any, line: str) -> None:
+    """Before #1839 PR B's fix this went out as ``USER GUIDANCE: /display``."""
+    assert plain(line) is False
+    assert plain.tiers == [] and plain.injects == []
     assert plain.emits == [("Usage: /display clean|bio|debug", "turn")]
 
 
