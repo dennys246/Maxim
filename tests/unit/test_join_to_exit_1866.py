@@ -1,0 +1,718 @@
+"""#1866 PR 1a: a run's tail joins its AUT and DM threads until they exit (docs/plans/lease_restore_live_aut_approach.md).
+
+The normal path used to join the AUT thread for 5 s (300 s for an adopted agent), ignore the result, and release the
+run's resources with ``aut_running=False`` whatever ``is_alive()`` said. So an adopted agent's tool lease was restored,
+and a throwaway run's imagination decayed, under a loop still dispatching (§2). PR 1a joins to exit, in 1 s slices:
+
+- a stop seen before a wait step, or in a join slice, fixes ONE bound for every remaining wait and assigns
+  ``tail.stop`` (X1); the run then releases with real liveness and saves once, with no roundup;
+- ``end_run`` re-reads the stop before the roundup and before the ``/new`` prompt;
+- an unattended caller wraps its run in ``sim_teardown.unattended_run()``, whose ceiling ends a join that never ends
+  as the typed abort ``aut_join_ceiling`` (exit 4); an adopted run ignores it until PR 3;
+- a KeyboardInterrupt in a join slice ends THIS run as ``cancel``, run-local: never ``request_stop()``;
+- the CLI's campaign branch re-raises every expected run stop (``EXPECTED_RUN_STOPS``).
+
+Every red gate below is ``xfail(strict=True)`` in the commit before the fix, which removes the markers.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import logging
+import math
+import re
+import threading
+import time
+import tokenize
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable
+from unittest.mock import MagicMock
+
+import pytest
+
+from maxim.utils.cancellation import current_stop, request_stop, yield_requested
+from maxim.utils.deadline import Deadline
+
+_SRC = Path(__file__).resolve().parents[2] / "src" / "maxim"
+
+
+class _FakeThread:
+    """A thread whose life is counted in requested join time, so a test of a long join needs no real waiting: it is
+    alive until the timeouts it was joined with add up to ``life`` seconds. ``on_join(n)`` runs at the n-th join,
+    before the join counts."""
+
+    name = "sim.aut"
+
+    def __init__(self, life: float = math.inf, on_join: Callable[[int], None] | None = None) -> None:
+        self.life, self.on_join = life, on_join
+        self.waited = 0.0
+        self.joins: list[float | None] = []
+
+    def join(self, timeout: float | None = None) -> None:
+        self.joins.append(timeout)
+        if self.on_join is not None:
+            self.on_join(len(self.joins))
+        self.waited += math.inf if timeout is None else timeout
+
+    def is_alive(self) -> bool:
+        return self.waited < self.life
+
+
+@pytest.fixture
+def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+    """SimTails over stand-ins, every report writer recorded into one ordered event log (as test_bounded_stop_sim_1438's
+    ``_tail_run``). ``alive_at_release`` records the AUT thread's liveness when imagination's release step runs."""
+    import maxim.simulation.report as report_mod
+    import maxim.simulation.sim_logger as sim_logger
+    import maxim.simulation.sim_teardown as teardown
+    import maxim.utils.paths as paths
+    from maxim.models.language.cancellation import reset_shutdown
+
+    ns = SimpleNamespace(events=[], alive_at_release=[], unbounded_shutdown_s=0.0, teardown=teardown)
+    events = ns.events
+    report = SimpleNamespace(session_id="t1866", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    monkeypatch.setattr(report_mod, "build_report", lambda **k: events.append(("build_report", k)) or report)
+    monkeypatch.setattr(report_mod, "save_report", lambda *a, **k: events.append(("save_report", None)))
+    monkeypatch.setattr(report_mod, "save_action_log", lambda *a, **k: events.append(("save_action_log", None)))
+    monkeypatch.setattr(report_mod, "save_aut_state", lambda **k: events.append(("save_aut_state", None)))
+    monkeypatch.setattr(report_mod, "analyze_simulation", lambda *a, **k: events.append(("analyze_simulation", None)))
+    monkeypatch.setattr(teardown, "run_provenance", lambda *a, **k: events.append(("provenance", k)) or {"s": 1})
+    monkeypatch.setattr(sim_logger, "display_status", lambda *a, **k: None)
+    monkeypatch.setattr(sim_logger, "disable_sim_logging", lambda: None)
+    monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
+    monkeypatch.delenv("MAXIM_REPORT_JSON", raising=False)
+
+    def _shutdown(**k: Any) -> None:
+        events.append(("orch_shutdown", k))
+        deadline = k.get("deadline")
+        time.sleep(deadline.remaining() if deadline is not None else ns.unbounded_shutdown_s)
+
+    def make(*, aut_thread: Any, adopted: bool = True, finish_context: dict | None = None) -> Any:
+        orch_instance = MagicMock()
+        orch_instance.shutdown.side_effect = _shutdown
+        bridge = MagicMock()
+        bridge.finish_context = finish_context
+        bridge.get_all_actions.return_value = []
+        lease_holder = MagicMock()
+        lease_holder.lease.restore.side_effect = lambda registry: (
+            events.append(("lease_restore", aut_thread.is_alive())) or ([], [])
+        )
+        trigger = MagicMock(imagined_refs=[])
+        trigger.stats.side_effect = lambda: ns.alive_at_release.append(aut_thread.is_alive()) or {}
+        fields = {name: None for name in teardown.SimTail.__dataclass_fields__}
+        fields.update(
+            is_interactive=False,
+            stop_event=threading.Event(),
+            bridge=bridge,
+            orchestrator_source=MagicMock(),
+            aut_thread=aut_thread,
+            adopted=lease_holder if adopted else None,
+            dm_error=[],
+            orch_instance=orch_instance,
+            aut_imagination_trigger=trigger,
+            aut_introspector=MagicMock(),
+            start_time=time.time(),
+            operator_stop=threading.Event(),
+            goal="join to exit",
+            mode="test",
+            llm_router=MagicMock(session_cost_exceeded=False),
+            start_provenance={},
+        )
+        return teardown.SimTail(**fields)
+
+    ns.make = make
+    ns.end_run = teardown.end_run
+    level = logging.getLogger("maxim").level
+    yield ns
+    logging.getLogger("maxim").setLevel(level)
+    reset_shutdown()
+
+
+def _names(events: list[tuple[str, Any]]) -> list[str]:
+    return [name for name, _ in events]
+
+
+def _stages(events: list[tuple[str, Any]]) -> list[Any]:
+    return [k["provenance"].get("stop_stage") for name, k in events if name == "build_report"]
+
+
+def _finish_reasons(events: list[tuple[str, Any]]) -> list[str]:
+    return [k["finish_reason"] for name, k in events if name == "build_report"]
+
+
+def _stop_at_join(n: int, budget: float, seen: dict[str, float]) -> Callable[[int], None]:
+    def on_join(i: int) -> None:
+        if i == n:
+            seen["at"] = time.monotonic()
+            request_stop("test 1866", Deadline.after(budget))
+
+    return on_join
+
+
+class _LiveThread:
+    """A real thread that runs until ``release()``: the ceiling's joins are real time."""
+
+    def __init__(self) -> None:
+        self._go = threading.Event()
+        self.thread = threading.Thread(target=self._go.wait, name="sim.aut", daemon=True)
+        self.thread.start()
+
+    def release(self) -> None:
+        self._go.set()
+        self.thread.join(timeout=5.0)
+
+
+@pytest.fixture
+def live() -> Any:
+    live = _LiveThread()
+    yield live
+    live.release()
+
+
+@pytest.fixture
+def live_aut(live: Any) -> Any:
+    return live.thread
+
+
+# ── Row 1: an unstopped run joins until its AUT exits ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: the normal path joins 5 s / 300 s, then releases")
+@pytest.mark.parametrize("adopted", [False, True], ids=["throwaway", "adopted"])
+def test_an_unstopped_run_joins_its_aut_until_exit(run: Any, adopted: bool) -> None:
+    """Longer than either old bound (5 s throwaway, 300 s adopted): the release steps run only after the exit."""
+    aut = _FakeThread(life=400.0)
+    tail = run.make(aut_thread=aut, adopted=adopted)
+    run.end_run(tail)
+    assert aut.waited >= 400.0 and not aut.is_alive()
+    assert run.alive_at_release == [False], "imagination's release ran beside a live AUT"
+    if adopted:
+        assert [a for name, a in run.events if name == "lease_restore"] == [False]
+    assert all(t is not None and t <= 1.0 for t in aut.joins), f"a join was not a 1 s slice: {set(aut.joins)}"
+    assert tail.stop is None and "analyze_simulation" in _names(run.events)
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no join-to-exit WARNING")
+def test_a_long_join_warns_every_interval(
+    run: Any, live: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    monkeypatch.setattr(teardown, "_JOIN_WARN_EVERY_S", 0.2)
+    monkeypatch.setattr(teardown, "_JOIN_SLICE_S", 0.05)
+    tail = run.make(aut_thread=live.thread)
+    timer = threading.Timer(0.7, live._go.set)
+    timer.start()
+    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
+        run.end_run(tail)
+    timer.join()
+    warnings = [r for r in caplog.records if "joining to exit" in r.getMessage()]
+    assert len(warnings) >= 2, [r.getMessage() for r in caplog.records]
+    assert not live.thread.is_alive()
+
+
+def test_a_loop_blocked_at_a_tick_leaves_the_join_once_stop_event_is_set(run: Any) -> None:
+    """§3 (ii), measured: the AUT loop waits on nothing the run thread releases after the join. A loop blocked at a
+    tick checks its stop event, which ``_signal_shutdown`` sets before any wait, so join-to-exit returns."""
+    stop_event = threading.Event()
+    loop = threading.Thread(target=lambda: [None for _ in iter(lambda: stop_event.wait(0.05), True)], daemon=True)
+    loop.start()
+    tail = run.make(aut_thread=loop)
+    tail.stop_event = stop_event
+    started = time.monotonic()
+    run.end_run(tail)
+    assert not loop.is_alive() and time.monotonic() - started < 3.0
+
+
+# ── Row 2 (X1): a stop that arrives mid-join bounds every remaining wait, once ───────────────────────────────────────
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: a mid-join stop is never seen by the tail")
+def test_a_mid_join_stop_bounds_shut_down_orch_instance(run: Any) -> None:
+    seen: dict[str, float] = {}
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 4.0, seen)))
+    run.end_run(tail)
+    [kwargs] = [k for name, k in run.events if name == "orch_shutdown"]
+    assert kwargs.get("deadline") is not None and kwargs.get("loop_wait") is kwargs["deadline"], kwargs
+    assert kwargs["deadline"].at <= seen["at"] + 0.35 * 4.0 + 0.05
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: a mid-join stop is never seen by the tail")
+def test_a_mid_join_stop_walks_each_wait_once(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    calls: list[str] = []
+    for step in teardown._WAIT_STEPS:
+        fn = teardown.STEP_FUNCTIONS[step]
+        monkeypatch.setitem(
+            teardown.STEP_FUNCTIONS, step, lambda *a, _s=step, _f=fn, **k: calls.append(_s) or _f(*a, **k)
+        )
+    signals: list[Any] = []
+    real_signal = teardown._signal_shutdown
+    monkeypatch.setattr(teardown, "_signal_shutdown", lambda t: signals.append(t) or real_signal(t))
+    seen: dict[str, float] = {}
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 4.0, seen)))
+    run.end_run(tail)
+    assert tail.stop is not None, "the stop never reached the tail"
+    per_step = {step: len(teardown._TAIL_RESOURCES[step](tail)) for step in teardown._WAIT_STEPS}
+    assert {s: calls.count(s) for s in teardown._WAIT_STEPS} == per_step, calls
+    assert len(signals) == 1, "a second _signal_shutdown"
+    assert _names(run.events).count("orch_shutdown") == 1, "a second orchestrator shutdown would redo its saves"
+    assert _stages(run.events) == ["late"], "one save, the late one, and no early save after the waits"
+    assert "analyze_simulation" not in _names(run.events)
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: the waits after a mid-join stop are unbounded")
+def test_a_mid_join_stop_ends_the_tail_within_one_share_from_the_step_it_is_seen(run: Any) -> None:
+    run.unbounded_shutdown_s = 3.0  # an unbounded orchestrator shutdown would outlast the share
+    seen: dict[str, float] = {}
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 2.0, seen)))
+    run.end_run(tail)
+    assert time.monotonic() - seen["at"] <= 0.35 * 2.0 + 0.5
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: tail.stop is read once, at end_run's entry")
+def test_a_mid_join_stop_sets_tail_stop(run: Any) -> None:
+    seen: dict[str, float] = {}
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 4.0, seen)))
+    run.end_run(tail)
+    assert tail.stop is not None and tail.stop is current_stop()
+    assert _names(run.events).count("lease_restore") == 0, "the lease was restored beside the live AUT"
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: end_run never re-reads the stop")
+@pytest.mark.parametrize("arrives_in", ["save_report", "analyze_simulation"])
+def test_a_stop_after_the_waits_skips_the_roundup_and_the_new_prompt(
+    run: Any, monkeypatch: pytest.MonkeyPatch, arrives_in: str
+) -> None:
+    """A stop during the report save skips the roundup; one during the roundup still reaches ``tail.stop``, which the
+    orchestrator's ``/new`` guard reads (test_bounded_stop_sim_1438's G10 pins that guard)."""
+    import maxim.simulation.report as report_mod
+
+    def _arrives(*a: Any, **k: Any) -> None:
+        run.events.append((arrives_in, None))
+        if current_stop() is None:
+            request_stop("test 1866", Deadline.after(5.0))
+
+    monkeypatch.setattr(report_mod, arrives_in, _arrives)
+    tail = run.make(aut_thread=_FakeThread(life=1.0))
+    run.end_run(tail)
+    assert tail.stop is not None, "the /new prompt would read no stop"
+    if arrives_in == "save_report":
+        assert "analyze_simulation" not in _names(run.events), "the roundup made an LLM call under the stop"
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no late save after a mid-join stop")
+def test_the_late_save_runs_with_a_spent_bound(run: Any) -> None:
+    seen: dict[str, float] = {}
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 0.0, seen)))
+    run.end_run(tail)
+    assert _stages(run.events) == ["late"], "no early report exists, so the late save runs even with no time left"
+    [provenance] = [k for name, k in run.events if name == "provenance"]
+    assert provenance.get("deadline") is not None, "the late save's provenance is unbounded"
+
+
+# ── The unattended ceiling (Y1, Y2) ──────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() ceiling")
+def test_a_ceiling_hit_ends_aut_join_ceiling_with_exit_4(run: Any, live_aut: Any) -> None:
+    import maxim.simulation.sim_teardown as teardown
+    from maxim.simulation.sim_types import is_simulation_run_failure, simulation_exit_code
+
+    tail = run.make(aut_thread=live_aut, adopted=False)
+    started = time.monotonic()
+    with teardown.unattended_run(ceiling_s=0.3):
+        _report, _dir, _duration, finish_reason = run.end_run(tail)
+    assert time.monotonic() - started < 3.0
+    assert tail.join_ceiling_hit and live_aut.is_alive()
+    assert finish_reason == "aut_join_ceiling" and _finish_reasons(run.events) == ["aut_join_ceiling"]
+    assert simulation_exit_code(finish_reason) == 4 and is_simulation_run_failure(finish_reason)
+    assert run.alive_at_release == [], "the release acted on the live AUT's state (it skips and logs in PR 1a)"
+    assert tail.stop is None and current_stop() is None, "a ceiling is no process stop"
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no aut_join_ceiling tier")
+def test_a_ceiling_hit_outranks_finish_context(run: Any, live_aut: Any) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    tail = run.make(aut_thread=live_aut, adopted=False, finish_context={"status": "completed", "reason": "done"})
+    with teardown.unattended_run(ceiling_s=0.2):
+        *_, finish_reason = run.end_run(tail)
+    assert finish_reason == "aut_join_ceiling", "a narrator's finish_simulation turned a ceiling hit into data"
+    resolve = teardown._resolve_finish_reason
+    done, stopped = {"status": "completed"}, threading.Event()
+    assert resolve(None, done, stopped, join_ceiling_hit=True) == "aut_join_ceiling"
+    assert resolve(None, done, stopped, join_interrupted=True) == "cancel"
+    assert resolve(RuntimeError("x"), done, stopped, join_ceiling_hit=True) == "error"
+    assert resolve(None, done, stopped) == "completed"
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() ceiling")
+def test_a_ceiling_hit_reads_no_live_aut_state(run: Any, live_aut: Any) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    tail = run.make(aut_thread=live_aut, adopted=False)
+    with teardown.unattended_run(ceiling_s=0.2):
+        report, report_dir, duration, finish_reason = run.end_run(tail)
+    assert "save_aut_state" not in _names(run.events), "the AUT-state snapshot read a live AUT"
+    report = SimpleNamespace(session_id="s", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    result = teardown.build_simulation_result(tail, report, "/tmp", duration, finish_reason)
+    tail.aut_introspector.benchmark_snapshot.assert_not_called()
+    tail.aut_introspector.full_analysis.assert_not_called()
+    assert result.subsystem_snapshot == {} and result.campaign_analysis == {}
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() scope")
+def test_unattended_run_is_ignored_for_an_adopted_agent_before_pr3(run: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """Until PR 3's deferred walk, a ceiling hit on an adopted agent would skip its lease restore with nothing left
+    to run it, leaving the persistent registry in campaign shape: the adopted run joins to exit, and says so."""
+    import maxim.simulation.sim_teardown as teardown
+
+    aut = threading.Thread(target=time.sleep, args=(0.6,), name="sim.aut", daemon=True)
+    aut.start()
+    tail = run.make(aut_thread=aut, adopted=True)
+    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
+        with teardown.unattended_run(ceiling_s=0.1):
+            *_, finish_reason = run.end_run(tail)
+    assert "unattended_run() ignored for an adopted agent" in caplog.text
+    assert not tail.join_ceiling_hit and finish_reason == "completed"
+    assert [a for name, a in run.events if name == "lease_restore"] == [False]
+
+
+# ── A KeyboardInterrupt in a join slice is run-local ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: an interrupt in the join skips the release and save")
+@pytest.mark.parametrize("finish_context", [None, {"status": "completed", "reason": "done"}], ids=["bare", "narrated"])
+def test_a_keyboard_interrupt_in_a_join_slice_is_run_local(run: Any, finish_context: dict | None) -> None:
+    """The notebook case (``api.imagine`` with no ``cli_signals``): the run ends as ``cancel`` whatever the narrator
+    said, its release and save still run, the interrupt is re-raised after them, and no process stop is made, so the
+    next run in the kernel starts unstopped."""
+    from maxim.models.language.cancellation import is_shutdown_requested
+    from maxim.runtime.bio_integration import ABNORMAL_EXIT_CAP_S
+
+    def _interrupt(i: int) -> None:
+        if i == 2:
+            raise KeyboardInterrupt
+
+    aut = _FakeThread(life=5.0, on_join=_interrupt)
+    tail = run.make(aut_thread=aut, finish_context=finish_context)
+    with pytest.raises(KeyboardInterrupt):
+        run.end_run(tail)
+    assert current_stop() is None and not yield_requested(), "the interrupt made a process-wide stop"
+    assert tail.join_interrupted and tail.operator_stop.is_set() and tail.stop_event.is_set()
+    assert _finish_reasons(run.events) == ["cancel"], "an interrupted run was saved as data"
+    assert [a for name, a in run.events if name == "lease_restore"] == [False], "the release did not run"
+    [kwargs] = [k for name, k in run.events if name == "orch_shutdown"]
+    assert kwargs["deadline"].remaining() <= ABNORMAL_EXIT_CAP_S, "the rest of the walk was not bounded"
+    assert "analyze_simulation" not in _names(run.events)
+    assert not is_shutdown_requested(), "the LLM cancellation was left set for the next run"
+    # The next run in the same kernel starts unstopped: the normal path, with its roundup.
+    run.events.clear()
+    second = run.make(aut_thread=_FakeThread(life=1.0))
+    *_, finish_reason = run.end_run(second)
+    assert finish_reason == "completed" and "analyze_simulation" in _names(run.events)
+
+
+# ── The census: every sim call site is attended or wrapped (H-2) ────────────────────────────────────────────────────
+
+_CENSUS = re.compile(r"start_simulation_mode\(|start_research_mode\(|= start_simulation_mode\b|sim_runner\(")
+_CALLEES = {"start_simulation_mode", "start_research_mode", "sim_runner"}
+
+# (file under src/maxim, enclosing function) -> why a human can stop it, or what wraps it.
+_ATTENDED = {
+    ("cli.py", "_run_menu_sim"): "cli_signals: a human Ctrl+C",
+    ("cli.py", "_maybe_run_dm_campaign"): "cli_signals: a human Ctrl+C",
+    ("cli.py", "_run_goal_sim"): "cli_signals: a human Ctrl+C",
+    ("cli.py", "_main_impl"): "cli_signals: a human Ctrl+C",
+    ("console/handle.py", "MaximHandle._run_sim"): "a console stop",
+    ("simulation/orchestrator.py", "start_simulation_mode"): "the /new recursion runs inside its parent's scope",
+}
+_WRAPPED = {
+    ("api.py", "imagine"),
+    ("api.py", "campaign"),
+    ("simulation/research_orchestrator.py", "_run_research_sim"),
+    ("simulation/experiment.py", "run_campaign"),
+    ("simulation/curriculum_runner.py", "run_curriculum"),
+    ("simulation/roy_runner.py", "_run_arm"),
+}
+# Calls of start_research_mode, whose own sim call is wrapped (``_run_research_sim``).
+_COVERED = {
+    ("api.py", "research"): "start_research_mode wraps its sim",
+    ("cli.py", "_run_research_from_cli"): "start_research_mode wraps its sim (and cli_signals)",
+}
+# ``sim_runner = start_simulation_mode``: the default of an injectable runner, called at a wrapped site.
+_ALIASES = {
+    ("simulation/curriculum_runner.py", "run_curriculum"),
+    ("simulation/roy_runner.py", "run_roy_iteration"),
+}
+_DEFINITIONS = {
+    ("simulation/orchestrator.py", "start_simulation_mode"),
+    ("simulation/research_orchestrator.py", "start_research_mode"),
+}
+
+
+def _enclosing(tree: ast.Module) -> Callable[[int], str]:
+    spans: list[tuple[int, int, str]] = []
+
+    def visit(node: ast.AST, stack: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = ".".join([*stack, child.name])
+                spans.append((child.lineno, child.end_lineno or child.lineno, name))
+                visit(child, [*stack, child.name])
+            else:
+                visit(child, stack)
+
+    visit(tree, [])
+
+    def at(line: int) -> str:
+        inside = [s for s in spans if s[0] <= line <= s[1]]
+        return max(inside, key=lambda s: s[0])[2] if inside else "<module>"
+
+    return at
+
+
+def _callee(call: ast.Call) -> str:
+    f = call.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+
+
+def _inside_unattended_run(call: ast.Call, tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and any(
+            isinstance(i.context_expr, ast.Call) and _callee(i.context_expr) == "unattended_run" for i in node.items
+        ):
+            if any(call is n for stmt in node.body for n in ast.walk(stmt)):
+                return True
+    return False
+
+
+def _text_lines(source: str) -> set[int]:
+    """Lines a string or a comment token covers: a census match there is text, not a call."""
+    lines: set[int] = set()
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type in (tokenize.STRING, tokenize.COMMENT):
+            lines.update(range(tok.start[0], tok.end[0] + 1))
+    return lines
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended site is wrapped yet")
+def test_every_sim_call_site_is_attended_or_wrapped() -> None:
+    """The static half, derived from a grep of ``src/``: every ``start_simulation_mode(``, ``start_research_mode(``,
+    ``= start_simulation_mode`` and ``sim_runner(`` is a classified site, and a wrapped one is lexically inside
+    ``with unattended_run(...)``. A new site fails here until it is classified (an alias cannot hide one: the
+    runners' ``sim_runner(**kwargs)`` calls are sites of their own)."""
+    unclassified: list[str] = []
+    unwrapped: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for path in sorted(_SRC.rglob("*.py")):
+        source = path.read_text()
+        if not _CENSUS.search(source):
+            continue
+        rel = path.relative_to(_SRC).as_posix()
+        tree = ast.parse(source)
+        at = _enclosing(tree)
+        code_lines: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _callee(node) in _CALLEES:
+                key = (rel, at(node.lineno))
+                code_lines.add(node.func.end_lineno or node.lineno)
+                seen.add(key)
+                if key in _WRAPPED:
+                    if not _inside_unattended_run(node, tree):
+                        unwrapped.append(f"{rel}:{node.lineno} {key[1]}")
+                elif key not in _ATTENDED and key not in _COVERED:
+                    unclassified.append(f"{rel}:{node.lineno} {key[1]} (call)")
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Name):
+                if node.value.id == "start_simulation_mode":
+                    key = (rel, at(node.lineno))
+                    code_lines.add(node.lineno)
+                    seen.add(key)
+                    if key not in _ALIASES:
+                        unclassified.append(f"{rel}:{node.lineno} {key[1]} (alias)")
+            elif isinstance(node, ast.FunctionDef) and node.name in _CALLEES - {"sim_runner"}:
+                code_lines.add(node.lineno)
+                if (rel, node.name) not in _DEFINITIONS:
+                    unclassified.append(f"{rel}:{node.lineno} def {node.name}")
+        text = _text_lines(source)
+        for i, line in enumerate(source.splitlines(), 1):
+            if _CENSUS.search(line) and i not in code_lines and i not in text:
+                unclassified.append(f"{rel}:{i} a match the census cannot place: {line.strip()[:80]}")
+    assert not unclassified, "classify each new sim call site as attended or wrapped (#1866):\n" + "\n".join(
+        unclassified
+    )
+    assert not unwrapped, "a wrapped site is not inside `with unattended_run()`:\n" + "\n".join(unwrapped)
+    stale = (set(_ATTENDED) | _WRAPPED | set(_COVERED) | _ALIASES) - seen
+    assert not stale, f"a census entry no longer names a site: {sorted(stale)}"
+
+
+class _Reached(BaseException):
+    """Ends an entry point at the sim call: a BaseException, so no entry point's ``except Exception`` takes it."""
+
+
+@pytest.fixture
+def spy(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """``start_simulation_mode`` replaced by a spy that records the unattended ceiling in force when it is reached."""
+    import maxim.simulation.orchestrator as orchestrator
+
+    seen: list[Any] = []
+
+    def _spy(**_kwargs: Any) -> Any:
+        import maxim.simulation.sim_teardown as teardown
+
+        seen.append(teardown.unattended_ceiling())
+        raise _Reached
+
+    monkeypatch.setattr(orchestrator, "start_simulation_mode", _spy)
+    monkeypatch.setattr("maxim.api._resolve_model", lambda model: model)
+    monkeypatch.setattr("maxim.api._validate_model", lambda model: None)
+    monkeypatch.setattr("maxim.simulation.research_orchestrator._build_research_llm", lambda *a, **k: None)
+    seen_ref = seen
+    return seen_ref
+
+
+def _campaign_yaml(tmp_path: Path) -> str:
+    path = tmp_path / "c.yaml"
+    path.write_text(
+        "campaign:\n  name: c1866\n  goal: test\n  seed: 1\n"
+        "acts:\n  - name: act1\n    encounters: [enc1]\n"
+        'encounters:\n  enc1:\n    scene: "Test."\n    choices: [go]\n    branches: { go: __END__ }\n'
+    )
+    return str(path)
+
+
+def _scenario_yaml(tmp_path: Path) -> Path:
+    path = tmp_path / "s.yaml"
+    path.write_text(
+        "name: s1866\ntiming: step_based\npercepts:\n"
+        "  - at: 0\n    source: cli\n    cli_input: hello\n    salience: 0.5\n    novelty: 0.5\n"
+    )
+    return path
+
+
+def _drive_imagine(tmp_path: Path, spy: list[Any]) -> None:
+    from maxim.api import imagine
+
+    imagine("g", model="m1866")
+
+
+def _drive_campaign(tmp_path: Path, spy: list[Any]) -> None:
+    from maxim.api import campaign
+
+    campaign(_campaign_yaml(tmp_path), model="m1866")
+
+
+def _drive_research(tmp_path: Path, spy: list[Any]) -> None:
+    from maxim.api import research
+
+    research("g", model="m1866")
+
+
+def _drive_run_campaign(tmp_path: Path, spy: list[Any]) -> None:
+    from maxim.simulation.experiment import run_campaign
+
+    run_campaign(str(_scenario_yaml(tmp_path)), aut_model="m1866")
+
+
+def _drive_curriculum(tmp_path: Path, spy: list[Any]) -> None:
+    import maxim.simulation.orchestrator as orchestrator
+    from maxim.simulation.curriculum_runner import run_curriculum
+
+    fixture = _scenario_yaml(tmp_path)
+    spec = tmp_path / "curriculum.yaml"
+    spec.write_text(f"name: c1866\nstages:\n  - name: one\n    fixture: {fixture.name}\n    turns: 1\n")
+    run_curriculum(spec, sim_runner=orchestrator.start_simulation_mode)
+
+
+def _drive_roy(tmp_path: Path, spy: list[Any]) -> None:
+    import maxim.simulation.orchestrator as orchestrator
+    from maxim.simulation.roy_runner import _ArmSpec, _run_arm
+
+    _run_arm(_ArmSpec(name="a", substrate="blank", system_prompt=""), {}, orchestrator.start_simulation_mode)
+
+
+def _drive_benchmark(tmp_path: Path, spy: list[Any]) -> None:
+    from maxim.simulation.benchmark import BenchmarkRunner
+
+    BenchmarkRunner(models=["m1866"], suite_path="scenarios/benchmarks/quick_check.yaml").run()
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() scope")
+@pytest.mark.parametrize(
+    "drive",
+    [
+        _drive_imagine,
+        _drive_campaign,
+        _drive_research,
+        _drive_run_campaign,
+        _drive_curriculum,
+        _drive_roy,
+        _drive_benchmark,
+    ],
+    ids=["imagine", "campaign", "research", "run_campaign", "curriculum", "roy", "benchmark"],
+)
+def test_every_unattended_entry_point_runs_inside_the_scope(
+    drive: Callable[[Path, list[Any]], None], spy: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runtime half: each unattended entry point reaches the sim inside ``unattended_run()``."""
+    import maxim.simulation.sim_teardown as teardown
+
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path / "home"))
+    with pytest.raises(_Reached):
+        drive(tmp_path, spy)
+    assert spy == [teardown.UNATTENDED_JOIN_CEILING_S], f"the run was reached outside the scope: {spy}"
+    assert teardown.unattended_ceiling() is None, "the scope outlived the entry point"
+
+
+# ── The CLI's campaign branch re-raises every expected run stop (Y3, G-1) ──────────────────────────────────────────
+
+
+def _expected_run_stop_members() -> list[type[BaseException]]:
+    from maxim.exceptions import RUN_REFUSALS, StopStillPending
+
+    return [*RUN_REFUSALS, StopStillPending]
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no EXPECTED_RUN_STOPS")
+def test_expected_run_stops_is_run_refusals_and_stop_still_pending() -> None:
+    """``AdventureStillEnding`` joins it in PR 3, which creates the type (§5, §11)."""
+    from maxim.exceptions import EXPECTED_RUN_STOPS, RUN_REFUSALS, StopStillPending
+
+    assert set(EXPECTED_RUN_STOPS) == {*RUN_REFUSALS, StopStillPending}
+    assert StopStillPending not in RUN_REFUSALS, "RUN_REFUSALS is unchanged: SECURITY ∪ CONFIG"
+
+
+@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: the campaign branch prints StopStillPending")
+@pytest.mark.parametrize("stop", _expected_run_stop_members(), ids=lambda c: c.__name__)
+def test_the_campaign_branch_reraises_expected_run_stops(
+    stop: type[BaseException],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import maxim.exceptions as exceptions
+    from maxim import cli, cli_signals
+    from maxim.embodiment import component_registry
+    from maxim.simulation import dm_schema, orchestrator
+
+    assert stop in getattr(exceptions, "EXPECTED_RUN_STOPS", ())
+    error = stop.__new__(stop)
+
+    def _raises(**_k: object) -> None:
+        raise error
+
+    monkeypatch.setattr(cli_signals, "entered_sim_mode", lambda: None)
+    monkeypatch.setattr(cli, "_setup_interactive_display", lambda: None)
+    monkeypatch.setattr(component_registry, "ComponentRegistry", lambda **_k: object())
+    monkeypatch.setattr(dm_schema, "load_campaign", lambda *_a, **_k: SimpleNamespace(name="c"))
+    monkeypatch.setattr(dm_schema, "validate_campaign", lambda _c: [])
+    monkeypatch.setattr(orchestrator, "start_simulation_mode", _raises)
+    with pytest.raises(stop) as raised:
+        cli._run_menu_sim(f"campaign:{tmp_path / 'c.yaml'}")
+    assert raised.value is error
+    assert "Failed to load campaign" not in capsys.readouterr().out
