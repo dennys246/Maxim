@@ -8,7 +8,7 @@ hint is rendered verbatim in the doctor output — it should be copy-pasteable.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -3600,7 +3600,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
         return CheckResult(name, "info", "refused (offline): the robot probe needs the network", retry_id="robot")
     config = robot.config if isinstance(robot.config, dict) else {}
     if robot.robot_type != "reachy_mini":
-        return CheckResult(name, "info", f"type {robot.robot_type!r}: not a networked Reachy Mini, so no daemon probe")
+        return _non_reachy_row(name, robot)
     if config.get("tunnel"):
         return CheckResult(name, "info", "tunnel entry: checked at connect (doctor does not start the SSH tunnel)")
     if str(config.get("connection_mode", "")).lower() == "localhost_only":
@@ -3615,6 +3615,27 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
     target = str(host) if host else str(config.get("robot_name", "reachy_mini")).replace("_", "-") + ".local"
     # per stage, as the old checks (review E2); the IPv6 lookup only for a typed host:, as the run (review D1)
     outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=bool(host))
+
+    pin = robot.hardware_id
+    transport = reachy_probe.transport_refusal(outcome)
+    if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None or _proxy_configured()):
+        # Identity, dial hygiene and proxy: the run's own refusal, word for word (reviews A5, W2, E9). A pinned entry
+        # never "connects as given".
+        pinned = _pinned_robot_row(name, robot, outcome)
+        if pinned is not None:
+            return pinned
+    row = _graded_robot_row(info, name, robot, host, target, outcome)
+    if pin.is_pinned and transport is not None and row.status == "warn":
+        # The run refuses this daemon at step 1 (era drift, no SDK, not running, an unreadable status), so a pinned
+        # entry fails, keeping doctor's own specific fix (reviews DE2, DW2, DW5, D2A4).
+        return replace(row, status="fail")
+    return row
+
+
+def _graded_robot_row(info: PlatformInfo, name: str, robot: Any, host: Any, target: str, outcome: Any) -> CheckResult:
+    """One probed robot's row from its outcome, as doctor has always graded it (moved out of ``_check_one_robot``,
+    #1806 PR 1b)."""
+    from maxim.hardware.reachy import probe as reachy_probe
 
     if reachy_probe.connects_as_given(outcome):
         return CheckResult(name, "info", f"{target}: {outcome.error}; the robot run still connects to it as given")
@@ -3651,6 +3672,52 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             retry_id="robot",
         )
     return _grade_daemon(name, shown, outcome, reachy_probe.refusal(outcome, robot))
+
+
+def _proxy_configured() -> bool:
+    """Whether a pinned connect would refuse on a proxy: checked first, as the run does (review D2E5)."""
+    from maxim.utils import http as maxim_http
+
+    return bool(maxim_http.configured_proxies())
+
+
+def _non_reachy_row(name: str, robot: Any) -> CheckResult:
+    """A non-Reachy entry is not probed; a PINNED one fails when its type cannot take the pin (review DE3).
+
+    Asks the registry the run connects through (``RobotRegistry.pinned_type_refusal``), so a built-in type that
+    cannot verify a pin, or an unregistered type, is the same refusal here as at connect.
+    """
+    note = f"type {robot.robot_type!r}: not a networked Reachy Mini, so no daemon probe"
+    if not robot.hardware_id.is_pinned:
+        return CheckResult(name, "info", note)
+    from maxim.hardware.registry import RobotRegistry
+
+    registry = RobotRegistry()
+    registry.register_builtin_types()  # a doctor process imports none of the run's registration sites (D2A1)
+    refused = registry.pinned_type_refusal(robot.robot_type, robot.hardware_id, robot.robot_id)
+    if refused is not None:
+        return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
+    return CheckResult(name, "info", note + "; its controller takes the pin and verifies it at connect")
+
+
+def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None:
+    """The fail row for an entry that pins ``hardware_id:`` and that a run would refuse (#1806 PR 1b), else ``None``.
+
+    The SAME readings the controller's pinned connect raises (``identity.pinned_refusal``: transport, identity, dial
+    hygiene; ``identity.proxy_refusal``), so doctor never reports ``ok`` (or "connects as given") for a pinned robot
+    the run refuses (reviews A5, W2, E9). The row's fix is the typed error's own ``fix_hint``.
+    """
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    pin = getattr(robot, "hardware_id", None)
+    if pin is None or not pin.is_pinned:
+        return None
+    refused = reachy_identity.proxy_refusal() or reachy_identity.pinned_refusal(
+        outcome, pin, local_link=False, robot_id=robot.robot_id
+    )
+    if refused is None:
+        return None
+    return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
 
 
 def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | None) -> CheckResult:
@@ -3762,11 +3829,6 @@ def check_robot_reachable(info: PlatformInfo) -> list[CheckResult]:
 
 def _check_one_robot_never_raises(info: PlatformInfo, robot: Any) -> CheckResult:
     """One robot's row; an unexpected error becomes that robot's warn row, never a failed doctor run."""
-    from maxim.hardware.config import pinned_connect_refusal
-
-    refusal = pinned_connect_refusal(robot)
-    if refusal is not None:  # the run would refuse it, so doctor must not report it reachable (#1806 PR 1a)
-        return CheckResult(f"robot:{robot.robot_id}", "warn", str(refusal), fix=refusal.fix_hint, retry_id="robot")
     try:
         return _check_one_robot(info, robot)
     except Exception as e:  # noqa: BLE001 - reported as the row below, never swallowed

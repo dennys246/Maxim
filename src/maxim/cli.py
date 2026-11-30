@@ -1018,8 +1018,11 @@ def _run_stopped_on(error: Exception, logger: Any, *, verbosity: int) -> int:
     as ``UserProfilesInvalid`` does in ``_main_guarded``: a broken ``robots.yaml`` (``RobotsConfigError``) or a bad
     configuration value such as ``MAXIM_ROBOT_TIMEOUT`` (``InvalidConfigError``), both raised out of the runtime's
     ``Maxim(...)``. It is handled here, not in ``_main_guarded``, so only a run's ``InvalidConfigError`` changes
-    meaning (exit 2, not a crash), not one raised anywhere else in the CLI."""
-    from maxim.exceptions import RUN_REFUSALS, InvalidConfigError, RobotsConfigError
+    meaning (exit 2, not a crash), not one raised anywhere else in the CLI. A refused connect to a robots.yaml entry
+    that pins ``hardware_id:`` (``DeviceConnectRefused``, #1806 PR 1b, D13') exits 2 the same way, whether ``Maxim(...)``
+    raised it or a mid-run reconnect ended the run on the robot's identity. A pinned connect whose SDK is missing raises
+    ``DeviceConfigRefused`` (chained to the ``OptionalDependencyError``), so it exits 2 here too."""
+    from maxim.exceptions import RUN_REFUSALS, DeviceConnectRefused, InvalidConfigError, RobotsConfigError
     from maxim.models.language.types import BackendError
     from maxim.utils.response_output import SpeechOutputUnavailable
 
@@ -1027,7 +1030,7 @@ def _run_stopped_on(error: Exception, logger: Any, *, verbosity: int) -> int:
         raise error
     # Exactly these two, not InvalidConfigError subclasses (InvalidAgentIdError, AgentConfigContradiction): those
     # keep their pre-#1806 exit 1 and logged traceback (review E3).
-    if isinstance(error, RobotsConfigError) or type(error) is InvalidConfigError:
+    if isinstance(error, (RobotsConfigError, DeviceConnectRefused)) or type(error) is InvalidConfigError:
         from maxim.utils.logging import user_warn
 
         logger.debug("robot run configuration refused", exc_info=error)

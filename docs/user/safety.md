@@ -189,6 +189,30 @@ What this does **not** cover:
 
 ---
 
+## Which Robot Moves (identity pins)
+
+A robots.yaml entry that pins `hardware_id:` connects only to the robot it pins (#1806). Maxim checks the daemon's
+identity over REST before connecting, then again on the SDK session that carries the motion commands, and a
+mid-run reconnect that finds another robot stops its motion and ends the run. What the pin does **not** cover:
+
+- **It is identity, not authentication.** `hardware_id` is public (any client can read it) and null off Linux. A
+  device on your LAN that copies it can pass the check. Keep the robot on a network you trust.
+- **What the SDK sends before the session check.** `ReachyMini(...)` sends `SetAutomaticBodyYaw(False)`, and for
+  `no_media` a camera release, before Maxim can check the session's identity. None of these moves a joint. If the
+  session turns out to be another daemon, the error log names exactly what it received and how to restore its
+  camera.
+- **The camera.** Maxim uses the robot's camera only when its stream provably comes from the pinned robot (its
+  `wlan_ip` is the address Maxim dialled, or Maxim runs on the robot itself). Otherwise the connect uses `no_media`
+  (no camera and no robot microphone),
+  which releases the camera for every client of that robot until `POST http://<robot>:8000/api/media/acquire`.
+- **Running on the robot itself.** When Maxim runs on the robot (its local hardware id equals the pin), the SDK
+  connects to the name `localhost` rather than the checked `127.0.0.1`, so a host whose `localhost` resolves to
+  something else (`::1` with another listener) is outside the check; the session's identity check still runs.
+- **Proxies.** A pinned connect is refused while any proxy is configured, because the SDK's clients route through
+  proxies differently from Maxim's identity check.
+- **Paths outside the registry.** Scripts that build `ReachyMini(` themselves, the unpinned `maxim.connect` and
+  `run(robot=)` API, and older Maxim builds sharing `~/.maxim` do not check the pin.
+
 ## Internet Access
 
 Internet access is **enabled by default**. To disable it:

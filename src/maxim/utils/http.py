@@ -848,6 +848,31 @@ _proxy_warned = False
 _proxy_warned_lock = threading.Lock()
 
 
+def configured_proxies() -> list[str]:
+    """Every proxy setting ANY client library could route a connection through; ``[]`` when there is none.
+
+    Broader than :func:`_proxy_mounts` on purpose: httpx's own reading decides THIS module's routing, while a caller
+    that hands a connection to another library (the Reachy SDK's ``websockets`` and ``requests`` clients, #1806 PR 1b)
+    needs to know whether any proxy is configured at all. Environment names are matched case-insensitively and
+    ``no_proxy`` is not a proxy; ``urllib.request.getproxies()`` adds the platform settings (macOS System Settings,
+    the Windows registry). A failure to read them counts as configured: callers refuse on a non-empty result.
+    """
+    import urllib.request
+
+    found = sorted(
+        name
+        for name, value in os.environ.items()
+        if value.strip() and name.lower().endswith("_proxy") and name.lower() != "no_proxy"
+    )
+    try:
+        platform = urllib.request.getproxies()
+    except Exception as e:  # noqa: BLE001 - an unreadable platform setting counts as configured, and is reported
+        logger.warning("could not read the platform proxy settings: %s", e)
+        return [*found, f"platform proxy settings unreadable ({type(e).__name__})"]
+    found.extend(f"system:{scheme}" for scheme in sorted(platform) if scheme != "no" and platform[scheme])
+    return sorted(set(found))
+
+
 def _proxy_mounts(*, limits: httpx.Limits) -> dict[str, httpx.BaseTransport | None]:
     """httpx's OWN proxy configuration (env vars, and the macOS/Windows system proxy it reads through
     ``urllib.request.getproxies``), as ``mounts`` for a client whose default transport is address-
@@ -1971,6 +1996,7 @@ def raw_proxy_forward_streaming(
 
 
 __all__ = [
+    "configured_proxies",
     # Redaction (#997)
     "url_origin",
     "redact_urls",
