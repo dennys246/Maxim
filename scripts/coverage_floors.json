@@ -124,8 +124,8 @@
       "missing": 663
     },
     "maxim/planning": {
-      "percent": 74.4,
-      "missing": 368
+      "percent": 81.0,
+      "missing": 283
     },
     "maxim/prompts": {
       "percent": 88.4,
@@ -189,12 +189,16 @@
       "percent": 83.0,
       "missing": 195
     },
+    "src/maxim/planning/plan_events.py": {
+      "percent": 100.0,
+      "missing": 0
+    },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 79.6,
-      "missing": 216
+      "percent": 81.4,
+      "missing": 197
     },
     "src/maxim/simulation/sim_teardown.py": {
-      "percent": 88.7,
+      "percent": 90.4,
       "missing": 41
     },
     "src/maxim/simulation/stall_detector.py": {
