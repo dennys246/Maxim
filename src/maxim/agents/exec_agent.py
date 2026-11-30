@@ -60,6 +60,7 @@ from maxim.utils.logging import warn
 logger = logging.getLogger(__name__)
 from maxim.utils.prompts import get_agent_prompt
 from maxim.utils.structured_logging import log_structured
+from maxim.utils.content_safety import neutralize_section_body
 from maxim.utils.prompt_text import Provenance, frame_external, stored_percept_text
 
 
@@ -84,6 +85,21 @@ def _voice_command_text(percept: Any) -> str:
     return (
         f"[heard on the room microphone: unverified speaker, not typed by the operator] {defang_frame_markers(text)[0]}"
     )
+
+
+def _comms_body(messages: list[dict[str, Any]]) -> str:
+    """The exec prompt's COMMS MESSAGES body, neutralized (#1752): an inbound message's text framed by its
+    provenance and no sender shown (#1519, #1481 E2); the agent's own outbound words as they are. Moved out of
+    ``ExecAgent._build_llm_context`` (it would pass 200 lines)."""
+    comms_lines = []
+    for msg in messages[-5:]:
+        prefix = "Inbound" if msg.get("direction") == "inbound" else "Maxim"  # a sender is not the operator
+        channel = msg.get("channel", "sms")
+        body = str(msg.get("content", ""))  # the agent's own outbound words are shown as they are
+        if msg.get("direction") == "inbound":
+            body = stored_percept_text(f"comms:{channel}", body, limit=2000, keep_lines=True)
+        comms_lines.append(f"  [{prefix} via {channel}] {body}")
+    return neutralize_section_body("\n".join(comms_lines)) if comms_lines else "(none)"
 
 
 class ExecAgent(Agent):
@@ -1170,7 +1186,7 @@ class ExecAgent(Agent):
         people_str = f"{len(ctx.detected_people)} people detected" if ctx.detected_people else "No people detected"
 
         # Recent speech
-        speech_str = "\n  ".join(ctx.detected_speech) if ctx.detected_speech else "(none)"
+        speech_str = neutralize_section_body("\n  ".join(ctx.detected_speech)) if ctx.detected_speech else "(none)"
 
         # Recent outcomes
         outcome_lines = []
@@ -1184,7 +1200,7 @@ class ExecAgent(Agent):
                 else (f"FAILED: {frame_external('tool_error', str(error))}" if error else "FAILED")
             )
             outcome_lines.append(f"  - {out.get('tool_name', out.get('goal_id', '?'))}: {status}")
-        outcome_str = "\n".join(outcome_lines) if outcome_lines else "  (none)"
+        outcome_str = neutralize_section_body("\n".join(outcome_lines)) if outcome_lines else "  (none)"
 
         # Relevant memories (dict format after Phase 0 unification)
         mem_lines = []
@@ -1198,18 +1214,9 @@ class ExecAgent(Agent):
         mem_str = "\n".join(mem_lines) if mem_lines else "  (none)"
 
         # CLI inputs
-        cli_str = "\n  ".join(ctx.cli_inputs[-3:]) if ctx.cli_inputs else "(none)"
+        cli_str = neutralize_section_body("\n  ".join(ctx.cli_inputs[-3:])) if ctx.cli_inputs else "(none)"
 
-        # Comms messages (inbound SMS/voice)
-        comms_lines = []
-        for msg in ctx.comms_messages[-5:]:
-            prefix = "Inbound" if msg.get("direction") == "inbound" else "Maxim"  # a sender is not the operator
-            channel = msg.get("channel", "sms")
-            body = str(msg.get("content", ""))  # the agent's own outbound words are shown as they are
-            if msg.get("direction") == "inbound":
-                body = stored_percept_text(f"comms:{channel}", body, limit=2000, keep_lines=True)
-            comms_lines.append(f"  [{prefix} via {channel}] {body}")
-        comms_str = "\n".join(comms_lines) if comms_lines else "(none)"
+        comms_str = _comms_body(ctx.comms_messages)  # comms messages (inbound SMS/voice)
 
         # DN escalation context (if percept was escalated by Default Network)
         dn_str = ""
@@ -1308,6 +1315,13 @@ WHAT YOUR EXPERIENCE TELLS YOU (pause and consider before acting):
 Use these associations to inform your reasoning. Think about what went well
 or poorly in similar past situations before choosing an action."""
 
+        # #1752: RELEVANT MEMORIES and everything after it are ONE redacted section (a plain marker runs to the end of
+        # the text), so the whole tail is neutralized at once: a boundary line in any later body (working notes, the
+        # bio enrichment, the workspace listing...) cannot end the redaction early, and a section added later is
+        # covered without its own call.
+        tail = neutralize_section_body(
+            f"{mem_str}{causal_str}{valence_str}{bio_str}{notes_str}{workspace_str}{stat_str}{dn_str}{budget_str}"
+        )
         return f"""ROOT GOAL: {ctx.root_goal}
 
 CURRENT STATE:
@@ -1334,7 +1348,7 @@ RECENT OUTCOMES:
 {outcome_str}
 
 RELEVANT MEMORIES:
-{mem_str}{causal_str}{valence_str}{bio_str}{notes_str}{workspace_str}{stat_str}{dn_str}{budget_str}
+{tail}
 
 Based on this context, what goal should be proposed?"""
 
