@@ -257,7 +257,8 @@ class TestSectionRulesPinnedToPromptBuilder:
         samples = [*_KNOWN_HEADER_LITERALS, *PLAIN_BOUNDARY_LINES, *_LIVE_SENSITIVE_HEADERS]
         for pattern in (*_KNOWN_HEADER_PATTERNS, *(rule[0] for rule in _SECTION_RULES)):
             header_shaped = pattern.pattern.startswith("^=== ") and pattern.pattern.endswith(" ===$")
-            assert header_shaped or pattern.pattern[1:-1] in PLAIN_BOUNDARY_LINES, pattern.pattern
+            # a plain marker's rule must MATCH a plain boundary line (its source may escape parentheses, #1752)
+            assert header_shaped or any(pattern.match(line) for line in PLAIN_BOUNDARY_LINES), pattern.pattern
         for line in samples:
             assert is_section_boundary_line(line), line
 
