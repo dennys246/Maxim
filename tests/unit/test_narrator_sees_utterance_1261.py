@@ -432,36 +432,6 @@ def test_check_completion_counts_what_was_said(tmp_path: Any) -> None:
     assert CheckCompletionTool(bridge=bridge).run().output["responses"] == 3
 
 
-def test_the_interactive_views_show_the_words(tmp_path: Any, monkeypatch: Any) -> None:
-    """The interactive turn view, summary and context lines preview what the AUT said (#1261 review S4), and a
-    non-speech tool's own status ``message`` is still shown."""
-    from maxim.simulation import interactive, sim_logger
-    from maxim.tools.base import Tool
-
-    class _Stub(Tool):
-        name = "move_head"
-
-        def execute(self, **kwargs: Any) -> Any:
-            return {"message": "No live robot connected"}
-
-    bridge, executor = _aut(tmp_path)
-    executor._executor.registry.register(_Stub())
-    executor.execute({"tool_name": "respond", "params": {"message": _WORDS}})
-    executor.execute({"tool_name": "move_head", "params": {}})
-    executor.record_block("say", "FearAgent: blocked", params={"text": _SAID})
-    sink = bridge.action_sink
-    expected = [f"[OK] respond: {_WORDS}", "[OK] move_head: No live robot connected", "[BLOCKED] say"]
-
-    assert interactive._summarize_actions(sink) == expected
-    shown: list[str] = []
-    monkeypatch.setattr(sim_logger, "display_scene", shown.append)
-    interactive._show_turn_results(sink)
-    assert shown == [f"  {line}" for line in expected[:2]] + ["  [BLOCKED] say: FearAgent: blocked"]
-    shown.clear()
-    interactive._print_summary(sink)
-    assert shown == ["Actions: 3"] + [f"  {line}" for line in expected]
-
-
 def test_the_sword_demo_npc_declares_its_speech() -> None:
     """The scenario-local NPC (``grim_ferryman``'s ``social.speak``) carries the key as the library NPCs do."""
     from pathlib import Path

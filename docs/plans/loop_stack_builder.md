@@ -11,7 +11,12 @@
 > their component sets; the gaps are #1844 (api passes no enrichment pipeline or thought gate) and #1841 (api's
 > `robot=` run, like talk, is never marked embodied). PR 3 migrates the embodied runtime, whose call now lives in
 > `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap is #1851 (its bio stack's pain bus, enrichment pipeline and
-> thought gate never reach the loop). The ledger then holds 4 sites to migrate plus the 2 permanent
+> thought gate never reach the loop). PR 4 deletes `simulation/interactive.py` instead of migrating it: its
+> `run_interactive_sim` has had no caller since e1869d47 (2026-04-19), when `--sim interactive` began redirecting to
+> the generative sim (owner, 2026-11-28). PR 5 migrates the Minecraft harness: `_loop_kwargs` gives way to
+> `minecraft_harness._run_minecraft_loop`, the one explicit call that `run_minecraft_aut` and the tests driving the real
+> loop share (owner, 2026-11-28); its gap is #1858 (its bio stack's default network, enrichment pipeline and thought
+> gate never reach the loop). The ledger then holds 2 sites to migrate plus the 2 permanent
 > entries. The site table below is the 2026-11-27 count, before any migration.
 
 ## Owner decisions, 2026-11-27 (verbatim)
@@ -34,8 +39,8 @@ raise; that entry point just becomes less capable than its siblings (the `build_
 | `api.py::run` | only if learning (`_build_run_executor`) | before, if hub | **— —** | ✓ ✓ ✓ (None without instance) | — | — | — · — | — | ✓ | ✓ | — | default | — | — |
 | `cli.py::_main_impl` | ✓ | before, if hub (`cli.py:2852`) | ✓ ✓ | ✓ ✓ ✓ (a sim's `_sim_pain_bus` overrides, `cli.py:3001`) | — | — | ✓ ✓ only when `embodiment_ref` (`cli.py:318`) | sim ✓ ✓ None | ✓ | sim tmpdir | — | default | — | ✓ |
 | `embodied_runtime/agentic_runtime.py::AgenticRuntimeMixin._start_agentic_runtime.<locals>._worker` | **none** (own `build_bio_stack`) | at bio build (`:473`) | **— —** | ✓ ✓ **—** | ✓ | — | — · ✓ when the executor has a body (`:928`) | — | ✓ | — | ✓ | ✓ | ✓ (DoA) | ✓ |
-| `simulation/interactive.py::_run_scenario_turn` | caller's | caller's | via `**kwargs` | via `**kwargs` | ? | ? | ? | ✓ ✓ None | ? | ✓ | ? | ? | — | ✓ |
-| `simulation/minecraft_harness.py::run_minecraft_aut` | no (`aut.bio`) | before (`:418`) | via `_loop_kwargs` | ✓ ✓ ✓ | — | — | — · — | world ✓ — None | — | — | — | substrate-primary | — | — |
+| `simulation/interactive.py::_run_scenario_turn` (deleted in PR 4: unreached) | caller's | caller's | via `**kwargs` | via `**kwargs` | ? | ? | ? | ✓ ✓ None | ? | ✓ | ? | ? | — | ✓ |
+| `simulation/minecraft_harness.py::run_minecraft_aut` (migrated in PR 5) | no (`aut.bio`) | before (`:418`) | via `_loop_kwargs` | ✓ ✓ ✓ | — | — | — · — | world ✓ — None | — | — | — | substrate-primary | — | — |
 | `simulation/orchestrator.py::start_simulation_mode.<locals>._aut_worker` | ✓ | before (`:1395`) | ✓ ✓ | ✓ ✓ ✓ | ✓ | ✓ | ✓ ✓ when entity (`:1708`) | bridge ✓ ✓ ✓ | — | ✓ | — | ✓ | — | — |
 | `simulation/orchestrator.py::start_simulation_mode` (the orchestrator's own loop) | — | — | — — | — — — | — | — | — · — | own source · — · None | — | ✓ | — | default | — | — |
 | `simulation/tools.py::SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut` | — | — | **— —** | **— — —** | — | — | — · — | bridge ✓ ✓ ✓ | — | ✓ | — | default | — | — |
@@ -84,7 +89,7 @@ identity, the things a site can silently lack:
 | parameter | why STACK |
 |---|---|
 | `agent`, `environment`, `state`, `memory`, `decision_engine`, `executor` | the loop's six positionals; every site builds its own |
-| `autonomy_controller` | the permission posture; the loop's default is PLANNING, which silently executes no body affordance (`minecraft_harness._loop_kwargs` comment, Exp 60) |
+| `autonomy_controller` | the permission posture; the loop's default is PLANNING, which silently executes no body affordance (`minecraft_harness._harness_autonomy_controller` docstring, Exp 60) |
 | `llm_worker` | `None` makes a substrate-only loop |
 | `hippocampus`, `memory_hub`, `pain_bus` | the memory session and pain learning; `None` silently loses both |
 | `bio_enrichment_pipeline`, `thought_gate` | `None` gates off the whole enrichment block and multi-cycle deliberation (the talk case) |
@@ -236,7 +241,7 @@ with:
   0 and has no entry.
 - the orchestrator's own loop, permanent (open question 2).
 
-So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
+So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
 
 Each run prints every entry with its measured count, and permanent entries are marked `non-shrinking`.
 `permanent` is a print label and a rule-3/4 invariant (it never changes), not a lock: a permanent entry can still be
@@ -306,8 +311,9 @@ error.
 | a new wrapper `def my_loop(**kw)` | the stack moves into its callers | caught: the wrapper's load is a new, unlisted site |
 | a wrapper `def easy_loop(pain_bus=None, ...)` calling `run_loop_stack(pain_bus=pain_bus, ...)` | a default re-hides the omission | caught for a bare Name: a STACK value that is a defaulted parameter of any enclosing def is a finding (positional or keyword-only default, or a nested def's outer parameter); a parameter with no default is allowed |
 | the same default reached other than as a bare Name: local reassignment (`p = pain_bus; run_loop_stack(pain_bus=p)`), a dataclass or NamedTuple field default (`cfg.pain_bus`, the plausible accidental route), `kw.get("pain_bus")`, `pain_bus or None`, a walrus | the rule sees only a bare Name | **accepted blind spots** (delta round 1), named in the lint's docstring. The scope walk ignores non-parameter bindings, which fails closed: a defaulted parameter rebound before the call, a comprehension variable, or an inner def's local shadowing the parameter is still flagged; rename it |
+| a defaulted parameter of a CALLER (`def run_x(pain_bus=None): _helper(pain_bus=pain_bus)`, `_helper` calling `run_loop_stack(pain_bus=pain_bus)` with `pain_bus` required) | a default re-hides the omission one call up | **accepted blind spot** (PR 5 review): the rule reads enclosing defs, not callers. Its one instance is `run_minecraft_aut`'s `substrate_telemetry`/`substrate_policy`, optional per-run instruments whose `None` is the loop's own default |
 | `loop_setup.build_loop_run` | builds a run's setup outside the guarded names | **accepted blind spot**: running the loop still needs `_run_agentic_loop_body`, which is guarded |
-| a new caller of an allow-listed wrapper (`_run_scenario_turn`, `_loop_kwargs`) | the old entry stays | **accepted blind spot** until that wrapper migrates; its `reason` says so |
+| a new caller of an allow-listed wrapper (`_run_scenario_turn` until PR 4 deleted it, `_loop_kwargs` until PR 5 replaced it; none remain) | the old entry stays | **accepted blind spot** until that wrapper migrates; its `reason` says so |
 | a line-keyed ledger | lines drift | not used: keyed by `file::qualname` |
 | a renamed file or function | the entry no longer matches | caught: the old entry measures 0, an orphan, and the new key is unlisted. The fix is a `moved_from` entry, which the reviewer sees |
 | the ledger deleted or emptied | the gate goes vacuous | caught: a missing HEAD ledger exits 2 (rule 6), and an emptied one leaves every still-measured site unlisted (rule 2) |
