@@ -257,10 +257,17 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
         "memory_contents",
         DataSensitivity.PRIVATE,
     ),
-    # The standalone exec prompt's markers (agents/exec_agent.py::_build_llm_context, an f-string that does not
-    # neutralize what it interpolates). A blank line does not end them; a known boundary or the end of the text does.
+    # The standalone exec prompt's markers (agents/exec_agent.py::_build_llm_context). A blank line does not end them;
+    # a known boundary or the end of the text does, so RELEVANT MEMORIES runs to the end, and the producer must
+    # neutralize every body it interpolates after the first marker (it renders its whole tail through
+    # content_safety.neutralize_section_body, #1752).
     (re.compile(r"^RELEVANT MEMORIES:$"), "memory_contents", DataSensitivity.PRIVATE),
     (re.compile(r"^RECENT CLI INPUTS:$"), "cli_inputs", DataSensitivity.PRIVATE),
+    # #1752: the same prompt's speech, comms and outcomes, classified as PromptBuilder's ``=== Recent Speech ===``,
+    # ``=== Inbound Messages ... ===`` and ``=== Recent Action Outcomes ===`` are.
+    (re.compile(r"^RECENT SPEECH:$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    (re.compile(r"^COMMS MESSAGES \(SMS/Voice\):$"), "inbound_messages", DataSensitivity.PRIVATE),
+    (re.compile(r"^RECENT OUTCOMES:$"), "tool_outputs", DataSensitivity.PRIVATE),
     # inner_deliberation: the header itself classifies the section as
     # private, and the content is the LLM's own verbatim reasoning —
     # the exact leak class the hivemind bundle scrub closes on the

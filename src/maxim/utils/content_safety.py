@@ -775,6 +775,9 @@ PLAIN_BOUNDARY_LINES: frozenset[str] = frozenset(
         "IMPORTANT: Follow the PLANNING MODE format exactly as shown above.",
         "RELEVANT MEMORIES:",
         "RECENT CLI INPUTS:",
+        "RECENT SPEECH:",
+        "COMMS MESSAGES (SMS/Voice):",
+        "RECENT OUTCOMES:",
     }
 )
 # Shown before a body line that would otherwise read as a section boundary.
