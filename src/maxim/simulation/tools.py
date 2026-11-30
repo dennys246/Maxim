@@ -11,7 +11,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from maxim.simulation.introspection import Observer
 
 logger = logging.getLogger(__name__)
+
+# A dispatch the operator's /pause held until the run ended (#1262): nothing reached the agent under test.
+_NOT_SENT_ERROR = "not sent: the run ended while the operator had it paused"
 
 
 #: The narrator's own tool descriptions, layered over ``modes.definitions.TOOL_DESCRIPTIONS`` for the narrator ONLY
@@ -329,6 +332,8 @@ class SendMessageTool(Tool):
         # Don't use LLM-requested timeout — it often guesses 30s which is
         # too short for local models. Let the bridge's default (120s) apply.
         result = self._bridge.send_and_wait(text)
+        if result.get("not_sent"):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
 
         # Format actions for LLM readability
         action_summaries = [_action_summary(a) for a in result["actions"]]
@@ -630,12 +635,15 @@ class DamageComponentTool(Tool):
         "damage_type": (str, ""),  # level 3 only: "slash", "blunt", "fire", etc.
     }
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._embodiment = embodiment
         self._entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         component_name = kwargs.get("component", "torso")
         amount, error = _unit_interval_arg(kwargs, "amount", 0.1)
         if error is not None:
@@ -788,12 +796,15 @@ class OrchestratorActorTool(Tool):
 
     _TARGET_ALIASES = frozenset({"self", "aut", "player"})
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._aut_embodiment = embodiment
         self._aut_entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         from maxim.embodiment.body import Embodiment
         from maxim.embodiment.tool_bridge import ModulatorAffordanceTool
 
@@ -1003,12 +1014,15 @@ class SetEntitySensorTool(Tool):
         "source": (str, ""),  # e.g., "healing_potion", "food", "rest"
     }
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._embodiment = embodiment
         self._entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         sensor = kwargs.get("sensor", "health")
         source = kwargs.get("source", "unknown")
         delta_raw = kwargs.get("delta")
@@ -1156,7 +1170,8 @@ class InjectPainTool(Tool):
         intensity, error = _unit_interval_arg(kwargs, "intensity", 0.5)
         if error is not None:
             return ToolOutput(success=False, error=error)
-        self._bridge.inject_pain(pain_type=pain_type, intensity=intensity)
+        if not self._bridge.inject_pain(pain_type=pain_type, intensity=intensity):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         return ToolOutput(
             success=True,
             output={
@@ -1362,6 +1377,8 @@ class ExtendSimulationTool(Tool):
                 )
 
         result = bridge.send_and_wait(f"New objective: {goal}")
+        if result.get("not_sent"):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
 
         action_summaries = [_action_summary(a) for a in result["actions"]]
 
@@ -1540,12 +1557,12 @@ class SpawnSubSimulationTool(Tool):
         from maxim.agents.llm_worker import LLMWorker
         from maxim.agents.maxim_agent import MaximAgent
         from maxim.environment.filesystem_env import FileSystemEnv
-        from maxim.runtime.agent_loop import run_agentic_loop
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_executor,
             build_memory,
             build_tool_registry,
+            run_loop_stack,
         )
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
@@ -1555,6 +1572,8 @@ class SpawnSubSimulationTool(Tool):
             response_timeout=120.0,
             stop_event=self._stop_event,
             spinner_prefix="│  ",
+            # One operator /pause holds the sub-simulation's dispatches too (#1262).
+            pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
         )
         sub_env = FileSystemEnv(self._sim_tmpdir)
         sub_state = RuntimeState()
@@ -1627,22 +1646,44 @@ class SpawnSubSimulationTool(Tool):
 
         def _sub_aut():
             try:
-                run_agentic_loop(
-                    sub_agent,
-                    sub_env,
-                    sub_state,
-                    sub_memory,
-                    sub_engine,
-                    sub_executor,
+                # The one sanctioned loop caller (#1840): every subsystem the sub-AUT leaves out is stated as the
+                # loop's own default (and its worker's coach and embodiment as the worker's own), so its component
+                # set is unchanged (docs/plans/loop_stack_builder.md).
+                run_loop_stack(
+                    agent=sub_agent,
+                    environment=sub_env,
+                    state=sub_state,
+                    memory=sub_memory,
+                    decision_engine=sub_engine,
+                    executor=sub_executor,
                     autonomy_controller=sub_autonomy,
-                    llm_worker=sub_worker,
+                    llm_worker=sub_worker,  # None when the parent sim has no router
+                    # A throwaway, sandboxed AUT: no bio stack, so no memory, pain, recall or deliberation (its
+                    # executor opts out of bio-learning, docs/plans/archive/executor_bootstrap_unification.md row 6).
+                    hippocampus=None,
+                    memory_hub=None,
+                    pain_bus=None,
+                    bio_enrichment_pipeline=None,
+                    thought_gate=None,
+                    default_network=None,
+                    imagination_trigger=None,
+                    evaluators=None,
+                    protocol_registry=None,
+                    sim_adapter=None,
+                    aut_mode="llm-primary",
+                    substrate_telemetry=None,
+                    substrate_policy=None,
+                    substrate_action_gate=None,
+                    percept_source=sub_bridge.percept_source,
+                    action_sink=sub_bridge.action_sink,
+                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
+                    consolidation=None,  # the loop's default session-end
+                    acting_coach=None,  # the sub-AUT's worker is never embodied or coached
+                    is_embodied=False,
                     max_steps=0,
                     stop_event=self._stop_event,
                     target_hz=2.0,
-                    percept_source=sub_bridge.percept_source,
-                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                    action_sink=sub_bridge.action_sink,
-                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
                 )
             except Exception as e:
                 # The sub-AUT's loop died. Say so, loudly and in the sub-report: the narrator would otherwise see only
@@ -1677,6 +1718,8 @@ class SpawnSubSimulationTool(Tool):
         }
         if sub_error:  # the sub-AUT died before (or while) answering: not a slow agent
             report["aut_error"] = _aut_error_text(sub_error[0])
+        if result.get("not_sent"):  # the run ended during the operator's pause: the sub-AUT was never asked (#1262)
+            report["error"] = _NOT_SENT_ERROR
         return report
 
 

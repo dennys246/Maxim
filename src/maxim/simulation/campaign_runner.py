@@ -232,9 +232,15 @@ def run_precampaign_turns(
         nov = turn.get("novelty", 0.7)
         phase_label = f" [{phase}]" if phase else ""
         display_status(f"Turn {i}/{len(turns)}{phase_label}: sending ({len(text)} chars)...")
+        # An operator pause is waited out BEFORE sent_at, so the AUT's replies to the operator while paused are not
+        # attributed to this turn (#1262, #1391). A run that ends during the pause sends nothing more.
+        if not bridge.hold_dispatch():
+            break
         sent_at = time.time()  # the clock ActionRecord.timestamp uses: an action after it came after this turn (#1391)
         try:
             result = bridge.send_and_wait(text, salience=sal, novelty=nov)
+            if result.get("not_sent"):  # re-paused after the hold above, and the run ended
+                break
             actions = [a.tool_name for a in result.get("actions", [])]
             blocked = len(result.get("blocked", []))
             response = result.get("response", "")
