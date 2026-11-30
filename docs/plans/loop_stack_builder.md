@@ -8,7 +8,8 @@
 >
 > **Migration status (#1840):** PR 1 (#1842, merged 2026-11-28) built `run_loop_stack` and the lint and migrated talk.
 > PR 2 migrates `api.py::run` and the CLI agent, whose call now lives in `cli.py::_run_cli_agentic_loop`. Both keep
-> their component sets; the gaps are #1844 (api passes no enrichment pipeline or thought gate) and #1841 (api's
+> their component sets; the gaps are #1844 (api passed no enrichment pipeline or thought gate; fixed, a
+> `learning=True` run now passes both from its bio stack) and #1841 (api's
 > `robot=` run, like talk, is never marked embodied). PR 3 migrates the embodied runtime, whose call now lives in
 > `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap is #1851 (its bio stack's pain bus, enrichment pipeline and
 > thought gate never reach the loop). PR 4 deletes `simulation/interactive.py` instead of migrating it: its
@@ -40,7 +41,7 @@ raise; that entry point just becomes less capable than its siblings (the `build_
 | site (file::qualname) | AgentInstance | hub wired (where) | enrich · gate | hippo · hub · pain | DN | imagin. | coach · embodied | percept · sink · policy | evaluators | state_home | protocol_reg | aut_mode | sim_adapter | run_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `console/handle.py::MaximHandle._launch_talk_loop.<locals>._worker` | ✓ | before the thread, if hub | ✓ ✓ | ✓ ✓ ✓ | — | — | — · — | bridge ✓ ✓ ✓ | — | — | — | default | — | — |
-| `api.py::run` | only if learning (`_build_run_executor`) | before, if hub | **— —** | ✓ ✓ ✓ (None without instance) | — | — | — · — | — | ✓ | ✓ | — | default | — | — |
+| `api.py::run` | only if learning (`_build_run_executor`) | before, if hub | ✓ ✓ only if learning (#1844; was **— —**) | ✓ ✓ ✓ (None without instance) | — | — | — · — | — | ✓ | ✓ | — | default | — | — |
 | `cli.py::_main_impl` | ✓ | before, if hub (`cli.py:2852`) | ✓ ✓ | ✓ ✓ ✓ (a sim's `_sim_pain_bus` overrides, `cli.py:3001`) | — | — | ✓ ✓ only when `embodiment_ref` (`cli.py:318`) | sim ✓ ✓ None | ✓ | sim tmpdir | — | default | — | ✓ |
 | `embodied_runtime/agentic_runtime.py::AgenticRuntimeMixin._start_agentic_runtime.<locals>._worker` | **none** (own `build_bio_stack`) | at bio build (`:473`) | **— —** | ✓ ✓ **—** | ✓ | — | — · ✓ when the executor has a body (`:928`) | — | ✓ | — | ✓ | ✓ | ✓ (DoA) | ✓ |
 | `simulation/interactive.py::_run_scenario_turn` (deleted in PR 4: unreached) | caller's | caller's | via `**kwargs` | via `**kwargs` | ? | ? | ? | ✓ ✓ None | ? | ✓ | ? | ? | — | ✓ |
