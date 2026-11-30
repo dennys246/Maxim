@@ -9,7 +9,7 @@
 > **Migration status (#1840):** PR 1 (#1842, merged 2026-11-28) built `run_loop_stack` and the lint and migrated talk.
 > PR 2 migrates `api.py::run` and the CLI agent, whose call now lives in `cli.py::_run_cli_agentic_loop`. Both keep
 > their component sets; the gaps are #1844 (api passes no enrichment pipeline or thought gate) and #1841 (api's
-> `robot=` run, like talk, is never marked embodied). PR 3 migrates the embodied runtime, whose call now lives in
+> `robot=` run, like talk, is never marked embodied; decided 2026-11-29: both stay disembodied by design). PR 3 migrates the embodied runtime, whose call now lives in
 > `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap is #1851 (its bio stack's pain bus, enrichment pipeline and
 > thought gate never reach the loop). PR 4 deletes `simulation/interactive.py` instead of migrating it: its
 > `run_interactive_sim` has had no caller since e1869d47 (2026-04-19), when `--sim interactive` began redirecting to
@@ -403,7 +403,8 @@ Regression guard line: `scripts/lint_loop_stack.py` + `tests/unit/test_lint_loop
      (`console/handle.py`, module and `MaximHandle` docstrings). Talk never sets `is_embodied`, so its call says
      `is_embodied=False`.
    - This PR keeps that and files it as a gap, #1841. Whether an embodied handle's talk is prompted as embodied is
-     a behaviour decision.
+     a behaviour decision. (Decided 2026-11-29: disembodied by design. `is_embodied` selects the body-only-scene
+     prompt, which forbids the generic `respond` talk depends on; `maxim.run(robot=)` matches the CLI's `--robot`.)
 2. **The orchestrator's own loop.** *Rec: a permanent ledger entry with its reason*, printed as non-shrinking. It is a
    narrator, not an agent stack.
 3. **`run_agent_loop`.** *Rec: include it in the guarded names.* It is public API (`maxim.runtime.__all__`), so

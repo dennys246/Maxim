@@ -928,7 +928,8 @@ def run(
             response_policy=None,
             state_home=effective_home,  # #1264: home_dir owns the run's state file (D15)
             consolidation=None,  # the loop's default session-end
-            # _start_run_worker never sets the coach or embodiment, though robot= wires a body: #1841's gap, stated here
+            # robot= wires the controller, not an embodied prompt, as the CLI's --robot (only --embodiment, a SEM scene with
+            # body-prefixed tools, embodies): #1841, owner 2026-11-29
             acting_coach=None,
             is_embodied=False,
             stop_event=stop_event,
