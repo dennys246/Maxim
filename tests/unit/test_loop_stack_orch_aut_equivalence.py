@@ -186,3 +186,88 @@ def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPat
     assert not errors, errors
     assert bridge.finish_context.get("status") is None
     assert [c["llm_worker"] for c in calls] == [None, None]
+
+
+def _dead_aut_bridge(*, update_raises: bool, finish_raises: bool) -> Any:
+    from types import SimpleNamespace
+
+    class _Ctx(dict):
+        def update(self, *a: Any, **kw: Any) -> None:
+            if update_raises:
+                raise RuntimeError("update")
+            super().update(*a, **kw)
+
+    finished: list[bool] = []
+
+    def _finish() -> None:
+        finished.append(True)
+        if finish_raises:
+            raise RuntimeError("finish")
+
+    return SimpleNamespace(
+        finish_context=_Ctx(),
+        finish=_finish,
+        finished=finished,
+        action_sink=None,
+        response_policy=None,
+        percept_source=None,
+        substrate_action_allowed=None,
+    )
+
+
+@pytest.mark.parametrize("update_raises,finish_raises", [(False, False), (True, True)])
+def test_a_loop_that_raises_ends_the_run_aut_died(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, update_raises: bool, finish_raises: bool
+) -> None:
+    """The dead-AUT surfacing moved with the body (pre-merge review B1/F4, 2026-08-19): the loop's exception is kept,
+    the run ends ``aut_died`` with ``initiated_by="aut_worker"``, the bridge is finished and the stop event set; a
+    failure in either of those two steps is logged and the rest still runs."""
+    import logging
+    import threading
+    from types import SimpleNamespace
+
+    from maxim.runtime import agent_loop
+    from maxim.simulation import orchestrator as orch
+
+    boom = ValueError("loop boom")
+
+    def _raise(*a: Any, **kw: Any) -> None:
+        raise boom
+
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", _raise)
+    monkeypatch.setattr(orch, "_aut_percept_source_for", lambda bridge, agent_id: None)
+    hub = object()
+    bridge = _dead_aut_bridge(update_raises=update_raises, finish_raises=finish_raises)
+    stop_event = threading.Event()
+    errors: list[Exception] = []
+    none = dict.fromkeys(
+        (
+            "aut_env aut_state aut_memory aut_decision_engine aut_executor aut_autonomy aut_default_network "
+            "aut_hippocampus aut_pain_bus aut_imagination_trigger aut_bio_enrichment_pipeline _aut_thought_gate "
+            "aut_substrate_telemetry persistent_agent aut_llm_worker entity_ref"
+        ).split()
+    )
+    with caplog.at_level(logging.DEBUG, logger=orch.logger.name):
+        orch._run_sim_aut(
+            aut_error=errors,
+            aut_agent=SimpleNamespace(memory_hub=hub),
+            aut_memory_hub=hub,
+            aut_mode="llm-primary",
+            bridge=bridge,
+            stop_event=stop_event,
+            sim_tmpdir="/nonexistent",
+            session_id="s",
+            _aut_agent_id="sim_aut",
+            **none,
+        )
+    assert errors == [boom]
+    assert bridge.finished == [True] and stop_event.is_set()
+    text = caplog.text
+    assert "AUT loop failed: loop boom" in text
+    if update_raises:
+        assert dict(bridge.finish_context) == {}
+        assert "finish_context update failed" in text and "bridge.finish failed" in text
+    else:
+        ctx = bridge.finish_context
+        assert ctx["status"] == "aut_died" and ctx["initiated_by"] == "aut_worker"
+        assert ctx["reason"] == "ValueError: loop boom"
