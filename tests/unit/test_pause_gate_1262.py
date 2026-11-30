@@ -224,3 +224,29 @@ def test_a_generative_campaign_that_ends_during_the_pause_yields(bridge: Simulat
     result = run_generative_campaign(goal="test memory recall", bridge=bridge, llm=llm, max_turns=3)
     assert result.finish_reason == "yielded"
     assert _injected(bridge) == []
+
+
+@pytest.mark.parametrize(
+    ("env", "want"),
+    [
+        ({}, {"guide_strength": 0.4, "feed_amount": 0.5, "stimulus_order": "cycle"}),
+        ({"MAXIM_CRADLE_MOTHER_DISABLE_CARE": "1"}, {"guide_strength": 0.0, "feed_amount": 0.0}),
+        ({"MAXIM_CRADLE_MOTHER_STIMULUS_ORDER": " Shuffled "}, {"stimulus_order": "shuffled"}),
+    ],
+    ids=["unchanged", "no-care-ablation", "shuffled-order"],
+)
+def test_the_moved_mother_scaffold_toggles_still_apply(monkeypatch: pytest.MonkeyPatch, env: dict, want: dict) -> None:
+    """``generative_runner._mother_scaffold_for`` (moved verbatim out of ``run_generative_campaign`` to pay rule T for
+    the pause hold): the harness's ablation and stimulus-order toggles still reach the phase's scaffold."""
+    from types import SimpleNamespace
+
+    from maxim.simulation.cradle_mother import MotherScaffold
+    from maxim.simulation.generative_runner import _mother_scaffold_for
+
+    for name in ("MAXIM_CRADLE_MOTHER_DISABLE_CARE", "MAXIM_CRADLE_MOTHER_STIMULUS_ORDER"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    scaffold = _mother_scaffold_for(SimpleNamespace(mother_scaffold=MotherScaffold(guide_strength=0.4)))
+    for field_name, value in want.items():
+        assert getattr(scaffold, field_name) == value, field_name
