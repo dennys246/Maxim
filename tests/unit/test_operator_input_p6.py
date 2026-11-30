@@ -37,7 +37,7 @@ import pytest
 if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from maxim.simulation import orchestrator as _seam  # noqa: E402  (the module P6 reads its readers from)
+from maxim.simulation import operator_input as _seam  # noqa: E402  (the module P6 reads its readers from)
 
 _ONE_TURN = [{"text": "You wake in a quiet room.", "phase": "intro"}]
 

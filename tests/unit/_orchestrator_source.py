@@ -153,16 +153,17 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("stdin_lines.py", "_blocking_line"),
     ("stdin_lines.py", "read_operator_lines"),
     ("stdin_lines.py", "stop_reader"),
-    # #1185 (2026-11-21, rule T): the /status counts, the AUT percept source, and the narrator's liveness abort
-    ("orchestrator.py", "_display_status_counts"),
+    # #1185 (2026-11-21, rule T): the AUT percept source, and the narrator's liveness abort (its /status counts moved
+    # with the stdin phase, #1839 PR B: a MOVED_MODULE_HELPERS entry)
     ("orchestrator.py", "_aut_percept_source_for"),
-    # #1839 PR A (2026-11-29, rule T): the /help text, out of _process_line
-    ("orchestrator.py", "_emit_help"),
     ("orchestrator.py", "_record_liveness_abort"),
     # #863 step 2 (#1838, rule T): the SEM discovery trace and the unwrapped SEM_TRACE emit (P1 and P2b; both move
     # with build_aut / wire_aut_late to sim_aut_build.py, docs/plans/orchestrator_simrun_approach.md §5)
     ("orchestrator.py", "_trace_sem_tools"),
     ("orchestrator.py", "_sem_trace"),
+    # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
+    # operator command parser and the line reader stay nested in it)
+    ("operator_input.py", "start_operator_input"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -173,6 +174,7 @@ EXTRACTION_MODULES: tuple[str, ...] = (
     "maxim.simulation.stall_detector",
     "maxim.simulation.sim_teardown",
     "maxim.simulation.stdin_lines",
+    "maxim.simulation.operator_input",
 )
 
 # Top-level functions of an extraction module that are NOT the run's code, with the reason: module-level
@@ -185,6 +187,10 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
     "priority, #1002), moved with the tail, its only caller",
     ("sim_teardown.py", "_sim_provenance"): "module level in orchestrator.py (the report's M1 provenance), moved with "
     "the tail, its only caller",
+    ("operator_input.py", "_display_status_counts"): "module level in orchestrator.py (the /status counts, #1185), "
+    "moved with the stdin phase, its only caller (#1839 PR B)",
+    ("operator_input.py", "_emit_help"): "module level in orchestrator.py (the /help text, #1839 PR A), moved with the "
+    "stdin phase, its only caller (#1839 PR B)",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``

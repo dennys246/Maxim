@@ -91,8 +91,17 @@ def test_a_new_simulation_import_of_the_orchestrator_is_a_registered_extraction_
     imported = {m for m in _orchestrator_imports() if m.startswith(_PREFIX)}
     unregistered = sorted(imported - pre - set(EXTRACTION_MODULES))
     assert not unregistered, f"orchestrator.py imports {unregistered}: add it to EXTRACTION_MODULES"
-    # Each registered module is really imported by the orchestrator (the list does not go stale).
-    assert set(EXTRACTION_MODULES) <= imported
+    # Each registered module is really reached from the orchestrator (the list does not go stale): imported by it, or
+    # by an extraction module it reaches (#1839 PR B: stdin_lines is now read by operator_input and sim_teardown, which
+    # took the orchestrator's code that read it, so the orchestrator itself no longer imports it).
+    reached, frontier = set(imported), set(imported) & set(EXTRACTION_MODULES)
+    while frontier:
+        found = {
+            m for e in frontier for m in maxim_imports((SIMULATION / _file(e)).read_text()) if m.startswith(_PREFIX)
+        }
+        frontier = (found - reached) & set(EXTRACTION_MODULES)
+        reached |= found
+    assert set(EXTRACTION_MODULES) <= reached, sorted(set(EXTRACTION_MODULES) - reached)
 
 
 def test_a_new_non_simulation_import_of_the_orchestrator_is_named() -> None:

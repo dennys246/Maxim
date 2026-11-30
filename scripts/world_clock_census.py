@@ -91,6 +91,13 @@ PLACEMENT_RULES: tuple[Rule, ...] = (
     Rule(_ANY, "runtime/worker_pool.py", _ANY, _OFF_PATH),
     Rule(_ANY, "runtime/agent_loop.py", _ANY, _FENCED),
     Rule(_ANY, "simulation/orchestrator.py", _ANY, _FENCED),
+    Rule(
+        _ANY,
+        "simulation/operator_input.py",
+        _ANY,
+        _FENCED,
+        empty_today="no clock site today; the stdin phase moved out of orchestrator.py (#1839 PR B) stays fenced with it",
+    ),
     Rule(_ANY, "runtime/tool_dispatch.py", r"^execute_and_learn$", "A-post with B2: OD-A4's tool duration (#1788)"),
     Rule(_ANY, "runtime/tool_dispatch.py", _ANY, _FENCED),
     Rule(_ANY, "models/language/router.py", _ANY, _HOT),

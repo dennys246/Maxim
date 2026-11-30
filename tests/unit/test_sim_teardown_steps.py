@@ -421,7 +421,7 @@ def test_the_help_text_names_focus_where_shift_arrows_fail(
     """``_emit_help`` (the /help text, moved verbatim out of ``start_simulation_mode`` for rule T)."""
     import sys
 
-    from maxim.simulation.orchestrator import _emit_help
+    from maxim.simulation.operator_input import _emit_help
 
     monkeypatch.setattr(sys, "platform", platform)
     if term is None:
