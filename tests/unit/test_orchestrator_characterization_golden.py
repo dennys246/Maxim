@@ -547,6 +547,17 @@ def test_the_run_leaves_no_default_network_running_1263(arm: str, tmp_path_facto
     assert [name for name in added if name in _DN_THREADS] == []
 
 
+@pytest.mark.xfail(strict=True, reason="#1263: nothing stops a MaximAgent's plan writers (red gate; #1839 PR A fixes it)")
+@pytest.mark.timeout(240)
+@pytest.mark.parametrize("arm", sorted(ARMS))
+def test_the_run_leaves_no_plan_writer_running_1263(arm: str, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The tail's STOP_PLAN_THREADS step (#1839 PR A) stops both agents' ``plan-logger``/``plan-dashboard`` writers, so
+    a run in one process (the menu loop, ``maxim.campaign()``) leaves none of them. Read off the live trace like the DN
+    test above, so dropping the agents from the run's ``SimTail`` fails here, not only against the fixture."""
+    added = _trace(arm, tmp_path_factory)["threads_left_alive"]["added"]
+    assert [name for name in added if name in ("plan-logger", "plan-dashboard")] == []
+
+
 def test_the_golden_is_non_vacuous() -> None:
     """The pinned traces exercise what the gate claims, and every arm ended clean."""
     arms = _fixture()["arms"]
