@@ -306,6 +306,8 @@ def test_a_sub_simulation_agent_runs_on_the_router_it_is_handed(
         real_fear_init(self, *a, **kw)
 
     class _Worker:
+        acting_coach, is_embodied = None, False  # LLMWorker's defaults: run_loop_stack reads both (#1840)
+
         def __init__(self, *a: Any, llm: Any = None, **kw: Any) -> None:
             held["LLMWorker"].append(llm)
 
@@ -315,10 +317,11 @@ def test_a_sub_simulation_agent_runs_on_the_router_it_is_handed(
         def stop(self, *a: Any, **k: Any) -> None:
             pass
 
+    reached: list[bool] = []
     monkeypatch.setattr(MA, "MaximAgent", _agent)
     monkeypatch.setattr(FA.FearAgent, "__init__", _fear_init)
     monkeypatch.setattr(LW, "LLMWorker", _Worker)
-    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **k: None)
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **k: reached.append(True))
     monkeypatch.setattr(
         bridge_mod.SimulationBridge,
         "send_and_wait",
@@ -335,6 +338,7 @@ def test_a_sub_simulation_agent_runs_on_the_router_it_is_handed(
     if tool._sub_thread is not None:
         tool._sub_thread.join(timeout=10)
     assert held == {"MaximAgent": [aut], "FearAgent": [aut], "LLMWorker": [aut]}, held
+    assert reached == [True] and not tool._sub_error, "the sub-AUT's loop was never reached"  # not vacuous (#1840)
 
 
 # ── owner decision B: a named AUT model whose router cannot be built refuses ───

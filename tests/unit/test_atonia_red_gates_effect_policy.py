@@ -869,7 +869,9 @@ def _sub_sim_rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNames
         loop_calls.append(dict(loop_sig.bind(*a, **kw).arguments))
 
     monkeypatch.setattr(agent_loop, "run_agentic_loop", _fake_loop)
-    monkeypatch.setattr("maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent"))
+    monkeypatch.setattr(
+        "maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent", memory_hub=None)
+    )  # run_loop_stack: #1840
     monkeypatch.setattr(
         bridge_mod.SimulationBridge,
         "send_and_wait",

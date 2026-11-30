@@ -28,7 +28,7 @@ Talk and an adventure are mutually
 exclusive: both drive the same bio-stack, so starting a campaign stops the
 talk loop first (the next ``talk()`` rebuilds it lazily).
 
-The constructor is **body-agnostic**: the embodied (Reachy) flavor is the
+The constructor is **body-agnostic**: the body-wired (Reachy) flavor is the
 same interface with ``body="bodies/reachy_mini"`` — ``RunSurface`` drives a
 HANDLE, not "a robot".
 """
@@ -199,9 +199,11 @@ class MaximHandle:
         home: Persistence directory for the agent. Default: the factory's
             ``~/.maxim/agents/<agent_id>`` home.
         body: Optional SEM component ref (e.g. ``"bodies/reachy_mini"``) for
-            the embodied flavor. The handle wires it at CONSTRUCTION
+            the body-wired flavor. The handle wires it at CONSTRUCTION
             (``AgentConfig.embodiment_ref``) — never via the sim's
-            ``entity_ref``, which is incompatible with injection.
+            ``entity_ref``, which is incompatible with injection. It gives the
+            executor a body (pain bridge, campaigns); :meth:`talk` stays
+            conversational and never embodies its LLM worker (#1841).
     """
 
     def __init__(
@@ -590,8 +592,9 @@ class MaximHandle:
                     # Persistent agent: its session-end is the explicit
                     # full consolidation, never the sim default.
                     consolidation="full",
-                    # Talk never sets the worker's coach or embodiment, though the handle advertises a body: a
-                    # known gap (#1841; loop_stack_builder.md, open question 1), stated here rather than changed.
+                    # Talk is deliberately disembodied, even with a body (#1841, owner 2026-11-29): is_embodied
+                    # selects the body-only-scene prompt ("You do NOT talk", no generic respond), and talk_autonomy
+                    # hides every body tool, so embodying talk would forbid the one tool that answers.
                     acting_coach=None,
                     is_embodied=False,
                     max_steps=0,  # unlimited — ends on bridge.finish()/stop_event

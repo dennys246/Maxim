@@ -35,6 +35,8 @@ _FAULT = f"perception trace fault at https://user:{_SECRET}@10.0.0.5:8100/v1"
 
 
 class _Worker:
+    acting_coach, is_embodied = None, False  # LLMWorker's defaults: run_loop_stack reads both (#1840)
+
     def __init__(self, *a: Any, **kw: Any) -> None:
         pass
 
