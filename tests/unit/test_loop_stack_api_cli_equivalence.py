@@ -116,7 +116,7 @@ def test_api_run_states_its_old_arguments_and_nothing_else(
     assert merged["hippocampus"] is None and merged["memory_hub"] is None and merged["pain_bus"] is None
     _assert_rest_is_default(merged, _API_STATES)
     for name in ("bio_enrichment_pipeline", "thought_gate", "default_network", "run_id", "percept_source"):
-        assert merged.get(name) is None, f"api.run gained {name} (#1844 is the owner's call)"
+        assert merged.get(name) is None, f"learning=False api.run got {name} (it builds no bio stack)"
 
 
 def test_api_run_hands_the_loop_the_instances_subsystems_and_the_hub_the_agent_holds(
@@ -128,14 +128,20 @@ def test_api_run_hands_the_loop_the_instances_subsystems_and_the_hub_the_agent_h
         hippocampus=MagicMock(name="hippocampus"),
         memory_hub=MagicMock(name="hub"),
         pain_bus=MagicMock(name="pain"),
+        bio_stack=SimpleNamespace(
+            bio_enrichment_pipeline=MagicMock(name="enrich"), thought_gate=MagicMock(name="gate")
+        ),
         shutdown=lambda: None,
     )
     merged = _run_api(mocked_run_runtime, monkeypatch, tmp_path, instance=inst)
     assert merged["hippocampus"] is inst.hippocampus
     assert merged["memory_hub"] is inst.memory_hub
     assert merged["pain_bus"] is inst.pain_bus
+    # #1844 (owner 2026-11-28): the memory-read path, from the instance's bio stack as talk and the cli take it
+    assert merged["bio_enrichment_pipeline"] is inst.bio_stack.bio_enrichment_pipeline
+    assert merged["thought_gate"] is inst.bio_stack.thought_gate
     assert getattr(merged["agent"], "memory_hub", inst.memory_hub) is inst.memory_hub  # wired before the call
-    _assert_rest_is_default(merged, _API_STATES)
+    _assert_rest_is_default(merged, _API_STATES | {"bio_enrichment_pipeline", "thought_gate"})
 
 
 # ── cli: _run_cli_agentic_loop ─────────────────────────────────────────────────
@@ -366,3 +372,22 @@ def test_main_impl_hands_the_helper_its_own_components() -> None:
         "run_id": "run_id",
         "embodiment_ref": "_embodiment_ref",
     }
+
+
+def test_api_run_learning_hands_the_loop_the_real_bio_stacks_pipeline_and_gate(
+    mocked_run_runtime: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#1844 through the REAL ``AgentFactory`` (only the LLM, agent and loop mocked): a fake instance cannot see a
+    renamed bio-stack field, which ``getattr(..., None)`` would turn into a silent ``None``, and the bio stack builds
+    both under a logged ``except`` that leaves them ``None``."""
+    from maxim.integration.bio_enrichment import BioEnrichmentPipeline
+    from maxim.runtime.thought_gate import ThoughtGate
+
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    mocked_run_runtime.api.run(model="test-profile", goal="look around", home_dir=str(tmp_path / "home"), learning=True)
+    [merged] = calls
+    assert isinstance(merged["bio_enrichment_pipeline"], BioEnrichmentPipeline), merged["bio_enrichment_pipeline"]
+    assert isinstance(merged["thought_gate"], ThoughtGate), merged["thought_gate"]
