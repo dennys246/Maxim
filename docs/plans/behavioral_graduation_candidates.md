@@ -242,6 +242,60 @@ update.
   ATL relations, and the survival harnesses use the ATL only through `activate_substrate_node` (#812's
   caller grep).
 
+### Trigger walk — 2026-11-29, #1844 + #1054 (maxim.run gets the memory-read path; "think first" is offered per turn)
+
+Three changes. (1) #1844 (owner decision 2026-11-28): `maxim.run(learning=True)` (`api.py::run`) now hands the loop
+its bio stack's `bio_enrichment_pipeline` and `thought_gate`, as talk (`console/handle.py`) and the CLI already did.
+`learning=False` builds no bio stack and is unchanged. (2) #1054 (owner decision 2026-11-29): `loop_request.py::_submit_request`
+sends `deliberation_available=_pfc_gate_passed and bio_enrichment_pipeline is not None`, not the pipeline alone.
+On a tick whose PFC gate did not pass, the prompt no longer carries the "false to keep thinking" option or the PFC
+preamble (`prompt_builder.py` drops both when the flag is False). `agent_loop.py` leaves `_pfc_gate_passed` False when
+the gate rejects, when enrichment returns no sections, and when the tick has no percept text. That last case covers a
+mailbox or `pending_cli_input` turn of the CLI and `maxim.run`, and also a tool follow-up request, which goes through
+`_submit_request` on a tick with no percept. A tick whose gate passed sends a byte-identical prompt
+(`tests/unit/test_narrator_deliberation_1052.py::test_a_loop_that_deliberates_sees_the_prompt_unchanged`; the new
+cases are `test_a_gate_rejected_turn_is_not_offered_think_first` and
+`test_a_mailbox_input_with_no_percept_text_is_not_offered_think_first`). Before this change a not-ready answer on such
+a tick was dropped, since `_deliberate` runs cycles only when the gate passed (#1054's latent case). The change reaches
+every LLM-driven loop with a pipeline: the sim AUT, talk, the CLI and `maxim.run`. (3) `bio_stack.py::_build_pfc_pair`:
+building the ThoughtGate and the BioEnrichmentPipeline now raises on failure instead of logging a WARNING and leaving
+both None. A successful build is unchanged.
+
+The #1052 walk below recorded the AUT's prompt as byte-identical because its loop has a pipeline. That now holds only
+on the ticks whose gate passed.
+
+- **T1-2 (Exp 37) fires by effect** ("prompt construction change"): the AUT's prompt changes on gate-rejected and
+  no-percept ticks, tool follow-ups included. No status change: the row is STALE since 2026-10-02, and its re-fire
+  (baseline-floors Stage B4) runs on this code. A pre-change Exp 37 record that had such a tick is not comparable on
+  that tick's prompt.
+- **T1-16 (Exp 63c, EARNED) does not fire by its letter.** Its `Re-run on:` names the ranker, `_query_hippocampus`,
+  save/restore and the resume path, the record shape and the content keying. This change edits none of them:
+  `_build_pfc_pair` builds the pipeline with the same arguments. **By effect, its evidence is not touched.** Each
+  phase's committed `run_log.jsonl.gz` (`docs/experiments/data/63c_scripted_recall/20261113_012956` and
+  `20261113_013310`) logs 8 AUT pre-deliberation decisions, all `gate passed`, each before that turn's input request,
+  and no rejection. Those requests are byte-identical under this change. Phase 1 also logs two AUT tool follow-up
+  submissions (`LLM submit: followup`, after turns 7 and 8) on ticks that logged no gate decision. Those prompts
+  offered think-first then and would not now. No executed AUT action follows either one: turn 8's input request
+  supersedes the first, and the campaign ends after the second. Phase 2 logs no follow-up. The superseded
+  histories (Exp 63, Exp 63b NOT SHOWN, `docs/experiments/data/63_carried_recall/`, `63b_carried_recall/`) show the
+  same thing for every AUT submission: each one is an input request after a `gate passed` decision, with no AUT
+  follow-up. The owed B3 floor (`bare_llm`, `llm_notes`) runs on this code.
+- **T3-11 (Acting Coach) and T3-12 (pre-deliberation) fire by effect** under the category table's "prompt-builder
+  change" (T3-12's own mechanism, ThoughtGate plus BioEnrichment before the LLM, is what moved). Both have been DROPPED
+  since 2026-08-30, so nothing moves. If either is revived, it has to measure on this code.
+- **Not fired, already retired or out of scope:** T1-1 (SUPERSEDED), T1-3 (LEGACY), T1-5 (DROPPED), T1-8 (SUPERSEDED),
+  every other Tier 3 row but T3-9 (DROPPED, DORMANT or TIER-2), and T3-9 (reflexes: `evaluate_reflexes=_pfc_gate_passed`
+  is unchanged, and its triggers name the body and the reward buses).
+- **Not fired, substrate-primary:** T1-6, T1-7, T1-9, T1-10, T1-11 and T1-12, and T1-13/14/15 (Exp 60/61/62). The
+  Minecraft AUT runs no LLM (`simulation/minecraft_harness.py::run_minecraft_aut`: `MaximAgent(shared_router=None)`,
+  #1228), so it never builds a prompt. It does build its bio stack through `build_bio_stack`, which raises now only
+  where the old code would have logged the WARNING. No committed `docs/experiments/data/` log contains that WARNING.
+  T1-4 (RE-VALIDATED-BY-TESTS) names the pain attribution and the `record_outcome` credit, neither touched.
+- **No row is measured through `maxim.run` or the CLI.** A grep of the ledger finds no row whose evidence or
+  `Re-run on:` names `api.run`, `maxim.run` or the CLI loop, so #1844's new wiring reaches no recorded run.
+
+No re-run is owed and no status moves.
+
 ### Trigger walk — 2026-11-21, #1185 (synthetic action records leave every count)
 
 `ActionRecord.is_synthetic` (by name: `_gating_prompt`, `_llm_unavailable`, `_deliberation_noop`) now keeps
