@@ -124,6 +124,7 @@ def _run(
     liveness: bool = False,
     heard: list[str] | None = None,
     situation: Any = None,
+    response_policy: Any = None,
 ) -> SimpleNamespace:
     import maxim.simulation.sim_logger as sim_logger
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
@@ -228,7 +229,7 @@ def _run(
             stop_event=threading.Event(),
             planning_liveness=liveness,
             percept_source=source,
-            response_policy=None,  # no bridge, so no ResponsePolicy: no gating prompt is answered (#1185)
+            response_policy=response_policy,  # default None: no bridge, so no gating prompt is answered (#1185)
         )
     except Exception as exc:
         obs.error = exc

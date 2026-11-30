@@ -11,6 +11,7 @@ Owner decisions 2026-11-27:
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -111,6 +112,41 @@ def test_a_model_that_keeps_naming_a_refused_tool_gets_two_re_plans_then_the_tur
         assert "did not run" in followup.result and followup.original_query == "hello"
     assert [o["refused"] for o in obs.ctrl.recent_outcomes] == [True] * 4  # booked as gate refusals, no NAc
     assert "not allowed in this mode" in capped[0].result  # the gate's own words reach the model
+
+
+def test_a_sim_policy_that_keeps_confirming_a_refused_tool_still_gets_two_re_plans(monkeypatch, tmp_path):
+    """#1845 (a), composed: SUPERVISED, the tool needs a confirmation, a sim's response policy says "yes" to each
+    one (``park_confirmation`` writes the loop's own reply), and the gate refuses the confirmed action. The "yes" is
+    no new turn, so the chain is capped like any other. Before, each "yes" reset the count and the model re-planned
+    on every confirmation for the whole run."""
+    from maxim.agents.autonomy import VERDICT_CONFIRM, ActionVerdict
+    from maxim.runtime.tool_dispatch import MAX_REJECTION_FOLLOWUPS
+    from maxim.utils.input_source import HUMAN_APPROVERS
+    from tests.unit import test_loop_execute_characterization as characterization
+
+    class _AlwaysYes:
+        def resolve_confirmation(self, _confirmation: Any) -> str:
+            return "yes"
+
+        def resolve_plan_approval(self, _plan: Any) -> str:
+            return "yes"
+
+        def resolve_timeout_retry(self, _timeout_s: float) -> str:
+            return "yes"
+
+    real_run, verdict = (
+        characterization._run,
+        ActionVerdict(VERDICT_CONFIRM, "needs a yes", satisfied_by=HUMAN_APPROVERS),
+    )
+
+    def _supervised(*a: Any, **k: Any) -> Any:
+        return real_run(*a, **k, level="SUPERVISED", verdict=verdict, response_policy=_AlwaysYes())
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", _supervised)
+    script = {k: _proposal(GONE, rid=f"c{k}") for k in (0, 2, 4, 6)}  # parked on pass k, confirmed on k + 1
+    obs, capped = _gate_loop(monkeypatch, tmp_path, script, steps=8)
+    assert len(obs.parked) == 4 and obs.executed == []  # every one confirmed by the sim, refused by the gate
+    assert [f is not None for f in capped] == [True] * MAX_REJECTION_FOLLOWUPS + [False, False]
 
 
 def test_an_action_that_runs_breaks_the_chain(monkeypatch, tmp_path):
