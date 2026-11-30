@@ -1,0 +1,1 @@
+- The Minecraft harness (`run_minecraft_aut`) now starts its agent loop through `bootstrap.run_loop_stack`, in one explicit call (`minecraft_harness._run_minecraft_loop`) that states every stack component. The loop receives the same values as before; the components it was never given are now written down as `None`, and the gap is #1858 (#1840).

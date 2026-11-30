@@ -39,7 +39,6 @@ from maxim.runtime.loop_external import (
 from maxim.runtime.loop_substrate import substrate_tick
 from maxim.runtime.loop_planning import drain_approved
 from maxim.runtime.loop_perception import (
-    is_tool_followup,
     perceive,
     percept_enrichment_context,
     percept_text,
@@ -1428,41 +1427,7 @@ def _run_agentic_loop_body(
             cli_text = str(cli_input).strip()
             source_type = "voice" if is_agentic_voice_input else "CLI"
 
-            # ───────────────────────────────────────────────────────────────
-            # PREEMPTION: New user/sim input interrupts followup chains
-            # ───────────────────────────────────────────────────────────────
-            # In simulation mode, the AUT can get stuck in bash→followup→bash
-            # loops (e.g., "ls /tmp" → process output → "ls /tmp" again).
-            # When a new percept arrives from the orchestrator during this
-            # loop, we must cancel the pending followup so the new input
-            # gets submitted to the LLM instead.
-            if not is_tool_followup(cli_text):
-                ctrl.note_user_input(cli_text)  # a new user turn, whatever its channel (#1413)
-                if ctrl.pending_action_followup:
-                    _preempted_tool = ctrl.pending_action_followup.tool
-                    ctrl.pending_action_followup = None
-                    logger.info(
-                        "Preempted followup chain (%s) for new input: %s",
-                        _preempted_tool,
-                        cli_text[:60],
-                    )
-                    sim.log("PIPELINE", f"Preempted {_preempted_tool} followup for new CLI input")
-                if ctrl.pending_proposal and getattr(ctrl.pending_proposal, "strategy_used", None) in (
-                    "multi_step",
-                    "fallback",
-                ):
-                    _preempted_tool = (
-                        ctrl.pending_proposal.action.get("tool_name", "?")
-                        if isinstance(ctrl.pending_proposal.action, dict)
-                        else "?"
-                    )
-                    logger.info(
-                        "Preempted pending %s proposal for new input: %s",
-                        _preempted_tool,
-                        cli_text[:60],
-                    )
-                    sim.log("PIPELINE", f"Preempted pending {_preempted_tool} proposal for new CLI input")
-                    ctrl.pending_proposal = None
+            ctrl.take_tick_input(cli_text, _user_input, sim)  # the cap's turn (#1413, #1845) and the preemption
 
             # ───────────────────────────────────────────────────────────────
             # CONFIRMATION / TIMEOUT / PLAN APPROVAL — delegated to controller
