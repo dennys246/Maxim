@@ -17,7 +17,13 @@
 > `minecraft_harness._run_minecraft_loop`, the one explicit call that `run_minecraft_aut` and the tests driving the real
 > loop share (owner, 2026-11-28); its gap is #1858 (its bio stack's default network, enrichment pipeline and thought
 > gate never reach the loop). The ledger then holds 2 sites to migrate plus the 2 permanent
-> entries. The site table below is the 2026-11-27 count, before any migration.
+> entries. PR 6 migrates the sub-simulation AUT (`simulation/tools.py`). PR 7 migrates the orchestrator's sim AUT
+> (owner, 2026-11-30: built now rather than after 1.3.5, since the SimRun plan keeps `_aut_worker` inline and maxim-e6
+> handed it over): the nested `_aut_worker`'s body moved with its comments to the module-level `orchestrator._run_sim_aut`, its loop call rewritten
+> (rule T, `start_simulation_mode` 1786 -> 1707), whose loop call is `run_loop_stack` with the component set
+> unchanged; `tests/unit/test_loop_stack_orch_aut_equivalence.py` pins it through the real `start_simulation_mode`
+> (plain, embodied and persistent-agent arms; it also passes on the unmigrated call). After both, the ledger holds
+> only the 2 permanent entries. The site table below is the 2026-11-27 count, before any migration.
 
 ## Owner decisions, 2026-11-27 (verbatim)
 
@@ -241,7 +247,7 @@ with:
   0 and has no entry.
 - the orchestrator's own loop, permanent (open question 2).
 
-So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
+So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5, 1 after PR 6, 0 after PR 7), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
 
 Each run prints every entry with its measured count, and permanent entries are marked `non-shrinking`.
 `permanent` is a print label and a rule-3/4 invariant (it never changes), not a lock: a permanent entry can still be

@@ -652,8 +652,9 @@ class TestRecommendActionEmission:
 
 
 class TestRequestContextBindingShape:
-    """The Stage 0b binding is done in _aut_worker (orchestrator.py)
-    via new_request_context + set_context + reset_context. The actual
+    """The Stage 0b binding is done in _run_sim_aut (orchestrator.py, the
+    AUT thread's body since #1840) via new_request_context inside
+    context_scope, which sets and resets the context. The actual
     sim-orchestrator binding happens at runtime inside a thread, so
     we test the SHAPE here: a fresh context binds, current_context()
     reads back, reset restores."""

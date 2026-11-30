@@ -1,0 +1,1 @@
+- The simulation's agent under test now starts its loop through `bootstrap.run_loop_stack`, with every stack component stated and the same component set as before (#1840). Its thread body moved out of `start_simulation_mode` into `orchestrator._run_sim_aut`, which shortens that function by 79 lines.
