@@ -4,9 +4,10 @@ The gate, executable and non-vacuous (D64's lesson): the reduced end-to-end
 smoke runs the REAL `run_agentic_loop` (substrate-primary, no LLM in the
 action path) for two full AUTs against one `FakeBridgeServer`, then asserts
 world-modality EC nodes exist on the LIVE store AND in the ec.json the FULL
-close persisted. Plus: the consolidation/aut-mode kwargs pin against the
-pure `_loop_kwargs` (the exact kwargs the harness passes — not a
-hand-composed sequence), the staleness gate, and the D77 acquisition fix.
+close persisted. Plus: the consolidation/aut-mode pin on the kwargs
+`run_minecraft_aut` hands the loop (recorded at the loop, the exact call the
+harness makes — not a hand-composed sequence), the staleness gate, and the
+D77 acquisition fix.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import time
 from maxim.simulation.minecraft_harness import (
     FakeBridgeServer,
     MinecraftSyncPump,
-    _loop_kwargs,
     build_minecraft_aut,
     run_minecraft_aut,
     smoke_verdict,
@@ -27,19 +27,44 @@ from tests.policy_helpers import TEST_POLICY
 
 
 class TestLoopKwargsPins:
-    def test_consolidation_full_and_substrate_primary_are_pinned(self, tmp_path):
-        """The ship gate's second half: the HARNESS passes consolidation=full
-        — pinned on the exact kwargs function the harness uses."""
+    @staticmethod
+    def _recorded(tmp_path, monkeypatch, **run):
+        """What ``run_minecraft_aut`` hands the loop, recorded at ``agent_loop.run_agentic_loop`` (#1840). Each bio
+        component is its own sentinel, so dropping one to ``None`` fails the identity pins (PR 5 review)."""
+        from maxim.agents import maxim_agent
+        from maxim.runtime import agent_loop
 
         class _Stub:
             pass
 
+        class _Agent:  # the real wire_memory_hub calls into the hub; the pin needs only the hub it was handed
+            memory_hub = None
+
+            def __init__(self, **_: object) -> None:
+                pass
+
+            def wire_memory_hub(self, hub: object) -> None:
+                self.memory_hub = hub
+
         aut = _Stub()
+        aut.agent_id = "pin"
+        aut.executor = object()
         aut.percept_source = object()
         aut.bio = _Stub()
-        aut.bio.pain_bus = aut.bio.memory_hub = aut.bio.hippocampus = None
+        aut.bio.pain_bus, aut.bio.memory_hub, aut.bio.hippocampus = object(), object(), object()
+        aut.bio.on_session_end = lambda: None
         aut.persistence_dir = str(tmp_path / "aut")
-        kwargs = _loop_kwargs(aut, max_steps=5, stop_event=threading.Event(), target_hz=2.0)
+        calls: list[dict] = []
+        monkeypatch.setattr(maxim_agent, "MaximAgent", _Agent)
+        monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda **kw: calls.append(kw))
+        run_minecraft_aut(aut, max_steps=5, target_hz=2.0, **run)
+        (kwargs,) = calls
+        return aut, kwargs
+
+    def test_consolidation_full_and_substrate_primary_are_pinned(self, tmp_path, monkeypatch):
+        """The ship gate's second half: the HARNESS passes consolidation=full
+        — pinned on the kwargs the harness's own loop call passes."""
+        aut, kwargs = self._recorded(tmp_path, monkeypatch)
         assert kwargs["consolidation"] == "full"
         # #1264: the loop's state file stays in the AUT's own home, never the operator's data home
         assert kwargs["state_home"] == aut.persistence_dir
@@ -47,13 +72,39 @@ class TestLoopKwargsPins:
         from maxim.agents.autonomy import AutonomyLevel
 
         assert kwargs["autonomy_controller"].current_level == AutonomyLevel.AUTONOMOUS
-        # the optional telemetry writer is forwarded ONLY when given (Exp 60 harness instrument)
-        assert "substrate_telemetry" not in kwargs
-        with_t = _loop_kwargs(
-            aut, max_steps=5, stop_event=threading.Event(), target_hz=2.0, substrate_telemetry=object()
-        )
-        assert "substrate_telemetry" in with_t
+        # the optional telemetry writer reaches the loop as given, the loop's own default (None) otherwise
+        assert kwargs["substrate_telemetry"] is None
+        telemetry = object()
+        _, with_t = self._recorded(tmp_path, monkeypatch, substrate_telemetry=telemetry)
+        assert with_t["substrate_telemetry"] is telemetry
         assert kwargs["aut_mode"] == "substrate-primary"
+
+    def test_every_other_loop_argument_is_the_loops_default(self, tmp_path, monkeypatch):
+        """#1840: the explicit call states the harness's set and nothing more (owner Q1: the same components as
+        the pre-migration ``**_loop_kwargs`` call, which left everything else to the loop's defaults)."""
+        from tests.unit.test_loop_stack_api_cli_equivalence import _assert_rest_is_default
+
+        aut, kwargs = self._recorded(tmp_path, monkeypatch)
+        harness = {
+            "aut_mode",
+            "autonomy_controller",
+            "percept_source",
+            "response_policy",
+            "pain_bus",
+            "memory_hub",
+            "hippocampus",
+            "max_steps",
+            "stop_event",
+            "target_hz",
+            "consolidation",
+            "state_home",
+        }
+        positionals = {"agent", "environment", "state", "memory", "decision_engine", "executor"}
+        assert kwargs["executor"] is aut.executor and kwargs["percept_source"] is aut.percept_source
+        assert kwargs["pain_bus"] is aut.bio.pain_bus and kwargs["hippocampus"] is aut.bio.hippocampus
+        assert kwargs["memory_hub"] is aut.bio.memory_hub and kwargs["agent"].memory_hub is aut.bio.memory_hub
+        assert kwargs["response_policy"] is None and kwargs["max_steps"] == 5 and kwargs["target_hz"] == 2.0
+        _assert_rest_is_default(kwargs, harness | positionals)
 
 
 class TestStalenessGate:
