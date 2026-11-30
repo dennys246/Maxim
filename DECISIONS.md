@@ -34,7 +34,7 @@ This file tracks decisions that affect public behavior, repo structure, and long
   `loop_state_path(root=)`); nothing else moves with it. The callers with a sandbox pass it, so the file goes with
   the sandbox as before: the CLI `--sim` loop (`args._sim_tmpdir`), the orchestrator's AUT and narrator
   (`sim_tmpdir`), the `spawn_sub_simulation` tool's sub-AUT (its parent sim's `sim_tmpdir`), the interactive sim
-  (each turn's sandbox) and the Minecraft harness (each AUT's `persistence_dir`, `minecraft_harness._loop_kwargs`). The console
+  (each turn's sandbox) and the Minecraft harness (each AUT's `persistence_dir`, `minecraft_harness._run_minecraft_loop`, `_loop_kwargs` until #1840 PR 5). The console
   handle, `maxim.run()` and the Reachy runtime keep the data home. Not `MAXIM_DATA_HOME`, which would move every
   other store too.
 - The pinned functions this touched paid under rule T by extraction (`_run_agentic_loop_body`, `cli._main_impl`,
