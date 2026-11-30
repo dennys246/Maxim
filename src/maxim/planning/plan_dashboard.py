@@ -2,7 +2,8 @@
 
 Subscribes to plan bus events and rewrites the dashboard file on each
 state change. Uses a background thread with event coalescing to avoid
-blocking PlanManager's RLock during synchronous bus dispatch.
+blocking PlanManager's RLock during synchronous bus dispatch. :meth:`PlanDashboard.stop` unsubscribes, writes the
+last state and ends the writer thread (#1263); a run that builds a ``MaximAgent`` per run stops it at the run's end.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from maxim.agents.bus import (
     PlanReplanRequested,
     PlanRestored,
 )
+from maxim.planning.plan_logger import plan_event_subscriptions
 
 logger = logging.getLogger(__name__)
 
@@ -47,17 +49,33 @@ class PlanDashboard:
         # Background writer with coalescing
         self._write_pending = threading.Event()
         self._clear_pending = False
+        self._stopping = False  # set by stop() under _lock: the writer's next pass is its last
+        self._dirty = False  # set by each handler under _lock with its change; the writer writes only when set
         self._lock = threading.Lock()
         self._writer_thread = threading.Thread(target=self._writer_loop, daemon=True, name="plan-dashboard")
         self._writer_thread.start()
 
         # Subscribe to plan events
-        self._bus.subscribe(PlanCreated, self._on_plan_created)
-        self._bus.subscribe(PhaseStarted, self._on_phase_started)
-        self._bus.subscribe(PhaseCompleted, self._on_phase_completed)
-        self._bus.subscribe(PlanCompleted, self._on_plan_completed)
-        self._bus.subscribe(PlanReplanRequested, self._on_replan)
-        self._bus.subscribe(PlanRestored, self._on_plan_restored)
+        for event_type, handler in plan_event_subscriptions(self):
+            self._bus.subscribe(event_type, handler)
+
+    def stop(self, *, timeout: float | None = 5.0) -> bool:
+        """Unsubscribe from the bus, write the dashboard's last state, and end the writer thread (#1263). Idempotent.
+
+        The handlers go first, so a bus that outlives this dashboard stops calling it. The writer reads the stop flag
+        under the same lock as the state it renders, so its last write holds every event applied before the flag.
+        Joins for up to ``timeout`` seconds (None: no bound). Returns whether the writer has ended; one that has not
+        is logged."""
+        for event_type, handler in plan_event_subscriptions(self):
+            self._bus.unsubscribe(event_type, handler)
+        with self._lock:
+            self._stopping = True
+        self._write_pending.set()
+        self._writer_thread.join(timeout=timeout)
+        if self._writer_thread.is_alive():
+            logger.warning("plan-dashboard writer did not end within %ss; ACTIVE_PLAN.md may be stale", timeout)
+            return False
+        return True
 
     @property
     def _dashboard_path(self) -> str:
@@ -77,6 +95,7 @@ class PlanDashboard:
             ]
             self._current_phase_index = -1
             self._replan_count = 0
+            self._dirty = True  # in the same locked section as the state change: stop() cannot miss it
         self._request_write()
 
     def _on_phase_started(self, event: PhaseStarted) -> None:
@@ -88,6 +107,7 @@ class PlanDashboard:
                 self._phases[event.phase_index]["description"] = event.description
                 self._phases[event.phase_index]["status"] = "active"
                 self._phases[event.phase_index]["started_at"] = event.timestamp
+            self._dirty = True  # in the same locked section as the state change: stop() cannot miss it
         self._request_write()
 
     def _on_phase_completed(self, event: PhaseCompleted) -> None:
@@ -101,6 +121,7 @@ class PlanDashboard:
                     if started:
                         phase["duration"] = event.timestamp - started
                     break
+            self._dirty = True  # in the same locked section as the state change: stop() cannot miss it
         self._request_write()
 
     def _on_plan_completed(self, event: PlanCompleted) -> None:
@@ -110,6 +131,7 @@ class PlanDashboard:
             self._status = "COMPLETED" if event.success else "FAILED"
             self._plan_id = None
             self._clear_pending = True
+            self._dirty = True  # in the same locked section as the state change: stop() cannot miss it
         self._request_write()
 
     def _on_replan(self, event: PlanReplanRequested) -> None:
@@ -118,6 +140,7 @@ class PlanDashboard:
                 return
             self._status = "REPLANNING"
             self._replan_count += 1
+            self._dirty = True  # in the same locked section as the state change: stop() cannot miss it
         self._request_write()
 
     def _on_plan_restored(self, event: PlanRestored) -> None:
@@ -137,6 +160,7 @@ class PlanDashboard:
                     }
                     for i in range(event.current_phase_index + 2)  # at least current + 1
                 ]
+            self._dirty = True  # in the same locked section as the state change: stop() cannot miss it
         self._request_write()
 
     # ── Background writer ─────────────────────────────────────────────────
@@ -145,32 +169,45 @@ class PlanDashboard:
         self._write_pending.set()
 
     def _writer_loop(self) -> None:
-        """Background thread: waits for write events, coalesces rapid updates."""
-        while True:
+        """Background thread: waits for write events, coalesces rapid updates. A pass writes only what changed since
+        the last write (``_dirty``), so stop()'s final pass writes nothing when nothing is pending: it never overwrites
+        the file with this dashboard's older state (both of a sim's agents share the workspace), and it skips the
+        coalescing delay, so a stop's short bound is not spent sleeping."""
+        stopping = False
+        while not stopping:
             self._write_pending.wait()
-            # Brief coalescing delay — batch rapid events
-            time.sleep(0.1)
+            with self._lock:
+                stopping = self._stopping
+            if not stopping:
+                # Brief coalescing delay — batch rapid events
+                time.sleep(0.1)
             self._write_pending.clear()
 
             with self._lock:
+                stopping = self._stopping
+                if not self._dirty:
+                    continue
+                self._dirty = False
                 should_clear = self._clear_pending
                 self._clear_pending = False
-                content = self._render() if not should_clear else ""
+                # A plan that completed and a new one created in the same window: the new one is shown, not lost
+                # behind the clear (it was repaired by the next event before; a stop has no next event).
+                content = self._render() if self._plan_id is not None else None
 
             try:
                 plans_dir = os.path.join(self._workspace_path, "plans")
                 os.makedirs(plans_dir, exist_ok=True)
                 path = self._dashboard_path
 
-                if should_clear:
-                    # Clear dashboard on plan completion
-                    if os.path.exists(path):
-                        os.remove(path)
-                else:
+                if content is not None:
                     tmp = path + ".tmp"
                     with open(tmp, "w") as f:
                         f.write(content)
                     os.replace(tmp, path)
+                elif should_clear:
+                    # Clear dashboard on plan completion
+                    if os.path.exists(path):
+                        os.remove(path)
             except OSError as e:
                 logger.warning("Dashboard write failed: %s", e)
 

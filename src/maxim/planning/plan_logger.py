@@ -4,7 +4,8 @@ Subscribes to plan bus events and logs each transition as a timestamped
 single-line entry. Uses an async write queue (background thread) to avoid
 blocking PlanManager's RLock during synchronous bus dispatch.
 
-Rolls at 500 lines, archiving old entries.
+Rolls at 500 lines, archiving old entries. :meth:`PlanLogger.stop` unsubscribes, flushes what is queued and ends the
+writer thread (#1263); a run that builds a ``MaximAgent`` per run stops it at the run's end.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import os
 import queue
 import threading
 import time
+from typing import Any
 
 from maxim.agents.bus import (
     AgentBus,
@@ -27,6 +29,22 @@ from maxim.agents.bus import (
 
 logger = logging.getLogger(__name__)
 
+# The plan events both plan writers follow, each with its handler's method name: PlanLogger and PlanDashboard
+# subscribe through this one table, and their stop() unsubscribes through it (#1263), so the two cannot drift apart.
+PLAN_EVENT_HANDLERS: tuple[tuple[type, str], ...] = (
+    (PlanCreated, "_on_plan_created"),
+    (PhaseStarted, "_on_phase_started"),
+    (PhaseCompleted, "_on_phase_completed"),
+    (PlanCompleted, "_on_plan_completed"),
+    (PlanReplanRequested, "_on_replan"),
+    (PlanRestored, "_on_plan_restored"),
+)
+
+
+def plan_event_subscriptions(writer: Any) -> tuple[tuple[type, Any], ...]:
+    """``writer``'s (event type, bound handler) pairs, from :data:`PLAN_EVENT_HANDLERS`."""
+    return tuple((event_type, getattr(writer, name)) for event_type, name in PLAN_EVENT_HANDLERS)
+
 
 class PlanLogger:
     """Append-only plan history log in .maxim_workspace/plans/history.md."""
@@ -38,7 +56,10 @@ class PlanLogger:
     def __init__(self, workspace_path: str, bus: AgentBus) -> None:
         self._workspace_path = workspace_path
         self._bus = bus
-        self._queue: queue.Queue[str] = queue.Queue()
+        # None is the stop sentinel (stop()); nothing is queued after it, see _enqueue.
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
 
         # Track phase counts per plan for summary lines
         self._plan_phases: dict[str, int] = {}
@@ -48,12 +69,26 @@ class PlanLogger:
         self._writer_thread.start()
 
         # Subscribe to plan events
-        self._bus.subscribe(PlanCreated, self._on_plan_created)
-        self._bus.subscribe(PhaseStarted, self._on_phase_started)
-        self._bus.subscribe(PhaseCompleted, self._on_phase_completed)
-        self._bus.subscribe(PlanCompleted, self._on_plan_completed)
-        self._bus.subscribe(PlanReplanRequested, self._on_replan)
-        self._bus.subscribe(PlanRestored, self._on_plan_restored)
+        for event_type, handler in plan_event_subscriptions(self):
+            self._bus.subscribe(event_type, handler)
+
+    def stop(self, *, timeout: float | None = 5.0) -> bool:
+        """Unsubscribe from the bus, write what is queued, and end the writer thread (#1263). Idempotent.
+
+        The handlers go first, so a bus that outlives this logger stops calling it; the sentinel is queued under the
+        lock :meth:`_enqueue` takes, so no entry lands behind it. Joins for up to ``timeout`` seconds (None: no
+        bound). Returns whether the writer has ended; one that has not is logged."""
+        for event_type, handler in plan_event_subscriptions(self):
+            self._bus.unsubscribe(event_type, handler)
+        with self._stop_lock:
+            if not self._stopped:
+                self._stopped = True
+                self._queue.put(None)
+        self._writer_thread.join(timeout=timeout)
+        if self._writer_thread.is_alive():
+            logger.warning("plan-logger writer did not end within %ss; its queued history may be unwritten", timeout)
+            return False
+        return True
 
     @property
     def _history_path(self) -> str:
@@ -115,20 +150,32 @@ class PlanLogger:
     def _enqueue(self, timestamp: float, message: str) -> None:
         t = time.localtime(timestamp)
         line = f"[{t.tm_year}-{t.tm_mon:02d}-{t.tm_mday:02d} {t.tm_hour:02d}:{t.tm_min:02d}] {message}\n"
-        self._queue.put(line)
+        with self._stop_lock:
+            if self._stopped:
+                # A handler the bus called before stop() unsubscribed it, finishing after: the writer is ending.
+                logger.debug("plan-logger stopped; history entry not written: %s", message)
+                return
+            self._queue.put(line)
 
     def _writer_loop(self) -> None:
         """Background thread: drains queue and appends to history file."""
-        while True:
+        stopping = False
+        while not stopping:
             # Block until at least one entry
             line = self._queue.get()
-            # Drain any additional queued entries
-            lines = [line]
-            while not self._queue.empty():
+            # Drain any additional queued entries; the sentinel (None) ends the loop after this write
+            lines: list[str] = []
+            while True:
+                if line is None:
+                    stopping = True
+                else:
+                    lines.append(line)
                 try:
-                    lines.append(self._queue.get_nowait())
+                    line = self._queue.get_nowait()
                 except queue.Empty:
                     break
+            if not lines:
+                continue
 
             try:
                 plans_dir = os.path.join(self._workspace_path, "plans")

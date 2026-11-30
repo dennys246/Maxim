@@ -27,14 +27,14 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from maxim.simulation.report import run_provenance
 from maxim.simulation.sim_types import SimulationResult, build_basic_analysis as _build_basic_analysis
 from maxim.simulation.stdin_lines import STOP_JOIN_S, stop_reader
 from maxim.utils.cancellation import StopRequest, current_stop, yield_requested
 from maxim.utils.deadline import Deadline
-from maxim.utils.logging import quiet_console_handlers
+from maxim.utils.logging import log_swallowed_exception, quiet_console_handlers
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,12 @@ class SimTail:
     # The run's ``sim.stdin`` reader (#1541): joined by _wait_for_run, so none of this run's readers is left when
     # end_run returns and the post-sim prompt reads stdin. None: no reader to join.
     stdin_thread: Any = None
+    # The run's two ``MaximAgent``s (the AUT's and the narrator's), whose plan writers the tail stops (#1263). None:
+    # that agent was never built.
+    aut_agent: Any = None
+    orch_agent: Any = None
+    # The narrator's SpawnSubSimulationTool, whose last sub-run the tail ends (None: the run built none).
+    spawn_tool: Any = None
     # The process stop request the tail ran under (None: no stop), snapshotted ONCE by end_run; the orchestrator's
     # post-sim prompt and build_simulation_result read this snapshot, never the live request.
     stop: StopRequest | None = None
@@ -202,25 +208,59 @@ def _signal_shutdown(tail: SimTail) -> None:
         logger.warning("Error while signalling shutdown: %s", e, exc_info=True)
 
 
-def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> None:
-    """Wait for the AUT and DM threads, stop the LLM workers and shut the orchestrator instance down. ``bound`` (a
-    stopped sim's tail deadline) caps every wait; None: today's waits."""
+# ── The teardown steps (#1839 PR A; docs/plans/orchestrator_simrun_approach.md §8.2–§8.3) ─────────────────────────
+# What a run releases at its end, in order. ``_wait_for_run`` walks the steps up to STOP_PLAN_THREADS and
+# ``release_run_resources`` walks the rest, both through :func:`walk_steps`; the setup-abort ledger (PR B) walks the
+# same table over the resources it armed, through the same function. Every step is ONE function with ONE shape,
+# ``fn(*resource, bound=, aut_running=)`` (STEP_FUNCTIONS), so a walker only supplies each step's resources. A step
+# added here is added to STEP_FUNCTIONS and _TAIL_RESOURCES too (test_sim_teardown_steps.py asserts all three).
+JOIN_STDIN_READER = "join_stdin_reader"
+TEAR_DOWN_SUB_SIMULATION = "tear_down_sub_simulation"
+JOIN_AUT_THREAD = "join_aut_thread"
+JOIN_DM_THREAD = "join_dm_thread"
+STOP_LLM_WORKER = "stop_llm_worker"
+SHUT_DOWN_ORCH_INSTANCE = "shut_down_orch_instance"
+STOP_PLAN_THREADS = "stop_plan_threads"
+RESTORE_ADOPTED_LEASE = "restore_adopted_lease"
+UNSUBSCRIBE_DN_PAIN_BRIDGE = "unsubscribe_dn_pain_bridge"
+CLEANUP_SANDBOX = "cleanup_sandbox"
+END_IMAGINATION_SESSION = "end_imagination_session"
+STOP_SIM_LOGGING = "stop_sim_logging"
+RESET_LLM_CANCELLATION = "reset_llm_cancellation"
+
+TEARDOWN_STEPS: tuple[str, ...] = (
+    JOIN_STDIN_READER,
+    JOIN_AUT_THREAD,
+    JOIN_DM_THREAD,
+    TEAR_DOWN_SUB_SIMULATION,  # after every thread that could still spawn one has been joined
+    STOP_LLM_WORKER,
+    SHUT_DOWN_ORCH_INSTANCE,
+    STOP_PLAN_THREADS,
+    RESTORE_ADOPTED_LEASE,
+    UNSUBSCRIBE_DN_PAIN_BRIDGE,
+    CLEANUP_SANDBOX,
+    END_IMAGINATION_SESSION,
+    RESET_LLM_CANCELLATION,
+    STOP_SIM_LOGGING,
+)
+# The waits (bounded under a stop), then the releases (the AUT-live ones skipped while the AUT may still run).
+_WAIT_STEPS = TEARDOWN_STEPS[: TEARDOWN_STEPS.index(STOP_PLAN_THREADS) + 1]
+_RELEASE_STEPS = TEARDOWN_STEPS[len(_WAIT_STEPS) :]
+
+
+def join_stdin_reader(stdin_thread: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """The run's stop is set: its stdin reader ends at its next poll. Joined FIRST, before the post-sim prompt reads
+    stdin, so no reader of this run is left to take the next line typed (#1541). None: no reader to join."""
+    if stdin_thread is not None:
+        stop_reader(stdin_thread, timeout_s=STOP_JOIN_S if bound is None else bound.cap(STOP_JOIN_S))
+
+
+def join_aut_thread(aut_thread: Any, adopted: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Wait for the AUT thread: 5 s, or 300 s for an adopted agent, capped by ``bound``. Its status line
+    ("Waiting for AUT to finish...") is the step's, printed by :func:`walk_steps`."""
     from maxim.simulation.sim_logger import display_status
 
-    aut_thread = tail.aut_thread
-    _adopted = tail.adopted
-    _dm_thread = tail.dm_thread
-    _dm_error = tail.dm_error
-    aut_llm_worker = tail.aut_llm_worker
-    orch_llm_worker = tail.orch_llm_worker
-    _orch_instance = tail.orch_instance
-
-    # The run's stop is set: its stdin reader ends at its next poll. Joined FIRST, before the post-sim prompt reads
-    # stdin, so no reader of this run is left to take the next line typed (#1541).
-    if tail.stdin_thread is not None:
-        stop_reader(tail.stdin_thread, timeout_s=STOP_JOIN_S if bound is None else bound.cap(STOP_JOIN_S))
-
-    display_status("Waiting for AUT to finish...")
+    _adopted = adopted
     try:
         # Adopted persistent agent: the loop's tail runs FULL consolidation
         # (sleep replay + saves) which routinely exceeds 5s on a real history.
@@ -234,6 +274,11 @@ def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> None:
     except Exception as e:
         logger.warning("Error joining AUT thread during shutdown: %s", e, exc_info=True)
 
+
+def join_dm_thread(dm_thread: Any, dm_error: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Wait for the DM campaign thread if it was started, then log its failure if it had one."""
+    _dm_thread = dm_thread
+    _dm_error = dm_error
     # Wait for DM campaign thread if it was started
     if _dm_thread is not None and _dm_thread.is_alive():
         try:
@@ -243,15 +288,20 @@ def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> None:
     if _dm_error:
         logger.error("DM campaign thread failed: %s", _dm_error[0])
 
-    display_status("Stopping LLM workers...")
-    for worker in (aut_llm_worker, orch_llm_worker):
-        if worker:
-            try:
-                worker.stop()
-            except Exception as e:
-                logger.warning("Error stopping LLM worker during shutdown: %s", e, exc_info=True)
 
-    # Persist orchestrator memory (Phase 3: cross-session learning).
+def stop_llm_worker(worker: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Stop one LLM worker (None: the run built none). ``bound`` is not passed on: ``LLMWorker.stop`` takes no timeout
+    (its pool's own joins bound it, ~6 s), so a stopped tail may overrun by that, as before."""
+    if worker:
+        try:
+            worker.stop()
+        except Exception as e:
+            logger.warning("Error stopping LLM worker during shutdown: %s", e, exc_info=True)
+
+
+def shut_down_orch_instance(orch_instance: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Persist orchestrator memory (Phase 3: cross-session learning)."""
+    _orch_instance = orch_instance
     # shutdown() ends the session it owns (or waits for the loop that took it over) + saves hippocampus/cerebellum.
     try:
         if bound is None:
@@ -263,25 +313,27 @@ def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> None:
         logger.debug("Failed to shutdown orchestrator instance: %s", e)
 
 
-def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
-    """Restore an adopted agent's tools and pain bus, clean the sandbox up, end imagination's session and stop sim
-    logging.
+def stop_plan_threads(agent: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Stop a run's ``MaximAgent``'s plan writers, flushing what they hold (#1263). None: the run built no agent.
 
-    ``aut_running`` (a stopped tail whose bounded AUT join expired, #1438 PR 1c; owner decision 2026-10-30): the AUT
-    loop is still ending its session, so the steps that act on its live state -- the lease restore, the DN pain-bridge
-    unsubscribe and imagination's tag/decay/clear -- are skipped and logged by name. The process is stopping; the
-    sandbox cleanup and sim logging still run."""
-    from maxim.simulation.sim_logger import display_status
+    Safe while the AUT may still run (a join that expired): the writers unsubscribe first, and nothing reads a run's
+    plan threads afterwards, because the sim builds a fresh agent per run. The cost: plan events that AUT publishes
+    after this step are not written to ``history.md`` (dropped, debug-logged)."""
+    if agent is None:
+        return
+    try:
+        agent.stop_plan_threads(deadline=bound)  # each join capped at the bound when it starts
+    except Exception as e:
+        logger.warning("Error stopping the plan writers during shutdown: %s", e, exc_info=True)
 
-    _adopted = tail.adopted
-    aut_registry = tail.aut_registry
-    _aut_agent_id = tail.aut_agent_id
-    aut_default_network = tail.aut_default_network
-    aut_pain_bus = tail.aut_pain_bus
-    sim_sandbox = tail.sim_sandbox
-    aut_imagination_trigger = tail.aut_imagination_trigger
-    aut_nac = tail.aut_nac
-    aut_component_registry = tail.aut_component_registry
+
+def restore_adopted_lease(
+    adopted: Any, aut_registry: Any, aut_agent_id: Any, *, bound: Deadline | None, aut_running: bool
+) -> None:
+    """HANDLE seam (a), branch 4: restore the persistent agent's registry to its pre-campaign state. None: a
+    throwaway AUT, nothing leased."""
+    _adopted = adopted
+    _aut_agent_id = aut_agent_id
     # HANDLE seam (a), branch 4: restore the persistent agent's registry to
     # its pre-campaign state (drop leased sim/DM tools, re-register the
     # persistent tools the noise-reduction loop removed). Runs AFTER the AUT
@@ -306,19 +358,33 @@ def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
         except Exception as e:
             logger.warning("Campaign tool lease restore failed for %r: %s", _aut_agent_id, e)
 
-        # Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from the
-        # PERSISTENT pain bus. In the throwaway path the bus dies with the
-        # sim; here it lives on — without this, every campaign accumulates a
-        # dead DN subscriber on the agent's bus (a latent duplicate NAc pain
-        # learner). (Review fold: Executor #3 / bio-fidelity F2.)
-        if aut_default_network is not None and aut_pain_bus is not None:
-            try:
-                _dn_bridge = getattr(aut_default_network, "pain_bridge", None)
-                if _dn_bridge is not None:
-                    aut_pain_bus.unsubscribe(_dn_bridge._on_pain)
-                    logger.info("DefaultNetwork pain bridge unsubscribed from persistent bus")
-            except Exception as e:
-                logger.warning("Failed to unsubscribe DN pain bridge from persistent bus: %s", e)
+
+def unsubscribe_dn_pain_bridge(
+    adopted: Any, aut_default_network: Any, aut_pain_bus: Any, *, bound: Deadline | None, aut_running: bool
+) -> None:
+    """Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from an adopted agent's PERSISTENT pain bus. Skipped
+    while the AUT may still run; :func:`restore_adopted_lease`'s warning names this skip too."""
+    _adopted = adopted
+    if _adopted is None or aut_running:
+        return
+    # Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from the
+    # PERSISTENT pain bus. In the throwaway path the bus dies with the
+    # sim; here it lives on — without this, every campaign accumulates a
+    # dead DN subscriber on the agent's bus (a latent duplicate NAc pain
+    # learner). (Review fold: Executor #3 / bio-fidelity F2.)
+    if aut_default_network is not None and aut_pain_bus is not None:
+        try:
+            _dn_bridge = getattr(aut_default_network, "pain_bridge", None)
+            if _dn_bridge is not None:
+                aut_pain_bus.unsubscribe(_dn_bridge._on_pain)
+                logger.info("DefaultNetwork pain bridge unsubscribed from persistent bus")
+        except Exception as e:
+            logger.warning("Failed to unsubscribe DN pain bridge from persistent bus: %s", e)
+
+
+def cleanup_sandbox(sim_sandbox: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Clean up the run's sandbox, reporting the pain signals it fired."""
+    from maxim.simulation.sim_logger import display_status
 
     # Clean up sandbox
     if sim_sandbox:
@@ -329,6 +395,19 @@ def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
             sim_sandbox.cleanup()
         except Exception as e:
             logger.warning("Sandbox cleanup failed: %s", e, exc_info=True)
+
+
+def end_imagination_session(
+    aut_imagination_trigger: Any,
+    aut_nac: Any,
+    aut_component_registry: Any,
+    *,
+    bound: Deadline | None,
+    aut_running: bool,
+) -> None:
+    """Imagination's session end: tag and decay the causal links of imagined entities, clear the ephemeral registry
+    entries. Skipped while the AUT may still run."""
+    from maxim.simulation.sim_logger import display_status
 
     # Imagination session-end cleanup:
     # 1. Retroactively tag causal links involving imagined entities
@@ -373,6 +452,9 @@ def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
         except Exception as e:
             logger.debug("Imagination cleanup failed: %s", e)
 
+
+def stop_sim_logging(*, bound: Deadline | None, aut_running: bool) -> None:
+    """Disable sim logging (the run's JSONL file handler). Last: every step before it logs into the run's file."""
     # Disable sim logging
     try:
         from maxim.simulation.sim_logger import disable_sim_logging
@@ -380,6 +462,111 @@ def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
         disable_sim_logging()
     except Exception as e:
         logger.debug("disable_sim_logging failed: %s", e)
+
+
+def tear_down_sub_simulation(spawn_tool: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """End the narrator's last sub-simulation, if one is still running: its bridge, LLM worker, thread and agent's plan
+    writers (#1263). ``SpawnSubSimulationTool`` tears a sub-run down at the next spawn or on ``finish_simulation``
+    only, so a run that ended any other way (a stop, its turn cap, a campaign's end) left the last one alive. None:
+    the run built no spawn tool."""
+    if spawn_tool is not None:
+        spawn_tool.tear_down_sub(bound=bound)
+
+
+def reset_llm_cancellation(*, bound: Deadline | None, aut_running: bool) -> None:
+    """Clear the process-wide LLM cancellation the stop stage set, so the next LLM call in this process (the roundup,
+    the console's talk loop) is not refused with ``BackendDown``. Refused under a process stop
+    (``reset_unless_stopped``), which keeps a stop's cancellation set. A release step, not part of the roundup, so it
+    runs on every path through the tail: no router, past the cost ceiling, a failing report save (#1839 PR A)."""
+    from maxim.models.language.cancellation import reset_shutdown
+
+    reset_shutdown()
+    logger.debug("LLM shutdown signal cleared at the sim's end")
+
+
+# Every step's function, by step: the one place a walker finds it. It binds the function objects at import, so a
+# test that replaces a step patches this dict (monkeypatch.setitem), not the module-level name.
+STEP_FUNCTIONS: dict[str, Callable[..., None]] = {
+    JOIN_STDIN_READER: join_stdin_reader,
+    TEAR_DOWN_SUB_SIMULATION: tear_down_sub_simulation,
+    JOIN_AUT_THREAD: join_aut_thread,
+    JOIN_DM_THREAD: join_dm_thread,
+    STOP_LLM_WORKER: stop_llm_worker,
+    SHUT_DOWN_ORCH_INSTANCE: shut_down_orch_instance,
+    STOP_PLAN_THREADS: stop_plan_threads,
+    RESTORE_ADOPTED_LEASE: restore_adopted_lease,
+    UNSUBSCRIBE_DN_PAIN_BRIDGE: unsubscribe_dn_pain_bridge,
+    CLEANUP_SANDBOX: cleanup_sandbox,
+    END_IMAGINATION_SESSION: end_imagination_session,
+    STOP_SIM_LOGGING: stop_sim_logging,
+    RESET_LLM_CANCELLATION: reset_llm_cancellation,
+}
+
+# A step's status line, printed once before its resources (the order and text the run printed before the table).
+_STEP_STATUS: dict[str, str] = {
+    JOIN_AUT_THREAD: "Waiting for AUT to finish...",
+    STOP_LLM_WORKER: "Stopping LLM workers...",
+}
+
+# Each step's resources in a run's SimTail, as argument tuples, in the order they were started (the AUT's first).
+_TAIL_RESOURCES: dict[str, Callable[[SimTail], list[tuple[Any, ...]]]] = {
+    JOIN_STDIN_READER: lambda t: [(t.stdin_thread,)],
+    TEAR_DOWN_SUB_SIMULATION: lambda t: [(t.spawn_tool,)],
+    JOIN_AUT_THREAD: lambda t: [(t.aut_thread, t.adopted)],
+    JOIN_DM_THREAD: lambda t: [(t.dm_thread, t.dm_error)],
+    STOP_LLM_WORKER: lambda t: [(t.aut_llm_worker,), (t.orch_llm_worker,)],
+    SHUT_DOWN_ORCH_INSTANCE: lambda t: [(t.orch_instance,)],
+    STOP_PLAN_THREADS: lambda t: [(t.aut_agent,), (t.orch_agent,)],
+    RESTORE_ADOPTED_LEASE: lambda t: [(t.adopted, t.aut_registry, t.aut_agent_id)],
+    UNSUBSCRIBE_DN_PAIN_BRIDGE: lambda t: [(t.adopted, t.aut_default_network, t.aut_pain_bus)],
+    CLEANUP_SANDBOX: lambda t: [(t.sim_sandbox,)],
+    END_IMAGINATION_SESSION: lambda t: [(t.aut_imagination_trigger, t.aut_nac, t.aut_component_registry)],
+    STOP_SIM_LOGGING: lambda t: [()],
+    RESET_LLM_CANCELLATION: lambda t: [()],
+}
+
+
+def walk_steps(
+    steps: tuple[str, ...],
+    resources: Callable[[str], list[tuple[Any, ...]]],
+    *,
+    bound: Deadline | None,
+    aut_running: bool,
+) -> None:
+    """Perform ``steps`` in order over ``resources(step)`` (argument tuples, released in order). A step's fault is
+    logged and the walk goes on, so one failing release never skips the ones after it (#1839's root cause: a release
+    skipped on a raising path). ``bound`` caps every wait; ``aut_running`` skips the steps that act on a live AUT.
+    The fault log is Stage-1 (``log_swallowed_exception(site=)``): WARNING the first time a step fails in this process,
+    DEBUG after, so in a menu loop a release that fails again in a later run is at DEBUG."""
+    from maxim.simulation.sim_logger import display_status
+
+    for step in steps:
+        status = _STEP_STATUS.get(step)
+        if status is not None:
+            display_status(status)
+        for resource in resources(step):
+            try:
+                STEP_FUNCTIONS[step](*resource, bound=bound, aut_running=aut_running)
+            except Exception:
+                log_swallowed_exception(site=f"sim_teardown.py:walk_steps:{step}")
+
+
+def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> None:
+    """Wait for the stdin reader, the AUT and DM threads, stop the LLM workers, shut the orchestrator instance down and
+    stop both agents' plan writers: the wait steps of :data:`TEARDOWN_STEPS`, in order. ``bound`` (a stopped sim's
+    tail deadline) caps every wait; None: today's waits."""
+    walk_steps(_WAIT_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=bound, aut_running=False)
+
+
+def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
+    """Restore an adopted agent's tools and pain bus, clean the sandbox up, end imagination's session and stop sim
+    logging: the release steps of :data:`TEARDOWN_STEPS`, in order.
+
+    ``aut_running`` (a stopped tail whose bounded AUT join expired, #1438 PR 1c; owner decision 2026-10-30): the AUT
+    loop is still ending its session, so the steps that act on its live state -- the lease restore, the DN pain-bridge
+    unsubscribe and imagination's tag/decay/clear -- are skipped and logged by name. The process is stopping; the
+    sandbox cleanup and sim logging still run."""
+    walk_steps(_RELEASE_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=None, aut_running=aut_running)
 
 
 def save_run_report(
@@ -572,19 +759,14 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
     from maxim.simulation.sim_logger import display_status
 
     llm_router = tail.llm_router
+    # request_shutdown() was called above to cancel in-flight agent retries; release_run_resources' last step
+    # (RESET_LLM_CANCELLATION, #1839 PR A) cleared it, so the roundup LLM call can proceed: without that,
+    # _MaximPeerBackend.complete_with_usage() sees is_shutdown_requested()==True and raises BackendDown immediately
+    # (0.1ms dispatch_exhausted on every sim end).
     # LLM-powered roundup (log noise suppressed by WARNING level above)
     if llm_router is not None and not getattr(llm_router, "session_cost_exceeded", False):
         try:
             display_status("Running LLM analysis roundup...")
-            # request_shutdown() was called above to cancel in-flight agent
-            # retries.  Clear the flag here so the roundup LLM call can
-            # proceed — without this _MaximPeerBackend.complete_with_usage()
-            # sees is_shutdown_requested()==True and raises BackendDown
-            # immediately (0.1ms dispatch_exhausted on every sim end).
-            from maxim.models.language.cancellation import reset_shutdown
-
-            logger.debug("LLM shutdown signal cleared for sim roundup")
-            reset_shutdown()
             analyze_simulation(report, llm_router=llm_router)
             save_report(report, base_dir=report_dir)
         except Exception:

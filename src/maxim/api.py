@@ -581,6 +581,7 @@ def _tear_down_run(
     *,
     stop_event: threading.Event,
     llm_worker: Any | None,
+    agent: Any | None,
     instance: Any | None,
     robot_lease: "_RunRobotLease | None",
     saved_env: dict[str, str | None] | None,
@@ -604,6 +605,14 @@ def _tear_down_run(
             except BaseException as e:
                 cleanup_error = cleanup_error or e
                 logger.warning("LLM worker shutdown failed: %s", e)
+        # The run's MaximAgent is built per call: its plan writers end with the run, their queued history written
+        # (#1263), so a library process calling run() repeatedly does not gain two threads per call.
+        if agent is not None:
+            try:
+                agent.stop_plan_threads()
+            except BaseException as e:
+                cleanup_error = cleanup_error or e
+                logger.warning("Plan writer shutdown failed: %s", e)
         # Persist bio-system state on shutdown. shutdown() ends the memory
         # session with its own ticket (consolidation + the saves, NAc beside EC),
         # or waits for the loop that took the session over; with no hub (an agent
@@ -810,6 +819,7 @@ def run(
     goal, robot = _run_preflight(goal, robot, headless=headless)
     _saved_env: dict[str, str | None] | None = None
     llm_worker: Any | None = None
+    agent: Any | None = None
     _api_instance: Any | None = None
     _robot: RobotController | None = None
     _robot_lease: _RunRobotLease | None = None
@@ -939,6 +949,7 @@ def run(
         _tear_down_run(
             stop_event=stop_event,
             llm_worker=llm_worker,
+            agent=agent,
             instance=_api_instance,
             robot_lease=_robot_lease,
             saved_env=_saved_env,

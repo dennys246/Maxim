@@ -296,8 +296,15 @@
           "id": "1263.plan-writers",
           "ref": "#1263",
           "scope": "#1263 part 1: no plan-logger or plan-dashboard writer thread started by a sim's agents outlives that sim's teardown (each writer has an owner that stops it).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_orchestrator_characterization_golden.py::test_the_run_leaves_no_plan_writer_running_1263",
+            "tests/unit/test_sim_teardown_steps.py::test_the_tail_ends_the_last_sub_simulation_and_its_agents_plan_writers",
+            "tests/unit/test_sim_teardown_steps.py::test_no_thread_is_left_by_a_stopped_writer_pair"
+          ],
+          "red_gate": {
+            "commit": "5a8d490ab58f9ccef8f40c125a33990198e511ce",
+            "nodeid": "tests/unit/test_orchestrator_characterization_golden.py::test_the_run_leaves_no_plan_writer_running_1263"
+          }
         },
         {
           "id": "1263.memctx",

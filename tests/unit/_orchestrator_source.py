@@ -50,7 +50,7 @@ end updates them consciously:
     (two multi-line pins that carry the function body's indentation; §2-§3).
   - ``test_stdin_reader_stops_1541.py::test_the_run_hands_its_reader_to_the_tail_and_ends_before_the_post_sim_prompt``
     (the ``SimTail(..., stdin_thread=stdin_thread)`` keyword, and ``end_run(`` before
-    ``_show_report_and_post_sim_prompt(``; §13). The join itself is ``sim_teardown.py::_wait_for_run``'s first wait,
+    ``_show_report_and_post_sim_prompt(``; §13). The join itself is ``sim_teardown.py::_wait_for_run``'s first step (``join_stdin_reader``, #1839 PR A),
     driven by its neighbour. A slice that moves the post-sim prompt keeps that order in its new home and re-points
     the pin there.
 
@@ -122,6 +122,22 @@ PARTS: tuple[tuple[str, str], ...] = (
     # The stop behaviour on the tail slice (#1438 PR 1c): split out of the moved phases, plus the stop branch.
     ("sim_teardown.py", "_signal_shutdown"),
     ("sim_teardown.py", "_wait_for_run"),
+    # #1839 PR A (2026-11-29): the teardown's steps, one function per resource over TEARDOWN_STEPS, which
+    # _wait_for_run and release_run_resources now walk (their text moved verbatim into these)
+    ("sim_teardown.py", "join_stdin_reader"),
+    ("sim_teardown.py", "join_aut_thread"),
+    ("sim_teardown.py", "join_dm_thread"),
+    ("sim_teardown.py", "stop_llm_worker"),
+    ("sim_teardown.py", "shut_down_orch_instance"),
+    ("sim_teardown.py", "stop_plan_threads"),
+    ("sim_teardown.py", "restore_adopted_lease"),
+    ("sim_teardown.py", "unsubscribe_dn_pain_bridge"),
+    ("sim_teardown.py", "cleanup_sandbox"),
+    ("sim_teardown.py", "end_imagination_session"),
+    ("sim_teardown.py", "stop_sim_logging"),
+    ("sim_teardown.py", "tear_down_sub_simulation"),
+    ("sim_teardown.py", "reset_llm_cancellation"),
+    ("sim_teardown.py", "walk_steps"),
     ("sim_teardown.py", "emit_requested_report"),
     ("sim_teardown.py", "_end_stopped_run"),
     ("sim_teardown.py", "print_run_report"),
@@ -140,6 +156,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     # #1185 (2026-11-21, rule T): the /status counts, the AUT percept source, and the narrator's liveness abort
     ("orchestrator.py", "_display_status_counts"),
     ("orchestrator.py", "_aut_percept_source_for"),
+    # #1839 PR A (2026-11-29, rule T): the /help text, out of _process_line
+    ("orchestrator.py", "_emit_help"),
     ("orchestrator.py", "_record_liveness_abort"),
     # #863 step 2 (#1838, rule T): the SEM discovery trace and the unwrapped SEM_TRACE emit (P1 and P2b; both move
     # with build_aut / wire_aut_late to sim_aut_build.py, docs/plans/orchestrator_simrun_approach.md §5)

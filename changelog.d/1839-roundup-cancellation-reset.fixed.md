@@ -1,0 +1,3 @@
+The end of a simulation run now clears the process-wide LLM cancellation on every path. Before, only a run with an LLM router under its cost ceiling cleared it, so a run that hit the cost ceiling or had no router left it set, and the next LLM call in the same process (the console's talk loop) failed with `BackendDown`. A pending process stop still keeps it set (#1839).
+
+The run's end now also isolates its releases. When one release raises, for example the sandbox cleanup, the fault is logged and the releases after it still run. Before, one failure skipped the rest, which left sim logging on and the cancellation set.

@@ -103,7 +103,7 @@ def test_extending_a_dead_sub_aut_says_so_without_waiting(tmp_path: Path, monkey
     out = ExtendSimulationTool(main_bridge=None, spawn_tool=tool).execute(goal="more")
     assert out.success and out.output["extended_sub_simulation"] is True
     assert out.output["aut_error"] == report["aut_error"] and out.output["timed_out"] is False
-    tool._teardown_sub()
+    tool.tear_down_sub()
     assert tool.sub_aut_error() is None  # the next sub-AUT starts clean
 
 
@@ -121,3 +121,46 @@ def test_a_sub_aut_dying_during_an_extension_is_named(tmp_path: Path) -> None:
     out = ExtendSimulationTool(main_bridge=None, spawn_tool=tool).execute(goal="more")
     assert out.output["timed_out"] is True and out.output["aut_error"].startswith("RuntimeError: ")
     assert _SECRET not in out.output["aut_error"]
+
+
+def test_a_sub_run_that_raises_before_it_answers_is_still_torn_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1839 PR A review: the sub-run's agent, worker, thread and bridge are held as soon as each exists, so a raise in
+    ``send_and_wait`` (before the success point that sets ``active_sub_bridge``) leaves nothing ``tear_down_sub``
+    cannot reach: the sub-agent's plan writers end and the sub-AUT thread is joined."""
+    import maxim.agents.llm_worker as LW
+    import maxim.runtime.agent_loop as agent_loop
+    import maxim.simulation.bridge as bridge_mod
+    from maxim.simulation.tools import SpawnSubSimulationTool
+
+    monkeypatch.chdir(tmp_path)
+
+    def _waits(*a: Any, stop_event: threading.Event | None = None, percept_source: Any = None, **k: Any) -> None:
+        while not percept_source.is_exhausted():
+            threading.Event().wait(0.05)
+
+    def _raises(self: Any, goal: str) -> dict[str, Any]:
+        raise RuntimeError("the sub-run broke before it answered")
+
+    monkeypatch.setattr(LW, "LLMWorker", _Worker)
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", _waits)
+    monkeypatch.setattr(bridge_mod.SimulationBridge, "send_and_wait", _raises)
+    before = set(threading.enumerate())
+    tool = SpawnSubSimulationTool(llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    from maxim.runtime.executor import Executor
+    from maxim.runtime.tool_policy import ToolPolicy
+    from maxim.tools.base import Effect
+    from maxim.tools.registry import ToolRegistry
+
+    policy = ToolPolicy.only(["spawn_sub_simulation"], ceiling=Effect.ALL, reason="#1839 PR A sub-run raise probe")
+    out = Executor(ToolRegistry([tool]), policy=policy).execute(
+        {"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}}
+    )
+    assert not getattr(out, "success", True) or "broke before it answered" in str(out), out
+    assert tool.active_sub_bridge is None, "a sub-run that never answered is not a live one for extend_simulation"
+    assert tool._sub_agent is not None and tool._sub_thread is not None
+    tool.tear_down_sub()
+    threading.Event().wait(0.1)
+    added = [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+    assert [n for n in added if n in ("plan-logger", "plan-dashboard", "sim.sub_aut")] == [], added
