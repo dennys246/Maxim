@@ -245,7 +245,6 @@ def test_temporal_callers_record_input_and_output_use() -> None:
         ("src/maxim/runtime/agent_loop.py", "run", "id", "OD-A7, after the 1.4.0 cut (D-WC1)"),
         ("src/maxim/runtime/agent_loop.py", "run", "wall", "A-post: fenced file (OD-A8)"),
         ("src/maxim/proprioception/pain_bus.py", "PainBus.publish", "monotonic", "allowlist: pending:PR 5"),
-        ("src/maxim/memory/hippocampus.py", "Hippocampus.store_observation", "wall", "allowlist: pending:PR 4"),
         ("src/maxim/proprioception/pain.py", "PainDetector._check_for_pain", "wall", "allowlist: motor-io"),
         (
             "src/maxim/integration/memory_hub.py",
@@ -276,12 +275,14 @@ def test_an_unreadable_allowlist_prints_unplaced_not_a_guess(tmp_path: Path) -> 
 def test_the_census_reads_the_scanned_tree_s_own_allowlist(tmp_path: Path) -> None:
     """``census --root`` places the other tree's sites by that tree's allowlist, as the lint judges it."""
     (tmp_path / "scripts").mkdir()
-    entry = {"site": "memory/x.py::f", "reads": {"pending:PR 4 (OD-A5)": 1}, "reason": "planted"}
+    entry = {"site": "memory/x.py::f", "reads": {"pending:PR 5, 1.3.6 (D-WC3)": 1}, "reason": "planted"}
     (tmp_path / census_mod.ALLOWLIST_REL).write_text(
         json.dumps({"_format_version": "1.0", "entries": [entry]}), encoding="utf-8"
     )
     table = census_mod.load_allowlist(tmp_path)
-    assert census_mod.placement_of("src/maxim/memory/x.py", "f", "wall", table) == "allowlist: pending:PR 4 (OD-A5)"
+    assert (
+        census_mod.placement_of("src/maxim/memory/x.py", "f", "wall", table) == "allowlist: pending:PR 5, 1.3.6 (D-WC3)"
+    )
     # An id is OD-A7's whatever the allowlist says, and a file outside the scopes is never the allowlist's.
     assert census_mod.placement_of("src/maxim/memory/x.py", "f", "id", table).startswith("OD-A7")
     assert census_mod.placement_of("src/maxim/peer/x.py", "f", "wall", {"peer/x.py::f": "process"}) == (
@@ -360,11 +361,11 @@ def test_census_root_places_by_that_tree_s_allowlist(tmp_path: Path) -> None:
     src.mkdir(parents=True)
     (src / "x.py").write_text("import time\n\ndef f():\n    return time.time()\n")
     (tmp_path / "scripts").mkdir()
-    entry = {"site": "memory/x.py::f", "reads": {"pending:PR 4 (OD-A5)": 1}, "reason": "planted"}
+    entry = {"site": "memory/x.py::f", "reads": {"pending:PR 5, 1.3.6 (D-WC3)": 1}, "reason": "planted"}
     (tmp_path / census_mod.ALLOWLIST_REL).write_text(json.dumps({"_format_version": "1.0", "entries": [entry]}))
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    assert [s.placement for s in census_mod.census(tmp_path).sites] == ["allowlist: pending:PR 4 (OD-A5)"]
+    assert [s.placement for s in census_mod.census(tmp_path).sites] == ["allowlist: pending:PR 5, 1.3.6 (D-WC3)"]
 
 
 def test_the_census_of_this_checkout_places_everything() -> None:
@@ -396,7 +397,10 @@ def test_the_census_of_this_checkout_sees_the_named_families() -> None:
         for p, f, _ in placed
     )
     assert has("src/maxim/tools/introspection.py", "SceneSummaryTool.execute", "allowlist: real-world-io")
-    assert has("src/maxim/memory/hippocampus.py", "Hippocampus.store_observation", "allowlist: pending:PR 4")
+    # PR 4 moved the observation window to the machinery clock: store_observation reads no wall clock.
+    assert not any(
+        p == "src/maxim/memory/hippocampus.py" and f == "Hippocampus.store_observation" for p, f, _ in placed
+    )
     assert has("src/maxim/runtime/tool_dispatch.py", "execute_and_learn", "A-post with B2")
     assert has("src/maxim/proprioception/pain_bus.py", "PainBus.publish", "allowlist: pending:PR 5")
     assert any(s.path == "src/maxim/models/language/cost_tracker.py" and s.kind == "wall" for s in result.sites)
