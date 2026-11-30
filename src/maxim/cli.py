@@ -665,7 +665,7 @@ def _run_menu_sim(action: str) -> None:
     from pathlib import Path
 
     from maxim import cli_signals
-    from maxim.exceptions import RUN_REFUSALS
+    from maxim.exceptions import EXPECTED_RUN_STOPS
     from maxim.utils.cancellation import interruptible
 
     cli_signals.entered_sim_mode()  # a stop from here on exits 4 (#1344)
@@ -726,7 +726,7 @@ def _run_menu_sim(action: str) -> None:
             )
         except KeyboardInterrupt:
             raise
-        except RUN_REFUSALS:  # a refusal or a broken model config reaches _main_guarded, not "failed to load"
+        except EXPECTED_RUN_STOPS:  # a refusal, a broken model config or a pending stop: not "failed to load" (#1866)
             raise
         except Exception as e:
             print(f"  Failed to load campaign: {e}")

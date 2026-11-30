@@ -141,6 +141,17 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "emit_requested_report"),
     ("sim_teardown.py", "_end_stopped_run"),
     ("sim_teardown.py", "print_run_report"),
+    # #1866 PR 1a (2026-11-30): join to exit. The unattended ceiling's scope, the wait steps' bound provider (its join
+    # slice catches the run-local KeyboardInterrupt, which sets the operator stop through _stop_by_operator), the
+    # writers' liveness the release reads, and end_run's split: the late-stop branch and the stop re-read.
+    ("sim_teardown.py", "unattended_run"),
+    ("sim_teardown.py", "unattended_ceiling"),
+    ("sim_teardown.py", "_join_once"),
+    ("sim_teardown.py", "_writers_alive"),
+    ("sim_teardown.py", "_outlived_the_ceiling"),
+    ("sim_teardown.py", "_end_run"),
+    ("sim_teardown.py", "_reread_stop"),
+    ("sim_teardown.py", "_end_late_stopped_run"),
     # #1259 (2026-10-30, rule T): the narrator's simulation-tool registrations, the finish tool's stop_event with them
     ("orchestrator.py", "_register_narrator_sim_tools"),
     # #1541 in #1259 (2026-10-30, rule T): the line reader's loop, from the nested _stdin_reader_line to

@@ -827,6 +827,13 @@ RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REF
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
 review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
 
+EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending)
+"""Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
+act) and :class:`StopStillPending` (a process stop is in progress). A broad ``except Exception`` around starting a
+run re-raises this set rather than reporting it as a failure. ``RUN_REFUSALS`` itself is unchanged. #1866 PR 3 adds
+``AdventureStillEnding`` (an adopted agent's deferred walk still pending), which that PR creates; it is not here
+yet."""
+
 
 __all__ = [
     # Base
@@ -892,6 +899,7 @@ __all__ = [
     "LLMRoutingConfigInvalid",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
+    "EXPECTED_RUN_STOPS",
     "InvalidAgentIdError",
     "AgentConfigContradiction",
     # Hardware

@@ -192,6 +192,16 @@ def _review_phase(
     return draft, review, revision_round, review.issues
 
 
+def _run_research_sim(**kwargs: Any) -> Any:
+    """The research run's simulation, inside :func:`~maxim.simulation.sim_teardown.unattended_run` (#1866 PR 1a):
+    research has no human to stop a run whose AUT never exits, whether ``api.research`` or the CLI started it."""
+    from maxim.simulation.orchestrator import start_simulation_mode
+    from maxim.simulation.sim_teardown import unattended_run
+
+    with unattended_run():
+        return start_simulation_mode(**kwargs)
+
+
 def start_research_mode(
     goal: str,
     campaign: str | None = None,
@@ -217,7 +227,6 @@ def start_research_mode(
     Returns:
         ResearchResult with protocol summary
     """
-    from maxim.simulation.orchestrator import start_simulation_mode
     from maxim.simulation.research_tools import ExperimentLog
     from maxim.simulation.research_agents import WriterAgent
 
@@ -258,7 +267,7 @@ def start_research_mode(
     # The orchestrator LLM is only used for non-campaign simulations.
     # Pass our experiment_log so the orchestrator's research tools write to
     # the same log the Writer/Reviewer will read from (D-0a fix).
-    sim_result = start_simulation_mode(
+    sim_result = _run_research_sim(
         goal=goal,  # campaign runs bypass the orchestrator LLM; a goal run is driven by it
         mode="research",
         max_turns=max_turns,

@@ -16,18 +16,27 @@ unchanged: each phase below is the tail's code verbatim, in the tail's order, re
 Under a process stop request (#1438 PR 1c, owner decisions D2 and D4), :func:`end_run` reorders and bounds the same
 phases instead: it signals the loops, saves an EARLY, partial report before any wait, waits within the tail's share of
 the stop's deadline, releases what the run held, saves the LATE report only if time is left, and skips the LLM
-roundup. With no stop request every step, order and wait is the one above.
+roundup. With no stop request every step and order is the one above.
+
+With no stop request the AUT and DM threads are joined until they exit (#1866 PR 1a;
+docs/plans/lease_restore_live_aut_approach.md §4), not for a fixed 5 s or 300 s, so nothing is released under a live
+loop. What still bounds that join: a stop request seen before a wait step or in a join slice (one bound for every
+remaining wait, :class:`_RunWait`), the caller's :func:`unattended_run` ceiling (the typed abort
+``aut_join_ceiling``), and a KeyboardInterrupt in a join slice (``cancel``, this run only).
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from maxim.simulation.report import run_provenance
 from maxim.simulation.sim_types import SimulationResult, build_basic_analysis as _build_basic_analysis
@@ -50,6 +59,37 @@ logger = logging.getLogger(__name__)
 _SIM_TAIL_SHARE = 0.35
 # The late report save starts only with more than this left (or more than the early save took, if longer).
 _LATE_SAVE_FLOOR_S = 0.5
+
+# Join-to-exit (#1866 PR 1a): an unbounded join waits in slices this long, so a stop request or a KeyboardInterrupt
+# is seen within one, and logs a WARNING each time this much more has passed with the thread still running.
+_JOIN_SLICE_S = 1.0
+_JOIN_WARN_EVERY_S = 300.0
+# The unattended ceiling's default: the adopted agent's old fixed join, long enough for a real session end.
+UNATTENDED_JOIN_CEILING_S = 300.0
+_UNATTENDED_CEILING: ContextVar[float | None] = ContextVar("maxim_sim_unattended_join_ceiling", default=None)
+
+
+@contextmanager
+def unattended_run(ceiling_s: float = UNATTENDED_JOIN_CEILING_S) -> Iterator[None]:
+    """Run a simulation with no human to stop it (#1866 PR 1a, owner decision Q1 (a), 2026-11-30).
+
+    A run's tail joins its AUT and DM threads until they exit; a human stops a wedged one (Ctrl+C, a console stop).
+    A library or batch caller has no human, so it wraps its run in this scope: a join still running after
+    ``ceiling_s`` stops, the run releases what it can with the AUT still live (the stop path's skip-and-log) and ends
+    as the typed abort ``aut_join_ceiling`` (exit 4). Read once per run on the run thread, so it scopes the run the
+    caller starts, nested ``/new`` runs included, and nothing in another thread. An adopted agent's run ignores it
+    until #1866 PR 3 (its lease would be left in campaign shape). Every sim call site is attended or wrapped:
+    ``tests/unit/test_join_to_exit_1866.py``'s census."""
+    token = _UNATTENDED_CEILING.set(float(ceiling_s))
+    try:
+        yield
+    finally:
+        _UNATTENDED_CEILING.reset(token)
+
+
+def unattended_ceiling() -> float | None:
+    """The :func:`unattended_run` ceiling in force in this context, in seconds (None: an attended run)."""
+    return _UNATTENDED_CEILING.get()
 
 
 @dataclass
@@ -106,9 +146,17 @@ class SimTail:
     orch_agent: Any = None
     # The narrator's SpawnSubSimulationTool, whose last sub-run the tail ends (None: the run built none).
     spawn_tool: Any = None
-    # The process stop request the tail ran under (None: no stop), snapshotted ONCE by end_run; the orchestrator's
-    # post-sim prompt and build_simulation_result read this snapshot, never the live request.
+    # The process stop request the tail ran under (None: no stop). end_run reads it at its entry, the wait steps
+    # before each step and in each join slice, and end_run again before the roundup and before returning (#1866 PR
+    # 1a, X1); the first one seen stays. The orchestrator's post-sim prompt and build_simulation_result read this,
+    # never the live request.
     stop: StopRequest | None = None
+    # The wait steps' bound provider (_RunWait), set by _wait_for_run; the join steps take it as a resource.
+    run_wait: Any = None
+    # The unattended_run() ceiling ended a join with its thread still alive: the run ends as aut_join_ceiling.
+    join_ceiling_hit: bool = False
+    # A KeyboardInterrupt in a join slice ended this run (cancel); end_run re-raises it after the release and save.
+    join_interrupted: bool = False
 
 
 def _sim_provenance(
@@ -133,17 +181,27 @@ def _sim_provenance(
     )
 
 
-def _resolve_finish_reason(orch_error: Any, finish_context: dict | None, operator_stop: threading.Event) -> str:
+def _resolve_finish_reason(
+    orch_error: Any,
+    finish_context: dict | None,
+    operator_stop: threading.Event,
+    *,
+    join_ceiling_hit: bool = False,
+    join_interrupted: bool = False,
+) -> str:
     """How the run ended, in priority order:
 
     0. the process was asked to stop (``yield_requested()``, #1438 PR 1b) -> ``yielded``, a typed abort that outranks
        the statuses the stop itself causes (an ``llm_wedged`` or an ``error`` from abandoned calls; owner decision
        2026-10-30);
     1. the orchestrator raised -> ``error``;
-    2. a ``finish_context`` status (the LLM's ``finish_simulation``, or a guard -- max turns, a stall, the
+    2. the tail's join was cut short (#1866 PR 1a): the :func:`unattended_run` ceiling -> ``aut_join_ceiling``, a
+       KeyboardInterrupt in a join slice -> ``cancel``. Above ``finish_context``, so a narrator that already called
+       ``finish_simulation`` cannot turn either into data (D22);
+    3. a ``finish_context`` status (the LLM's ``finish_simulation``, or a guard -- max turns, a stall, the
        AUT dying, planning liveness -- distinguished by ``initiated_by``);
-    3. a human stopped it (``operator_stop``: ``/cancel``, Ctrl+C) -> ``cancel``;
-    4. otherwise a runner finished or the loops exited -> ``completed``.
+    4. a human stopped it (``operator_stop``: ``/cancel``, Ctrl+C) -> ``cancel``;
+    5. otherwise a runner finished or the loops exited -> ``completed``.
 
     ``stop_event`` is deliberately not an input: a finished runner and the shutdown both set it, so it
     read every finished run as ``cancel`` (#1002).
@@ -152,6 +210,10 @@ def _resolve_finish_reason(orch_error: Any, finish_context: dict | None, operato
         return "yielded"
     if orch_error:
         return "error"
+    if join_ceiling_hit:
+        return "aut_join_ceiling"
+    if join_interrupted:
+        return "cancel"
     if finish_context and finish_context.get("status"):
         return finish_context["status"]
     if operator_stop.is_set():
@@ -159,11 +221,12 @@ def _resolve_finish_reason(orch_error: Any, finish_context: dict | None, operato
     return "completed"
 
 
-def shut_down_run(tail: SimTail) -> None:
+def shut_down_run(tail: SimTail) -> Deadline | None:
     """Signal every loop to stop, then wait for the AUT and DM threads, stop the LLM workers and shut the
-    orchestrator instance down (persisting its memory)."""
+    orchestrator instance down (persisting its memory). Returns the bound a stop seen during the waits, or a
+    KeyboardInterrupt in a join slice, fixed for the rest of them (None: the waits ran unbounded to the end)."""
     _signal_shutdown(tail)
-    _wait_for_run(tail, bound=None)
+    return _wait_for_run(tail, bound=None).bound
 
 
 def _signal_shutdown(tail: SimTail) -> None:
@@ -255,34 +318,134 @@ def join_stdin_reader(stdin_thread: Any, *, bound: Deadline | None, aut_running:
         stop_reader(stdin_thread, timeout_s=STOP_JOIN_S if bound is None else bound.cap(STOP_JOIN_S))
 
 
-def join_aut_thread(aut_thread: Any, adopted: Any, *, bound: Deadline | None, aut_running: bool) -> None:
-    """Wait for the AUT thread: 5 s, or 300 s for an adopted agent, capped by ``bound``. Its status line
-    ("Waiting for AUT to finish...") is the step's, printed by :func:`walk_steps`."""
+class _RunWait:
+    """The wait steps' bound for one run's tail (#1866 PR 1a; docs/plans/lease_restore_live_aut_approach.md §4, X1).
+
+    ``bound`` starts as the stopped tail's deadline share, or None. With none, :meth:`current` re-reads
+    ``current_stop()`` before each wait step and in each join slice: the first stop seen fixes ONE bound,
+    ``stop.deadline.share(_SIM_TAIL_SHARE)``, for every remaining wait, and is assigned to ``tail.stop``. A
+    KeyboardInterrupt in a join slice fixes ``Deadline.after(bio_integration.ABNORMAL_EXIT_CAP_S)`` instead, and never
+    makes a process stop (``request_stop()`` is process-wide, and nothing would clear it for the kernel's next run).
+    What it does not cut: a stop that arrives INSIDE a step already running unbounded (the orchestrator instance's
+    ``shutdown()``); the bound applies from the next step. Not part of :func:`walk_steps`, which stays stop-agnostic.
+
+    ``tail`` None: a walker with no SimTail (the setup-abort ledger, #1839 PR B) joins to exit, bounded only by a stop
+    seen, with no ceiling, and a KeyboardInterrupt propagates."""
+
+    def __init__(self, tail: SimTail | None, bound: Deadline | None) -> None:
+        self._tail = tail
+        self.bound = bound
+        # The unattended ceiling, read once, on the run thread (where the caller's unattended_run() scope is).
+        self._ceiling_s = unattended_ceiling() if tail is not None else None
+        if self._ceiling_s is not None and tail is not None and tail.adopted is not None:
+            logger.warning(
+                "unattended_run() ignored for an adopted agent until the deferred walk lands (#1866 PR 3): a ceiling "
+                "hit would leave its tool lease in campaign shape; joining to exit"
+            )
+            self._ceiling_s = None
+        self._ceiling: Deadline | None = None
+
+    def current(self) -> Deadline | None:
+        """The bound for the next wait: fixed by the first stop (or interrupt) seen, None until then."""
+        if self.bound is None:
+            stop = current_stop()
+            if stop is not None:
+                if self._tail is not None and self._tail.stop is None:
+                    self._tail.stop = stop
+                self.bound = stop.deadline.share(_SIM_TAIL_SHARE)
+        return self.bound
+
+    def join(self, thread: Any, what: str) -> None:
+        """Join ``thread`` until it exits: under a bound, once, up to it; otherwise in ``_JOIN_SLICE_S`` slices up to
+        the ceiling, re-reading the stop in each, with a WARNING every ``_JOIN_WARN_EVERY_S``."""
+        started = time.monotonic()
+        warned = 0
+        while True:
+            bound = self.current()
+            if bound is not None and not math.isinf(bound.at):
+                if self._join_once(thread, bound.cap(threading.TIMEOUT_MAX)):
+                    continue  # interrupted: join again, within the same bound
+                return
+            if self._ceiling_s is not None and self._ceiling is None:
+                self._ceiling = Deadline.after(self._ceiling_s)
+            ceiling = self._ceiling
+            if self._join_once(thread, _JOIN_SLICE_S if ceiling is None else ceiling.cap(_JOIN_SLICE_S)):
+                continue
+            if not thread.is_alive():
+                return
+            if ceiling is not None and ceiling.expired():
+                self._hit_ceiling(thread, what)
+                return
+            elapsed = time.monotonic() - started
+            if elapsed >= (warned + 1) * _JOIN_WARN_EVERY_S:
+                warned = int(elapsed // _JOIN_WARN_EVERY_S)
+                logger.warning(
+                    "%s %r still running after %d s; joining to exit (a stop request bounds it)",
+                    what,
+                    getattr(thread, "name", thread),
+                    elapsed,
+                )
+
+    def _join_once(self, thread: Any, timeout: float) -> bool:
+        """One join; True when a KeyboardInterrupt cut it, which ends THIS run as ``cancel`` (a notebook's
+        ``api.imagine`` has no ``cli_signals``) and bounds the rest of its walk."""
+        try:
+            thread.join(timeout=timeout)
+        except KeyboardInterrupt:
+            if self._tail is None:
+                raise
+            from maxim.runtime.bio_integration import ABNORMAL_EXIT_CAP_S
+            from maxim.simulation.orchestrator import _stop_by_operator
+
+            _stop_by_operator(self._tail.stop_event, self._tail.operator_stop)
+            self._tail.join_interrupted = True
+            if self.bound is None:
+                self.bound = Deadline.after(ABNORMAL_EXIT_CAP_S)
+            logger.warning(
+                "Interrupted while joining the run's threads: this run ends as cancel within %.0f s, after its release "
+                "and report save; no process stop is requested",
+                self.bound.remaining(),
+            )
+            return True
+        return False
+
+    def _hit_ceiling(self, thread: Any, what: str) -> None:
+        if self._tail is not None:
+            self._tail.join_ceiling_hit = True
+        logger.warning(
+            "%s %r still running at the unattended join ceiling (%.0f s): the run ends as aut_join_ceiling, and the "
+            "releases that act on the live AUT are skipped",
+            what,
+            getattr(thread, "name", thread),
+            self._ceiling_s,
+        )
+
+
+def join_aut_thread(aut_thread: Any, run_wait: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Join the AUT thread until it exits (#1866 PR 1a): the stop path's ``bound``, a stop seen mid-join, the
+    unattended ceiling or a KeyboardInterrupt cut it short (``run_wait``, the run's :class:`_RunWait`; None: a walker
+    with no SimTail). Its status line ("Waiting for AUT to finish...") is the step's, printed by :func:`walk_steps`."""
     from maxim.simulation.sim_logger import display_status
 
-    _adopted = adopted
     try:
-        # Adopted persistent agent: the loop's tail runs FULL consolidation
-        # (sleep replay + saves) which routinely exceeds 5s on a real history.
-        # Returning early would (a) restore the tool lease under a live loop
-        # and (b) let a second campaign's on_session_start race the first's
-        # on_session_end on the same MemoryHub. (Review fold: Executor #5.)
-        aut_join_s = 5.0 if _adopted is None else 300.0
-        aut_thread.join(timeout=aut_join_s if bound is None else bound.cap(aut_join_s))
+        # The old fixed join (5 s, 300 s for an adopted agent) returned under a live loop, and the release then
+        # restored the lease and decayed imagination beside it (#1866 §2).
+        (run_wait if run_wait is not None else _RunWait(None, bound)).join(aut_thread, "AUT thread")
         if aut_thread.is_alive():
             display_status("AUT thread did not stop in time (continuing anyway)")
     except Exception as e:
         logger.warning("Error joining AUT thread during shutdown: %s", e, exc_info=True)
 
 
-def join_dm_thread(dm_thread: Any, dm_error: Any, *, bound: Deadline | None, aut_running: bool) -> None:
-    """Wait for the DM campaign thread if it was started, then log its failure if it had one."""
+def join_dm_thread(dm_thread: Any, dm_error: Any, run_wait: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Join the DM campaign thread, if it was started, until it exits (a registry writer too, #1866 F4; cut short as
+    :func:`join_aut_thread`'s join is), then log its failure if it had one."""
     _dm_thread = dm_thread
     _dm_error = dm_error
     # Wait for DM campaign thread if it was started
     if _dm_thread is not None and _dm_thread.is_alive():
         try:
-            _dm_thread.join(timeout=5.0 if bound is None else bound.cap(5.0))
+            (run_wait if run_wait is not None else _RunWait(None, bound)).join(_dm_thread, "DM campaign thread")
         except Exception as e:
             logger.debug("Failed to join the DM campaign thread: %s", e)
     if _dm_error:
@@ -512,8 +675,8 @@ _STEP_STATUS: dict[str, str] = {
 _TAIL_RESOURCES: dict[str, Callable[[SimTail], list[tuple[Any, ...]]]] = {
     JOIN_STDIN_READER: lambda t: [(t.stdin_thread,)],
     TEAR_DOWN_SUB_SIMULATION: lambda t: [(t.spawn_tool,)],
-    JOIN_AUT_THREAD: lambda t: [(t.aut_thread, t.adopted)],
-    JOIN_DM_THREAD: lambda t: [(t.dm_thread, t.dm_error)],
+    JOIN_AUT_THREAD: lambda t: [(t.aut_thread, t.run_wait)],
+    JOIN_DM_THREAD: lambda t: [(t.dm_thread, t.dm_error, t.run_wait)],
     STOP_LLM_WORKER: lambda t: [(t.aut_llm_worker,), (t.orch_llm_worker,)],
     SHUT_DOWN_ORCH_INSTANCE: lambda t: [(t.orch_instance,)],
     STOP_PLAN_THREADS: lambda t: [(t.aut_agent,), (t.orch_agent,)],
@@ -551,22 +714,33 @@ def walk_steps(
                 log_swallowed_exception(site=f"sim_teardown.py:walk_steps:{step}")
 
 
-def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> None:
+def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> _RunWait:
     """Wait for the stdin reader, the AUT and DM threads, stop the LLM workers, shut the orchestrator instance down and
     stop both agents' plan writers: the wait steps of :data:`TEARDOWN_STEPS`, in order. ``bound`` (a stopped sim's
-    tail deadline) caps every wait; None: today's waits."""
-    walk_steps(_WAIT_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=bound, aut_running=False)
+    tail deadline) caps every wait; None: the threads are joined to exit, and the stop is re-read before each step
+    (#1866 PR 1a, X1), so one seen fixes the bound for every step after it. Returns the run's :class:`_RunWait`, whose
+    ``bound`` is the one the waits ended under."""
+    tail.run_wait = wait = _RunWait(tail, bound)
+    for step in _WAIT_STEPS:
+        walk_steps((step,), lambda s: _TAIL_RESOURCES[s](tail), bound=wait.current(), aut_running=False)
+    return wait
 
 
-def release_run_resources(tail: SimTail, *, aut_running: bool = False) -> None:
+def _writers_alive(tail: SimTail) -> bool:
+    """Whether a registry writer of the run (its AUT thread, its DM thread, #1866 F4) is still running."""
+    return any(t is not None and t.is_alive() for t in (tail.aut_thread, tail.dm_thread))
+
+
+def release_run_resources(tail: SimTail) -> None:
     """Restore an adopted agent's tools and pain bus, clean the sandbox up, end imagination's session and stop sim
     logging: the release steps of :data:`TEARDOWN_STEPS`, in order.
 
-    ``aut_running`` (a stopped tail whose bounded AUT join expired, #1438 PR 1c; owner decision 2026-10-30): the AUT
-    loop is still ending its session, so the steps that act on its live state -- the lease restore, the DN pain-bridge
-    unsubscribe and imagination's tag/decay/clear -- are skipped and logged by name. The process is stopping; the
-    sandbox cleanup and sim logging still run."""
-    walk_steps(_RELEASE_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=None, aut_running=aut_running)
+    The AUT loop may still run (#1438 PR 1c, owner decision 2026-10-30; #1866 PR 1a): a stopped tail whose bounded
+    join expired, a stop seen mid-join, the unattended ceiling. Read from the threads themselves, on every path (the
+    old normal path passed False whatever they said): while one runs, the steps that act on its live state -- the
+    lease restore, the DN pain-bridge unsubscribe and imagination's tag/decay/clear -- are skipped and logged by name;
+    the sandbox cleanup and sim logging still run."""
+    walk_steps(_RELEASE_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=None, aut_running=_writers_alive(tail))
 
 
 def save_run_report(
@@ -609,7 +783,13 @@ def save_run_report(
 
     duration = time.time() - start_time
     llm_finish = bridge.finish_context if bridge.finish_context else None
-    finish_reason = _resolve_finish_reason(orch_error, llm_finish, operator_stop)
+    finish_reason = _resolve_finish_reason(
+        orch_error,
+        llm_finish,
+        operator_stop,
+        join_ceiling_hit=tail.join_ceiling_hit,
+        join_interrupted=tail.join_interrupted,
+    )
 
     if llm_finish:
         logger.info(
@@ -717,6 +897,8 @@ def save_run_report(
         # duplicates the whole memory per campaign and creates a stale
         # second source a later --resume-session load would clobber from.
         display_status("Persistent agent — state saved to its own home (no session AUT snapshot)")
+    elif _outlived_the_ceiling(tail):
+        logger.warning("AUT state snapshot skipped: the AUT thread outlived the unattended join ceiling")
     else:
         if aut_hippocampus is not None or aut_nac is not None:
             aut_mem = len(aut_hippocampus) if aut_hippocampus else 0
@@ -737,10 +919,19 @@ def save_run_report(
     return report, report_dir, duration, finish_reason
 
 
+def _outlived_the_ceiling(tail: SimTail) -> bool:
+    """The unattended ceiling ended the join with a writer still running (#1866 PR 1a): read none of its live state."""
+    return tail.join_ceiling_hit and _writers_alive(tail)
+
+
 def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str) -> None:
-    """Snapshot the AUT's stores into the session directory, for ``--resume-sim`` and ``/new`` to read back."""
+    """Snapshot the AUT's stores into the session directory, for ``--resume-sim`` and ``/new`` to read back. Not while
+    an AUT that outlived the unattended ceiling still runs (#1866 PR 1a)."""
     from maxim.simulation.report import save_aut_state
 
+    if _outlived_the_ceiling(tail):
+        logger.warning("AUT state snapshot skipped: the AUT thread outlived the unattended join ceiling")
+        return
     hub = tail.aut_memory_hub
     save_aut_state(
         hippocampus=tail.aut_hippocampus,
@@ -808,16 +999,66 @@ def emit_requested_report(report: Any) -> None:
 
 def end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     """The run's end, before the post-sim prompt: shut down, release, save the report, then the roundup. Returns
-    ``(report, report_dir, duration, finish_reason)``. Under a process stop request: :func:`_end_stopped_run`. A
-    phase added here is added there too, or the stop path's omission is stated in its docstring."""
+    ``(report, report_dir, duration, finish_reason)``. Under a process stop request: :func:`_end_stopped_run`; a stop
+    or a KeyboardInterrupt seen during the waits: :func:`_end_late_stopped_run`. A phase added here is added there
+    too, or the stop path's omission is stated in its docstring.
+
+    A KeyboardInterrupt caught in a join slice (#1866 PR 1a) is re-raised here, after the release and the save, so the
+    run is ended and recorded (``cancel``) before the interrupt reaches the caller."""
+    ended = _end_run(tail)
+    if tail.join_interrupted:
+        raise KeyboardInterrupt
+    return ended
+
+
+def _end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     tail.stop = current_stop()
     if tail.stop is not None:
         return _end_stopped_run(tail, tail.stop)
-    shut_down_run(tail)
+    late_bound = shut_down_run(tail)
     release_run_resources(tail)
+    if late_bound is not None:
+        return _end_late_stopped_run(tail, late_bound)
     report, report_dir, duration, finish_reason = save_run_report(tail)
-    run_roundup(tail, report, report_dir)
+    # Re-read before the roundup's LLM call and again before the post-sim /new prompt, which reads tail.stop (X1).
+    if _reread_stop(tail) is None:
+        run_roundup(tail, report, report_dir)
+    else:
+        logger.warning("LLM roundup skipped: a process stop is requested (%s)", tail.stop.reason)
+    _reread_stop(tail)
     return report, report_dir, duration, finish_reason
+
+
+def _reread_stop(tail: SimTail) -> StopRequest | None:
+    """``tail.stop``, from the live request if none was seen yet (#1866 PR 1a, X1)."""
+    if tail.stop is None:
+        tail.stop = current_stop()
+    return tail.stop
+
+
+def _end_late_stopped_run(tail: SimTail, bound: Deadline) -> tuple[Any, str, float, str]:
+    """The stopped tail after its waits (#1866 PR 1a, X1): a stop seen before a wait step or in a join slice, or a
+    KeyboardInterrupt in a join slice, fixed ``bound`` for the waits after it. The release already ran with real
+    liveness; this is the ONE report save, ``stop_stage: "late"`` (``"interrupted"`` for an interrupt with no stop),
+    with provenance bounded by ``bound``. It runs even when the bound is spent: no early report exists, as in
+    :func:`_end_stopped_run` when its early save failed. No roundup, no second ``_signal_shutdown`` and no second walk
+    of the waits (a second orchestrator ``shutdown()`` would redo its saves)."""
+    provenance = _sim_provenance(
+        tail.start_provenance,
+        tail.orch_llm_worker,
+        tail.aut_llm_worker,
+        tail.resume_record,
+        tail.adopted,
+        tail.goal,
+        deadline=bound,
+    )
+    stage = "late" if tail.stop is not None else "interrupted"
+    saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage})
+    if tail.stop is not None:
+        logger.warning("LLM roundup skipped: a process stop is requested (%s)", tail.stop.reason)
+    else:
+        logger.warning("LLM roundup skipped: the run was interrupted while joining its threads")
+    return saved
 
 
 def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float, str]:
@@ -849,7 +1090,7 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
         logger.error("Stopped sim: the early report save failed; continuing to the waits and the release: %s", e)
     early_s = time.monotonic() - started
     _wait_for_run(tail, bound=bound)
-    release_run_resources(tail, aut_running=tail.aut_thread.is_alive())
+    release_run_resources(tail)
     if saved is None or bound.remaining() > max(_LATE_SAVE_FLOOR_S, early_s):
         try:
             saved = save_run_report(tail, provenance={**provenance, "stop_stage": "late"})
@@ -947,8 +1188,9 @@ def build_simulation_result(
 
     # Subsystem snapshot
     _snapshot: dict[str, Any] = {}
-    # A stopped tail whose AUT thread is still ending reads none of its live state (the snapshot, the basic analysis).
-    aut_running = tail.stop is not None and tail.aut_thread.is_alive()
+    # A stopped tail whose AUT thread is still ending, or one the unattended ceiling cut (#1866 PR 1a), reads none of
+    # its live state (the snapshot, the basic analysis).
+    aut_running = (tail.stop is not None or tail.join_ceiling_hit) and tail.aut_thread.is_alive()
     if aut_running:
         logger.warning("Subsystem snapshot and analysis skipped: the AUT thread outlived the stopped tail")
     elif aut_introspector is not None:

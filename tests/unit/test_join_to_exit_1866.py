@@ -179,7 +179,6 @@ def live_aut(live: Any) -> Any:
 # ── Row 1: an unstopped run joins until its AUT exits ──────────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: the normal path joins 5 s / 300 s, then releases")
 @pytest.mark.parametrize("adopted", [False, True], ids=["throwaway", "adopted"])
 def test_an_unstopped_run_joins_its_aut_until_exit(run: Any, adopted: bool) -> None:
     """Longer than either old bound (5 s throwaway, 300 s adopted): the release steps run only after the exit."""
@@ -194,7 +193,6 @@ def test_an_unstopped_run_joins_its_aut_until_exit(run: Any, adopted: bool) -> N
     assert tail.stop is None and "analyze_simulation" in _names(run.events)
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no join-to-exit WARNING")
 def test_a_long_join_warns_every_interval(
     run: Any, live: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -229,7 +227,6 @@ def test_a_loop_blocked_at_a_tick_leaves_the_join_once_stop_event_is_set(run: An
 # ── Row 2 (X1): a stop that arrives mid-join bounds every remaining wait, once ───────────────────────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: a mid-join stop is never seen by the tail")
 def test_a_mid_join_stop_bounds_shut_down_orch_instance(run: Any) -> None:
     seen: dict[str, float] = {}
     tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 4.0, seen)))
@@ -239,7 +236,6 @@ def test_a_mid_join_stop_bounds_shut_down_orch_instance(run: Any) -> None:
     assert kwargs["deadline"].at <= seen["at"] + 0.35 * 4.0 + 0.05
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: a mid-join stop is never seen by the tail")
 def test_a_mid_join_stop_walks_each_wait_once(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     import maxim.simulation.sim_teardown as teardown
 
@@ -264,7 +260,6 @@ def test_a_mid_join_stop_walks_each_wait_once(run: Any, monkeypatch: pytest.Monk
     assert "analyze_simulation" not in _names(run.events)
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: the waits after a mid-join stop are unbounded")
 def test_a_mid_join_stop_ends_the_tail_within_one_share_from_the_step_it_is_seen(run: Any) -> None:
     run.unbounded_shutdown_s = 3.0  # an unbounded orchestrator shutdown would outlast the share
     seen: dict[str, float] = {}
@@ -273,7 +268,6 @@ def test_a_mid_join_stop_ends_the_tail_within_one_share_from_the_step_it_is_seen
     assert time.monotonic() - seen["at"] <= 0.35 * 2.0 + 0.5
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: tail.stop is read once, at end_run's entry")
 def test_a_mid_join_stop_sets_tail_stop(run: Any) -> None:
     seen: dict[str, float] = {}
     tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 4.0, seen)))
@@ -282,7 +276,6 @@ def test_a_mid_join_stop_sets_tail_stop(run: Any) -> None:
     assert _names(run.events).count("lease_restore") == 0, "the lease was restored beside the live AUT"
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: end_run never re-reads the stop")
 @pytest.mark.parametrize("arrives_in", ["save_report", "analyze_simulation"])
 def test_a_stop_after_the_waits_skips_the_roundup_and_the_new_prompt(
     run: Any, monkeypatch: pytest.MonkeyPatch, arrives_in: str
@@ -304,7 +297,6 @@ def test_a_stop_after_the_waits_skips_the_roundup_and_the_new_prompt(
         assert "analyze_simulation" not in _names(run.events), "the roundup made an LLM call under the stop"
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no late save after a mid-join stop")
 def test_the_late_save_runs_with_a_spent_bound(run: Any) -> None:
     seen: dict[str, float] = {}
     tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 0.0, seen)))
@@ -317,7 +309,6 @@ def test_the_late_save_runs_with_a_spent_bound(run: Any) -> None:
 # ── The unattended ceiling (Y1, Y2) ──────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() ceiling")
 def test_a_ceiling_hit_ends_aut_join_ceiling_with_exit_4(run: Any, live_aut: Any) -> None:
     import maxim.simulation.sim_teardown as teardown
     from maxim.simulation.sim_types import is_simulation_run_failure, simulation_exit_code
@@ -334,7 +325,6 @@ def test_a_ceiling_hit_ends_aut_join_ceiling_with_exit_4(run: Any, live_aut: Any
     assert tail.stop is None and current_stop() is None, "a ceiling is no process stop"
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no aut_join_ceiling tier")
 def test_a_ceiling_hit_outranks_finish_context(run: Any, live_aut: Any) -> None:
     import maxim.simulation.sim_teardown as teardown
 
@@ -350,7 +340,6 @@ def test_a_ceiling_hit_outranks_finish_context(run: Any, live_aut: Any) -> None:
     assert resolve(None, done, stopped) == "completed"
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() ceiling")
 def test_a_ceiling_hit_reads_no_live_aut_state(run: Any, live_aut: Any) -> None:
     import maxim.simulation.sim_teardown as teardown
 
@@ -365,7 +354,6 @@ def test_a_ceiling_hit_reads_no_live_aut_state(run: Any, live_aut: Any) -> None:
     assert result.subsystem_snapshot == {} and result.campaign_analysis == {}
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() scope")
 def test_unattended_run_is_ignored_for_an_adopted_agent_before_pr3(run: Any, caplog: pytest.LogCaptureFixture) -> None:
     """Until PR 3's deferred walk, a ceiling hit on an adopted agent would skip its lease restore with nothing left
     to run it, leaving the persistent registry in campaign shape: the adopted run joins to exit, and says so."""
@@ -385,7 +373,6 @@ def test_unattended_run_is_ignored_for_an_adopted_agent_before_pr3(run: Any, cap
 # ── A KeyboardInterrupt in a join slice is run-local ──────────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: an interrupt in the join skips the release and save")
 @pytest.mark.parametrize("finish_context", [None, {"status": "completed", "reason": "done"}], ids=["bare", "narrated"])
 def test_a_keyboard_interrupt_in_a_join_slice_is_run_local(run: Any, finish_context: dict | None) -> None:
     """The notebook case (``api.imagine`` with no ``cli_signals``): the run ends as ``cancel`` whatever the narrator
@@ -500,7 +487,6 @@ def _text_lines(source: str) -> set[int]:
     return lines
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended site is wrapped yet")
 def test_every_sim_call_site_is_attended_or_wrapped() -> None:
     """The static half, derived from a grep of ``src/``: every ``start_simulation_mode(``, ``start_research_mode(``,
     ``= start_simulation_mode`` and ``sim_runner(`` is a classified site, and a wrapped one is lexically inside
@@ -641,7 +627,6 @@ def _drive_benchmark(tmp_path: Path, spy: list[Any]) -> None:
     BenchmarkRunner(models=["m1866"], suite_path="scenarios/benchmarks/quick_check.yaml").run()
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no unattended_run() scope")
 @pytest.mark.parametrize(
     "drive",
     [
@@ -678,7 +663,6 @@ def _expected_run_stop_members() -> list[type[BaseException]]:
     return [*RUN_REFUSALS, StopStillPending]
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: no EXPECTED_RUN_STOPS")
 def test_expected_run_stops_is_run_refusals_and_stop_still_pending() -> None:
     """``AdventureStillEnding`` joins it in PR 3, which creates the type (§5, §11)."""
     from maxim.exceptions import EXPECTED_RUN_STOPS, RUN_REFUSALS, StopStillPending
@@ -687,7 +671,6 @@ def test_expected_run_stops_is_run_refusals_and_stop_still_pending() -> None:
     assert StopStillPending not in RUN_REFUSALS, "RUN_REFUSALS is unchanged: SECURITY ∪ CONFIG"
 
 
-@pytest.mark.xfail(strict=True, reason="#1866 PR 1a red gate: the campaign branch prints StopStillPending")
 @pytest.mark.parametrize("stop", _expected_run_stop_members(), ids=lambda c: c.__name__)
 def test_the_campaign_branch_reraises_expected_run_stops(
     stop: type[BaseException],

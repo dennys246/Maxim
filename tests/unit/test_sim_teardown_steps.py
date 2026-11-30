@@ -77,8 +77,10 @@ def test_the_run_end_performs_exactly_the_table_in_order(monkeypatch: pytest.Mon
 
     tail, calls = _recording_tail(monkeypatch)
     bound = Deadline.after(5.0) if stopped else None
+    # #1866 PR 1a: the release reads the AUT's liveness itself, on both paths.
+    tail.aut_thread = SimpleNamespace(is_alive=lambda: stopped)
     teardown._wait_for_run(tail, bound=bound)
-    teardown.release_run_resources(tail, aut_running=stopped)
+    teardown.release_run_resources(tail)
     steps = [c for c in calls if c[0] != "status"]
     performed = [step for i, (step, _, _) in enumerate(steps) if i == 0 or steps[i - 1][0] != step]
     assert performed == list(teardown.TEARDOWN_STEPS)
@@ -308,7 +310,7 @@ def test_a_failing_report_save_still_leaves_the_cancellation_cleared(
 
 def test_the_release_keeps_a_pending_stops_cancellation(_cancelled: Any) -> None:
     request_stop("test", Deadline.after(5.0))
-    _cancelled.teardown.release_run_resources(_cancelled.tail, aut_running=True)
+    _cancelled.teardown.release_run_resources(_cancelled.tail)
     assert _cancelled.cancellation.is_shutdown_requested(), "the reset re-armed the backends under a process stop"
 
 

@@ -799,8 +799,10 @@ def test_with_no_stop_the_tail_keeps_todays_order_and_roundup(_tail_run: Any) ->
     names = _names(_tail_run.events)
     assert names.index("aut_join") < names.index("build_report") < names.index("save_report"), names
     assert "analyze_simulation" in names, names
+    # #1866 PR 1a: the AUT is joined until it exits, in 1 s slices (the stand-in has exited after one), not for a
+    # fixed 300 s: tests/unit/test_join_to_exit_1866.py pins the join itself.
     [join_timeout] = [arg for name, arg in _tail_run.events if name == "aut_join"]
-    assert join_timeout == 300.0, "an adopted agent's full consolidation lost its 300 s join"
+    assert join_timeout == 1.0, "the join is no longer a 1 s slice of a join to exit"
     [kwargs] = [arg for name, arg in _tail_run.events if name == "orch_shutdown"]
     assert kwargs == {}, "with no stop the orchestrator instance's shutdown is called as today"
 
