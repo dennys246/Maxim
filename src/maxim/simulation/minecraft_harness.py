@@ -475,7 +475,7 @@ def run_minecraft_aut(
         try:
             agent.stop_plan_threads()
         except Exception:
-            logger.warning("plan writers did not stop for %s", aut.agent_id, exc_info=True)
+            logger.warning("the Minecraft AUT's plan writers did not stop", exc_info=True)
 
 
 def smoke_verdict(aut: MinecraftAut, pump: "MinecraftSyncPump | None" = None) -> dict[str, Any]:
