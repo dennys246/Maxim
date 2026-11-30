@@ -24,6 +24,7 @@ from maxim.exceptions import (
     DeviceIdentityMismatch,
     DeviceIdentityUnreported,
     DeviceIdentityUnverified,
+    DeviceMediaUnavailable,
     DeviceUnreachable,
     InvalidConfigError,
     RobotsConfigError,
@@ -108,6 +109,7 @@ def sdk(monkeypatch):
     monkeypatch.setattr(reachy_probe, "installed_sdk_version", lambda: (1, 8))
     monkeypatch.setattr(reachy_probe, "tcp_connect_error", lambda *_a, **_k: None)
     monkeypatch.setattr(maxim_http, "configured_proxies", lambda: [])
+    monkeypatch.setattr(maxim_http, "sdk_client_proxies", lambda ws_url, http_url: maxim_http.ClientProxies())
     monkeypatch.setattr(ReachyMiniController, "_probe_state_shape", lambda self: None)
     # every TCP check above reads open, so the pre-tunnel check (E6) is told the port is free unless a test says so
     monkeypatch.setattr(ReachyMiniController, "_tunnel_port_taken", staticmethod(lambda: False))
@@ -177,14 +179,25 @@ def test_an_unreachable_pinned_robot_raises_rather_than_returning_false(sdk, mon
         _connect(sdk, _pinned(), _mini(_rest()))
 
 
-def test_a_configured_proxy_refuses_before_anything_is_dialled(sdk, monkeypatch):
-    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: ["HTTPS_PROXY"])
-    probed: list[str] = []
-    monkeypatch.setattr(reachy_probe, "probe_daemon", lambda *a, **k: probed.append(a[0]))
-    with pytest.raises(DeviceConfigRefused, match="HTTPS_PROXY"):
+def test_a_proxy_the_sdk_would_use_refuses_before_any_sdk_handle_exists(sdk, monkeypatch):
+    """1b-ii §4.2: asked per URL, after the probe; NO_PROXY covering the robot is honoured (next test)."""
+    monkeypatch.setattr(
+        maxim_http,
+        "sdk_client_proxies",
+        lambda ws_url, http_url: maxim_http.ClientProxies(proxied=("requests -> http://p:3128",)),
+    )
+    with pytest.raises(DeviceConfigRefused, match=f"NO_PROXY={ROBOT_IP}"):
         _connect(sdk, _pinned(), _mini(_rest()))
-    assert probed == []
     sdk.mod.ReachyMini.assert_not_called()
+
+
+def test_a_proxy_exempted_by_no_proxy_connects_but_without_media(sdk, monkeypatch, caplog):
+    """The control path is direct, so the connect goes on; media needs NO proxy configured at all (R4-2)."""
+    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: ["HTTPS_PROXY"])
+    with caplog.at_level(logging.WARNING, logger="maxim.hardware.reachy.controller"):
+        assert _connect(sdk, _pinned(), _mini(_rest())) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
+    assert any("a proxy is configured" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "169.254.1.2", "0.0.0.0", "224.0.0.251"])
@@ -288,26 +301,61 @@ def test_verified_identity_is_reset_by_disconnect_and_by_the_next_connect(sdk):
     assert ctl.verified_identity() == DevicePin.UNPINNED
 
 
-# ─── the strict 1b-i media rule ───
+# ─── the media rule (1b-ii: wlan_ip re-probe, E4, proxies) ───
 
 
-@pytest.mark.parametrize("wlan_ip", ["10.42.0.99", None])
-def test_media_is_forced_off_unless_the_media_target_is_the_verified_robot(sdk, caplog, wlan_ip):
-    sdk.rest = [_rest(wlan_ip=wlan_ip)]
+def test_a_differing_wlan_ip_that_re_probes_as_the_pin_keeps_the_media(sdk):
+    """1b-ii §4.3 step 1: wired, Tailscale or a second interface: REST at wlan_ip reports the same pin."""
+    sdk.rest = [_rest(wlan_ip="10.42.0.99")]
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _mini(_rest(wlan_ip="10.42.0.99"))) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "default"
+    assert sdk.rest_reads == 2  # step 1 at the dialled literal, then the re-probe at wlan_ip
+
+
+@pytest.mark.parametrize(
+    "rest_at_wlan_ip",
+    [_rest(wlan_ip="10.42.0.99", hardware_id=OTHER), _rest(wlan_ip="10.42.0.99", simulation_enabled=True), None],
+)
+def test_a_wlan_ip_that_does_not_verify_forces_media_off(sdk, caplog, rest_at_wlan_ip):
+    sdk.rest = [_rest(wlan_ip="10.42.0.99"), rest_at_wlan_ip]
     ctl = _pinned()
     with caplog.at_level(logging.WARNING, logger="maxim.hardware.reachy.controller"):
-        assert _connect(sdk, ctl, _mini(_rest(wlan_ip=wlan_ip))) is True
+        assert _connect(sdk, ctl, _mini(_rest(wlan_ip="10.42.0.99"))) is True
     assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
     assert ctl._media_backend == "default"  # per connect only (E2): the configured backend is never rewritten
     assert any("daemon-wide" in r.getMessage() for r in caplog.records)
 
 
-def test_a_pinned_tunnel_dials_its_local_end_in_network_mode_without_media(sdk, monkeypatch):
+def test_no_wlan_ip_forces_media_off_without_probing_anything(sdk, monkeypatch, caplog):
+    """E4: signalling would go to THIS host's :8443; and there is no address to re-probe (never a lookup of "None")."""
+    targets: list[str] = []
+    real = reachy_probe.probe_daemon
+
+    def spy(target, **kw):
+        targets.append(target)
+        return real(target, **kw)
+
+    monkeypatch.setattr(reachy_probe, "probe_daemon", spy)
+    sdk.rest = [_rest(wlan_ip=None)]
+    with caplog.at_level(logging.WARNING, logger="maxim.hardware.reachy.controller"):
+        assert _connect(sdk, _pinned(), _mini(_rest(wlan_ip=None))) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
+    assert targets == [ROBOT_IP]
+    assert any("reports no wlan_ip" in r.getMessage() for r in caplog.records)  # the reason, not "'None' is not IPv4"
+
+
+def test_a_pinned_tunnel_keeps_media_only_when_its_wlan_ip_verifies(sdk, monkeypatch):
+    """The tunnel carries :8000 only; WebRTC goes to wlan_ip directly, so wlan_ip must re-probe as the pin."""
     monkeypatch.setattr(ReachyMiniController, "_start_ssh_tunnel", lambda self, timeout=10.0: True)
     ctl = _pinned(tunnel=True)
     assert _connect(sdk, ctl, _mini(_rest())) is True
     kwargs = sdk.mod.ReachyMini.call_args.kwargs
-    assert (kwargs["host"], kwargs["connection_mode"], kwargs["media_backend"]) == ("127.0.0.1", "network", "no_media")
+    assert (kwargs["host"], kwargs["connection_mode"], kwargs["media_backend"]) == ("127.0.0.1", "network", "default")
+    sdk.rest, sdk.rest_reads = [_rest(), _rest(hardware_id=OTHER)], 0
+    ctl2 = _pinned(tunnel=True)
+    assert _connect(sdk, ctl2, _mini(_rest())) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
 
 
 def _proof(monkeypatch, local_id):
@@ -324,10 +372,12 @@ def _proof(monkeypatch, local_id):
 
 @pytest.mark.parametrize("local_id", [None, OTHER, PermissionError("iterdir")])
 def test_an_unproven_localhost_only_entry_is_a_manual_tunnel(sdk, monkeypatch, local_id):
-    """G2: the label proves nothing. Without the onboard proof: network mode to 127.0.0.1, no media, no local DoA."""
+    """G2: the label proves nothing. Without the onboard proof: network mode to 127.0.0.1, no local DoA; media only
+    through a verified wlan_ip (none here: E4)."""
     _proof(monkeypatch, local_id)
+    sdk.rest = [_rest(wlan_ip=None)]
     ctl = _pinned(host=None, connection_mode="localhost_only")
-    assert _connect(sdk, ctl, _mini(_rest())) is True
+    assert _connect(sdk, ctl, _mini(_rest(wlan_ip=None))) is True
     kwargs = sdk.mod.ReachyMini.call_args.kwargs
     assert (kwargs["host"], kwargs["connection_mode"], kwargs["media_backend"]) == ("127.0.0.1", "network", "no_media")
     assert ctl._is_onboard() is False and ctl._link_is_tunnelled() is True
@@ -692,13 +742,19 @@ def test_doctor_fails_a_pinned_entry_whose_daemon_is_another_robot(monkeypatch):
     from maxim.doctor import checks
     from maxim.hardware.config import RobotConfig
 
-    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: [])
+    monkeypatch.setattr(maxim_http, "sdk_client_proxies", lambda ws_url, http_url: maxim_http.ClientProxies())
+    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: [])  # the media note reads it (DAW1)
     bot = RobotConfig("bot", "reachy_mini", config={"host": ROBOT_IP}, hardware_id=DevicePin(PIN))
     row = checks._pinned_robot_row("robot:bot", bot, _outcome(hardware_id=OTHER))
     assert row is not None and row.status == "fail" and row.fix == DeviceIdentityError.fix_hint
     assert checks._pinned_robot_row("robot:bot", bot, _outcome()) is None
-    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: ["HTTPS_PROXY"])
-    assert checks._pinned_robot_row("robot:bot", bot, _outcome()).status == "fail"
+    monkeypatch.setattr(
+        maxim_http,
+        "sdk_client_proxies",
+        lambda ws_url, http_url: maxim_http.ClientProxies(proxied=("requests -> http://p:3128",)),
+    )
+    proxied = checks._pinned_robot_row("robot:bot", bot, _outcome())
+    assert proxied.status == "fail" and f"NO_PROXY={ROBOT_IP}" in proxied.message
 
 
 def test_the_bulk_connect_passes_each_entrys_pin():
@@ -1206,11 +1262,292 @@ def test_register_builtin_types_keeps_a_type_already_registered():
         RobotRegistry.reset_instance()
 
 
-def test_doctor_reports_the_proxy_first_like_the_run(monkeypatch):
-    """D2E5: one doctor pass names the cause the run hits first."""
+def test_doctor_checks_the_proxy_after_the_probe_like_the_run(monkeypatch):
+    """1b-ii: the proxy rule needs the probed address, so a transport failure is reported first, as the run does."""
     from maxim.hardware.config import RobotConfig
 
-    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: ["HTTPS_PROXY"])
+    monkeypatch.setattr(
+        maxim_http,
+        "sdk_client_proxies",
+        lambda ws_url, http_url: maxim_http.ClientProxies(proxied=("requests -> http://p:3128",)),
+    )
     pinned = RobotConfig("bot", "reachy_mini", config={"host": ROBOT_IP}, hardware_id=DevicePin(PIN))
-    row = _doctor_row(monkeypatch, pinned, _outcome(state="starting"))
-    assert row.status == "fail" and "HTTPS_PROXY" in row.message
+    assert "journalctl" in _doctor_row(monkeypatch, pinned, _outcome(state="starting")).fix
+    assert "NO_PROXY" in _doctor_row(monkeypatch, pinned, _outcome()).message
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PR 1b-ii: the relaxations (E2's re-acquire, D16, the per-library proxy resolvers)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class _Acquire:
+    """``maxim_http.fetch_url`` for ``POST /api/media/acquire``; every other URL is unexpected."""
+
+    def __init__(self, status: int | BaseException = 200) -> None:
+        self.status = status
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, url, **kw):
+        assert url.endswith("/api/media/acquire"), url
+        self.calls.append((url, kw))
+        if isinstance(self.status, BaseException):
+            raise self.status
+        if not 200 <= self.status < 300:  # the real fetch_url raises on a non-2xx (review E5)
+            error = maxim_http.HTTPServerError if self.status >= 500 else maxim_http.HTTPClientError
+            raise error("_external", status=self.status, message=f"HTTP {self.status}")
+        return MagicMock(status=self.status)
+
+
+def test_e2_a_carried_release_is_reacquired_over_rest_before_a_media_connect(sdk, monkeypatch):
+    acquire = _Acquire(200)
+    monkeypatch.setattr(maxim_http, "fetch_url", acquire)
+    sdk.rest = [_rest(media_released=True)]
+    ctl = _pinned()
+    ctl._media_released_by_connect = True  # carried from an earlier connect whose re-acquire never landed
+    assert _connect(sdk, ctl, _mini(_rest())) is True
+    url, kw = acquire.calls[0]
+    assert url == f"http://{ROBOT_IP}:8000/api/media/acquire"
+    assert kw["method"] == "POST" and kw["strict"] is True and kw["address_policy"] == "private"
+    assert ctl._media_released_by_connect is False
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "default"
+
+
+def test_e2_a_failed_reacquire_keeps_the_ownership_and_takes_no_media(sdk, monkeypatch):
+    monkeypatch.setattr(maxim_http, "fetch_url", _Acquire(503))
+    ctl = _pinned()
+    ctl._media_released_by_connect = True
+    assert _connect(sdk, ctl, _mini(_rest())) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
+
+
+def test_e2_never_runs_for_a_no_media_connect_or_before_step_1(sdk, monkeypatch):
+    acquire = _Acquire(200)
+    monkeypatch.setattr(maxim_http, "fetch_url", acquire)
+    ctl = _pinned(media_backend="no_media")
+    ctl._media_released_by_connect = True
+    assert _connect(sdk, ctl, _mini(_rest())) is True
+    sdk.rest, sdk.rest_reads = [_rest(hardware_id=OTHER)], 0
+    ctl2 = _pinned()
+    ctl2._media_released_by_connect = True
+    with pytest.raises(DeviceIdentityMismatch):
+        _connect(sdk, ctl2, _mini(_rest()))
+    assert acquire.calls == []
+
+
+def test_e2_red_gate_reacquire_then_divergence_then_a_third_party_release_never_acquires(sdk, monkeypatch):
+    """§4.3 E1/E2: the snapshot is taken AFTER the re-acquire, so a divergence restores "not ours", and a later
+    third-party release is never re-acquired by this controller."""
+    monkeypatch.setattr(maxim_http, "fetch_url", _Acquire(200))
+    sdk.rest = [_rest(media_released=True)]
+    ctl = _pinned()
+    ctl._media_released_by_connect = True
+    diverged = _mini(_rest(hardware_id=OTHER))
+    with pytest.raises(DeviceIdentityDivergence):
+        _connect(sdk, ctl, diverged)
+    assert ctl._media_released_by_connect is False
+    sdk.rest, sdk.rest_reads = [_rest(media_released=True)], 0  # someone else released it meanwhile
+    after = _mini(_rest(), released=True)
+    assert _connect(sdk, ctl, after) is True
+    ctl.disconnect()
+    after.acquire_media.assert_not_called()
+    diverged.acquire_media.assert_not_called()
+
+
+def _sighted(status) -> MagicMock:
+    """A fake SDK handle whose media manager HAS a camera (``_mini`` builds a blind one)."""
+    mini = _mini(status)
+    mini.media.camera = MagicMock()
+    return mini
+
+
+def test_d16_a_reconnect_that_would_lose_the_camera_ends_the_run_without_releasing_it(sdk):
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest())) is True  # with the camera
+    sdk.rest, sdk.rest_reads = [_rest(wlan_ip=None)], 0  # the media target can no longer be shown
+    sdk.mod.ReachyMini.reset_mock()
+    with pytest.raises(DeviceMediaUnavailable, match="lose the camera"):
+        ctl.reconnect(timeout=1.0, max_attempts=3)
+    sdk.mod.ReachyMini.assert_not_called()  # raised before ReachyMini(, so nothing was released
+    assert ctl._stop_latched is True  # the reconnect's stop latch (§4.5)
+
+
+def test_d16_a_first_connect_without_a_verified_camera_still_connects(sdk):
+    sdk.rest = [_rest(wlan_ip=None)]
+    assert _connect(sdk, _pinned(), _mini(_rest(wlan_ip=None))) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
+
+
+def test_d16_a_run_that_never_had_the_camera_reconnects_without_it(sdk):
+    ctl = _pinned(media_backend="no_media")
+    assert _connect(sdk, ctl, _mini(_rest())) is True
+    sdk.rest, sdk.rest_reads = [_rest(wlan_ip=None)], 0
+    assert ctl.reconnect(timeout=1.0, max_attempts=1) is True
+
+
+def _no_platform_proxies(monkeypatch):
+    """Env-only resolution on any host (review W7): a Mac's system proxy must not leak into these tests."""
+    import os
+    import urllib.request
+
+    import requests.utils
+
+    for name in [n for n in os.environ if n.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
+    monkeypatch.setattr(requests.utils, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(requests.utils, "proxy_bypass", urllib.request.proxy_bypass_environment)
+
+
+def _urls(address):
+    return f"ws://{address}:8000/ws/sdk", f"http://{address}:8000/"
+
+
+def test_sdk_client_proxies_asks_each_library_and_honours_no_proxy(monkeypatch):
+    _no_platform_proxies(monkeypatch)
+    assert maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).direct
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("NO_PROXY", ROBOT_IP)
+    assert maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).direct
+    proxied = maxim_http.sdk_client_proxies(*_urls("10.42.0.8")).proxied
+    assert any(p.startswith("websockets") for p in proxied) and any(p.startswith("requests") for p in proxied)
+
+
+def test_sdk_client_proxies_reports_a_resolver_that_fails(monkeypatch):
+    import requests.utils
+
+    _no_platform_proxies(monkeypatch)  # DAW1: whatever this box's proxy settings are
+
+    def broken(url, no_proxy=None):
+        raise OSError("scutil")
+
+    monkeypatch.setattr(requests.utils, "get_environ_proxies", broken)
+    found = maxim_http.sdk_client_proxies(*_urls(ROBOT_IP))
+    assert not found.direct and any(u.startswith("requests (OSError") for u in found.unanswered)
+    refused = reachy_identity.proxy_refusal(ROBOT_IP)
+    assert refused is not None and "could not ask" in str(refused) and "NO_PROXY" not in str(refused)
+
+
+def test_a_websockets_older_than_15_never_proxies_so_it_dials_direct(monkeypatch):
+    """E1/A1/W1: get_proxy arrived with websockets 15 (proxy support itself); 12-14 always dial direct."""
+    import websockets.uri
+
+    _no_platform_proxies(monkeypatch)
+    monkeypatch.delattr(websockets.uri, "get_proxy")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("NO_PROXY", ROBOT_IP)
+    assert maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).direct
+
+
+def test_a_tunnels_proxy_hint_names_the_tunnels_local_end(monkeypatch):
+    monkeypatch.setattr(
+        maxim_http,
+        "sdk_client_proxies",
+        lambda ws_url, http_url: maxim_http.ClientProxies(proxied=("websockets -> http://p:1",)),
+    )
+    refused = reachy_identity.proxy_refusal("127.0.0.1")
+    assert refused is not None and "NO_PROXY=127.0.0.1" in str(refused)
+
+
+# ─── round-1 folds of the 1b-ii review ───
+
+
+@pytest.mark.parametrize("wlan_ip", ["reachy-mini.local", "010.042.000.099", "127.0.0.1", "169.254.4.4"])
+def test_a_wlan_ip_that_is_not_a_robot_address_never_keeps_media(sdk, monkeypatch, wlan_ip):
+    """E2/A2: the SDK signals to the RAW string (GStreamer resolves it again); a name anyone can answer is refused,
+    before anything is probed."""
+    targets: list[str] = []
+    real = reachy_probe.probe_daemon
+
+    def spy(target, **kw):
+        targets.append(target)
+        return real(target, **kw)
+
+    monkeypatch.setattr(reachy_probe, "probe_daemon", spy)
+    sdk.rest = [_rest(wlan_ip=wlan_ip)]
+    assert _connect(sdk, _pinned(), _mini(_rest(wlan_ip=wlan_ip))) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
+    assert targets == [ROBOT_IP]
+
+
+def test_d16_prime_a_network_failure_at_wlan_ip_on_reconnect_is_retried(sdk, monkeypatch):
+    """D16' (owner, 2026-11-30): a blip at wlan_ip is DeviceUnreachable, retried; never ends the run."""
+    sdk.rest = [_rest(wlan_ip="10.42.0.99")]
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest(wlan_ip="10.42.0.99"))) is True
+    calls = {"n": 0}
+
+    def tcp(address, port, **_k):
+        calls["n"] += 1
+        return "connection timeout after 5.0s" if address == "10.42.0.99" else None
+
+    monkeypatch.setattr(reachy_probe, "tcp_connect_error", tcp)
+    sdk.rest, sdk.rest_reads = [_rest(wlan_ip="10.42.0.99")], 0
+    assert ctl.reconnect(timeout=1.0, max_attempts=2) is False  # retried twice, then degrades as unreachable
+    assert ctl._stop_latched is True  # disconnect's latch, not the sticky refusal: the run is not ended
+    assert calls["n"] >= 2
+
+
+def test_d16_a_definite_answer_at_wlan_ip_on_reconnect_ends_the_run(sdk):
+    sdk.rest = [_rest(wlan_ip="10.42.0.99")]
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest(wlan_ip="10.42.0.99"))) is True
+    sdk.rest, sdk.rest_reads = [_rest(wlan_ip="10.42.0.99"), _rest(wlan_ip="10.42.0.99", hardware_id=OTHER)], 0
+    with pytest.raises(DeviceMediaUnavailable):
+        ctl.reconnect(timeout=1.0, max_attempts=3)
+
+
+def test_d16_a_run_that_was_already_blind_is_not_ended_by_a_reconnect(sdk):
+    """E3/W6: the flag records a real stream, not the requested backend."""
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _mini(_rest())) is True  # default backend, but the SDK gave no camera or audio
+    sdk.rest, sdk.rest_reads = [_rest(wlan_ip=None)], 0
+    assert ctl.reconnect(timeout=1.0, max_attempts=1) is True
+
+
+def test_d16_a_deliberate_connect_after_disconnect_is_a_new_connection(sdk):
+    """E3/A5: D16 holds a RECONNECT to the media it had, not a new connect() after disconnect()."""
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest())) is True
+    ctl.disconnect()
+    sdk.rest, sdk.rest_reads = [_rest(wlan_ip=None)], 0
+    assert _connect(sdk, ctl, _mini(_rest(wlan_ip=None))) is True
+    assert sdk.mod.ReachyMini.call_args.kwargs["media_backend"] == "no_media"
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [(maxim_http.HTTPTimeout("_external", message="timed out"), DeviceUnreachable), (503, DeviceMediaUnavailable)],
+)
+def test_d16_prime_a_reacquire_that_never_answered_is_retried_one_refused_is_proof(sdk, monkeypatch, failure, expected):
+    monkeypatch.setattr(maxim_http, "fetch_url", _Acquire(failure))
+    ctl = _pinned()
+    mini = _sighted(_rest())
+    assert _connect(sdk, ctl, mini) is True
+    # a release this controller made whose SDK re-acquire at disconnect never landed (a dead link): carried over
+    ctl._media_released_by_connect = True
+    mini.media_released = True
+    mini.acquire_media.side_effect = lambda: None
+    sdk.rest, sdk.rest_reads = [_rest(media_released=True)], 0
+    if expected is DeviceUnreachable:
+        assert ctl.reconnect(timeout=1.0, max_attempts=1) is False
+    else:
+        with pytest.raises(expected):
+            ctl.reconnect(timeout=1.0, max_attempts=1)
+
+
+def test_doctor_warns_that_a_proxy_will_turn_the_camera_off(monkeypatch):
+    """W4/A9: the control path passes (NO_PROXY), but the run will use no_media, which releases the camera."""
+    from maxim.doctor import checks
+    from maxim.hardware.config import RobotConfig
+
+    monkeypatch.setattr(maxim_http, "sdk_client_proxies", lambda ws_url, http_url: maxim_http.ClientProxies())
+    monkeypatch.setattr(maxim_http, "configured_proxies", lambda: ["HTTPS_PROXY"])
+    bot = RobotConfig("bot", "reachy_mini", config={"host": ROBOT_IP}, hardware_id=DevicePin(PIN))
+    row = checks._pinned_robot_row("robot:bot", bot, _outcome())
+    assert row is not None and row.status == "warn" and "no_media" in row.message
+    quiet = RobotConfig(
+        "bot", "reachy_mini", config={"host": ROBOT_IP, "media_backend": "no_media"}, hardware_id=DevicePin(PIN)
+    )
+    assert checks._pinned_robot_row("robot:bot", quiet, _outcome()) is None

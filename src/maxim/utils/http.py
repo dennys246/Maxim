@@ -834,8 +834,9 @@ def configured_proxies() -> list[str]:
     """Every proxy setting ANY client library could route a connection through; ``[]`` when there is none.
 
     Broader than :func:`_proxy_mounts` on purpose: httpx's own reading decides THIS module's routing, while a caller
-    that hands a connection to another library (the Reachy SDK's ``websockets`` and ``requests`` clients, #1806 PR 1b)
-    needs to know whether any proxy is configured at all. Environment names are matched case-insensitively and
+    handing a connection to a client that cannot be asked about proxies (the Reachy SDK's media signaller, #1806
+    PR 1b-ii) needs to know whether any proxy is configured at all. For clients that CAN be asked, per URL, use
+    :func:`sdk_client_proxies`. Environment names are matched case-insensitively and
     ``no_proxy`` is not a proxy; ``urllib.request.getproxies()`` adds the platform settings (macOS System Settings,
     the Windows registry). A failure to read them counts as configured: callers refuse on a non-empty result.
     """
@@ -853,6 +854,64 @@ def configured_proxies() -> list[str]:
         return [*found, f"platform proxy settings unreadable ({type(e).__name__})"]
     found.extend(f"system:{scheme}" for scheme in sorted(platform) if scheme != "no" and platform[scheme])
     return sorted(set(found))
+
+
+@dataclass(frozen=True)
+class ClientProxies:
+    """What :func:`sdk_client_proxies` found. Runtime-only, never persisted or sent: SHAPE-FROZEN at 1.0 (CC3),
+    a return value read field by field in-process.
+
+    ``proxied`` lists each client that would route through a proxy (``"websockets -> http://p:3128"``);
+    ``unanswered`` lists each resolver that could not be asked. Both empty means both clients dial direct.
+    """
+
+    proxied: tuple[str, ...] = ()
+    unanswered: tuple[str, ...] = ()
+
+    @property
+    def direct(self) -> bool:
+        return not self.proxied and not self.unanswered
+
+
+def sdk_client_proxies(ws_url: str, http_url: str) -> ClientProxies:
+    """Whether a ``websockets`` client opening ``ws_url`` and a ``requests`` client opening ``http_url`` would go
+    through a proxy, asked of each library's OWN resolver (#1806 PR 1b-ii, approach note §4.2).
+
+    The two libraries resolve proxies DIFFERENTLY from each other and from httpx (``no_proxy`` CIDR, ``ws_proxy``,
+    ``ip:port`` forms and macOS system proxies all disagree somewhere), so nothing here parses variable names:
+    ``websockets.uri.get_proxy(parse_uri(ws_url))`` and ``requests.utils.select_proxy(url, get_environ_proxies(url))``
+    ("direct" is ``None``: the dict can be non-empty for an unrelated scheme). Not httpx's reading
+    (:func:`_proxy_mounts` routes THIS module's own requests); this answers for a connection another library makes.
+
+    A ``websockets`` older than 15.0 has no proxy support at all (``get_proxy`` arrived with it), so it dials
+    direct. Any other failure to ask, a missing library included, is ``unanswered``: a caller refusing unless
+    :attr:`ClientProxies.direct` is fail-closed. Here because ``requests`` is an HTTP client module only this file
+    may import (``scripts/lint_http_surface.py``).
+    """
+    proxied: list[str] = []
+    unanswered: list[str] = []
+    try:
+        import websockets.uri as ws_uri
+
+        get_proxy = getattr(ws_uri, "get_proxy", None)
+        ws_proxy = get_proxy(ws_uri.parse_uri(ws_url)) if get_proxy is not None else None  # <15: never proxies
+    except Exception as e:  # noqa: BLE001 - an unanswerable resolver is reported, and the caller refuses
+        unanswered.append(f"websockets ({type(e).__name__}: {e})")
+    else:
+        if ws_proxy:
+            proxied.append(f"websockets -> {ws_proxy}")
+    try:
+        import importlib
+
+        # by module name: the SDK's requests ships no type stubs (types-requests is not a dependency)
+        requests_utils = importlib.import_module("requests.utils")
+        http_proxy = requests_utils.select_proxy(http_url, requests_utils.get_environ_proxies(http_url))
+    except Exception as e:  # noqa: BLE001 - as above
+        unanswered.append(f"requests ({type(e).__name__}: {e})")
+    else:
+        if http_proxy:
+            proxied.append(f"requests -> {http_proxy}")
+    return ClientProxies(proxied=tuple(proxied), unanswered=tuple(unanswered))
 
 
 def _proxy_mounts(*, limits: httpx.Limits) -> dict[str, httpx.BaseTransport | None]:
@@ -1978,7 +2037,9 @@ def raw_proxy_forward_streaming(
 
 
 __all__ = [
+    "ClientProxies",
     "configured_proxies",
+    "sdk_client_proxies",
     # Redaction (#997)
     "url_origin",
     "redact_urls",
