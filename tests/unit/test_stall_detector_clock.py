@@ -19,6 +19,7 @@ import pytest
 from maxim.runtime import llm_call_registry as reg
 from maxim.runtime.stall_threshold import DEFAULT_STALL_FLOOR_S, DEFAULT_STALL_MARGIN_S
 from maxim.simulation import stall_detector as SD
+from maxim.simulation.bridge import PauseGate
 from maxim.simulation.stall_detector import StallDetector
 
 _THRESHOLD_S = DEFAULT_STALL_FLOOR_S  # no lane timeout configured: the threshold is the floor
@@ -52,7 +53,7 @@ class _Clock:
 
 
 def _detector(
-    monkeypatch: pytest.MonkeyPatch, clock: _Clock, *, max_turns: int = 0, paused: list[bool] | None = None
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock, *, max_turns: int = 0, pause_gate: PauseGate | None = None
 ) -> tuple[StallDetector, list[str], SimpleNamespace]:
     monkeypatch.setattr(StallDetector, "CLOCK", staticmethod(clock))
     injected: list[str] = []
@@ -78,7 +79,7 @@ def _detector(
         max_turns=max_turns,
         is_interactive=False,
         is_observe_only=False,
-        paused=paused if paused is not None else [False],
+        pause_gate=pause_gate if pause_gate is not None else PauseGate(),
         sim_prompt_handler=None,
         display_status=lambda _m: None,
         emit=lambda *_a, **_k: None,
@@ -131,11 +132,12 @@ def test_a_turn_in_progress_restarts_the_idle_clock(monkeypatch: pytest.MonkeyPa
 
 def test_a_paused_run_is_never_nudged_and_resumes_with_a_fresh_idle_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = _Clock()
-    paused = [True]
-    detector, injected, _ = _detector(monkeypatch, clock, paused=paused)
+    gate = PauseGate()
+    gate.pause()
+    detector, injected, _ = _detector(monkeypatch, clock, pause_gate=gate)
     clock.offset = _THRESHOLD_S * 3
     assert detector._poll() is False and injected == []
-    paused[0] = False
+    gate.resume()
     assert detector._poll() is False and injected == [], "the pause reset the idle tracker"
     clock.offset = _THRESHOLD_S * 4 + 1
     assert detector._poll() is False and len(injected) == 1
