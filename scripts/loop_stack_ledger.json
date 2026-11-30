@@ -16,14 +16,6 @@
     "permanent": false
   },
   {
-    "file": "src/maxim/simulation/tools.py",
-    "qualname": "SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut",
-    "count": 1,
-    "ref": "#1840",
-    "reason": "the sub-simulation AUT, unmigrated; no hippocampus, hub or pain bus today (test_noop_bridge fails open on its migration: see the note)",
-    "permanent": false
-  },
-  {
     "file": "src/maxim/runtime/__init__.py",
     "qualname": "<module>",
     "count": 2,
