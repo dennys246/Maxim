@@ -120,6 +120,7 @@ class UserInput(NamedTuple):
     own_capture_id: str = ""  # the record ``addressed`` became at arrival, "" if none: recall excludes it (#1573)
     source: InputSource = InputSource.UNKNOWN  # who it came from: the approver when it answers a prompt (#1185)
     answers: str = ""  # the prompt the loop's own reply answers (LOOP_REPLY_FOR_SLOT), "" for any other input (#1185)
+    loop_reply: bool = False  # the loop's own reply (LOOP_REPLY_SLOT): the sim policy's answer or the loop's (#1845)
 
 
 # Where the loop puts a reply it makes itself (an auto-approved confirmation, a sim-resolved one, a timeout retry):
@@ -207,6 +208,7 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool)
         taken["own_capture_id"],
         InputSource(taken["source"]),
         loop_answers if loop_reply else "",
+        bool(loop_reply),
     )
 
 
