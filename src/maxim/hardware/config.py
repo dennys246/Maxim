@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from maxim.exceptions import ConfigurationError, InvalidConfigError, RobotPinUnverifiable, RobotsConfigError
+from maxim.exceptions import ConfigurationError, InvalidConfigError, RobotsConfigError
 from maxim.hardware.devices_types import HARDWARE_ID_PATTERN, UNPINNED_LITERAL, DevicePin
 from maxim.hardware.registry import RobotRegistry
 from maxim.utils.format_version import check_format_version
@@ -204,11 +204,11 @@ def check_reachy_media(
     quoted ``"true"`` would open the tunnel while a bool check called the entry "not a tunnel". ``where`` names
     the source in the error.
 
-    The ONE copy of this rule: PR 1b's controller-side check (approach note §4.2, "in the controller") calls this
-    function and never re-implements the sets. Two residuals remain until PR 1b's controller work: a
-    ``tunnel: true`` entry with ``default``/``auto`` media is forced to ``localhost_only`` by the controller, so the
-    SDK may still pick LOCAL; and a manual SSH tunnel written as ``localhost_only`` passes here (the onboard proof is
-    1b's).
+    The ONE copy of this rule: ``ReachyMiniController.__init__`` calls it too (approach note §4.2, "in the
+    controller"), so a directly built controller is held to it, and nothing re-implements the sets. Since #1806
+    PR 1b a ``tunnel: true`` entry dials its tunnel in ``network`` mode, so ``default``/``auto`` media can no longer
+    resolve to LOCAL. Residual: a manual SSH tunnel written as ``localhost_only`` passes here; for a PINNED entry the
+    controller's onboard proof refuses LOCAL on it, but an unpinned one cannot be proven (stated, plan §4.2 M10-3).
     """
     out = dict(config)
     tunnel = out.get("tunnel", False)
@@ -610,25 +610,6 @@ def load_robots_config(
     return RobotsConfig()
 
 
-def pinned_connect_refusal(entry: RobotConfig | None) -> RobotPinUnverifiable | None:
-    """The refusal for connecting ``entry`` in this build, or ``None`` when it may connect (#1806 PR 1a, interim).
-
-    PR 1a parses ``hardware_id:`` but does not yet verify it on connect; that check is PR 1b's. Until then a
-    pinned entry is refused rather than connected unverified, so no build trusts a pin it has not checked. The
-    live resolver, the bulk connect and ``maxim doctor`` all read this one message, so doctor never reports a
-    robot ready that the run would refuse. Nothing writes ``hardware_id:`` before #1806 PR 2.
-    """
-    if entry is None or not entry.hardware_id.is_pinned:
-        return None
-    from maxim import __version__
-
-    return RobotPinUnverifiable(
-        f"robots.yaml entry {entry.robot_id!r} pins hardware_id {entry.hardware_id}, and this build (Maxim "
-        f"{__version__}) cannot yet verify a pin on connect (#1806 PR 1b), so it refuses rather than connect "
-        "unverified"
-    )
-
-
 def robot_connect_timeout(default: float) -> float:
     """The robot connect timeout: ``MAXIM_ROBOT_TIMEOUT`` when set (faster headless startup), else ``default``.
 
@@ -654,7 +635,8 @@ def resolve_robot_connection(
     """A live (non-simulated) run's ``(robot_type, connect_config, entry)`` from robots.yaml, read ONCE (#1806 PR 0).
 
     ``entry`` is the matched robots.yaml entry or ``None``; ``selfy.Maxim._resolve_robot_connection`` hands it to the
-    agentic runtime, so the connect and the body wiring read the same robot. A broken robots.yaml raises
+    agentic runtime, so the connect and the body wiring read the same robot, and passes ``entry.hardware_id`` to the
+    registry as ``expected_identity`` (#1806 PR 1b), so a pinned entry connects only to the robot it pins. A broken robots.yaml raises
     :class:`~maxim.exceptions.RobotsConfigError`: a robot run with a broken file fails, it does not connect with
     defaults or run headless.
     """
@@ -687,9 +669,6 @@ def resolve_robot_connection(
                 "robots.yaml declares type=%s for %r — overriding default %s", entry.robot_type, robot_id, robot_type
             )
         robot_type = entry.robot_type
-    refusal = pinned_connect_refusal(entry)
-    if refusal is not None:
-        raise refusal
     if robot_type == "reachy_mini":
         # The file's own values passed at load; this covers the run's media_backend default when the entry does
         # not set one (or there is no entry), so a LOCAL backend never reaches a networked connect.
@@ -708,9 +687,10 @@ def connect_configured_robots(
 
     Dormant since 2026-11-25: no ``src/`` caller — the live robot runtime
     connects its one robot through ``selfy.Maxim`` and
-    ``resolve_robot_entry``, and #1806 PR 1 routes every connect through
-    the registry's identity pin, which this bulk path does not carry. Kept
-    wired for the public ``maxim.hardware`` export; do not build on it.
+    ``resolve_robot_entry``. It passes each entry's pin to the registry
+    (#1806 PR 1b), so a pinned entry is verified here too; a refused one is
+    logged and counted as not connected. Kept wired for the public
+    ``maxim.hardware`` export; do not build on it.
 
     Args:
         registry: RobotRegistry to connect robots to.
@@ -724,13 +704,6 @@ def connect_configured_robots(
     results = {}
 
     for robot_config in config.robots:
-        refusal = pinned_connect_refusal(robot_config)
-        if refusal is not None:
-            logger.error("Not connecting robot %s: %s (%s)", robot_config.robot_id, refusal, refusal.fix_hint)
-            results[robot_config.robot_id] = False
-            if not skip_on_failure:
-                break
-            continue
         try:
             robot = registry.connect_robot(
                 robot_id=robot_config.robot_id,
@@ -738,6 +711,7 @@ def connect_configured_robots(
                 config=robot_config.config,
                 timeout=timeout,
                 set_primary=robot_config.primary,
+                expected_identity=robot_config.hardware_id,
             )
             results[robot_config.robot_id] = robot is not None
 
@@ -754,7 +728,8 @@ def connect_configured_robots(
                     break
 
         except Exception as e:
-            logger.error("Error connecting robot %s: %s", robot_config.robot_id, e)
+            fix = getattr(e, "fix_hint", "")  # a pinned refusal names its fix (#1806 PR 1b review W8)
+            logger.error("Error connecting robot %s: %s%s", robot_config.robot_id, e, f" ({fix})" if fix else "")
             results[robot_config.robot_id] = False
             if not skip_on_failure:
                 break
@@ -783,22 +758,9 @@ def setup_robots_from_config(
     config = load_robots_config(config_path)
     registry = RobotRegistry()
 
-    # Built-in controllers — Reachy is optional (requires the [reachy] extra),
-    # simulated always works. Third-party robots register themselves via the
-    # ``maxim.robots`` entry-point group (auto-discovered in RobotRegistry.__init__).
-    try:
-        from maxim.hardware.reachy import ReachyMiniController
-
-        registry.register_controller_type("reachy_mini", ReachyMiniController)
-    except ImportError as e:
-        # Reachy SDK not installed — fine if the user is on a peer or another robot.
-        import logging
-
-        logging.getLogger(__name__).debug("Reachy controller not available (optional): %s", e)
-
-    from maxim.hardware.simulation import SimulatedController
-
-    registry.register_controller_type("simulated", SimulatedController)
+    # Built-in controllers (the one list, RobotRegistry.register_builtin_types). Third-party robots register
+    # themselves via the ``maxim.robots`` entry-point group (auto-discovered in RobotRegistry.__init__).
+    registry.register_builtin_types()
 
     results = connect_configured_robots(registry, config, timeout=timeout)
 

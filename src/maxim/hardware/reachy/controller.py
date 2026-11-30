@@ -11,7 +11,7 @@ import math
 import subprocess
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 
@@ -19,7 +19,16 @@ from maxim.hardware.capabilities import (
     REACHY_MINI_CAPABILITIES,
     RobotConnectionState,
 )
-from maxim.exceptions import InvalidConfigError, MotionRefused
+from maxim.exceptions import (
+    DeviceConfigRefused,
+    DeviceConnectRefused,
+    DeviceIdentityDivergence,
+    DeviceIdentityUnreported,
+    DeviceUnreachable,
+    InvalidConfigError,
+    MotionRefused,
+)
+from maxim.utils.optional_deps import OptionalDependencyError
 from maxim.hardware.controller import (
     ANTENNA_EXTRAS,
     HEAD_TRANSLATION_EXTRAS,
@@ -34,6 +43,10 @@ from maxim.hardware.controller import (
     require_finite,
 )
 from maxim.hardware.reachy import motion_path as mp
+from maxim.hardware.config import REACHY_LOCAL_MEDIA as _LOCAL_MEDIA
+from maxim.hardware.config import check_reachy_media
+from maxim.hardware.devices_types import DevicePin
+from maxim.hardware.reachy import identity as reachy_identity
 from maxim.hardware.reachy import probe as reachy_probe
 from maxim.utils.logging import log_swallowed_exception
 from maxim.hardware.reachy.streams import ReachyAudioStream, ReachyVideoStream
@@ -71,6 +84,10 @@ MOTION_LOCK_WAIT_S = 25.0
 # re-measured on the robot under #1706 before any change to the number.
 # Tunnel: an auto-tunnel or a manual one (connection_mode localhost_only). The reads between chunks and after the last
 # chunk get one retry (owner, 2026-10-29); the first read of a move never does.
+_TUNNEL_PORT_TAKEN = (
+    "localhost:8000 is already in use before the SSH tunnel starts (a local daemon, or a tunnel started by hand): "
+    "stop it, or drop tunnel: true and connect through it as connection_mode: localhost_only"
+)
 FRESH_READ_DEADLINE_S = 0.1
 FRESH_READ_DEADLINE_TUNNEL_S = 0.3
 _STATE_FULL_QUERY = (
@@ -225,6 +242,12 @@ class ReachyMiniController(RobotController):
     robot control through the RobotController interface.
     """
 
+    # #1806 PR 1b: class-level defaults, so a controller the motion-test fakes build with ``__new__`` reads as an
+    # unpinned one. ``connect`` and ``_drop_handle`` reset the two per-connect values on the instance.
+    _expected_identity: DevicePin = DevicePin.UNPINNED
+    _verified_identity: DevicePin = DevicePin.UNPINNED
+    _proven_onboard: bool = False
+
     def __init__(
         self,
         robot_id: str | None = None,
@@ -237,6 +260,7 @@ class ReachyMiniController(RobotController):
         ssh_user: str = "pollen",
         ssh_port: int = 22,
         automatic_body_yaw: bool = False,
+        expected_identity: DevicePin = DevicePin.UNPINNED,
     ) -> None:
         """Initialize Reachy Mini controller.
 
@@ -263,9 +287,12 @@ class ReachyMiniController(RobotController):
                 daemon binds 0.0.0.0:8000, no tunnel needed. Still useful for
                 loopback-bound daemons (Lite / non-wireless, Pollen PR #1205):
                 auto-starts ``ssh -N -L 8000:127.0.0.1:8000 <ssh_user>@<host>``
-                and forces ``connection_mode="localhost_only"``. Needs
-                key-based SSH (BatchMode); else start the tunnel manually and
-                set ``tunnel: false, connection_mode: localhost_only``.
+                and dials ``127.0.0.1`` in ``network`` mode (#1806 PR 1b: never
+                ``localhost_only``, whose ``default`` media reads THIS host's
+                camera). Needs key-based SSH (BatchMode). A tunnel started by
+                hand and written ``connection_mode: localhost_only`` looks like
+                Maxim running on the robot itself; only a pinned entry can tell
+                the two apart (the onboard proof, ``connect``).
                 (Zenoh-era :7447 tunnels are obsolete — see
                 docs/embodiment/reachy_mini/README.md, transport pivot.)
             ssh_user: SSH user for the tunnel (default "pollen").
@@ -279,19 +306,35 @@ class ReachyMiniController(RobotController):
                 The parameter stays so that a robots.yaml
                 ``automatic_body_yaw: true`` is refused rather than silently
                 dropped by the registry's signature filter.
+            expected_identity: The robots.yaml entry's ``hardware_id:`` pin,
+                passed by the registry (#1806 PR 1b). Pinned, ``connect`` runs
+                the identity sequence and raises a typed
+                ``DeviceConnectRefused`` instead of returning ``False``.
 
         Raises:
-            InvalidConfigError: ``automatic_body_yaw`` is true.
+            InvalidConfigError: ``automatic_body_yaw`` is true, or the
+                media/mode/tunnel combination breaks the networked-camera rule
+                (``hardware.config.check_reachy_media``, the one copy).
+            TypeError: ``expected_identity`` is not a ``DevicePin``.
         """
         if automatic_body_yaw:
             raise InvalidConfigError(
                 "automatic_body_yaw: true is not supported: the daemon would rotate the body behind Maxim's "
                 "motion checks (#1499). Remove it from robots.yaml."
             )
+        if not isinstance(expected_identity, DevicePin):
+            raise TypeError(f"expected_identity must be a DevicePin, got {type(expected_identity).__name__}")
+        # The networked-camera rule holds for a controller built directly too, not only for a loaded robots.yaml.
+        checked = check_reachy_media(
+            {"connection_mode": connection_mode, "media_backend": media_backend, "tunnel": tunnel},
+            where=f"ReachyMiniController({robot_id or robot_name!r})",
+            error=InvalidConfigError,
+        )
         super().__init__(robot_id or robot_name)
         self._robot_name = robot_name
-        self._media_backend = media_backend
-        self._connection_mode = connection_mode
+        self._media_backend = checked["media_backend"]
+        self._connection_mode = checked["connection_mode"]
+        self._expected_identity = expected_identity
         # "" is unset, as doctor (`bool(host)`) and the tunnel check (`not self._host`) already read it (#1806 PR 0 N2)
         self._host = host or None
         self._tunnel = tunnel
@@ -424,9 +467,31 @@ class ReachyMiniController(RobotController):
             logger.debug("Reachy daemon status unreadable at %s: %s (non-fatal)", outcome.address, outcome.error)
         return (outcome.address if mdns else target), outcome.media_released
 
+    def _is_onboard(self) -> bool:
+        """Whether Maxim runs ON the robot (local-USB DoA, LOCAL media). A pinned entry needs the onboard proof
+        (#1806 PR 1b, N5); an unpinned one cannot be proven and keeps the label (``localhost_only``, no tunnel)."""
+        if self._expected_identity.is_pinned:
+            return self._proven_onboard
+        return self._connection_mode == "localhost_only" and not self._tunnel
+
+    def _link_is_tunnelled(self) -> bool:
+        """Whether the daemon is reached through a tunnel (the readback's longer deadline): an auto tunnel, or a
+        ``localhost_only`` entry that is not proven onboard. Unpinned, the label still decides, as before."""
+        if self._expected_identity.is_pinned:
+            return self._tunnel or (self._connection_mode == "localhost_only" and not self._proven_onboard)
+        return self._tunnel or self._connection_mode == "localhost_only"
+
     def _wait_local_port(self, port: int, timeout: float) -> bool:
+        """Wait for ``127.0.0.1:port``. An SSH process that already exited fails the wait (safety N10): a port that
+        opens anyway is another listener, not this tunnel, and is never taken for the robot."""
         deadline = time.time() + timeout
         while time.time() < deadline:
+            proc = self._tunnel_proc
+            if proc is not None and proc.poll() is not None:
+                logger.error(
+                    "the SSH tunnel process exited (code %s) before localhost:%d opened", proc.returncode, port
+                )
+                return False
             if reachy_probe.tcp_connect_error("127.0.0.1", port, timeout=1.0) is None:
                 return True
             time.sleep(0.3)
@@ -447,12 +512,21 @@ class ReachyMiniController(RobotController):
             "ExitOnForwardFailure=yes",
             "-o",
             "ServerAliveInterval=15",
+            # This process owns its -L listener (review D2E1): with a user's ControlMaster/ControlPersist the Popen'd
+            # ssh would be a mux client and a backgrounded master would keep :8000 open after this tunnel stops.
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
             "-p",
             str(self._ssh_port),
             "-L",
             "8000:127.0.0.1:8000",
             f"{self._ssh_user}@{self._host}",
         ]
+        if self._tunnel_port_taken():
+            logger.error("%s", _TUNNEL_PORT_TAKEN)
+            return False
         logger.info("Starting SSH tunnel: %s", " ".join(cmd))
         try:
             self._tunnel_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -473,6 +547,15 @@ class ReachyMiniController(RobotController):
         self._stop_ssh_tunnel()
         return False
 
+    @staticmethod
+    def _tunnel_port_taken() -> bool:
+        """Whether ``127.0.0.1:8000`` already accepts connections before this controller's SSH tunnel starts.
+
+        ssh binds ``-L`` only after it authenticates, so a listener already here would answer the port wait as if it
+        were the tunnel (review E6): the tunnel refuses rather than take it for the robot.
+        """
+        return reachy_probe.tcp_connect_error("127.0.0.1", 8000, timeout=0.5) is None
+
     def _stop_ssh_tunnel(self) -> None:
         if self._tunnel_proc is None:
             return
@@ -482,6 +565,7 @@ class ReachyMiniController(RobotController):
                 self._tunnel_proc.wait(timeout=3.0)
             except subprocess.TimeoutExpired:
                 self._tunnel_proc.kill()
+                self._tunnel_proc.wait(timeout=1.0)  # the listener closes when ssh is reaped (review D2E1)
         except Exception as e:  # noqa: BLE001
             logger.debug("Error stopping SSH tunnel: %s", e)
         finally:
@@ -490,39 +574,37 @@ class ReachyMiniController(RobotController):
     def connect(self, timeout: float = 30.0) -> bool:
         """Connect to the Reachy Mini.
 
+        An entry that pins ``hardware_id:`` (``expected_identity``) takes :meth:`_connect_pinned`, which verifies the
+        robot's identity and RAISES a typed :class:`~maxim.exceptions.DeviceConnectRefused` on any failure, never
+        returning ``False`` (#1806 PR 1b). An unpinned entry connects as before and returns ``False`` on failure.
+
         Args:
             timeout: Connection timeout in seconds.
 
         Returns:
             True if connection successful.
         """
+        self._verified_identity = DevicePin.UNPINNED
+        self._proven_onboard = False
         self._update_state(connection_state=RobotConnectionState.CONNECTING)
+        if self._expected_identity.is_pinned:
+            return self._connect_pinned(timeout)
 
         try:
             from reachy_mini import ReachyMini
 
-            # Era gate: client and daemon must both be post-v1.5.0 (zenoh was
-            # removed there; this controller speaks the WS transport). A
-            # pre-pivot SDK would fail with a cryptic TypeError on host= —
-            # fail loud with the fix instead.
-            sdk_version = reachy_probe.installed_sdk_version()
-            if sdk_version is not None and sdk_version < (1, 5):
-                logger.error(
-                    "reachy-mini SDK %s is pre-v1.5.0 (zenoh era) — this controller requires the "
-                    "WebSocket transport. Fix: pip install 'reachy-mini[gstreamer]>=1.8.3,<2.0' "
-                    "(and check you're running the right interpreter/venv).",
-                    ".".join(str(x) for x in sdk_version),
-                )
-                self._update_state(
-                    connection_state=RobotConnectionState.ERROR,
-                    error_message="reachy-mini SDK is pre-v1.5.0 (zenoh era); upgrade to >=1.8.3",
-                )
+            era = self._sdk_era_refusal()
+            if era is not None:
+                logger.error("%s", era)
+                self._update_state(connection_state=RobotConnectionState.ERROR, error_message=era)
                 return False
 
-            effective_mode = self._connection_mode
-
-            # Optional SSH tunnel: localhost:8000 -> robot:8000. Only needed for
-            # loopback-bound daemons (Lite); wireless daemons bind 0.0.0.0:8000.
+            # Optional SSH tunnel: localhost:8000 -> robot:8000. Only needed for loopback-bound daemons (Lite);
+            # wireless daemons bind 0.0.0.0:8000. A tunnel dials 127.0.0.1 in "network" mode (#1806 PR 1b, plan §4.2
+            # M9-2): "localhost_only" would let default/auto media pick LOCAL, THIS host's camera.
+            probe_mode = self._connection_mode
+            dial_mode = self._connection_mode
+            media = self._media_backend
             if self._tunnel:
                 if not self._host:
                     logger.error("tunnel=True requires host= (robot IP / SSH target)")
@@ -531,26 +613,27 @@ class ReachyMiniController(RobotController):
                 if not self._start_ssh_tunnel(timeout=min(timeout, 10.0)):
                     self._update_state(connection_state=RobotConnectionState.DISCONNECTED)
                     return False
-                effective_mode = "localhost_only"
+                probe_mode, dial_mode = "localhost_only", "network"
+                media = self._unpinned_tunnel_media()
 
             # Reachability pre-check (fast-fail so we don't wait on the SDK), through the one daemon probe
             # (hardware/reachy/probe.py, #1806). A failed status read stays non-fatal here.
-            probe_host, media_released_before = self._precheck_daemon(effective_mode, timeout)
+            probe_host, media_released_before = self._precheck_daemon(probe_mode, timeout)
             if probe_host is None:
                 self._stop_ssh_tunnel()
                 self._update_state(connection_state=RobotConnectionState.DISCONNECTED)
                 return False
-            self._warn_if_media_already_released(media_released_before, self._host or probe_host)
-            logger.info("Connecting to Reachy Mini: %s (mode=%s)", self._robot_name, effective_mode)
+            self._warn_if_media_already_released(media_released_before, self._host or probe_host, media_backend=media)
+            logger.info("Connecting to Reachy Mini: %s (mode=%s)", self._robot_name, dial_mode)
 
-            connect_host = "127.0.0.1" if effective_mode == "localhost_only" else probe_host
+            connect_host = "127.0.0.1" if probe_mode == "localhost_only" else probe_host
             self._resolved_host = connect_host
             self._mini = ReachyMini(
                 robot_name=self._robot_name,
                 host=connect_host,
                 port=8000,
-                connection_mode=effective_mode,
-                media_backend=self._media_backend,
+                connection_mode=dial_mode,
+                media_backend=media,
                 timeout=timeout,
                 # Maxim owns the yaw axis (head-frame invariant, O6): stop the
                 # daemon from rotating the body behind the runtime.
@@ -560,49 +643,7 @@ class ReachyMiniController(RobotController):
             self._assert_auto_yaw_off()
             self._probe_state_shape()
             self._clear_latch_after_connect()
-
-            # Create stream wrappers — but only for devices that exist.
-            # Under media_backend="no_media" the SDK's media manager has
-            # camera=None / audio=None; wrapping it anyway made
-            # get_video_stream()/get_audio_stream() return live-looking
-            # objects for absent hardware, defeating the stream-surface
-            # contract derive_media_capabilities relies on ("a connected
-            # controller whose getter returns None has positively declared
-            # the device absent"). Mirror its semantics: downgrade only on
-            # positive evidence; an un-introspectable media shape keeps
-            # the wrapper.
-            _media = getattr(self._mini, "media", None)
-            _has_cam = not (hasattr(_media, "camera") and _media.camera is None) if _media is not None else True
-            _has_aud = not (hasattr(_media, "audio") and _media.audio is None) if _media is not None else True
-            self._video_stream = (
-                ReachyVideoStream(
-                    self._mini,
-                    resolution=(640, 480),  # Will be updated after recording starts
-                )
-                if _has_cam
-                else None
-            )
-            self._audio_stream = ReachyAudioStream(self._mini) if _has_aud else None
-            if not _has_cam or not _has_aud:
-                logger.info(
-                    "Media streams gated by backend '%s': video=%s audio=%s",
-                    self._media_backend,
-                    _has_cam,
-                    _has_aud,
-                )
-
-            # Build capabilities
-            self._capabilities = dataclasses.replace(
-                REACHY_MINI_CAPABILITIES,
-                robot_id=self._robot_id,
-            )
-
-            self._update_state(
-                connection_state=RobotConnectionState.CONNECTED,
-                last_heartbeat=time.time(),
-            )
-
-            logger.info("Connected to Reachy Mini: %s", self._robot_name)
+            self._finish_connect(media)
             return True
 
         except ImportError:
@@ -615,17 +656,345 @@ class ReachyMiniController(RobotController):
 
         except Exception as e:
             logger.error("Failed to connect to Reachy Mini: %s", e)
-            # A connect that fails after its SDK handle released the media undoes the release (#1704).
-            if self._mini is not None and self._media_released_by_connect:
-                self._reacquire_media(during="a failed connect")
-            # Drop the failed connect's handle (#1712): a later disconnect must not retry its re-acquire on it.
-            self._drop_handle()
-            self._stop_ssh_tunnel()
-            self._update_state(
-                connection_state=RobotConnectionState.ERROR,
-                error_message=str(e),
-            )
+            self._fail_connect(str(e))
             return False
+
+    def _unpinned_tunnel_media(self) -> str:
+        """``no_media`` for an unpinned tunnel, with a WARNING, unless it already is (#1806 PR 1b review W3).
+
+        In ``network`` mode the SDK points WebRTC signalling at the daemon's ``wlan_ip:8443`` (``"localhost"`` when it
+        is ``None``), which the SSH tunnel does not carry: the camera reaches either nothing, or whatever listens on
+        this host's :8443 (a local simulator), which is the wrong body. A pinned tunnel forces the same.
+        """
+        if self._media_backend == "no_media":
+            return "no_media"
+        logger.warning(
+            "Tunnel entry %s: media_backend %r forced to no_media: no camera and no robot microphone (the SSH tunnel "
+            "carries :8000 only, so the media would not come from the robot). no_media releases them daemon-wide until "
+            "POST http://127.0.0.1:8000/api/media/acquire through the tunnel.",
+            self._robot_id,
+            self._media_backend,
+        )
+        return "no_media"
+
+    def _sdk_era_refusal(self) -> str | None:
+        """Why the installed SDK cannot drive this controller, or ``None``.
+
+        Era gate: client and daemon must both be post-v1.5.0 (zenoh was removed there; this controller speaks the
+        WS transport). A pre-pivot SDK would fail with a cryptic TypeError on host=, so fail loud with the fix.
+        """
+        sdk_version = reachy_probe.installed_sdk_version()
+        if sdk_version is not None and sdk_version < (1, 5):
+            return (
+                f"reachy-mini SDK {'.'.join(str(x) for x in sdk_version)} is pre-v1.5.0 (zenoh era); this "
+                "controller requires the WebSocket transport. Fix: pip install 'reachy-mini[gstreamer]>=1.8.3,<2.0' "
+                "(and check you're running the right interpreter/venv)."
+            )
+        return None
+
+    def _fail_connect(self, message: str) -> None:
+        """A failed connect's cleanup (never the divergence path's, :meth:`_diverged`).
+
+        A connect that fails after its SDK handle released the media undoes the release (#1704); the failed
+        connect's handle is dropped (#1712: a later disconnect must not retry its re-acquire on it); then the tunnel.
+        """
+        if self._mini is not None and self._media_released_by_connect:
+            self._reacquire_media(during="a failed connect")
+        self._drop_handle()
+        self._stop_ssh_tunnel()
+        self._update_state(connection_state=RobotConnectionState.ERROR, error_message=message)
+
+    def _finish_connect(self, media_backend: str) -> None:
+        """The stream wrappers, the capabilities and the CONNECTED state, after a connect's checks all passed.
+
+        Create stream wrappers, but only for devices that exist. Under media_backend="no_media" the SDK's media
+        manager has camera=None / audio=None; wrapping it anyway made get_video_stream()/get_audio_stream() return
+        live-looking objects for absent hardware, defeating the stream-surface contract derive_media_capabilities
+        relies on ("a connected controller whose getter returns None has positively declared the device absent").
+        Mirror its semantics: downgrade only on positive evidence; an un-introspectable media shape keeps the
+        wrapper. ``media_backend`` is what THIS connect used (a pinned connect may force ``no_media``).
+        """
+        _media = getattr(self._mini, "media", None)
+        _has_cam = not (hasattr(_media, "camera") and _media.camera is None) if _media is not None else True
+        _has_aud = not (hasattr(_media, "audio") and _media.audio is None) if _media is not None else True
+        self._video_stream = (
+            ReachyVideoStream(
+                self._mini,
+                resolution=(640, 480),  # Will be updated after recording starts
+            )
+            if _has_cam
+            else None
+        )
+        self._audio_stream = ReachyAudioStream(self._mini) if _has_aud else None
+        if not _has_cam or not _has_aud:
+            logger.info(
+                "Media streams gated by backend '%s': video=%s audio=%s",
+                media_backend,
+                _has_cam,
+                _has_aud,
+            )
+
+        # Build capabilities
+        self._capabilities = dataclasses.replace(
+            REACHY_MINI_CAPABILITIES,
+            robot_id=self._robot_id,
+        )
+
+        self._update_state(
+            connection_state=RobotConnectionState.CONNECTED,
+            last_heartbeat=time.time(),
+        )
+
+        logger.info("Connected to Reachy Mini: %s", self._robot_name)
+
+    # ─── the pinned connect (#1806 PR 1b; approach note §4.3) ───
+
+    def verified_identity(self) -> DevicePin:
+        """The pin THIS connection verified on the SDK session (§4.3 step 3), else ``DevicePin.UNPINNED``.
+
+        Reset on connect entry and when the handle is dropped (disconnect, a failed connect), and set only after
+        step 3 passes, so the registry's post-connect check (``verified_identity() == pin``) cannot be satisfied
+        by an earlier connection.
+        """
+        return self._verified_identity
+
+    def _connect_pinned(self, timeout: float) -> bool:
+        """The §4.3 sequence for an entry that pins ``hardware_id:``; ``True`` or a typed raise, never ``False``.
+
+        Every failure is a :class:`~maxim.exceptions.DeviceConnectRefused` subclass: an identity failure as itself,
+        anything else (a raw SDK ``ConnectionError``/``TimeoutError``, a Wi-Fi blip) wrapped as
+        :class:`~maxim.exceptions.DeviceUnreachable` ``from`` it, so the §4.5 reconnect sees it typed. The cleanup
+        is :meth:`_fail_connect`. After a divergence :meth:`_diverged` has already dropped the handle, so
+        ``_fail_connect`` finds no handle to re-acquire media on: the other daemon's media is never touched.
+        """
+        try:
+            self._connect_pinned_steps(self._expected_identity, timeout)
+            return True
+        except DeviceConnectRefused as e:
+            logger.error("Refused to connect pinned robot %s: %s", self._robot_id, e)
+            self._fail_connect(str(e))
+            raise
+        except OptionalDependencyError as e:
+            # A missing SDK is a local setting: typed (exit 2) with the optional-deps message and its fix hint intact,
+            # chained to the original (reviews A2, D2E4), so the CLI needs no OptionalDependencyError branch.
+            refused = DeviceConfigRefused(str(e))
+            logger.error("Refused to connect pinned robot %s: %s", self._robot_id, refused)
+            self._fail_connect(str(refused))
+            raise refused from e
+        except Exception as e:  # noqa: BLE001 - wrapped typed and re-raised, never swallowed (§4.3 step 4)
+            refused = DeviceUnreachable(f"connecting pinned robot {self._robot_id!r} failed: {type(e).__name__}: {e}")
+            logger.error("%s", refused)
+            self._fail_connect(str(refused))
+            raise refused from e
+
+    def _connect_pinned_steps(self, pin: DevicePin, timeout: float) -> None:
+        """Steps 1-3 in order; raises on the first that refuses. See :meth:`_connect_pinned`."""
+        from maxim.utils.optional_deps import require_optional_dependency
+
+        sdk = require_optional_dependency("reachy_mini", feature="a pinned Reachy Mini connect")
+        era = self._sdk_era_refusal()
+        if era is not None:
+            raise DeviceConfigRefused(era)
+        proxy = reachy_identity.proxy_refusal()
+        if proxy is not None:
+            raise proxy
+        target, local_link, dial_mode = self._pinned_link(pin, timeout)
+        outcome = self._pinned_probe(pin, target, local_link=local_link, timeout=timeout)
+        media = self._pinned_media(outcome, local_link=local_link)
+        self._warn_if_media_already_released(outcome.media_released, outcome.address, media_backend=media)
+        snapshot = self._media_released_by_connect  # restored, never re-acquired, on a divergence (§4.3 step 4)
+        self._resolved_host = outcome.address
+        logger.info(
+            "Connecting to pinned Reachy Mini %s at %s (mode=%s, media=%s, hardware_id=%s)",
+            self._robot_name,
+            outcome.address,
+            dial_mode,
+            media,
+            pin,
+        )
+        self._mini = sdk.ReachyMini(
+            robot_name=self._robot_name,
+            host=outcome.address,  # the verified literal, never a name the SDK would re-resolve (A9)
+            port=reachy_probe.DAEMON_PORT,
+            connection_mode=dial_mode,
+            media_backend=media,
+            timeout=timeout,
+            automatic_body_yaw=False,
+        )
+        self._media_released_by_connect = self._connect_released_media(outcome.media_released)
+        self._verify_session(pin, outcome, snapshot=snapshot, timeout=timeout, local_link=local_link)  # step 3
+        self._verified_identity = pin
+        self._assert_auto_yaw_off()
+        self._probe_state_shape()
+        self._clear_latch_after_connect()
+        self._finish_connect(media)
+
+    def _pinned_link(self, pin: DevicePin, timeout: float) -> tuple[str, bool, str]:
+        """``(probe target, local link, SDK connection_mode)`` for a pinned entry; starts the SSH tunnel if it has one.
+
+        A tunnel entry and an UNPROVEN ``localhost_only`` entry (a manual SSH tunnel) dial ``127.0.0.1`` in
+        ``network`` mode; only an entry that passes the onboard proof (:func:`~maxim.hardware.reachy.identity.
+        onboard_proven`) dials ``localhost_only`` and may use LOCAL media (§4.3 step 1, G2). A networked entry
+        dials the probe's verified IPv4 literal in ``network`` mode; ``auto`` is forced to ``network``.
+        """
+        if self._tunnel:
+            if not self._host:
+                raise DeviceConfigRefused("tunnel: true needs host: (the robot's IP or SSH target)")
+            if self._tunnel_port_taken():  # a local listener is a setting, not a flaky robot (review DE5)
+                raise DeviceConfigRefused(_TUNNEL_PORT_TAKEN)
+            if not self._start_ssh_tunnel(timeout=min(timeout, 10.0)):
+                raise DeviceUnreachable(f"the SSH tunnel to {self._host} did not open localhost:8000")
+            return reachy_identity.LOOPBACK, True, "network"
+        if self._connection_mode == "localhost_only":
+            self._proven_onboard = reachy_identity.onboard_proven(pin)
+            if not self._proven_onboard and self._media_backend in _LOCAL_MEDIA:
+                raise DeviceConfigRefused(
+                    f"media_backend {self._media_backend!r} reads THIS host's camera, and this host is not provably "
+                    f"the robot pinned {pin} (its local hardware_id differs): a localhost_only entry without that "
+                    "proof is a tunnel. Use media_backend: default or no_media"
+                )
+            return reachy_identity.LOOPBACK, True, ("localhost_only" if self._proven_onboard else "network")
+        target = self._host or self._robot_name.replace("_", "-") + ".local"
+        return target, False, "network"
+
+    def _pinned_probe(
+        self, pin: DevicePin, target: str, *, local_link: bool, timeout: float
+    ) -> reachy_probe.ProbeOutcome:
+        """§4.3 step 1: the REST pre-filter at ``target``, before any ``ReachyMini(``. Raises; nothing is touched.
+
+        The probe resolves ``target`` once to an IPv4 literal, and ``identity.pinned_refusal`` (transport, identity,
+        dial hygiene; the reading doctor shares) must return ``None``.
+        """
+        outcome = reachy_probe.probe_daemon(
+            target, deadline_s=min(timeout, 5.0), explicit_host=bool(self._host) and not local_link
+        )
+        refused = reachy_identity.pinned_refusal(outcome, pin, local_link=local_link, robot_id=self._robot_id)
+        if refused is not None:
+            raise refused
+        return outcome
+
+    def _pinned_media(self, outcome: reachy_probe.ProbeOutcome, *, local_link: bool) -> str:
+        """The media backend THIS pinned connect uses: the configured one, or ``no_media`` forced (1b-i, strict).
+
+        ``ReachyMini.__init__`` opens WebRTC to the status ``wlan_ip`` (signalling on :8443, ``"localhost"`` when it
+        is ``None``) and calls ``camera.open()`` before step 3 can run, so the media target must already be the
+        verified robot. 1b-i allows media only when it provably is: a proven-onboard entry, or a networked one whose
+        ``wlan_ip`` equals the dialled literal. Any other case (a tunnel, ``wlan_ip`` absent or different) forces
+        ``no_media`` for this connect only; ``self._media_backend`` is never rewritten (E2). 1b-ii adds the REST
+        re-probe at a differing ``wlan_ip``. A forced ``no_media`` releases the daemon's camera for EVERY client of
+        that robot (E5), which the WARNING says.
+        """
+        media = self._media_backend
+        if media == "no_media" or self._proven_onboard:
+            return media
+        if local_link:
+            reason = "the link is a tunnel, so the camera stream's target (the robot's wlan_ip) is unverified"
+        elif outcome.wlan_ip != outcome.address:
+            reason = f"the daemon's wlan_ip {outcome.wlan_ip!r} is not the verified address {outcome.address}"
+        else:
+            return media
+        logger.warning(
+            "Pinned robot %s: media_backend %r forced to no_media for this connect (%s). no_media releases the "
+            "camera daemon-wide, for every client of this robot, until POST http://%s:8000/api/media/acquire "
+            "(#1806 PR 1b; the re-probe that can keep the camera is PR 1b-ii).",
+            self._robot_id,
+            media,
+            reason,
+            outcome.address,
+        )
+        return "no_media"
+
+    def _verify_session(
+        self, pin: DevicePin, rest: reachy_probe.ProbeOutcome, *, snapshot: bool, timeout: float, local_link: bool
+    ) -> None:
+        """§4.3 step 3: the SDK session itself must report the pin, immediately after ``ReachyMini(`` returns.
+
+        A timeout, or a session that reports no identity, is most likely the pinned daemon itself (a slow link, an
+        old daemon), so REST is re-probed at the literal (D2): the same pin (and, for "no identity", the session's
+        own version/wlan_ip/state equal to step 1's) is our own robot, which takes the normal cleanup; anything else
+        is a divergence. A session that reports another id or a simulation is a divergence outright: REST said the
+        pin, so REST and the session reached different daemons.
+        """
+        address = str(rest.address)
+        try:
+            session = reachy_identity.session_outcome(self._mini, address=address, timeout_s=min(timeout, 5.0))
+        except Exception as e:  # noqa: BLE001 - classified by the REST re-probe below, never swallowed (review E4)
+            logger.warning("Reading the SDK session's status failed (%s: %s): re-probing REST", type(e).__name__, e)
+            self._session_unconfirmed(pin, rest, None, snapshot=snapshot, local_link=local_link)
+        failure = reachy_probe.identity_failure(session, pin)
+        if failure is None:
+            return
+        if failure[0] == "unreported":
+            self._session_unconfirmed(pin, rest, session, snapshot=snapshot, local_link=local_link)
+        self._diverged(rest, session, failure[1], snapshot=snapshot)
+
+    def _session_unconfirmed(
+        self,
+        pin: DevicePin,
+        rest: reachy_probe.ProbeOutcome,
+        session: reachy_probe.ProbeOutcome | None,
+        *,
+        snapshot: bool,
+        local_link: bool,
+    ) -> NoReturn:
+        """No identity from the session (``session`` is ``None`` when its read failed): re-probe REST, classify, raise."""
+        again = reachy_probe.probe_daemon(str(rest.address), deadline_s=5.0)
+        ours = reachy_identity.pinned_refusal(again, pin, local_link=local_link, robot_id=self._robot_id) is None and (
+            session is None or reachy_identity.same_daemon(session, rest)
+        )
+        if not ours:
+            why = "no status read from the SDK session" if session is None else "the session reported no hardware_id"
+            self._diverged(
+                rest, session, f"{why}, and the re-probe did not confirm the pinned daemon", snapshot=snapshot
+            )
+        if session is None:
+            raise DeviceUnreachable(
+                f"pinned robot {self._robot_id!r}: no status could be read from the SDK session at {rest.address}, so "
+                "its identity is unconfirmed (REST still reports the pin: likely a slow link)"
+            )
+        raise DeviceIdentityUnreported(
+            f"pinned robot {self._robot_id!r}: identity not reported by the SDK session at {rest.address} "
+            "(REST reports the pin)"
+        )
+
+    def _diverged(
+        self,
+        rest: reachy_probe.ProbeOutcome,
+        session: reachy_probe.ProbeOutcome | None,
+        reason: str,
+        *,
+        snapshot: bool,
+    ) -> NoReturn:
+        """REST and the SDK session reached different daemons: clean up without touching that daemon's media. Raises.
+
+        The recorded media ownership came from the OTHER daemon's REST pre-state, so it is not trusted: no
+        re-acquire and no release on the session's daemon (re-acquiring could steal a deliberate release; a
+        leftover release is undone with one command). In this order: close the media manager, drop the handle,
+        restore the pre-connect ownership snapshot, stop the tunnel. The ERROR names what that daemon received.
+        """
+        mini = self._mini
+        media = getattr(mini, "media", None)
+        close = getattr(media, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as e:  # noqa: BLE001 - reported; the divergence cleanup goes on
+                logger.warning("Closing the media manager after a divergence raised: %s", e)
+        released = getattr(mini, "media_released", None) is True
+        self._drop_handle()
+        self._media_released_by_connect = snapshot
+        self._stop_ssh_tunnel()
+        other = (session.wlan_ip if session is not None else None) or rest.address
+        message = (
+            f"pinned robot {self._robot_id!r}: REST at {rest.address} reported hardware_id {self._expected_identity} "
+            f"but the SDK session did not ({reason}). That daemon (wlan_ip {other}) received "
+            "SetAutomaticBodyYaw(False)"
+            + (" and a media release (POST /api/media/release)" if released else "")
+            + f"; to restore its camera: POST http://{other}:8000/api/media/acquire"
+        )
+        logger.error("%s", message)
+        self._update_state(connection_state=RobotConnectionState.ERROR, error_message=message)
+        raise DeviceIdentityDivergence(message)
 
     def stop_motion(self) -> None:
         """Latch and end any move at its next chunk, without disconnecting (#1499).
@@ -702,6 +1071,9 @@ class ReachyMiniController(RobotController):
         self._video_stream = None
         self._audio_stream = None
         self._resolved_host = None
+        # A dropped handle is no longer the verified session (#1806 PR 1b): the registry's check reads this.
+        self._verified_identity = DevicePin.UNPINNED
+        self._proven_onboard = False
         close = getattr(getattr(mini, "client", None), "disconnect", None)
         if callable(close):
             try:
@@ -709,22 +1081,25 @@ class ReachyMiniController(RobotController):
             except Exception as e:  # noqa: BLE001 - any SDK/transport failure: report it; the handle is gone anyway
                 logger.warning("The SDK client's disconnect() raised: %s (#1712)", e)
 
-    def _warn_if_media_already_released(self, media_released_before: bool | None, host: str | None) -> None:
+    def _warn_if_media_already_released(
+        self, media_released_before: bool | None, host: str | None, *, media_backend: str | None = None
+    ) -> None:
         """Name the fix when the daemon's media is released before a connect that needs the camera (#1712).
 
         A ``no_media`` client that died without re-acquiring (SIGKILL, power loss on the client side) leaves
         the daemon released, and the SDK never re-acquires for a camera backend, so the media connect fails
         later with a bare ``Errno 61``. A ``no_media`` connect needs nothing and is not warned.
         """
+        media = self._media_backend if media_backend is None else media_backend  # a pinned connect may force no_media
         if media_released_before is not True:
             return
-        if str(self._media_backend).lower() == "no_media":
+        if str(media).lower() == "no_media":
             return
         logger.warning(
             "The daemon reports media_released: true before this connect (media_backend=%s): another client "
             "holds the camera, or a no_media client exited without re-acquiring it (e.g. killed). The camera "
             "connect will fail (Errno 61) until POST http://%s:8000/api/media/acquire (#1712).",
-            self._media_backend,
+            media,
             host or "<robot>",
         )
 
@@ -958,7 +1333,7 @@ class ReachyMiniController(RobotController):
         host = self._resolved_host
         if not host:
             raise MotionRefused("reference", "no daemon host to read the pose from")
-        tunnelled = self._tunnel or self._connection_mode == "localhost_only"
+        tunnelled = self._link_is_tunnelled()
         deadline = FRESH_READ_DEADLINE_TUNNEL_S if tunnelled else FRESH_READ_DEADLINE_S
         started = time.monotonic()
         try:
@@ -1889,7 +2264,7 @@ class ReachyMiniController(RobotController):
             make_reachy_rest_doa_reader,
         )
 
-        if self._connection_mode == "localhost_only" and not self._tunnel:
+        if self._is_onboard():
             return make_reachy_doa_reader(self._mini)
         if self._resolved_host:
             return make_reachy_rest_doa_reader(self._resolved_host)
