@@ -723,8 +723,11 @@ class MaximHandle:
             # restore() is an idempotent snapshot-diff, so running it again
             # after a clean finish is a no-op.
             _safety_lease = _CampaignToolLease.snapshot(self.instance.tool_registry)
+            from maxim.simulation.sim_teardown import attended_run
+
             try:
-                return start_simulation_mode(persistent_agent=self.instance, **kwargs)
+                with attended_run():  # a console stop ends this run: no inherited unattended scope (#1866 PR 1a)
+                    return start_simulation_mode(persistent_agent=self.instance, **kwargs)
             finally:
                 _restore_campaign_lease(self.instance, _safety_lease)
                 set_interactive_mode(_prior_mode)

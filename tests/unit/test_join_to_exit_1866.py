@@ -420,13 +420,17 @@ _CALLEES = {"start_simulation_mode", "start_research_mode", "sim_runner"}
 
 # (file under src/maxim, enclosing function) -> why a human can stop it, or what wraps it.
 _ATTENDED = {
-    ("cli.py", "_run_menu_sim"): "the menu: interactive ON (_setup_interactive_display), cli_signals' Ctrl+C",
-    ("console/handle.py", "MaximHandle._run_sim"): "a console stop",
+    ("cli.py", "_run_menu_sim"): "the menu sets interactive ON (_setup_interactive_display), so _main_guarded's "
+    "scope reads it as attended; cli_signals gives the human's Ctrl+C",
+    ("console/handle.py", "MaximHandle._run_sim"): "a console stop; it enters attended_run(), so no inherited scope "
+    "reaches it",
     ("simulation/orchestrator.py", "start_simulation_mode"): "the /new recursion runs inside its parent's scope",
 }
 # The CLI's other sim sites: attended with interactive ON, unattended with it OFF (a harness's
 # `maxim --sim --interactive false` under a subprocess timeout), through _main_guarded's whole-process scope
 # (``unattended_run(only_if=_cli_run_is_unattended)``, pinned by test_the_cli_scope_applies_only_with_interactive_off).
+# Owner decision 2026-11-30 (round 1, wire S3): a CLI run with interactive OFF is unattended. The note's §4 census
+# listed every CLI site as attended (cli_signals); that classification holds only with interactive ON.
 _CLI_SCOPED = {
     ("cli.py", "_maybe_run_dm_campaign"),
     ("cli.py", "_run_goal_sim"),
@@ -819,12 +823,49 @@ def test_a_loop_inside_a_blocking_router_call_leaves_the_join_at_its_timeout(run
 def test_a_join_step_refuses_a_wrong_bound_channel() -> None:
     import maxim.simulation.sim_teardown as teardown
 
-    with pytest.raises(TypeError):
-        teardown._checked_run_wait(object(), None)
+    for wrong in (object(), None):  # None: a throwaway would swallow an interrupt and hide a ceiling hit
+        with pytest.raises(teardown.TeardownArmError):
+            teardown._checked_run_wait(wrong, None)
     wait = teardown._RunWait(Deadline.after(5.0), adopted=False)
-    with pytest.raises(ValueError):
+    with pytest.raises(teardown.TeardownArmError):
         teardown._checked_run_wait(wait, Deadline.after(5.0))
     assert teardown._checked_run_wait(wait, wait.bound) is wait and teardown._checked_run_wait(wait, None) is wait
+
+
+@pytest.mark.parametrize("step", ["join_aut_thread", "join_dm_thread"])
+def test_a_join_step_armed_without_its_run_wait_escapes_the_walk(step: str) -> None:
+    """A wrong arm is a programming error: walk_steps lets it escape instead of logging it as a release fault."""
+    import maxim.simulation.sim_teardown as teardown
+
+    resource = (_FakeThread(life=0.0), None) if step == "join_aut_thread" else (_FakeThread(), [], None)
+    with pytest.raises(teardown.TeardownArmError):
+        teardown.walk_steps((step,), lambda _s: [resource], bound=None, aut_running=False)
+
+
+def test_a_console_run_is_attended_inside_an_inherited_unattended_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``MaximHandle._run_sim`` enters ``attended_run()``: the CLI's scope (interactive OFF, which the handle forces)
+    never reaches a console run through an inherited context."""
+    import maxim.simulation.orchestrator as orchestrator
+    import maxim.simulation.sim_teardown as teardown
+    from maxim.console.handle import MaximHandle
+
+    seen: list[Any] = []
+
+    def _spy(**_k: Any) -> Any:
+        seen.append(teardown.unattended_ceiling())
+        raise _Reached
+
+    monkeypatch.setattr(orchestrator, "start_simulation_mode", _spy)
+    monkeypatch.setattr("maxim.console.handle._restore_campaign_lease", lambda *a, **k: None)
+    monkeypatch.setattr(orchestrator._CampaignToolLease, "snapshot", classmethod(lambda cls, reg: None))
+    handle = MaximHandle.__new__(MaximHandle)
+    handle._campaign_lock = threading.Lock()
+    handle._stopped = False
+    handle._stop_talk_loop = lambda **_k: None  # type: ignore[method-assign]
+    handle.instance = SimpleNamespace(tool_registry=object())
+    with teardown.unattended_run(only_if=lambda: True), pytest.raises(_Reached):
+        handle._run_sim()
+    assert seen == [None]
 
 
 def test_a_tail_less_walker_records_an_interrupt_and_finishes_its_join() -> None:

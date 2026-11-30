@@ -96,6 +96,19 @@ def unattended_run(
         _UNATTENDED_CEILING.reset(token)
 
 
+@contextmanager
+def attended_run() -> Iterator[None]:
+    """Run a simulation a human can stop, whatever scope the caller inherited (#1866 PR 1a, delta round 1): no
+    unattended ceiling. ``MaximHandle._run_sim`` enters it, so the CLI's whole-process ``unattended_run(only_if=...)``
+    cannot reach a console run through an inherited context (``asyncio.to_thread`` copies it, and free-threaded
+    Python's threads inherit it); the handle forces interactive OFF, which that predicate would read as unattended."""
+    token = _UNATTENDED_CEILING.set(None)
+    try:
+        yield
+    finally:
+        _UNATTENDED_CEILING.reset(token)
+
+
 def unattended_ceiling() -> float | None:
     """The :func:`unattended_run` ceiling in force in this context, in seconds (None: an attended run)."""
     scope = _UNATTENDED_CEILING.get()
@@ -364,8 +377,9 @@ class _RunWait:
     does not cut: a stop that arrives INSIDE a step already running unbounded (the orchestrator instance's
     ``shutdown()``); the bound applies from the next step. Not part of :func:`walk_steps`, which stays stop-agnostic.
 
-    Holds no SimTail, so a walker with none (the setup-abort ledger, #1839 PR B) uses it as the tail does: without
-    the run's events, an interrupt is recorded (``interrupted``) and the walk goes on bounded, never propagated."""
+    Holds no SimTail. A walker with none (the setup-abort ledger, #1839 PR B) builds ONE for its walk, as
+    ``_wait_for_run`` does, and reads ``interrupted``/``ceiling_hit`` from it afterwards: without the run's events, an
+    interrupt is recorded and the walk goes on bounded, never propagated; the walker re-raises it after its walk."""
 
     def __init__(
         self,
@@ -393,15 +407,20 @@ class _RunWait:
         self._ceiling: Deadline | None = None
 
     def current(self) -> Deadline | None:
-        """The bound for the next wait: fixed by the first stop (or interrupt, or ceiling hit) seen, None until then.
-        An infinite deadline is no bound (NIT-1)."""
+        """The bound for the next wait: fixed by the first stop (or interrupt, or ceiling hit) seen, None until then."""
         if self.bound is None and self.stop is None:
             stop = current_stop()
             if stop is not None:
-                self.stop = stop
-                share = stop.deadline.share(_SIM_TAIL_SHARE)
-                self.bound = None if math.isinf(share.at) else share
+                self.adopt_stop(stop)
         return self.bound
+
+    def adopt_stop(self, stop: StopRequest) -> None:
+        """Keep ``stop`` and, if no bound is fixed yet, fix the tail's share of its deadline: the one place that share
+        is computed. An infinite deadline is no bound (NIT-1)."""
+        self.stop = stop
+        if self.bound is None:
+            share = stop.deadline.share(_SIM_TAIL_SHARE)
+            self.bound = None if math.isinf(share.at) else share
 
     def join(self, thread: Any, what: str) -> None:
         """Join ``thread`` until it exits: under a bound, once, up to it; otherwise in ``_JOIN_SLICE_S`` slices up to
@@ -471,22 +490,26 @@ class _RunWait:
         )
 
 
+class TeardownArmError(TypeError):
+    """A teardown step was armed wrong (a programming error, #1866 PR 1a): :func:`walk_steps` lets it escape instead
+    of logging it as a release fault."""
+
+
 def _checked_run_wait(run_wait: Any, bound: Deadline | None) -> _RunWait:
-    """A join step's bound channel (S2): the walker's :class:`_RunWait` (its ``bound`` wins), or a fresh one over
-    ``bound`` for a walker with none. Anything else, or a ``bound`` that disagrees with it, is a wrong arm: raised."""
-    if run_wait is None:
-        return _RunWait(bound, adopted=False)
+    """A join step's bound channel (S2): the walker's :class:`_RunWait`, required, whose ``bound`` wins. None (a
+    throwaway would swallow an interrupt, apply a ceiling to an adopted agent and hide its hit), anything that is not
+    a ``_RunWait``, or a ``bound`` that disagrees with it is a wrong arm: :class:`TeardownArmError`."""
     if not isinstance(run_wait, _RunWait):
-        raise TypeError(f"a join step's run_wait must be a _RunWait or None, not {type(run_wait).__name__}")
+        raise TeardownArmError(f"a join step's run_wait must be the walk's _RunWait, not {type(run_wait).__name__}")
     if bound is not None and bound != run_wait.bound:
-        raise ValueError("a join step got a bound that is not its run_wait's: run_wait.bound is the one channel")
+        raise TeardownArmError("a join step got a bound that is not its run_wait's: run_wait.bound is the one channel")
     return run_wait
 
 
-def join_aut_thread(aut_thread: Any, run_wait: _RunWait | None, *, bound: Deadline | None, aut_running: bool) -> None:
+def join_aut_thread(aut_thread: Any, run_wait: _RunWait, *, bound: Deadline | None, aut_running: bool) -> None:
     """Join the AUT thread until it exits (#1866 PR 1a): the stop path's bound, a stop seen mid-join, the unattended
-    ceiling or a KeyboardInterrupt cut it short, all through ``run_wait`` (the run's :class:`_RunWait`; None: a
-    walker with no SimTail, bounded by ``bound``). Its status line ("Waiting for AUT to finish...") is the step's,
+    ceiling or a KeyboardInterrupt cut it short, all through ``run_wait`` (the walk's :class:`_RunWait`, required: a
+    walker with no SimTail builds one for its walk). Its status line ("Waiting for AUT to finish...") is the step's,
     printed by :func:`walk_steps`."""
     from maxim.simulation.sim_logger import display_status
 
@@ -502,7 +525,7 @@ def join_aut_thread(aut_thread: Any, run_wait: _RunWait | None, *, bound: Deadli
 
 
 def join_dm_thread(
-    dm_thread: Any, dm_error: Any, run_wait: _RunWait | None, *, bound: Deadline | None, aut_running: bool
+    dm_thread: Any, dm_error: Any, run_wait: _RunWait, *, bound: Deadline | None, aut_running: bool
 ) -> None:
     """Join the DM campaign thread, if it was started, until it exits (a registry writer too, #1866 F4; cut short as
     :func:`join_aut_thread`'s join is, and not waited on again after a ceiling hit), then log its failure if it had
@@ -778,6 +801,8 @@ def walk_steps(
         for resource in resources(step):
             try:
                 STEP_FUNCTIONS[step](*resource, bound=bound, aut_running=aut_running)
+            except TeardownArmError:
+                raise  # a programming error, not a release fault: never logged and walked past
             except Exception:
                 log_swallowed_exception(site=f"sim_teardown.py:walk_steps:{step}")
 
@@ -1094,9 +1119,8 @@ def _end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     wait = shut_down_run(tail)
     release_run_resources(tail)
     # A stop that arrived during the release still bounds the save's provenance (SF-2).
-    if _reread_stop(tail) is not None and wait.bound is None and wait.stop is None:
-        share = tail.stop.deadline.share(_SIM_TAIL_SHARE)
-        wait.bound = None if math.isinf(share.at) else share
+    if _reread_stop(tail) is not None and wait.stop is None:
+        wait.adopt_stop(tail.stop)
     if tail.stop is not None or wait.interrupted:
         return _end_late_stopped_run(tail, wait.bound if wait.bound is not None else Deadline.none())
     report, report_dir, duration, finish_reason = save_run_report(tail)

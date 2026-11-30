@@ -5,7 +5,8 @@
   prompt, and no tail snapshots the AUT's state while its thread still runs (a stopped run's late save included).
   - Unattended runs get a 300 s ceiling (`sim_teardown.unattended_run()`): `maxim.imagine`, `maxim.campaign`,
     `maxim.research`, `run_campaign`, curricula, Roy arms, and a CLI sim with interactive mode OFF (a harness's
-    `maxim --sim --interactive false`). A join still running at the ceiling ends the run as the new typed abort
+    `maxim --sim --interactive false`; owner decision 2026-11-30: such a run has no human to stop it). A console
+    run stays attended. A join still running at the ceiling ends the run as the new typed abort
     `aut_join_ceiling` (exit 4), with no roundup; a CLI curriculum that hits it stops at that stage (`aborted_at`) and
     exits 1.
   - A Ctrl+C that lands while the tail is joining the AUT (a notebook's `maxim.imagine`) ends that run as `cancel`
