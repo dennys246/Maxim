@@ -42,7 +42,10 @@ import os as _os
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
+
+if TYPE_CHECKING:
+    from maxim.simulation.bridge import PauseGate
 
 logger = logging.getLogger("maxim.simulation.orchestrator")  # the detector's log lines keep their logger (§11 move)
 
@@ -165,7 +168,7 @@ class StallDetector:
         max_turns: int,
         is_interactive: bool,
         is_observe_only: bool,
-        paused: list[bool],
+        pause_gate: PauseGate,
         sim_prompt_handler: Any,
         display_status: Callable[[str], Any],
         emit: Callable[..., Any],
@@ -179,7 +182,7 @@ class StallDetector:
         self._max_turns = max_turns
         self._is_interactive = is_interactive
         self._is_observe_only = is_observe_only
-        self._paused = paused  # the stdin reader's /pause cell, shared with the orchestrator
+        self._pause_gate = pause_gate  # the operator's /pause, the one the bridge holds dispatches on (#1262)
         self._sim_prompt_handler = sim_prompt_handler
         self._display_status = display_status
         self._emit = emit
@@ -306,7 +309,7 @@ class StallDetector:
         # TTY), keep the stall detector active — the orchestrator
         # should be probing the AUT, not endlessly observing.
         _prompt_pending = self._sim_prompt_handler is not None and self._sim_prompt_handler.has_pending_prompt
-        _skip_stall = self._paused[0] or _prompt_pending or self._is_observe_only
+        _skip_stall = self._pause_gate.paused or _prompt_pending or self._is_observe_only
         if _skip_stall:
             # Reset both counters so stale state doesn't trigger
             # a ping-pong or idle nudge immediately after resume.

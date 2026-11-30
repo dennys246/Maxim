@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from maxim.simulation.conversational_source import ConversationalSource
@@ -22,6 +23,9 @@ from maxim.simulation.spinner import Spinner
 from maxim.utils.logging import log_swallowed_exception
 
 logger = logging.getLogger(__name__)
+
+# send_and_wait's ``not_sent`` value for a dispatch the operator's pause held until the run ended (#1262).
+NOT_SENT_PAUSED = "paused"
 
 
 def read_substrate_actions_per_turn_env() -> int | None:
@@ -55,6 +59,56 @@ def read_substrate_actions_per_turn_env() -> int | None:
     return value
 
 
+class PauseGate:
+    """An operator pause that the dispatch path enforces (#1262).
+
+    ``/pause`` used to be only a percept asking the narrator to stop, queued behind its follow-up chain, so the next
+    probe still reached the agent under test. The gate holds every dispatch to the AUT until ``/resume``, or until the
+    run ends: :meth:`SimulationBridge.send_and_wait` and :meth:`SimulationBridge.inject_pain` (the narrator's tools,
+    the DM, campaign, generative and fixture runners), and the narrator's embodiment tools and the cradle mother's
+    tick through :meth:`SimulationBridge.hold_dispatch`. A sub-simulation's bridge shares its parent's gate, and the
+    stall detector reads the same gate, so one pause stops the whole run. The operator's own free text goes straight
+    to the AUT's percept source and is never held.
+
+    Only a bridge whose gate is paused holds anything: a bridge nothing pauses (the console's talk) passes straight
+    through. The fixture orchestrator runs on the sim's own bridge, and holds at the top of each percept. A hold ends
+    on ``/resume``, the run's ``stop_event`` or :meth:`SimulationBridge.finish`. A dispatch that cleared the gate just
+    before ``/pause`` still goes through."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._resumed = threading.Event()
+        self._resumed.set()
+
+    @property
+    def paused(self) -> bool:
+        return not self._resumed.is_set()
+
+    def pause(self) -> bool:
+        """Hold every later dispatch until :meth:`resume`. False when already paused."""
+        with self._lock:
+            if not self._resumed.is_set():
+                return False
+            self._resumed.clear()
+            return True
+
+    def resume(self) -> bool:
+        """Release the held dispatches. False when not paused."""
+        with self._lock:
+            if self._resumed.is_set():
+                return False
+            self._resumed.set()
+            return True
+
+    def hold(self, *, ended: Callable[[], bool], poll_s: float = 0.1) -> bool:
+        """Block while paused. True once resumed (at once when not paused); False when ``ended()`` turns true first:
+        the run stopped during the pause, and the caller must not dispatch."""
+        while not self._resumed.wait(poll_s):
+            if ended():
+                return False
+        return True
+
+
 class SimulationBridge:
     """Bidirectional channel between simulation orchestrator and agent-under-test.
 
@@ -82,8 +136,12 @@ class SimulationBridge:
         max_actions_per_turn: int = 10,
         aut_mode: str = "llm-primary",
         substrate_actions_per_turn: int | None = None,
+        pause_gate: PauseGate | None = None,
     ) -> None:
         self.percept_source = ConversationalSource()
+        # The operator's /pause, enforced here (#1262); a sub-simulation passes its parent's gate.
+        self.pause_gate = pause_gate if pause_gate is not None else PauseGate()
+        self._finished = threading.Event()  # set by finish(): a held dispatch is dropped, not sent
         self.action_sink = RecordingSink()
         self.response_policy = response_policy or auto_approve()
         self._response_timeout = response_timeout
@@ -149,6 +207,19 @@ class SimulationBridge:
         """True while ``send_and_wait`` is running: the narrator is waiting on the agent's turn."""
         return self._turn_active.is_set()
 
+    @property
+    def paused(self) -> bool:
+        """True between an operator ``/pause`` and its ``/resume`` (#1262)."""
+        return self.pause_gate.paused
+
+    def _run_ended(self) -> bool:
+        return bool(self._stop_event and self._stop_event.is_set()) or self._finished.is_set()
+
+    def hold_dispatch(self) -> bool:
+        """Wait out an operator pause before acting on the AUT (#1262). True: go ahead (at once when not paused);
+        False: the run ended during the pause, so do nothing."""
+        return self.pause_gate.hold(ended=self._run_ended)
+
     def send_and_wait(
         self,
         text: str,
@@ -159,7 +230,31 @@ class SimulationBridge:
         novelty: float = 0.7,
     ) -> dict[str, Any]:
         """Inject a percept and block until the AUT responds or timeout (see :meth:`_send_and_wait`). The turn
-        counts as in progress for the whole call, exceptions included."""
+        counts as in progress for the whole call, exceptions included.
+
+        An operator pause holds the call BEFORE the turn opens (#1262), so nothing the AUT does while paused (its
+        replies to the operator's own messages) is counted as this turn's, and the pause is not in its duration. A
+        run that ends during the pause sends nothing: the turn is not counted, and the result carries
+        ``not_sent=NOT_SENT_PAUSED`` with no actions.
+        """
+        if self.paused:
+            self._spinner.set_planning_window(False)
+            self._spinner.start(f"Turn {self._turn_count + 1}: paused, held until /resume")
+        if not self.hold_dispatch():
+            from maxim.simulation.sim_logger import sim_log
+
+            sim_log("EXEC", f"Bridge.send_and_wait: the run ended while paused; turn {self._turn_count + 1} not sent")
+            self._spinner.stop(f"Turn {self._turn_count + 1}: not sent (the run ended while paused)")
+            return {
+                "turn": self._turn_count,
+                "response": None,
+                "actions": [],
+                "blocked": [],
+                "timed_out": False,
+                "noop_count": 0,
+                "duration_ms": 0.0,
+                "not_sent": NOT_SENT_PAUSED,
+            }
         self._turn_active.set()
         try:
             return self._send_and_wait(text, timeout=timeout, settle_s=settle_s, salience=salience, novelty=novelty)
@@ -187,8 +282,10 @@ class SimulationBridge:
                 "actions": list[ActionRecord], # all actions since inject
                 "blocked": list[ActionRecord], # actions that were blocked
                 "timed_out": bool,
+                "noop_count": int,             # _deliberation_noop markers, left out of timed_out
                 "duration_ms": float,
             }
+            (:meth:`send_and_wait` adds ``not_sent`` when an operator pause held the call until the run ended.)
         """
         start = time.time()
         action_count_before = len(self.action_sink.actions)
@@ -317,7 +414,7 @@ class SimulationBridge:
             "duration_ms": (time.time() - start) * 1000,
         }
 
-    def inject_pain(self, pain_type: str = "external_signal", intensity: float = 0.5, **context: Any) -> None:
+    def inject_pain(self, pain_type: str = "external_signal", intensity: float = 0.5, **context: Any) -> bool:
         """Send a pain/proprioceptive signal to the AUT.
 
         NOTE: increments ``_turn_count`` but deliberately does NOT open a
@@ -327,9 +424,16 @@ class SimulationBridge:
         substrate-primary flow ever drives turns through this method,
         hoist the window-open into a shared turn-boundary helper
         (review fold, Executor #8).
+
+        Held while the operator has the run paused (#1262). Returns False, having sent nothing, when the run ends
+        during the pause.
         """
+        if not self.hold_dispatch():
+            logger.info("Pain signal %r not sent: the run ended while paused", pain_type)
+            return False
         self.percept_source.inject_pain(pain_type=pain_type, intensity=intensity, **context)
         self._turn_count += 1
+        return True
 
     def get_all_actions(self) -> list[ActionRecord]:
         """Read the full action history, synthetic markers included (``get_agent_actions`` leaves them out)."""
@@ -399,5 +503,6 @@ class SimulationBridge:
 
     def finish(self) -> None:
         """Signal simulation complete. AUT's ConversationalSource is_exhausted() becomes True."""
+        self._finished.set()
         self._spinner.stop()
         self.percept_source.finish()
