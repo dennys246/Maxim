@@ -1230,8 +1230,8 @@ class PromptBuilder:
             if question_text:
                 # The router splits the payload at its FIRST blank line: this builder's clock line, then the question.
                 label = _request_source_label(request)  # a voice question is labelled here too (#1519)
-                context = f"Today is {clock[0]}. The time is {clock[1]}." if clock else NO_CALENDAR_ANSWER_CONTEXT
-                answer_only = f"ANSWER_ONLY|{context}\n\n{label}{question_text}"
+                clock_block = f"Today is {clock[0]}. The time is {clock[1]}." if clock else NO_CALENDAR_ANSWER_CONTEXT
+                answer_only = f"ANSWER_ONLY|{clock_block}\n\n{label}{question_text}"
                 return _no_segment_delimiter(answer_only)
             return ""
 
