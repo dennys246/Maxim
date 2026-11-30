@@ -1556,12 +1556,12 @@ class SpawnSubSimulationTool(Tool):
         from maxim.agents.llm_worker import LLMWorker
         from maxim.agents.maxim_agent import MaximAgent
         from maxim.environment.filesystem_env import FileSystemEnv
-        from maxim.runtime.agent_loop import run_agentic_loop
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_executor,
             build_memory,
             build_tool_registry,
+            run_loop_stack,
         )
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
@@ -1648,22 +1648,44 @@ class SpawnSubSimulationTool(Tool):
 
         def _sub_aut():
             try:
-                run_agentic_loop(
-                    sub_agent,
-                    sub_env,
-                    sub_state,
-                    sub_memory,
-                    sub_engine,
-                    sub_executor,
+                # The one sanctioned loop caller (#1840): every subsystem the sub-AUT leaves out is stated as the
+                # loop's own default (and its worker's coach and embodiment as the worker's own), so its component
+                # set is unchanged (docs/plans/loop_stack_builder.md).
+                run_loop_stack(
+                    agent=sub_agent,
+                    environment=sub_env,
+                    state=sub_state,
+                    memory=sub_memory,
+                    decision_engine=sub_engine,
+                    executor=sub_executor,
                     autonomy_controller=sub_autonomy,
-                    llm_worker=sub_worker,
+                    llm_worker=sub_worker,  # None when the parent sim has no router
+                    # A throwaway, sandboxed AUT: no bio stack, so no memory, pain, recall or deliberation (its
+                    # executor opts out of bio-learning, docs/plans/archive/executor_bootstrap_unification.md row 6).
+                    hippocampus=None,
+                    memory_hub=None,
+                    pain_bus=None,
+                    bio_enrichment_pipeline=None,
+                    thought_gate=None,
+                    default_network=None,
+                    imagination_trigger=None,
+                    evaluators=None,
+                    protocol_registry=None,
+                    sim_adapter=None,
+                    aut_mode="llm-primary",
+                    substrate_telemetry=None,
+                    substrate_policy=None,
+                    substrate_action_gate=None,
+                    percept_source=sub_bridge.percept_source,
+                    action_sink=sub_bridge.action_sink,
+                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
+                    consolidation=None,  # the loop's default session-end
+                    acting_coach=None,  # the sub-AUT's worker is never embodied or coached
+                    is_embodied=False,
                     max_steps=0,
                     stop_event=self._stop_event,
                     target_hz=2.0,
-                    percept_source=sub_bridge.percept_source,
-                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                    action_sink=sub_bridge.action_sink,
-                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
                 )
             except Exception as e:
                 # The sub-AUT's loop died. Say so, loudly and in the sub-report: the narrator would otherwise see only
