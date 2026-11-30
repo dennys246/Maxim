@@ -59,5 +59,16 @@
     "reason": "Released STALE again, under the 2026-10-18 amendment: each patch release before 1.4.0 (1.3.3 to 1.3.6) carries its own committed release exception for T1-2. T1-2 still carries no EARNED claim (its cross-session override claim was pulled in June), so its STALE status bounds no 1.3.4 claim; the cross-model Goldilocks map stays cited only with L8's caveat. The owed re-fire is B4 (L8's dose-response design), which runs after the orchestrator slices unblock B2; 1.4.0 waits for it and takes no release exception. T1-2 is the only STALE or BROKEN ledger row at this clause's commit (checked by hand, M25 unbuilt). This clause covers 1.3.4 only.",
     "ref": "docs/plans/roadmap_1_3_x.md, §Path to 1.4.0 (amended 2026-10-18)",
     "date": "2026-11-19"
+  },
+  {
+    "id": "release-1.3.5-T1-2",
+    "kind": "release",
+    "row": "T1-2",
+    "status": "STALE",
+    "release": "1.3.5",
+    "owner": "Denny Schaedig (owner decision 2026-11-22, release_1_3_5.md D3)",
+    "reason": "Released STALE again, under the 2026-10-18 amendment: each patch release before 1.4.0 (1.3.3 to 1.3.6) carries its own committed release exception for T1-2 (D14: not extended past 1.3.6). T1-2 still carries no EARNED claim (its cross-session override claim was pulled in June), so its STALE status bounds no 1.3.5 claim; the cross-model Goldilocks map stays cited only with L8's caveat. The owed re-fire is B4 (L8's dose-response design), which runs after the orchestrator slices unblock B2; 1.4.0 waits for it and takes no release exception. T1-2 is the only STALE or BROKEN ledger row at this clause's commit (checked by hand with scripts/_ledger.py::parse on origin/main 2026-11-29: 36 rows, 1 STALE, 0 BROKEN; M25 unbuilt); the release session re-checks it at the cut. This clause covers 1.3.5 only.",
+    "ref": "docs/plans/release_1_3_5.md, Owner decisions D3; docs/plans/roadmap_1_3_x.md, §Path to 1.4.0 (amended 2026-10-18)",
+    "date": "2026-11-29"
   }
 ]
