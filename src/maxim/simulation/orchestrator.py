@@ -47,6 +47,7 @@ from maxim.simulation.sim_teardown import (  # noqa: E402
     TEAR_DOWN_SUB_SIMULATION,
     UNSUBSCRIBE_DN_PAIN_BRIDGE,
     SimTail,
+    _stop_by_operator,
     end_run,
     finish_run,
     generative_for_new_goal,
@@ -341,16 +342,6 @@ def _arm_sandboxed_aut_subprocess_tools() -> None:
     them, register them with the sandbox root as ``allowed_dirs``.
     """
     os.environ.setdefault("MAXIM_ALLOW_BASH", "1")
-
-
-def _stop_by_operator(stop_event: threading.Event, operator_stop: threading.Event) -> None:
-    """A human ended the run (``/cancel``, Ctrl+C, an interrupted reader), so it reports ``cancel``.
-
-    ``stop_event`` is also set when a runner simply finishes and again at shutdown, so it cannot tell a
-    finished run from a cancelled one; only this helper sets ``operator_stop`` (#1002).
-    """
-    operator_stop.set()
-    stop_event.set()
 
 
 def _runner_outcome(runner: str, outcome: Any) -> tuple[str, str] | None:
@@ -817,7 +808,8 @@ def _save_for_new(tail: Any, report: Any, report_dir: str) -> str | None:
     _await_aut_session_end_before_new(tail.aut_memory_hub)
     if tail.persistent_agent is not None:
         return None
-    save_session_aut_state(tail, report.session_id, report_dir)
+    if not save_session_aut_state(tail, report.session_id, report_dir):
+        return None  # nothing was saved for the new run to carry (#1866 PR 1a: an AUT still running)
     return report.session_id
 
 
@@ -2443,16 +2435,7 @@ def start_simulation_mode(
             _finish_runner(bridge, stop_event, "dm_runner", dm_rollup)
 
     # ── Pre-campaign turn delivery ────────────────────────────────────────
-    campaign_analysis: dict[str, Any] = {}
-    if pre_campaign_turns:
-        from maxim.simulation.campaign_runner import run_precampaign_turns as _run_pre
-
-        campaign_analysis = _run_pre(
-            turns=pre_campaign_turns,
-            bridge=bridge,
-            introspector=aut_introspector,
-        )
-        _finish_runner(bridge, stop_event, "precampaign_runner", campaign_analysis)
+    campaign_analysis = _run_pre_campaign(pre_campaign_turns, bridge, aut_introspector, stop_event)
 
     # ── Fixture-driven campaign (S1) — no narrator LLM required ──────────
     # Fix B (2026-05-27, docs/plans/deferred/imagination_substrate_signals.md): the
@@ -2658,7 +2641,7 @@ def start_simulation_mode(
     report, report_dir, duration, finish_reason = end_run(_tail)
 
     _new_goal = ""
-    if _is_interactive and _tail.stop is None:
+    if _prompt_unless_stopped(_tail):
         _new_goal = _read_new_goal(report, report_dir)
     if _new_goal:
         # This recurses: _carried_settings says why that is bounded, and why persistent_agent carries.
@@ -2668,8 +2651,33 @@ def start_simulation_mode(
             generative=generative_for_new_goal(_new_goal, generative=generative, mode=mode, arc_yaml=arc_yaml),
             carry_aut_from=_save_for_new(_tail, report, report_dir),
         )
-    show_report = not _is_interactive or _tail.stop is not None
+    show_report = not _prompt_unless_stopped(_tail)
     return finish_run(_tail, report, report_dir, duration, finish_reason, show_report=show_report)
+
+
+def _run_pre_campaign(
+    pre_campaign_turns: Any, bridge: Any, aut_introspector: Any, stop_event: threading.Event
+) -> dict[str, Any]:
+    """Pre-campaign turn delivery (moved verbatim out of ``start_simulation_mode``, rule T for #1866 PR 1a, paying for
+    the post-sim prompt's guard, which now also skips a run the unattended ceiling ended)."""
+    campaign_analysis: dict[str, Any] = {}
+    if pre_campaign_turns:
+        from maxim.simulation.campaign_runner import run_precampaign_turns as _run_pre
+
+        campaign_analysis = _run_pre(
+            turns=pre_campaign_turns,
+            bridge=bridge,
+            introspector=aut_introspector,
+        )
+        _finish_runner(bridge, stop_event, "precampaign_runner", campaign_analysis)
+    return campaign_analysis
+
+
+def _prompt_unless_stopped(tail: SimTail) -> bool:
+    """Whether the run takes the interactive post-sim prompt (``/new``): an interactive run with no stop request and
+    no unattended-ceiling hit (#1866 PR 1a), since either leaves the AUT possibly still running, its state unsaved.
+    Otherwise the report is printed instead."""
+    return bool(tail.is_interactive) and tail.stop is None and not tail.join_ceiling_hit
 
 
 def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
