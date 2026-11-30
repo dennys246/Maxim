@@ -789,13 +789,6 @@
       "reason": "a worker-shutdown deadline"
     },
     {
-      "site": "memory/hippocampus.py::Hippocampus.store_observation",
-      "reads": {
-        "pending:PR 4 (OD-A5)": 1
-      },
-      "reason": "the Hippocampus de-duplication window reads machinery_clock.now_s() (closed pair)"
-    },
-    {
       "site": "memory/hippocampus_consolidation.py::ConsolidationMixin._consolidate",
       "reads": {
         "pending:A-post, OD-A4 stamp half (D-WC6)": 1

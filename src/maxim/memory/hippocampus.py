@@ -78,6 +78,7 @@ from maxim.memory.types import (
     Outcome,
     Perception,
 )
+from maxim.time.agent_time import HOST_MACHINERY_CLOCK, MachineryClock
 from maxim.utils.logging import log_swallowed_exception
 
 logger = logging.getLogger(__name__)
@@ -401,8 +402,13 @@ class Hippocampus(PersistenceMixin, ConsolidationMixin, RetrievalMixin, MemoryLa
         memories = hippocampus.recall(goal="find cup", success=True)
     """
 
-    def __init__(self, config: HippocampusConfig | None = None) -> None:
+    def __init__(
+        self, config: HippocampusConfig | None = None, *, machinery_clock: MachineryClock = HOST_MACHINERY_CLOCK
+    ) -> None:
         self.config = config or HippocampusConfig()
+        # The seconds that drive this store's own machinery (world clock A-pre PR 4, OD-A5's window half): today
+        # the observation de-duplication window. The host default is the wall clock, read at call time.
+        self._machinery_clock = machinery_clock
 
         # Primary storage: memory_id -> EpisodicMemory or CompressedMemory
         self._memories: dict[str, EpisodicMemory | CompressedMemory] = {}
@@ -493,7 +499,7 @@ class Hippocampus(PersistenceMixin, ConsolidationMixin, RetrievalMixin, MemoryLa
         self._capture_workers: list[CaptureWorker] = []
         self._capture_workers_lock = threading.Lock()
 
-        # Dedup tracking: hash of recent observations → timestamp. The class is documented thread-safe for
+        # Dedup tracking: hash of recent observations → machinery-clock seconds. The class is documented thread-safe for
         # concurrent access, so the check, the update and the prune run as one step under this lock (#1135:
         # the unlocked prune raced concurrent ``store_observation`` callers on one instance).
         self._recent_observations: dict[int, float] = {}
@@ -565,22 +571,30 @@ class Hippocampus(PersistenceMixin, ConsolidationMixin, RetrievalMixin, MemoryLa
     # ─────────────────────────────────────────────────────────────────────────
 
     @classmethod
-    def from_config(cls, config: HippocampusConfig, persistence_path: str | None = None) -> "Hippocampus":
+    def from_config(
+        cls,
+        config: HippocampusConfig,
+        persistence_path: str | None = None,
+        *,
+        machinery_clock: MachineryClock = HOST_MACHINERY_CLOCK,
+    ) -> "Hippocampus":
         """Create hippocampus from config, auto-loading saved state if the file exists.
 
         The file is ``persistence_path`` when given, else ``config.persistence_path`` (#939: a path set
         only on the config used to be ignored here, so this "loading" constructor started empty).
         """
-        instance = cls(config=config)
+        instance = cls(config=config, machinery_clock=machinery_clock)
         path = persistence_path or config.persistence_path
         if path:
             instance.load(path, missing_ok=True)
         return instance
 
     @classmethod
-    def empty(cls, config: HippocampusConfig | None = None) -> "Hippocampus":
+    def empty(
+        cls, config: HippocampusConfig | None = None, *, machinery_clock: MachineryClock = HOST_MACHINERY_CLOCK
+    ) -> "Hippocampus":
         """Create empty hippocampus with no saved state."""
-        return cls(config=config or HippocampusConfig())
+        return cls(config=config or HippocampusConfig(), machinery_clock=machinery_clock)
 
     # ─────────────────────────────────────────────────────────────────────────
     # SCN Integration
@@ -1040,7 +1054,8 @@ class Hippocampus(PersistenceMixin, ConsolidationMixin, RetrievalMixin, MemoryLa
         witness events but don't make complex tool-based decisions.
 
         Applies dedup: near-identical observations within ``dedup_window_s``
-        (default 30s) are silently dropped to reduce memory spam.
+        (default 30s) of the machinery clock are silently dropped to reduce memory spam. The window never
+        persists, so its stamp and its reader are one closed pair (world clock A-pre PR 4).
 
         Args:
             text: The observation text (scene narrative, outcome description).
@@ -1055,13 +1070,16 @@ class Hippocampus(PersistenceMixin, ConsolidationMixin, RetrievalMixin, MemoryLa
         obs_hash = hash(text.strip().lower()[:200])
         window = self.config.dedup_window_s
         with self._recent_observations_lock:
-            now = time.time()
+            now = self._machinery_clock.now_s()
             last_seen = self._recent_observations.get(obs_hash)
-            if last_seen is not None and (now - last_seen) < window:
+            # A clock that went backwards (a world that reset its clock, a wall stepped back) leaves stamps in the
+            # future: a negative gap is outside the window, and the prune drops them, so nothing is suppressed until
+            # the clock catches up (owner, PR 4 review).
+            if last_seen is not None and 0.0 <= (now - last_seen) < window:
                 return ""  # Deduped
             self._recent_observations[obs_hash] = now
             cutoff = now - window
-            self._recent_observations = {h: t for h, t in self._recent_observations.items() if t > cutoff}
+            self._recent_observations = {h: t for h, t in self._recent_observations.items() if cutoff < t <= now}
 
         perception = Perception(
             observations={"text": text, **(metadata or {})},
