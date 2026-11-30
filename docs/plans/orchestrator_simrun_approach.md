@@ -424,7 +424,7 @@ provenance. Today only the two refusal paths release it by hand (`_build_run_llm
 | DM thread | `_dm_thread.start()` (2655) | P6 (built in P4) | `_wait_for_run` (5 s) | `join_dm_thread` |
 | stall thread | `stall_thread.start()` (2686) | P7 head | none: daemon, ends on `stop_event` | the stop stage only |
 | bridge spinner thread | `bridge._spinner.start(...)` (2694) | P7 head | the main `try`'s `finally` | `stop_spinner`, abort-only (W8-N9, E8-S7) |
-| process-wide LLM cancellation | `request_shutdown()` in the stop stage | — | `run_roundup`'s `reset_shutdown()`, but only with a router and under the cost ceiling (D1-W2: a defect, fixed in PR A) | `reset_llm_cancellation`, abort-only |
+| process-wide LLM cancellation | `request_shutdown()` in the stop stage | — | `run_roundup`'s `reset_shutdown()`, but only with a router and under the cost ceiling (D1-W2: a defect, fixed in PR A) | `reset_llm_cancellation`, abort-only (as built: a `TEARDOWN_STEPS` step, §8.8) |
 
 **The plan threads leak on the normal path too** (issue #1263, open). Two are built per run: `PlanLogger` and
 `PlanDashboard`, both created in `MaximAgent.__init__` (`agents/maxim_agent.py`). Each runs a thread with no stop
@@ -436,7 +436,7 @@ get a `stop()` that:
 - is idempotent.
 
 Only the two sim sites call it (the AUT agent and the narrator). The `MaximAgent`s built by `cli.py` and `api.py` are
-untouched.
+untouched. (As built, PR A's review widened this to every per-run `MaximAgent`; §8.8.)
 
 **Out of scope, named on purpose.** The normal path never undoes these either, so they are process state, not run
 resources (E8-N9):
@@ -459,7 +459,7 @@ ABORT_ONLY_STEPS = (        # (step, runs after, normal-path counterpart); end_r
     (SHUT_DOWN_AUT_INSTANCE, SHUT_DOWN_ORCH_INSTANCE, "the AUT loop's session end"),
     (RELEASE_START_PROVENANCE, STOP_SIM_LOGGING,
      "save_run_report -> run_provenance -> serving_provenance (_release_sim)"),   # D2-A-N2
-    (RESET_LLM_CANCELLATION, RELEASE_START_PROVENANCE, "run_roundup"),            # last
+    (RESET_LLM_CANCELLATION, RELEASE_START_PROVENANCE, "run_roundup"),            # last (as built: in TEARDOWN_STEPS, §8.8)
 )
 ABORT_ORDER = merge(TEARDOWN_STEPS, ABORT_ONLY_STEPS)  # built once; the drift test asserts it
 
@@ -623,7 +623,7 @@ fewer. The existing callers keep their signatures, so `test_bounded_stop_sim_143
    The golden changes in `threads_left_alive` for all 8 arms. The direct assertion `"plan-logger" in
    t["threads_left_alive"]["added"]` in `test_orchestrator_characterization_golden.py` is inverted, and its #1263
    paragraph rewritten. The fixture is regenerated in its own commit, naming `threads_left_alive` as the only key
-   that changed. Rule T does not apply: none of these functions is pinned.
+   that changed. Rule T does not apply: none of these functions is pinned. (Wrong: it does; §8.8.)
 2. **PR B, the §10 slice.** Its commits:
    1. characterization;
    2. the verbatim P6 move;
@@ -790,3 +790,39 @@ the second case.
 
 **Delta round 3: converged on all three lenses.** Its NITs are folded: the summary line goes out before logging stops
 (D3-A-N2), the Q4 note's scope and its 7-day clock (D3-A-N1, D3-W-N1), and the residual leak is stated (D3-E-N1).
+
+### 8.8 As built in PR A (2026-11-29), and what changes for PR B
+
+PR A's three-lens review (round 1 plus two delta rounds, converged) changed five things this design states. Each
+earlier passage carries a one-line pointer here; PR B builds on this section where the two differ.
+
+1. **One step shape, one walker.** Every step is `fn(*resource, bound=, aut_running=)`, listed in
+   `sim_teardown.STEP_FUNCTIONS`, and `walk_steps(steps, resources, *, bound, aut_running)` is the only dispatcher:
+   the tail feeds it each step's resource tuples from the `SimTail` (`_TAIL_RESOURCES`), and PR B's ledger feeds it
+   the tuples it armed. A step's status line (`_STEP_STATUS`) is printed by the walker. **`walk_steps` already
+   isolates faults per step** (`log_swallowed_exception(site=...)`), on the normal path too, so §8.2's "a step that
+   raises is logged, and the rest still run" is PR A's, not the ledger's; PR B adds only the interrupt policy.
+2. **`RESET_LLM_CANCELLATION` is a `TEARDOWN_STEPS` step, not abort-only.** It is the release walk's second-to-last
+   step, before `STOP_SIM_LOGGING` (still last), so it runs before the report save on the normal path, and a save that
+   raises out of `end_run` no longer leaves the flag set. `run_roundup` no longer resets. `ABORT_ONLY_STEPS` is now
+   three entries (`STOP_SPINNER`, `SHUT_DOWN_AUT_INSTANCE`, `RELEASE_START_PROVENANCE`), and the drift test's
+   counterpart for the reset is gone. `ABORT_ONLY_STEPS` and the counterpart half of the drift test land in PR B with
+   the ledger that reads them; PR A adds no table without a consumer.
+3. **A new step, `TEAR_DOWN_SUB_SIMULATION`**, after `JOIN_DM_THREAD`: `SpawnSubSimulationTool.tear_down_sub(bound=)`
+   ends the narrator's last sub-run (its bridge, worker, thread and agent's plan writers). Before, only the next spawn
+   or `finish_simulation` did, so a stopped or capped run left it alive; §8.1's table had no row for it. Its resources
+   are started at run time, not setup, so PR B's census does not see them; the step covers them on both paths. The
+   tool holds each sub-run resource from the moment it exists, so a sub-run that raises is still torn down.
+4. **#1263's plan writers are stopped at every per-run `MaximAgent`**, not only the sim's two (same root cause, so
+   folded under "filing is not fixing"): the sub-simulation's agent, the console talk loop (its worker's `finally`),
+   `maxim.run()` (`_tear_down_run(agent=)`) and the Minecraft harness. `cli.py` stays out: one agent per process.
+   `MaximAgent.stop_plan_threads(*, deadline=)` caps each join when it starts.
+5. **Rule T applies to PR A.** `start_simulation_mode` builds the `SimTail`, so its three new keywords (`aut_agent`,
+   `orch_agent`, `spawn_tool`) touch it; the `/help` text moved out to `_emit_help` pays for them (1786 → 1757).
+
+**§8.1's out-of-scope list gains one entry:** `call_accounting.reserve_agent_id` (#1227), which `_stamp_aut_agent_id`
+calls at P0-. Its set is process-wide, never released and exempt from the identity cap, one id per adopted agent: a
+bounded cost, and process state like `register_agent_nickname`, so the ledger does not undo it.
+
+**Owed to PR B from PR A's review:** split the combined AUT-live skip warning (lease restore plus DN unsubscribe) into
+one line per step, since the ledger can arm the lease without the DN bridge (architecture NIT 3).
