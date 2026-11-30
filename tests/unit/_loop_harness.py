@@ -82,6 +82,7 @@ _PREIMPORT: tuple[str, ...] = (
     "maxim.tools.registry",
     # lazily imported during a run (measured 2026-10-05)
     "maxim.models.language.mesh_trace",  # #1227: the normalized identity generates a request id (2026-11-29)
+    "maxim.utils.http",  # #1227: a component's bound identity reads the request context (2026-11-30, CI fear_water)
     "maxim.agents.percept_factory",
     "maxim.agents.permissions",
     "maxim.decisions.temporal_credit",
