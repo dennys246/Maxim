@@ -133,6 +133,16 @@ goes to the lines below.
   would hit it directly. Its companion #1803 (`_human_is_driving()` is process-wide) is filed but stays out of
   1.3.5 (owner-decision on per-agent ownership).
 
+**Fifth batch (owner, 2026-11-29):**
+- **D20. Line 6 item 2 (#1609) moves to 1.3.6.** This row once sized it S with no design pass, which was wrong. The
+  issue's own owner decisions (2026-11-09) and design-review condition 1 say the flag alone regresses every peer:
+  with interruption off, a keyed health probe waits behind a running stream, times out, and drops the leader lane to
+  local. The tolerance has to ship with or before the flag: the proxy answers `/v1/models` itself, a `busy` probe
+  outcome across every consumer, a keyless upstream readiness probe, `loading`, and the "Auth in health probes"
+  invariant amended. A flag-only build's three-lens round found the regression twice, and the work lands in
+  `leader_proxy.py`. Item 1 still runs in 1.3.5: it is the baseline #1609's fix is measured against, and the fix
+  still never reaches the mini before it.
+
 ## The lines
 
 ### Line 1 (headline): gates that hold
@@ -301,7 +311,7 @@ item 2 measures it):
 | # | Item | Closes / files | Size | Design pass |
 |---|---|---|---|---|
 | 1 | **Measure first:** N concurrent buffered and streamed calls against the mini's proxy (the 429 rate, latency and truncations), and what a client disconnect does to an upstream generation. It runs off the leader, in the rig window D17 grants under D12, and **before** item 2 reaches the mini, so #1609's truncations get a baseline. | answers the transport half of Overdrive's cancellation question | S | no |
-| 2 | Spawn with `--interrupt_requests False`, plus a `_build_cmd` guard test. Reaching the mini takes `maxim peer update && maxim peer restart`, which needs `proxy.allow_remote_update`: an owner step. | #1609 | S | no |
+| 2 | **Moved to 1.3.6 (D20).** Spawn with `--interrupt_requests False` **together with** the probe tolerance in #1609's 2026-11-09 design (proxy-served `/v1/models`, `busy`, keyless upstream probe, `loading`, the amended health-probe invariant), plus a `_build_cmd` guard test. Reaching the mini takes `maxim peer update && maxim peer restart`, which needs `proxy.allow_remote_update`: an owner step. | #1609 | M–L | yes: the 2026-11-09 design, conditions 1–7 |
 | 3 | **The shared admission primitive in `_check_admission`:** a bounded FIFO with a deadline instead of an instant 429; a cap that defaults to the upstream's real parallelism; capacity advertised on `/v1/models` or `/v1/debug/status`; per-client accounting; and D12's hold mark: while an experiment holds the leader, non-experiment clients are refused, naming the holder. The proxy cannot tell clients apart today, because `_check_admission` buckets by IP and every peer shares one cluster key. So the approach note must name how a client proves it is the experiment (a distinct key or principal, with #1632's key work), or D12 has no refusal path. Whether the leader should serve llama.cpp's own `llama-server` with parallel slots is decided from item 1's numbers. Then console_tunnel_hardening PR 3's console half (`limit_concurrency`, `ws_max_size`, the input cap, the `/api/pair/claim` rate limit) follows as a PR on this primitive (D6). | #1762; PR 3 | M | **yes, a gate**: an approach note first |
 | 4 | Keys: the server holds the mesh key, then show and rotate, then the creation lock | #1632, #1633, #1478 | M | yes for #1632 |
 | 5 | **The question, not the answer: how does an embedder make one backend call?** Overdrive's gateway resolves placement itself (its pushback, OD-A24) and builds the private `_MaximPeerBackend`. The design pass starts from the front-gate question: can a one-provider `LLMRouter` from `create.router` do it, once its router defects (the `_inference_lock` serialisation, per-read timeouts, no whole-call deadline) are fixed in the router? Only if not does a public factory get built, inside `models/language/` with an allow-listed importer, like the precedent `closed_local.py`. Two invariants are in play: CLAUDE.md's router-only LLM access (and [llm-router-only-access.md](../lessons/llm-router-only-access.md) with test.yml's "1.0 guard promotion" grep), and llm-routing.md's "placement rides on `provider_priority`, NOT a new resolver". An amendment to either needs a DECISIONS entry. #1737 is designed in the same note. | #1763 (OD-A24, OD-A14); #1737 | M | **yes** |
@@ -383,7 +393,7 @@ T (touch it, shrink it) applies. All five fix branches pass it standalone today.
   against AvServ plan 50 §18 (#1783, `docs/user/advisor.md` §Conformance) is final: re-checked on the merged code, its
   DRAFT status removed, and AvServ told whether 10a or 10b changed anything in §18;
 - line 2's S items are fixed, the world-clock A-pre plan has passed its review, and its first PR has merged;
-- line 6 items 1, 2 and 7 have merged or run, and the approach notes for items 3 and 5 have passed review (item 1
+- line 6 items 1 and 7 have merged or run (item 2 moved to 1.3.6, D20), and the approach notes for items 3 and 5 have passed review (item 1
   needs the owner's rig window);
 - the nightly on the merge commit is green (`check_nightlies.py --at <sha>`), and `release-1.3.5-T1-2` is on `main`
   with T1-2 re-checked as the only STALE or BROKEN row;
