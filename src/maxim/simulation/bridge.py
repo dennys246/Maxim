@@ -65,14 +65,15 @@ class PauseGate:
     ``/pause`` used to be only a percept asking the narrator to stop, queued behind its follow-up chain, so the next
     probe still reached the agent under test. The gate holds every dispatch to the AUT until ``/resume``, or until the
     run ends: :meth:`SimulationBridge.send_and_wait` and :meth:`SimulationBridge.inject_pain` (the narrator's tools,
-    the DM, campaign, generative and fixture runners), and the narrator's embodiment tools and the cradle mother's tick
-    through :meth:`SimulationBridge.hold_dispatch`. A sub-simulation's bridge shares its parent's gate, and the stall
-    detector reads the same gate, so one pause stops the whole run. The operator's own free text goes straight to the
-    AUT's percept source and is never held.
+    the DM, campaign, generative and fixture runners), and the narrator's embodiment tools and the cradle mother's
+    tick through :meth:`SimulationBridge.hold_dispatch`. A sub-simulation's bridge shares its parent's gate, and the
+    stall detector reads the same gate, so one pause stops the whole run. The operator's own free text goes straight
+    to the AUT's percept source and is never held.
 
     Only a bridge whose gate is paused holds anything: a bridge nothing pauses (the console's talk) passes straight
-    through. The fixture orchestrator runs on the sim's own bridge, and holds at the top of each percept. A hold ends on ``/resume``, the run's ``stop_event`` or :meth:`SimulationBridge.finish`.
-    A dispatch that cleared the gate just before ``/pause`` still goes through."""
+    through. The fixture orchestrator runs on the sim's own bridge, and holds at the top of each percept. A hold ends
+    on ``/resume``, the run's ``stop_event`` or :meth:`SimulationBridge.finish`. A dispatch that cleared the gate just
+    before ``/pause`` still goes through."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

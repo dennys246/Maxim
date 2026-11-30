@@ -181,3 +181,46 @@ def test_an_embodiment_tool_waits_out_the_pause_and_refuses_when_the_run_ends(br
     bridge._stop_event.set()
     t.join(timeout=5)
     assert result[0].success is False and "paused" in (result[0].error or "")
+
+
+def test_a_fixture_run_that_ends_during_the_pause_sends_and_records_nothing(bridge: SimulationBridge, tmp_path) -> None:
+    """The fixture orchestrator runs on the sim's own bridge: it holds at the top of each percept, and a run that ended
+    during the pause records no turns (the review's delta-1 fold)."""
+    import yaml
+
+    from maxim.simulation.fixture_orchestrator import FixtureDrivenOrchestrator
+
+    fixture = tmp_path / "fx.yaml"
+    fixture.write_text(
+        yaml.safe_dump(
+            {
+                "name": "paused",
+                "percepts": [
+                    {"at": 0, "source": "cli", "cli_input": "hi"},
+                    {"at": 1, "source": "cli", "cli_input": "x"},
+                ],
+                "expectations": [],
+            }
+        )
+    )
+    bridge.pause_gate.pause()
+    bridge._stop_event.set()
+    result = FixtureDrivenOrchestrator(fixture, turn_timeout=0.3, settle_s=0.05).run(bridge)
+    assert result.turn_records == [] and _injected(bridge) == []
+
+
+def test_a_generative_campaign_that_ends_during_the_pause_yields(bridge: SimulationBridge) -> None:
+    """A stop during the pause is a yield, not a completed campaign (the review's delta-1 fold): the narrator plans a
+    scene, the turn-top hold finds the run ended, and nothing reaches the AUT."""
+    from unittest.mock import MagicMock
+
+    from maxim.simulation.generative_runner import run_generative_campaign
+
+    llm = MagicMock()
+    llm.generate_json = MagicMock(return_value={"phase": "seed", "scene_type": "intro", "notes": "", "done": False})
+    llm.generate_text = MagicMock(return_value="The story begins.")
+    bridge.pause_gate.pause()
+    bridge._stop_event.set()
+    result = run_generative_campaign(goal="test memory recall", bridge=bridge, llm=llm, max_turns=3)
+    assert result.finish_reason == "yielded"
+    assert _injected(bridge) == []
