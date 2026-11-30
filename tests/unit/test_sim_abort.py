@@ -613,3 +613,208 @@ def test_the_abort_only_step_functions_release_what_they_name(monkeypatch: pytes
     monkeypatch.setattr(report, "release_start_provenance", released.append)
     td.release_start_provenance({"token": 1}, bound=None, aut_running=False)
     assert released == [{"token": 1}]
+
+
+# ── The run's arm lines: the static guards (commit 4) ──────────────────────────────────────────────────────────────
+
+
+def _setup_functions() -> list[tuple[str, ast.FunctionDef]]:
+    """The run and every builder it hands its ledger to (strict rule (d): ``setup_abort=setup_abort``)."""
+    from tests.unit._orchestrator_source import SIMULATION
+
+    found = [("start_simulation_mode", _function(SIMULATION / "orchestrator.py", "start_simulation_mode"))]
+    found.append(("start_operator_input", _function(SIMULATION / "operator_input.py", "start_operator_input")))
+    return found
+
+
+def _is_ledger_call(node: ast.AST, method: str) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == method
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "setup_abort"
+    )
+
+
+# The ledger's named arms, each a fixed step (the join shapes live in sim_abort.py, one place for #1866's rebase).
+_NAMED_ARMS = {"arm_aut_thread": td.JOIN_AUT_THREAD, "arm_dm_thread": td.JOIN_DM_THREAD}
+
+
+def _arm_of(node: Any) -> tuple[str, list[str]] | None:
+    """``setup_abort.arm(STEP, *resources)`` or a named arm, as (the step's value, each resource as source text)."""
+    if _is_ledger_call(node, "arm"):
+        assert isinstance(node.args[0], ast.Name), ast.unparse(node)
+        return getattr(td, node.args[0].id), [ast.unparse(a) for a in node.args[1:]]
+    for method, step in _NAMED_ARMS.items():
+        if _is_ledger_call(node, method):
+            return step, [ast.unparse(a) for a in node.args]
+    return None
+
+
+def _arms(fn: ast.FunctionDef) -> list[tuple[str, list[str], int]]:
+    """Every arm in ``fn``: (the step, each resource as source text, line)."""
+    out = []
+    for n in ast.walk(fn):
+        arm = _arm_of(n)
+        if arm is not None:
+            out.append((arm[0], arm[1], n.lineno))
+    return out
+
+
+def _nested_defs(fn: ast.FunctionDef) -> set[int]:
+    """The ids of every node inside a function nested in ``fn`` (a thread's target is not the run's setup)."""
+    inner: set[int] = set()
+    for n in ast.walk(fn):
+        if n is not fn and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            inner |= {id(m) for m in ast.walk(n)}
+    return inner
+
+
+def test_handoff_precedes_every_return() -> None:
+    """A8-S3: ``setup_abort.handoff()`` occurs exactly once in ``start_simulation_mode``, on the line before
+    ``end_run``, and no return of the run's own precedes it (a nested function's returns are its own)."""
+    (_, run), *_ = _setup_functions()
+    inner = _nested_defs(run)
+    handoffs = [n for n in ast.walk(run) if _is_ledger_call(n, "handoff") and id(n) not in inner]
+    assert len(handoffs) == 1
+    line = handoffs[0].lineno
+    returns = [n.lineno for n in ast.walk(run) if isinstance(n, ast.Return) and id(n) not in inner]
+    assert returns and all(r > line for r in returns), (line, returns)
+    end_run = [
+        n.lineno
+        for n in ast.walk(run)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "end_run"
+    ]
+    assert end_run == [line + 1], "handoff() is the line before end_run"
+
+
+def test_the_ledger_is_read_once_on_the_line_after_the_carried_settings() -> None:
+    """The ContextVar is read once (A8-N3), after ``_carried_settings(locals())`` so it never joins the settings."""
+    (_, run), *_ = _setup_functions()
+    reads = [n for n in ast.walk(run) if isinstance(n, ast.Call) and ast.unparse(n.func) == "current_setup_abort"]
+    carried = [n for n in ast.walk(run) if isinstance(n, ast.Call) and ast.unparse(n.func) == "_carried_settings"]
+    assert len(reads) == 1 and len(carried) == 1 and reads[0].lineno == carried[0].lineno + 1
+    decorators = [ast.unparse(d) for d in run.decorator_list]
+    assert decorators == ["setup_abort_guarded"]
+
+
+# Started, but armed elsewhere or not at all: the stall thread ends on the stop stage's stop_event alone.
+_START_ALLOWLIST = {"stall_thread": "the stop stage only (a daemon that ends on stop_event)"}
+
+
+def test_every_start_is_armed() -> None:
+    """A8-S4 / D1-W7: each ``<name>.start(...)`` in the run and its builders is armed under that name in the same
+    block: a worker (armed with ``STOP_LLM_WORKER``) before its ``start()``, anything else (a thread, the spinner)
+    after it, since a join on an unstarted thread raises. An armed name is never re-bound after its arm. Limits: by
+    name, not type; per function; the threads ``create_full_agent`` and ``MaximAgent`` start are out of its reach
+    (the instance and plan-thread steps cover them)."""
+    seen_starts: set[str] = set()
+    for name, fn in _setup_functions():
+        inner = _nested_defs(fn)
+        blocks = [
+            body
+            for n in ast.walk(fn)
+            if id(n) not in inner or n is fn
+            for body in (getattr(n, f, None) for f in ("body", "orelse", "finalbody"))
+            if isinstance(body, list)
+        ]
+        for body in blocks:
+            for i, stmt in enumerate(body):
+                call = stmt.value if isinstance(stmt, ast.Expr) else None
+                if not (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "start"
+                    and not _is_ledger_call(call, "start")
+                ):
+                    continue
+                receiver = ast.unparse(call.func.value)
+                seen_starts.add(receiver)
+                if receiver in _START_ALLOWLIST:
+                    continue
+                armed = [
+                    (j, arm[0])
+                    for j, other in enumerate(body)
+                    for arm in [_arm_of(other.value) if isinstance(other, ast.Expr) else None]
+                    if arm is not None and arm[1] and arm[1][0] == receiver
+                ]
+                assert armed, f"{name}: {receiver}.start() is never armed in its block"
+                for j, step in armed:
+                    if step == td.STOP_LLM_WORKER:
+                        assert j < i, f"{name}: the worker {receiver} is armed after its start()"
+                    else:
+                        assert j > i, f"{name}: {receiver} is armed before its start() (a join would raise)"
+        arm_lines = {tuple(res): line for _, res, line in _arms(fn) if res}
+        for res, line in arm_lines.items():
+            names = {r for r in res if r.isidentifier()}
+            rebinds = [
+                n.lineno
+                for n in ast.walk(fn)
+                if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+                and id(n) not in inner
+                and n.lineno > line
+                and names & {ast.unparse(t) for t in (n.targets if isinstance(n, ast.Assign) else [n.target])}
+            ]
+            assert rebinds == [], f"{name}: {res} is re-bound after its arm (line {line}): {rebinds}"
+    assert {
+        "aut_llm_worker",
+        "orch_llm_worker",
+        "aut_thread",
+        "stdin_thread",
+        "_dm_thread",
+        "stall_thread",
+        "bridge._spinner",
+    } <= seen_starts, sorted(seen_starts)
+
+
+def test_every_step_is_armed_and_each_resource_under_its_own_key() -> None:
+    """The drift test's arms half (W8-N7): every step in ``ABORT_ORDER`` is armed at least once by the run or a
+    builder, and each resource is armed under one step only. Two steps hold two resources each, the AUT's first."""
+    arms = [arm for _, fn in _setup_functions() for arm in _arms(fn)]
+    assert {step for step, _, _ in arms} == set(sim_abort.ABORT_ORDER)
+    keyed = [(step, tuple(res)) for step, res, _ in arms]
+    assert len(set(keyed)) == len(keyed), "a resource is armed twice under one step"
+    # Each resource under one step: the first argument, except ``_adopted``, the gate the lease and DN steps share.
+    first = [res[0] for _, res, _ in arms if res and res[0] != "_adopted"]
+    assert len(set(first)) == len(first), f"a resource is armed under two steps: {sorted(first)}"
+    gated = sorted(step for step, res, _ in arms if res and res[0] == "_adopted")
+    assert gated == sorted([td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE])
+    by_step: dict[str, list[str]] = {}
+    for step, res, _ in sorted(arms, key=lambda a: a[2]):
+        if res:
+            by_step.setdefault(step, []).append(res[0])
+    assert by_step[td.STOP_LLM_WORKER] == ["aut_llm_worker", "orch_llm_worker"]
+    assert by_step[td.STOP_PLAN_THREADS] == ["aut_agent", "orch_agent"]
+    assert by_step[td.RESTORE_ADOPTED_LEASE] == ["_adopted"]
+    assert by_step[td.SHUT_DOWN_AUT_INSTANCE] == ["_aut_instance"]
+    no_resource = {step for step, res, _ in arms if not res}
+    assert no_resource == {td.RESET_LLM_CANCELLATION, td.STOP_SIM_LOGGING}
+    stops = [n for _, fn in _setup_functions() for n in ast.walk(fn) if _is_ledger_call(n, "arm_stop")]
+    assert [ast.unparse(a) for a in stops[0].args] == ["stop_event", "bridge", "orchestrator_source"]  # type: ignore[attr-defined]
+    assert len(stops) == 1
+
+
+def test_the_aut_instance_is_armed_only_on_the_throwaway_branch() -> None:
+    """Never for an adopted agent (D2-E1): its owner shuts it down."""
+    (_, run), *_ = _setup_functions()
+    for n in ast.walk(run):
+        if isinstance(n, ast.If) and ast.unparse(n.test) == "_adopted is not None":
+            in_adopted = [m for s in n.body for m in ast.walk(s) if _is_ledger_call(m, "arm")]
+            in_throwaway = [m for s in n.orelse for m in ast.walk(s) if _is_ledger_call(m, "arm")]
+            if any(ast.unparse(m.args[0]) == "SHUT_DOWN_AUT_INSTANCE" for m in in_throwaway):  # type: ignore[attr-defined]
+                assert not any(ast.unparse(m.args[0]) == "SHUT_DOWN_AUT_INSTANCE" for m in in_adopted)  # type: ignore[attr-defined]
+                return
+    raise AssertionError("SHUT_DOWN_AUT_INSTANCE is not armed inside the throwaway branch of `if _adopted is not None`")
+
+
+def test_the_run_is_guarded_so_the_runtime_backstop_covers_it() -> None:
+    """The runtime backstop (a return before ``handoff()`` releases, then raises ``SetupAbortNotHandedOff``) is the
+    decorator's (``test_a_return_before_handoff_releases_then_raises_the_backstop``); the run is wrapped by it, and the
+    wrap keeps the signature ``NEW_RUN_CARRIES`` is checked against (W8-N6)."""
+    from maxim.simulation import orchestrator as orch
+
+    run = orch.start_simulation_mode
+    assert run.__code__ is sim_abort.setup_abort_guarded(lambda: None).__code__
+    assert inspect.signature(run) == inspect.signature(run.__wrapped__)  # type: ignore[attr-defined]
+    assert run.__name__ == "start_simulation_mode"

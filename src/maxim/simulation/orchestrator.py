@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from maxim.simulation.operator_input import start_operator_input
+from maxim.simulation.sim_abort import current_setup_abort, setup_abort_guarded
 from maxim.simulation.tty_stdin import read_post_sim_goal_raw
 from maxim.exceptions import SECURITY_REFUSALS, StopStillPending
 from maxim.utils.cancellation import current_stop
@@ -32,6 +33,19 @@ logger = logging.getLogger(__name__)
 # Extracted to sim_types.py
 from maxim.simulation.report import capture_start_provenance  # noqa: E402
 from maxim.simulation.sim_teardown import (  # noqa: E402
+    CLEANUP_SANDBOX,
+    END_IMAGINATION_SESSION,
+    RELEASE_START_PROVENANCE,
+    RESET_LLM_CANCELLATION,
+    RESTORE_ADOPTED_LEASE,
+    SHUT_DOWN_AUT_INSTANCE,
+    SHUT_DOWN_ORCH_INSTANCE,
+    STOP_LLM_WORKER,
+    STOP_PLAN_THREADS,
+    STOP_SIM_LOGGING,
+    STOP_SPINNER,
+    TEAR_DOWN_SUB_SIMULATION,
+    UNSUBSCRIBE_DN_PAIN_BRIDGE,
     SimTail,
     end_run,
     finish_run,
@@ -1034,6 +1048,7 @@ def _trace_sem_tools(all_tools: list[str], active_tools: list[str], keep_active:
                 _sem_trace(f"  {ent.name}.{mod_name}: affordances={', '.join(aff_names)}")
 
 
+@setup_abort_guarded
 def start_simulation_mode(
     goal: str,
     mode: str = "generative",
@@ -1125,6 +1140,7 @@ def start_simulation_mode(
     if sim_debug is not None and not debug:
         debug = bool(sim_debug)
     _new_run_settings = _carried_settings(locals())  # taken before any local joins them; none of them is reassigned
+    setup_abort = current_setup_abort()  # what setup starts is armed on it, and released if setup raises (#1839)
 
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
     from maxim.agents.llm_worker import LLMWorker
@@ -1143,6 +1159,8 @@ def start_simulation_mode(
     _refuse_a_stop_then_reset_llm_cancellation()
     start_time = time.time()
     start_provenance = capture_start_provenance(scenario_objects=(dm_campaign, pre_campaign_turns))  # M1; B0
+    setup_abort.arm(RELEASE_START_PROVENANCE, start_provenance)
+    setup_abort.arm(RESET_LLM_CANCELLATION)
 
     # ── HANDLE seam (a): adopt an injected persistent agent EARLY ────────
     # Validation is loud + first so a mis-built instance fails before any
@@ -1157,6 +1175,8 @@ def start_simulation_mode(
             )
         _adopted = _adopt_persistent_agent(persistent_agent)
     _aut_agent_id = _adopted.agent_id if _adopted is not None else "sim_aut"
+    if _adopted is not None:
+        setup_abort.arm(RESTORE_ADOPTED_LEASE, _adopted, _adopted.registry, _aut_agent_id)
 
     # Register well-known sim agent nicknames for display logging.
     # Must happen early — before any sim_log calls that might carry agent_id.
@@ -1220,9 +1240,11 @@ def start_simulation_mode(
 
     # ── Orchestrator percept source (receives goal + user commands) ──────
     orchestrator_source = ConversationalSource()
+    setup_abort.arm_stop(stop_event, bridge, orchestrator_source)
 
     # ── Simulation sandbox ───────────────────────────────────────────────
     sim_workspace, sim_tmpdir, log_path = _open_sim_workspace(debug=debug)
+    setup_abort.arm(STOP_SIM_LOGGING)
 
     # Build AUT pain bus + sandbox together. The pain bus MUST exist
     # before the sandbox so PainTriggerLayer can route signals; this
@@ -1237,6 +1259,7 @@ def start_simulation_mode(
         # carries sandbox pain; None keeps today's build-here behavior.
         pain_bus=_adopted.pain_bus if _adopted is not None else None,
     )
+    setup_abort.arm(CLEANUP_SANDBOX, sim_sandbox)
 
     # ── Build AUT pipeline ───────────────────────────────────────────────
     from maxim.environment.filesystem_env import FileSystemEnv
@@ -1313,6 +1336,7 @@ def start_simulation_mode(
 
     aut_decision_engine = build_decision_engine()
     aut_agent = _aut_maxim_agent(aut_router)
+    setup_abort.arm(STOP_PLAN_THREADS, aut_agent)
 
     # AUT runs AUTONOMOUS — no human confirmation prompts (SUPERVISED would
     # deadlock because stdin is captured by the orchestrator's reader thread).
@@ -1413,6 +1437,7 @@ def start_simulation_mode(
             tool_registry=aut_registry,
             pain_bus=aut_pain_bus,
         )
+        setup_abort.arm(SHUT_DOWN_AUT_INSTANCE, _aut_instance)
 
     # Extract bio-system references for downstream sim-specific wiring.
     aut_hippocampus = _aut_instance.hippocampus
@@ -1690,6 +1715,7 @@ def start_simulation_mode(
             token_counter=aut_router.get_token_counter(),
             session_id=session_id,
         )
+        setup_abort.arm(STOP_LLM_WORKER, aut_llm_worker)
         aut_llm_worker.start()
 
         # Exp 44 counterfactual capture (DORMANT unless MAXIM_EXP44_CAPTURE_LOG
@@ -1746,6 +1772,7 @@ def start_simulation_mode(
     # Orchestrator bio-stack + executor constructed below via AgentFactory
     # after the orch tool registry is built (the factory needs it).
     orch_agent = MaximAgent(shared_router=llm_router)
+    setup_abort.arm(STOP_PLAN_THREADS, orch_agent)
 
     # True when a human drives the conversation (no specific goal).
     # Stall detector and probing are disabled in this mode.
@@ -1767,6 +1794,7 @@ def start_simulation_mode(
         sim_tmpdir=str(sim_tmpdir),
         sandbox_dirs=sandbox_dirs,
     )
+    setup_abort.arm(TEAR_DOWN_SUB_SIMULATION, spawn_tool)
     _aut_embodiment = getattr(_aut_instance, "embodiment", None) if _aut_instance is not None else None
     _register_narrator_sim_tools(
         orch_registry,
@@ -1824,6 +1852,7 @@ def start_simulation_mode(
             token_counter=llm_router.get_token_counter(),
             session_id=session_id,
         )
+        setup_abort.arm(STOP_LLM_WORKER, orch_llm_worker)
         orch_llm_worker.start()
 
     # ── PainDetector (Phase 0b — bio-stack activation) ─────────────────
@@ -1866,6 +1895,7 @@ def start_simulation_mode(
             )
     except Exception as e:
         logger.debug("AUT DefaultNetwork creation failed: %s", e)
+    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, _adopted, aut_default_network, aut_pain_bus)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
     # The orch gets its own isolated bio-stack with a separate NAc for
@@ -1879,6 +1909,7 @@ def start_simulation_mode(
         _orch_config,
         tool_registry=orch_registry,
     )
+    setup_abort.arm(SHUT_DOWN_ORCH_INSTANCE, _orch_instance)
     orch_executor = _orch_instance.executor
 
     # Wrap with PainInterceptor (Layer 2 — consequence pain after execute)
@@ -1972,6 +2003,7 @@ def start_simulation_mode(
                 agent_id=_aut_agent_id,
                 enabled=not _imagination_off,  # universal MAXIM_DISABLE_IMAGINATION gate
             )
+            setup_abort.arm(END_IMAGINATION_SESSION, aut_imagination_trigger, aut_nac, aut_component_registry)
 
             # Wire ComponentIndex + affordance transfer deps into SenseToolsTool
             _aut_nac = aut_memory_hub.nac if aut_memory_hub is not None else None
@@ -2310,6 +2342,7 @@ def start_simulation_mode(
 
     aut_thread = threading.Thread(target=_aut_worker, name="sim.aut", daemon=True)
     aut_thread.start()
+    setup_abort.arm_aut_thread(aut_thread, _adopted)
 
     # ── Generative campaign mode — narrator drives multi-turn story ──────
     if generative:
@@ -2470,6 +2503,8 @@ def start_simulation_mode(
 
     # ── Operator input (§10): the stdin reader, then the interactive DM thread (operator_input.py, #1839 PR B) ──
     _operator_input = start_operator_input(
+        setup_abort=setup_abort,
+        _dm_error=_dm_error,
         _dm_thread=_dm_thread,
         _emit=_emit,
         _sim_prompt_handler=_sim_prompt_handler,
@@ -2513,6 +2548,7 @@ def start_simulation_mode(
     # turns, show "Orchestrator planning..." using the bridge's spinner
     # so there's only one spinner managing the terminal line.
     bridge._spinner.start("Orchestrator planning first probe...")
+    setup_abort.arm(STOP_SPINNER, bridge._spinner)
     bridge._spinner.set_planning_window(True)  # D14 (pre-first-turn window)
 
     # Stage 0b: bind RequestContext on the orchestrator thread so
@@ -2618,6 +2654,7 @@ def start_simulation_mode(
         campaign_analysis=campaign_analysis,
         dm_rollup=dm_rollup,
     )
+    setup_abort.handoff()
     report, report_dir, duration, finish_reason = end_run(_tail)
 
     _new_goal = ""

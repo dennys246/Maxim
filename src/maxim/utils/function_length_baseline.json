@@ -176,7 +176,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1599
+      "lines": 1621
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -415,7 +415,8 @@
     "#1262 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1782: the /pause closure cell and its two writes are replaced by the bridge's PauseGate (the dispatch path enforces the pause), and the stall detector reads that gate.",
     "#1262 review fold (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 281 (the mother-scaffold toggles moved to generative_runner._mother_scaffold_for, paying for the turn-top pause hold and the not-sent stop); FixtureDrivenOrchestrator.run 218 -> 186, under the threshold, so its entry is removed (its two identical text-percept branches moved to _text_turn, paying for the per-percept pause hold).",
     "#1845 (2026-11-29, rule T, no exemption): _run_agentic_loop_body 936 -> 902: the tick input's preemption block (the cap's note_user_input and the follow-up / pending-proposal preemption) moved to LoopController.take_tick_input with its comments, paying for the new gate there: the loop's own reply (UserInput.loop_reply) no longer starts the refusal cap's turn.",
-    "start_simulation_mode tightened 1753 -> 1599 on 2026-11-30 (#1839 PR B, the orchestrator decomposition's §10 stdin slice, P6) when the stdin phase (the operator command parser _process_line, the line reader, the reader choice, the sim.stdin and interactive sim.dm thread starts, and the interactive hint) moved verbatim to simulation/operator_input.py::start_operator_input (187 lines), which takes its 11 inputs as keyword-only parameters under their original names (strict rule (d)) and returns the frozen OperatorInput, unpacked into _is_interactive and stdin_thread; by rule (a) _display_status_counts and _emit_help moved with it. A pure move. Characterized first by tests/unit/test_operator_input_p6.py."
+    "start_simulation_mode tightened 1753 -> 1599 on 2026-11-30 (#1839 PR B, the orchestrator decomposition's §10 stdin slice, P6) when the stdin phase (the operator command parser _process_line, the line reader, the reader choice, the sim.stdin and interactive sim.dm thread starts, and the interactive hint) moved verbatim to simulation/operator_input.py::start_operator_input (187 lines), which takes its 11 inputs as keyword-only parameters under their original names (strict rule (d)) and returns the frozen OperatorInput, unpacked into _is_interactive and stdin_thread; by rule (a) _display_status_counts and _emit_help moved with it. A pure move. Characterized first by tests/unit/test_operator_input_p6.py.",
+    "start_simulation_mode 1599 -> 1621 on 2026-11-30 (#1839 PR B, the setup-abort ledger, rule T over the PR: merge-base 1757, 39 lines touched, 1621 <= 1757 - 39; no exemption): the @setup_abort_guarded decorator, the ledger read on the line after _carried_settings, one arm per setup resource (§8.1), the stop stage arm, the handoff before end_run, and start_operator_input's two new keywords (setup_abort, _dm_error); the P6 move paid for them."
   ],
   "touch_exemptions": [
     {

@@ -170,6 +170,12 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "stop_spinner"),
     ("sim_teardown.py", "shut_down_aut_instance"),
     ("sim_teardown.py", "release_start_provenance"),
+    # #1839 PR B (2026-11-30): the run's setup-abort ledger, the decorator around every call and what the run reads
+    # (new code, not moved text: what it releases are the sim_teardown.py steps above)
+    ("sim_abort.py", "_merge"),
+    ("sim_abort.py", "_armed_as"),
+    ("sim_abort.py", "current_setup_abort"),
+    ("sim_abort.py", "setup_abort_guarded"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -181,6 +187,7 @@ EXTRACTION_MODULES: tuple[str, ...] = (
     "maxim.simulation.sim_teardown",
     "maxim.simulation.stdin_lines",
     "maxim.simulation.operator_input",
+    "maxim.simulation.sim_abort",
 )
 
 # Top-level functions of an extraction module that are NOT the run's code, with the reason: module-level

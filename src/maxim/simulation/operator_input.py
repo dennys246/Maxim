@@ -20,6 +20,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
+from maxim.simulation.sim_abort import SetupAbort
+from maxim.simulation.sim_teardown import JOIN_STDIN_READER
 from maxim.simulation.stdin_lines import OperatorLines, read_operator_lines
 from maxim.simulation.tty_stdin import stdin_reader_raw
 
@@ -38,6 +40,8 @@ class OperatorInput:
 
 def start_operator_input(
     *,
+    setup_abort: SetupAbort,
+    _dm_error: list[Exception],
     _dm_thread: threading.Thread | None,
     _emit: Any,
     _sim_prompt_handler: Any,
@@ -51,7 +55,9 @@ def start_operator_input(
     stop_event: threading.Event,
 ) -> OperatorInput:
     """Start the run's stdin reader (the raw reader when interactive, else the line reader) and then the interactive
-    DM campaign's thread, and show the interactive hint. ``start_simulation_mode``'s P6, verbatim."""
+    DM campaign's thread, and show the interactive hint. ``start_simulation_mode``'s P6, verbatim, plus the run's
+    ``setup_abort`` ledger, on which each thread is armed once started, with ``_dm_error`` for the DM thread's join
+    (#1839 PR B)."""
     # ── Start stdin reader thread ────────────────────────────────────────
     from maxim.simulation.sim_logger import get_interactive_mode, InteractiveMode
 
@@ -207,11 +213,13 @@ def start_operator_input(
     )
     stdin_thread = threading.Thread(target=_stdin_target, name="sim.stdin", daemon=True)
     stdin_thread.start()
+    setup_abort.arm(JOIN_STDIN_READER, stdin_thread)
 
     # Start the DM campaign thread AFTER the stdin reader is running
     # so SimPromptHandler.prompt() can receive deliver_response() calls.
     if _dm_thread is not None:
         _dm_thread.start()
+        setup_abort.arm_dm_thread(_dm_thread, _dm_error)
 
     # Show input hint when interactive mode is on
     if _is_interactive:

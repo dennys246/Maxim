@@ -899,9 +899,10 @@ class _GlobalState:
             dict(SL._agent_nicknames),
             dict(SL._sensor_last_logged),
         )
-        # Sim logging (on, its open JSONL file, the in-memory records). A completed run's teardown turns it off; a
-        # run that RAISES in setup does not (no teardown runs before the main try: #1839, which the SimRun slices
-        # fix), so restore closes what the run opened rather than leaving it on for later tests.
+        # Sim logging (on, its open JSONL file, the in-memory records). A completed run's teardown turns it off, and
+        # since #1839 PR B so does a run that RAISES in setup (the setup-abort ledger's STOP_SIM_LOGGING). A run that
+        # leaves it on fails restore (ASSERTED, as TOOL_DESCRIPTIONS is), after restore has closed what the run
+        # opened, so the failure does not cascade into later tests.
         self.sim_logging = (SL._sim_active, SL._log_file, SL._log_records, len(SL._log_records))
         self.json_stats = (json_parser._json_first_try, json_parser._json_total, json_parser._json_repaired)
         self.shutdown = cancellation.is_shutdown_requested()
@@ -939,6 +940,7 @@ class _GlobalState:
         SL._sensor_last_logged.clear()
         SL._sensor_last_logged.update(sensors)
         active, log_file, records, n_records = self.sim_logging
+        logging_left_on = SL._log_file is not log_file or SL._sim_active != active
         if SL._log_file is not log_file:
             SL.disable_sim_logging()  # closes the run's file (a no-op once its teardown already did)
             SL._log_file = log_file
@@ -962,6 +964,7 @@ class _GlobalState:
         assert not leaked, (
             "the run wrote modes.definitions.TOOL_DESCRIPTIONS (#1260: an agent's own entries ride on its registry)"
         )
+        assert not logging_left_on, "the run left sim logging on (#1839: a setup that raises must turn it off too)"
 
 
 def _model_isolation_env(work: Path) -> dict[str, str]:
@@ -978,8 +981,22 @@ def _model_isolation_env(work: Path) -> dict[str, str]:
     }
 
 
-def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
-    """Drive the real ``start_simulation_mode`` for one arm; return the CANONICAL trace."""
+def run_arm(
+    arm: str,
+    workdir: Path,
+    *,
+    spec_overrides: dict[str, Any] | None = None,
+    extra_patches: tuple[tuple[Any, str, Any], ...] = (),
+    on_raise: Any = None,
+) -> dict[str, Any]:
+    """Drive the real ``start_simulation_mode`` for one arm; return the CANONICAL trace.
+
+    The setup-abort tests (``test_setup_abort_1839.py``, #1839 PR B) add three things, none of which the golden arms
+    use: ``spec_overrides`` (merged over the arm's spec), ``extra_patches`` (``(object, attribute, replacement)``,
+    applied after the harness's own and restored with them: a raise at a phase boundary) and ``on_raise``, called as
+    ``on_raise(exc, view)`` when the run raises, INSIDE the arm, before ``_GlobalState.restore()`` puts the process
+    state back (W8-S5: the restore would otherwise hide a release the run skipped). ``view`` holds ``threads_before``
+    and, for a handle arm, ``handle`` and ``handle_before`` (``_handle_view``). The exception propagates after it."""
     assert_this_checkout()
     import maxim.runtime.lane_backends as LB
     from maxim.decisions.nac import NAc
@@ -995,7 +1012,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     from maxim.utils.paths import _reset_caches
 
     _assert_no_model_loaded()
-    spec = ARMS[arm] if arm in ARMS else PROBE_ARMS[arm]
+    spec = {**(ARMS[arm] if arm in ARMS else PROBE_ARMS[arm]), **(spec_overrides or {})}
     work = workdir.resolve()
     router = FakeRouter(arm)
     stall_clock = _WallPlusOffset()  # the stall detector's clock in the stall arm (``_hold_for_stall_arm``)
@@ -1364,6 +1381,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
             (NAc, "decay_imagined_links", _record(NAc, "decay_imagined_links", lambda n: n)),
             (ComponentRegistry, "clear_ephemeral", _record(ComponentRegistry, "clear_ephemeral", sorted)),
         ]
+    patches += extra_patches
     saved = [(obj, name, getattr(obj, name)) for obj, name, _ in patches]
 
     state = _GlobalState()
@@ -1409,14 +1427,26 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
         _HOLD_HANGS.clear()
         threads_before = threading.enumerate()
         t0 = time.monotonic()
-        result = orch.start_simulation_mode(
-            goal=GOAL,
-            max_turns=spec["max_turns"],
-            sandbox_backend="tmpdir",
-            pre_campaign_turns=copy.deepcopy(spec.get("pre_campaign_turns")),
-            aut_model=spec.get("aut_model"),
-            **kwargs,
-        )
+        try:
+            result = orch.start_simulation_mode(
+                goal=GOAL,
+                max_turns=spec["max_turns"],
+                sandbox_backend="tmpdir",
+                pre_campaign_turns=copy.deepcopy(spec.get("pre_campaign_turns")),
+                aut_model=spec.get("aut_model"),
+                **kwargs,
+            )
+        except BaseException as exc:
+            if on_raise is not None:
+                on_raise(
+                    exc,
+                    SimpleNamespace(
+                        threads_before=threads_before,
+                        handle=handle,
+                        handle_before=handle_before if handle is not None else None,
+                    ),
+                )
+            raise
         elapsed = time.monotonic() - t0
         if _HOLD_HANGS:
             raise HarnessHang(f"a causal hold timed out on a run thread: {_HOLD_HANGS}")
