@@ -8,7 +8,7 @@
 >
 > **Migration status (#1840):** PR 1 (#1842, merged 2026-11-28) built `run_loop_stack` and the lint and migrated talk.
 > PR 2 migrates `api.py::run` and the CLI agent, whose call now lives in `cli.py::_run_cli_agentic_loop`. Both keep
-> their component sets; the gaps are #1844 (api passes no enrichment pipeline or thought gate) and #1841 (api's
+> their component sets; the gaps are #1844 (api passes no enrichment pipeline or thought gate) and #1841, now decided (api's
 > `robot=` run, like talk, is never marked embodied; decided 2026-11-29: both stay disembodied by design). PR 3 migrates the embodied runtime, whose call now lives in
 > `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap is #1851 (its bio stack's pain bus, enrichment pipeline and
 > thought gate never reach the loop). PR 4 deletes `simulation/interactive.py` instead of migrating it: its
@@ -399,7 +399,7 @@ Regression guard line: `scripts/lint_loop_stack.py` + `tests/unit/test_lint_loop
    lacks a component passes `None` explicitly, its PR names the gap, and each gap is filed with `Deferred because:
    owner-decision`. That is expressible now that every subsystem is an explicit keyword. The alternative (closing
    gaps during migration) changes behaviour inside a refactor.
-   - **Talk's own gap, named here (design delta 1, 9).** The handle advertises `body="bodies/reachy_mini"`
+   - **Talk's own gap, named here (design delta 1, 9); decided 2026-11-29: disembodied by design (#1841).** The handle advertises `body="bodies/reachy_mini"`
      (`console/handle.py`, module and `MaximHandle` docstrings). Talk never sets `is_embodied`, so its call says
      `is_embodied=False`.
    - This PR keeps that and files it as a gap, #1841. Whether an embodied handle's talk is prompted as embodied is
@@ -469,7 +469,7 @@ The delta round confirmed v2's 39-parameter classification, the talk call and th
    base. A missing or unparsable HEAD ledger exits 2.
 7. **No `**` splat** in a `run_loop_stack` call.
 8. **`runtime/__init__.py`** is one `<module>` entry with count 2. `__getattr__` measures 0.
-9. **Talk's `is_embodied=False`** is named as a gap under Q1.
+9. **Talk's `is_embodied=False`** is named as a gap under Q1 (decided 2026-11-29: by design, #1841).
 10. **The coach and embodiment checks** are statements, not detection.
 
 Q4 and Q5 were then decided by the owner, 2026-11-27, both on the strict option: `consolidation` is STACK (27 STACK, 12 RUN), and the public `MaximAgent.memory_hub` property is added in the first PR.

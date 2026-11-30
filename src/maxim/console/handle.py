@@ -28,7 +28,7 @@ Talk and an adventure are mutually
 exclusive: both drive the same bio-stack, so starting a campaign stops the
 talk loop first (the next ``talk()`` rebuilds it lazily).
 
-The constructor is **body-agnostic**: the embodied (Reachy) flavor is the
+The constructor is **body-agnostic**: the body-wired (Reachy) flavor is the
 same interface with ``body="bodies/reachy_mini"`` — ``RunSurface`` drives a
 HANDLE, not "a robot".
 """
@@ -199,7 +199,7 @@ class MaximHandle:
         home: Persistence directory for the agent. Default: the factory's
             ``~/.maxim/agents/<agent_id>`` home.
         body: Optional SEM component ref (e.g. ``"bodies/reachy_mini"``) for
-            the embodied flavor. The handle wires it at CONSTRUCTION
+            the body-wired flavor. The handle wires it at CONSTRUCTION
             (``AgentConfig.embodiment_ref``) — never via the sim's
             ``entity_ref``, which is incompatible with injection. It gives the
             executor a body (pain bridge, campaigns); :meth:`talk` stays

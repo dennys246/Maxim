@@ -109,8 +109,18 @@ def test_maxim_run_stays_disembodied_with_or_without_a_robot(
 def test_the_reason_the_embodied_prompt_forbids_generic_respond() -> None:
     """Why the decision holds: with is_embodied the tool guidance denies the generic respond talk depends on. If this
     stops being true (the prompt is gated on the roster instead), #1841's decision can be revisited."""
-    from maxim.agents.prompt_builder import build_tool_guidance_core
+    from maxim.agents.prompt_builder import build_identity_section, build_tool_guidance_core
+    from maxim.console.handle import TALK_CONVERSATIONAL_TOOLS
 
-    tools = {"respond", "speak", "read_file", "glob", "sense_tools"}
+    tools = set(TALK_CONVERSATIONAL_TOOLS)  # talk's real roster
+    assert "respond" in tools
     assert "no generic 'respond'" in build_tool_guidance_core("active", is_embodied=True, tools=tools)
     assert "no generic 'respond'" not in build_tool_guidance_core("active", is_embodied=False, tools=tools)
+
+    from tests.unit.test_narrator_deliberation_1052 import _request  # a real LLMRequest
+
+    def identity(embodied: bool) -> str:
+        req = _request(is_embodied=embodied)
+        return build_identity_section(req.mode, req, "2026-11-29", "12:00")
+
+    assert "You do NOT talk" in identity(True) and "You do NOT talk" not in identity(False)
