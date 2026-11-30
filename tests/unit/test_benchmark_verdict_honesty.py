@@ -197,6 +197,9 @@ def test_the_campaign_runner_stamps_each_turn_before_sending_it(monkeypatch):
         def __init__(self):
             self.acted_at = []
 
+        def hold_dispatch(self):  # never paused (#1262)
+            return True
+
         def send_and_wait(self, text, **kwargs):
             import time as _t
 

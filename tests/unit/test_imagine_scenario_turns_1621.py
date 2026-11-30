@@ -65,6 +65,9 @@ class _Bridge:
     def __init__(self) -> None:
         self.received: list[str] = []
 
+    def hold_dispatch(self) -> bool:  # never paused (#1262)
+        return True
+
     def send_and_wait(self, text: str, **_kw: Any) -> dict[str, Any]:
         self.received.append(text)
         return {"actions": [], "blocked": [], "response": ""}

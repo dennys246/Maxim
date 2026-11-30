@@ -80,10 +80,11 @@ SRC BEHAVIOUR THIS GOLDEN PINS AS-IS (findings from building it, 2026-10-12, and
     ``report.response_texts`` now pin the words, read from ``ActionRecord.utterance``, and include ``say``'s;
     each ``SimulationResult.actions`` entry carries them as ``utterance`` (the fixture was regenerated for it
     in its own commit). The actions' ``output`` still pins the receipt, which ``RespondTool`` still returns.
-  - #1262: ``/pause`` does not stop the narrator mid follow-up chain. In the stdin arm the operator pauses after
-    turn 1 and the narrator still sends turn 2. The pause reaches it only as a queued SYSTEM percept,
-    and its loop answers the pending ``send_message`` follow-up first, so the pause, resume and guidance
-    percepts are never planned before the ``/cancel``.
+  - #1262 (FIXED, re-homed): ``/pause`` used to be only a queued SYSTEM percept, so the narrator's next probe still
+    reached the AUT. The bridge's ``PauseGate`` now holds every dispatch until ``/resume``; its tests are
+    ``test_pause_gate_1262.py``. This golden does NOT exercise the hold: the stdin arm feeds ``/pause``, the paused
+    free text and ``/resume`` together inside turn 1's send, so both land before turn 2 is dispatched and the trace
+    and fixture are unchanged by the fix.
   - #1259, the stall arm's half (FIXED, re-homed): the detector's idle nudge used to reach the narrator only after
     ``finish_simulation``, the path the fix removes; since D13 a live narrator never idles otherwise (#1452). The
     arm now reaches the idle threshold behind a WEDGED narrator call, on the detector's injected clock

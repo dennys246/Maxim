@@ -11,7 +11,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +25,9 @@ if TYPE_CHECKING:
     from maxim.simulation.introspection import Observer
 
 logger = logging.getLogger(__name__)
+
+# A dispatch the operator's /pause held until the run ended (#1262): nothing reached the agent under test.
+_NOT_SENT_ERROR = "not sent: the run ended while the operator had it paused"
 
 
 #: The narrator's own tool descriptions, layered over ``modes.definitions.TOOL_DESCRIPTIONS`` for the narrator ONLY
@@ -330,6 +333,8 @@ class SendMessageTool(Tool):
         # Don't use LLM-requested timeout — it often guesses 30s which is
         # too short for local models. Let the bridge's default (120s) apply.
         result = self._bridge.send_and_wait(text)
+        if result.get("not_sent"):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
 
         # Format actions for LLM readability
         action_summaries = [_action_summary(a) for a in result["actions"]]
@@ -631,12 +636,15 @@ class DamageComponentTool(Tool):
         "damage_type": (str, ""),  # level 3 only: "slash", "blunt", "fire", etc.
     }
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._embodiment = embodiment
         self._entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         component_name = kwargs.get("component", "torso")
         amount, error = _unit_interval_arg(kwargs, "amount", 0.1)
         if error is not None:
@@ -789,12 +797,15 @@ class OrchestratorActorTool(Tool):
 
     _TARGET_ALIASES = frozenset({"self", "aut", "player"})
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._aut_embodiment = embodiment
         self._aut_entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         from maxim.embodiment.body import Embodiment
         from maxim.embodiment.tool_bridge import ModulatorAffordanceTool
 
@@ -1004,12 +1015,15 @@ class SetEntitySensorTool(Tool):
         "source": (str, ""),  # e.g., "healing_potion", "food", "rest"
     }
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._embodiment = embodiment
         self._entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         sensor = kwargs.get("sensor", "health")
         source = kwargs.get("source", "unknown")
         delta_raw = kwargs.get("delta")
@@ -1157,7 +1171,8 @@ class InjectPainTool(Tool):
         intensity, error = _unit_interval_arg(kwargs, "intensity", 0.5)
         if error is not None:
             return ToolOutput(success=False, error=error)
-        self._bridge.inject_pain(pain_type=pain_type, intensity=intensity)
+        if not self._bridge.inject_pain(pain_type=pain_type, intensity=intensity):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         return ToolOutput(
             success=True,
             output={
@@ -1363,6 +1378,8 @@ class ExtendSimulationTool(Tool):
                 )
 
         result = bridge.send_and_wait(f"New objective: {goal}")
+        if result.get("not_sent"):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
 
         action_summaries = [_action_summary(a) for a in result["actions"]]
 
@@ -1571,6 +1588,8 @@ class SpawnSubSimulationTool(Tool):
             response_timeout=120.0,
             stop_event=self._stop_event,
             spinner_prefix="│  ",
+            # One operator /pause holds the sub-simulation's dispatches too (#1262).
+            pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
         )
         self._sub_bridge = sub_bridge
         sub_env = FileSystemEnv(self._sim_tmpdir)
@@ -1719,6 +1738,8 @@ class SpawnSubSimulationTool(Tool):
         }
         if sub_error:  # the sub-AUT died before (or while) answering: not a slow agent
             report["aut_error"] = _aut_error_text(sub_error[0])
+        if result.get("not_sent"):  # the run ended during the operator's pause: the sub-AUT was never asked (#1262)
+            report["error"] = _NOT_SENT_ERROR
         return report
 
 
