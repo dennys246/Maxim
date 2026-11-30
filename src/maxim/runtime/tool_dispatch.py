@@ -1172,7 +1172,8 @@ def book_hard_rejection(
     Now it returns a ``refused`` follow-up, so the model is told, outside the tool-output frame, that the tool was
     refused and did not run, and re-plans with an allowed tool or replies. At most :data:`MAX_REJECTION_FOLLOWUPS`
     CONSECUTIVE ones: the count starts again with each fresh user input (``LoopController.note_user_input``,
-    called where the loop settles a tick's input, whatever its channel) and
+    called where the loop settles a tick's input, whatever its channel, but never for the loop's own reply to its
+    pending prompt, a sim response policy's included, #1845) and
     whenever the previous outcome was not a refusal (an action ran in between), so a long autonomous run with no
     user turns is not capped once for its whole life. Beyond that it returns ``None`` and records a BLOCKED action
     through the run's executor (``InstrumentedExecutor.record_block``: ``block_reason`` the refusal, and the
@@ -1293,9 +1294,9 @@ def capped_execute_and_learn(
     """The run's ``execute_and_learn`` (``loop_setup._bind_execute_and_learn``), with a gate refusal's follow-up
     capped (#1549): every caller (§4, a confirmed action, an approved plan, the PLANNING drain) assigns the
     outcome's ``followup``, and a machine approval has no person to stop a model that keeps naming a refused tool.
-    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. Known gap (#1845,
-    owner decision owed): a SUPERVISED confirmation a sim's response policy answers arrives as fresh user input,
-    which resets the count (``LoopController.note_user_input``), so that path re-plans on every confirmation."""
+    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. A SUPERVISED
+    confirmation a sim's response policy answers is the loop's own reply, so it does not reset the count
+    (``LoopController.take_tick_input``, #1845): that path is capped too."""
     previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None
     outcome = learn(**kwargs)
     if gate_refusal_of(outcome.result) is None:
