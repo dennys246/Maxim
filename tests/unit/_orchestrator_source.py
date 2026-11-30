@@ -146,6 +146,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     # writers' liveness the release reads, and end_run's split: the late-stop branch and the stop re-read.
     ("sim_teardown.py", "unattended_run"),
     ("sim_teardown.py", "unattended_ceiling"),
+    ("sim_teardown.py", "attended_run"),  # delta round 1: the handle's run is attended whatever it inherited
     ("sim_teardown.py", "_join_once"),
     ("sim_teardown.py", "_writers_alive"),
     ("sim_teardown.py", "_checked_run_wait"),
