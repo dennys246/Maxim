@@ -1386,18 +1386,20 @@ def test_d16_a_run_that_never_had_the_camera_reconnects_without_it(sdk):
 
 
 def _no_platform_proxies(monkeypatch):
-    """Env-only resolution on any host (review W7): a Mac's system proxy must not leak into these tests."""
+    """Env-only resolution on any host (review W7): a Mac's system proxy must not leak into these tests. Skips where
+    the reachy extra's ``requests`` / ``websockets`` are not installed (the CI unit lane)."""
     import os
     import urllib.request
 
-    import requests.utils
+    pytest.importorskip("websockets.uri")
+    requests_utils = pytest.importorskip("requests.utils")
 
     for name in [n for n in os.environ if n.lower().endswith("_proxy")]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
     monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
-    monkeypatch.setattr(requests.utils, "getproxies", urllib.request.getproxies_environment)
-    monkeypatch.setattr(requests.utils, "proxy_bypass", urllib.request.proxy_bypass_environment)
+    monkeypatch.setattr(requests_utils, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(requests_utils, "proxy_bypass", urllib.request.proxy_bypass_environment)
 
 
 def _urls(address):
@@ -1415,9 +1417,8 @@ def test_sdk_client_proxies_asks_each_library_and_honours_no_proxy(monkeypatch):
 
 
 def test_sdk_client_proxies_reports_a_resolver_that_fails(monkeypatch):
-    import requests.utils
-
     _no_platform_proxies(monkeypatch)  # DAW1: whatever this box's proxy settings are
+    import requests.utils
 
     def broken(url, no_proxy=None):
         raise OSError("scutil")
@@ -1431,9 +1432,9 @@ def test_sdk_client_proxies_reports_a_resolver_that_fails(monkeypatch):
 
 def test_a_websockets_older_than_15_never_proxies_so_it_dials_direct(monkeypatch):
     """E1/A1/W1: get_proxy arrived with websockets 15 (proxy support itself); 12-14 always dial direct."""
+    _no_platform_proxies(monkeypatch)
     import websockets.uri
 
-    _no_platform_proxies(monkeypatch)
     monkeypatch.delattr(websockets.uri, "get_proxy")
     monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
     monkeypatch.setenv("NO_PROXY", ROBOT_IP)
@@ -1551,3 +1552,29 @@ def test_doctor_warns_that_a_proxy_will_turn_the_camera_off(monkeypatch):
         "bot", "reachy_mini", config={"host": ROBOT_IP, "media_backend": "no_media"}, hardware_id=DevicePin(PIN)
     )
     assert checks._pinned_robot_row("robot:bot", quiet, _outcome()) is None
+
+
+def test_without_the_sdks_client_libraries_a_pinned_connect_is_refused_not_assumed_direct(monkeypatch):
+    """A box without the reachy extra's requests/websockets (the CI unit lane) cannot ask them: fail-closed, with
+    the install hint, never "dials direct" and never a NO_PROXY hint."""
+    import builtins
+    import importlib
+
+    real_import, real_import_module = builtins.__import__, importlib.import_module
+
+    def no_ws(name, *a, **k):
+        if name.startswith("websockets"):
+            raise ModuleNotFoundError(f"No module named {name!r}")
+        return real_import(name, *a, **k)
+
+    def no_requests(name, *a, **k):
+        if name.startswith("requests"):
+            raise ModuleNotFoundError(f"No module named {name!r}")
+        return real_import_module(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_ws)
+    monkeypatch.setattr(importlib, "import_module", no_requests)
+    found = maxim_http.sdk_client_proxies(f"ws://{ROBOT_IP}:8000/ws/sdk", f"http://{ROBOT_IP}:8000/")
+    assert not found.direct and len(found.unanswered) == 2
+    refused = reachy_identity.proxy_refusal(ROBOT_IP)
+    assert refused is not None and "pymaxim[reachy]" in str(refused) and "NO_PROXY" not in str(refused)
