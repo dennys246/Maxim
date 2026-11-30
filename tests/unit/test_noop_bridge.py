@@ -161,8 +161,13 @@ def test_the_sub_simulation_report_counts_no_marker_as_an_action(monkeypatch, tm
         ActionRecord(timestamp=time.time(), tool_name="respond", result_success=True),
         ActionRecord(timestamp=time.time(), tool_name=DELIBERATION_NOOP, result_success=True),
     ]
-    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **kw: None)
-    monkeypatch.setattr("maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent"))
+    reached: list[bool] = []
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **kw: reached.append(True))
+    # memory_hub=None: run_loop_stack checks the agent's hub is the one it is handed (None for the sub-AUT), and a bare
+    # MagicMock's child Mock would raise in the thread while this test's report still passed (#1840).
+    monkeypatch.setattr(
+        "maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent", memory_hub=None)
+    )
     monkeypatch.setattr(
         bridge_mod.SimulationBridge,
         "send_and_wait",
@@ -179,6 +184,7 @@ def test_the_sub_simulation_report_counts_no_marker_as_an_action(monkeypatch, tm
         tool._sub_thread.join(timeout=10)
     report = out.output if isinstance(out.output, dict) else SimpleNamespace(get=lambda k: None)
     assert out.success, out
+    assert reached == [True] and report.get("aut_error") is None, "the sub-AUT's loop was never reached"
     assert report.get("total_actions") == 1 and len(report.get("actions")) == 2
 
 

@@ -17,8 +17,12 @@
 > the generative sim (owner, 2026-11-28). PR 5 migrates the Minecraft harness: `_loop_kwargs` gives way to
 > `minecraft_harness._run_minecraft_loop`, the one explicit call that `run_minecraft_aut` and the tests driving the real
 > loop share (owner, 2026-11-28); its gap is #1858 (its bio stack's default network, enrichment pipeline and thought
-> gate never reach the loop). The ledger then holds 2 sites to migrate plus the 2 permanent
-> entries. The site table below is the 2026-11-27 count, before any migration.
+> gate never reach the loop). PR 6 migrates the sub-simulation AUT
+> (`SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut`) with its component set unchanged (no bio stack:
+> every subsystem stated `None`), and gives `test_noop_bridge` and `test_agent_router_slots_1228` the real `memory_hub`
+> and worker attributes plus the loop-reached assertions this note listed (and `test_sub_sim_aut_error_1843` and the atonia
+> sub-sim rig the same fake fixes, found by running them). The ledger then holds 1 site to migrate (the
+> sim AUT, after 1.3.5) plus the 2 permanent entries. The site table below is the 2026-11-27 count, before any migration.
 
 ## Owner decisions, 2026-11-27 (verbatim)
 
@@ -242,7 +246,7 @@ with:
   0 and has no entry.
 - the orchestrator's own loop, permanent (open question 2).
 
-So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
+So after PR 1 (talk) the ledger held 7 sites to migrate (5 after PR 2, 4 after PR 3, 3 after PR 4 deleted the interactive REPL, 2 after PR 5, 1 after PR 6), plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), all citing the migration tracking issue #1840.
 
 Each run prints every entry with its measured count, and permanent entries are marked `non-shrinking`.
 `permanent` is a print label and a rule-3/4 invariant (it never changes), not a lock: a permanent entry can still be
