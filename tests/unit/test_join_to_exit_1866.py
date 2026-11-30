@@ -70,7 +70,9 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     import maxim.utils.paths as paths
     from maxim.models.language.cancellation import reset_shutdown
 
-    ns = SimpleNamespace(events=[], alive_at_release=[], unbounded_shutdown_s=0.0, teardown=teardown)
+    ns = SimpleNamespace(
+        events=[], alive_at_release=[], unbounded_shutdown_s=0.0, sleeps_to_deadline=False, teardown=teardown
+    )
     events = ns.events
     report = SimpleNamespace(session_id="t1866", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
     monkeypatch.setattr(report_mod, "build_report", lambda **k: events.append(("build_report", k)) or report)
@@ -87,7 +89,10 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     def _shutdown(**k: Any) -> None:
         events.append(("orch_shutdown", k))
         deadline = k.get("deadline")
-        time.sleep(deadline.remaining() if deadline is not None else ns.unbounded_shutdown_s)
+        if deadline is None:
+            time.sleep(ns.unbounded_shutdown_s)
+        elif ns.sleeps_to_deadline:  # a shutdown that uses its whole bound
+            time.sleep(deadline.remaining())
 
     def make(*, aut_thread: Any, adopted: bool = True, finish_context: dict | None = None) -> Any:
         orch_instance = MagicMock()
@@ -262,6 +267,7 @@ def test_a_mid_join_stop_walks_each_wait_once(run: Any, monkeypatch: pytest.Monk
 
 def test_a_mid_join_stop_ends_the_tail_within_one_share_from_the_step_it_is_seen(run: Any) -> None:
     run.unbounded_shutdown_s = 3.0  # an unbounded orchestrator shutdown would outlast the share
+    run.sleeps_to_deadline = True
     seen: dict[str, float] = {}
     tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 2.0, seen)))
     run.end_run(tail)
@@ -323,6 +329,9 @@ def test_a_ceiling_hit_ends_aut_join_ceiling_with_exit_4(run: Any, live_aut: Any
     assert simulation_exit_code(finish_reason) == 4 and is_simulation_run_failure(finish_reason)
     assert run.alive_at_release == [], "the release acted on the live AUT's state (it skips and logs in PR 1a)"
     assert tail.stop is None and current_stop() is None, "a ceiling is no process stop"
+    assert "analyze_simulation" not in _names(run.events), "a typed abort made a roundup LLM call"
+    [kwargs] = [k for name, k in run.events if name == "orch_shutdown"]
+    assert kwargs.get("deadline") is not None, "the orchestrator shutdown after a ceiling hit ran unbounded"
 
 
 def test_a_ceiling_hit_outranks_finish_context(run: Any, live_aut: Any) -> None:
@@ -411,12 +420,17 @@ _CALLEES = {"start_simulation_mode", "start_research_mode", "sim_runner"}
 
 # (file under src/maxim, enclosing function) -> why a human can stop it, or what wraps it.
 _ATTENDED = {
-    ("cli.py", "_run_menu_sim"): "cli_signals: a human Ctrl+C",
-    ("cli.py", "_maybe_run_dm_campaign"): "cli_signals: a human Ctrl+C",
-    ("cli.py", "_run_goal_sim"): "cli_signals: a human Ctrl+C",
-    ("cli.py", "_main_impl"): "cli_signals: a human Ctrl+C",
+    ("cli.py", "_run_menu_sim"): "the menu: interactive ON (_setup_interactive_display), cli_signals' Ctrl+C",
     ("console/handle.py", "MaximHandle._run_sim"): "a console stop",
     ("simulation/orchestrator.py", "start_simulation_mode"): "the /new recursion runs inside its parent's scope",
+}
+# The CLI's other sim sites: attended with interactive ON, unattended with it OFF (a harness's
+# `maxim --sim --interactive false` under a subprocess timeout), through _main_guarded's whole-process scope
+# (``unattended_run(only_if=_cli_run_is_unattended)``, pinned by test_the_cli_scope_applies_only_with_interactive_off).
+_CLI_SCOPED = {
+    ("cli.py", "_maybe_run_dm_campaign"),
+    ("cli.py", "_run_goal_sim"),
+    ("cli.py", "_main_impl"),
 }
 _WRAPPED = {
     ("api.py", "imagine"),
@@ -511,7 +525,7 @@ def test_every_sim_call_site_is_attended_or_wrapped() -> None:
                 if key in _WRAPPED:
                     if not _inside_unattended_run(node, tree):
                         unwrapped.append(f"{rel}:{node.lineno} {key[1]}")
-                elif key not in _ATTENDED and key not in _COVERED:
+                elif key not in _ATTENDED and key not in _COVERED and key not in _CLI_SCOPED:
                     unclassified.append(f"{rel}:{node.lineno} {key[1]} (call)")
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Name):
                 if node.value.id == "start_simulation_mode":
@@ -520,6 +534,11 @@ def test_every_sim_call_site_is_attended_or_wrapped() -> None:
                     seen.add(key)
                     if key not in _ALIASES:
                         unclassified.append(f"{rel}:{node.lineno} {key[1]} (alias)")
+            elif isinstance(node, ast.ImportFrom) and any(
+                a.name in _CALLEES and a.asname not in (None, a.name) for a in node.names
+            ):
+                # ``from ... import start_simulation_mode as run``: an alias the grep cannot follow (N5)
+                unclassified.append(f"{rel}:{node.lineno} {at(node.lineno)} (an import alias)")
             elif isinstance(node, ast.FunctionDef) and node.name in _CALLEES - {"sim_runner"}:
                 code_lines.add(node.lineno)
                 if (rel, node.name) not in _DEFINITIONS:
@@ -532,7 +551,7 @@ def test_every_sim_call_site_is_attended_or_wrapped() -> None:
         unclassified
     )
     assert not unwrapped, "a wrapped site is not inside `with unattended_run()`:\n" + "\n".join(unwrapped)
-    stale = (set(_ATTENDED) | _WRAPPED | set(_COVERED) | _ALIASES) - seen
+    stale = (set(_ATTENDED) | _WRAPPED | set(_COVERED) | _ALIASES | _CLI_SCOPED) - seen
     assert not stale, f"a census entry no longer names a site: {sorted(stale)}"
 
 
@@ -699,3 +718,309 @@ def test_the_campaign_branch_reraises_expected_run_stops(
         cli._run_menu_sim(f"campaign:{tmp_path / 'c.yaml'}")
     assert raised.value is error
     assert "Failed to load campaign" not in capsys.readouterr().out
+
+
+# ── No tail snapshots a live AUT (round 1, architecture D1) ─────────────────────────────────────────────────────────
+
+
+def test_an_interrupt_with_a_wedged_aut_takes_no_aut_state_snapshot(run: Any) -> None:
+    """A throwaway AUT that never exits: the interrupted run's one save reads none of its stores."""
+
+    def _interrupt(i: int) -> None:
+        if i == 2:
+            raise KeyboardInterrupt
+
+    aut = _FakeThread(life=math.inf, on_join=_interrupt)
+    tail = run.make(aut_thread=aut, adopted=False)
+    with pytest.raises(KeyboardInterrupt):
+        run.end_run(tail)
+    assert aut.is_alive() and _stages(run.events) == ["interrupted"]
+    assert "save_aut_state" not in _names(run.events), "the snapshot read a live AUT's stores"
+
+
+def test_a_late_stop_with_a_wedged_aut_takes_no_aut_state_snapshot(run: Any) -> None:
+    seen: dict[str, float] = {}
+    aut = _FakeThread(on_join=_stop_at_join(2, 0.5, seen))
+    tail = run.make(aut_thread=aut, adopted=False)
+    run.end_run(tail)
+    assert aut.is_alive() and _stages(run.events) == ["late"]
+    assert "save_aut_state" not in _names(run.events), "the snapshot read a live AUT's stores"
+
+
+def test_a_stopped_runs_late_save_takes_no_aut_state_snapshot_of_a_live_aut(run: Any) -> None:
+    """The stop path's same hole (main's): its late save snapshotted an AUT whose bounded join had expired."""
+    request_stop("test 1866", Deadline.after(5.0))
+    tail = run.make(aut_thread=_FakeThread(), adopted=False)
+    run.end_run(tail)
+    assert _stages(run.events) == ["early", "late"]
+    assert "save_aut_state" not in _names(run.events)
+
+
+def test_a_live_dm_thread_counts_as_a_live_writer(run: Any) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    tail = run.make(aut_thread=_FakeThread(life=0.0))
+    assert not teardown._writers_alive(tail)
+    tail.dm_thread = _FakeThread()
+    assert teardown._writers_alive(tail)
+
+
+# ── A stop during the release (executor SF-2) ───────────────────────────────────────────────────────────────────────
+
+
+def test_a_stop_during_the_release_bounds_the_save(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    real = teardown.STEP_FUNCTIONS[teardown.CLEANUP_SANDBOX]
+
+    def _cleanup(*a: Any, **k: Any) -> None:
+        request_stop("test 1866", Deadline.after(5.0))
+        real(*a, **k)
+
+    monkeypatch.setitem(teardown.STEP_FUNCTIONS, teardown.CLEANUP_SANDBOX, _cleanup)
+    tail = run.make(aut_thread=_FakeThread(life=1.0))
+    run.end_run(tail)
+    assert tail.stop is not None and _stages(run.events) == ["late"]
+    [provenance] = [k for name, k in run.events if name == "provenance"]
+    assert provenance.get("deadline") is not None, "the save's provenance ran unbounded under the stop"
+    assert "analyze_simulation" not in _names(run.events)
+
+
+# ── §3 (ii)'s second half: a loop inside a blocking router call (executor SF-4) ─────────────────────────────────────
+
+
+def test_a_loop_inside_a_blocking_router_call_leaves_the_join_at_its_timeout(run: Any) -> None:
+    """The AUT thread is inside a synchronous ``router.complete`` when the run ends: ``request_shutdown()`` does not
+    abandon an HTTP call in flight, so the loop leaves at the call's own timeout, then at its stop check, and the
+    join to exit returns with it (no wait cycle)."""
+    timeout_s = 0.5
+    stop_event = threading.Event()
+
+    def _complete(*, timeout: float) -> str:
+        time.sleep(timeout)  # a call that runs to its HTTP timeout
+        return ""
+
+    def _loop() -> None:
+        while not stop_event.is_set():
+            _complete(timeout=timeout_s)
+
+    aut = threading.Thread(target=_loop, name="sim.aut", daemon=True)
+    aut.start()
+    tail = run.make(aut_thread=aut)
+    tail.stop_event = stop_event
+    started = time.monotonic()
+    run.end_run(tail)
+    assert not aut.is_alive() and time.monotonic() - started < timeout_s + 2.0
+
+
+# ── The bound channel and the scope's guards (round 1, S1/S2/N6) ────────────────────────────────────────────────────
+
+
+def test_a_join_step_refuses_a_wrong_bound_channel() -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    with pytest.raises(TypeError):
+        teardown._checked_run_wait(object(), None)
+    wait = teardown._RunWait(Deadline.after(5.0), adopted=False)
+    with pytest.raises(ValueError):
+        teardown._checked_run_wait(wait, Deadline.after(5.0))
+    assert teardown._checked_run_wait(wait, wait.bound) is wait and teardown._checked_run_wait(wait, None) is wait
+
+
+def test_a_tail_less_walker_records_an_interrupt_and_finishes_its_join() -> None:
+    """#1839 PR B's ledger walks the steps with no SimTail: an interrupt is recorded and bounded, never propagated."""
+    import maxim.simulation.sim_teardown as teardown
+
+    def _interrupt(i: int) -> None:
+        if i == 1:
+            raise KeyboardInterrupt
+
+    aut = _FakeThread(life=5.0, on_join=_interrupt)
+    wait = teardown._RunWait(None, adopted=False)
+    teardown.join_aut_thread(aut, wait, bound=None, aut_running=False)
+    assert wait.interrupted and wait.bound is not None and not aut.is_alive()
+    assert current_stop() is None
+
+
+@pytest.mark.parametrize("ceiling_s", [0, -1.0, math.inf, math.nan])
+def test_unattended_run_refuses_a_ceiling_that_bounds_nothing(ceiling_s: float) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    with pytest.raises(ValueError):
+        with teardown.unattended_run(ceiling_s=ceiling_s):
+            pass
+
+
+def test_the_ceiling_is_read_with_or_without_a_tail() -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    with teardown.unattended_run(ceiling_s=7.0):
+        assert teardown._RunWait(None, adopted=False)._ceiling_s == 7.0
+        assert teardown._RunWait(None, adopted=True)._ceiling_s is None
+
+
+@pytest.mark.parametrize("mode, expected", [("off", 300.0), ("on", None)])
+def test_the_cli_scope_applies_only_with_interactive_off(
+    monkeypatch: pytest.MonkeyPatch, mode: str, expected: float | None
+) -> None:
+    """A CLI sim with interactive OFF (a harness's ``--interactive false``) is unattended; ON is attended."""
+    import maxim.simulation.sim_teardown as teardown
+    from maxim import cli
+    from maxim.simulation.sim_logger import get_interactive_mode, set_interactive_mode
+
+    seen: list[Any] = []
+    before = get_interactive_mode()
+
+    def _main_impl(argv: Any) -> int:
+        set_interactive_mode(mode)  # what _main_impl resolves from --interactive
+        seen.append(teardown.unattended_ceiling())
+        return 0
+
+    monkeypatch.setattr(cli, "_main_impl", _main_impl)
+    try:
+        assert cli._main_guarded([]) == 0
+    finally:
+        set_interactive_mode(before)
+    assert seen == [expected]
+    assert teardown.unattended_ceiling() is None
+
+
+def test_no_new_prompt_after_a_ceiling_hit_and_nothing_to_carry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The post-sim ``/new`` prompt is for an interactive run with no stop and no ceiling hit, and ``/new`` carries
+    no session whose AUT state was not saved."""
+    import maxim.simulation.orchestrator as orchestrator
+    import maxim.simulation.sim_teardown as teardown
+
+    wait = teardown._RunWait(None, adopted=False)
+    tail = SimpleNamespace(is_interactive=True, stop=None, run_wait=wait, join_ceiling_hit=False)
+    assert orchestrator._prompt_unless_stopped(tail)  # type: ignore[arg-type]
+    tail.join_ceiling_hit = True
+    assert not orchestrator._prompt_unless_stopped(tail)  # type: ignore[arg-type]
+    monkeypatch.setattr(orchestrator, "_await_aut_session_end_before_new", lambda _hub: None)
+    monkeypatch.setattr(orchestrator, "save_session_aut_state", lambda *_a, **_k: False)
+    carried = SimpleNamespace(aut_memory_hub=None, persistent_agent=None)
+    assert orchestrator._save_for_new(carried, SimpleNamespace(session_id="s1"), "reports") is None
+
+
+def test_a_stop_with_no_deadline_leaves_the_ceiling_in_force(
+    run: Any, live: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop whose deadline is ``Deadline.none()`` is no bound (NIT-1): the join keeps its slices, so the
+    unattended ceiling still ends it. Short slices, so the stop is read inside the join, before the ceiling."""
+    import maxim.simulation.sim_teardown as teardown
+
+    monkeypatch.setattr(teardown, "_JOIN_SLICE_S", 0.05)
+
+    tail = run.make(aut_thread=live.thread, adopted=False)
+    timer = threading.Timer(0.1, lambda: request_stop("test 1866", Deadline.none()))
+    timer.start()
+    started = time.monotonic()
+    with teardown.unattended_run(ceiling_s=0.5):
+        run.end_run(tail)
+    timer.join()
+    assert time.monotonic() - started < 5.0 and tail.stop is not None
+    assert tail.join_ceiling_hit, "the ceiling stopped bounding the join once an unbounded stop was seen"
+
+
+def test_after_a_ceiling_hit_the_dm_thread_is_not_joined_again(run: Any, live: Any) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    tail = run.make(aut_thread=live.thread, adopted=False)
+    dm = _FakeThread()
+    tail.dm_thread = dm
+    with teardown.unattended_run(ceiling_s=0.2):
+        run.end_run(tail)
+    assert tail.join_ceiling_hit and dm.joins == [], "the DM join waited (and warned) again after the ceiling"
+
+
+def test_a_stopped_adopted_run_does_not_warn_about_the_ceiling(run: Any, caplog: pytest.LogCaptureFixture) -> None:
+    import maxim.simulation.sim_teardown as teardown
+
+    request_stop("test 1866", Deadline.after(5.0))
+    tail = run.make(aut_thread=_FakeThread(life=1.0), adopted=True)
+    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
+        with teardown.unattended_run(ceiling_s=0.2):
+            run.end_run(tail)
+    assert "unattended_run() ignored" not in caplog.text, "a stopped tail is bounded anyway: no warning"
+
+
+def test_a_failed_save_after_an_interrupt_still_raises_the_interrupt(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """NIT-3: the interrupted run's save raising must not turn the KeyboardInterrupt into an OSError."""
+    import maxim.simulation.report as report_mod
+
+    def _interrupt(i: int) -> None:
+        if i == 2:
+            raise KeyboardInterrupt
+
+    def _save_fails(*a: Any, **k: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(report_mod, "save_report", _save_fails)
+    tail = run.make(aut_thread=_FakeThread(life=5.0, on_join=_interrupt))
+    with pytest.raises(KeyboardInterrupt) as raised:
+        run.end_run(tail)
+    assert isinstance(raised.value.__cause__, OSError)
+
+
+def test_a_stopped_tail_whose_stop_has_no_deadline_keeps_the_ceiling(run: Any, live: Any) -> None:
+    """The stop path's bound is the stop's share; ``Deadline.none()``'s is infinite, which is no bound (NIT-1): the
+    join keeps its slices and the unattended ceiling ends it, never a ``join(TIMEOUT_MAX)``."""
+    import maxim.simulation.sim_teardown as teardown
+
+    request_stop("test 1866", Deadline.none())
+    tail = run.make(aut_thread=live.thread, adopted=False)
+    started = time.monotonic()
+    with teardown.unattended_run(ceiling_s=0.3):
+        run.end_run(tail)
+    assert time.monotonic() - started < 5.0 and tail.join_ceiling_hit
+
+
+def test_an_interrupt_in_a_bounded_join_joins_again_within_the_bound(run: Any) -> None:
+    """Under a stop's bound, a KeyboardInterrupt cuts the join; the join resumes for what is left of the bound, so an
+    AUT that ends inside it is released (not skipped) before the interrupt is re-raised."""
+    request_stop("test 1866", Deadline.after(5.0))
+
+    def _interrupt(i: int) -> None:
+        if i == 1:
+            raise KeyboardInterrupt
+
+    aut = _FakeThread(life=1.0, on_join=_interrupt)
+    tail = run.make(aut_thread=aut)
+    with pytest.raises(KeyboardInterrupt):
+        run.end_run(tail)
+    assert not aut.is_alive() and [a for name, a in run.events if name == "lease_restore"] == [False]
+
+
+def test_a_mid_join_stop_cleared_before_the_release_still_reaches_tail_stop(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop the waits saw is handed to ``tail.stop`` even if its owner clears the request before the tail reads
+    it again: the run's waits were bounded by it, so it takes the late save, not a normal one."""
+    import maxim.simulation.sim_teardown as teardown
+    from maxim.utils.cancellation import clear_stop_request
+
+    real = teardown.STEP_FUNCTIONS[teardown.CLEANUP_SANDBOX]
+
+    def _cleanup(*a: Any, **k: Any) -> None:
+        clear_stop_request()
+        real(*a, **k)
+
+    monkeypatch.setitem(teardown.STEP_FUNCTIONS, teardown.CLEANUP_SANDBOX, _cleanup)
+    seen: dict[str, float] = {}
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 4.0, seen)))
+    run.end_run(tail)
+    assert tail.stop is not None and current_stop() is None
+    assert _stages(run.events) == ["late"]
+
+
+def test_a_stop_after_the_joins_still_bounds_the_orchestrator_shutdown(run: Any) -> None:
+    """The stop is re-read before EACH wait step, not only in the join slices: one that lands while the LLM workers
+    stop (after the joins) still bounds ``SHUT_DOWN_ORCH_INSTANCE``."""
+    tail = run.make(aut_thread=_FakeThread(life=1.0))
+    worker = MagicMock()
+    worker.stop.side_effect = lambda: request_stop("test 1866", Deadline.after(4.0))
+    tail.aut_llm_worker = worker
+    run.end_run(tail)
+    [kwargs] = [k for name, k in run.events if name == "orch_shutdown"]
+    assert kwargs.get("deadline") is not None, "the orchestrator shutdown after a stop ran unbounded"
+    assert tail.stop is not None and _stages(run.events) == ["late"]

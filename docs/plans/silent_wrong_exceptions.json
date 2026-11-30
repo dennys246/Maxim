@@ -10,5 +10,19 @@
     "filed": "2026-11-24",
     "exception_from": "2026-12-01",
     "date": "2026-11-24"
+  },
+  {
+    "id": "silent-wrong-1866",
+    "kind": "silent-wrong",
+    "issue": 1866,
+    "owner": "Denny Schaedig (owner decision 2026-11-30, Q7 (a), docs/plans/lease_restore_live_aut_approach.md §12)",
+    "reason": "An adopted agent's tool lease restore (and the DN pain-bridge unsubscribe and imagination's tag/decay/clear) is skipped, not run later, when a STOPPED run's bounded AUT join expires (the note's rows 4, 5 and 9), and the handle's safety net skips it under a stop with no loop running (F1). #1866 PR 1a fixes the normal path (join to exit, the unattended ceiling); this stop-path remainder is repaid by #1866 PR 3 (the deferred walk at the last writer's exit, after #1839 PR B). F2 is the reason it may wait: on the console every process stop ends in handle.stop(), so almost nothing consumes the skipped restore. Refs #1866.",
+    "fixed_by": "#1866 PR 3 (after #1839 PR B)",
+    "repaid_by": "#1866 PR 3",
+    "expires": "at #1866 PR 3's merge, or the 1.3.5 release cut, whichever is first; then it returns to the owner",
+    "ref": "https://github.com/dennys246/Maxim/issues/1866",
+    "filed": "2026-11-29",
+    "exception_from": "2026-12-06",
+    "date": "2026-11-30"
   }
 ]

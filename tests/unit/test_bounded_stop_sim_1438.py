@@ -729,7 +729,7 @@ def _tail_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
         bridge=bridge,
         orchestrator_source=MagicMock(),
         aut_thread=_Thread("aut", events),
-        adopted=adopted,  # an adopted agent's AUT join waits 300 s today
+        adopted=adopted,  # an adopted agent: the lease restore and the AUT join to exit (#1866 PR 1a)
         dm_error=[],
         orch_instance=orch_instance,
         start_time=time.time(),
@@ -802,7 +802,10 @@ def test_with_no_stop_the_tail_keeps_todays_order_and_roundup(_tail_run: Any) ->
     # #1866 PR 1a: the AUT is joined until it exits, in 1 s slices (the stand-in has exited after one), not for a
     # fixed 300 s: tests/unit/test_join_to_exit_1866.py pins the join itself.
     [join_timeout] = [arg for name, arg in _tail_run.events if name == "aut_join"]
-    assert join_timeout == 1.0, "the join is no longer a 1 s slice of a join to exit"
+    assert join_timeout == 1.0, (
+        "the join is no longer a 1 s slice of a join to exit "
+        "(test_join_to_exit_1866.py::test_an_unstopped_run_joins_its_aut_until_exit)"
+    )
     [kwargs] = [arg for name, arg in _tail_run.events if name == "orch_shutdown"]
     assert kwargs == {}, "with no stop the orchestrator instance's shutdown is called as today"
 

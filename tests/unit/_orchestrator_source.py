@@ -148,7 +148,11 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "unattended_ceiling"),
     ("sim_teardown.py", "_join_once"),
     ("sim_teardown.py", "_writers_alive"),
-    ("sim_teardown.py", "_outlived_the_ceiling"),
+    ("sim_teardown.py", "_checked_run_wait"),
+    # #1866 PR 1a round 1 (rule T): pre-campaign turn delivery, moved verbatim to pay for the post-sim prompt's guard,
+    # which moved with it into _prompt_unless_stopped (no prompt after a stop or an unattended-ceiling hit)
+    ("orchestrator.py", "_run_pre_campaign"),
+    ("orchestrator.py", "_prompt_unless_stopped"),
     ("sim_teardown.py", "_end_run"),
     ("sim_teardown.py", "_reread_stop"),
     ("sim_teardown.py", "_end_late_stopped_run"),
@@ -196,6 +200,8 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
     "priority, #1002), moved with the tail, its only caller",
     ("sim_teardown.py", "_sim_provenance"): "module level in orchestrator.py (the report's M1 provenance), moved with "
     "the tail, its only caller",
+    ("sim_teardown.py", "_stop_by_operator"): "module level in orchestrator.py (the only setter of operator_stop, "
+    "#1002), moved below it for the tail's join slice (#1866 PR 1a); the orchestrator imports it back",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``

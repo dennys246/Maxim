@@ -829,10 +829,10 @@ review). Handlers around a running model's calls, where no config refusal can fi
 
 EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending)
 """Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
-act) and :class:`StopStillPending` (a process stop is in progress). A broad ``except Exception`` around starting a
-run re-raises this set rather than reporting it as a failure. ``RUN_REFUSALS`` itself is unchanged. #1866 PR 3 adds
-``AdventureStillEnding`` (an adopted agent's deferred walk still pending), which that PR creates; it is not here
-yet."""
+act) and :class:`StopStillPending` (a process stop is in progress). Its one consumer today is ``cli._run_menu_sim``'s
+campaign branch, which re-raises it instead of printing "Failed to load campaign"; #1839 PR B's ledger summary will
+log it at WARNING. ``RUN_REFUSALS`` itself is unchanged. #1866 PR 3 adds ``AdventureStillEnding`` (an adopted
+agent's deferred walk still pending), which that PR creates; it is not here yet."""
 
 
 __all__ = [

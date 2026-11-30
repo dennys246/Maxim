@@ -97,6 +97,22 @@ def test_the_run_end_performs_exactly_the_table_in_order(monkeypatch: pytest.Mon
         assert kwargs == {"bound": bound if step in wait else None, "aut_running": stopped and step not in wait}, step
 
 
+def test_a_live_dm_thread_keeps_the_aut_live_releases_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The release reads the run's writers' liveness (#1866 PR 1a): the DM thread writes the AUT's registry too
+    (#1866 F4), so a live one skips the steps that act on live state even when the AUT thread has exited."""
+    import maxim.simulation.sim_teardown as teardown
+
+    tail, calls = _recording_tail(monkeypatch)
+    tail.aut_thread = SimpleNamespace(is_alive=lambda: False)
+    tail.dm_thread = SimpleNamespace(is_alive=lambda: True)
+    teardown.release_run_resources(tail)
+    assert {k["aut_running"] for step, _, k in calls if step != "status"} == {True}
+    tail.dm_thread = SimpleNamespace(is_alive=lambda: False)
+    calls.clear()
+    teardown.release_run_resources(tail)
+    assert {k["aut_running"] for step, _, k in calls if step != "status"} == {False}
+
+
 def test_a_failing_step_is_logged_and_every_later_step_still_runs(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -297,7 +313,9 @@ def test_a_failing_report_save_still_leaves_the_cancellation_cleared(
 ) -> None:
     """The reset is a release, before the report save: a save that raises out of ``end_run`` no longer leaves the
     process-wide flag set (it lived in the roundup, after the save)."""
-    monkeypatch.setattr(_cancelled.teardown, "shut_down_run", lambda tail: None)
+    monkeypatch.setattr(
+        _cancelled.teardown, "shut_down_run", lambda tail: _cancelled.teardown._RunWait(None, adopted=False)
+    )
 
     def _save_fails(tail: Any) -> Any:
         raise OSError("disk full")

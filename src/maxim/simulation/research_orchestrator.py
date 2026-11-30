@@ -23,6 +23,7 @@ from maxim.mesh.bus import LocalMessageBus
 if TYPE_CHECKING:
     from maxim.simulation.research_agents import PaperDraft, ReviewResult, WriterAgent
     from maxim.simulation.research_tools import ExperimentLog
+    from maxim.simulation.sim_types import SimulationResult
 
 logger = logging.getLogger(__name__)
 
@@ -192,14 +193,38 @@ def _review_phase(
     return draft, review, revision_round, review.issues
 
 
-def _run_research_sim(**kwargs: Any) -> Any:
+def _run_research_sim(
+    *,
+    goal: str,
+    mode: str,
+    max_turns: int,
+    debug: bool,
+    sandbox_backend: str,
+    aut_model: str | None,
+    llm_profile: str | None,
+    no_sim_env: bool,
+    pre_campaign_turns: list[dict[str, Any]] | None,
+    experiment_log: Any,
+) -> SimulationResult:
     """The research run's simulation, inside :func:`~maxim.simulation.sim_teardown.unattended_run` (#1866 PR 1a):
-    research has no human to stop a run whose AUT never exits, whether ``api.research`` or the CLI started it."""
+    research has no human to stop a run whose AUT never exits, whether ``api.research`` or the CLI started it. The
+    keywords are ``start_simulation_mode``'s, so mypy checks the call."""
     from maxim.simulation.orchestrator import start_simulation_mode
     from maxim.simulation.sim_teardown import unattended_run
 
     with unattended_run():
-        return start_simulation_mode(**kwargs)
+        return start_simulation_mode(
+            goal=goal,
+            mode=mode,
+            max_turns=max_turns,
+            debug=debug,
+            sandbox_backend=sandbox_backend,
+            aut_model=aut_model,
+            llm_profile=llm_profile,
+            no_sim_env=no_sim_env,
+            pre_campaign_turns=pre_campaign_turns,
+            experiment_log=experiment_log,
+        )
 
 
 def start_research_mode(
