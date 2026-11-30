@@ -194,6 +194,9 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.models.language.call_accounting": "#1227: _stamp_aut_agent_id reserves the stamped AUT id "
     "(call_accounting.reserve_agent_id) so the per-identity counts B0b reads always keep its own key; a new "
     "dependency, not run code moved out",
+    "maxim.utils.call_identity": "#1227: the components the orchestrator builds bind their required CallRole (the AUT's and the narrator's, "
+    "CallRole.AUT / NARRATOR) from the dependency-free identity primitives; a new dependency, not run "
+    "code moved out",
 }
 
 # A new top-level function in a pre-slice ``maxim.simulation`` module that is NOT code moved out of the run
