@@ -17,6 +17,7 @@ from maxim.utils.logging import configure_logging, log_swallowed_exception, warn
 from maxim.data.camera.display import prepare_display, show_photo
 from maxim.inference.observation import display_detections, passive_observation
 from maxim.inference.transcribe_audio import load_whisper_config, watch_and_transcribe
+from maxim.exceptions import DeviceConnectRefused
 from maxim.utils.optional_deps import OptionalDependencyError, optional_dependency_installed
 from maxim.utils.gpu_compat import detect_blackwell
 from maxim.embodied_runtime.workers import MotorQueue, QueuedMotion, run_motion
@@ -36,6 +37,8 @@ class MediaLoopMixin:
     log: logging.Logger  # set by the host (Selfy.__init__)
     sleeping: bool  # the robot's sleep state; the host and the loop both write it
     _robot: Optional[RobotController]  # set by the host (Selfy.__init__); None without a robot
+    # #1806 §4.5: the refusal that ended this run (ConnectionMixin._end_run_on_refusal sets it; the same declaration)
+    _run_refusal: DeviceConnectRefused | None = None
 
     def live(
         self,
@@ -404,7 +407,9 @@ class MediaLoopMixin:
         that also fails is logged, so the caller still gets the original: a ``LeaderRefusal`` keeps its exit code.
 
         ``entry_exc`` is what ``sys.exc_info`` held when ``live`` started: a caller that runs ``live`` inside an
-        ``except`` block leaves its own exception there, which is not one leaving ``live``."""
+        ``except`` block leaves its own exception there, which is not one leaving ``live``. A run a mid-run reconnect
+        refused for good (``_run_refusal``, #1806 §4.5: another robot answers, or a local setting refuses) raises that
+        refusal here, after the shutdown."""
         failing = sys.exc_info()[1] is not entry_exc  # read before the handler below replaces it
         try:
             self.shutdown()
@@ -412,6 +417,16 @@ class MediaLoopMixin:
             if not failing:
                 raise
             self.log.error("Shutdown after the failed live run also failed: %s", e, exc_info=True)
+        refusal = getattr(self, "_run_refusal", None)
+        if refusal is None:
+            return
+        self._run_refusal = None
+        if failing:  # another exception is already leaving live(): it wins, but the refusal is never dropped unseen
+            self.log.error("The run also ended on a refused reconnect (#1806 §4.5): %s", refusal)
+            return
+        # A mid-run reconnect was refused for good (#1806 §4.5, connection.py::_end_run_on_refusal): raised only after
+        # the full teardown, so the run exits 2 with its fix hint rather than as finished.
+        raise refusal
 
     def _open_live_stop_event(self) -> threading.Event:
         """The run's stop event, registered for the process stop request: a stop signal (#1344) ends the main
@@ -421,6 +436,7 @@ class MediaLoopMixin:
         back (#1499)."""
         stop_event = threading.Event()
         self._live_stopped = False
+        self._run_refusal = None  # a refusal from an earlier run never ends this one (#1806 §4.5)
         register_stop_event(stop_event)
         self._live_stop_event = stop_event
         return stop_event

@@ -1167,18 +1167,9 @@ def _discover_robot_plugins(registry: Any) -> None:
     except Exception as e:
         logger.warning("Robot plugin discovery failed: %s", e)
 
-    # Register the two built-in controller classes. Reachy's optional SDK is
-    # imported lazily by ``connect()``, so registering the wrapper is safe in
-    # core-only environments and produces the normal actionable error on use.
-    if "reachy_mini" not in registry.get_controller_types():
-        from maxim.hardware.reachy import ReachyMiniController
-
-        registry.register_controller_type("reachy_mini", ReachyMiniController)
-
-    if "simulated" not in registry.get_controller_types():
-        from maxim.hardware.simulation import SimulatedController
-
-        registry.register_controller_type("simulated", SimulatedController)
+    # The built-in controller classes, from the one list (RobotRegistry.register_builtin_types). Reachy's optional
+    # SDK is imported lazily by ``connect()``, so registering the wrapper is safe in core-only environments.
+    registry.register_builtin_types()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
