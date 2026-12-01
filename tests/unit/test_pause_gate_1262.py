@@ -125,7 +125,11 @@ def test_the_sub_simulation_tool_hands_its_parents_gate_to_the_sub_bridge(monkey
 
     parent = SimulationBridge(stop_event=threading.Event())
     monkeypatch.setattr(bridge_mod, "SimulationBridge", _capture)
-    tool = SpawnSubSimulationTool(llm_router=None, stop_event=threading.Event(), parent_bridge=parent, sim_tmpdir="/x")
+    from maxim.utils.call_identity import CallRole
+
+    tool = SpawnSubSimulationTool(
+        llm_router=None, stop_event=threading.Event(), parent_bridge=parent, sim_tmpdir="/x", role=CallRole.AUT
+    )
     with pytest.raises(_Captured):
         tool._run_sub_simulation("goal", policy=None)
     assert seen["pause_gate"] is parent.pause_gate

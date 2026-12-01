@@ -24,6 +24,7 @@ from maxim.agents.agentic_goal_agent import AgenticGoalAgent
 
 if TYPE_CHECKING:
     from maxim.runtime.capture import CaptureManager
+    from maxim.utils.call_identity import CallRole
 
 
 class MaximAgent(Agent):
@@ -67,6 +68,7 @@ class MaximAgent(Agent):
         capture_manager: CaptureManager | None = None,
         agent_id: str = "maxim",
         shared_router: Any,
+        role: CallRole,
     ) -> None:
         """``shared_router`` (REQUIRED, keyword-only, #1228) is the router this agent's ExecAgent runs on, a choice every
         caller states: a router (the one its runtime built, so no second one is built), ``None`` (no LLM, and none
@@ -77,7 +79,11 @@ class MaximAgent(Agent):
         In the sim the ExecAgent goal-proposal path is dormant (``_worker_loop`` starts only from :meth:`on_start`,
         which no production runtime calls), so no private router was ever built there; the AUT's ExecAgent slot now
         holds the AUT's router all the same. Its default used to be a lazy build, so the dual-LLM AUT's slot would
-        have built the narrator's profile (#1228)."""
+        have built the narrator's profile (#1228).
+
+        ``role`` (REQUIRED, keyword-only, #1227) is whose cognition its ExecAgent's LLM calls are (``CallRole.AUT`` for
+        a sim's agent under test, ``NARRATOR`` for the orchestrator's, ``AGENT`` for a standalone agent), bound by the
+        component, never inferred from the router it was handed."""
         super().__init__(name=name, enabled=enabled)
         self._agent_id = agent_id
 
@@ -123,6 +129,7 @@ class MaximAgent(Agent):
             quantization=quantization,
             shared_router=shared_router,
             agent_id=agent_id,
+            role=role,
         )
 
         # Wire WorkingMemorySet: Exec owns it, MemoryAgent writes to it (0.8).

@@ -163,9 +163,10 @@ def test_tool_pain_bridge_reflection_uses_the_real_router() -> None:
     from types import SimpleNamespace
 
     from maxim.bridges.tool_pain_bridge import ToolPainBridge
+    from maxim.utils.call_identity import CallRole
 
     backend = _StubBackend("Try a smaller file next time.")
-    bridge = ToolPainBridge(nac=None, pain_detector=None, scn=None, llm=_router(backend))
+    bridge = ToolPainBridge(nac=None, pain_detector=None, scn=None, llm=_router(backend), role=CallRole.AUT)
     link = SimpleNamespace(last_rpe=0.9, predicted_value=0.8)
     out = bridge._generate_reflection([link], {"tool_name": "read_file"}, "too large", {"path": "x"})
     assert out == "Try a smaller file next time."

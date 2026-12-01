@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.unit.test_prompt_names_own_tools import _mentions, _narrator_registry, _narrator_roster
+from maxim.utils.call_identity import CallRole
 
 DUNGEON = "escape a dungeon with a sleeping guard"
 GARDEN = "you are in a peaceful garden, enjoy the flowers"
@@ -307,7 +308,7 @@ def test_the_worker_records_the_reason_on_the_retry_it_sends(monkeypatch) -> Non
     from maxim.agents.llm_worker import LLMWorker
     from tests.unit.test_planning_liveness import NoneLLM
 
-    worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0)
+    worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0, role=CallRole.AUT)
     monkeypatch.setattr(worker, "_resubmit", lambda request, job_suffix: True)
     request = _narrator_request(followup=False)
     assert worker.requeue_request(request, reason="proposal_not_ready_to_act")
@@ -344,7 +345,7 @@ def test_the_worker_carries_held_inputs_into_the_follow_up_prompt() -> None:
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())

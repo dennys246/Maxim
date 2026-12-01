@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from maxim.utils.call_identity import CallRole
+
 logger = logging.getLogger(__name__)
 
 
@@ -124,6 +126,7 @@ def run_dm_campaign(
             choose_tool=dm_choose_tool,
             executor=aut_executor,
             prompt_handler=prompt_handler if interactive else None,
+            role=CallRole.NARRATOR,  # the DM is the world (#1227)
         )
 
         # ── Instantiate SEM entities from campaign specs ─────────────

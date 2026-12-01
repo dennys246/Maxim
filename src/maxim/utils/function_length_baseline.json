@@ -41,7 +41,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
-      "lines": 740
+      "lines": 694
     },
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
@@ -171,12 +171,12 @@
     {
       "file": "src/maxim/simulation/generative_runner.py",
       "qualname": "run_generative_campaign",
-      "lines": 281
+      "lines": 275
     },
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1675
+      "lines": 1602
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -416,7 +416,13 @@
     "#1262 review fold (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 281 (the mother-scaffold toggles moved to generative_runner._mother_scaffold_for, paying for the turn-top pause hold and the not-sent stop); FixtureDrivenOrchestrator.run 218 -> 186, under the threshold, so its entry is removed (its two identical text-percept branches moved to _text_turn, paying for the per-percept pause hold).",
     "bio_stack.py::build_bio_stack tightened 475 -> 453 on 2026-11-29 (#1844 review fold, owner decision, rule T, no exemption): step 4e's ThoughtGate + BioEnrichmentPipeline build moved to bio_stack._build_pfc_pair, paying for dropping its try/except (a failed build now raises instead of a WARNING and a silent None pair).",
     "#1845 (2026-11-29, rule T, no exemption): _run_agentic_loop_body 936 -> 902: the tick input's preemption block (the cap's note_user_input and the follow-up / pending-proposal preemption) moved to LoopController.take_tick_input with its comments, paying for the new gate there: the loop's own reply (UserInput.loop_reply) no longer starts the refusal cap's turn.",
-    "#1840 PR 7 (2026-11-30, rule T, no exemption): start_simulation_mode 1786 -> 1708: the sim AUT thread's body (nested _aut_worker: the RequestContext binding, the loop call and the dead-AUT surfacing) moved with its comments to the module-level orchestrator._run_sim_aut (its loop call rewritten onto run_loop_stack, so the move is not verbatim), keyword parameters named as the locals they were (strict rule (d)), paying for its loop call moving onto run_loop_stack; the nested _aut_worker is a one-call shim, so the AUT thread's construction and start stay inline."
+    "#1840 PR 7 (2026-11-30, rule T, no exemption): start_simulation_mode 1786 -> 1708: the sim AUT thread's body (nested _aut_worker: the RequestContext binding, the loop call and the dead-AUT surfacing) moved with its comments to the module-level orchestrator._run_sim_aut (its loop call rewritten onto run_loop_stack, so the move is not verbatim), keyword parameters named as the locals they were (strict rule (d)), paying for its loop call moving onto run_loop_stack; the nested _aut_worker is a one-call shim, so the AUT thread's construction and start stay inline.",
+    "#1227 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1713: the scene manifest pre-trigger and the generative campaign moved verbatim to orchestrator._scene_manifest_pre_trigger / _generative_campaign, each under the main thread's own agent_id=\"sim_orchestrator\" scope (maxim-e6 option 1a), paying for the AUT id stamp, the components' role= keywords and the DM / pre-campaign / fixture runner scopes (_as_sim_orchestrator).",
+    "#1227 merged onto #1840 PR 7 (2026-11-30): start_simulation_mode 1708 -> 1635, the two moves composed (PR 7's 78 lines and #1227's 73, both from 1786); #1227's identity= for the sim AUT lands in PR 7's _run_sim_aut, outside it.",
+    "#1227 merged onto #1262 (2026-11-30): start_simulation_mode 1704 -> 1631 and run_generative_campaign 281 -> 275, the moves composed (#1262's 4 and 18 lines on top of PR 7's and #1227's; measured on the merge).",
+    "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
+    "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
+    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=)."
   ],
   "touch_exemptions": [
     {

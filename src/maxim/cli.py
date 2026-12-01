@@ -253,6 +253,7 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
     the main thread (:func:`_cli_agentic_llm_worker`), so the CLI hands the agent no router."""
     from maxim.agents import MaximAgent
     from maxim.agents.exec_agent import BUILD_OWN
+    from maxim.utils.call_identity import CallRole
 
     # Get LLM profile
     llm_profile = str(getattr(args, "language_model", "") or "").strip()
@@ -267,6 +268,7 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
         enable_embeddings=bool(getattr(args, "enable_embeddings", False)),
         reset_on_startup=bool(getattr(args, "reset", False)),
         shared_router=BUILD_OWN,
+        role=CallRole.AGENT,  # #1227: the operator's own agent, outside any simulation
     )
 
 
@@ -285,6 +287,7 @@ def _cli_agentic_llm_worker(
     ``--llm`` model refuses the run (:func:`_refuse_if_named_model_missing`), any other runs without the LLM. Moved out
     of ``_main_impl`` (rule T)."""
     from maxim.agents.llm_worker import LLMWorker
+    from maxim.utils.call_identity import CallRole
 
     llm_worker = None
     llm_router = None
@@ -312,6 +315,7 @@ def _cli_agentic_llm_worker(
             llm_router,
             n_ctx=getattr(llm_router, "n_ctx", 4096),
             token_counter=(llm_router.get_token_counter() if hasattr(llm_router, "get_token_counter") else None),
+            role=CallRole.AGENT,
         )
         llm_worker.start()
         # B3: Enable Acting Coach when embodiment tools are available
@@ -1903,6 +1907,10 @@ def _handle_foundry(args: Any, _foundry_theme: str) -> int:
     return 0
 
 
+# The CLI agent's id: its AgentConfig's and the loop seam's identity= (#1227), one source.
+_CLI_AGENT_ID = "cli_agent"
+
+
 def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref: str | None) -> Any:
     """The CLI agent's ``AgentConfig`` (moved out of ``_main_impl``, #1315 item 3), carrying its tool policy:
     ``runtime/tool_policy.py::cli_tool_policy``, the operator's own agent, gated at dispatch by the run mode and
@@ -1911,7 +1919,7 @@ def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref:
     from maxim.runtime.tool_policy import cli_tool_policy
 
     return AgentConfig(
-        agent_id="cli_agent",
+        agent_id=_CLI_AGENT_ID,
         role="pc",
         persistence_dir=mem_dir,
         with_bio_stack=True,
@@ -2037,6 +2045,7 @@ def _run_cli_agentic_loop(
 
     try:
         run_loop_stack(
+            identity=_CLI_AGENT_ID,  # #1227: the CLI agent's id, bound on this (the main) thread
             agent=agent,
             environment=environment,
             state=state,

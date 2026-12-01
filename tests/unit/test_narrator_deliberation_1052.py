@@ -25,6 +25,7 @@ import pytest
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.bus import StructuredContext
 from maxim.agents.llm_types import LLMRequest, ModeInfo
+from maxim.utils.call_identity import CallRole
 
 THINK_OFFERS = ("false to keep thinking", "PRIVATE INNER THOUGHT", 'set "ready_to_act" to false')
 
@@ -85,7 +86,7 @@ def test_the_worker_carries_the_loops_answer_into_the_prompt(in_sim, deliberatio
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         assert worker.submit_context(

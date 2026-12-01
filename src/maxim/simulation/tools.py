@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.tools.base import Effect, Tool, ToolErrorKind, ToolOutput, current_policy
 from maxim.tools.registry import EffectAdmission
+from maxim.utils.call_identity import CallRole
 from maxim.utils.deadline import Deadline
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
     from maxim.simulation.introspection import Observer
 
 logger = logging.getLogger(__name__)
+
+#: The sub-simulation AUT's ``agent_id`` (#1227): bound on its ``sim.sub_aut`` thread, distinct from the parent AUT's.
+SUB_SIM_AUT_AGENT_ID = "sim_sub_aut"
 
 # A dispatch the operator's /pause held until the run ended (#1262): nothing reached the agent under test.
 _NOT_SENT_ERROR = "not sent: the run ended while the operator had it paused"
@@ -1415,6 +1419,8 @@ class SpawnSubSimulationTool(Tool):
 
     ``llm_router`` is the router the sub-AUT runs on, all of it (its ExecAgent, FearAgent and LLMWorker): the
     sub-AUT is an agent under test, so the orchestrator hands it the run's AUT router (owner decision A, #1228).
+    ``role`` (REQUIRED, keyword-only, #1227) is whose cognition those components' calls are, ``CallRole.AUT`` for a
+    sub-AUT: each of them binds it, independent of the router handed in.
     """
 
     name = "spawn_sub_simulation"
@@ -1439,8 +1445,12 @@ class SpawnSubSimulationTool(Tool):
         *,
         sim_tmpdir: str,  # required (#1264): the sub-AUT's workspace and state root, never a CWD-relative "."
         sandbox_dirs: list[str] | None = None,
+        role: CallRole,
     ) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"SpawnSubSimulationTool: role= must be a CallRole, got {role!r} (#1227)")
         super().__init__()
+        self._role = role
         self._llm_router = llm_router
         self._stop_event = stop_event
         self._parent_bridge = parent_bridge
@@ -1611,7 +1621,7 @@ class SpawnSubSimulationTool(Tool):
             response_output=sub_response_output,
         )
         sub_engine = build_decision_engine()
-        sub_agent = MaximAgent(shared_router=self._llm_router)  # the sub-AUT's router (#1228)
+        sub_agent = MaximAgent(shared_router=self._llm_router, role=self._role)  # the sub-AUT's router (#1228)
         # Each resource is held on self as soon as it exists, so a raise before the sub-run is up leaves nothing
         # tear_down_sub cannot reach (#1839 PR A review): the next spawn or the parent run's end releases it.
         self._sub_agent = sub_agent
@@ -1645,7 +1655,7 @@ class SpawnSubSimulationTool(Tool):
             from maxim.agents.fear_agent import FearAgent
             from maxim.runtime.fear_gate import FearGatedExecutor
 
-            fear_agent = FearAgent(llm=self._llm_router)
+            fear_agent = FearAgent(llm=self._llm_router, role=self._role)  # the sub-AUT's own gate (#1227)
             sub_executor = FearGatedExecutor(sub_executor, fear_agent)
         except Exception:
             pass  # Best-effort — FearAgent may not be available
@@ -1658,54 +1668,65 @@ class SpawnSubSimulationTool(Tool):
                 stale_threshold_s=30.0,
                 n_ctx=self._llm_router.n_ctx,
                 token_counter=self._llm_router.get_token_counter(),
+                role=self._role,  # the sub-AUT's planning (#1227)
             )
             sub_worker.start()
             self._sub_worker = sub_worker
 
         # Start sub-AUT thread
         sub_error: list[Exception] = []
+        # #1227 (owner decision I9): the sub-AUT's thread binds its OWN agent_id (a Thread copies no contextvars, so
+        # it would otherwise run unbound), keeping the parent run's session_id, read here on the spawning thread.
+        from maxim.utils.http import context_scope, current_context, new_request_context
+
+        _parent_ctx = current_context()
+        sub_ctx = new_request_context(
+            agent_id=SUB_SIM_AUT_AGENT_ID, session_id=_parent_ctx.session_id if _parent_ctx is not None else None
+        )
 
         def _sub_aut():
             try:
-                # The one sanctioned loop caller (#1840): every subsystem the sub-AUT leaves out is stated as the
-                # loop's own default (and its worker's coach and embodiment as the worker's own), so its component
-                # set is unchanged (docs/plans/loop_stack_builder.md).
-                run_loop_stack(
-                    agent=sub_agent,
-                    environment=sub_env,
-                    state=sub_state,
-                    memory=sub_memory,
-                    decision_engine=sub_engine,
-                    executor=sub_executor,
-                    autonomy_controller=sub_autonomy,
-                    llm_worker=sub_worker,  # None when the parent sim has no router
-                    # A throwaway, sandboxed AUT: no bio stack, so no memory, pain, recall or deliberation (its
-                    # executor opts out of bio-learning, docs/plans/archive/executor_bootstrap_unification.md row 6).
-                    hippocampus=None,
-                    memory_hub=None,
-                    pain_bus=None,
-                    bio_enrichment_pipeline=None,
-                    thought_gate=None,
-                    default_network=None,
-                    imagination_trigger=None,
-                    evaluators=None,
-                    protocol_registry=None,
-                    sim_adapter=None,
-                    aut_mode="llm-primary",
-                    substrate_telemetry=None,
-                    substrate_policy=None,
-                    substrate_action_gate=None,
-                    percept_source=sub_bridge.percept_source,
-                    action_sink=sub_bridge.action_sink,
-                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
-                    consolidation=None,  # the loop's default session-end
-                    acting_coach=None,  # the sub-AUT's worker is never embodied or coached
-                    is_embodied=False,
-                    max_steps=0,
-                    stop_event=self._stop_event,
-                    target_hz=2.0,
-                )
+                with context_scope(sub_ctx):
+                    # The one sanctioned loop caller (#1840): every subsystem the sub-AUT leaves out is stated as the
+                    # loop's own default (and its worker's coach and embodiment as the worker's own), so its component
+                    # set is unchanged (docs/plans/loop_stack_builder.md).
+                    run_loop_stack(
+                        identity=SUB_SIM_AUT_AGENT_ID,  # #1227: the sub-AUT's own agent_id, under the parent's session
+                        agent=sub_agent,
+                        environment=sub_env,
+                        state=sub_state,
+                        memory=sub_memory,
+                        decision_engine=sub_engine,
+                        executor=sub_executor,
+                        autonomy_controller=sub_autonomy,
+                        llm_worker=sub_worker,  # None when the parent sim has no router
+                        # A throwaway, sandboxed AUT: no bio stack, so no memory, pain, recall or deliberation (its
+                        # executor opts out of bio-learning, docs/plans/archive/executor_bootstrap_unification.md row 6).
+                        hippocampus=None,
+                        memory_hub=None,
+                        pain_bus=None,
+                        bio_enrichment_pipeline=None,
+                        thought_gate=None,
+                        default_network=None,
+                        imagination_trigger=None,
+                        evaluators=None,
+                        protocol_registry=None,
+                        sim_adapter=None,
+                        aut_mode="llm-primary",
+                        substrate_telemetry=None,
+                        substrate_policy=None,
+                        substrate_action_gate=None,
+                        percept_source=sub_bridge.percept_source,
+                        action_sink=sub_bridge.action_sink,
+                        response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                        state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
+                        consolidation=None,  # the loop's default session-end
+                        acting_coach=None,  # the sub-AUT's worker is never embodied or coached
+                        is_embodied=False,
+                        max_steps=0,
+                        stop_event=self._stop_event,
+                        target_hz=2.0,
+                    )
             except Exception as e:
                 # The sub-AUT's loop died. Say so, loudly and in the sub-report: the narrator would otherwise see only
                 # a timeout from send_and_wait below (the main AUT worker's aut_died, 2026-08-19; #1843 review: a

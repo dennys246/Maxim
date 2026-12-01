@@ -18,6 +18,7 @@ from maxim.agents.bus import StructuredContext
 from maxim.agents.llm_types import LLMRequest, ModeInfo
 from maxim.agents.llm_worker import LLMWorker
 from maxim.agents.prompt_builder import PromptBuilder, build_failed_tools_section
+from maxim.utils.call_identity import CallRole
 
 NARRATOR_TOOLS = {"send_message", "observe_actions", "check_completion"}
 # The follow-up the narrator received in session 20260927_110748 (#935): its send_message result reports the AUT's
@@ -82,7 +83,7 @@ def test_the_worker_retry_carries_the_correction_into_the_next_prompt() -> None:
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())
