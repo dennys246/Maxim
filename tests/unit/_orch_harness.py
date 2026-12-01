@@ -1752,9 +1752,9 @@ _THREADS_EXCLUDED = {
 
 def _threads_left(before: list[threading.Thread]) -> dict[str, Any]:
     """The threads the run started that are still alive after it returned (and after ``_join_sim_threads``),
-    numeric suffixes normalised (``Thread-12`` -> ``Thread-<N>``), duplicates kept, sorted. This pins #1263
-    (teardown leaves both agents' plan writers running; the AUT DefaultNetwork stops since #1281) as CURRENT behaviour:
-    a slice that stops one of them, or leaks a new one, changes it."""
+    numeric suffixes normalised (``Thread-12`` -> ``Thread-<N>``), duplicates kept, sorted. It pins what #1263
+    fixed: the AUT DefaultNetwork stops since #1281, and both agents' plan writers since #1839 PR A, so a run adds
+    none of them. A slice that leaks a thread changes it."""
     added = [t for t in threading.enumerate() if t.is_alive() and not any(t is b for b in before)]
     names = sorted(re.sub(r"\d+", "<N>", t.name) for t in added if not t.name.startswith(tuple(_THREADS_EXCLUDED)))
     return {"added": names}

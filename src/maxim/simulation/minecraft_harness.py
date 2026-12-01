@@ -475,6 +475,11 @@ def run_minecraft_aut(
             aut.bio.on_session_end()
         except Exception:
             logger.warning("bio-stack session end raised for %s", aut.agent_id, exc_info=True)
+        # The agent is built per run: its plan writers end with it, their queued history written (#1263).
+        try:
+            agent.stop_plan_threads()
+        except Exception:
+            logger.warning("the Minecraft AUT's plan writers did not stop", exc_info=True)
 
 
 def smoke_verdict(aut: MinecraftAut, pump: "MinecraftSyncPump | None" = None) -> dict[str, Any]:

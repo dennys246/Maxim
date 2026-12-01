@@ -604,6 +604,13 @@ class MaximHandle:
                 )
             except Exception:
                 logger.exception("talk loop failed for agent %r", self.agent_id)
+            finally:
+                # This loop's MaximAgent is built per loop: its plan writers end with it (#1263), within a stop's
+                # bound when one was set on this loop's EndBound.
+                try:
+                    agent.stop_plan_threads(deadline=end_bound.get())
+                except Exception:
+                    logger.warning("talk loop's plan writers did not stop for agent %r", self.agent_id, exc_info=True)
 
         thread = threading.Thread(target=_worker, name=f"console.talk.{self.agent_id}", daemon=True)
         self._talk_bridge, self._talk_thread, self._talk_stop, self._talk_worker, self._talk_bound = (

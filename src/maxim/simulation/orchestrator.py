@@ -2591,39 +2591,7 @@ def start_simulation_mode(
             else:
                 _emit("Usage: /focus [<name>|all|next|prev]", "turn")
         elif line.lower() == "/help":
-            # macOS Terminal.app strips Shift+arrow modifiers before
-            # delivery, so the Shift+Left/Right keybinding silently
-            # doesn't fire there.  Detect the platform and render a
-            # platform-correct hint, but always advertise /focus as the
-            # portable fallback.
-            import sys as _sys
-
-            _shift_arrows_unreliable = _sys.platform == "darwin" and os.environ.get("TERM_PROGRAM") in (
-                "Apple_Terminal",
-                None,
-            )
-            _emit("--- Keybindings ---", "info")
-            _emit("  Up/Down         Scroll log (or thinking panel when expanded)", "info")
-            _emit("  Left            Page up in log", "info")
-            _emit("  Right           Jump to bottom / collapse thinking panel", "info")
-            if _shift_arrows_unreliable:
-                _emit(
-                    "  Shift+Left/Right  Cycle agent focus — NOT reliable in macOS Terminal.app; use /focus instead",
-                    "info",
-                )
-            else:
-                _emit("  Shift+Left/Right  Cycle agent focus (or use /focus)", "info")
-            _emit("  Option+=        Expand thinking panel (arrows switch to it)", "info")
-            _emit("  Option+-        Shrink thinking panel (arrows revert to log)", "info")
-            _emit("--- Commands ---", "info")
-            _emit("  /cancel         End simulation", "info")
-            _emit("  /new <goal>     Start new scenario", "info")
-            _emit("  /pause /resume  Pause/resume orchestrator", "info")
-            _emit("  /status         Show pipeline state", "info")
-            _emit("  /report         Request interim analysis", "info")
-            _emit("  /display <tier> Switch display (clean|bio|debug)", "info")
-            _emit("  /focus [name]   Focus agent log filter (portable; works on macOS)", "info")
-            _emit("  /help           Show this help", "info")
+            _emit_help(_emit)
         else:
             # If the agent is waiting for user input via request_interaction,
             # forward non-command text to the prompt handler.
@@ -2781,6 +2749,9 @@ def start_simulation_mode(
         is_interactive=_is_interactive,
         stop_event=stop_event,
         stdin_thread=stdin_thread,
+        aut_agent=aut_agent,
+        orch_agent=orch_agent,
+        spawn_tool=spawn_tool,
         bridge=bridge,
         orchestrator_source=orchestrator_source,
         aut_thread=aut_thread,
@@ -2835,6 +2806,44 @@ def start_simulation_mode(
         )
     show_report = not _is_interactive or _tail.stop is not None
     return finish_run(_tail, report, report_dir, duration, finish_reason, show_report=show_report)
+
+
+def _emit_help(_emit: Any) -> None:
+    """The ``/help`` command's text (moved verbatim out of ``start_simulation_mode``, rule T for #1839 PR A, paying
+    for the tail's new ``SimTail`` keywords: the two agents and the spawn tool)."""
+    # macOS Terminal.app strips Shift+arrow modifiers before
+    # delivery, so the Shift+Left/Right keybinding silently
+    # doesn't fire there.  Detect the platform and render a
+    # platform-correct hint, but always advertise /focus as the
+    # portable fallback.
+    import sys as _sys
+
+    _shift_arrows_unreliable = _sys.platform == "darwin" and os.environ.get("TERM_PROGRAM") in (
+        "Apple_Terminal",
+        None,
+    )
+    _emit("--- Keybindings ---", "info")
+    _emit("  Up/Down         Scroll log (or thinking panel when expanded)", "info")
+    _emit("  Left            Page up in log", "info")
+    _emit("  Right           Jump to bottom / collapse thinking panel", "info")
+    if _shift_arrows_unreliable:
+        _emit(
+            "  Shift+Left/Right  Cycle agent focus — NOT reliable in macOS Terminal.app; use /focus instead",
+            "info",
+        )
+    else:
+        _emit("  Shift+Left/Right  Cycle agent focus (or use /focus)", "info")
+    _emit("  Option+=        Expand thinking panel (arrows switch to it)", "info")
+    _emit("  Option+-        Shrink thinking panel (arrows revert to log)", "info")
+    _emit("--- Commands ---", "info")
+    _emit("  /cancel         End simulation", "info")
+    _emit("  /new <goal>     Start new scenario", "info")
+    _emit("  /pause /resume  Pause/resume orchestrator", "info")
+    _emit("  /status         Show pipeline state", "info")
+    _emit("  /report         Request interim analysis", "info")
+    _emit("  /display <tier> Switch display (clean|bio|debug)", "info")
+    _emit("  /focus [name]   Focus agent log filter (portable; works on macOS)", "info")
+    _emit("  /help           Show this help", "info")
 
 
 def _display_status_counts(bridge: Any, display_status: Any) -> None:

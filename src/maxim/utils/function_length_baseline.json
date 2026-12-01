@@ -176,7 +176,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1631
+      "lines": 1602
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -420,6 +420,7 @@
     "#1227 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1713: the scene manifest pre-trigger and the generative campaign moved verbatim to orchestrator._scene_manifest_pre_trigger / _generative_campaign, each under the main thread's own agent_id=\"sim_orchestrator\" scope (maxim-e6 option 1a), paying for the AUT id stamp, the components' role= keywords and the DM / pre-campaign / fixture runner scopes (_as_sim_orchestrator).",
     "#1227 merged onto #1840 PR 7 (2026-11-30): start_simulation_mode 1708 -> 1635, the two moves composed (PR 7's 78 lines and #1227's 73, both from 1786); #1227's identity= for the sim AUT lands in PR 7's _run_sim_aut, outside it.",
     "#1227 merged onto #1262 (2026-11-30): start_simulation_mode 1704 -> 1631 and run_generative_campaign 281 -> 275, the moves composed (#1262's 4 and 18 lines on top of PR 7's and #1227's; measured on the merge).",
+    "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
     "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
     "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=)."
   ],

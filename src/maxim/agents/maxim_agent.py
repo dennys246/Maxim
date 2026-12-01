@@ -310,7 +310,25 @@ class MaximAgent(Agent):
         self.exec_agent.on_stop(**kwargs)
         self.memory.on_stop(**kwargs)
         self.perception.on_stop(**kwargs)
+        self.stop_plan_threads()  # their handlers go before the bus is cleared (#1263)
         self._bus.clear()
+
+    # A plan writer's drain-join, each; a caller's deadline caps it.
+    PLAN_THREADS_JOIN_S = 5.0
+
+    def stop_plan_threads(self, *, deadline: Any = None) -> bool:
+        """Stop the plan dashboard's and plan logger's writer threads, flushing what they hold (#1263). Idempotent.
+
+        Each ``MaximAgent`` starts both in ``__init__`` and nothing else ends them, so every caller that builds an
+        agent per run (a simulation's two agents and its sub-simulations, ``maxim.run()``, the console's talk loop, the
+        Minecraft harness) calls this at the run's end. Each join waits up to ``PLAN_THREADS_JOIN_S``, capped by
+        ``deadline`` (a ``Deadline``; None: no cap) when that join starts, so the pair never outlasts the deadline.
+        Returns whether both ended."""
+        ended = True
+        for writer in (self._plan_dashboard, self._plan_logger):
+            timeout = self.PLAN_THREADS_JOIN_S if deadline is None else deadline.cap(self.PLAN_THREADS_JOIN_S)
+            ended = writer.stop(timeout=timeout) and ended
+        return ended
 
     def publish_arrival(self, state: Any, text: str, *, source: str) -> str | None:
         """A user's input, published once as it arrives (``PerceptionAgent.publish_arrival``): memory hears it then,
