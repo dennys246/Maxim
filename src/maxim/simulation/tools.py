@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.tools.base import Effect, Tool, ToolErrorKind, ToolOutput, current_policy
 from maxim.tools.registry import EffectAdmission
+from maxim.utils.deadline import Deadline
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
 
@@ -1449,6 +1450,10 @@ class SpawnSubSimulationTool(Tool):
         self.active_sub_bridge: Any = None
         self._sub_worker: Any = None
         self._sub_thread: Any = None
+        self._sub_agent: Any = None  # the sub-AUT's MaximAgent, whose plan writers tear_down_sub stops (#1263)
+        # The sub-run's bridge from its construction (active_sub_bridge is set only once the sub-run answered, as
+        # extend_simulation reads it as a live sub-run): tear_down_sub finishes it either way.
+        self._sub_bridge: Any = None
         self._sub_error: list[Exception] = []  # appended by the sub-AUT thread when its loop dies (#1843)
 
     def sub_aut_error(self) -> str | None:
@@ -1456,26 +1461,37 @@ class SpawnSubSimulationTool(Tool):
         Only the sub-AUT thread appends, and only once its loop has exited, so a non-empty list means a dead loop."""
         return _aut_error_text(self._sub_error[0]) if self._sub_error else None
 
-    def _teardown_sub(self) -> None:
-        """Tear down the current sub-AUT if one exists."""
-        if self.active_sub_bridge is not None:
+    def tear_down_sub(self, *, bound: Deadline | None = None) -> None:
+        """Tear down the current sub-AUT if one exists: at the next spawn, on ``finish_simulation``, and at the parent
+        run's end (``sim_teardown.TEAR_DOWN_SUB_SIMULATION``, #1839 PR A), whose ``bound`` (a stopped run's tail
+        deadline) caps the thread join and the plan writers' joins. The worker's stop is not capped: ``LLMWorker.stop``
+        takes no timeout (its pool's joins, ~6 s). Each release is tried whatever the one before did."""
+        sub_bridge = self.active_sub_bridge or self._sub_bridge
+        if sub_bridge is not None:
             try:
-                self.active_sub_bridge.finish()
-            except Exception:
-                pass
+                sub_bridge.finish()
+            except Exception as e:
+                logger.warning("Failed to finish the sub-AUT's bridge: %s", e)
         if self._sub_worker is not None:
             try:
                 self._sub_worker.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Failed to stop the sub-AUT's LLM worker: %s", e, exc_info=True)
         if self._sub_thread is not None:
             try:
-                self._sub_thread.join(timeout=5.0)
-            except Exception:
-                pass
+                self._sub_thread.join(timeout=5.0 if bound is None else bound.cap(5.0))
+            except Exception as e:
+                logger.warning("Failed to join the sub-AUT thread: %s", e)
+        if self._sub_agent is not None:
+            try:
+                self._sub_agent.stop_plan_threads(deadline=bound)
+            except Exception as e:
+                logger.warning("Failed to stop the sub-AUT's plan writers: %s", e, exc_info=True)
         self.active_sub_bridge = None
+        self._sub_bridge = None
         self._sub_worker = None
         self._sub_thread = None
+        self._sub_agent = None
         self._sub_error = []
 
     def execute(self, **kwargs: Any) -> ToolOutput:
@@ -1508,7 +1524,7 @@ class SpawnSubSimulationTool(Tool):
             goal = prefix + goal
 
         # Tear down previous sub-AUT if one exists
-        self._teardown_sub()
+        self.tear_down_sub()
 
         # Stop parent spinner, show sub-sim banner
         if self._parent_bridge:
@@ -1575,6 +1591,7 @@ class SpawnSubSimulationTool(Tool):
             # One operator /pause holds the sub-simulation's dispatches too (#1262).
             pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
         )
+        self._sub_bridge = sub_bridge
         sub_env = FileSystemEnv(self._sim_tmpdir)
         sub_state = RuntimeState()
         sub_state.data["mode"] = "active"
@@ -1595,6 +1612,9 @@ class SpawnSubSimulationTool(Tool):
         )
         sub_engine = build_decision_engine()
         sub_agent = MaximAgent(shared_router=self._llm_router)  # the sub-AUT's router (#1228)
+        # Each resource is held on self as soon as it exists, so a raise before the sub-run is up leaves nothing
+        # tear_down_sub cannot reach (#1839 PR A review): the next spawn or the parent run's end releases it.
+        self._sub_agent = sub_agent
         sub_autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(
@@ -1640,6 +1660,7 @@ class SpawnSubSimulationTool(Tool):
                 token_counter=self._llm_router.get_token_counter(),
             )
             sub_worker.start()
+            self._sub_worker = sub_worker
 
         # Start sub-AUT thread
         sub_error: list[Exception] = []
@@ -1694,14 +1715,13 @@ class SpawnSubSimulationTool(Tool):
 
         sub_thread = threading.Thread(target=_sub_aut, name="sim.sub_aut", daemon=True)
         sub_thread.start()
+        self._sub_thread = sub_thread
 
         # Send the goal and wait for response
         result = sub_bridge.send_and_wait(goal)
 
-        # Store for extend_simulation (lazy cleanup)
+        # Store for extend_simulation (lazy cleanup); the worker, thread and agent are held since they were started
         self.active_sub_bridge = sub_bridge
-        self._sub_worker = sub_worker
-        self._sub_thread = sub_thread
         self._sub_error = sub_error  # extend_simulation reads it: a dead sub-AUT is not a slow one there either
 
         # Build sub-report
@@ -1838,7 +1858,7 @@ class FinishSimulationTool(Tool):
         try:
             # Tear down any active sub-AUT
             if self._spawn_tool:
-                self._spawn_tool._teardown_sub()
+                self._spawn_tool.tear_down_sub()
 
             # Signal AUT to stop
             self._bridge.finish()

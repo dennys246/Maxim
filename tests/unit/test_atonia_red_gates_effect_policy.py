@@ -972,6 +972,9 @@ class _HubAgent:
     def wire_memory_hub(self, memory_hub: Any) -> None:
         self.memory_hub = memory_hub
 
+    def stop_plan_threads(self, **_kw: Any) -> bool:  # run()'s teardown stops the agent's plan writers (#1263)
+        return True
+
 
 def _drive_maxim_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, learning: bool) -> SimpleNamespace:
     """Run the REAL ``maxim.run`` with its real ``build_tool_registry`` and executor build (``build_executor``, or

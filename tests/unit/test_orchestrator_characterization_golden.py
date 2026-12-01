@@ -104,14 +104,15 @@ SRC BEHAVIOUR THIS GOLDEN PINS AS-IS (findings from building it, 2026-10-12, and
   - #1228 (owner decision C): the report's cost totals include the AUT's own router in a two-model run, split by
     role, so every arm's ``report`` gains ``narrator_*`` and ``aut_*`` cost and token keys (all 0 under the fake
     router). The fixture was regenerated for it in its own commit; nothing else in the trace moved.
-  - #1263: teardown leaves threads running: the two agents' ``plan-logger``/``plan-dashboard`` writers
-    and the ``memctx_*`` pool. (Its DefaultNetwork part is FIXED with #1281: the loop that starts the AUT's
-    DN now stops it in a sim too, so the ``DefaultNetwork`` and ``DN-BackgroundTasks`` threads end with the
-    run, ``test_the_run_leaves_no_default_network_running_1263``; the fixture was regenerated for it with
-    #1260's.) Each run in one process (the menu loop,
-    ``maxim.campaign()``) leaves them alive. ``threads_left_alive`` pins the ones the run adds; the
-    ``memctx`` pool is class-level and process-wide, so whether a run starts it depends on the process's
-    history, and it is not pinned at all (``_THREADS_EXCLUDED``, #1263's memctx part). The ``sim.*`` threads all exit.
+  - #1263: teardown leaves threads running: the ``memctx_*`` pool. Its plan-writer part is FIXED with #1839
+    PR A: the two agents' ``plan-logger``/``plan-dashboard`` writers are stopped by the tail's
+    ``STOP_PLAN_THREADS`` step, so they end with the run (the fixture was regenerated for it in its own commit,
+    ``threads_left_alive`` the only key that changed). Its DefaultNetwork part is FIXED with #1281: the loop
+    that starts the AUT's DN now stops it in a sim too, so the ``DefaultNetwork`` and ``DN-BackgroundTasks``
+    threads end with the run, ``test_the_run_leaves_no_default_network_running_1263``; the fixture was
+    regenerated for it with #1260's. ``threads_left_alive`` pins the threads the run adds; the ``memctx`` pool
+    is class-level and process-wide, so whether a run starts it depends on the process's history, and it is
+    not pinned at all (``_THREADS_EXCLUDED``, #1263's memctx part, still open). The ``sim.*`` threads all exit.
 
 NEUTRALISED, NOT PINNED (the harness takes them out of the trace, so a fix does not change the golden):
 
@@ -548,6 +549,16 @@ def test_the_run_leaves_no_default_network_running_1263(arm: str, tmp_path_facto
     assert [name for name in added if name in _DN_THREADS] == []
 
 
+@pytest.mark.timeout(240)
+@pytest.mark.parametrize("arm", sorted(ARMS))
+def test_the_run_leaves_no_plan_writer_running_1263(arm: str, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The tail's STOP_PLAN_THREADS step (#1839 PR A) stops both agents' ``plan-logger``/``plan-dashboard`` writers, so
+    a run in one process (the menu loop, ``maxim.campaign()``) leaves none of them. Read off the live trace like the DN
+    test above, so dropping the agents from the run's ``SimTail`` fails here, not only against the fixture."""
+    added = _trace(arm, tmp_path_factory)["threads_left_alive"]["added"]
+    assert [name for name in added if name in ("plan-logger", "plan-dashboard")] == []
+
+
 def test_the_golden_is_non_vacuous() -> None:
     """The pinned traces exercise what the gate claims, and every arm ended clean."""
     arms = _fixture()["arms"]
@@ -564,7 +575,8 @@ def test_the_golden_is_non_vacuous() -> None:
             assert prov["scenario_sha256"] == _RECOMPUTED_OK, name
         assert prov["serving_captured"] is True and prov["configured_n_ctx_source"] == "default", name
         assert "orchestrator/nac.json" in t["data_home_files"], name  # written only by the narrator's shutdown()
-        assert "plan-logger" in t["threads_left_alive"]["added"], name  # #1263's plan writers (its DN part is fixed)
+        plan_writers = [n for n in t["threads_left_alive"]["added"] if n in ("plan-logger", "plan-dashboard")]
+        assert plan_writers == [], name  # #1263's plan writers end with the run (#1839 PR A)
         assert t["aut_nac"]["links"], name
         # The decayed goal bias is pinned by its bound, and its causes by value (_NAC_DECAY_PINNED). The goal is the
         # run's own (the new_goal arm's result is its re-entered run's).

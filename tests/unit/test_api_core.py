@@ -210,6 +210,10 @@ class _RunTestAgent:
     def wire_memory_hub(self, memory_hub):
         self.memory_hub = memory_hub
 
+    def stop_plan_threads(self, **_kw):  # run()'s teardown stops the agent's plan writers (#1263)
+        self.plan_threads_stopped = True
+        return True
+
 
 @pytest.fixture
 def mocked_run_runtime(monkeypatch):

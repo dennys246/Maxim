@@ -479,7 +479,7 @@ class TestSpawnSubSimulationTool:
 
         tool = SpawnSubSimulationTool(llm_router=None, stop_event=threading.Event(), sim_tmpdir=str(tmp_path))
         assert tool.active_sub_bridge is None
-        tool._teardown_sub()  # Should not raise
+        tool.tear_down_sub()  # Should not raise
         assert tool.active_sub_bridge is None
 
     @pytest.mark.slow
@@ -514,7 +514,7 @@ class TestSpawnSubSimulationTool:
 
         # Cleanup
         stop.set()
-        tool._teardown_sub()
+        tool.tear_down_sub()
 
 
 class TestCheckCompletionContinuous:
