@@ -15,13 +15,13 @@ which the run reads once (:func:`current_setup_abort`):
   ``raise``, so its ``__cause__`` and ``__context__`` survive.
 
 The abort first runs the stop stage (``sim_teardown.signal_run_stop``) once its parts exist, and never waits there.
-Its joins share ONE ``sim_teardown._RunWait`` (#1866 PR 1a), which re-reads ``current_stop()`` per wait step: under a
+Its joins share ONE ``sim_teardown._RunWait`` (``run_wait_for_abort``) (#1866 PR 1a), which re-reads ``current_stop()`` per wait step: under a
 pending process stop every wait gets the tail's share of the stop's deadline, computed in that one place. It does
 what the normal path does while a registry writer (the AUT or DM thread) may still run: the steps that act on the
 AUT's live state skip and log themselves. A second Ctrl+C during the abort (in a join, recorded on the ``_RunWait``;
 anywhere else, caught) cuts the remaining waits; the releases that do not wait still run. One summary line names the
 original exception and what ran, was skipped, was cut or failed, just before sim logging stops so it lands in the
-run's JSONL: WARNING for a typed setup refusal (:data:`SETUP_REFUSALS`), a Ctrl+C or a clean ``SystemExit``, ERROR
+run's JSONL: WARNING for a typed setup refusal (:func:`setup_refusals`), a Ctrl+C or a clean ``SystemExit``, ERROR
 otherwise.
 
 Everything here is in-process only, never persisted or sent.
@@ -37,8 +37,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
-from maxim.exceptions import EXPECTED_RUN_STOPS
-from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 from maxim.simulation import sim_teardown as td
 from maxim.utils.logging import log_swallowed_exception
 
@@ -46,11 +44,20 @@ logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-# The typed refusals a run's setup raises, summarised at WARNING (round-1 SHOULD-FIX 2): the run stops a caller
-# expects (``EXPECTED_RUN_STOPS``: the security and config refusals, a pending stop) and the two model-build refusals
-# ``_build_run_llms`` raises. The ONE setup-refusal set: ``orchestrator._build_run_llms`` releases on exactly these.
-# Not ``EXPECTED_RUN_STOPS`` widened: the CLI's campaign branch reads that one.
-SETUP_REFUSALS: tuple[type[BaseException], ...] = (*EXPECTED_RUN_STOPS, LocalModelUnavailable, AutRouterUnavailable)
+
+@functools.cache
+def setup_refusals() -> tuple[type[BaseException], ...]:
+    """The typed refusals a run's setup raises, summarised at WARNING (round-1 SHOULD-FIX 2): the run stops a caller
+    expects (``EXPECTED_RUN_STOPS``: the security and config refusals, a pending stop) and the two model-build refusals
+    ``_build_run_llms`` raises. The ONE setup-refusal set: ``orchestrator._build_run_llms`` releases on exactly these.
+    Not ``EXPECTED_RUN_STOPS`` widened: the CLI's campaign branch reads that one. Built on first use (delta round 1,
+    D1): importing ``maxim.models.language.types`` runs that package's ``__init__``, which loads the LLM router, and
+    ``import maxim.simulation.orchestrator`` must not."""
+    from maxim.exceptions import EXPECTED_RUN_STOPS
+    from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
+
+    return (*EXPECTED_RUN_STOPS, LocalModelUnavailable, AutRouterUnavailable)
+
 
 # The steps only an abort walks, each as (step, the step it runs after (None: first), its normal-path counterpart: what
 # releases it when the run reaches its tail). Order as data (D2-A-N1); test_sim_abort.py asserts each counterpart.
@@ -121,6 +128,7 @@ class _Walk:
     cut: list[str] = field(default_factory=list)  # a wait not run after an interrupt
     interrupted_in: list[str] = field(default_factory=list)  # where an interrupt arrived
     faults: list[str] = field(default_factory=list)  # a wrong arm, or a fault outside a step
+    ceiling_at: list[str] = field(default_factory=list)  # a join the unattended ceiling ended (AUT-live; not a cut)
     interrupted: bool = False
 
 
@@ -190,14 +198,14 @@ class SetupAbort:
 
         The joins share ONE ``_RunWait`` (#1866 PR 1a), built here with no events: an interrupt in a join slice is
         recorded on it (``interrupted``) and the join goes on within its abnormal-exit bound, never propagated; so is
-        the unattended ceiling (``ceiling_hit``). The ledger reads both after each join: either makes the walk
+        the unattended ceiling (``ceiling_hit``). The ledger reads both after each join: an interrupt makes the walk
         interrupted, and counts as an AUT that may still run. It passes ``bound=wait.current()`` to each wait step
         (the tail's share of a stop, re-read per step, exactly as the tail's own wait walk does) and no bound to a release.
         The decorator re-raises the original exception after this returns."""
         walk = _Walk()
         wait: Any = None
         try:
-            wait = td._RunWait(None, adopted=self._adopted)
+            wait = td.run_wait_for_abort(adopted=self._adopted)
         except BaseException as e:
             self._fault(walk, "the run wait", e)
         parts = self._stop_parts
@@ -223,10 +231,15 @@ class SetupAbort:
         td.walk_steps((step,), _armed_as(filled), bound=bound, aut_running=live)
         if _has_work(resources):
             (walk.skipped if live else walk.ran).append(step)
-        if step in _JOIN_STEPS and wait is not None and (wait.interrupted or wait.ceiling_hit) and not walk.interrupted:
-            walk.interrupted = True
-            walk.interrupted_in.append(step)
-            self._interrupted("the ceiling at " + step if wait.ceiling_hit and not wait.interrupted else step)
+        if step in _JOIN_STEPS and wait is not None:
+            # A ceiling hit is not an interrupt (delta round 1): like the tail's own wait walk, the ledger runs the
+            # remaining waits under wait.current() (the ceiling's remainder); the ceiling only marks the AUT as live.
+            if wait.ceiling_hit and step not in walk.ceiling_at:
+                walk.ceiling_at.append(step)
+            if wait.interrupted and not walk.interrupted:
+                walk.interrupted = True
+                walk.interrupted_in.append(step)
+                self._interrupted(step)
 
     def _aut_may_run(self, walk: _Walk, wait: Any) -> bool:
         """Whether a registry writer of the run (its AUT thread, its DM thread; #1866 F4) may still run: a join cut,
@@ -269,21 +282,23 @@ class SetupAbort:
         logger.log(
             summary_level(original),
             "Simulation setup aborted (%s): released %s; skipped while the AUT may still run: %s; waits cut by an "
-            "interrupt: %s; interrupted during: %s; not released (a fault or a wrong arm): %s",
+            "interrupt: %s; interrupted during: %s; the unattended join ceiling hit at: %s; not released (a fault or a "
+            "wrong arm): %s",
             _describe(original) if original is not None else "returned before handoff()",
             ", ".join(walk.ran) or "nothing",
             ", ".join(walk.skipped) or "none",
             ", ".join(walk.cut) or "none",
             ", ".join(walk.interrupted_in) or "none",
+            ", ".join(walk.ceiling_at) or "none",
             ", ".join(walk.faults) or "none",
         )
 
 
 def summary_level(original: BaseException | None) -> int:
-    """The summary's level: WARNING for a typed setup refusal (:data:`SETUP_REFUSALS`), a Ctrl+C or a clean
+    """The summary's level: WARNING for a typed setup refusal (:func:`setup_refusals`), a Ctrl+C or a clean
     ``SystemExit`` (round-1 SHOULD-FIX 6); ERROR for any other fault, a non-zero ``SystemExit`` and a return before
     ``handoff()``."""
-    if isinstance(original, SETUP_REFUSALS):
+    if isinstance(original, setup_refusals()):
         return logging.WARNING
     if isinstance(original, SystemExit):
         return logging.ERROR if original.code not in (None, 0) else logging.WARNING

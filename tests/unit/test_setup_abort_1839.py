@@ -370,7 +370,7 @@ def test_a_refusal_through_the_ledger_logs_warning_not_error(tmp_path: Path, cap
 @pytest.mark.timeout(300)
 def test_a_model_build_refusal_is_summarised_at_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Round-1 SHOULD-FIX 2: ``LocalModelUnavailable`` from ``_build_run_llms`` is a typed setup refusal
-    (``SETUP_REFUSALS``), so the ledger's summary is a WARNING and it logs no ERROR."""
+    (``setup_refusals()``), so the ledger's summary is a WARNING and it logs no ERROR."""
     from maxim.models.language.types import LocalModelUnavailable
     from maxim.simulation import orchestrator as orch
 

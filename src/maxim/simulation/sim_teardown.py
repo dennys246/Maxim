@@ -510,6 +510,15 @@ class _RunWait:
         )
 
 
+def run_wait_for_abort(*, adopted: bool) -> _RunWait:
+    """The ONE :class:`_RunWait` a walker with no SimTail builds for its walk (the setup-abort ledger, #1839 PR B;
+    #1866 PR 3's deferred walk): no starting bound (each wait step reads ``current()``, which takes the share of a
+    pending stop) and no run events (an interrupt in a join slice is recorded on it, never propagated, and the walker
+    reads ``interrupted``/``ceiling_hit`` afterwards). ``adopted``: the run adopted a persistent agent, for which the
+    unattended ceiling is not applied."""
+    return _RunWait(None, adopted=adopted)
+
+
 class TeardownArmError(TypeError):
     """A teardown step was armed wrong (a programming error, #1866 PR 1a): :func:`walk_steps` lets it escape instead
     of logging it as a release fault."""

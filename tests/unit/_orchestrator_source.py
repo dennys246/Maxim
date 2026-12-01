@@ -223,6 +223,9 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
 # a string pin on the run must not be satisfied by their text (round-1 review of #1839 PR B, architecture N1).
 NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_abort.py", "_merge"): "#1839 PR B: builds ABORT_ORDER from the tail's table and the abort-only steps",
+    ("sim_abort.py", "setup_refusals"): "#1839 PR B: the one setup-refusal set, built on first use",
+    ("sim_teardown.py", "run_wait_for_abort"): "#1839 PR B delta 1: the public factory of a SimTail-less walker's "
+    "_RunWait (the setup-abort ledger; #1866 PR 3's deferred walk)",
     ("sim_abort.py", "summary_level"): "#1839 PR B: the setup-abort summary's log level",
     ("sim_abort.py", "_describe"): "#1839 PR B: renders the original exception for the summary, never raising",
     ("sim_abort.py", "_has_work"): "#1839 PR B: whether an aborted step had anything to release",

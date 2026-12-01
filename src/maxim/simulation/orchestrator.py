@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from maxim.simulation.operator_input import start_operator_input
-from maxim.simulation.sim_abort import SETUP_REFUSALS, current_setup_abort, setup_abort_guarded
+from maxim.simulation.sim_abort import current_setup_abort, setup_abort_guarded, setup_refusals
 from maxim.simulation.tty_stdin import read_post_sim_goal_raw
 from maxim.exceptions import SECURITY_REFUSALS, StopStillPending
 from maxim.utils.cancellation import current_stop
@@ -780,12 +780,12 @@ def _build_run_llms(
     does: a held one would stamp every later sim ``concurrent_sims``; an AUT build that fails any other way refuses the
     same way (``AutRouterUnavailable``, #1228), and so does a leader or offline refusal from either build
     (``SECURITY_REFUSALS``, #1315 item 10a), or a model config that cannot be applied as written (``CONFIG_REFUSALS``,
-    #1601). The run's setup-abort ledger owns that release (``RELEASE_START_PROVENANCE``, #1839 PR B); this one,
-    kept for a direct caller of this helper, is idempotent beside it."""
+    #1601), or a stop pending (``StopStillPending``, idempotently). The run's setup-abort ledger owns that release
+    (``RELEASE_START_PROVENANCE``, #1839 PR B); this one stays for tests and as an early, idempotent release."""
     try:
         llm_router = _build_shared_router(llm_profile, warm=False)
         aut_router = _build_aut_router(aut_model, llm_router, warm=False)
-    except SETUP_REFUSALS:  # the one setup-refusal set, which the setup-abort ledger summarises at WARNING
+    except setup_refusals():  # the one setup-refusal set, which the setup-abort ledger summarises at WARNING
         from maxim.simulation.report import release_start_provenance
 
         release_start_provenance(start_provenance)
@@ -963,8 +963,8 @@ def _await_llm_ready_or_refuse(llm_router: Any | None, start_provenance: dict[st
     ``wait_ready`` returns early on a stop (#1438 PR 1c); the sim then refuses before the bridge, sandbox and loops
     are built, releasing its serving registration (a held one would stamp every later sim ``concurrent_sims``). The
     router and its lane manager are left as a finished sim leaves them (neither has a shutdown). The run's setup-abort
-    ledger owns the release (``RELEASE_START_PROVENANCE``, #1839 PR B); this one, kept for a direct caller of this
-    helper, is idempotent beside it.
+    ledger owns the release (``RELEASE_START_PROVENANCE``, #1839 PR B); this one stays for tests and as an early,
+    idempotent release.
     """
     if llm_router is None:
         return

@@ -28,7 +28,9 @@ STATED LIMITS (what these do not see):
     transitively, but only through registered extraction modules (a registered module reached through an
     unregistered one reads as stale);
   - the import-direction check follows ``maxim.simulation`` modules only: a path back to the orchestrator through
-    another package (``maxim`` itself, whose ``__init__`` imports ``maxim.api``, which imports it) is not seen;
+    another package (``maxim`` itself, whose ``__init__`` imports ``maxim.api``, which imports it) is not seen, and a
+    package's ``__init__`` (``maxim.simulation``'s own, or a subpackage's) is not followed; a name that resolves to
+    neither a module file nor a package fails the check rather than being skipped;
   - an extraction module outside ``maxim.simulation`` is caught only through the orchestrator's own new
     import (the third check), not by the function checks, which read ``maxim.simulation`` files;
   - ``importlib``/``__import__`` and any other dynamic import;
@@ -176,7 +178,12 @@ def _simulation_closure(start: str) -> set[str]:
         seen.add(module)
         path = SIMULATION / _file(module)
         if not path.is_file():
-            continue  # a package (its __init__), or a name that is not a module file
+            package_init = SIMULATION / _file(module)[: -len(".py")] / "__init__.py"
+            if module == "maxim.simulation" or package_init.is_file():
+                continue  # a package: its __init__ is not followed (STATED LIMITS)
+            raise AssertionError(
+                f"{module} resolves to neither a module file nor a package: the closure would fail open"
+            )
         package = module.rsplit(".", 1)[0]
         queue.extend(m for m in maxim_imports(path.read_text(), package) if m.startswith(_PREFIX))
     return seen

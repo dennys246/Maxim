@@ -430,7 +430,7 @@ def test_a_faulting_step_is_logged_and_the_rest_still_run(
 
 
 def _refusals() -> list[BaseException]:
-    """One instance of every class in ``SETUP_REFUSALS``, each built explicitly (a class whose constructor changes
+    """One instance of every class in ``setup_refusals()``, each built explicitly (a class whose constructor changes
     fails here, never drops out of the test)."""
     from maxim._offline import OfflineRefusal
     from maxim.exceptions import LeaderRefusal, LLMRoutingConfigInvalid, StopStillPending, UserProfilesInvalid
@@ -445,7 +445,7 @@ def _refusals() -> list[BaseException]:
         LocalModelUnavailable("some-model"),
         AutRouterUnavailable("some-aut-model", reason="refused"),
     ]
-    assert {type(e) for e in found} == set(sim_abort.SETUP_REFUSALS), "a refusal class is not built here"
+    assert {type(e) for e in found} == set(sim_abort.setup_refusals()), "a refusal class is not built here"
     return found
 
 
@@ -598,6 +598,62 @@ def test_the_real_aut_join_records_an_interrupt_and_the_ledger_cuts_the_waits_af
     assert "Interrupted while joining the run's threads" in caplog.text
     summary = next(r.getMessage() for r in caplog.records if "Simulation setup aborted" in r.getMessage())
     assert "waits cut by an interrupt: stop_llm_worker" in summary and "interrupted during: join_aut_thread" in summary
+
+
+def test_a_ceiling_hit_skips_the_aut_live_steps_but_runs_every_other_wait(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Delta round 1 (executor): an unattended-ceiling hit is not an interrupt. The tail's ``_wait_for_run`` runs the
+    remaining waits under ``wait.current()``; so does the ledger: the worker and plan-writer stops still run (their
+    threads would leak in the unattended process), the AUT-live steps skip themselves, and the walk is not marked
+    interrupted. (From the executor's delta-1 probe.)"""
+    seen: list[tuple[str, dict]] = []
+    for name in list(td.STEP_FUNCTIONS):
+
+        def fake(*res: Any, _n: str = name, **kw: Any) -> None:
+            seen.append((_n, kw))
+            if _n == td.JOIN_AUT_THREAD:
+                res[-1].ceiling_hit = True
+
+        monkeypatch.setitem(td.STEP_FUNCTIONS, name, fake)
+    walks: list[Any] = []
+    orig_summary = sim_abort.SetupAbort._summary
+    monkeypatch.setattr(
+        sim_abort.SetupAbort, "_summary", staticmethod(lambda o, w: (walks.append(w), orig_summary(o, w)))
+    )
+    t = threading.Thread(target=lambda: None)
+    t.start()
+    t.join()
+    ledger = sim_abort.SetupAbort()
+    ledger.arm(td.STOP_LLM_WORKER, object())
+    ledger.arm_aut_thread(t, None)
+    ledger.arm(td.STOP_PLAN_THREADS, object())
+    ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry", "id")
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        ledger.abort(RuntimeError("x"))
+    performed = [n for n, _ in seen]
+    assert td.STOP_LLM_WORKER in performed and td.STOP_PLAN_THREADS in performed
+    assert dict(seen)[td.RESTORE_ADOPTED_LEASE]["aut_running"] is True
+    assert walks[0].interrupted is False and walks[0].cut == [] and walks[0].ceiling_at == [td.JOIN_AUT_THREAD]
+    assert "the unattended join ceiling hit at: join_aut_thread" in caplog.text
+
+
+def test_importing_the_orchestrator_does_not_load_the_llm_router(tmp_path: Path) -> None:
+    """Delta round 1 (D1): the setup-refusal set is built on first use, so importing the orchestrator (and the
+    ledger) loads no ``maxim.models.language`` module. A fresh interpreter under a scratch HOME."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; import maxim.simulation.orchestrator; "
+        "print(sorted(m for m in sys.modules if m.startswith('maxim.models.language')))"
+    )
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(_SRC.parent)}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    loaded = out.stdout.strip().splitlines()[-1]
+    assert "maxim.models.language.router" not in loaded, loaded
 
 
 def test_the_summary_goes_out_before_sim_logging_stops(
@@ -878,16 +934,34 @@ def test_the_ledger_is_read_once_on_the_line_after_the_carried_settings() -> Non
 
 # Started, but armed elsewhere or not at all: the stall thread ends on the stop stage's stop_event alone.
 _START_ALLOWLIST = {"stall_thread": "the stop stage only (a daemon that ends on stop_event)"}
+# Parts whose starts are not setup's, by function: they run after handoff, inside the narrator loop.
+_RUN_TIME_PARTS = {
+    "_hard_abort": "the stall detector's D12 forced-exit backstop (sim.hard_abort): started by the narrator loop after "
+    "handoff, and meant to outlive the run (it ends the process)",
+}
+
+
+def _every_part() -> list[tuple[str, ast.FunctionDef]]:
+    """Every ``_orchestrator_source.PARTS`` function: wherever the run's code lives, whether or not it takes
+    ``setup_abort`` (delta round 1, D2: a builder that forgot the keyword must still be scanned)."""
+    from tests.unit._orchestrator_source import PARTS, SIMULATION
+
+    return [(name, _function(SIMULATION / file, name)) for file, name in PARTS]
 
 
 def test_every_start_is_armed() -> None:
-    """A8-S4 / D1-W7: each ``<name>.start(...)`` in the run and its builders is armed under that name in the same
-    block: a worker (armed with ``STOP_LLM_WORKER``) before its ``start()``, anything else (a thread, the spinner)
-    after it, since a join on an unstarted thread raises. An armed name is never re-bound after its arm. Limits: by
-    name, not type; per function; the threads ``create_full_agent`` and ``MaximAgent`` start are out of its reach
-    (the instance and plan-thread steps cover them)."""
+    """A8-S4 / D1-W7: each ``<name>.start(...)`` in ANY of the run's parts (``PARTS``, not only the functions that
+    take ``setup_abort``) is armed under that name in the same block: a worker (armed with ``STOP_LLM_WORKER``) before
+    its ``start()``, anything else (a thread, the spinner) after it, since a join on an unstarted thread raises. A
+    part that starts something but takes no ``setup_abort`` fails: it could not arm it. An armed name is never re-bound
+    after its arm. Limits: by name, not type; per function; the threads ``create_full_agent`` and ``MaximAgent`` start
+    are out of its reach (the instance and plan-thread steps cover them)."""
     seen_starts: set[str] = set()
-    for name, fn in _setup_functions():
+    ledger_holders = {name for name, _ in _setup_functions()}
+    assert set(_RUN_TIME_PARTS) <= {name for name, _ in _every_part()}, "a _RUN_TIME_PARTS entry names no part"
+    for name, fn in _every_part():
+        if name in _RUN_TIME_PARTS:
+            continue
         inner = _nested_defs(fn)
         blocks = [
             body
@@ -910,6 +984,7 @@ def test_every_start_is_armed() -> None:
                 seen_starts.add(receiver)
                 if receiver in _START_ALLOWLIST:
                     continue
+                assert name in ledger_holders, f"{name} starts {receiver} but takes no setup_abort to arm it"
                 armed = [
                     (j, arm[0])
                     for j, other in enumerate(body)
