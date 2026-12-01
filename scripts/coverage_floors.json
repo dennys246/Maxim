@@ -8,8 +8,8 @@
   },
   "packages": {
     "maxim/<root>": {
-      "percent": 76.0,
-      "missing": 1009
+      "percent": 77.0,
+      "missing": 983
     },
     "maxim/advisor": {
       "percent": 98.9,
