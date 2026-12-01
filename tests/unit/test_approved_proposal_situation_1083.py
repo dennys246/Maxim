@@ -35,6 +35,7 @@ def _run_loop_once(monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple[list[dict
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
     from maxim.agents.llm_types import LLMProposal
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import agent_loop as AL
     from maxim.runtime import substrate_proposal, tool_dispatch
@@ -106,7 +107,7 @@ def _run_loop_once(monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple[list[dict
     workspace = tmp_path / "ws"
     workspace.mkdir()
     AL.run_agentic_loop(
-        MaximAgent(shared_router=None),
+        MaximAgent(shared_router=None, role=CallRole.AUT),
         FileSystemEnv(str(workspace)),
         state,
         build_memory(),

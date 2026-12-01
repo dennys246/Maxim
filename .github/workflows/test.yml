@@ -1586,6 +1586,17 @@ jobs:
         run: |
           python3 scripts/lint_loop_stack.py
 
+      - name: Request identity writes and role scopes (#1227)
+        # docs/plans/request_identity_1227_approach.md §3.9. An AST lint over src/ and scripts/ (aliases resolved,
+        # dynamic access to utils.http refused): every identity write (set_context, context_scope,
+        # new_request_context, RequestContext(...), replace on one, the raw contextvar sets, the router's claim,
+        # an explicit context= to utils.http, copy_context / Context.run) needs an exact-count allowlist entry keyed
+        # (file, qualname), and every role_scope wraps exactly one router call (or an allowlisted copy) with a
+        # CallRole member or self.role. Prints the count and every role_scope site every run.
+        # Positive control: tests/unit/test_lint_request_identity.py.
+        run: |
+          python3 scripts/lint_request_identity.py
+
       - name: Body rest-at-neutral lint (L11 range principle; Exp 60 saturation lesson)
         # Every A4-gained sensor must declare where it RESTS (`rest:` or a
         # homeostatic set_point) and that rest must be its range midpoint —

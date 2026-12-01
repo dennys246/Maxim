@@ -155,26 +155,39 @@ def test_fix8_subclasses_without_extra_fields_use_base_init():
 
 
 def test_normalize_request_context_handles_none():
+    """#1227: an unbound call with no dict is NAMED, never blank: ``unattributed`` agent_id and role."""
     from maxim.agents.llm_worker import _normalize_request_context
+    from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, CallRole
 
     ctx = _normalize_request_context(None)
     assert ctx.request_id  # auto-generated
-    assert ctx.agent_id is None
+    assert ctx.agent_id == UNATTRIBUTED_AGENT_ID
+    assert ctx.role == CallRole.UNATTRIBUTED.value
+    assert ctx.component is None
 
 
-def test_normalize_request_context_reads_legacy_agent_key():
+def test_normalize_request_context_reads_legacy_agent_key_as_component():
+    """#1227 (I1): the legacy ``"agent"`` key is still read, as the code path (``component``), never as agent_id."""
     from maxim.agents.llm_worker import _normalize_request_context
+    from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID
 
     ctx = _normalize_request_context({"agent": "planner", "request_id": "req-1"})
-    assert ctx.agent_id == "planner"
+    assert ctx.component == "planner"
+    assert ctx.agent_id == UNATTRIBUTED_AGENT_ID
     assert ctx.request_id == "req-1"
 
 
-def test_normalize_request_context_prefers_agent_id():
+def test_normalize_request_context_bound_scope_beats_both_dict_keys():
+    """#1227 (I1) precedence: the bound agent_id wins over the dict's ``agent_id`` AND its legacy ``agent``; both
+    keys only ever name the component, and the explicit ``component`` key, then ``agent``, is the one kept."""
     from maxim.agents.llm_worker import _normalize_request_context
+    from maxim.utils.http import context_scope, new_request_context
 
-    ctx = _normalize_request_context({"agent": "legacy", "agent_id": "new"})
-    assert ctx.agent_id == "new"
+    with context_scope(new_request_context(agent_id="bound-aut")):
+        ctx = _normalize_request_context({"agent": "legacy", "agent_id": "new"})
+        assert ctx.agent_id == "bound-aut"
+        assert ctx.component == "legacy"
+        assert _normalize_request_context({"component": "c", "agent": "legacy"}).component == "c"
 
 
 def test_normalize_request_context_preserves_lane_and_session():

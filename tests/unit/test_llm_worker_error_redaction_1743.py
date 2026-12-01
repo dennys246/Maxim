@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 ERR = "connect failed: https://user:hunter2@llm.internal:8100/v1/chat?key=SECRET"
 
@@ -52,7 +53,7 @@ def test_the_exception_sim_log_line_keeps_only_the_origin(monkeypatch: pytest.Mo
 
     lines: list[str] = []
     monkeypatch.setattr(sim_logger, "sim_log", lambda cat, msg, data=None: lines.append(msg))
-    worker = LLMWorker(llm=_UnusedLLM(), n_ctx=8192)
+    worker = LLMWorker(llm=_UnusedLLM(), n_ctx=8192, role=CallRole.AUT)
 
     def _raise(_request: Any) -> str:  # an error the model call's own fallback does not absorb
         raise ConnectionError(ERR)

@@ -16,8 +16,8 @@
       "missing": 8
     },
     "maxim/agents": {
-      "percent": 75.8,
-      "missing": 1717
+      "percent": 77.0,
+      "missing": 1642
     },
     "maxim/analysis": {
       "percent": 86.9,
@@ -32,8 +32,8 @@
       "missing": 37
     },
     "maxim/bridges": {
-      "percent": 54.4,
-      "missing": 686
+      "percent": 55.4,
+      "missing": 675
     },
     "maxim/comms": {
       "percent": 58.7,
@@ -185,9 +185,13 @@
       "percent": 100.0,
       "missing": 0
     },
+    "src/maxim/models/language/call_accounting.py": {
+      "percent": 100.0,
+      "missing": 0
+    },
     "src/maxim/models/language/router.py": {
-      "percent": 83.0,
-      "missing": 195
+      "percent": 84.1,
+      "missing": 183
     },
     "src/maxim/planning/plan_events.py": {
       "percent": 100.0,
@@ -206,6 +210,10 @@
       "missing": 40
     },
     "src/maxim/simulation/stdin_lines.py": {
+      "percent": 100.0,
+      "missing": 0
+    },
+    "src/maxim/utils/call_identity.py": {
       "percent": 100.0,
       "missing": 0
     }

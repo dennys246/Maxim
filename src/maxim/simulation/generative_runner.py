@@ -407,6 +407,16 @@ def _log_mother_tick(act: str | None, mtel: dict[str, Any]) -> None:
     )
 
 
+def _build_campaign_narrator(llm: Any, arc: Any, aut_name: str, goal: str, memory_context: str) -> Narrator:
+    """The campaign's Narrator, a world component (role NARRATOR, B0 decision D; #1227). Moved out of
+    ``run_generative_campaign`` (rule T), which pays for the new ``role=``."""
+    from maxim.utils.call_identity import CallRole
+
+    return Narrator(
+        llm=llm, arc=arc, aut_name=aut_name, goal=goal, memory_context=memory_context, role=CallRole.NARRATOR
+    )
+
+
 def run_generative_campaign(
     goal: str,
     bridge: Any,
@@ -492,13 +502,7 @@ def run_generative_campaign(
     entity_tools = _load_world_entities(arc, tool_registry, embodiment=embodiment, entity_map=entity_map)
 
     # Create narrator with enriched memory context
-    narrator = Narrator(
-        llm=llm,
-        arc=arc,
-        aut_name=aut_name,
-        goal=goal,
-        memory_context=planning_context_str,
-    )
+    narrator = _build_campaign_narrator(llm, arc, aut_name, goal, planning_context_str)
 
     # Run turn loop
     turns: list[dict[str, Any]] = []

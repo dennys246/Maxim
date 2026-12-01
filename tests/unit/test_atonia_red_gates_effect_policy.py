@@ -61,6 +61,7 @@ from typing import Any, Callable
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src"
@@ -878,7 +879,9 @@ def _sub_sim_rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNames
     )
     from maxim.simulation.tools import SpawnSubSimulationTool
 
-    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     return SimpleNamespace(tool=tool, loop_calls=loop_calls, registry_calls=registry_calls)
 
 

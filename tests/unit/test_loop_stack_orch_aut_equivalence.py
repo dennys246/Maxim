@@ -148,8 +148,13 @@ def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPat
     from maxim.runtime import agent_loop
     from maxim.simulation import orchestrator as orch
 
+    from maxim.utils.http import current_context
+
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **kw: calls.append(kw))
+    bound: list[Any] = []
+    monkeypatch.setattr(
+        agent_loop, "run_agentic_loop", lambda *a, **kw: (calls.append(kw), bound.append(current_context()))
+    )
     monkeypatch.setattr(orch, "_aut_percept_source_for", lambda bridge, agent_id: None)
     hub = object()
     bridge = SimpleNamespace(
@@ -186,6 +191,8 @@ def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPat
     assert not errors, errors
     assert bridge.finish_context.get("status") is None
     assert [c["llm_worker"] for c in calls] == [None, None]
+    # #1227: run_loop_stack(identity=_aut_agent_id) binds the stamped AUT id and keeps the thread's session.
+    assert [(c.agent_id, c.session_id) for c in bound] == [("sim_aut", "s"), ("sim_aut", "s")], bound
 
 
 def _dead_aut_bridge(*, update_raises: bool, finish_raises: bool) -> Any:

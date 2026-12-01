@@ -3,7 +3,7 @@
   "generative": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -437,6 +437,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -926,7 +927,7 @@
   "imagination": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -1378,6 +1379,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -1848,7 +1850,7 @@
   "narrator": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -2308,6 +2310,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": "orch-golden-aut",
@@ -2801,7 +2804,7 @@
   "new_goal": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -3208,6 +3211,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -3785,7 +3789,7 @@
   "persistent_agent": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -4233,6 +4237,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "console_agent",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -4638,7 +4643,7 @@
   "precampaign": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -5094,6 +5099,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -5660,7 +5666,7 @@
   "stall": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -6269,6 +6275,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -6798,7 +6805,7 @@
   "stdin": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -7323,6 +7330,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -7868,5 +7876,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "abd966bc7424"
+ "generated_at_commit": "9988e74dfd25"
 }

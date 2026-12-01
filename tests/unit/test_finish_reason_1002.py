@@ -233,10 +233,30 @@ def test_a_runner_failure_is_recorded_and_a_guard_is_not_overwritten() -> None:
     assert worker.finish_context["status"] == "error"  # the worker thread's caught exception wins
 
 
+def _runs(node: ast.AST, runner: str) -> bool:
+    """``runner(...)`` called directly, or handed to ``_as_sim_orchestrator(session_id, runner, ...)``, which runs it
+    under the orchestrator's identity scope (#1227, option 1a)."""
+    if _is_call(node, runner):
+        return True
+    return (
+        _is_call(node, "_as_sim_orchestrator")
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Name)
+        and node.args[1].id == runner
+    )
+
+
 def test_every_runner_call_records_its_ending() -> None:
-    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop."""
+    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop. The
+    generative campaign's block moved verbatim to ``_generative_campaign`` (#1227, rule T), so it is read there."""
+    from tests.unit._orchestrator_source import orchestrator_tree
+
     fn = _start_simulation_mode()
-    pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in _calls(fn, "_finish_runner"))
+    (gen,) = [
+        n for n in ast.walk(orchestrator_tree()) if isinstance(n, ast.FunctionDef) and n.name == "_generative_campaign"
+    ]
+    calls = _calls(fn, "_finish_runner") + _calls(gen, "_finish_runner")
+    pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in calls)
     assert pairs == [
         ("dm_runner", "dm_rollup"),
         ("dm_runner", "dm_rollup"),
@@ -244,6 +264,10 @@ def test_every_runner_call_records_its_ending() -> None:
         ("generative_runner", "gen_result"),
         ("precampaign_runner", "campaign_analysis"),
     ]
-    for runner, var in [("_run_gen", "gen_result"), ("_run_pre", "campaign_analysis"), ("_run_fix", "fixture_result")]:
-        (assign,) = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and _is_call(n.value, runner)]
+    for scope, runner, var in [
+        (gen, "_run_gen", "gen_result"),
+        (fn, "_run_pre", "campaign_analysis"),
+        (fn, "_run_fix", "fixture_result"),
+    ]:
+        (assign,) = [n for n in ast.walk(scope) if isinstance(n, ast.Assign) and _runs(n.value, runner)]
         assert ast.unparse(assign.targets[0]) == var

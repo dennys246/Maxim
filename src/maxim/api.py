@@ -753,6 +753,7 @@ def _auto_curate_before_run(curate_genre: str) -> None:
 def _start_run_worker(router: Any) -> Any:
     """``run()``'s started LLM worker on ``router`` (moved verbatim out of ``run``, #1228 rule T)."""
     from maxim.agents.llm_worker import LLMWorker
+    from maxim.utils.call_identity import CallRole
 
     # n_ctx=router.n_ctx (review fold, 1.1 item 3): this was the ONE
     # LLMWorker construction site that resolved no n_ctx at all — the
@@ -761,7 +762,9 @@ def _start_run_worker(router: Any) -> Any:
     # With the clamp now lower-only, omitting n_ctx here would pin every
     # headless cloud run to a 4096-token prompt budget. Same pattern as
     # console/handle.py.
-    llm_worker = LLMWorker(llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter())
+    llm_worker = LLMWorker(
+        llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter(), role=CallRole.AGENT
+    )
     llm_worker.start()
     return llm_worker
 
@@ -770,12 +773,14 @@ def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
     """``run()``'s agent, its user event subscriptions bridged to its bus (moved verbatim out of ``run``, #1264
     rule T). Its ExecAgent is handed ``run()``'s own router (#1228): it used to build a second, private one."""
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
 
     agent = MaximAgent(
         llm_profile=model,
         memory_persistence_path=os.path.join(effective_home, "memory"),
         data_folder=os.path.join(effective_home, "data"),
         shared_router=router,
+        role=CallRole.AGENT,  # #1227: the run's own agent, outside any simulation
     )
     # Bridge user event subscriptions to the agent's bus
     if hasattr(agent, "_bus"):
@@ -929,6 +934,7 @@ def run(
         # The one sanctioned loop caller (#1840): every subsystem run() leaves out is stated None, each the loop's own
         # default (docs/plans/loop_stack_builder.md); #1844 added the bio stack's memory-read path when learning.
         run_loop_stack(
+            identity=_API_AGENT_ID,  # #1227: the run's agent_id, the id its learning instance persists under
             agent=agent,
             environment=env,
             state=state,
