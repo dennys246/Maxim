@@ -1065,3 +1065,27 @@ def test_a_stop_after_the_joins_still_bounds_the_orchestrator_shutdown(run: Any)
     [kwargs] = [k for name, k in run.events if name == "orch_shutdown"]
     assert kwargs.get("deadline") is not None, "the orchestrator shutdown after a stop ran unbounded"
     assert tail.stop is not None and _stages(run.events) == ["late"]
+
+
+def test_every_join_logs_how_long_the_tail_waited(caplog: pytest.LogCaptureFixture) -> None:
+    """The §3 (iv) instrument: each join logs one parseable ``join_wait`` INFO line with the wait and its outcome, so
+    the added wait's p50/p95 over CLI throwaway runs can be read from the run's JSONL."""
+    import re
+    import threading
+
+    import maxim.simulation.sim_teardown as teardown
+
+    release = threading.Event()
+    thread = threading.Thread(target=lambda: release.wait(5.0), name="sim.aut", daemon=True)
+    thread.start()
+    threading.Timer(0.3, release.set).start()
+    wait = teardown._RunWait(None, adopted=False)
+    with caplog.at_level("INFO", logger="maxim.simulation.sim_teardown"):
+        wait.join(thread, "AUT thread")
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("join_wait ")]
+    assert len(lines) == 1, lines
+    m = re.fullmatch(
+        r"join_wait what=AUT_thread seconds=(\d+\.\d{3}) alive=False ceiling_hit=False interrupted=False", lines[0]
+    )
+    assert m is not None, lines[0]
+    assert 0.2 <= float(m.group(1)) < 5.0

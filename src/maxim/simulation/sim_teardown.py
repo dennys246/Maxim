@@ -423,6 +423,23 @@ class _RunWait:
             self.bound = None if math.isinf(share.at) else share
 
     def join(self, thread: Any, what: str) -> None:
+        """Join ``thread`` until it exits (:meth:`_join`), then log how long the tail waited for it: one INFO line,
+        ``join_wait what=<what> seconds=<s> alive=<bool> ceiling_hit=<bool> interrupted=<bool>``, the instrument the
+        #1866 approach note's §3 (iv) pass line reads (the p50/p95 of the added wait over CLI throwaway runs)."""
+        started = time.monotonic()
+        try:
+            self._join(thread, what)
+        finally:
+            logger.info(
+                "join_wait what=%s seconds=%.3f alive=%s ceiling_hit=%s interrupted=%s",
+                what.replace(" ", "_"),
+                time.monotonic() - started,
+                bool(getattr(thread, "is_alive", lambda: False)()),
+                self.ceiling_hit,
+                self.interrupted,
+            )
+
+    def _join(self, thread: Any, what: str) -> None:
         """Join ``thread`` until it exits: under a bound, once, up to it; otherwise in ``_JOIN_SLICE_S`` slices up to
         the ceiling, re-reading the stop in each, with a WARNING every ``_JOIN_WARN_EVERY_S``. After a ceiling hit, a
         later join (the DM thread's) does not wait again."""
