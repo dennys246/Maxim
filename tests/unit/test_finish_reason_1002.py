@@ -167,7 +167,9 @@ def _precampaign(tmp_path, monkeypatch, *, fail: bool) -> dict:
         return {"actions": [], "blocked": [], "response": "ok"}
 
     return campaign_runner.run_precampaign_turns(
-        turns=[{"text": "hello"}], bridge=SimpleNamespace(send_and_wait=send), introspector=None
+        turns=[{"text": "hello"}],
+        bridge=SimpleNamespace(send_and_wait=send, hold_dispatch=lambda: True),
+        introspector=None,
     )
 
 

@@ -166,10 +166,11 @@ def test_the_bridge_marks_the_whole_turn_in_progress():
     """send_and_wait sets the flag for its whole duration and clears it after, exceptions included."""
     import threading
 
-    from maxim.simulation.bridge import SimulationBridge
+    from maxim.simulation.bridge import PauseGate, SimulationBridge
 
     bridge = object.__new__(SimulationBridge)
     bridge._turn_active = threading.Event()
+    bridge.pause_gate = PauseGate()  # send_and_wait waits out an operator pause first (#1262); never paused here
     during: list[bool] = []
 
     def body(*_a, **_k):
