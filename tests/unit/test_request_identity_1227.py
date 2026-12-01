@@ -606,3 +606,21 @@ def test_role_scope_rejects_a_string():
         with call_identity.role_scope("aut"):  # type: ignore[arg-type]
             pass
     assert call_identity._current_role_token.get() is None
+
+
+def test_the_delta_refuses_a_vanished_or_falling_identity():
+    """B0b reads per-identity counts from ``call_accounting.delta``: an identity that disappears or whose count falls
+    between the two snapshots makes the window untrustworthy, reported as a problem, never silently dropped."""
+    key = ("aut", "sim_aut")
+    base = {"entries": {}, "counts": {"started": 2}}
+    start = {1: {**base, "identities": {key: {"started": 2, "success": 2}}}}
+
+    window, problems = call_accounting.delta(start, {1: {**base, "identities": {}}})
+    assert any("vanished" in p and "sim_aut" in p for p in problems), problems
+
+    window, problems = call_accounting.delta(start, {1: {**base, "identities": {key: {"started": 2, "success": 1}}}})
+    assert any("fell" in p and "sim_aut" in p for p in problems), problems
+    assert key not in window[1]["identities"]
+
+    window, problems = call_accounting.delta(start, {1: {**base, "identities": {key: {"started": 3, "success": 2}}}})
+    assert not problems and window[1]["identities"] == {key: {"started": 1, "success": 0}}
