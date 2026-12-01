@@ -306,6 +306,15 @@ def classify(result: Result, baseline_tokens: int | None) -> str | None:
     return "complete"
 
 
+def probe_admitted(r: Result) -> bool:
+    """Whether the proxy admitted a probe: any HTTP answer but a 429 or an auth refusal (401/403 come before the
+    admission check; a 502/504 comes after it), or a client timeout while it queued behind held requests. A refused
+    or reset connection never reached admission."""
+    if r.status is not None:
+        return r.status not in (429, 401, 403)
+    return bool(r.error and r.error.startswith(("TimeoutError", "timeout")))
+
+
 def percentile(values: list[float], q: float) -> float | None:
     """Nearest-rank percentile (q in 0..100); None for no values."""
     if not values:
@@ -516,6 +525,7 @@ class Run:
             conn.close()
         probes = []
         admitted_after = None
+        probe_failed = False
         while time.monotonic() - dropped_at < self.plan.admission_wait_s and self.left() > 0:
             sent_s = round(time.monotonic() - dropped_at, 3)
             r = self.probe()
@@ -528,15 +538,18 @@ class Run:
                     "error": r.error,
                 }
             )
-            if r.status != 429:  # admitted: a 200, or a reply that timed out queued behind the held requests
+            if probe_admitted(r):
                 admitted_after = sent_s
+                break
+            if r.status != 429:  # refused before admission (401/403) or never reached the proxy
+                probe_failed = True
                 break
             time.sleep(0.5)
         return {
             "stopped_at_deadline": admitted_after is None and self.left() <= 0,
             "held_requests": [s for _, s in held],
             "one_more": {"status": one_more.status, "reason_429": one_more.reason_429},
-            "verdict": "saturated" if saturated else "not_saturated",
+            "verdict": "probe_failed" if probe_failed else ("saturated" if saturated else "not_saturated"),
             "admitted_after_s": admitted_after,
             "probes": probes,
             "caveat": "read admitted_after_s only when verdict is saturated; it is the send time of the first probe not "

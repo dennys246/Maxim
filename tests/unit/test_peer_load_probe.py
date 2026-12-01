@@ -456,6 +456,38 @@ def test_a_probe_that_times_out_queued_counts_as_admitted(server, monkeypatch) -
     assert adm["admitted_after_s"] is not None and adm["probes"][-1]["status"] is None
 
 
+@pytest.mark.parametrize(
+    ("kw", "admitted"),
+    [
+        ({"status": 200}, True),
+        ({"status": 502}, True),
+        ({"status": 429}, False),
+        ({"status": 401}, False),
+        ({"status": None, "error": "TimeoutError: timed out"}, True),
+        ({"status": None, "error": "ConnectionRefusedError: [Errno 61] Connection refused"}, False),
+    ],
+)
+def test_probe_admitted(kw: dict, admitted: bool) -> None:
+    assert plp.probe_admitted(plp.Result(mode="buffered", **kw)) is admitted
+
+
+def test_a_dead_proxy_after_the_drop_is_probe_failed_not_admitted(server, monkeypatch) -> None:
+    _, target = server(cap=2, tok_s=0.01)
+    run = plp.Run(target=target, plan=plp.Plan(admission_cap=2, disconnect_tokens=100, admission_wait_s=5))
+    real = run.probe
+    calls = []
+
+    def probe():
+        calls.append(1)
+        if len(calls) == 1:
+            return real()  # the one-more check, while the cap is full
+        return plp.Result(mode="buffered", error="ConnectionRefusedError: [Errno 61] Connection refused")
+
+    monkeypatch.setattr(run, "probe", probe)
+    adm = run.admission()
+    assert adm["verdict"] == "probe_failed" and adm["admitted_after_s"] is None
+
+
 def test_an_unattested_cap_is_not_recorded_as_attested(server, tmp_path: Path, no_config) -> None:
     _, target = server(proxy=True, tok_s=0.001)
     out = tmp_path / "r.json"
@@ -521,3 +553,32 @@ def test_a_dry_run_against_the_fake_writes_a_stamped_report(server, tmp_path: Pa
     assert [c["concurrency"] for c in report["load"]["cells"]] == [1, 2, 1, 2]
     assert not any(c["partial"] for c in report["load"]["cells"]) and report["stopped_at_deadline"] is False
     assert report["disconnect"]["admission"]["verdict"] in ("saturated", "not_saturated")
+
+
+def test_main_marks_a_deadline_inside_the_disconnect_phase_incomplete(server, tmp_path: Path, no_config, monkeypatch):
+    _, target = server(proxy=True, tok_s=0.001)
+    monkeypatch.setattr(
+        plp.Run,
+        "disconnect",
+        lambda self: {"stopped_at_deadline": True, "trials": [], "idle_probe_p50_s": None, "admission": None},
+    )
+    out = tmp_path / "r.json"
+    argv = [
+        "--url",
+        target.base,
+        "--no-auth",
+        "--allow-local",
+        "--out",
+        str(out),
+        "--levels",
+        "1",
+        "--rounds",
+        "1",
+        "--max-tokens",
+        "4",
+        "--pause-s",
+        "0.01",
+    ]
+    assert plp.main(argv) == 4
+    report = json.loads(out.read_text())
+    assert report["complete"] is False and report["stopped_at_deadline"] is True
