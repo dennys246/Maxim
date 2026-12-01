@@ -35,16 +35,24 @@ _PUBLIC, _INTERNAL, _PRIVATE, _SECRET = (
     DataSensitivity.SECRET,
 )
 
-# What each ``maxim_command`` command's result is (#1752). A follow-up and every log site know only the tool's name,
-# not the command it ran, so the tool is classified as its STRICTEST command (``_strictest``; owner decision
-# 2026-11-30: the stricter option): a new command added here at a stricter class raises the tool's class with it.
+# What each ``maxim_command`` command's result is (#1752): one entry per command ``MaximCommandTool._ALLOWED`` admits
+# (pinned by tests/unit/test_cloud_redaction_headers.py). A follow-up and every log site know only the tool's name, not
+# the command it ran, so the tool is classified as its STRICTEST command (``_strictest``). Owner decision 2026-12-01:
+# the ceiling is PRIVATE, not SECRET (SECRET is redacted under every policy, relaxed included, so a relaxed cloud lane
+# could not see a motion refusal, #1499 5.6); PRIVATE is redacted under strict and standard and never logged.
 MAXIM_COMMAND_SENSITIVITY: dict[str, DataSensitivity] = {
-    "request_shutdown": DataSensitivity.SECRET,
+    "request_shutdown": DataSensitivity.PRIVATE,
     "request_sleep": DataSensitivity.PRIVATE,
     "request_observe": DataSensitivity.INTERNAL,
     "goto_pose": DataSensitivity.PRIVATE,
-    "move": DataSensitivity.SECRET,
+    "move": DataSensitivity.PRIVATE,
     "look_at_image": DataSensitivity.PRIVATE,
+    "center_vision": DataSensitivity.PRIVATE,
+    "mark_trainable_moment": DataSensitivity.PRIVATE,
+    "move_antenna": DataSensitivity.PRIVATE,
+    "turn_around": DataSensitivity.PRIVATE,
+    "label_outcome": DataSensitivity.PRIVATE,
+    "update_interests": DataSensitivity.PRIVATE,
 }
 _SENSITIVITY_RANK = (_PUBLIC, _INTERNAL, _PRIVATE, _SECRET)
 

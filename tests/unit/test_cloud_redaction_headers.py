@@ -341,7 +341,7 @@ class TestRedactionBehaviorOnLiveFormat:
 
 def test_maxim_command_is_classified_as_its_strictest_command() -> None:
     """``MAXIM_COMMAND_SENSITIVITY`` is read: a follow-up and the log sites know only the tool's name, so the tool is
-    its strictest command's class (the stricter option), never the INTERNAL it was while the table sat unread."""
+    its strictest command's class, PRIVATE (owner 2026-12-01), never the INTERNAL it was while the table sat unread."""
     from maxim.utils.cloud_redaction import (
         MAXIM_COMMAND_SENSITIVITY,
         TOOL_SENSITIVITY,
@@ -350,8 +350,10 @@ def test_maxim_command_is_classified_as_its_strictest_command() -> None:
         tool_text_is_loggable,
     )
 
-    assert TOOL_SENSITIVITY["maxim_command"] == _strictest(MAXIM_COMMAND_SENSITIVITY.values()) == DataSensitivity.SECRET
-    assert tool_result_header("maxim_command") == "=== Tool Result (secret) ==="
+    assert (
+        TOOL_SENSITIVITY["maxim_command"] == _strictest(MAXIM_COMMAND_SENSITIVITY.values()) == DataSensitivity.PRIVATE
+    )
+    assert tool_result_header("maxim_command") == "=== Tool Result (private) ==="
     assert not tool_text_is_loggable("maxim_command")
     assert _strictest([]) == DataSensitivity.PRIVATE
     assert _strictest([DataSensitivity.INTERNAL, DataSensitivity.PUBLIC]) == DataSensitivity.INTERNAL
@@ -363,6 +365,9 @@ def test_maxim_command_result_is_redacted_under_strict() -> None:
     text = f"{tool_result_header('maxim_command')}\nshutdown requested by operator at desk 4\n\nRespond with ONLY a valid JSON object. No text before or after the JSON."
     sent = CloudRedactionFilter.from_config().redact("", text).user
     assert "desk 4" not in sent, sent
+    # PRIVATE, not SECRET: a relaxed cloud lane still sees the result (a motion refusal, #1499 5.6).
+    relaxed = CloudRedactionFilter.from_config(global_cfg={"policy": "relaxed"}).redact("", text).user
+    assert "desk 4" in relaxed, relaxed
 
 
 @pytest.mark.parametrize("name", ["sense_alice", "sense_goblin_7", "sense_"])
@@ -388,3 +393,19 @@ def test_the_foundational_section_holds_only_the_packaged_preamble(tmp_path, mon
     monkeypatch.setattr(llm_context, "_foundational_context_cache", None)
     text = _load_foundational_context()
     assert text and "WORKSPACE_FOUNDATIONAL_SENTINEL" not in text
+    # Not only the working directory: the section is exactly the packaged preamble, so no other source was added.
+    from importlib import resources
+
+    from maxim.agents.llm_context import extract_runtime_preamble
+
+    packaged = resources.files("maxim").joinpath("_data").joinpath("CONSTITUTION.md").read_text(encoding="utf-8")
+    assert text == extract_runtime_preamble(packaged)
+
+
+def test_every_maxim_command_is_classified() -> None:
+    """One entry per command the tool admits, so a new command is classified on purpose (the table is not a stale
+    copy whose only effect is its maximum)."""
+    from maxim.tools.reachy import MaximCommandTool
+    from maxim.utils.cloud_redaction import MAXIM_COMMAND_SENSITIVITY
+
+    assert set(MAXIM_COMMAND_SENSITIVITY) == set(MaximCommandTool._ALLOWED)
