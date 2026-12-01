@@ -109,6 +109,8 @@ def start_operator_input(
                     novelty=1.0,
                 )
                 display_status(f"New goal: {new_goal}")
+            else:
+                _emit("Usage: /new <goal>", "turn")
         elif line.lower() == "/status":
             _display_status_counts(bridge, display_status)
         elif line.lower() == "/report":

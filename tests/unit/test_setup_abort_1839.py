@@ -204,9 +204,28 @@ def test_a_second_ctrl_c_cuts_the_waits_and_keeps_the_releases(
     step = td.JOIN_AUT_THREAD if where == "in_the_aut_join" else td.TEAR_DOWN_SUB_SIMULATION
     original = td.STEP_FUNCTIONS[step]
 
+    class _InterruptOnce:
+        """The run's AUT thread, whose first join raises KeyboardInterrupt: the REAL join step records it on the
+        abort's ``_RunWait`` (#1866 PR 1a) instead of propagating it, and the ledger reads it after the join."""
+
+        def __init__(self, thread: Any) -> None:
+            self._thread, self._raised = thread, False
+            self.name = thread.name
+
+        def join(self, timeout: float | None = None) -> None:
+            if not self._raised:
+                self._raised = True
+                raise KeyboardInterrupt
+            self._thread.join(timeout)
+
+        def is_alive(self) -> bool:
+            return self._thread.is_alive()
+
     def interrupted(*a: Any, **k: Any) -> None:
-        if step == td.TEAR_DOWN_SUB_SIMULATION:
-            original(*a, **k)  # the step's work is done: the interrupt lands before the next step
+        if step == td.JOIN_AUT_THREAD:
+            original(_InterruptOnce(a[0]), *a[1:], **k)
+            return
+        original(*a, **k)  # the step's work is done: the interrupt lands before the next step
         raise KeyboardInterrupt
 
     monkeypatch.setitem(td.STEP_FUNCTIONS, step, interrupted)
@@ -242,7 +261,7 @@ def test_a_second_ctrl_c_cuts_the_waits_and_keeps_the_releases(
         seen["after_cleanup"] = _new_threads_alive(view.threads_before)
 
     before = _serving_registrations()
-    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_abort"):
+    with caplog.at_level(logging.WARNING):
         with pytest.raises(BoundaryRaise) as info:
             run_arm(
                 "narrator", tmp_path, extra_patches=((orch, "_narrator_tools_block", _raiser("P3")),), on_raise=on_raise
@@ -256,6 +275,9 @@ def test_a_second_ctrl_c_cuts_the_waits_and_keeps_the_releases(
     summary = next(r.getMessage() for r in caplog.records if "Simulation setup aborted" in r.getMessage())
     assert "stop_llm_worker" in summary.split("cut by an interrupt:")[1], summary
     assert f"an interrupt arrived during {step}" in caplog.text
+    assert f"interrupted during: {step}" in summary
+    if step == td.JOIN_AUT_THREAD:
+        assert "Interrupted while joining the run's threads" in caplog.text, "the real join did not record it"
 
 
 @pytest.mark.timeout(300)
@@ -339,6 +361,25 @@ def test_a_refusal_through_the_ledger_logs_warning_not_error(tmp_path: Path, cap
     finally:
         clear_stop_request()
     assert isinstance(info.value, StopStillPending)
+    records = [r for r in caplog.records if r.name == "maxim.simulation.sim_abort"]
+    summary = [r for r in records if "Simulation setup aborted" in r.getMessage()]
+    assert len(summary) == 1 and summary[0].levelno == logging.WARNING
+    assert not [r for r in records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.timeout(300)
+def test_a_model_build_refusal_is_summarised_at_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Round-1 SHOULD-FIX 2: ``LocalModelUnavailable`` from ``_build_run_llms`` is a typed setup refusal
+    (``SETUP_REFUSALS``), so the ledger's summary is a WARNING and it logs no ERROR."""
+    from maxim.models.language.types import LocalModelUnavailable
+    from maxim.simulation import orchestrator as orch
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise LocalModelUnavailable("orch-missing-model")
+
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        checked, info = _run_raising("narrator", tmp_path, ((orch, "_build_shared_router", refuse),))
+    assert isinstance(info.value, LocalModelUnavailable)
     records = [r for r in caplog.records if r.name == "maxim.simulation.sim_abort"]
     summary = [r for r in records if "Simulation setup aborted" in r.getMessage()]
     assert len(summary) == 1 and summary[0].levelno == logging.WARNING

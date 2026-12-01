@@ -146,6 +146,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     # writers' liveness the release reads, and end_run's split: the late-stop branch and the stop re-read.
     ("sim_teardown.py", "unattended_run"),
     ("sim_teardown.py", "unattended_ceiling"),
+    ("sim_teardown.py", "attended_run"),  # delta round 1: the handle's run is attended whatever it inherited
     ("sim_teardown.py", "_join_once"),
     ("sim_teardown.py", "_writers_alive"),
     ("sim_teardown.py", "_checked_run_wait"),
@@ -185,12 +186,6 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "stop_spinner"),
     ("sim_teardown.py", "shut_down_aut_instance"),
     ("sim_teardown.py", "release_start_provenance"),
-    # #1839 PR B (2026-11-30): the run's setup-abort ledger, the decorator around every call and what the run reads
-    # (new code, not moved text: what it releases are the sim_teardown.py steps above)
-    ("sim_abort.py", "_merge"),
-    ("sim_abort.py", "_armed_as"),
-    ("sim_abort.py", "current_setup_abort"),
-    ("sim_abort.py", "setup_abort_guarded"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -221,6 +216,19 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
     "stdin phase, its only caller (#1839 PR B)",
     ("sim_teardown.py", "_stop_by_operator"): "module level in orchestrator.py (the only setter of operator_stop, "
     "#1002), moved below it for the tail's join slice (#1866 PR 1a); the orchestrator imports it back",
+}
+
+# Top-level functions of an extraction module that are NEW support for the run, neither its moved code nor a moved
+# helper, with the reason. Like MOVED_MODULE_HELPERS they stay out of ``PARTS`` (so out of ``orchestrator_source()``):
+# a string pin on the run must not be satisfied by their text (round-1 review of #1839 PR B, architecture N1).
+NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
+    ("sim_abort.py", "_merge"): "#1839 PR B: builds ABORT_ORDER from the tail's table and the abort-only steps",
+    ("sim_abort.py", "summary_level"): "#1839 PR B: the setup-abort summary's log level",
+    ("sim_abort.py", "_describe"): "#1839 PR B: renders the original exception for the summary, never raising",
+    ("sim_abort.py", "_has_work"): "#1839 PR B: whether an aborted step had anything to release",
+    ("sim_abort.py", "_armed_as"): "#1839 PR B: walk_steps' resource lookup over the ledger's arms",
+    ("sim_abort.py", "current_setup_abort"): "#1839 PR B: the run's one read of its ledger (a ContextVar)",
+    ("sim_abort.py", "setup_abort_guarded"): "#1839 PR B: the decorator that runs start_simulation_mode under a ledger",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``

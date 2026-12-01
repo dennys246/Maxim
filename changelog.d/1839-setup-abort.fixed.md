@@ -4,4 +4,5 @@
   subscriber, and its serving registration, which stamped every later sim in a long-lived process `concurrent_sims`.
   Each resource is now registered as it is started, and a failed setup releases them in the run's own teardown
   order, then re-raises the original error unchanged. A pending stop bounds every wait, and a second Ctrl+C cuts the
-  waits but not the releases. One log line names what was released: WARNING for a typed refusal, ERROR otherwise.
+  waits but not the releases. One log line names what was released: WARNING for a typed
+  refusal, a Ctrl+C or a clean exit, ERROR otherwise.

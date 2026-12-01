@@ -368,6 +368,12 @@ TEARDOWN_STEPS: tuple[str, ...] = (
 # The waits (bounded under a stop), then the releases (the AUT-live ones skipped while the AUT may still run).
 _WAIT_STEPS = TEARDOWN_STEPS[: TEARDOWN_STEPS.index(STOP_PLAN_THREADS) + 1]
 _RELEASE_STEPS = TEARDOWN_STEPS[len(_WAIT_STEPS) :]
+# The release steps that act on the AUT's live state, in table order: while a registry writer may still run, each
+# skips itself and logs it (``aut_running``). The setup-abort ledger (#1839 PR B) routes by it; #1866 PR 3's deferred
+# walk replaces that routing (docs/plans/lease_restore_live_aut_approach.md, ``AUT_LIVE_STEPS``).
+AUT_LIVE_STEPS: tuple[str, ...] = tuple(
+    s for s in TEARDOWN_STEPS if s in {RESTORE_ADOPTED_LEASE, UNSUBSCRIBE_DN_PAIN_BRIDGE, END_IMAGINATION_SESSION}
+)
 
 
 def join_stdin_reader(stdin_thread: Any, *, bound: Deadline | None, aut_running: bool) -> None:

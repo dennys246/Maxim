@@ -136,6 +136,28 @@ def test_every_step_function_is_in_the_abort_order_once_and_the_abort_only_steps
         assert all(params[k].kind is inspect.Parameter.KEYWORD_ONLY for k in ("bound", "aut_running")), step
 
 
+def test_the_aut_live_steps_are_the_tails_in_table_order() -> None:
+    """``sim_teardown.AUT_LIVE_STEPS`` (the name #1866 PR 3's deferred walk uses) is derived from the table; the
+    ledger routes by it and keeps no copy."""
+    assert td.AUT_LIVE_STEPS == (td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.END_IMAGINATION_SESSION)
+    assert set(td.AUT_LIVE_STEPS) <= set(td._RELEASE_STEPS)
+    assert list(td.AUT_LIVE_STEPS) == [s for s in td.TEARDOWN_STEPS if s in td.AUT_LIVE_STEPS]
+    assert not hasattr(sim_abort, "_AUT_LIVE_STEPS")
+
+
+def test_a_throwaway_aut_does_not_list_the_adopted_agent_steps_as_released(
+    steps: list, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Round-1 NIT: the summary lists a step only when it had something to release (``_adopted`` None: nothing)."""
+    ledger = sim_abort.SetupAbort()
+    ledger.arm(td.UNSUBSCRIBE_DN_PAIN_BRIDGE, None, "dn", "bus")
+    ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        ledger.abort(RuntimeError("x"))
+    assert _performed(steps) == [td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.CLEANUP_SANDBOX]  # still walked, as on the tail
+    assert "released cleanup_sandbox;" in caplog.text
+
+
 def test_the_ledgers_wait_set_is_the_waits_before_the_releases() -> None:
     """The waits a second Ctrl+C cuts: every step before the plan writers' stop, plus the AUT instance's shutdown."""
     order = sim_abort.ABORT_ORDER
@@ -221,9 +243,12 @@ def test_signal_run_stop_is_the_tails_stop_signal(monkeypatch: pytest.MonkeyPatc
 # ── The stop bound and the AUT-live skip ───────────────────────────────────────────────────────────────────────────
 
 
-def test_under_a_pending_stop_every_step_gets_the_tails_share_of_its_deadline(steps: list) -> None:
+def test_under_a_pending_stop_every_wait_gets_the_tails_share_of_its_deadline(steps: list) -> None:
+    """The waits get the run wait's bound (the share of the stop, fixed once by ``_RunWait``); a release gets none,
+    as on the normal path."""
     ledger = sim_abort.SetupAbort()
     ledger.arm(td.JOIN_STDIN_READER, "reader")
+    ledger.arm(td.STOP_LLM_WORKER, "worker")
     ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
     deadline = Deadline.after(10.0)
     request_stop("test", deadline)
@@ -231,10 +256,11 @@ def test_under_a_pending_stop_every_step_gets_the_tails_share_of_its_deadline(st
         ledger.abort(RuntimeError("x"))
     finally:
         clear_stop_request()
-    bounds = [k["bound"] for _, _, k in steps]
-    assert len(bounds) == 2 and all(isinstance(b, Deadline) for b in bounds)
-    assert bounds[0] is bounds[1], "current_stop() is read once"
-    assert bounds[0].remaining() <= deadline.share(td._SIM_TAIL_SHARE).remaining() + 0.01
+    bounds = {s: k["bound"] for s, _, k in steps}
+    reader, worker = bounds[td.JOIN_STDIN_READER], bounds[td.STOP_LLM_WORKER]
+    assert isinstance(reader, Deadline) and reader is worker, "one bound, fixed by the first stop seen"
+    assert reader.remaining() <= deadline.share(td._SIM_TAIL_SHARE).remaining() + 0.01
+    assert bounds[td.CLEANUP_SANDBOX] is None
 
 
 class _Thread:
@@ -326,7 +352,8 @@ def test_a_second_interrupt_in_the_aut_join_cuts_the_waits_skips_the_aut_live_st
         assert by_step[step]["aut_running"] is True, f"{step}: a cut join counts as an AUT still running (D1-E3)"
     assert "an interrupt arrived during join_aut_thread" in caplog.text
     summary = next(r for r in caplog.records if "Simulation setup aborted" in r.getMessage()).getMessage()
-    assert "cut by an interrupt: join_aut_thread, join_dm_thread, tear_down_sub_simulation" in summary
+    assert "waits cut by an interrupt: join_dm_thread, tear_down_sub_simulation" in summary
+    assert "interrupted during: join_aut_thread" in summary
 
 
 def test_a_second_interrupt_between_the_waits_cuts_only_the_later_waits(
@@ -379,7 +406,7 @@ def test_a_faulting_stop_stage_is_logged_and_the_steps_still_run(
     with caplog.at_level(logging.DEBUG):
         ledger.abort(RuntimeError("x"))
     assert _performed(steps) == [td.JOIN_STDIN_READER]
-    assert "sim_abort.py:SetupAbort.abort:stop_stage" in caplog.text
+    assert "the stop stage failed" in caplog.text
 
 
 def test_a_faulting_step_is_logged_and_the_rest_still_run(
@@ -403,14 +430,22 @@ def test_a_faulting_step_is_logged_and_the_rest_still_run(
 
 
 def _refusals() -> list[BaseException]:
-    from maxim.exceptions import RUN_REFUSALS, StopStillPending
+    """One instance of every class in ``SETUP_REFUSALS``, each built explicitly (a class whose constructor changes
+    fails here, never drops out of the test)."""
+    from maxim._offline import OfflineRefusal
+    from maxim.exceptions import LeaderRefusal, LLMRoutingConfigInvalid, StopStillPending, UserProfilesInvalid
+    from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 
-    found: list[BaseException] = [StopStillPending("test", refused="simulation")]
-    for cls in RUN_REFUSALS:
-        try:
-            found.append(cls("refused"))  # type: ignore[call-arg]
-        except TypeError:
-            continue
+    found: list[BaseException] = [
+        LeaderRefusal("refused"),
+        OfflineRefusal("refused"),
+        UserProfilesInvalid("invalid"),
+        LLMRoutingConfigInvalid("invalid"),
+        StopStillPending("test", refused="simulation"),
+        LocalModelUnavailable("some-model"),
+        AutRouterUnavailable("some-aut-model", reason="refused"),
+    ]
+    assert {type(e) for e in found} == set(sim_abort.SETUP_REFUSALS), "a refusal class is not built here"
     return found
 
 
@@ -427,7 +462,7 @@ def test_a_typed_refusal_is_summarised_at_warning(
     assert type(original).__name__ in summary.getMessage()
 
 
-@pytest.mark.parametrize("original", [RuntimeError("boom"), KeyboardInterrupt(), None], ids=repr)
+@pytest.mark.parametrize("original", [RuntimeError("boom"), SystemExit(2), None], ids=repr)
 def test_anything_else_is_summarised_at_error(
     steps: list, caplog: pytest.LogCaptureFixture, original: BaseException | None
 ) -> None:
@@ -438,6 +473,131 @@ def test_anything_else_is_summarised_at_error(
     (summary,) = [r for r in caplog.records if "Simulation setup aborted" in r.getMessage()]
     assert summary.levelno == logging.ERROR
     assert "released release_start_provenance" in summary.getMessage()
+
+
+@pytest.mark.parametrize("original", [KeyboardInterrupt(), SystemExit(0), SystemExit(None)], ids=repr)
+def test_a_ctrl_c_or_a_clean_exit_is_summarised_at_warning(
+    steps: list, caplog: pytest.LogCaptureFixture, original: BaseException
+) -> None:
+    ledger = sim_abort.SetupAbort()
+    ledger.arm(td.RELEASE_START_PROVENANCE, "start")
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        ledger.abort(original)
+    (summary,) = [r for r in caplog.records if "Simulation setup aborted" in r.getMessage()]
+    assert summary.levelno == logging.WARNING
+
+
+def test_an_unprintable_original_is_summarised_by_its_type(steps: list, caplog: pytest.LogCaptureFixture) -> None:
+    class Unprintable(RuntimeError):
+        def __str__(self) -> str:
+            raise ValueError("no")
+
+    ledger = sim_abort.SetupAbort()
+    ledger.arm(td.RELEASE_START_PROVENANCE, "start")
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        ledger.abort(Unprintable())
+    assert "Unprintable (its message could not be rendered)" in caplog.text
+
+
+def test_an_interrupt_during_the_summary_still_releases_the_rest(
+    steps: list, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """SHOULD-FIX 1's real gap: an interrupt outside any step (the summary line) never escapes ``abort()``, and the
+    two releases after it still run; the decorator then re-raises the original."""
+
+    def interrupt(*a: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sim_abort.SetupAbort, "_summary", staticmethod(interrupt))
+
+    @sim_abort.setup_abort_guarded
+    def run() -> None:
+        ledger = sim_abort.current_setup_abort()
+        ledger.arm(td.STOP_SIM_LOGGING)
+        ledger.arm(td.RELEASE_START_PROVENANCE, "start")
+        raise RuntimeError("setup broke")
+
+    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_abort"):
+        with pytest.raises(RuntimeError, match="setup broke"):
+            run()
+    assert _performed(steps) == [td.STOP_SIM_LOGGING, td.RELEASE_START_PROVENANCE]
+    assert "an interrupt arrived during the summary" in caplog.text
+
+
+def test_a_wrong_arm_is_logged_at_error_and_the_walk_goes_on(
+    steps: list, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``walk_steps`` re-raises ``TeardownArmError``; ``abort()`` must not (it names the arm and finishes)."""
+
+    def wrong(*a: Any, **k: Any) -> None:
+        raise td.TeardownArmError("a join step's run_wait must be the walk's _RunWait")
+
+    monkeypatch.setitem(td.STEP_FUNCTIONS, td.CLEANUP_SANDBOX, wrong)
+    ledger = sim_abort.SetupAbort()
+    ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
+    ledger.arm(td.RELEASE_START_PROVENANCE, "start")
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        ledger.abort(RuntimeError("x"))
+    assert _performed(steps) == [td.RELEASE_START_PROVENANCE]
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("cleanup_sandbox was armed wrong" in m for m in errors)
+    assert "not released (a fault or a wrong arm): cleanup_sandbox" in caplog.text
+
+
+def test_arm_checks_the_step_functions_arity() -> None:
+    """Round-1 SHOULD-FIX 7 / wire N-a: a wrong-length arm fails at the arm site, not as a swallowed TypeError."""
+    ledger = sim_abort.SetupAbort()
+    with pytest.raises(td.TeardownArmError, match="restore_adopted_lease"):
+        ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry")
+    with pytest.raises(td.TeardownArmError):
+        ledger.arm(td.JOIN_AUT_THREAD, threading.Thread(target=lambda: None), None)  # not through arm_aut_thread
+    ledger.arm_aut_thread(threading.Thread(target=lambda: None), None)
+    ledger.arm_dm_thread(threading.Thread(target=lambda: None), [])
+
+
+def test_the_real_aut_join_records_an_interrupt_and_the_ledger_cuts_the_waits_after_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The REAL ``join_aut_thread`` over a thread whose ``join`` raises KeyboardInterrupt (#1866 PR 1a: a join slice
+    never propagates it). The ledger reads ``_RunWait.interrupted`` after the join: the waits after it are cut, the
+    AUT-live steps skip themselves, the releases still run, and nothing escapes ``abort()``."""
+    import maxim.simulation.sim_logger as sim_logger
+
+    monkeypatch.setattr(sim_logger, "display_status", lambda *a, **k: None)
+
+    class InterruptingThread:
+        name = "sim.aut"
+
+        def __init__(self) -> None:
+            self.joins = 0
+
+        def join(self, timeout: float | None = None) -> None:
+            self.joins += 1
+            if self.joins == 1:
+                raise KeyboardInterrupt
+
+        def is_alive(self) -> bool:
+            return False
+
+    calls: list[tuple[str, dict]] = []
+    for step in (td.STOP_LLM_WORKER, td.RESTORE_ADOPTED_LEASE, td.CLEANUP_SANDBOX, td.RELEASE_START_PROVENANCE):
+        monkeypatch.setitem(td.STEP_FUNCTIONS, step, lambda *a, _s=step, **k: calls.append((_s, k)))
+    ledger = sim_abort.SetupAbort()
+    thread = InterruptingThread()
+    ledger.arm_aut_thread(thread, None)
+    ledger.arm(td.STOP_LLM_WORKER, "worker")
+    ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry", "id")
+    ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
+    ledger.arm(td.RELEASE_START_PROVENANCE, "start")
+    with caplog.at_level(logging.WARNING):
+        ledger.abort(RuntimeError("setup broke"))
+    assert thread.joins >= 2, "the real join goes on after the interrupt, within its bound"
+    performed = [s for s, _ in calls]
+    assert performed == [td.RESTORE_ADOPTED_LEASE, td.CLEANUP_SANDBOX, td.RELEASE_START_PROVENANCE]
+    assert dict(calls)[td.RESTORE_ADOPTED_LEASE]["aut_running"] is True
+    assert "Interrupted while joining the run's threads" in caplog.text
+    summary = next(r.getMessage() for r in caplog.records if "Simulation setup aborted" in r.getMessage())
+    assert "waits cut by an interrupt: stop_llm_worker" in summary and "interrupted during: join_aut_thread" in summary
 
 
 def test_the_summary_goes_out_before_sim_logging_stops(
@@ -619,12 +779,29 @@ def test_the_abort_only_step_functions_release_what_they_name(monkeypatch: pytes
 
 
 def _setup_functions() -> list[tuple[str, ast.FunctionDef]]:
-    """The run and every builder it hands its ledger to (strict rule (d): ``setup_abort=setup_abort``)."""
-    from tests.unit._orchestrator_source import SIMULATION
+    """The run and every builder it hands its ledger to, DERIVED (round-1 SHOULD-FIX 3): ``start_simulation_mode``
+    and every ``_orchestrator_source.PARTS`` function that takes a ``setup_abort`` keyword (strict rule (d):
+    ``setup_abort=setup_abort``), so a later slice's builder joins the census by its signature, not by a hand list."""
+    from tests.unit._orchestrator_source import PARTS, SIMULATION
 
-    found = [("start_simulation_mode", _function(SIMULATION / "orchestrator.py", "start_simulation_mode"))]
-    found.append(("start_operator_input", _function(SIMULATION / "operator_input.py", "start_operator_input")))
+    found = []
+    for file, name in PARTS:
+        fn = _function(SIMULATION / file, name)
+        if name == "start_simulation_mode" or "setup_abort" in {a.arg for a in fn.args.kwonlyargs}:
+            found.append((name, fn))
+    assert found[0][0] == "start_simulation_mode"
     return found
+
+
+def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
+    """Each ``setup_abort=setup_abort`` keyword the run passes names a builder the census reads."""
+    (_, run), *builders = _setup_functions()
+    handed = {
+        ast.unparse(n.func)
+        for n in ast.walk(run)
+        if isinstance(n, ast.Call) and any(k.arg == "setup_abort" for k in n.keywords)
+    }
+    assert handed == {name for name, _ in builders} == {"start_operator_input"}
 
 
 def _is_ledger_call(node: ast.AST, method: str) -> bool:

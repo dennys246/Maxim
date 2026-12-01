@@ -900,9 +900,9 @@ class _GlobalState:
             dict(SL._sensor_last_logged),
         )
         # Sim logging (on, its open JSONL file, the in-memory records). A completed run's teardown turns it off, and
-        # since #1839 PR B so does a run that RAISES in setup (the setup-abort ledger's STOP_SIM_LOGGING). A run that
-        # leaves it on fails restore (ASSERTED, as TOOL_DESCRIPTIONS is), after restore has closed what the run
-        # opened, so the failure does not cascade into later tests.
+        # since #1839 PR B so does a run that RAISES in setup (the setup-abort ledger's STOP_SIM_LOGGING). Restore
+        # ASSERTS it is off after the run (as TOOL_DESCRIPTIONS is asserted), not merely as it was at the snapshot,
+        # after closing what the run opened, so the failure does not cascade into later tests.
         self.sim_logging = (SL._sim_active, SL._log_file, SL._log_records, len(SL._log_records))
         self.json_stats = (json_parser._json_first_try, json_parser._json_total, json_parser._json_repaired)
         self.shutdown = cancellation.is_shutdown_requested()
@@ -940,7 +940,7 @@ class _GlobalState:
         SL._sensor_last_logged.clear()
         SL._sensor_last_logged.update(sensors)
         active, log_file, records, n_records = self.sim_logging
-        logging_left_on = SL._log_file is not log_file or SL._sim_active != active
+        logging_left_on = SL._sim_active or SL._log_file is not None  # every run's end, or its abort, turns it off
         if SL._log_file is not log_file:
             SL.disable_sim_logging()  # closes the run's file (a no-op once its teardown already did)
             SL._log_file = log_file

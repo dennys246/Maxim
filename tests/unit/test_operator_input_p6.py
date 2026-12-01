@@ -18,8 +18,7 @@ start can be ordered against the reader's).
 
 Changed after the move (#1839 PR B, its own commit): ``/new`` and ``/display`` with no argument used to miss the
 ``"/new "``/``"/display "`` prefixes (the line is stripped before the match) and go out to the narrator as free text
-(``USER GUIDANCE: /new``). They now reach their own branches: ``/new`` alone hands the narrator no goal, and
-``/display`` alone shows its usage.
+(``USER GUIDANCE: /new``). They now reach their own branches, and each shows its usage.
 """
 
 from __future__ import annotations
@@ -368,11 +367,12 @@ def test_new_with_a_goal_hands_the_narrator_the_new_goal(plain: Any) -> None:
 
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize("line", ["/new", "/new   ", "/NEW"])
-def test_new_without_a_goal_hands_the_narrator_nothing(plain: Any, line: str) -> None:
+def test_new_without_a_goal_shows_the_usage(plain: Any, line: str) -> None:
     """Before #1839 PR B's fix this went out as ``USER GUIDANCE: /new`` (the stripped line missed ``"/new "``)."""
     assert plain(line) is False
     assert plain.injects == []
     assert plain.rec["statuses"] == []
+    assert plain.emits == [("Usage: /new <goal>", "turn")]
 
 
 @pytest.mark.timeout(180)

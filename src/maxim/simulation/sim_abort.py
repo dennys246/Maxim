@@ -14,13 +14,15 @@ which the run reads once (:func:`current_setup_abort`):
   (``sim_teardown.walk_steps``, which isolates each step's fault), then re-raises the original exception with a bare
   ``raise``, so its ``__cause__`` and ``__context__`` survive.
 
-The abort first runs the stop stage (``sim_teardown.signal_run_stop``) once its parts exist, and never waits there. It
-reads ``current_stop()`` once: under a pending process stop every wait gets the tail's share of the stop's deadline.
-It does what the normal path does while the AUT may still run (its bounded join expired, or an interrupt cut it): the
-steps that act on the AUT's live state skip and log themselves. A second Ctrl+C during the abort cuts the remaining
-waits; the releases that do not wait still run. One summary line names the original exception and what ran, was
-skipped or was cut, just before sim logging stops so it lands in the run's JSONL: WARNING for a typed refusal
-(``RUN_REFUSALS``, ``StopStillPending``), ERROR for anything else.
+The abort first runs the stop stage (``sim_teardown.signal_run_stop``) once its parts exist, and never waits there.
+Its joins share ONE ``sim_teardown._RunWait`` (#1866 PR 1a), which re-reads ``current_stop()`` per wait step: under a
+pending process stop every wait gets the tail's share of the stop's deadline, computed in that one place. It does
+what the normal path does while a registry writer (the AUT or DM thread) may still run: the steps that act on the
+AUT's live state skip and log themselves. A second Ctrl+C during the abort (in a join, recorded on the ``_RunWait``;
+anywhere else, caught) cuts the remaining waits; the releases that do not wait still run. One summary line names the
+original exception and what ran, was skipped, was cut or failed, just before sim logging stops so it lands in the
+run's JSONL: WARNING for a typed setup refusal (:data:`SETUP_REFUSALS`), a Ctrl+C or a clean ``SystemExit``, ERROR
+otherwise.
 
 Everything here is in-process only, never persisted or sent.
 """
@@ -29,18 +31,26 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import inspect
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
+from maxim.exceptions import EXPECTED_RUN_STOPS
+from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 from maxim.simulation import sim_teardown as td
-from maxim.utils.cancellation import current_stop
-from maxim.utils.deadline import Deadline
 from maxim.utils.logging import log_swallowed_exception
 
 logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+# The typed refusals a run's setup raises, summarised at WARNING (round-1 SHOULD-FIX 2): the run stops a caller
+# expects (``EXPECTED_RUN_STOPS``: the security and config refusals, a pending stop) and the two model-build refusals
+# ``_build_run_llms`` raises. The ONE setup-refusal set: ``orchestrator._build_run_llms`` releases on exactly these.
+# Not ``EXPECTED_RUN_STOPS`` widened: the CLI's campaign branch reads that one.
+SETUP_REFUSALS: tuple[type[BaseException], ...] = (*EXPECTED_RUN_STOPS, LocalModelUnavailable, AutRouterUnavailable)
 
 # The steps only an abort walks, each as (step, the step it runs after (None: first), its normal-path counterpart: what
 # releases it when the run reaches its tail). Order as data (D2-A-N1); test_sim_abort.py asserts each counterpart.
@@ -67,7 +77,7 @@ ABORT_ORDER: tuple[str, ...] = _merge(td.TEARDOWN_STEPS, ABORT_ONLY_STEPS)
 
 # The steps that wait (the joins, the worker stops, the plan writers' drain, the instance shutdowns): a second
 # interrupt cuts them, never the rest. Named here, not read from the tail's own split: the ledger depends only on
-# walk_steps and STEP_FUNCTIONS (test_sim_abort.py checks this set against the step table).
+# walk_steps, STEP_FUNCTIONS and _RunWait (test_sim_abort.py checks this set against the step table).
 _WAIT_STEPS = frozenset(
     {
         td.JOIN_STDIN_READER,
@@ -80,8 +90,19 @@ _WAIT_STEPS = frozenset(
         td.STOP_PLAN_THREADS,
     }
 )
-# The steps that act on the AUT's live state: they skip themselves (and log it) while the AUT may still run.
-_AUT_LIVE_STEPS = frozenset({td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.END_IMAGINATION_SESSION})
+# The two thread joins, which take the walk's ``_RunWait`` (#1866 PR 1a): armed with this placeholder in its place,
+# filled in by :meth:`SetupAbort.abort` with the ONE ``_RunWait`` it builds for its walk.
+_JOIN_STEPS = frozenset({td.JOIN_AUT_THREAD, td.JOIN_DM_THREAD})
+
+
+class _RunWaitSlot:
+    """The placeholder a join tuple is armed with; never passed to a step."""
+
+    def __repr__(self) -> str:
+        return "<the abort's _RunWait>"
+
+
+_RUN_WAIT = _RunWaitSlot()
 
 _CURRENT: contextvars.ContextVar[SetupAbort | None] = contextvars.ContextVar("maxim_setup_abort", default=None)
 
@@ -91,12 +112,25 @@ class SetupAbortNotHandedOff(RuntimeError):
     The ledger released everything first. A code defect, never a refusal: it is not in ``RUN_REFUSALS``."""
 
 
+@dataclass
+class _Walk:
+    """What one abort's walk did, for its summary line. In-process only."""
+
+    ran: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)  # an AUT-live step, skipped (and logged) by the step itself
+    cut: list[str] = field(default_factory=list)  # a wait not run after an interrupt
+    interrupted_in: list[str] = field(default_factory=list)  # where an interrupt arrived
+    faults: list[str] = field(default_factory=list)  # a wrong arm, or a fault outside a step
+    interrupted: bool = False
+
+
 class SetupAbort:
     """The ledger of one run's setup, built by :func:`setup_abort_guarded`. In-process only."""
 
     def __init__(self) -> None:
         self._armed: dict[str, list[tuple[Any, ...]]] = {}
         self._stop_parts: tuple[Any, Any, Any] | None = None
+        self._adopted = False
         self._handed_off = False
 
     @property
@@ -109,21 +143,32 @@ class SetupAbort:
 
     def arm(self, step: str, *resource: Any) -> None:
         """Record ``resource`` (the step function's positional arguments, bound now) for ``step``. A step may hold
-        several resources, released in the order they were armed."""
+        several resources, released in the order they were armed. The arity is checked here (a wrong-length tuple
+        would otherwise raise a plain ``TypeError`` in the walk, which ``walk_steps`` logs as a release fault and walks
+        past): :class:`~maxim.simulation.sim_teardown.TeardownArmError`. The joins go through :meth:`arm_aut_thread`
+        and :meth:`arm_dm_thread`."""
         self._refuse_after_handoff(f"arm({step!r})")
         if step not in ABORT_ORDER:
             raise ValueError(f"unknown teardown step {step!r}")
+        if step in _JOIN_STEPS and (not resource or resource[-1] is not _RUN_WAIT):
+            raise td.TeardownArmError(f"{step} is armed through arm_aut_thread/arm_dm_thread, which carry the run wait")
+        try:
+            inspect.signature(td.STEP_FUNCTIONS[step]).bind(*resource, bound=None, aut_running=False)
+        except TypeError as e:
+            raise td.TeardownArmError(f"setup_abort.arm({step!r}) with {len(resource)} resource(s): {e}") from e
         self._armed.setdefault(step, []).append(resource)
 
-    # The two thread joins' resource tuples, built in ONE place: the tail's join steps take more than the thread, and
-    # their shape is the tail's to change (#1866 PR 1a re-shapes both), so an arm site names only what it holds.
+    # The two thread joins' resource tuples, built in ONE place: their shape is the tail's (#1866 PR 1a), and the
+    # ``_RunWait`` they take exists only once an abort walks them.
     def arm_aut_thread(self, aut_thread: Any, adopted: Any) -> None:
-        """Arm ``JOIN_AUT_THREAD`` for the started AUT thread (``join_aut_thread(aut_thread, adopted)``)."""
-        self.arm(td.JOIN_AUT_THREAD, aut_thread, adopted)
+        """Arm ``JOIN_AUT_THREAD`` for the started AUT thread; ``adopted`` (the run's adopted agent, or None) decides
+        whether the abort's ``_RunWait`` may apply the unattended ceiling."""
+        self._adopted = adopted is not None
+        self.arm(td.JOIN_AUT_THREAD, aut_thread, _RUN_WAIT)
 
     def arm_dm_thread(self, dm_thread: Any, dm_error: Any) -> None:
-        """Arm ``JOIN_DM_THREAD`` for the started DM thread (``join_dm_thread(dm_thread, dm_error)``)."""
-        self.arm(td.JOIN_DM_THREAD, dm_thread, dm_error)
+        """Arm ``JOIN_DM_THREAD`` for the started DM thread."""
+        self.arm(td.JOIN_DM_THREAD, dm_thread, dm_error, _RUN_WAIT)
 
     def arm_stop(self, stop_event: Any, bridge: Any, orchestrator_source: Any) -> None:
         """Arm the stop stage: once these exist, an abort signals them before any step."""
@@ -137,72 +182,129 @@ class SetupAbort:
         self._handed_off = True
 
     def abort(self, original: BaseException | None) -> None:
-        """Release what was armed, in :data:`ABORT_ORDER`. Never raises: a step's fault is logged by the walk, and a
-        ``KeyboardInterrupt`` cuts the remaining waits (logged) while the releases that do not wait still run."""
-        stop = current_stop()
-        bound: Deadline | None = stop.deadline.share(td._SIM_TAIL_SHARE) if stop is not None else None
-        ran: list[str] = []
-        skipped: list[str] = []
-        cut: list[str] = []
-        interrupted = False
-        if self._stop_parts is not None:
-            try:
-                td.signal_run_stop(*self._stop_parts)
-            except KeyboardInterrupt:
-                interrupted = self._interrupted("the stop stage")
-            except Exception:
-                log_swallowed_exception(site="sim_abort.py:SetupAbort.abort:stop_stage")
-        aut_running = False
+        """Release what was armed, in :data:`ABORT_ORDER`. NEVER raises (round-1 SHOULD-FIX 1): every stage of the
+        walk (the run wait, the stop stage, each step, the summary) is guarded on its own. A ``KeyboardInterrupt``
+        marks the walk interrupted (the remaining waits are cut; the releases that do not wait still run), a wrong arm
+        (``TeardownArmError``, which ``walk_steps`` re-raises) is logged at ERROR naming the step, and any other fault
+        is logged; the walk goes on either way.
+
+        The joins share ONE ``_RunWait`` (#1866 PR 1a), built here with no events: an interrupt in a join slice is
+        recorded on it (``interrupted``) and the join goes on within its abnormal-exit bound, never propagated; so is
+        the unattended ceiling (``ceiling_hit``). The ledger reads both after each join: either makes the walk
+        interrupted, and counts as an AUT that may still run. It passes ``bound=wait.current()`` to each wait step
+        (the tail's share of a stop, re-read per step, exactly as the tail's own wait walk does) and no bound to a release.
+        The decorator re-raises the original exception after this returns."""
+        walk = _Walk()
+        wait: Any = None
+        try:
+            wait = td._RunWait(None, adopted=self._adopted)
+        except BaseException as e:
+            self._fault(walk, "the run wait", e)
+        parts = self._stop_parts
+        if parts is not None:
+            self._guarded(walk, "the stop stage", lambda: td.signal_run_stop(*parts))
         for step in ABORT_ORDER:
             resources = self._armed.get(step)
             if not resources:
                 continue
             if step == td.STOP_SIM_LOGGING:
-                self._summary(original, ran, skipped, cut, interrupted)
-            try:
-                if interrupted and step in _WAIT_STEPS:
-                    cut.append(step)
-                elif aut_running and step in _AUT_LIVE_STEPS:
-                    td.walk_steps((step,), _armed_as(resources), bound=bound, aut_running=True)
-                    skipped.append(step)
-                else:
-                    td.walk_steps((step,), _armed_as(resources), bound=bound, aut_running=False)
-                    ran.append(step)
-            except KeyboardInterrupt:
-                interrupted = self._interrupted(step)
-                cut.append(step)
-            if step == td.JOIN_AUT_THREAD:
-                # The AUT may still run: its bounded join expired, or an interrupt cut the join (D1-E3).
-                aut_running = step in cut or any(t is not None and t.is_alive() for t, *_ in resources)
+                self._guarded(walk, "the summary", lambda: self._summary(original, walk))
+            self._guarded(walk, step, lambda: self._release(step, resources, wait, walk))
         if td.STOP_SIM_LOGGING not in self._armed:
-            self._summary(original, ran, skipped, cut, interrupted)
+            self._guarded(walk, "the summary", lambda: self._summary(original, walk))
+
+    def _release(self, step: str, resources: list[tuple[Any, ...]], wait: Any, walk: _Walk) -> None:
+        if walk.interrupted and step in _WAIT_STEPS:
+            walk.cut.append(step)
+            return
+        live = step in td.AUT_LIVE_STEPS and self._aut_may_run(walk, wait)
+        filled = [tuple(wait if r is _RUN_WAIT else r for r in resource) for resource in resources]
+        bound = wait.current() if wait is not None and step in _WAIT_STEPS else None
+        td.walk_steps((step,), _armed_as(filled), bound=bound, aut_running=live)
+        if _has_work(resources):
+            (walk.skipped if live else walk.ran).append(step)
+        if step in _JOIN_STEPS and wait is not None and (wait.interrupted or wait.ceiling_hit) and not walk.interrupted:
+            walk.interrupted = True
+            walk.interrupted_in.append(step)
+            self._interrupted("the ceiling at " + step if wait.ceiling_hit and not wait.interrupted else step)
+
+    def _aut_may_run(self, walk: _Walk, wait: Any) -> bool:
+        """Whether a registry writer of the run (its AUT thread, its DM thread; #1866 F4) may still run: a join cut,
+        interrupted or ended at the ceiling, or a writer thread still alive."""
+        if any(step in walk.cut or step in walk.interrupted_in for step in _JOIN_STEPS):
+            return True
+        if wait is not None and (wait.interrupted or wait.ceiling_hit):
+            return True
+        writers = [resource[0] for step in _JOIN_STEPS for resource in self._armed.get(step, [])]
+        return any(t is not None and t.is_alive() for t in writers)
+
+    def _guarded(self, walk: _Walk, where: str, stage: Callable[[], None]) -> None:
+        try:
+            stage()
+        except KeyboardInterrupt:
+            walk.interrupted = True
+            walk.interrupted_in.append(where)
+            self._interrupted(where)
+        except BaseException as e:
+            self._fault(walk, where, e)
 
     @staticmethod
-    def _interrupted(where: str) -> bool:
+    def _fault(walk: _Walk, where: str, e: BaseException) -> None:
+        walk.faults.append(where)
+        if isinstance(e, td.TeardownArmError):
+            logger.error("Simulation setup abort: %s was armed wrong, so it was not released: %s", where, e)
+        else:
+            logger.error("Simulation setup abort: %s failed (%s); the walk goes on", where, _describe(e), exc_info=e)
+
+    @staticmethod
+    def _interrupted(where: str) -> None:
         logger.warning(
             "Simulation setup abort: an interrupt arrived during %s; the remaining waits are cut, and the releases "
             "that do not wait still run",
             where,
         )
-        return True
 
     @staticmethod
-    def _summary(
-        original: BaseException | None, ran: list[str], skipped: list[str], cut: list[str], interrupted: bool
-    ) -> None:
-        from maxim.exceptions import RUN_REFUSALS, StopStillPending
-
-        refusal = isinstance(original, (*RUN_REFUSALS, StopStillPending))
+    def _summary(original: BaseException | None, walk: _Walk) -> None:
         logger.log(
-            logging.WARNING if refusal else logging.ERROR,
-            "Simulation setup aborted (%s): released %s; skipped while the AUT may still run: %s; cut by an "
-            "interrupt: %s%s",
-            f"{type(original).__name__}: {original}" if original is not None else "returned before handoff()",
-            ", ".join(ran) or "nothing",
-            ", ".join(skipped) or "none",
-            ", ".join(cut) or "none",
-            " (a second interrupt arrived)" if interrupted else "",
+            summary_level(original),
+            "Simulation setup aborted (%s): released %s; skipped while the AUT may still run: %s; waits cut by an "
+            "interrupt: %s; interrupted during: %s; not released (a fault or a wrong arm): %s",
+            _describe(original) if original is not None else "returned before handoff()",
+            ", ".join(walk.ran) or "nothing",
+            ", ".join(walk.skipped) or "none",
+            ", ".join(walk.cut) or "none",
+            ", ".join(walk.interrupted_in) or "none",
+            ", ".join(walk.faults) or "none",
         )
+
+
+def summary_level(original: BaseException | None) -> int:
+    """The summary's level: WARNING for a typed setup refusal (:data:`SETUP_REFUSALS`), a Ctrl+C or a clean
+    ``SystemExit`` (round-1 SHOULD-FIX 6); ERROR for any other fault, a non-zero ``SystemExit`` and a return before
+    ``handoff()``."""
+    if isinstance(original, SETUP_REFUSALS):
+        return logging.WARNING
+    if isinstance(original, SystemExit):
+        return logging.ERROR if original.code not in (None, 0) else logging.WARNING
+    if original is not None and not isinstance(original, Exception):
+        return logging.WARNING
+    return logging.ERROR
+
+
+def _describe(e: BaseException) -> str:
+    """``Type: message``, never raising (a ``__str__`` that raises names only the type)."""
+    try:
+        return f"{type(e).__name__}: {e}"
+    except Exception:
+        log_swallowed_exception(site="sim_abort.py:_describe")
+        return f"{type(e).__name__} (its message could not be rendered)"
+
+
+def _has_work(resources: list[tuple[Any, ...]]) -> bool:
+    """Whether a step had anything to release: a no-resource step, or one whose first resource is not None (the
+    adopted-agent steps on a throwaway AUT hold None, and are not listed as released)."""
+    return any(resource == () or resource[0] is not None for resource in resources)
 
 
 def _armed_as(resources: list[tuple[Any, ...]]) -> Callable[[str], list[tuple[Any, ...]]]:
