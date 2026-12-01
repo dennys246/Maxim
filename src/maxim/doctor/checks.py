@@ -3610,13 +3610,23 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             "localhost_only entry: checked at connect (onboard, or through a tunnel doctor does not start)",
         )
 
-    # Address: config host: verbatim, else <robot_name>.local (PR 0 keeps doctor's own choice).
-    host = config.get("host")
-    target = str(host) if host else str(config.get("robot_name", "reachy_mini")).replace("_", "-") + ".local"
-    # per stage, as the old checks (review E2); the IPv6 lookup only for a typed host:, as the run (review D1)
-    outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=bool(host))
-
+    # Address: the run's own rule (probe.dial_target, #1806 PR 1c), as a NON-legacy walk: host:, else hostname:, else
+    # (unpinned only) config.robot_name's .local. Never $MAXIM_ROBOT_NAME or a reachy_mini default: an entry with no
+    # address is reported as such, never probed at a guessed name that could answer for another robot.
     pin = robot.hardware_id
+    dial = reachy_probe.dial_target(
+        host=config.get("host"),
+        hostname=getattr(robot, "hostname", None),
+        daemon_name=config.get("robot_name"),
+        pinned=pin.is_pinned,
+    )
+    if dial is None:
+        return _no_address_row(name, pinned=pin.is_pinned)
+    host = config.get("host") or getattr(robot, "hostname", None)  # a typed address (doctor's own fix wording)
+    target = dial.target
+    # per stage, as the old checks (review E2); the IPv6 lookup only for a typed address, as the run (review D1)
+    outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=dial.explicit_host)
+
     transport = reachy_probe.transport_refusal(outcome)
     if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None):
         # Identity, dial hygiene and proxy: the run's own refusal, word for word (reviews A5, W2, E9). A pinned entry
@@ -3630,6 +3640,31 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
         # entry fails, keeping doctor's own specific fix (reviews DE2, DW2, DW5, D2A4).
         return replace(row, status="fail")
     return row
+
+
+def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
+    """The row for a Reachy entry with nothing to dial (#1806 PR 1c, approach note §3.1 "Doctor too").
+
+    An unpinned entry warns: a legacy run may still connect through the legacy chain (``$MAXIM_ROBOT_NAME`` or
+    ``reachy_mini.local``), so doctor under-reports, never over-reports (wire delta-8 N8-1). A pinned entry fails:
+    its run refuses, since a pinned robot is looked for only at ``host:``/``hostname:``.
+    """
+    where = _robots_yaml_path_text()
+    if pinned:
+        return CheckResult(
+            name,
+            "fail",
+            "no address: a pinned entry is looked for only at host: or hostname:, and it has neither",
+            fix=f"add host: <robot-ip> (or hostname:) to this entry in {where}",
+            retry_id="robot",
+        )
+    return CheckResult(
+        name,
+        "warn",
+        "no address: no host:, hostname: or config.robot_name, so doctor does not guess one",
+        fix=f"add host: <robot-ip> (or set config.robot_name) for this entry in {where}",
+        retry_id="robot",
+    )
 
 
 def _graded_robot_row(info: PlatformInfo, name: str, robot: Any, host: Any, target: str, outcome: Any) -> CheckResult:

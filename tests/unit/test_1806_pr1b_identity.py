@@ -1366,7 +1366,7 @@ def test_d16_a_reconnect_that_would_lose_the_camera_ends_the_run_without_releasi
     assert _connect(sdk, ctl, _sighted(_rest())) is True  # with the camera
     sdk.rest, sdk.rest_reads = [_rest(wlan_ip=None)], 0  # the media target can no longer be shown
     sdk.mod.ReachyMini.reset_mock()
-    with pytest.raises(DeviceMediaUnavailable, match="lose the camera"):
+    with pytest.raises(DeviceMediaUnavailable, match="lose its media, the camera or microphone"):
         ctl.reconnect(timeout=1.0, max_attempts=3)
     sdk.mod.ReachyMini.assert_not_called()  # raised before ReachyMini(, so nothing was released
     assert ctl._stop_latched is True  # the reconnect's stop latch (§4.5)
@@ -1383,6 +1383,93 @@ def test_d16_a_run_that_never_had_the_camera_reconnects_without_it(sdk):
     assert _connect(sdk, ctl, _mini(_rest())) is True
     sdk.rest, sdk.rest_reads = [_rest(wlan_ip=None)], 0
     assert ctl.reconnect(timeout=1.0, max_attempts=1) is True
+
+
+# ── D19 (#1806 PR 1c): a reconnect that CONNECTS but comes back without a stream the run had ends the run ──
+
+
+def test_d19_a_reconnect_that_comes_back_without_the_camera_ends_the_run(sdk):
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest())) is True
+    assert ctl._connected_streams == (True, False)
+    sdk.rest, sdk.rest_reads = [_rest()], 0  # wlan_ip still verifies, so D16's pre-connect check passes
+    sdk.mod.ReachyMini.reset_mock()
+    sdk.mod.ReachyMini.return_value = _mini(_rest())  # ... but the SDK comes back with no camera
+    with pytest.raises(DeviceMediaUnavailable, match="came back without its camera.*D19"):
+        ctl.reconnect(timeout=1.0, max_attempts=3)
+    assert sdk.mod.ReachyMini.call_count == 1  # never retried
+    assert ctl._stop_latched is True  # latched before anything could move (the latch never cleared)
+    assert ctl.state.connection_state is not RobotConnectionState.CONNECTED
+    assert ctl._streams_required_on_reconnect == (False, False)  # reset after the reconnect
+
+
+def test_d19_a_mic_only_run_is_stopped_on_losing_the_microphone_and_says_so(sdk):
+    ctl = _pinned()
+    heard = _mini(_rest())
+    heard.media.audio = MagicMock()
+    assert _connect(sdk, ctl, heard) is True
+    sdk.rest, sdk.rest_reads = [_rest()], 0
+    sdk.mod.ReachyMini.return_value = _mini(_rest())
+    with pytest.raises(DeviceMediaUnavailable, match="without its microphone") as caught:
+        ctl.reconnect(timeout=1.0, max_attempts=1)
+    assert "camera" not in str(caught.value).split("(media_backend")[0]  # DAW8: a mic-only run is not told "camera"
+
+
+def test_d19_a_reconnect_that_keeps_its_streams_reconnects(sdk):
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest())) is True
+    sdk.rest, sdk.rest_reads = [_rest()], 0
+    sdk.mod.ReachyMini.return_value = _sighted(_rest())
+    assert ctl.reconnect(timeout=1.0, max_attempts=1) is True
+    assert ctl._stop_latched is False
+
+
+def test_d19_a_deliberate_connect_after_disconnect_is_not_held_to_the_old_streams(sdk):
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest())) is True
+    ctl.disconnect()
+    sdk.rest, sdk.rest_reads = [_rest()], 0
+    assert _connect(sdk, ctl, _mini(_rest())) is True  # a new connection, now blind: allowed
+
+
+# ── The address of a pinned entry (#1806 PR 1c, §4.2): host:, else hostname:, never a derived .local ──
+
+
+def test_a_pinned_entry_is_looked_for_at_its_hostname(sdk, monkeypatch):
+    probed = []
+    real = reachy_probe.probe_daemon
+
+    def spy(target, **kw):
+        probed.append((target, kw.get("explicit_host")))
+        return real(target, **kw)
+
+    monkeypatch.setattr(reachy_probe, "probe_daemon", spy)
+    monkeypatch.setattr(reachy_probe, "resolve_ipv4", lambda name, timeout: ROBOT_IP)
+    ctl = _pinned(host=None, hostname="rosie.lan", robot_name="alice")
+    assert _connect(sdk, ctl, _mini(_rest())) is True
+    assert probed[0] == ("rosie.lan", True)
+    assert sdk.mod.ReachyMini.call_args.kwargs["host"] == ROBOT_IP  # the verified literal, never the name
+
+
+def test_a_pinned_entry_with_no_address_is_refused_before_any_probe(sdk, monkeypatch):
+    monkeypatch.setattr(reachy_probe, "probe_daemon", MagicMock(side_effect=AssertionError("probed")))
+    ctl = _pinned(host=None, robot_name="alice")
+    with pytest.raises(DeviceConfigRefused, match="has no address"):
+        _connect(sdk, ctl, _mini(_rest()))
+    sdk.mod.ReachyMini.assert_not_called()
+
+
+def test_the_unpinned_precheck_uses_hostname_before_the_daemon_name(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        reachy_probe,
+        "probe_daemon",
+        lambda target, **kw: seen.append((target, kw["explicit_host"]))
+        or reachy_probe.ProbeOutcome(target=target, port=8000, failure="resolve", error="unit"),
+    )
+    assert ReachyMiniController(hostname="rosie.lan")._precheck_daemon("network", 1.0) == (None, None)
+    assert ReachyMiniController(robot_name="reachy_mini")._precheck_daemon("network", 1.0) == (None, None)
+    assert seen == [("rosie.lan", True), ("reachy-mini.local", False)]
 
 
 def _no_platform_proxies(monkeypatch):

@@ -138,13 +138,46 @@ _IPV6_NOT_PROBED = "IPv6 host: not probed (the daemon probe is IPv4 only)"
 
 
 def connects_as_given(outcome: "ProbeOutcome") -> bool:
-    """Whether a robot run skips the pre-check and dials this target as typed: an unprobed (IPv6) ``host:``.
+    """Whether an UNPINNED robot run skips the pre-check and dials this target as typed: an unprobed (IPv6) ``host:``.
 
     The ONE rule doctor and ``ReachyMiniController._precheck_daemon`` share, so doctor never reports "connects as
     given" for a target the run will skip (review D1). ``"unsupported"`` only arises for an IPv6 literal or, with
-    ``explicit_host``, an IPv6-only ``host:`` name.
+    ``explicit_host``, an IPv6-only ``host:`` name. It is the legacy, unpinned rule only: a pinned entry goes through
+    ``identity.pinned_refusal``, which refuses ``"unsupported"`` (IPv6 is out of v1), and never reaches this
+    (PR 0 review A5).
     """
     return outcome.failure == "unsupported"
+
+
+@dataclass(frozen=True)
+class DialTarget:
+    """Where a robots.yaml Reachy entry is probed, and whether the operator typed it (#1806 PR 1c).
+
+    ``explicit_host`` is :func:`probe_daemon`'s flag: True for a typed ``host:`` or ``hostname:``, False for a
+    derived ``<daemon name>.local``. In-process only (never persisted or sent); CC3 does not apply.
+    """
+
+    target: str
+    explicit_host: bool
+
+
+def dial_target(*, host: object, hostname: object, daemon_name: object, pinned: bool) -> DialTarget | None:
+    """THE address rule for a Reachy entry (#1806 PR 1c, approach note §4.2; PR 0 delta-2 A5), or ``None``.
+
+    ``host:``, else ``hostname:`` (the name to re-resolve when ``host:`` is absent), each typed by the operator.
+    Otherwise an UNPINNED entry derives ``<daemon name>.local`` (``_`` becomes ``-``) from the daemon name it is
+    given, and ``None`` when it has none; a PINNED entry gets ``None``: its candidates come only from
+    ``host:``/``hostname:``, so the daemon name never chooses where a pinned robot is looked for. The one copy the
+    controller's pre-checks and doctor share, so ``explicit_host`` is derived once. The device cache, a pinned
+    entry's second candidate, arrives with ``device_state.json`` (PR 1d). Empty strings count as unset.
+    """
+    if host:
+        return DialTarget(str(host), True)
+    if hostname:
+        return DialTarget(str(hostname), True)
+    if pinned or not daemon_name:
+        return None
+    return DialTarget(str(daemon_name).replace("_", "-") + ".local", False)
 
 
 def _is_ipv6_literal(name: str) -> bool:
