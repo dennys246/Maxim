@@ -201,15 +201,20 @@ mid-run reconnect that finds another robot stops its motion and ends the run. Wh
   `no_media` a camera release, before Maxim can check the session's identity. None of these moves a joint. If the
   session turns out to be another daemon, the error log names exactly what it received and how to restore its
   camera.
-- **The camera.** Maxim uses the robot's camera only when its stream provably comes from the pinned robot (its
-  `wlan_ip` is the address Maxim dialled, or Maxim runs on the robot itself). Otherwise the connect uses `no_media`
-  (no camera and no robot microphone),
-  which releases the camera for every client of that robot until `POST http://<robot>:8000/api/media/acquire`.
+- **The camera.** Maxim uses the robot's camera only when its stream provably comes from the pinned robot (Maxim
+  runs on the robot itself, or the robot's `wlan_ip` is the address Maxim dialled or re-checks as the same pinned
+  robot). Otherwise the connect uses `no_media` (no camera and no robot microphone), which releases the camera for
+  every client of that robot until `POST http://<robot>:8000/api/media/acquire`. A reconnect that shows the camera
+  no longer comes from the robot ends the run instead; a network failure is retried first. Residual: the check is
+  made before the SDK connects, so a reconnect that passes it but whose camera stream then fails to come up carries
+  on without the camera. Residual: the `wlan_ip` checked is the one REST reported; the SDK
+  reads it again from the session, so a change between the two is not re-checked.
 - **Running on the robot itself.** When Maxim runs on the robot (its local hardware id equals the pin), the SDK
   connects to the name `localhost` rather than the checked `127.0.0.1`, so a host whose `localhost` resolves to
   something else (`::1` with another listener) is outside the check; the session's identity check still runs.
-- **Proxies.** A pinned connect is refused while any proxy is configured, because the SDK's clients route through
-  proxies differently from Maxim's identity check.
+- **Proxies.** A pinned connect is refused when either of the SDK's control clients would route the robot
+  connection through a proxy (each library is asked about the exact address, so `NO_PROXY` covering the robot is
+  honoured). The camera needs no proxy configured at all, because its signaller cannot be asked.
 - **Paths outside the registry.** Scripts that build `ReachyMini(` themselves, the unpinned `maxim.connect` and
   `run(robot=)` API, and older Maxim builds sharing `~/.maxim` do not check the pin.
 

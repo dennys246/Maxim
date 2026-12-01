@@ -56,9 +56,9 @@ other key, or a mistyped value, stops the run with an error naming the entry; no
 - For a networked Reachy (any `connection_mode` except `localhost_only`, or a `tunnel: true` entry), use
   `media_backend: default` (WebRTC from the robot) or `no_media`. `local` and its aliases read *this* machine's
   camera and microphones, so they are refused there. They are meant only for Maxim running on the robot itself.
-  A `tunnel: true` entry dials the tunnel in `network` mode and runs with `no_media` (with a warning): no camera
-  and no robot microphone, and speech plays on this machine's speakers. The SSH tunnel carries only the control
-  port, so the media streams could not come from the robot. Maxim
+  A `tunnel: true` entry dials the tunnel in `network` mode. Unpinned, it runs with `no_media` (with a warning):
+  no camera and no robot microphone, and speech plays on this machine's speakers, because the SSH tunnel carries
+  only the control port. A pinned tunnel keeps its media when the robot's `wlan_ip` checks out (below). Maxim
   starts that tunnel itself, and refuses when `localhost:8000` is already in use, so a tunnel you started by hand
   goes with `tunnel: false, connection_mode: localhost_only` instead. An
   unpinned hand-run SSH tunnel written as `localhost_only` still looks like Maxim running on the robot; pin the
@@ -68,14 +68,16 @@ other key, or a mistyped value, stops the run with an error naming the entry; no
   - The daemon must report that `hardware_id` and the hardware backend (not a simulator), both over REST and on
     the SDK session that carries the motion commands. A different robot, a simulator, or two daemons answering
     for one address stop the run (exit 2) with a fix hint. Check your network or DHCP first.
-  - A pinned connect is refused while any proxy is configured (`*_proxy`/`ALL_PROXY` variables, or the system
-    proxy settings). Unset it for robot runs; `NO_PROXY` support comes in a later release.
-  - The camera is used only when its stream provably comes from the pinned robot: the daemon's `wlan_ip` is the
-    address Maxim dialled, or Maxim runs on the robot itself (its local hardware id equals the pin). Otherwise the
-    connect uses `no_media` for that run and warns, which releases the camera for every client of that robot until
-    `POST http://<robot>:8000/api/media/acquire`.
-  - If the robot answers as a different one during a run, the run stops its motion and ends (exit 2); it never
-    reconnects to the other robot.
+  - A pinned connect is refused when the SDK would reach the robot through a proxy. Add the robot's address to
+    `NO_PROXY` (and `no_proxy`), or `127.0.0.1` for a tunnel entry; the refusal names it.
+  - The camera is used only when its stream provably comes from the pinned robot: Maxim runs on the robot itself
+    (its local hardware id equals the pin), or the daemon's `wlan_ip` is the address Maxim dialled, or a check at
+    that `wlan_ip` finds the same pinned robot (a wired link, Tailscale, or a tunnel entry). With no `wlan_ip`, or
+    with any proxy configured (even one `NO_PROXY` exempts), the connect uses `no_media` for that run and warns,
+    which releases the camera for every client of that robot until `POST http://<robot>:8000/api/media/acquire`.
+  - If the robot answers as a different one during a run, or a reconnect shows the camera no longer comes from it,
+    the run stops its motion and ends (exit 2); it never reconnects to the other robot, and never continues blind.
+    A dropped connection, including one at the robot's `wlan_ip`, is retried first.
   - `hardware_id: unpinned`, or no line, connects as before.
 
 ## Headless Mode (No Robot)
