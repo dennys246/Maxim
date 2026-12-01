@@ -35,6 +35,25 @@ _PUBLIC, _INTERNAL, _PRIVATE, _SECRET = (
     DataSensitivity.SECRET,
 )
 
+# What each ``maxim_command`` command's result is (#1752). A follow-up and every log site know only the tool's name,
+# not the command it ran, so the tool is classified as its STRICTEST command (``_strictest``; owner decision
+# 2026-11-30: the stricter option): a new command added here at a stricter class raises the tool's class with it.
+MAXIM_COMMAND_SENSITIVITY: dict[str, DataSensitivity] = {
+    "request_shutdown": DataSensitivity.SECRET,
+    "request_sleep": DataSensitivity.PRIVATE,
+    "request_observe": DataSensitivity.INTERNAL,
+    "goto_pose": DataSensitivity.PRIVATE,
+    "move": DataSensitivity.SECRET,
+    "look_at_image": DataSensitivity.PRIVATE,
+}
+_SENSITIVITY_RANK = (_PUBLIC, _INTERNAL, _PRIVATE, _SECRET)
+
+
+def _strictest(levels: Any) -> DataSensitivity:
+    """The strictest of ``levels`` (PUBLIC < INTERNAL < PRIVATE < SECRET); PRIVATE for none, failing closed."""
+    return max(levels, key=_SENSITIVITY_RANK.index, default=_PRIVATE)
+
+
 # What each tool's result is, for the follow-up prompt (``tool_result_header``). Every registered tool
 # (modes/definitions.py::REGISTERED_TOOL_NAMES) has an entry, pinned by tests/unit/test_cloud_redaction_headers.py, so
 # a new tool is classified on purpose; a name not here (a tool generated per entity at run time) is private.
@@ -83,7 +102,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "think": _PRIVATE,
     # the agent's own state, controls and replies
     "respond": _INTERNAL,
-    "maxim_command": _INTERNAL,
+    "maxim_command": _strictest(MAXIM_COMMAND_SENSITIVITY.values()),  # its strictest command (#1752)
     "mode_switch": _INTERNAL,
     "autonomy_level": _INTERNAL,
     "display_mode": _INTERNAL,
@@ -129,20 +148,13 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "analyze_results": _INTERNAL,
 }
 
-MAXIM_COMMAND_SENSITIVITY: dict[str, DataSensitivity] = {
-    "request_shutdown": DataSensitivity.SECRET,
-    "request_sleep": DataSensitivity.PRIVATE,
-    "request_observe": DataSensitivity.INTERNAL,
-    "goto_pose": DataSensitivity.PRIVATE,
-    "move": DataSensitivity.SECRET,
-    "look_at_image": DataSensitivity.PRIVATE,
-}
-
 
 def tool_result_header(tool_name: str) -> str:
     """The header a follow-up prompt puts above a tool's result. It names the tool's sensitivity
     (``TOOL_SENSITIVITY``), so the filter redacts the result by the class its tool belongs to. A tool missing from
-    the table (or "" for an unparseable follow-up) is private: the filter fails closed."""
+    the table (or "" for an unparseable follow-up) is private: the filter fails closed. That includes, by intent
+    (owner decision 2026-11-30, #1752), the tools generated per entity at run time (``sense_<entity>``): they read a
+    person's or creature's state, the same class as ``sense_presence``."""
     sensitivity = TOOL_SENSITIVITY.get(tool_name, DataSensitivity.PRIVATE)
     return f"=== Tool Result ({sensitivity.value}) ==="
 

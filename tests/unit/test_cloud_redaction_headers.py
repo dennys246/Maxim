@@ -25,12 +25,15 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 import maxim.agents.prompt_builder as prompt_builder_mod
 from maxim.utils.cloud_redaction import (
     _KNOWN_HEADER_LITERALS,
     _KNOWN_HEADER_PATTERNS,
     _SECTION_RULES,
     CloudRedactionFilter,
+    DataSensitivity,
     _ends_section,
     _rule_for,
 )
@@ -331,3 +334,57 @@ class TestRedactionBehaviorOnLiveFormat:
         result = _make_filter("relaxed").redact("system prompt", self._USER_PROMPT)
         assert "SENTINEL_MEMORY" in result.user
         assert "SENTINEL_DELIBERATION" in result.user
+
+
+# ── #1752: the owner's three classification decisions (2026-11-30) ──────────────────────────────────────────────────
+
+
+def test_maxim_command_is_classified_as_its_strictest_command() -> None:
+    """``MAXIM_COMMAND_SENSITIVITY`` is read: a follow-up and the log sites know only the tool's name, so the tool is
+    its strictest command's class (the stricter option), never the INTERNAL it was while the table sat unread."""
+    from maxim.utils.cloud_redaction import (
+        MAXIM_COMMAND_SENSITIVITY,
+        TOOL_SENSITIVITY,
+        _strictest,
+        tool_result_header,
+        tool_text_is_loggable,
+    )
+
+    assert TOOL_SENSITIVITY["maxim_command"] == _strictest(MAXIM_COMMAND_SENSITIVITY.values()) == DataSensitivity.SECRET
+    assert tool_result_header("maxim_command") == "=== Tool Result (secret) ==="
+    assert not tool_text_is_loggable("maxim_command")
+    assert _strictest([]) == DataSensitivity.PRIVATE
+    assert _strictest([DataSensitivity.INTERNAL, DataSensitivity.PUBLIC]) == DataSensitivity.INTERNAL
+
+
+def test_maxim_command_result_is_redacted_under_strict() -> None:
+    from maxim.utils.cloud_redaction import CloudRedactionFilter, tool_result_header
+
+    text = f"{tool_result_header('maxim_command')}\nshutdown requested by operator at desk 4\n\nRespond with ONLY a valid JSON object. No text before or after the JSON."
+    sent = CloudRedactionFilter.from_config().redact("", text).user
+    assert "desk 4" not in sent, sent
+
+
+@pytest.mark.parametrize("name", ["sense_alice", "sense_goblin_7", "sense_"])
+def test_a_tool_generated_per_entity_is_private_by_intent(name: str) -> None:
+    """Run-time ``sense_<entity>`` tools stay PRIVATE (owner decision 2026-11-30): unlisted, so they fail closed."""
+    from maxim.utils.cloud_redaction import TOOL_SENSITIVITY, tool_result_header
+
+    assert name not in TOOL_SENSITIVITY
+    assert tool_result_header(name) == "=== Tool Result (private) ==="
+
+
+def test_the_foundational_section_holds_only_the_packaged_preamble(tmp_path, monkeypatch) -> None:
+    """A WORKSPACE AGENTS.md or CONSTITUTION is classified private (owner decision 2026-11-30); the foundational
+    section is cacheable and unredacted, so it must never carry one. It reads only the packaged preamble (D32): a
+    workspace file with a sentinel never reaches it. A change that starts reading workspace files must classify
+    them first, and this goes red."""
+    import maxim.agents.llm_context as llm_context
+    from maxim.agents.llm_context import _load_foundational_context
+
+    for name in ("AGENTS.md", "CONSTITUTION.md", "CONSTITUTION"):
+        (tmp_path / name).write_text("WORKSPACE_FOUNDATIONAL_SENTINEL\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm_context, "_foundational_context_cache", None)
+    text = _load_foundational_context()
+    assert text and "WORKSPACE_FOUNDATIONAL_SENTINEL" not in text
