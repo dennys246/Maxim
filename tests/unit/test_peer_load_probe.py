@@ -465,6 +465,7 @@ def test_a_probe_that_times_out_queued_counts_as_admitted(server, monkeypatch) -
         ({"status": 401}, False),
         ({"status": None, "error": "TimeoutError: timed out"}, True),
         ({"status": None, "error": "ConnectionRefusedError: [Errno 61] Connection refused"}, False),
+        ({"status": None, "error": "connect: TimeoutError: timed out"}, False),
     ],
 )
 def test_probe_admitted(kw: dict, admitted: bool) -> None:
@@ -582,3 +583,13 @@ def test_main_marks_a_deadline_inside_the_disconnect_phase_incomplete(server, tm
     assert plp.main(argv) == 4
     report = json.loads(out.read_text())
     assert report["complete"] is False and report["stopped_at_deadline"] is True
+
+
+def test_a_connect_failure_is_tagged() -> None:
+    import socket as _s
+
+    with _s.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+    r = plp.chat(plp.Target(base=f"http://127.0.0.1:{port}/v1", key=None, timeout_s=2), mode="buffered", max_tokens=1)
+    assert r.error and r.error.startswith("connect: ") and not plp.probe_admitted(r)

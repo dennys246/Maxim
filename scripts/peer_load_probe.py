@@ -21,7 +21,8 @@ What it measures, against ``<url>/chat/completions`` (the leader's ``LeaderProxy
   checks that the cap is really full (it must get the concurrency 429), the held requests are dropped, and probes
   poll until one is admitted: how long dropped clients keep holding the cap. Caveats, stated in the report too:
   while ``interrupt_requests`` is on, a new request pre-empts a running stream, so a fast probe in (b) does not prove
-  the orphan stopped; (c) reports ``not_saturated`` when the one-more request was admitted.
+  the orphan stopped; (c) reports ``not_saturated`` when the one-more request was admitted, and ``probe_failed``
+  (the run is then incomplete) when a probe after the drop never reached admission (refused, 401, connect failure).
 
 **Timing through LeaderProxy is the proxy's, not llama's.** The proxy relays a stream in ~16 KiB batches (#1890), so
 "time to first content" through it is about the time to ~70 tokens, and a dropped client is noticed one batch late.
@@ -193,6 +194,13 @@ def chat(target: Target, *, mode: str, max_tokens: int, abort_after_chunks: int 
     conn = target.connection()
     t0 = time.monotonic()
     try:
+        conn.connect()
+    except OSError as exc:  # never reached the server: tagged, so a connect timeout is not read as a queued one
+        result.error = f"connect: {type(exc).__name__}: {exc}"[:300]
+        result.latency_s = round(time.monotonic() - t0, 4)
+        conn.close()
+        return result
+    try:
         conn.request(
             "POST",
             f"{path}/chat/completions",
@@ -308,8 +316,8 @@ def classify(result: Result, baseline_tokens: int | None) -> str | None:
 
 def probe_admitted(r: Result) -> bool:
     """Whether the proxy admitted a probe: any HTTP answer but a 429 or an auth refusal (401/403 come before the
-    admission check; a 502/504 comes after it), or a client timeout while it queued behind held requests. A refused
-    or reset connection never reached admission."""
+    admission check; a 502/504 comes after it), or a client timeout after the request was sent (it queued behind
+    held requests). A refused, reset or timed-out connect (``chat`` tags it ``connect:``) never reached admission."""
     if r.status is not None:
         return r.status not in (429, 401, 403)
     return bool(r.error and r.error.startswith(("TimeoutError", "timeout")))
@@ -516,7 +524,9 @@ class Run:
             except (OSError, http.client.HTTPException) as exc:
                 print(f"  admission request not sent: {exc}", file=sys.stderr)
                 held.append((conn, None))
-        time.sleep(1.0)  # let the proxy admit every held request
+        # At once: the proxy admits a request on receipt, and a model that stops early (EOS before max_tokens) can
+        # finish the held requests within a second (the dry run's SmolLM did, in ~1 s for all four).
+        time.sleep(0.2)
         one_more = self.probe()
         saturated = one_more.status == 429 and one_more.reason_429 == "concurrency"
         dropped_at = time.monotonic()
@@ -800,7 +810,8 @@ def main(argv: list[str] | None = None) -> int:
         report["stopped_at_deadline"] = (
             bool(report["load"].get("stopped_at_deadline")) or disc is None or bool(disc.get("stopped_at_deadline"))
         )
-        report["complete"] = not report["stopped_at_deadline"]
+        probe_failed = bool(disc and disc.get("admission") and disc["admission"]["verdict"] == "probe_failed")
+        report["complete"] = not report["stopped_at_deadline"] and not probe_failed
     finally:
         report["elapsed_s"] = round(time.monotonic() - run.started, 1)
         write_report(args.out, report)
@@ -813,7 +824,7 @@ def summary_caveats(report: dict[str, Any]) -> list[str]:
     """What the printed table cannot show, so a hand copy of it carries its qualifiers."""
     out = []
     if not report.get("complete"):
-        out.append("INCOMPLETE: stopped at the deadline or interrupted; cells marked * are partial")
+        out.append("INCOMPLETE: stopped at the deadline, interrupted, or the admission probes failed; * = partial cell")
     cut = report.get("code_under_test") or {}
     if not cut.get("is_leader_proxy"):
         out.append("not a LeaderProxy (dry run): the 429 columns mean nothing")
