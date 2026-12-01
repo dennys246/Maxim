@@ -406,6 +406,8 @@ def test_every_maxim_command_is_classified() -> None:
     """One entry per command the tool admits, so a new command is classified on purpose (the table is not a stale
     copy whose only effect is its maximum)."""
     from maxim.tools.reachy import MaximCommandTool
+    from maxim.tools.reachy_stubs import NoOpMaximCommandTool
     from maxim.utils.cloud_redaction import MAXIM_COMMAND_SENSITIVITY
 
     assert set(MAXIM_COMMAND_SENSITIVITY) == set(MaximCommandTool._ALLOWED)
+    assert set(MAXIM_COMMAND_SENSITIVITY) == set(NoOpMaximCommandTool._ALLOWED)  # the stub's own copy (delta round)

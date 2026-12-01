@@ -1191,7 +1191,7 @@ class ExecAgent(Agent):
         """Build prompt from structured context. Dormant with ExecAgent's own LLM path (``_invoke_llm_for_goal``).
         A percept's or message's text from outside the agent is framed by its provenance, and no sender is shown
         (#1519; #1481's code review E2: a phone number never reaches a prompt)."""
-        percept_str, percept_text_str = _percept_bodies(ctx.current_percept or None)
+        percept_str, percept_text_str = _percept_bodies(ctx.current_percept)
 
         # Detected objects
         obj_lines = []
@@ -1334,6 +1334,8 @@ WHAT YOUR EXPERIENCE TELLS YOU (pause and consider before acting):
 Use these associations to inform your reasoning. Think about what went well
 or poorly in similar past situations before choosing an action."""
 
+        # CURRENT PERCEPT TEXT is a plain marker: its redaction runs to the next known boundary, so it stays directly
+        # before RECENT SPEECH, or DETECTED OBJECTS and PEOPLE would be redacted with it (fail-closed, but lost).
         # #1752: RELEVANT MEMORIES and everything after it are ONE redacted section (a plain marker runs to the end of
         # the text), so the whole tail is neutralized at once: a boundary line in any later body (working notes, the
         # bio enrichment, the workspace listing...) cannot end the redaction early, and a section added later is

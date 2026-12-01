@@ -279,7 +279,7 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     ),
     # The standalone exec prompt's markers (agents/exec_agent.py::_build_llm_context). A blank line does not end them;
     # a known boundary or the end of the text does, so RELEVANT MEMORIES runs to the end, and the producer must
-    # neutralize every body it interpolates after the first marker (it renders its whole tail through
+    # neutralize every body it interpolates after the first private marker, CURRENT PERCEPT TEXT (it renders its whole tail through
     # content_safety.neutralize_section_body, #1752).
     (re.compile(r"^RELEVANT MEMORIES:$"), "memory_contents", DataSensitivity.PRIVATE),
     (re.compile(r"^RECENT CLI INPUTS:$"), "cli_inputs", DataSensitivity.PRIVATE),
@@ -287,7 +287,8 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     # ``=== Inbound Messages ... ===`` and ``=== Recent Action Outcomes ===`` are.
     (re.compile(r"^RECENT SPEECH:$"), "speech_transcripts", DataSensitivity.PRIVATE),
     # The current percept's voice command and message (owner decision 2026-12-01): someone's words, their own section
-    # so the percept's metadata (CURRENT PERCEPT) still ships under strict.
+    # so the percept's metadata (CURRENT PERCEPT) still ships under strict. One section holds a voice command and a
+    # source-dependent message, so no single existing category fits; ``percept_text`` names it on purpose.
     (re.compile(r"^CURRENT PERCEPT TEXT:$"), "percept_text", DataSensitivity.PRIVATE),
     (re.compile(r"^COMMS MESSAGES \(SMS/Voice\):$"), "inbound_messages", DataSensitivity.PRIVATE),
     (re.compile(r"^RECENT OUTCOMES:$"), "tool_outputs", DataSensitivity.PRIVATE),
