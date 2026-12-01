@@ -68,6 +68,14 @@ class TestCommandBuild:
         assert "--n_gpu_layers" in cmd and "32" in cmd
         assert "--chat_format" in cmd and "llama-3" in cmd
 
+    def test_cmd_turns_off_request_interruption(self, tmp_path):
+        """#1609: with llama-cpp-server's default, any request that takes its lock (a keyed /v1/models probe
+        included) ends a running stream early. The value must be one the server's own bool parser reads as False."""
+        cmd = LocalServerSpawner(model_path=str(tmp_path / "fake.gguf"))._build_cmd()
+        i = cmd.index("--interrupt_requests")
+        assert cmd[i + 1] == "false"
+        assert cmd.count("--interrupt_requests") == 1
+
 
 class TestApiKey:
     def test_api_key_not_in_cmd_by_default(self, tmp_path):

@@ -1,0 +1,1 @@
+- The LLM server Maxim spawns now runs with `--interrupt_requests false`. A health check or a second peer's request no longer cuts a streaming completion short (#1609).
