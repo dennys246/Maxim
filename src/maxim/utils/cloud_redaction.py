@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any
 
 from maxim.utils.content_safety import (
+    MARKER_TAIL_PATTERN,
     PLAIN_BOUNDARY_LINES,
     frame_spans,
     is_blank_line,
@@ -371,11 +372,15 @@ _KNOWN_HEADER_PATTERNS: tuple[re.Pattern, ...] = (
     re.compile(r"^=== Statistical Patterns \(\d+ active\) ===$"),
 )
 
-# A frame's closer (``<</TOOL_OUTPUT id=…>>``, ``utils/content_safety.py::frame_tool_output``) is not a path: redacting it
-# left every framed body unclosed (#1519). Frame bodies have their own marker lookalikes defanged, so only a real
-# closer reads this way.
-_PATH_PATTERN = re.compile(r"(?:(?:[A-Za-z]:\\)|/(?!TOOL_OUTPUT id=[0-9a-f]+>>))[^ \n\t\r]+")
-_SECRET_PATTERN = re.compile(r"(?i)(api[_-]?key|secret|token|bearer)\s*[:=]\s*[^ \n\t\r]+")
+# Neither rule rewrites a frame marker (``content_safety.MARKER_TAIL_PATTERN``, the one shape both share): a redacted
+# closer left every framed body unclosed (#1519), a secret rule whose value took the next line's real closer (a body
+# ending ``token:``) left the frame unclosed so the cloud model read the rest of the prompt as framed data, and the
+# frame rule's literal ``<</TOOL_OUTPUT id=...>>`` redacted as a path stated a rule naming a marker no frame carries.
+# A secret's value may still sit on the line after its key (``api_key:`` then the key).
+_PATH_PATTERN = re.compile(rf"(?:(?:[A-Za-z]:\\)|/(?!{MARKER_TAIL_PATTERN}))[^ \n\t\r]+")
+_SECRET_PATTERN = re.compile(
+    rf"(?i)(api[_-]?key|secret|token|bearer)\s*[:=]\s*(?!<</?{MARKER_TAIL_PATTERN})[^ \n\t\r]+"
+)
 
 
 def _rule_for(line: str) -> tuple[str, DataSensitivity] | None:
