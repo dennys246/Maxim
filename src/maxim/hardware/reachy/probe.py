@@ -151,14 +151,18 @@ def connects_as_given(outcome: "ProbeOutcome") -> bool:
 
 @dataclass(frozen=True)
 class DialTarget:
-    """Where a robots.yaml Reachy entry is probed, and whether the operator typed it (#1806 PR 1c).
+    """Where a robots.yaml Reachy entry is probed, and how the operator gave it (#1806 PR 1c).
 
-    ``explicit_host`` is :func:`probe_daemon`'s flag: True for a typed ``host:`` or ``hostname:``, False for a
-    derived ``<daemon name>.local``. In-process only (never persisted or sent); CC3 does not apply.
+    ``explicit_host`` is :func:`probe_daemon`'s flag and the "dialled as given" rule: True only for ``host:``, which an
+    unpinned run hands the SDK verbatim. ``typed`` is True for ``host:`` or ``hostname:`` (the operator wrote the
+    address; doctor's fix wording). A ``hostname:`` is a name RE-RESOLVED at each connect (§4.2), so, like a derived
+    ``<daemon name>.local``, the SDK gets the resolved IPv4 address and no second (IPv6) lookup is paid (review E2).
+    In-process only (never persisted or sent); CC3 does not apply.
     """
 
     target: str
     explicit_host: bool
+    typed: bool = False
 
 
 def dial_target(*, host: object, hostname: object, daemon_name: object, pinned: bool) -> DialTarget | None:
@@ -172,9 +176,9 @@ def dial_target(*, host: object, hostname: object, daemon_name: object, pinned: 
     entry's second candidate, arrives with ``device_state.json`` (PR 1d). Empty strings count as unset.
     """
     if host:
-        return DialTarget(str(host), True)
+        return DialTarget(str(host), True, typed=True)
     if hostname:
-        return DialTarget(str(hostname), True)
+        return DialTarget(str(hostname), False, typed=True)
     if pinned or not daemon_name:
         return None
     return DialTarget(str(daemon_name).replace("_", "-") + ".local", False)
@@ -286,8 +290,8 @@ def probe_daemon(
     around the lookup (carried over from the copies it replaced; not thread-safe, a stated residual).
 
     The probe is IPv4 only. An IPv6 literal is ``failure="unsupported"``; so is a name with only an IPv6 address,
-    but that second lookup runs ONLY for an operator-typed ``explicit_host`` (``host:``), the one case a robot run
-    connects to as given (:func:`connects_as_given`). An unresolvable ``<name>.local`` stays ``"resolve"``, exactly
+    but that second lookup runs ONLY for an operator-typed ``explicit_host`` (``host:``, see :func:`dial_target`), the
+    one case an unpinned robot run connects to as given (:func:`connects_as_given`). An unresolvable ``<name>.local`` stays ``"resolve"``, exactly
     as before #1806, and an untyped name never pays a second mDNS wait; a typed `host: x.local` that fails the IPv4
     lookup does pay one more (unbounded) lookup before its refusal (reviews E1, D1, D4; round 2 N4). Never raises
     for a network outcome: every failure is recorded as ``ProbeOutcome.failure`` + ``error``.

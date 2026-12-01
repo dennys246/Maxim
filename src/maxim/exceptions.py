@@ -308,16 +308,47 @@ class DeviceMediaUnavailable(DeviceConnectRefused):
 
 
 class DeviceSelectionRefused(DeviceConnectRefused):
-    """The robot a run asked for is refused before any connect (#1806 PR 1c, approach note §3.1): ``--device``
-    together with ``--robot``/``--robot-name``; ``--device`` or ``$MAXIM_DEVICE`` naming no robots.yaml entry, an
-    unpinned entry without ``--unpinned``, or an unpinned entry with no address; or, in a registry that pins any
-    robot, a resolution that lands on no pinned entry without ``--unpinned``. Nothing was dialled. The robot run
-    renders the message and ``fix_hint`` and exits 2, as for every refused pinned connect (D13')."""
+    """The robot a run asked for is refused (#1806 PR 1c, approach note §3.1). The subclasses name the cause, each
+    with its own ``fix_hint``: :class:`DeviceSelectionConflict`, :class:`DeviceNotFound`, :class:`DeviceUnpinned`,
+    :class:`DeviceAddressless`; this class itself is raised for a strict selection whose connect then failed
+    (D13′: no headless fallback). The robot run renders the message and ``fix_hint`` and exits 2, as for every refused
+    pinned connect. A ``DeviceConnectRefused`` (a ``MaximConnectionError``) rather than the plan's
+    ``ConfigurationError``, so the run's existing exit-2 routing covers it (review A1)."""
+
+    fix_hint = "Run `maxim doctor` to see the robots.yaml entries, then name one with --device <name>."
+
+
+class DeviceSelectionConflict(DeviceSelectionRefused):
+    """``--device`` was given together with a typed ``--robot``/``--robot-name`` (§3.1: the whole definition of a
+    conflict, whatever the values)."""
+
+    fix_hint = "Keep one: --device <entry name> (a robots.yaml entry) or --robot-name <daemon name>, not both."
+
+
+class DeviceNotFound(DeviceSelectionRefused):
+    """``--device`` or ``$MAXIM_DEVICE`` names no robots.yaml entry (an explicit name matches exactly, with no fallback
+    to the primary), or a typed ``--device`` is empty."""
+
+    fix_hint = "Use an entry name exactly as robots.yaml spells it (`maxim doctor` lists them as robot:<name>)."
+
+
+class DeviceUnpinned(DeviceSelectionRefused):
+    """The selection lands on a robot without an identity pin where that needs the typed ``--unpinned`` grant: an
+    unpinned entry named by ``--device``/``$MAXIM_DEVICE`` (any registry), or, in a registry that pins any robot, a
+    legacy resolution that does not land on a pinned entry."""
 
     fix_hint = (
-        "Name a pinned robots.yaml entry with --device <name>, or add --unpinned to run this robot without an "
-        "identity check."
+        "Add --unpinned to run this robot without an identity check, or pin its entry with hardware_id: <the "
+        "daemon's hardware_id from GET /api/daemon/status>, or name a pinned entry with --device <name>."
     )
+
+
+class DeviceAddressless(DeviceSelectionRefused):
+    """An unpinned Reachy entry chosen by a non-legacy surface has no address (no ``host:``, ``hostname:`` or
+    ``config.robot_name``): it would be dialled at a guessed ``<name>.local`` that could be another robot.
+    ``--unpinned`` does not lift it."""
+
+    fix_hint = "Add host: <robot-ip> (or hostname:, or config.robot_name) to the entry in robots.yaml."
 
 
 class DeviceIdentityError(DeviceConnectRefused):
@@ -958,6 +989,10 @@ __all__ = [
     "DeviceConfigRefused",
     "DeviceMediaUnavailable",
     "DeviceSelectionRefused",
+    "DeviceSelectionConflict",
+    "DeviceNotFound",
+    "DeviceUnpinned",
+    "DeviceAddressless",
     "DeviceIdentityError",
     "DeviceIdentityMismatch",
     "DeviceIdentityUnreported",

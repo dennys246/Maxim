@@ -308,6 +308,8 @@ def _log_unpinned_connect(surface: str, robot_type: str) -> None:
     reader of the run log is never told otherwise. A pinned connect from Python is ``maxim.devices.open_controller``
     (PR 1d); from the CLI, ``maxim --device <name>``.
     """
+    if robot_type == "simulated":  # no robot to identify (review W5)
+        return
     logger.info(
         "%s(%r): unpinned connect: robots.yaml and its hardware_id: pins are not read, so no identity check runs",
         surface,

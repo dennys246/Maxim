@@ -38,7 +38,8 @@ def resolve_daemon_name(typed: str | None, *, typed_source: str = "--robot-name"
     """The robot's daemon name for a run, and which source chose it: ``(name, source)`` (#1806 PR 0).
 
     The ONE copy of the legacy chain: the typed ``--robot``/``--robot-name``, else ``$MAXIM_ROBOT_NAME``, else
-    ``reachy_mini``. ``selfy.Maxim`` dials it and the CLI's startup log prints it, so the two can never disagree.
+    ``reachy_mini``. ``selfy.Maxim`` and the CLI's startup log read the same chain; the name dialled can still differ
+    from the one logged, because a matched entry's ``config.robot_name`` wins over it (``select_robot``, review A7).
     An empty string, typed or in the environment, counts as unset (the repo's env convention), so a blank value can
     never become a ``.local`` dial. Since PR 0 ``MAXIM_ROBOT_NAME`` is read here, at resolution time, not as the
     argparse default. ``typed_source`` labels a typed name: the CLI's flag by default, ``"argument"`` for a library
@@ -539,9 +540,10 @@ def resolve_robot_entry(
     Exact ``robot_id`` match first; else fall back to the primary ONLY
     when it is unambiguous (a single robot, or one explicitly marked
     ``primary``) — never guess the first of several unmarked robots.
-    Shared by :func:`resolve_connection_config` and the selfy connect
-    path's declared-``type`` resolution so the two can never disagree on
-    which robot the operator meant.
+    It is the LEGACY match (#1806 PR 1c): :func:`select_robot` uses it for
+    a typed ``--robot``/``--robot-name``, ``$MAXIM_ROBOT_NAME`` or no name,
+    and :func:`resolve_connection_config` for a lookup by id. An explicit
+    ``--device`` / ``$MAXIM_DEVICE`` name never falls back to the primary.
     """
     match = robots_config.get(robot_id)
     if match is None:
@@ -590,12 +592,16 @@ class RobotRequest:
 @dataclass(frozen=True)
 class RobotSelection:
     """The robot a run resolved to (#1806 PR 1c): the matched entry (or ``None``), the registry id, the daemon name
-    the SDK is given, and the source that chose it. In-process only; CC3 does not apply."""
+    the SDK is given, and the source that chose it. ``strict`` is D13′: the selection came from a new surface
+    (``--device``/``$MAXIM_DEVICE``) or from a registry that pins any robot, so a failed connect ends the run (exit 2)
+    instead of falling back to headless mode; only a legacy launch in a registry with no pin keeps that fallback.
+    In-process only; CC3 does not apply."""
 
     entry: RobotConfig | None
     robot_id: str
     daemon_name: str
     source: str
+    strict: bool = False
 
 
 def robot_request(
@@ -616,13 +622,13 @@ def robot_request(
     entry and is refused; an empty ``$MAXIM_DEVICE`` counts as unset, the repo's env convention (as
     ``$MAXIM_ROBOT_NAME`` in :func:`resolve_daemon_name`).
     """
-    from maxim.exceptions import DeviceSelectionRefused
+    from maxim.exceptions import DeviceSelectionConflict
 
     log = log or logger
     if device is not None and typed_name is not None:
-        raise DeviceSelectionRefused(
+        raise DeviceSelectionConflict(
             f"--device {device!r} and --robot/--robot-name {typed_name!r} were both given; a run selects its robot "
-            "one way. Keep --device (a robots.yaml entry name) or --robot-name (a daemon name), not both."
+            "one way."
         )
     env_device = os.environ.get(DEVICE_ENV) or None
     if device is not None or typed_name is not None:
@@ -632,32 +638,65 @@ def robot_request(
                 "$%s=%r ignored: %s chose the robot (typed flags beat the environment)", DEVICE_ENV, env_device, chosen
             )
         if device is not None:
+            _log_outranked_robot_name(f"--device {device!r}", log)
             return RobotRequest(device=_explicit_name(device, "--device"), unpinned=unpinned, robot_id=robot_id)
         return RobotRequest(typed_name=typed_name, typed_source=typed_source, unpinned=unpinned, robot_id=robot_id)
     if env_device is not None:
+        _log_outranked_robot_name(f"${DEVICE_ENV}={env_device!r}", log)
         return RobotRequest(device=env_device, device_source=f"${DEVICE_ENV}", unpinned=unpinned, robot_id=robot_id)
     return RobotRequest(unpinned=unpinned, robot_id=robot_id)
 
 
+def _log_outranked_robot_name(chosen: str, log: logging.Logger) -> None:
+    """Say that ``$MAXIM_ROBOT_NAME`` is ignored when an explicit device name outranks it (§3.1; review A8)."""
+    env_name = os.environ.get("MAXIM_ROBOT_NAME") or ""
+    if env_name:
+        log.info("$MAXIM_ROBOT_NAME=%r ignored: %s chose the robot", env_name, chosen)
+
+
 def _explicit_name(name: str, source: str) -> str:
-    """An explicit entry name as given, or a :class:`~maxim.exceptions.DeviceSelectionRefused` when it is empty."""
-    from maxim.exceptions import DeviceSelectionRefused
+    """An explicit entry name as given, or a :class:`~maxim.exceptions.DeviceNotFound` when it is empty."""
+    from maxim.exceptions import DeviceNotFound
 
     if not name:
-        raise DeviceSelectionRefused(
-            f"{source} is empty, so it names no robots.yaml entry; give an entry name or unset it"
-        )
+        raise DeviceNotFound(f"{source} is empty, so it names no robots.yaml entry; give an entry name or unset it")
     return name
 
 
 def _addressless(entry: RobotConfig) -> bool:
-    """A Reachy entry with no ``host:``, no ``hostname:`` and no ``config.robot_name``: nothing to dial but a guess."""
-    return (
-        entry.robot_type == "reachy_mini"
-        and not entry.config.get("host")
-        and not entry.hostname
-        and not entry.config.get("robot_name")
+    """An unpinned Reachy entry with nothing to dial but a guess: :func:`~maxim.hardware.reachy.probe.dial_target`, the
+    one address rule the controller and doctor use, finds no address from its own fields (review A2: one copy)."""
+    from maxim.hardware.reachy.probe import dial_target
+
+    if entry.robot_type != "reachy_mini":
+        return False
+    mode = str(entry.config.get("connection_mode", "")).lower()
+    if mode == "localhost_only" and not entry.config.get("tunnel"):
+        return False  # onboard: it dials 127.0.0.1 and never guesses a <name>.local (review E1)
+    found = dial_target(
+        host=entry.config.get("host"),
+        hostname=entry.hostname,
+        daemon_name=entry.config.get("robot_name"),
+        pinned=False,
     )
+    return found is None
+
+
+def entry_connect_config(entry: RobotConfig | None, defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    """THE merge of a robots.yaml entry into a controller's connect config (#1806 PR 1c; review A3/W3/W4).
+
+    The entry's ``config:`` wins over ``defaults`` (operator intent beats runtime convenience), and the entry-level
+    ``hostname:`` (§4.2, never under ``config:``) is carried as ``hostname``. Every connect path uses it: the live run
+    (:func:`resolve_robot_connection`), :func:`resolve_connection_config` and the Dormant bulk
+    :func:`connect_configured_robots`, so a ``hostname:``-only entry connects the same way on each. Just the
+    defaults when ``entry`` is ``None``.
+    """
+    merged = dict(defaults or {})
+    if entry is not None:
+        merged.update(entry.config)
+        if entry.hostname:
+            merged["hostname"] = entry.hostname
+    return merged
 
 
 def select_robot(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:
@@ -681,32 +720,34 @@ def select_robot(robots_config: RobotsConfig, request: RobotRequest) -> RobotSel
 
 
 def _select_explicit(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:
-    from maxim.exceptions import DeviceSelectionRefused
+    from maxim.exceptions import DeviceAddressless, DeviceNotFound, DeviceUnpinned
 
     name, source = str(request.device), request.device_source
     entry = robots_config.get(name)
     if entry is None:
         known = ", ".join(sorted(r.robot_id for r in robots_config.robots)) or "none"
-        raise DeviceSelectionRefused(
+        raise DeviceNotFound(
             f"{source} {name!r} names no robots.yaml entry (entries: {known}); an explicit device name must match "
             "an entry exactly"
         )
     if not entry.hardware_id.is_pinned and not request.unpinned:
-        raise DeviceSelectionRefused(
+        raise DeviceUnpinned(
             f"robots.yaml entry {name!r} is not pinned (no hardware_id:), and {source} connects only to a pinned "
-            "entry. Run it anyway with --unpinned, or pin it with hardware_id: <the daemon's hardware_id>."
+            "entry without --unpinned"
         )
     if not entry.hardware_id.is_pinned and _addressless(entry):
-        raise DeviceSelectionRefused(
-            f"robots.yaml entry {name!r} has no address: add host: <robot-ip> or config.robot_name to it. "
-            f"{source} never dials a guessed <name>.local for an unpinned entry."
+        raise DeviceAddressless(
+            f"robots.yaml entry {name!r} has no address (no host:, hostname: or config.robot_name); {source} never "
+            "dials a guessed <name>.local for an unpinned entry, --unpinned or not"
         )
     daemon_name = str(entry.config.get("robot_name") or DEFAULT_ROBOT_NAME)
-    return RobotSelection(entry=entry, robot_id=entry.robot_id, daemon_name=daemon_name, source=source)
+    # a library caller's explicit robot_id= stays the registry id here too (review W6), else the entry's id
+    robot_id = request.robot_id or entry.robot_id
+    return RobotSelection(entry=entry, robot_id=robot_id, daemon_name=daemon_name, source=source, strict=True)
 
 
 def _select_legacy(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:
-    from maxim.exceptions import DeviceSelectionRefused
+    from maxim.exceptions import DeviceUnpinned
 
     daemon_name, source = resolve_daemon_name(request.typed_name, typed_source=request.typed_source)
     lookup = request.robot_id or daemon_name
@@ -714,16 +755,15 @@ def _select_legacy(robots_config: RobotsConfig, request: RobotRequest) -> RobotS
     pins_robots = any(r.hardware_id.is_pinned for r in robots_config.robots)
     if pins_robots and not request.unpinned and (entry is None or not entry.hardware_id.is_pinned):
         what = f"robots.yaml entry {entry.robot_id!r}" if entry is not None else f"{lookup!r} ({source})"
-        raise DeviceSelectionRefused(
-            f"{what} is not a pinned entry, and this registry pins robots. Run it anyway with --unpinned, or name a "
-            "pinned entry with --device <name>."
-        )
+        raise DeviceUnpinned(f"{what} is not a pinned entry, and this registry pins robots")
     if entry is not None:
         daemon_name = str(entry.config.get("robot_name") or daemon_name)
+        if entry.robot_id != lookup:  # landed on the primary (or only) entry, not an exact id match (review A7)
+            source = f"{source}, then the primary entry"
     # The registry id: a library caller's explicit robot_id=, else the entry's id (architecture R2: the id and the
     # daemon name are separate), else the lookup key, as before.
     robot_id = request.robot_id or (entry.robot_id if entry is not None else lookup)
-    return RobotSelection(entry=entry, robot_id=robot_id, daemon_name=daemon_name, source=source)
+    return RobotSelection(entry=entry, robot_id=robot_id, daemon_name=daemon_name, source=source, strict=pins_robots)
 
 
 def resolve_connection_config(
@@ -732,27 +772,18 @@ def resolve_connection_config(
     *,
     defaults: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Merge the operator's declared robot config over runtime defaults.
+    """Merge the declared config of the entry ``robot_id`` resolves to over runtime defaults.
 
-    The single place the LIVE connect path resolves ``robots.yaml``'s
-    free-form ``config:`` dict (host, connection_mode, tunnel, ...) for a
-    robot. Matching is :func:`resolve_robot_entry`'s rule.
+    Matching is :func:`resolve_robot_entry`'s rule; the merge is :func:`entry_connect_config`, the one the live run
+    uses (#1806 PR 1c). The live run no longer calls this function: it selects its entry with :func:`select_robot`
+    first (``resolve_robot_connection``). It stays for callers that resolve by id alone. Declared keys WIN over
+    ``defaults``; just the defaults when nothing matches, so a machine without a robots.yaml behaves as before.
 
-    Declared keys WIN over ``defaults`` (operator intent beats runtime
-    convenience). Returns just the defaults when nothing matches, so a
-    machine without a robots.yaml behaves exactly as before.
-
-    Pre-fix history (2026-07-31 live-smoke debugging): the selfy connect
-    path built its controller config inline and silently ignored
-    robots.yaml — while the connect-failure message told the operator to
-    "set host: <ip> in robots.yaml". This helper is what makes that advice
-    true.
+    Pre-fix history (2026-07-31 live-smoke debugging): the selfy connect path built its controller config inline and
+    silently ignored robots.yaml, while the connect-failure message told the operator to "set host: <ip> in
+    robots.yaml". The merge is what makes that advice true.
     """
-    merged = dict(defaults or {})
-    match = resolve_robot_entry(robots_config, robot_id)
-    if match is not None:
-        merged.update(match.config)
-    return merged
+    return entry_connect_config(resolve_robot_entry(robots_config, robot_id), defaults)
 
 
 def load_robots_config(
@@ -837,12 +868,8 @@ def resolve_robot_connection(
     # own advice ("set host: <ip> in robots.yaml") did nothing: the controller fell back to mDNS and failed on hosts
     # where .local resolution is blocked. Declared keys win over the inline defaults; wiring-layer keys (body,
     # audio_localization) are filtered to the constructor's signature by connect_robot.
-    connect_config: dict[str, Any] = {"robot_name": selection.daemon_name, "media_backend": media_backend}
-    if entry is not None:
-        connect_config.update(entry.config)
-        if entry.hostname:
-            connect_config["hostname"] = entry.hostname  # the entry-level re-resolve name (§4.2), never under config:
-    elif robots_cfg.robots:
+    connect_config = entry_connect_config(entry, {"robot_name": selection.daemon_name, "media_backend": media_backend})
+    if entry is None and robots_cfg.robots:
         # F1: several robots, none matching and none marked primary. Never adopt a foreign robot's config or body.
         log.warning(
             "robots.yaml has %d robots, none matching id=%r and none marked primary; "
@@ -901,7 +928,7 @@ def connect_configured_robots(
             robot = registry.connect_robot(
                 robot_id=robot_config.robot_id,
                 robot_type=robot_config.robot_type,
-                config=robot_config.config,
+                config=entry_connect_config(robot_config),  # hostname: too, as the live run (#1806 PR 1c W3)
                 timeout=timeout,
                 set_primary=robot_config.primary,
                 expected_identity=robot_config.hardware_id,

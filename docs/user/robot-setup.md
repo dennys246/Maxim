@@ -61,6 +61,8 @@ maxim --device rosie
   type `--unpinned`. That covers a name matching no entry, an unpinned entry, and no name with no primary. A
   robots.yaml with no pinned entry is unaffected.
 - Typed flags always beat environment variables, and the startup log names the source that chose the robot.
+- A robot chosen by `--device`/`MAXIM_DEVICE`, or any robot once an entry is pinned, never falls back to headless
+  mode: if it does not connect, the run ends (exit 2). Only a plain run with no pinned entry keeps running headless.
 
 ### `robots.yaml` entries
 

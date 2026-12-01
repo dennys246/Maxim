@@ -118,7 +118,7 @@ def test_the_startup_log_prints_the_resolved_name_not_the_parsed_one() -> None:
         if isinstance(node, ast.Call)
         and node.args
         and isinstance(node.args[0], ast.Constant)
-        and str(node.args[0].value).startswith("Starting Maxim (robot_name=")
+        and str(node.args[0].value).startswith("Starting Maxim (robot=")
     ]
     assert len(calls) == 1
     name_arg = calls[0].args[1]

@@ -253,12 +253,21 @@ class ReachyMiniController(RobotController):
     # D16 (#1806 PR 1b-ii): the last connection of THIS controller had a camera or microphone stream; reconnect()
     # carries it into its connects as _media_required_on_reconnect, so only a RECONNECT that would lose it stops
     # the run, never a deliberate connect() after a disconnect().
-    _connected_with_media: bool = False
-    _media_required_on_reconnect: bool = False
-    # D19 (#1806 PR 1c): which streams (camera, microphone) the last connection had, and, during reconnect(), which
-    # the reconnect must bring back; a pinned reconnect missing one raises DeviceMediaUnavailable.
+    # D19 (#1806 PR 1c): the ONE record of which streams (camera, microphone) the last connection had, and, during
+    # reconnect(), which the reconnect must bring back. D16's booleans are derived from it (properties below), so the
+    # two rules can never disagree (review A4/W10).
     _connected_streams: tuple[bool, bool] = (False, False)
     _streams_required_on_reconnect: tuple[bool, bool] = (False, False)
+
+    @property
+    def _connected_with_media(self) -> bool:
+        """D16: the last connection had a camera or microphone stream (``any`` of :attr:`_connected_streams`)."""
+        return any(self._connected_streams)
+
+    @property
+    def _media_required_on_reconnect(self) -> bool:
+        """D16: inside ``reconnect()``, the run had media, so a reconnect that would lose it stops the run."""
+        return any(self._streams_required_on_reconnect)
 
     def __init__(
         self,
@@ -438,7 +447,8 @@ class ReachyMiniController(RobotController):
         it). A resolvable name / alive host is NOT enough -- the daemon can be down. When ``host`` is unset,
         ``<robot-name>.local`` is resolved via the OS FIRST and the RESOLVED IP goes to the SDK (python's own
         ``.local`` resolution is flaky on macOS even when the OS resolver works); an explicit ``host`` is handed to
-        the SDK verbatim, as before. ``None`` as the host: unreachable, already logged. The status read is
+        the SDK verbatim, as before; a ``hostname:`` is re-resolved like the derived name, its IP to the SDK (#1806
+        PR 1c review E2). ``None`` as the host: unreachable, already logged. The status read is
         best-effort: an unreadable one only leaves ``media_released`` unknown (``None``), which the #1704
         ownership rule reports rather than guesses.
         """
@@ -465,9 +475,9 @@ class ReachyMiniController(RobotController):
         if outcome.failure == "resolve":
             if mdns:
                 logger.warning(
-                    "Could not resolve %s via mDNS — robot not reachable, skipping SDK connection "
+                    "Could not resolve %s — robot not reachable, skipping SDK connection "
                     "(set host: <ip> in robots.yaml; on macOS grant Local Network permission)",
-                    self._robot_name,
+                    target,
                 )
             else:
                 logger.warning("%s — skipping SDK connection", outcome.error)
@@ -752,10 +762,7 @@ class ReachyMiniController(RobotController):
         )
         self._audio_stream = ReachyAudioStream(self._mini) if _has_aud else None
         # what the run actually has (review E3/W6): a run already blind is not "losing" anything on a reconnect
-        self._connected_with_media = media_backend != "no_media" and (_has_cam or _has_aud)
-        self._connected_streams = (
-            (_has_cam, _has_aud) if media_backend != "no_media" else (False, False)
-        )  # D19: per stream, read by reconnect()
+        self._connected_streams = (_has_cam, _has_aud) if media_backend != "no_media" else (False, False)
         if not _has_cam or not _has_aud:
             logger.info(
                 "Media streams gated by backend '%s': video=%s audio=%s",
@@ -1150,12 +1157,10 @@ class ReachyMiniController(RobotController):
         network failure at ``wlan_ip``, retried; D16′). A deliberate ``connect()`` after ``disconnect()`` is a new
         connection and is not held to it.
         """
-        self._media_required_on_reconnect = self._connected_with_media
-        self._streams_required_on_reconnect = self._connected_streams  # D19
+        self._streams_required_on_reconnect = self._connected_streams  # D16 and D19 both read it
         try:
             return super().reconnect(timeout=timeout, max_attempts=max_attempts)
         finally:
-            self._media_required_on_reconnect = False
             self._streams_required_on_reconnect = (False, False)
 
     def stop_motion(self) -> None:

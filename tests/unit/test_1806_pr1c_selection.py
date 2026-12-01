@@ -166,7 +166,7 @@ def test_a_pinned_registry_refuses_a_non_pinned_legacy_resolution_without_unpinn
     cfg = _cfg(pinned=_reachy(pin=PIN), plain=_reachy(host="10.0.0.2"))
     with pytest.raises(DeviceSelectionRefused, match="this registry pins robots") as caught:
         select_robot(cfg, req)
-    assert "--unpinned" in str(caught.value)
+    assert "--unpinned" in caught.value.fix_hint  # the escape, rendered under the message (review A1)
     import dataclasses
 
     granted = select_robot(cfg, dataclasses.replace(req, unpinned=True))
@@ -205,8 +205,9 @@ def test_a_library_robot_id_override_stays_the_registry_id():
 
 
 def test_dial_target_rows():
-    assert dial_target(host="1.2.3.4", hostname="x", daemon_name="d", pinned=True) == DialTarget("1.2.3.4", True)
-    assert dial_target(host="", hostname="r.lan", daemon_name="d", pinned=True) == DialTarget("r.lan", True)
+    assert dial_target(host="1.2.3.4", hostname="x", daemon_name="d", pinned=True) == DialTarget("1.2.3.4", True, True)
+    # a hostname: is typed but re-resolved, never dialled as given (review E2)
+    assert dial_target(host="", hostname="r.lan", daemon_name="d", pinned=True) == DialTarget("r.lan", False, True)
     assert dial_target(host=None, hostname=None, daemon_name="reachy_mini", pinned=False) == DialTarget(
         "reachy-mini.local", False
     )
@@ -227,11 +228,16 @@ def data_home(tmp_path, monkeypatch):
     _reset_caches()
 
 
-def _stub(request: RobotRequest | None = None, robot_name: str | None = "reachy_mini"):
+def _stub(request: RobotRequest | None = None, robot_name: object = "reachy_mini"):
     from maxim.embodied_runtime.selfy import Maxim
+
+    from maxim.embodied_runtime.selfy import LIBRARY_DEFAULT_ROBOT_NAME
 
     stub = Maxim.__new__(Maxim)
     stub.log = logging.getLogger("test.1806_pr1c")
+    stub._capabilities = type("_Caps", (), {})()
+    if request is not None and robot_name == "reachy_mini":
+        robot_name = LIBRARY_DEFAULT_ROBOT_NAME  # a request carries its own name (review A5)
     stub._init_robot_request(robot_name, request, simulation=False, robot_id=None)
     return stub
 
@@ -370,3 +376,175 @@ def test_the_exp49_trial_child_drops_maxim_device(monkeypatch, tmp_path):
     monkeypatch.setenv("MAXIM_DEVICE", "bob")
     env = mod._trial_env("A", tmp_path, tmp_path / "t.jsonl", min_confidence=None)
     assert "MAXIM_DEVICE" not in env
+
+
+# ── review-round folds (Architecture A1-A12, Wire W1-W10) ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("make", "cls", "hint"),
+    [
+        (lambda: robot_request(device="bob", typed_name="x"), "DeviceSelectionConflict", "not both"),
+        (lambda: select_robot(_cfg(a=_reachy(pin=PIN)), RobotRequest(device="bob")), "DeviceNotFound", "spells it"),
+        (lambda: select_robot(_cfg(bob=_reachy()), RobotRequest(device="bob")), "DeviceUnpinned", "--unpinned"),
+        (
+            lambda: select_robot(_cfg(bob=_reachy(host=None)), RobotRequest(device="bob", unpinned=True)),
+            "DeviceAddressless",
+            "host:",
+        ),
+    ],
+)
+def test_each_refusal_names_its_cause_and_a_hint_that_fixes_it(make, cls, hint):
+    """A1/W2: one hint for five causes told an operator who typed --unpinned to add --unpinned."""
+    with pytest.raises(DeviceSelectionRefused) as caught:
+        make()
+    assert type(caught.value).__name__ == cls and hint in caught.value.fix_hint
+    if cls == "DeviceAddressless":
+        assert "--unpinned" not in caught.value.fix_hint
+
+
+def test_a_library_default_name_is_labelled_default_argument(caplog):
+    from maxim.embodied_runtime.selfy import LIBRARY_DEFAULT_ROBOT_NAME
+
+    with caplog.at_level(logging.INFO):
+        stub = _stub(robot_name=LIBRARY_DEFAULT_ROBOT_NAME)
+    assert stub._robot_request.typed_source == "default argument" and stub.name == "reachy_mini"
+
+
+def test_a_robot_name_with_a_request_is_a_type_error():
+    with pytest.raises(TypeError, match="not both"):
+        _stub(RobotRequest(device="bob"), robot_name="alice")
+
+
+def test_a_primary_landing_is_labelled_as_such():
+    sel = select_robot(_cfg(rosie=_reachy(pin=PIN, primary=True)), RobotRequest())
+    assert sel.source == "default, then the primary entry"
+    assert select_robot(_cfg(reachy_mini=_reachy(pin=PIN)), RobotRequest()).source == "default"
+
+
+def test_an_outranked_maxim_robot_name_is_logged(monkeypatch, caplog):
+    monkeypatch.setenv("MAXIM_ROBOT_NAME", "alice")
+    with caplog.at_level(logging.INFO):
+        robot_request(device="bob")
+    assert any("$MAXIM_ROBOT_NAME='alice' ignored" in r.getMessage() for r in caplog.records)
+
+
+def test_an_explicit_robot_id_stays_the_registry_id_for_a_device_too():
+    sel = select_robot(_cfg(bob=_reachy(pin=PIN)), RobotRequest(device="bob", robot_id="custom"))
+    assert sel.robot_id == "custom" and sel.entry is not None and sel.entry.robot_id == "bob"
+
+
+def test_every_connect_path_carries_hostname():
+    from maxim.hardware.config import connect_configured_robots, entry_connect_config, resolve_connection_config
+
+    cfg = _cfg(bob=_reachy(host=None, pin=PIN, hostname="bob.lan"))
+    entry = cfg.get("bob")
+    assert entry_connect_config(entry, {"robot_name": "r"}) == {"robot_name": "r", "hostname": "bob.lan"}
+    assert resolve_connection_config(cfg, "bob")["hostname"] == "bob.lan"
+
+    class _Registry:
+        def __init__(self):
+            self.configs = []
+
+        def connect_robot(self, **kw):
+            self.configs.append(kw["config"])
+            return None
+
+    reg = _Registry()
+    connect_configured_robots(reg, cfg)
+    assert reg.configs[0]["hostname"] == "bob.lan"
+
+
+def test_selection_strictness_follows_d13_prime():
+    assert select_robot(_cfg(bob=_reachy()), RobotRequest(device="bob", unpinned=True)).strict is True
+    assert select_robot(_cfg(bob=_reachy()), RobotRequest()).strict is False  # legacy, no pin
+    cfg = _cfg(pinned=_reachy(pin=PIN), plain=_reachy(host="10.0.0.2"))
+    assert select_robot(cfg, RobotRequest(typed_name="plain", unpinned=True)).strict is True
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "request_kw", "headless"),
+    [
+        ("  bob:\n    type: reachy_mini\n    config: {host: 10.0.0.9}\n", {"device": "bob", "unpinned": True}, False),
+        ("  bob:\n    type: reachy_mini\n    config: {host: 10.0.0.9}\n", {}, True),
+        (
+            "  pinned:\n    type: reachy_mini\n    hardware_id: '" + PIN + "'\n    config: {host: 10.0.0.9}\n"
+            "  plain:\n    type: reachy_mini\n    config: {host: 10.0.0.2}\n",
+            {"typed_name": "plain", "unpinned": True},
+            False,
+        ),
+    ],
+)
+def test_a_strict_selection_that_does_not_connect_never_runs_headless(
+    data_home, monkeypatch, yaml_text, request_kw, headless
+):
+    """W1 / D13′: only a legacy launch in a registry with no pin keeps the headless fallback."""
+    import maxim.embodied_runtime.selfy as selfy
+
+    (data_home / "robots.yaml").write_text("robots:\n" + yaml_text)
+    monkeypatch.setattr(selfy._robot_registry, "connect_robot", lambda **kw: None)
+    stub = _stub(RobotRequest(**request_kw), robot_name=selfy.LIBRARY_DEFAULT_ROBOT_NAME)
+    if headless:
+        stub._connect_robot("default", 1.0)
+        assert stub._robot is None
+    else:
+        with pytest.raises(DeviceSelectionRefused, match="never falls back to headless"):
+            stub._connect_robot("default", 1.0)
+
+
+def test_d16_reads_the_one_media_record():
+    from maxim.hardware.reachy.controller import ReachyMiniController
+
+    ctl = ReachyMiniController()
+    ctl._connected_streams = (False, True)
+    assert ctl._connected_with_media is True
+    ctl._streams_required_on_reconnect = (False, False)
+    assert ctl._media_required_on_reconnect is False
+
+
+def test_the_cli_builds_one_request_per_invocation(monkeypatch, caplog):
+    from maxim import cli
+
+    monkeypatch.setenv("MAXIM_DEVICE", "envbot")
+    args = _args("--device", "bob")
+    with caplog.at_level(logging.INFO):
+        first = cli._robot_name_for_log(args)
+        assert cli._robot_request_from_args(args) is cli._robot_request_from_args(args)
+    assert first == "entry 'bob' (--device)"
+    assert sum("ignored" in r.getMessage() and "MAXIM_DEVICE" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_an_onboard_localhost_only_entry_is_not_addressless():
+    """Review E1: a non-tunnel localhost_only entry dials 127.0.0.1, so --device ... --unpinned connects it."""
+    cfg = _cfg(onboard={"type": "reachy_mini", "config": {"connection_mode": "localhost_only"}})
+    assert select_robot(cfg, RobotRequest(device="onboard", unpinned=True)).robot_id == "onboard"
+    tunnel = _cfg(t={"type": "reachy_mini", "config": {"connection_mode": "localhost_only", "tunnel": True}})
+    with pytest.raises(DeviceSelectionRefused, match="has no address"):
+        select_robot(tunnel, RobotRequest(device="t", unpinned=True))
+
+
+def test_a_library_robot_id_reaches_the_registry_through_the_runtime(data_home):
+    """Review E3: Maxim(robot_id=) is carried into the request and is the registry id."""
+    from maxim.embodied_runtime.selfy import Maxim
+
+    (data_home / "robots.yaml").write_text("robots:\n  bob:\n    type: reachy_mini\n    config: {host: 10.0.0.9}\n")
+    stub = Maxim.__new__(Maxim)
+    stub.log = logging.getLogger("test.1806_pr1c")
+    stub._init_robot_request("bob", None, simulation=False, robot_id="mine")
+    robot_id, _, _ = stub._resolve_robot_connection("default")
+    assert robot_id == "mine" and stub._resolved_robot_config.robot_id == "bob"
+
+
+def test_the_stable_connect_says_it_is_unpinned(monkeypatch, caplog):
+    """Review E5 (W-4): maxim.connect logs that robots.yaml and its pins are not read; not for a simulated robot."""
+    from maxim import api
+    from maxim.hardware.registry import RobotRegistry
+
+    monkeypatch.setattr(api, "_engage_offline", lambda: None)
+    monkeypatch.setattr(RobotRegistry, "get_controller_types", lambda self: ["reachy_mini", "simulated"])
+    monkeypatch.setattr(RobotRegistry, "connect_robot", lambda self, **kw: object())
+    with caplog.at_level(logging.INFO, logger="maxim.api"):
+        api.connect("reachy_mini")
+        api.connect("simulated")
+    lines = [r.getMessage() for r in caplog.records if "unpinned connect" in r.getMessage()]
+    assert len(lines) == 1 and "maxim.connect('reachy_mini')" in lines[0]

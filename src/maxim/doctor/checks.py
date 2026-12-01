@@ -3622,7 +3622,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
     )
     if dial is None:
         return _no_address_row(name, pinned=pin.is_pinned)
-    host = config.get("host") or getattr(robot, "hostname", None)  # a typed address (doctor's own fix wording)
+    host = dial.target if dial.typed else None  # a typed address (host: or hostname:), for doctor's fix wording (A10)
     target = dial.target
     # per stage, as the old checks (review E2); the IPv6 lookup only for a typed address, as the run (review D1)
     outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=dial.explicit_host)

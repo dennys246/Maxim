@@ -1447,7 +1447,7 @@ def test_a_pinned_entry_is_looked_for_at_its_hostname(sdk, monkeypatch):
     monkeypatch.setattr(reachy_probe, "resolve_ipv4", lambda name, timeout: ROBOT_IP)
     ctl = _pinned(host=None, hostname="rosie.lan", robot_name="alice")
     assert _connect(sdk, ctl, _mini(_rest())) is True
-    assert probed[0] == ("rosie.lan", True)
+    assert probed[0] == ("rosie.lan", False)  # re-resolved, so no IPv6 second lookup (review E2)
     assert sdk.mod.ReachyMini.call_args.kwargs["host"] == ROBOT_IP  # the verified literal, never the name
 
 
@@ -1469,7 +1469,35 @@ def test_the_unpinned_precheck_uses_hostname_before_the_daemon_name(monkeypatch)
     )
     assert ReachyMiniController(hostname="rosie.lan")._precheck_daemon("network", 1.0) == (None, None)
     assert ReachyMiniController(robot_name="reachy_mini")._precheck_daemon("network", 1.0) == (None, None)
-    assert seen == [("rosie.lan", True), ("reachy-mini.local", False)]
+    assert ReachyMiniController(host="10.9.9.9", hostname="x")._precheck_daemon("network", 1.0) == (None, None)
+    assert seen == [("rosie.lan", False), ("reachy-mini.local", False), ("10.9.9.9", True)]
+
+
+def test_an_unpinned_hostname_hands_the_sdk_its_resolved_address(sdk, monkeypatch):
+    """Review E2: a hostname: is re-resolved, so the SDK gets the IP (the macOS python-.local workaround), never the
+    name; only host: is dialled as given."""
+    monkeypatch.setattr(reachy_probe, "resolve_ipv4", lambda name, timeout: ROBOT_IP)
+    assert ReachyMiniController(hostname="reachy-mini.local")._precheck_daemon("network", 1.0)[0] == ROBOT_IP
+    assert ReachyMiniController(host="robot.lan")._precheck_daemon("network", 1.0)[0] == "robot.lan"
+
+
+def test_d19_raises_before_the_latch_clears_and_undoes_its_own_media_release(sdk, monkeypatch):
+    """Review E4: the refusal is raised with motion still latched, and a release made by the refused connect is
+    re-acquired by its cleanup."""
+    ctl = _pinned()
+    assert _connect(sdk, ctl, _sighted(_rest())) is True
+    cleared, reacquired = [], []
+    real_clear = ReachyMiniController._clear_latch_after_connect
+    monkeypatch.setattr(
+        ReachyMiniController, "_clear_latch_after_connect", lambda self: cleared.append(1) or real_clear(self)
+    )
+    monkeypatch.setattr(ReachyMiniController, "_reacquire_media", lambda self, during: reacquired.append(during))
+    sdk.rest, sdk.rest_reads = [_rest()], 0
+    sdk.mod.ReachyMini.return_value = _mini(_rest(), released=True)  # comes back blind AND released the media
+    with pytest.raises(DeviceMediaUnavailable, match="D19"):
+        ctl.reconnect(timeout=1.0, max_attempts=1)
+    assert cleared == []  # nothing could move on the blind reconnect
+    assert reacquired  # the refused connect's own release is undone
 
 
 def _no_platform_proxies(monkeypatch):

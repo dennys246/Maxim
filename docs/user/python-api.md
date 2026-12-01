@@ -43,7 +43,7 @@ Top-level functions for common operations. All heavy imports are deferred.
 | `configure(verbosity, log_file, debug, show)` | Set logging + tracing | None |
 | `run(model, goal, headless, robot, home_dir, learning)` | Run the agentic cycle; `goal` is initial input and `robot` requires `headless=False` | None (blocks until interruption) |
 | `imagine(goal, mode, scenario, model, resume)` | Run a simulation | `Session` |
-| `connect(robot_type, name, config)` | Connect to a robot | `RobotController` |
+| `connect(robot_type, name, config)` | Connect to a robot (unpinned: robots.yaml and its pins are not read; #1806) | `RobotController` |
 | `diagnose(peer, api_key)` | Environment diagnostics | `DiagnosticReport` |
 | `observe(subsystem, keyword, limit)` | Query cognitive state | `dict` |
 | `introspect(...)` | Alias for `observe()` | `dict` |

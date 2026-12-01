@@ -889,17 +889,24 @@ def _robot_request_from_args(args: Any) -> Any:
     """The run's ``hardware/config.py::RobotRequest`` from its TYPED flags (#1806 PR 1c, approach note §3.1).
 
     ``--device``, ``--robot``/``--robot-name`` and ``--unpinned`` as parsed; ``$MAXIM_DEVICE`` is read by
-    ``robot_request`` itself, after the typed flags. Raises ``DeviceSelectionRefused`` for ``--device`` together
-    with a typed ``--robot``/``--robot-name`` (exit 2, ``_run_error_exit``).
+    ``robot_request`` itself, after the typed flags. Built ONCE per invocation and kept on ``args``, so the startup log
+    and the runtime see the same request and an outranked variable is logged once (review A6/W7). Raises
+    ``DeviceSelectionConflict`` for ``--device`` together with a typed ``--robot``/``--robot-name`` (exit 2,
+    ``_run_stopped_on``).
     """
+    cached = getattr(args, "_robot_request", None)
+    if cached is not None:
+        return cached
     from maxim.hardware.config import robot_request
 
-    return robot_request(
+    built = robot_request(
         device=getattr(args, "device", None),
         typed_name=getattr(args, "robot_name", None),
         unpinned=getattr(args, "unpinned", False) is True,
         log=logging.getLogger("maxim"),
     )
+    args._robot_request = built
+    return built
 
 
 def _robot_name_for_log(args: Any) -> str:
@@ -927,8 +934,7 @@ def _build_robot_runtime(args: Any, *, mode: str, epochs: int) -> Any:
         audio_enabled = True
 
     return Maxim(
-        robot_name=args.robot_name,
-        robot_request=_robot_request_from_args(args),
+        robot_request=_robot_request_from_args(args),  # carries the typed name; never both (review A5)
         home_dir=args.home_dir,
         timeout=args.timeout,
         epochs=epochs,
@@ -2866,7 +2872,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
             epochs_value = _normalize_epoch_value(getattr(args, "epochs", 0))
             epochs_label = "unlimited" if epochs_value <= 0 else str(epochs_value)
             logger.info(
-                "Starting Maxim (robot_name=%s, home_dir=%s, timeout=%.1fs, epochs=%s, mode=%s, log=%s)",
+                "Starting Maxim (robot=%s, home_dir=%s, timeout=%.1fs, epochs=%s, mode=%s, log=%s)",
                 _robot_name_for_log(args),
                 args.home_dir,
                 float(args.timeout),
