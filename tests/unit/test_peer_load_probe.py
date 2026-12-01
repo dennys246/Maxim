@@ -593,3 +593,26 @@ def test_a_connect_failure_is_tagged() -> None:
         port = srv.getsockname()[1]
     r = plp.chat(plp.Target(base=f"http://127.0.0.1:{port}/v1", key=None, timeout_s=2), mode="buffered", max_tokens=1)
     assert r.error and r.error.startswith("connect: ") and not plp.probe_admitted(r)
+
+
+@pytest.mark.parametrize(
+    "one_more",
+    [
+        {"status": None, "error": "connect: ConnectionRefusedError: refused"},
+        {"status": 401},
+        {"status": 429, "reason_429": "rate"},
+    ],
+)
+def test_a_one_more_that_says_nothing_about_the_cap_is_probe_failed(server, monkeypatch, one_more: dict) -> None:
+    _, target = server(cap=2, tok_s=0.01)
+    run = plp.Run(target=target, plan=plp.Plan(admission_cap=2, disconnect_tokens=100, admission_wait_s=5))
+    real = run.probe
+    calls = []
+
+    def probe():
+        calls.append(1)
+        return plp.Result(mode="buffered", **one_more) if len(calls) == 1 else real()
+
+    monkeypatch.setattr(run, "probe", probe)
+    adm = run.admission()
+    assert adm["verdict"] == "probe_failed" and adm["admitted_after_s"] is None and adm["probes"] == []

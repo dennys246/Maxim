@@ -88,6 +88,7 @@ PROMPT = (
     "Count upward from 1 in English words, one number per line, with no other text. Do not stop until you are told to."
 )
 SEED = 1609
+CONNECT_TIMEOUT_S = 15.0
 PROXY_HEADERS = ("X-Maxim-Proxy-Ms", "X-Maxim-Server-Ms", "X-Maxim-Queue-Depth")
 REQUEST_ID_HEADER = "X-Maxim-Request-Id"  # == maxim.models.language.mesh_trace.REQUEST_ID_HEADER (pinned by a test)
 _PARSE_ERRORS = (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError, KeyError)
@@ -194,7 +195,10 @@ def chat(target: Target, *, mode: str, max_tokens: int, abort_after_chunks: int 
     conn = target.connection()
     t0 = time.monotonic()
     try:
+        conn.timeout = min(CONNECT_TIMEOUT_S, target.timeout_s)  # a black-holed leader fails fast, labelled
         conn.connect()
+        if conn.sock is not None:
+            conn.sock.settimeout(target.timeout_s)
     except OSError as exc:  # never reached the server: tagged, so a connect timeout is not read as a queued one
         result.error = f"connect: {type(exc).__name__}: {exc}"[:300]
         result.latency_s = round(time.monotonic() - t0, 4)
@@ -529,14 +533,17 @@ class Run:
         time.sleep(0.2)
         one_more = self.probe()
         saturated = one_more.status == 429 and one_more.reason_429 == "concurrency"
+        # A one-more that never reached admission (connect failure, 401/403) or hit the rate limiter says nothing
+        # about the cap: probe_failed, not not_saturated (which means the one-more was admitted).
+        one_more_failed = not saturated and (one_more.status == 429 or not probe_admitted(one_more))
         dropped_at = time.monotonic()
         for conn, _ in held:
             _drop(conn)
             conn.close()
         probes = []
         admitted_after = None
-        probe_failed = False
-        while time.monotonic() - dropped_at < self.plan.admission_wait_s and self.left() > 0:
+        probe_failed = one_more_failed
+        while not probe_failed and time.monotonic() - dropped_at < self.plan.admission_wait_s and self.left() > 0:
             sent_s = round(time.monotonic() - dropped_at, 3)
             r = self.probe()
             probes.append(
