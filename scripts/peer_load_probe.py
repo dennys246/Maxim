@@ -17,21 +17,24 @@ What it measures, against ``<url>/chat/completions`` (the leader's ``LeaderProxy
   server's lock, so buffered load shows up as latency, not truncation.
 - **Client disconnect** (does the upstream keep generating?): (a) the idle latency of a 1-token probe; (b) a streamed
   request is dropped after its first content arrives and the probe is sent at once; a probe far slower than idle means
-  the orphan kept the slot; (c) ``--admission-cap`` streams are opened, a one-more request checks that the cap is
-  really full (it must get the concurrency 429), the streams are dropped, and probes poll until one is admitted.
-  Caveats, stated in the report too: while ``interrupt_requests`` is on, a new request pre-empts the running one, so a
-  fast probe in (b) does not prove the orphan stopped, and in (c) the held streams pre-empt each other, so they may end
-  on their own before the drop; (c) reports ``not_saturated`` when the one-more request was admitted.
+  the orphan kept the slot; (c) ``--admission-cap`` buffered requests are sent and never read, a one-more request
+  checks that the cap is really full (it must get the concurrency 429), the held requests are dropped, and probes
+  poll until one is admitted: how long dropped clients keep holding the cap. Caveats, stated in the report too:
+  while ``interrupt_requests`` is on, a new request pre-empts a running stream, so a fast probe in (b) does not prove
+  the orphan stopped; (c) reports ``not_saturated`` when the one-more request was admitted.
 
 **Timing through LeaderProxy is the proxy's, not llama's.** The proxy relays a stream in ~16 KiB batches (#1890), so
 "time to first content" through it is about the time to ~70 tokens, and a dropped client is noticed one batch late.
-Each request's ``X-Maxim-Proxy-Ms``, ``X-Maxim-Server-Ms`` and ``X-Maxim-Queue-Depth`` headers are kept.
+Each request's ``X-Maxim-Proxy-Ms`` (time to upstream headers: the whole generation when buffered, ~0 when
+streamed), ``X-Maxim-Server-Ms`` (llama's ``openai-processing-ms``) and ``X-Maxim-Queue-Depth`` (an in-process lane
+counter the proxy does not feed: 0 under proxy traffic) headers are kept raw, not interpreted; a 429 carries none.
 
 What it changes on the leader: nothing persisted. Its requests land in the proxy's in-memory request log and lane
 metrics, and every chat request (and ``/models``) takes llama's lock, so the leader must have **no other clients**
 during the run: another peer's probe would pre-empt the harness's streams, and the harness's would pre-empt theirs.
-It never calls ``/v1/debug/ping``, which probes upstream. Each request carries ``X-Maxim-Request-Id:
-plp-<run>-<n>`` so the leader's logs join to the report.
+It never calls ``/v1/debug/ping``, which probes upstream. Each request carries an ``X-Maxim-Request-Id`` whose
+first 8 characters (what the proxy's log lines keep) are unique per request, so those lines join to the report; the
+proxy's admission-429 log line carries no id (join those by time).
 
 It refuses a target on this machine unless ``--allow-local`` (the dry run), because a load harness on the leader box
 measures its own contention (docs/lessons/no-harness-on-leader-machine.md), and a target that is not a LeaderProxy
@@ -116,7 +119,7 @@ class Target:
         out = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
-            REQUEST_ID_HEADER: f"plp-{self.run_id}-{n}",
+            REQUEST_ID_HEADER: f"{n:04x}{self.run_id[:4]}-plp-{self.run_id}",  # the proxy logs [:8]: unique per request
         }
         if self.key:
             out["Authorization"] = f"Bearer {self.key}"
@@ -205,7 +208,7 @@ def chat(target: Target, *, mode: str, max_tokens: int, abort_after_chunks: int 
             if resp.status == 429:
                 result.reason_429 = reason_for_429(body)
         elif stream:
-            _read_stream(resp, result, t0, abort_after_chunks, deadline=t0 + target.timeout_s)
+            _read_stream(resp, result, t0, abort_after_chunks, deadline=t0 + target.timeout_s, conn=conn)
         else:
             _read_buffered(resp, result)
     except _PARSE_ERRORS as exc:
@@ -228,7 +231,13 @@ def _read_buffered(resp: http.client.HTTPResponse, result: Result) -> None:
 
 
 def _read_stream(
-    resp: http.client.HTTPResponse, result: Result, t0: float, abort_after: int | None, *, deadline: float
+    resp: http.client.HTTPResponse,
+    result: Result,
+    t0: float,
+    abort_after: int | None,
+    *,
+    deadline: float,
+    conn: http.client.HTTPConnection | None = None,
 ) -> None:
     while True:
         if time.monotonic() > deadline:
@@ -244,6 +253,8 @@ def _read_stream(
         data = line[5:].strip()
         if data == "[DONE]":
             result.done_seen = True
+            if conn is not None and conn.sock is not None:  # the drain is under the request's deadline too
+                conn.sock.settimeout(max(0.1, deadline - time.monotonic()))
             resp.read()  # drain the chunked terminator, so the close is a clean FIN, not an RST
             return
         event = json.loads(data)
@@ -357,7 +368,7 @@ class Plan:
     disconnect_tokens: int = 512
     disconnect_trials: int = 3
     admission_cap: int = 4
-    admission_wait_s: float = 60.0
+    admission_wait_s: float = 240.0  # dropped buffered requests may hold the cap for their whole generation
     deadline_s: float = 1500.0
     pause_s: float = 2.0
 
@@ -428,17 +439,20 @@ class Run:
                 results: list[Result] = []
                 cell: dict[str, Any] = {"mode": mode, "concurrency": level, "baseline_tokens": baseline}
                 report["cells"].append(cell)
+                cell.update(summarize(results), partial=True, requests=[])
                 for _ in range(self.plan.rounds):
                     if self.left() <= 0:
                         report["stopped_at_deadline"] = True
-                        cell.update(summarize(results), partial=True, requests=[asdict(r) for r in results])
                         self._save()
                         return
                     for r in self.burst(level, mode, self.plan.max_tokens):
                         r.klass = classify(r, baseline)
                         results.append(r)
+                    # Saved after every round, so a Ctrl-C keeps the rounds already measured.
+                    cell.update(summarize(results), requests=[asdict(r) for r in results])
+                    self._save()
                     time.sleep(self.plan.pause_s)
-                cell.update(summarize(results), requests=[asdict(r) for r in results])
+                cell["partial"] = False
                 self._save()
 
     def probe(self) -> Result:
@@ -465,7 +479,13 @@ class Run:
         }
 
     def admission(self) -> dict[str, Any]:
-        """Fill the cap with streams, check it is full, drop them all, then probe until one is admitted."""
+        """Fill the cap with BUFFERED requests, check it is full, drop them all, then probe until one is admitted.
+
+        Buffered, because streams pre-empt each other under ``interrupt_requests`` and free their slots before the
+        drop (the delta review measured it); a buffered request queues on llama's lock and keeps its proxy slot.
+        The proxy notices a dropped client only when it next writes, i.e. when the upstream answers, so
+        ``admitted_after_s`` measures how long dropped clients keep holding the cap. A probe's ``sent_s`` is when it
+        was sent (when the proxy admits it); its reply may then wait on llama's lock."""
         cap = self.plan.admission_cap
         held: list[tuple[http.client.HTTPConnection, int | None]] = []
         _, _, _, path = self.target.split()
@@ -475,13 +495,14 @@ class Run:
                 conn.request(
                     "POST",
                     f"{path}/chat/completions",
-                    body=_body(self.target, max_tokens=self.plan.disconnect_tokens, stream=True),
+                    body=_body(self.target, max_tokens=self.plan.disconnect_tokens, stream=False),
                     headers=self.target.headers(),
                 )
-                held.append((conn, conn.getresponse().status))  # headers only; the body is left unread
+                held.append((conn, "sent"))  # the reply is never awaited: the request holds its slot
             except (OSError, http.client.HTTPException) as exc:
-                print(f"  admission stream not opened: {exc}", file=sys.stderr)
+                print(f"  admission request not sent: {exc}", file=sys.stderr)
                 held.append((conn, None))
+        time.sleep(1.0)  # let the proxy admit every held request
         one_more = self.probe()
         saturated = one_more.status == 429 and one_more.reason_429 == "concurrency"
         dropped_at = time.monotonic()
@@ -491,27 +512,29 @@ class Run:
         probes = []
         admitted_after = None
         while time.monotonic() - dropped_at < self.plan.admission_wait_s and self.left() > 0:
+            sent_s = round(time.monotonic() - dropped_at, 3)
             r = self.probe()
             probes.append(
                 {
-                    "t_s": round(time.monotonic() - dropped_at, 3),
+                    "sent_s": sent_s,
+                    "done_s": round(time.monotonic() - dropped_at, 3),
                     "status": r.status,
                     "reason_429": r.reason_429,
                     "error": r.error,
                 }
             )
             if r.status == 200:
-                admitted_after = round(time.monotonic() - dropped_at, 3)
+                admitted_after = sent_s
                 break
             time.sleep(0.5)
         return {
-            "stream_statuses": [s for _, s in held],
+            "held_requests": [s for _, s in held],
             "one_more": {"status": one_more.status, "reason_429": one_more.reason_429},
             "verdict": "saturated" if saturated else "not_saturated",
             "admitted_after_s": admitted_after,
             "probes": probes,
-            "caveat": "held streams pre-empt each other under interrupt_requests and may end on their own before the "
-            "drop; read admitted_after_s only when verdict is saturated",
+            "caveat": "read admitted_after_s only when verdict is saturated; it is the send time of the first admitted "
+            "probe, so it is at most 0.5 s plus one 429 round trip late",
         }
 
 
@@ -573,8 +596,8 @@ def _get_json(target: Target, route: str) -> dict[str, Any]:
         conn.close()
 
 
-def code_under_test(target: Target, attested: dict[str, Any]) -> dict[str, Any]:
-    """What the target says about itself (self-reported, never verified) and what the operator attests. Uses
+def code_under_test(target: Target) -> dict[str, Any]:
+    """What the target says about itself (self-reported, never verified). Uses
     ``/v1/debug/status`` and ``/v1/debug/version`` (LeaderProxy only, no upstream call) and ``/models``."""
     _, _, _, path = target.split()
     root = path[: -len("/v1")] if path.endswith("/v1") else path
@@ -596,7 +619,6 @@ def code_under_test(target: Target, attested: dict[str, Any]) -> dict[str, Any]:
         "llm_model": status_body.get("llm_model"),
         "served_models": model_ids,
         "raw": {"status": status, "version": version, "models": models},
-        "operator_attested": attested,
     }
 
 
@@ -623,8 +645,9 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--admission-cap",
         type=int,
-        default=Plan.admission_cap,
-        help="the leader's proxy.max_concurrent (operator-attested; the proxy does not expose it)",
+        default=None,
+        help=f"the leader's proxy.max_concurrent (operator-attested; the proxy does not expose it). Unset: the plan "
+        f"uses {Plan.admission_cap} and the report says it was not attested",
     )
     p.add_argument("--admission-wait-s", type=float, default=Plan.admission_wait_s)
     p.add_argument("--deadline-s", type=float, default=Plan.deadline_s)
@@ -651,7 +674,7 @@ def _plan(args: argparse.Namespace) -> Plan:
         max_tokens=args.max_tokens,
         disconnect_tokens=args.disconnect_tokens,
         disconnect_trials=args.disconnect_trials,
-        admission_cap=args.admission_cap,
+        admission_cap=args.admission_cap if args.admission_cap is not None else Plan.admission_cap,
         admission_wait_s=args.admission_wait_s,
         deadline_s=args.deadline_s,
         pause_s=args.pause_s,
@@ -706,17 +729,26 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if not args.allow_local and not args.attest_no_other_clients:
+        print(
+            "refusing: confirm the leader has no other client for the run (--attest-no-other-clients): another "
+            "client's request pre-empts the harness's streams and its numbers stop describing the leader.",
+            file=sys.stderr,
+        )
+        return 2
     attested = {
-        "admission_cap": args.admission_cap,
+        "source": "operator-attested",
+        "admission_cap": args.admission_cap if args.admission_cap is not None else "not attested",
         "interrupt_requests": args.attest_interrupt_requests,
         "rate_limit_rpm": args.attest_rate_limit_rpm,
         "no_other_clients": args.attest_no_other_clients,
     }
-    cut = code_under_test(target, attested)
+    cut = code_under_test(target)
     if not cut["is_leader_proxy"] and not args.allow_local:
         print(
-            "refusing: the target is not a LeaderProxy (/v1/debug/status), so its 429 and admission numbers would "
-            "not describe the leader; pass --allow-local for a dry run against a bare server.",
+            f"refusing: /v1/debug/status answered {cut['raw']['status'].get('status', 'nothing')}, so the target is not "
+            "a LeaderProxy or the key is wrong (401); its 429 and admission numbers would not describe the leader. "
+            "Pass --allow-local for a dry run against a bare server.",
             file=sys.stderr,
         )
         return 2
@@ -727,6 +759,7 @@ def main(argv: list[str] | None = None) -> int:
         "complete": False,
         "harness_provenance": provenance,
         "code_under_test": cut,
+        "operator_attested": attested,
         "target": {
             "local": is_local_host(host),
             "authenticated": bool(target.key),
@@ -743,23 +776,44 @@ def main(argv: list[str] | None = None) -> int:
         write_report(args.out, report)
         run.load(report["load"])
         report["disconnect"] = run.disconnect() if run.left() > 0 else None
-        report["complete"] = True
+        report["stopped_at_deadline"] = bool(report["load"].get("stopped_at_deadline")) or report["disconnect"] is None
+        report["complete"] = not report["stopped_at_deadline"]
     finally:
         report["elapsed_s"] = round(time.monotonic() - run.started, 1)
         write_report(args.out, report)
     print_summary(report)
     print(f"report: {args.out}")
-    return 0
+    return 0 if report["complete"] else 4
+
+
+def summary_caveats(report: dict[str, Any]) -> list[str]:
+    """What the printed table cannot show, so a hand copy of it carries its qualifiers."""
+    out = []
+    if not report.get("complete"):
+        out.append("INCOMPLETE: stopped at the deadline or interrupted; cells marked * are partial")
+    cut = report.get("code_under_test") or {}
+    if not cut.get("is_leader_proxy"):
+        out.append("not a LeaderProxy (dry run): the 429 columns mean nothing")
+    attested = report.get("operator_attested") or {}
+    if not attested.get("no_other_clients"):
+        out.append("no-other-clients NOT attested")
+    if attested.get("interrupt_requests") == "unknown":
+        out.append("interrupt_requests not attested: read 'intr' with that in mind")
+    if attested.get("admission_cap") == "not attested":
+        out.append("admission cap not attested (the plan used the default)")
+    return out
 
 
 def print_summary(report: dict[str, Any]) -> None:
+    for caveat in summary_caveats(report):
+        print(f"CAVEAT: {caveat}")
     print(
         f"{'mode':9} {'c':>2} {'n':>3} {'429%':>5} {'cap429':>6} {'p50 s':>7} {'p95 s':>7} {'ttft50':>7} "
         f"{'compl':>5} {'short':>5} {'intr':>4} {'cut':>4}"
     )
     for cell in report["load"].get("cells", []):
         print(
-            f"{cell['mode']:9} {cell['concurrency']:>2} {cell.get('n', 0):>3} "
+            f"{cell['mode']:9} {cell['concurrency']:>2}{'*' if cell.get('partial') else ' '}{cell.get('n', 0):>3} "
             f"{(cell.get('rate_429') or 0) * 100:>5.0f} {(cell.get('rate_429_concurrency') or 0) * 100:>6.0f} "
             f"{cell.get('latency_complete_p50_s') or '-':>7} {cell.get('latency_complete_p95_s') or '-':>7} "
             f"{cell.get('ttft_complete_p50_s') or '-':>7} {cell.get('complete', 0):>5} {cell.get('short', 0):>5} "

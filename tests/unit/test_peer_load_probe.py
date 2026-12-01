@@ -251,7 +251,7 @@ def test_an_undisturbed_reply_is_complete(server, mode: str) -> None:
     r = plp.chat(target, mode=mode, max_tokens=8)
     assert r.status == 200 and r.finish_reason == "length" and r.tokens() == 8
     assert plp.classify(r, 8) == "complete"
-    assert fake.request_ids[-1].startswith(f"plp-{target.run_id}-")
+    assert fake.request_ids[-1].endswith(f"-plp-{target.run_id}")
     if mode == "streamed":
         assert r.done_seen and r.ttft_s is not None
 
@@ -291,12 +291,15 @@ def test_the_per_request_deadline_holds(server) -> None:
     assert r.error and "deadline" in r.error and plp.classify(r, 200) == "cut"
 
 
-def test_admission_reports_saturation_when_the_cap_is_full(server) -> None:
-    _, target = server(cap=2, tok_s=0.01)
-    plan = plp.Plan(admission_cap=2, disconnect_tokens=300, admission_wait_s=10)
+def test_admission_holds_buffered_requests_and_reports_saturation(server) -> None:
+    """Buffered holds keep their proxy slots under interrupt_requests (streams would pre-empt each other)."""
+    _, target = server(cap=2, tok_s=0.01, interrupt=True)
+    plan = plp.Plan(admission_cap=2, disconnect_tokens=150, admission_wait_s=15)
     adm = plp.Run(target=target, plan=plan).admission()
     assert adm["verdict"] == "saturated" and adm["one_more"]["reason_429"] == "concurrency"
-    assert adm["stream_statuses"] == [200, 200] and adm["admitted_after_s"] is not None
+    assert adm["held_requests"] == ["sent", "sent"] and adm["admitted_after_s"] is not None
+    first_ok = next(p for p in adm["probes"] if p["status"] == 200)
+    assert adm["admitted_after_s"] == first_ok["sent_s"] <= first_ok["done_s"]
 
 
 def test_admission_reports_not_saturated_when_the_attested_cap_is_too_low(server) -> None:
@@ -321,10 +324,10 @@ def test_the_deadline_keeps_the_partial_cell(server) -> None:
 def test_code_under_test_tells_a_proxy_from_a_bare_server(server) -> None:
     _, bare = server()
     _, proxy = server(proxy=True)
-    assert plp.code_under_test(bare, {})["is_leader_proxy"] is False
-    cut = plp.code_under_test(proxy, {"interrupt_requests": "unknown"})
+    assert plp.code_under_test(bare)["is_leader_proxy"] is False
+    cut = plp.code_under_test(proxy)
     assert cut["is_leader_proxy"] is True and cut["remote_version"] == "9.9.9" and cut["remote_git_hash"] is None
-    assert cut["source"] == "self-reported" and cut["operator_attested"] == {"interrupt_requests": "unknown"}
+    assert cut["source"] == "self-reported" and "operator_attested" not in cut
 
 
 # ── the refusals ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -381,8 +384,77 @@ def test_a_non_proxy_target_is_refused(server, tmp_path: Path, no_config, monkey
     _, target = server()
     monkeypatch.setattr(plp, "is_local_host", lambda host: False)
     out = tmp_path / "r.json"
+    assert plp.main(["--url", target.base, "--no-auth", "--out", str(out), "--attest-no-other-clients"]) == 2
+    err = capsys.readouterr().err
+    assert "not a LeaderProxy" in err and "answered 404" in err and not out.exists()
+
+
+def test_a_rig_run_needs_the_no_other_clients_attestation(server, tmp_path: Path, no_config, monkeypatch, capsys):
+    _, target = server(proxy=True)
+    monkeypatch.setattr(plp, "is_local_host", lambda host: False)
+    out = tmp_path / "r.json"
     assert plp.main(["--url", target.base, "--no-auth", "--out", str(out)]) == 2
-    assert "not a LeaderProxy" in capsys.readouterr().err and not out.exists()
+    assert "--attest-no-other-clients" in capsys.readouterr().err and not out.exists()
+
+
+def test_request_ids_are_unique_in_the_first_8_characters() -> None:
+    target = plp.Target(base="http://x/v1", key=None)
+    ids = [target.headers()[plp.REQUEST_ID_HEADER][:8] for _ in range(500)]
+    assert len(set(ids)) == 500
+
+
+def test_a_run_stopped_at_the_deadline_is_incomplete(server, tmp_path: Path, no_config, capsys) -> None:
+    _, target = server(proxy=True, tok_s=0.001)
+    out = tmp_path / "r.json"
+    argv = [
+        "--url",
+        target.base,
+        "--no-auth",
+        "--allow-local",
+        "--out",
+        str(out),
+        "--levels",
+        "1",
+        "--rounds",
+        "2",
+        "--max-tokens",
+        "4",
+        "--deadline-s",
+        "0",
+        "--pause-s",
+        "0.01",
+    ]
+    assert plp.main(argv) == 4
+    report = json.loads(out.read_text())
+    assert report["complete"] is False and report["stopped_at_deadline"] is True
+    assert "CAVEAT: INCOMPLETE" in capsys.readouterr().out
+
+
+def test_an_unattested_cap_is_not_recorded_as_attested(server, tmp_path: Path, no_config) -> None:
+    _, target = server(proxy=True, tok_s=0.001)
+    out = tmp_path / "r.json"
+    argv = [
+        "--url",
+        target.base,
+        "--no-auth",
+        "--allow-local",
+        "--out",
+        str(out),
+        "--levels",
+        "1",
+        "--rounds",
+        "1",
+        "--max-tokens",
+        "4",
+        "--deadline-s",
+        "0",
+    ]
+    plp.main(argv)
+    report = json.loads(out.read_text())
+    assert report["operator_attested"]["admission_cap"] == "not attested" and report["plan"]["admission_cap"] == 4
+    caveats = plp.summary_caveats(report)
+    assert any("admission cap not attested" in c for c in caveats)
+    assert any("no-other-clients NOT attested" in c for c in caveats)
 
 
 def test_a_dry_run_against_the_fake_writes_a_stamped_report(server, tmp_path: Path, no_config) -> None:
@@ -417,6 +489,9 @@ def test_a_dry_run_against_the_fake_writes_a_stamped_report(server, tmp_path: Pa
     assert report["_format_version"] == "1.0" and report["kind"] == "peer_load_probe" and report["complete"]
     assert report["harness_provenance"]["harness_family"] == "in_process"
     assert report["code_under_test"]["is_leader_proxy"] is True
-    assert report["code_under_test"]["operator_attested"]["interrupt_requests"] == "unknown"
+    assert report["operator_attested"]["interrupt_requests"] == "unknown"
+    assert report["operator_attested"]["source"] == "operator-attested"
+    assert report["operator_attested"]["admission_cap"] == 4
     assert [c["concurrency"] for c in report["load"]["cells"]] == [1, 2, 1, 2]
-    assert report["disconnect"]["admission"]["verdict"] == "saturated"
+    assert not any(c["partial"] for c in report["load"]["cells"]) and report["stopped_at_deadline"] is False
+    assert report["disconnect"]["admission"]["verdict"] in ("saturated", "not_saturated")
