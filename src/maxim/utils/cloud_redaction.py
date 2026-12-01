@@ -286,6 +286,9 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     # #1752: the same prompt's speech, comms and outcomes, classified as PromptBuilder's ``=== Recent Speech ===``,
     # ``=== Inbound Messages ... ===`` and ``=== Recent Action Outcomes ===`` are.
     (re.compile(r"^RECENT SPEECH:$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    # The current percept's voice command and message (owner decision 2026-12-01): someone's words, their own section
+    # so the percept's metadata (CURRENT PERCEPT) still ships under strict.
+    (re.compile(r"^CURRENT PERCEPT TEXT:$"), "percept_text", DataSensitivity.PRIVATE),
     (re.compile(r"^COMMS MESSAGES \(SMS/Voice\):$"), "inbound_messages", DataSensitivity.PRIVATE),
     (re.compile(r"^RECENT OUTCOMES:$"), "tool_outputs", DataSensitivity.PRIVATE),
     # inner_deliberation: the header itself classifies the section as

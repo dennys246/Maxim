@@ -103,6 +103,25 @@ def _comms_body(messages: list[dict[str, Any]]) -> str:
     return neutralize_section_body("\n".join(comms_lines)) if comms_lines else "(none)"
 
 
+def _percept_bodies(percept: Any) -> tuple[str, str]:
+    """The exec prompt's CURRENT PERCEPT body (the percept's metadata) and its CURRENT PERCEPT TEXT body (the voice
+    command and the message, someone's words), the second neutralized (#1752, owner decision 2026-12-01): the words
+    are their own PRIVATE section, so strict redacts them while the metadata still ships. Moved out of
+    ``ExecAgent._build_llm_context``, which would pass 200 lines."""
+    if percept is None:
+        return "(none)", "(none)"
+    p = percept
+    meta = f"""
+- Source: {p.source}
+- Salience: {p.salience:.2f}
+- Novelty: {p.novelty:.2f}
+- Has "maxim" keyword: {p.has_maxim_keyword}
+- Hard override: {p.hard_override or "(none)"}"""
+    message = stored_percept_text(p.source, p.content or "", limit=2000, keep_lines=True) or "(none)"
+    words = neutralize_section_body(f"- Voice command: {_voice_command_text(p)}\n- Message: {message}")
+    return meta, words
+
+
 class ExecAgent(Agent):
     """
     Proposes goals based on structured context from MemoryAgent.
@@ -1172,18 +1191,7 @@ class ExecAgent(Agent):
         """Build prompt from structured context. Dormant with ExecAgent's own LLM path (``_invoke_llm_for_goal``).
         A percept's or message's text from outside the agent is framed by its provenance, and no sender is shown
         (#1519; #1481's code review E2: a phone number never reaches a prompt)."""
-        # Current percept summary
-        percept_str = "(none)"
-        if ctx.current_percept:
-            p = ctx.current_percept
-            percept_str = f"""
-- Source: {p.source}
-- Salience: {p.salience:.2f}
-- Novelty: {p.novelty:.2f}
-- Voice command: {_voice_command_text(p)}
-- Message: {stored_percept_text(p.source, p.content or "", limit=2000, keep_lines=True) or "(none)"}
-- Has "maxim" keyword: {p.has_maxim_keyword}
-- Hard override: {p.hard_override or "(none)"}"""
+        percept_str, percept_text_str = _percept_bodies(ctx.current_percept or None)
 
         # Detected objects
         obj_lines = []
@@ -1345,6 +1353,9 @@ DETECTED OBJECTS:
 {obj_str}
 
 PEOPLE: {people_str}
+
+CURRENT PERCEPT TEXT:
+{percept_text_str}
 
 RECENT SPEECH:
   {speech_str}
