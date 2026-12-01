@@ -15,8 +15,8 @@ import os
 import queue
 import threading
 import time
-from typing import Any
 
+from maxim.planning.plan_events import join_writer, subscribe_plan_events, unsubscribe_plan_events
 from maxim.agents.bus import (
     AgentBus,
     PhaseCompleted,
@@ -28,22 +28,6 @@ from maxim.agents.bus import (
 )
 
 logger = logging.getLogger(__name__)
-
-# The plan events both plan writers follow, each with its handler's method name: PlanLogger and PlanDashboard
-# subscribe through this one table, and their stop() unsubscribes through it (#1263), so the two cannot drift apart.
-PLAN_EVENT_HANDLERS: tuple[tuple[type, str], ...] = (
-    (PlanCreated, "_on_plan_created"),
-    (PhaseStarted, "_on_phase_started"),
-    (PhaseCompleted, "_on_phase_completed"),
-    (PlanCompleted, "_on_plan_completed"),
-    (PlanReplanRequested, "_on_replan"),
-    (PlanRestored, "_on_plan_restored"),
-)
-
-
-def plan_event_subscriptions(writer: Any) -> tuple[tuple[type, Any], ...]:
-    """``writer``'s (event type, bound handler) pairs, from :data:`PLAN_EVENT_HANDLERS`."""
-    return tuple((event_type, getattr(writer, name)) for event_type, name in PLAN_EVENT_HANDLERS)
 
 
 class PlanLogger:
@@ -69,8 +53,7 @@ class PlanLogger:
         self._writer_thread.start()
 
         # Subscribe to plan events
-        for event_type, handler in plan_event_subscriptions(self):
-            self._bus.subscribe(event_type, handler)
+        subscribe_plan_events(self, self._bus)
 
     def stop(self, *, timeout: float | None = 5.0) -> bool:
         """Unsubscribe from the bus, write what is queued, and end the writer thread (#1263). Idempotent.
@@ -78,17 +61,16 @@ class PlanLogger:
         The handlers go first, so a bus that outlives this logger stops calling it; the sentinel is queued under the
         lock :meth:`_enqueue` takes, so no entry lands behind it. Joins for up to ``timeout`` seconds (None: no
         bound). Returns whether the writer has ended; one that has not is logged."""
-        for event_type, handler in plan_event_subscriptions(self):
-            self._bus.unsubscribe(event_type, handler)
+        unsubscribe_plan_events(self, self._bus)
         with self._stop_lock:
             if not self._stopped:
                 self._stopped = True
                 self._queue.put(None)
-        self._writer_thread.join(timeout=timeout)
-        if self._writer_thread.is_alive():
-            logger.warning("plan-logger writer did not end within %ss; its queued history may be unwritten", timeout)
-            return False
-        return True
+        return join_writer(
+            self._writer_thread,
+            timeout,
+            "plan-logger writer did not end within %ss; its queued history may be unwritten",
+        )
 
     @property
     def _history_path(self) -> str:

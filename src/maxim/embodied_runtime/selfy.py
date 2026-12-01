@@ -39,6 +39,7 @@ from maxim.models.vision.registry import build_segmentation_model
 # Hardware abstraction layer for multi-robot support
 from maxim.hardware import RobotRegistry
 from maxim.hardware.config import resolve_daemon_name, resolve_robot_connection, robot_connect_timeout
+from maxim.hardware.devices_types import DevicePin
 from maxim.hardware.reachy import ReachyMiniController
 from maxim.hardware.simulation import SimulatedController
 
@@ -235,40 +236,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         self._capabilities.vram_gb = _vram_gb
         self._capabilities.ram_gb = _ram_gb
 
-        effective_robot_id, robot_type, _connect_config = self._resolve_robot_connection(media_backend)
-        effective_timeout = robot_connect_timeout(timeout)
-
-        # Use the global registry to connect
-        self._robot = _robot_registry.connect_robot(
-            robot_id=effective_robot_id,
-            robot_type=robot_type,
-            config=_connect_config,
-            timeout=effective_timeout,
-            set_primary=True,
-        )
-
-        if self._robot is None:
-            self.log.warning("No robot connected — running in headless mode")
-        else:
-            self._capabilities.has_robot = True
-            self._capabilities.has_motor = True
-            # Capability truth (2026-08-01 fold): has_vision/has_audio were
-            # hardcoded True for ANY connected robot. Under
-            # media_backend: no_media the SDK's media manager exists with
-            # camera=None / audio=None, and every capture-loop poll then
-            # logs the SDK's "Camera/Audio system is not initialized."
-            # WARNING — dozens per second. Derive the flags from the actual
-            # media state; a robot whose media cannot be introspected
-            # (SimulatedController mocks, future SDKs) keeps True.
-            _has_vision, _has_audio = _derive_media_flags(self._robot)
-            self._capabilities.has_vision = _has_vision
-            self._capabilities.has_audio = _has_audio
-            if not _has_vision or not _has_audio:
-                self.log.info(
-                    "Media backend provides no %s — the corresponding capture loops stay off",
-                    " or ".join(n for n, ok in (("camera", _has_vision), ("audio", _has_audio)) if not ok),
-                )
-            self._capabilities.robot_type = robot_type
+        self._connect_robot(media_backend, timeout)
 
         # On Blackwell GPUs, don't start recording - it will crash in GStreamer
         self._recording_started = False
@@ -344,6 +312,51 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         self.motor_history: list[dict] = []
 
         atexit.register(self.shutdown)
+
+    def _connect_robot(self, media_backend: str, timeout: float) -> None:
+        """Resolve this run's robot ONCE and connect it through the registry, then derive the capabilities.
+
+        Moved out of ``__init__`` (#1806 PR 1b, the touch rule) when the connect gained the entry's pin. An unpinned
+        connect that fails runs headless as before; a PINNED one raises a typed
+        :class:`~maxim.exceptions.DeviceConnectRefused` out of ``Maxim(...)``, which the robot run exits 2 on (D13').
+        """
+        effective_robot_id, robot_type, _connect_config = self._resolve_robot_connection(media_backend)
+        effective_timeout = robot_connect_timeout(timeout)
+
+        # Use the global registry to connect
+        entry = self._resolved_robot_config
+        self._robot = _robot_registry.connect_robot(
+            robot_id=effective_robot_id,
+            robot_type=robot_type,
+            config=_connect_config,
+            timeout=effective_timeout,
+            set_primary=True,
+            # #1806 PR 1b: a pinned entry connects only to the robot it pins, or raises (never headless)
+            expected_identity=entry.hardware_id if entry is not None else DevicePin.UNPINNED,
+        )
+
+        if self._robot is None:
+            self.log.warning("No robot connected — running in headless mode")
+        else:
+            self._capabilities.has_robot = True
+            self._capabilities.has_motor = True
+            # Capability truth (2026-08-01 fold): has_vision/has_audio were
+            # hardcoded True for ANY connected robot. Under
+            # media_backend: no_media the SDK's media manager exists with
+            # camera=None / audio=None, and every capture-loop poll then
+            # logs the SDK's "Camera/Audio system is not initialized."
+            # WARNING — dozens per second. Derive the flags from the actual
+            # media state; a robot whose media cannot be introspected
+            # (SimulatedController mocks, future SDKs) keeps True.
+            _has_vision, _has_audio = _derive_media_flags(self._robot)
+            self._capabilities.has_vision = _has_vision
+            self._capabilities.has_audio = _has_audio
+            if not _has_vision or not _has_audio:
+                self.log.info(
+                    "Media backend provides no %s — the corresponding capture loops stay off",
+                    " or ".join(n for n, ok in (("camera", _has_vision), ("audio", _has_audio)) if not ok),
+                )
+            self._capabilities.robot_type = robot_type
 
     def _resolve_robot_connection(self, media_backend: str) -> "tuple[str, str, dict[str, Any]]":
         """Resolve this run's robot id, controller type and connect config, ONCE (#1806 PR 0).

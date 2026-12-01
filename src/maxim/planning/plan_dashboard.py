@@ -23,7 +23,7 @@ from maxim.agents.bus import (
     PlanReplanRequested,
     PlanRestored,
 )
-from maxim.planning.plan_logger import plan_event_subscriptions
+from maxim.planning.plan_events import join_writer, subscribe_plan_events, unsubscribe_plan_events
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +56,7 @@ class PlanDashboard:
         self._writer_thread.start()
 
         # Subscribe to plan events
-        for event_type, handler in plan_event_subscriptions(self):
-            self._bus.subscribe(event_type, handler)
+        subscribe_plan_events(self, self._bus)
 
     def stop(self, *, timeout: float | None = 5.0) -> bool:
         """Unsubscribe from the bus, write the dashboard's last state, and end the writer thread (#1263). Idempotent.
@@ -66,16 +65,13 @@ class PlanDashboard:
         under the same lock as the state it renders, so its last write holds every event applied before the flag.
         Joins for up to ``timeout`` seconds (None: no bound). Returns whether the writer has ended; one that has not
         is logged."""
-        for event_type, handler in plan_event_subscriptions(self):
-            self._bus.unsubscribe(event_type, handler)
+        unsubscribe_plan_events(self, self._bus)
         with self._lock:
             self._stopping = True
         self._write_pending.set()
-        self._writer_thread.join(timeout=timeout)
-        if self._writer_thread.is_alive():
-            logger.warning("plan-dashboard writer did not end within %ss; ACTIVE_PLAN.md may be stale", timeout)
-            return False
-        return True
+        return join_writer(
+            self._writer_thread, timeout, "plan-dashboard writer did not end within %ss; ACTIVE_PLAN.md may be stale"
+        )
 
     @property
     def _dashboard_path(self) -> str:
