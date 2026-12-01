@@ -1,43 +1,61 @@
 #!/usr/bin/env python3
-"""Line 6 item 1 (release_1_3_5.md): measure a peer leader's proxy under concurrent load, read-only.
+"""Line 6 item 1 (release_1_3_5.md): measure a peer leader's proxy under concurrent load, without changing it.
 
-What it measures, against ``<url>/chat/completions`` (an OpenAI-shaped endpoint: the leader's ``LeaderProxy`` on
-:8099, or a bare ``llama_cpp.server`` for the dry run):
+What it measures, against ``<url>/chat/completions`` (the leader's ``LeaderProxy`` on :8099; a bare
+``llama_cpp.server`` only for the local dry run):
 
-- **Load:** bursts of 1, 2, 4 and 8 simultaneous requests, buffered and streamed. Per cell: the 429 rate, other
-  non-200 statuses, p50/p95 latency (and time to first token when streamed), and truncations.
-- **Truncations:** every request asks for the same long, deterministic answer (temperature 0, a fixed seed) capped at
-  ``--max-tokens``, so an undisturbed reply runs to the cap. A concurrency-1 reference request per mode gives the
-  baseline token count. A reply is ``complete`` when it reaches the baseline with a finish_reason, ``short`` when it
-  carries a finish_reason but fewer tokens (the #1609 shape: a concurrent request interrupted it), and ``cut`` when
-  the body ended with no finish_reason or the connection broke mid-body.
+- **Load:** bursts of 1, 2, 4 and 8 simultaneous requests, buffered and streamed. Per cell: the 429 rate split by
+  cause (the proxy's concurrency cap vs its per-IP rate limiter), other statuses, p50/p95 latency of complete replies
+  and of all 200s, time to first content, and the reply classes below. A c=1 cell has n=``--rounds``, so its p95 is
+  its maximum.
+- **Reply classes.** Every request asks for the same long, deterministic answer (temperature 0, a fixed seed) capped
+  at ``--max-tokens``; a concurrency-1 reference request per mode gives the baseline token count.
+  ``complete``: a finish_reason and the baseline's tokens. ``short``: a finish_reason but fewer tokens.
+  ``interrupted``: a stream that ended with ``[DONE]`` and no finish_reason, which is how llama-cpp-python 0.3.36
+  ends a stream another request pre-empted (``interrupt_requests``, #1609; ``server/app.py::get_event_publisher``).
+  ``cut``: a broken connection or a body with no ``[DONE]``. Buffered requests are not pre-empted: they queue on the
+  server's lock, so buffered load shows up as latency, not truncation.
 - **Client disconnect** (does the upstream keep generating?): (a) the idle latency of a 1-token probe; (b) a streamed
-  request for ``--disconnect-tokens`` tokens is dropped after its first few chunks and the same probe is sent at once,
-  so a probe far slower than idle means the orphan kept the slot; (c) ``--admission-cap`` streams are opened and
-  dropped together, then probes poll until one is admitted, so persistent 429s mean the proxy kept counting the
-  dropped clients. Caveat: while ``interrupt_requests`` is on (llama-cpp-python's default, #1609), a new request
-  pre-empts the running one, so a fast probe in (b) does NOT prove the orphan stopped; (c) and the cell truncations
-  still read correctly.
+  request is dropped after its first content arrives and the probe is sent at once; a probe far slower than idle means
+  the orphan kept the slot; (c) ``--admission-cap`` streams are opened, a one-more request checks that the cap is
+  really full (it must get the concurrency 429), the streams are dropped, and probes poll until one is admitted.
+  Caveats, stated in the report too: while ``interrupt_requests`` is on, a new request pre-empts the running one, so a
+  fast probe in (b) does not prove the orphan stopped, and in (c) the held streams pre-empt each other, so they may end
+  on their own before the drop; (c) reports ``not_saturated`` when the one-more request was admitted.
 
-It sends only chat completions and GETs of ``/models`` and the proxy's ``/debug/ping`` and ``/debug/version``: it
-changes no leader state. It refuses a target on this machine unless ``--allow-local`` (the dry run), because a load
-harness on the leader box measures its own contention (docs/lessons/no-harness-on-leader-machine.md).
+**Timing through LeaderProxy is the proxy's, not llama's.** The proxy relays a stream in ~16 KiB batches (#1890), so
+"time to first content" through it is about the time to ~70 tokens, and a dropped client is noticed one batch late.
+Each request's ``X-Maxim-Proxy-Ms``, ``X-Maxim-Server-Ms`` and ``X-Maxim-Queue-Depth`` headers are kept.
 
-The report is one JSON file (``--out``) stamped with the harness's own code provenance
-(``_provenance.in_process_code_provenance``: the imported ``maxim`` must be this repo's ``src``) and the target's
-self-reported version. It writes nothing under the gated experiment data tree; the numbers go into the release plan
-as #1609's baseline by hand.
+What it changes on the leader: nothing persisted. Its requests land in the proxy's in-memory request log and lane
+metrics, and every chat request (and ``/models``) takes llama's lock, so the leader must have **no other clients**
+during the run: another peer's probe would pre-empt the harness's streams, and the harness's would pre-empt theirs.
+It never calls ``/v1/debug/ping``, which probes upstream. Each request carries ``X-Maxim-Request-Id:
+plp-<run>-<n>`` so the leader's logs join to the report.
+
+It refuses a target on this machine unless ``--allow-local`` (the dry run), because a load harness on the leader box
+measures its own contention (docs/lessons/no-harness-on-leader-machine.md), and a target that is not a LeaderProxy
+unless ``--allow-local``: the 429 and admission numbers mean nothing without the proxy.
+
+The report (``--out``, JSON, rewritten atomically after every phase and cell, ``"complete": false`` until the end)
+holds the harness's own provenance (``_provenance.in_process_code_provenance``: the imported ``maxim`` must be this
+repo's ``src``) and, separately, what the code under test says about itself (self-reported) and what the operator
+attests (``--attest-*``; the leader exposes none of these). It holds the leader's model path: keep the raw report out
+of the public repo; the numbers go into the release plan as #1609's baseline by hand.
+
+It uses ``http.client``, not ``maxim.utils.http``, on purpose: it needs per-chunk reads and a hard socket drop, and
+the instrument should not share the client stack of the system it measures.
 
 Usage (the rig window, from the laptop, with ``maxim peer connect`` already done)::
 
     export PYTHONPATH="$PWD/src"
-    python scripts/peer_load_probe.py --out /tmp/peer_load.json
+    python scripts/peer_load_probe.py --out /tmp/peer_load.json --attest-no-other-clients
 
 Dry run against a local server (no auth)::
 
-    python scripts/peer_load_probe.py --url http://127.0.0.1:8100/v1 --no-auth --allow-local --out /tmp/dry.json
+    python scripts/peer_load_probe.py --url http://127.0.0.1:8111/v1 --no-auth --allow-local --out /tmp/dry.json
 
-``--plan`` prints what would be sent and an upper bound on the run time, and sends nothing.
+``--plan`` prints what would be sent and a run-time estimate, and sends nothing.
 """
 
 from __future__ import annotations
@@ -52,19 +70,23 @@ import struct
 import sys
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-FORMAT_VERSION = "1.0"
 CONCURRENCY_LEVELS = (1, 2, 4, 8)
 MODES = ("buffered", "streamed")
+CLASSES = ("complete", "short", "interrupted", "cut")
 PROMPT = (
     "Count upward from 1 in English words, one number per line, with no other text. Do not stop until you are told to."
 )
 SEED = 1609
+PROXY_HEADERS = ("X-Maxim-Proxy-Ms", "X-Maxim-Server-Ms", "X-Maxim-Queue-Depth")
+REQUEST_ID_HEADER = "X-Maxim-Request-Id"  # == maxim.models.language.mesh_trace.REQUEST_ID_HEADER (pinned by a test)
+_PARSE_ERRORS = (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError, KeyError)
 
 
 # ── one request ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -77,7 +99,10 @@ class Target:
     base: str
     key: str | None
     model: str | None = None
-    timeout_s: float = 300.0
+    timeout_s: float = 300.0  # per request, wall clock (keepalive bytes do not extend it)
+    run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    _seq: Any = field(default_factory=lambda: iter(range(1, 10**9)))
+    _seq_lock: Any = field(default_factory=threading.Lock)
 
     def split(self) -> tuple[str, str, int, str]:
         parts = urlsplit(self.base)
@@ -86,7 +111,13 @@ class Target:
         return scheme, parts.hostname or "", port, parts.path.rstrip("/")
 
     def headers(self) -> dict[str, str]:
-        out = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        with self._seq_lock:
+            n = next(self._seq)
+        out = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            REQUEST_ID_HEADER: f"plp-{self.run_id}-{n}",
+        }
         if self.key:
             out["Authorization"] = f"Bearer {self.key}"
         return out
@@ -102,17 +133,20 @@ class Result:
     """One request's outcome. Times are seconds from the request being sent."""
 
     mode: str
+    request_id: str | None = None
     status: int | None = None
     latency_s: float | None = None
-    ttft_s: float | None = None
+    ttft_s: float | None = None  # first content as the client received it (through the proxy: its relay batching)
     finish_reason: str | None = None
-    completion_tokens: int | None = None  # from ``usage`` when the server sends it
+    completion_tokens: int | None = None  # buffered ``usage``; llama-cpp-python 0.3.36 sends none when streaming
     content_chunks: int = 0  # streamed: content-bearing deltas (llama.cpp sends about one per token)
     done_seen: bool = False  # streamed: the ``[DONE]`` sentinel arrived
     aborted: bool = False  # the harness dropped the connection on purpose
     error: str | None = None
-    retry_after: str | None = None
-    klass: str | None = None  # complete / short / cut, set by classify()
+    error_body: str | None = None  # the first bytes of a non-200 body
+    reason_429: str | None = None  # concurrency / rate / other
+    proxy: dict[str, str] = field(default_factory=dict)  # X-Maxim-* timing headers
+    klass: str | None = None  # see CLASSES, set by classify()
 
     def tokens(self) -> int | None:
         if self.completion_tokens is not None:
@@ -130,16 +164,28 @@ def _body(target: Target, *, max_tokens: int, stream: bool) -> bytes:
     }
     if target.model:
         payload["model"] = target.model
-    if stream:
-        payload["stream_options"] = {"include_usage": True}
     return json.dumps(payload).encode()
+
+
+def reason_for_429(body: bytes) -> str:
+    """LeaderProxy's two 429s (``_ProxyHandler._check_admission``): the concurrency cap and the per-IP limiter."""
+    try:
+        error = str(json.loads(body or b"{}").get("error", ""))
+    except (ValueError, AttributeError):
+        return "other"
+    if "concurrent" in error.lower():
+        return "concurrency"
+    if "rate limit" in error.lower():
+        return "rate"
+    return "other"
 
 
 def chat(target: Target, *, mode: str, max_tokens: int, abort_after_chunks: int | None = None) -> Result:
     """Send one chat completion and read it to the end, or drop the connection after ``abort_after_chunks``
-    content chunks (streamed only). Never raises: a transport failure is the result's ``error``."""
+    content chunks (streamed only). Never raises: a transport or parse failure is the result's ``error``."""
     stream = mode == "streamed"
-    result = Result(mode=mode)
+    headers = target.headers()
+    result = Result(mode=mode, request_id=headers[REQUEST_ID_HEADER])
     _, _, _, path = target.split()
     conn = target.connection()
     t0 = time.monotonic()
@@ -148,18 +194,21 @@ def chat(target: Target, *, mode: str, max_tokens: int, abort_after_chunks: int 
             "POST",
             f"{path}/chat/completions",
             body=_body(target, max_tokens=max_tokens, stream=stream),
-            headers=target.headers(),
+            headers=headers,
         )
         resp = conn.getresponse()
         result.status = resp.status
-        result.retry_after = resp.getheader("Retry-After")
+        result.proxy = {h: v for h in PROXY_HEADERS if (v := resp.getheader(h)) is not None}
         if resp.status != 200:
-            resp.read()
+            body = resp.read()
+            result.error_body = body[:300].decode("utf-8", "replace")
+            if resp.status == 429:
+                result.reason_429 = reason_for_429(body)
         elif stream:
-            _read_stream(resp, result, t0, abort_after_chunks)
+            _read_stream(resp, result, t0, abort_after_chunks, deadline=t0 + target.timeout_s)
         else:
             _read_buffered(resp, result)
-    except (OSError, http.client.HTTPException, ValueError) as exc:
+    except _PARSE_ERRORS as exc:
         result.error = f"{type(exc).__name__}: {exc}"[:300]
     finally:
         result.latency_s = round(time.monotonic() - t0, 4)
@@ -178,17 +227,24 @@ def _read_buffered(resp: http.client.HTTPResponse, result: Result) -> None:
         result.completion_tokens = usage["completion_tokens"]
 
 
-def _read_stream(resp: http.client.HTTPResponse, result: Result, t0: float, abort_after: int | None) -> None:
+def _read_stream(
+    resp: http.client.HTTPResponse, result: Result, t0: float, abort_after: int | None, *, deadline: float
+) -> None:
     while True:
+        if time.monotonic() > deadline:
+            result.error = "request deadline passed (keepalive bytes kept the read open)"
+            result.aborted = True
+            return
         raw = resp.readline()
         if not raw:
             return  # the body ended; done_seen tells whether it ended cleanly
         line = raw.decode("utf-8", "replace").strip()
         if not line.startswith("data:"):
-            continue
+            continue  # blank separators, ``: keepalive`` / ``: ping`` comments
         data = line[5:].strip()
         if data == "[DONE]":
             result.done_seen = True
+            resp.read()  # drain the chunked terminator, so the close is a clean FIN, not an RST
             return
         event = json.loads(data)
         usage = event.get("usage") or {}
@@ -213,7 +269,7 @@ def _drop(conn: http.client.HTTPConnection) -> None:
         return
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    except OSError as exc:  # the polite close still happens in chat()'s finally
+    except OSError as exc:  # the polite close still happens in the caller's close()
         print(f"  (SO_LINGER not set: {exc})", file=sys.stderr)
 
 
@@ -221,10 +277,17 @@ def _drop(conn: http.client.HTTPConnection) -> None:
 
 
 def classify(result: Result, baseline_tokens: int | None) -> str | None:
-    """complete / short / cut for a 200 reply; None for a refused or failed one."""
+    """One of CLASSES for a 200 reply; None for a refused or failed one."""
     if result.status != 200:
         return None
-    if result.error or (result.mode == "streamed" and not result.done_seen) or not result.finish_reason:
+    if result.error:
+        return "cut"
+    if result.mode == "streamed":
+        if not result.done_seen:
+            return "cut"
+        if not result.finish_reason:
+            return "interrupted"
+    elif not result.finish_reason:
         return "cut"
     tokens = result.tokens()
     if baseline_tokens is not None and tokens is not None and tokens < baseline_tokens:
@@ -241,29 +304,41 @@ def percentile(values: list[float], q: float) -> float | None:
     return round(ordered[rank - 1], 4)
 
 
+def _status_key(r: Result) -> str:
+    if r.status is None:
+        return "transport_error"
+    if r.status == 429:
+        return f"429:{r.reason_429 or 'other'}"
+    return str(r.status)
+
+
 def summarize(results: list[Result]) -> dict[str, Any]:
     ok = [r for r in results if r.status == 200]
+    complete = [r for r in ok if r.klass == "complete"]
     statuses: dict[str, int] = {}
     for r in results:
-        key = str(r.status) if r.status is not None else "transport_error"
-        statuses[key] = statuses.get(key, 0) + 1
+        statuses[_status_key(r)] = statuses.get(_status_key(r), 0) + 1
     finish: dict[str, int] = {}
     for r in ok:
         finish[str(r.finish_reason)] = finish.get(str(r.finish_reason), 0) + 1
     tokens = [t for t in (r.tokens() for r in ok) if t is not None]
-    latencies = [r.latency_s for r in ok if r.latency_s is not None]
-    ttfts = [r.ttft_s for r in ok if r.ttft_s is not None]
+
+    def times(rows: list[Result], attr: str) -> list[float]:
+        return [v for v in (getattr(r, attr) for r in rows) if v is not None]
+
+    n429 = sum(v for k, v in statuses.items() if k.startswith("429:"))
     return {
         "n": len(results),
         "statuses": statuses,
-        "rate_429": round(statuses.get("429", 0) / len(results), 4) if results else None,
-        "latency_p50_s": percentile(latencies, 50),
-        "latency_p95_s": percentile(latencies, 95),
-        "ttft_p50_s": percentile(ttfts, 50),
-        "ttft_p95_s": percentile(ttfts, 95),
-        "complete": sum(r.klass == "complete" for r in ok),
-        "short": sum(r.klass == "short" for r in ok),
-        "cut": sum(r.klass == "cut" for r in ok),
+        "rate_429": round(n429 / len(results), 4) if results else None,
+        "rate_429_concurrency": round(statuses.get("429:concurrency", 0) / len(results), 4) if results else None,
+        "latency_complete_p50_s": percentile(times(complete, "latency_s"), 50),
+        "latency_complete_p95_s": percentile(times(complete, "latency_s"), 95),
+        "latency_all200_p50_s": percentile(times(ok, "latency_s"), 50),
+        "latency_all200_p95_s": percentile(times(ok, "latency_s"), 95),
+        "ttft_complete_p50_s": percentile(times(complete, "ttft_s"), 50),
+        "ttft_complete_p95_s": percentile(times(complete, "ttft_s"), 95),
+        **{k: sum(r.klass == k for r in ok) for k in CLASSES},
         "finish_reasons": finish,
         "tokens_min": min(tokens) if tokens else None,
         "tokens_median": statistics.median(tokens) if tokens else None,
@@ -288,17 +363,25 @@ class Plan:
 
     def request_count(self) -> int:
         cells = sum(self.levels) * self.rounds * len(MODES)
-        references = len(MODES)
-        disconnect = 3 + self.disconnect_trials * 2 + self.admission_cap
-        return cells + references + disconnect  # admission probes come on top, bounded by admission_wait_s
+        disconnect = 3 + self.disconnect_trials * 2 + self.admission_cap + 1
+        return cells + len(MODES) + disconnect  # admission probes come on top, bounded by admission_wait_s
+
+    def estimate_s(self, tok_s: float) -> float:
+        """Rough wall time on a one-sequence server at ``tok_s``: every admitted request's tokens run in series."""
+        reply_s = self.max_tokens / tok_s
+        cells = sum(min(c, self.admission_cap) for c in self.levels) * self.rounds * len(MODES) * reply_s
+        pauses = len(self.levels) * self.rounds * len(MODES) * self.pause_s
+        disconnect = self.disconnect_trials * (self.pause_s * 3 + 2) + self.admission_wait_s / 2
+        return len(MODES) * reply_s + cells + pauses + disconnect
 
     def describe(self) -> str:
         return (
             f"{len(MODES)} modes x levels {list(self.levels)} x {self.rounds} rounds of simultaneous requests "
             f"(max_tokens={self.max_tokens}), {len(MODES)} reference requests, {self.disconnect_trials} disconnect "
-            f"trials (max_tokens={self.disconnect_tokens}), one admission test of {self.admission_cap} dropped "
-            f"streams (probes for up to {self.admission_wait_s:.0f} s): about {self.request_count()} requests; "
-            f"the run stops at {self.deadline_s:.0f} s whatever is left."
+            f"trials (max_tokens={self.disconnect_tokens}), one admission test of {self.admission_cap} streams "
+            f"(probes for up to {self.admission_wait_s:.0f} s): about {self.request_count()} requests. Estimated "
+            f"{self.estimate_s(40) / 60:.0f}-{self.estimate_s(10) / 60:.0f} min at 40-10 tok/s; the run stops at "
+            f"{self.deadline_s:.0f} s whatever is left."
         )
 
 
@@ -306,10 +389,15 @@ class Plan:
 class Run:
     target: Target
     plan: Plan
+    checkpoint: Any = None  # called with no arguments after every cell and phase
     started: float = field(default_factory=time.monotonic)
 
     def left(self) -> float:
         return self.plan.deadline_s - (time.monotonic() - self.started)
+
+    def _save(self) -> None:
+        if self.checkpoint is not None:
+            self.checkpoint()
 
     def burst(self, n: int, mode: str, max_tokens: int, abort_after: int | None = None) -> list[Result]:
         """``n`` requests released together by a barrier."""
@@ -327,8 +415,10 @@ class Run:
             t.join(self.target.timeout_s + 30)
         return [r if r is not None else Result(mode=mode, error="thread did not finish") for r in out]
 
-    def load(self) -> dict[str, Any]:
-        report: dict[str, Any] = {"reference": {}, "cells": []}
+    def load(self, report: dict[str, Any]) -> None:
+        """Fill ``report`` (the load section) cell by cell, saving after each; a deadline keeps the partial cell."""
+        report.setdefault("reference", {})
+        report.setdefault("cells", [])
         for mode in MODES:
             ref = chat(self.target, mode=mode, max_tokens=self.plan.max_tokens)
             ref.klass = classify(ref, None)
@@ -336,24 +426,20 @@ class Run:
             baseline = ref.tokens() if ref.klass == "complete" else None
             for level in self.plan.levels:
                 results: list[Result] = []
+                cell: dict[str, Any] = {"mode": mode, "concurrency": level, "baseline_tokens": baseline}
+                report["cells"].append(cell)
                 for _ in range(self.plan.rounds):
                     if self.left() <= 0:
                         report["stopped_at_deadline"] = True
-                        return report
+                        cell.update(summarize(results), partial=True, requests=[asdict(r) for r in results])
+                        self._save()
+                        return
                     for r in self.burst(level, mode, self.plan.max_tokens):
                         r.klass = classify(r, baseline)
                         results.append(r)
                     time.sleep(self.plan.pause_s)
-                report["cells"].append(
-                    {
-                        "mode": mode,
-                        "concurrency": level,
-                        "baseline_tokens": baseline,
-                        **summarize(results),
-                        "requests": [asdict(r) for r in results],
-                    }
-                )
-        return report
+                cell.update(summarize(results), requests=[asdict(r) for r in results])
+                self._save()
 
     def probe(self) -> Result:
         return chat(self.target, mode="buffered", max_tokens=1)
@@ -365,11 +451,13 @@ class Run:
         for _ in range(self.plan.disconnect_trials):
             if self.left() <= 0:
                 break
-            dropped = chat(self.target, mode="streamed", max_tokens=self.plan.disconnect_tokens, abort_after_chunks=3)
+            dropped = chat(self.target, mode="streamed", max_tokens=self.plan.disconnect_tokens, abort_after_chunks=1)
             after = self.probe()
             trials.append({"dropped": asdict(dropped), "probe_after": asdict(after)})
             time.sleep(self.plan.pause_s * 3)  # let any orphan finish before the next trial
         return {
+            "caveat": "with interrupt_requests on, a probe pre-empts a running generation, so a fast probe does not "
+            "prove the orphan stopped; through LeaderProxy the drop comes after the first ~16 KiB relay batch (#1890)",
             "idle_probes": [asdict(r) for r in idle],
             "idle_probe_p50_s": percentile(idle_ok, 50),
             "trials": trials,
@@ -377,12 +465,12 @@ class Run:
         }
 
     def admission(self) -> dict[str, Any]:
-        """Open ``admission_cap`` streams, drop them all after a second, then probe until one is admitted."""
+        """Fill the cap with streams, check it is full, drop them all, then probe until one is admitted."""
         cap = self.plan.admission_cap
-        conns = []
+        held: list[tuple[http.client.HTTPConnection, int | None]] = []
         _, _, _, path = self.target.split()
         for _ in range(cap):
-            conn = self.target.connection(timeout=10)
+            conn = self.target.connection(timeout=30)
             try:
                 conn.request(
                     "POST",
@@ -390,44 +478,75 @@ class Run:
                     body=_body(self.target, max_tokens=self.plan.disconnect_tokens, stream=True),
                     headers=self.target.headers(),
                 )
-                conns.append(conn)
+                held.append((conn, conn.getresponse().status))  # headers only; the body is left unread
             except (OSError, http.client.HTTPException) as exc:
                 print(f"  admission stream not opened: {exc}", file=sys.stderr)
-                conn.close()
-        time.sleep(1.0)
+                held.append((conn, None))
+        one_more = self.probe()
+        saturated = one_more.status == 429 and one_more.reason_429 == "concurrency"
         dropped_at = time.monotonic()
-        for conn in conns:
+        for conn, _ in held:
             _drop(conn)
             conn.close()
         probes = []
         admitted_after = None
         while time.monotonic() - dropped_at < self.plan.admission_wait_s and self.left() > 0:
             r = self.probe()
-            probes.append({"t_s": round(time.monotonic() - dropped_at, 3), "status": r.status, "error": r.error})
+            probes.append(
+                {
+                    "t_s": round(time.monotonic() - dropped_at, 3),
+                    "status": r.status,
+                    "reason_429": r.reason_429,
+                    "error": r.error,
+                }
+            )
             if r.status == 200:
                 admitted_after = round(time.monotonic() - dropped_at, 3)
                 break
             time.sleep(0.5)
-        return {"streams_opened": len(conns), "admitted_after_s": admitted_after, "probes": probes}
+        return {
+            "stream_statuses": [s for _, s in held],
+            "one_more": {"status": one_more.status, "reason_429": one_more.reason_429},
+            "verdict": "saturated" if saturated else "not_saturated",
+            "admitted_after_s": admitted_after,
+            "probes": probes,
+            "caveat": "held streams pre-empt each other under interrupt_requests and may end on their own before the "
+            "drop; read admitted_after_s only when verdict is saturated",
+        }
 
 
 # ── target, provenance, refusal ──────────────────────────────────────────────────────────────────────────────────
 
 
 def is_local_host(host: str) -> bool:
-    """Whether ``host`` names this machine (loopback, or an address one of its interfaces holds)."""
+    """Whether ``host`` names this machine: an unspecified or loopback address, or one this machine can bind (every
+    interface's address, the Tailscale one included). An unresolvable host counts as local (fail closed)."""
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError:
-        return False
-    addresses = {info[4][0] for info in infos}
-    if any(ipaddress.ip_address(a.split("%")[0]).is_loopback for a in addresses):
         return True
-    try:
-        own = {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)}
-    except OSError:
-        own = set()
-    return bool(addresses & own)
+    for family, _, _, _, sockaddr in infos:
+        addr = ipaddress.ip_address(str(sockaddr[0]).split("%")[0])
+        if addr.is_loopback or addr.is_unspecified:
+            return True
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.bind((sockaddr[0], 0) if family == socket.AF_INET else sockaddr[:1] + (0,) + tuple(sockaddr[2:]))
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def normalize_base(url: str) -> str:
+    """``.../v1`` without a trailing slash, as ``maxim peer connect`` writes it."""
+    url = url.rstrip("/")
+    return url if url.endswith("/v1") else f"{url}/v1"
+
+
+def same_origin(a: str, b: str) -> bool:
+    pa, pb = urlsplit(a), urlsplit(b)
+    return (pa.scheme, pa.hostname, pa.port) == (pb.scheme, pb.hostname, pb.port)
 
 
 def target_from_config() -> tuple[str, str | None, str | None]:
@@ -438,30 +557,54 @@ def target_from_config() -> tuple[str, str | None, str | None]:
     return lane.remote_url or "", resolve_api_key_ref(lane.remote_api_key_ref), lane.remote_model
 
 
-def remote_stamp(target: Target) -> dict[str, Any]:
-    """What the target says it is. A bare llama.cpp server answers only /models; that is recorded, not fatal."""
+def _get_json(target: Target, route: str) -> dict[str, Any]:
+    conn = target.connection(timeout=15)
+    try:
+        conn.request("GET", route, headers=target.headers())
+        resp = conn.getresponse()
+        body = resp.read()[:8000]
+        try:
+            return {"status": resp.status, "body": json.loads(body)}
+        except ValueError:
+            return {"status": resp.status, "body": body.decode("utf-8", "replace")}
+    except (OSError, http.client.HTTPException) as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    finally:
+        conn.close()
+
+
+def code_under_test(target: Target, attested: dict[str, Any]) -> dict[str, Any]:
+    """What the target says about itself (self-reported, never verified) and what the operator attests. Uses
+    ``/v1/debug/status`` and ``/v1/debug/version`` (LeaderProxy only, no upstream call) and ``/models``."""
     _, _, _, path = target.split()
     root = path[: -len("/v1")] if path.endswith("/v1") else path
-    stamp: dict[str, Any] = {}
-    for name, route in (
-        ("models", f"{path}/models"),
-        ("ping", f"{root}/v1/debug/ping"),
-        ("version", f"{root}/v1/debug/version"),
-    ):
-        conn = target.connection(timeout=15)
-        try:
-            conn.request("GET", route, headers=target.headers())
-            resp = conn.getresponse()
-            body = resp.read()[:4000]
-            try:
-                stamp[name] = {"status": resp.status, "body": json.loads(body)}
-            except ValueError:
-                stamp[name] = {"status": resp.status, "body": body.decode("utf-8", "replace")}
-        except (OSError, http.client.HTTPException) as exc:
-            stamp[name] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-        finally:
-            conn.close()
-    return stamp
+    status = _get_json(target, f"{root}/v1/debug/status")
+    version = _get_json(target, f"{root}/v1/debug/version")
+    models = _get_json(target, f"{path}/models")
+    status_body = status.get("body") if isinstance(status.get("body"), dict) else {}
+    version_body = version.get("body") if isinstance(version.get("body"), dict) else {}
+    model_ids = (
+        [m.get("id") for m in (models.get("body") or {}).get("data", [])]
+        if isinstance(models.get("body"), dict)
+        else []
+    )
+    return {
+        "source": "self-reported",
+        "is_leader_proxy": status.get("status") == 200 and "maxim_uptime_s" in status_body,
+        "remote_version": version_body.get("version"),
+        "remote_git_hash": version_body.get("git_hash"),
+        "llm_model": status_body.get("llm_model"),
+        "served_models": model_ids,
+        "raw": {"status": status, "version": version, "models": models},
+        "operator_attested": attested,
+    }
+
+
+def write_report(path: str, report: dict[str, Any]) -> None:
+    from maxim.utils.atomic_io import atomic_write_json
+    from maxim.utils.format_version import with_format_version
+
+    atomic_write_json(path, with_format_version(report))
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
@@ -469,80 +612,141 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--url", help="the .../v1 base URL (default: lanes.large.remote_url from `maxim peer connect`)")
     p.add_argument("--no-auth", action="store_true", help="send no bearer key (a bare local llama.cpp server)")
     p.add_argument("--model", help="model id to request (default: lanes.large.remote_model, else the server's)")
-    p.add_argument("--out", required=True, help="where the JSON report goes")
-    p.add_argument("--allow-local", action="store_true", help="permit a target on this machine (dry run only)")
+    p.add_argument("--out", required=True, help="where the JSON report goes (keep it out of the public repo)")
+    p.add_argument("--allow-local", action="store_true", help="dry run: permit a target on this machine or not a proxy")
     p.add_argument("--plan", action="store_true", help="print the plan and send nothing")
     p.add_argument("--levels", default=",".join(map(str, CONCURRENCY_LEVELS)))
     p.add_argument("--rounds", type=int, default=Plan.rounds)
     p.add_argument("--max-tokens", type=int, default=Plan.max_tokens)
     p.add_argument("--disconnect-tokens", type=int, default=Plan.disconnect_tokens)
-    p.add_argument("--admission-cap", type=int, default=Plan.admission_cap, help="the proxy's proxy.max_concurrent")
-    p.add_argument("--deadline-s", type=float, default=Plan.deadline_s)
     p.add_argument("--disconnect-trials", type=int, default=Plan.disconnect_trials)
+    p.add_argument(
+        "--admission-cap",
+        type=int,
+        default=Plan.admission_cap,
+        help="the leader's proxy.max_concurrent (operator-attested; the proxy does not expose it)",
+    )
+    p.add_argument("--admission-wait-s", type=float, default=Plan.admission_wait_s)
+    p.add_argument("--deadline-s", type=float, default=Plan.deadline_s)
     p.add_argument("--pause-s", type=float, default=Plan.pause_s, help="rest between bursts")
+    p.add_argument(
+        "--attest-interrupt-requests",
+        choices=("default-on", "off", "unknown"),
+        default="unknown",
+        help="the leader's llama_cpp.server interrupt_requests (#1609); the leader does not expose it",
+    )
+    p.add_argument("--attest-rate-limit-rpm", default="unknown", help="the leader's proxy.rate_limit_rpm")
+    p.add_argument(
+        "--attest-no-other-clients",
+        action="store_true",
+        help="the operator confirms no other client uses the leader during the run (D12/D17)",
+    )
     return p.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parse(argv)
-    plan = Plan(
+def _plan(args: argparse.Namespace) -> Plan:
+    return Plan(
         levels=tuple(int(x) for x in args.levels.split(",") if x.strip()),
         rounds=args.rounds,
         max_tokens=args.max_tokens,
         disconnect_tokens=args.disconnect_tokens,
-        admission_cap=args.admission_cap,
-        deadline_s=args.deadline_s,
         disconnect_trials=args.disconnect_trials,
+        admission_cap=args.admission_cap,
+        admission_wait_s=args.admission_wait_s,
+        deadline_s=args.deadline_s,
         pause_s=args.pause_s,
     )
+
+
+def _resolve_target(args: argparse.Namespace) -> Target | str:
+    """The Target, or the refusal to print. The configured key goes only to the configured origin."""
+    cfg_url, cfg_key, cfg_model = target_from_config()
+    url = normalize_base(args.url or cfg_url) if (args.url or cfg_url) else ""
+    if not url:
+        return "no target: pass --url or run `maxim peer connect <url>` first"
+    key = None
+    if not args.no_auth:
+        if not cfg_key:
+            return "no bearer key resolved from lanes.large.remote_api_key_ref; pass --no-auth for a keyless server"
+        if not cfg_url or not same_origin(url, normalize_base(cfg_url)):
+            return "--url is not lanes.large.remote_url's origin: the mesh key goes only there (pass --no-auth)"
+        key = cfg_key
+    return Target(base=url, key=key, model=args.model or cfg_model)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse(argv)
+    plan = _plan(args)
     if args.plan:
         print(plan.describe())
         return 0
 
-    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    scripts_dir = str(REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
     import _provenance
     import maxim
 
-    provenance = _provenance.in_process_code_provenance(REPO_ROOT, maxim.__file__, out_path=args.out)
+    try:
+        provenance = _provenance.in_process_code_provenance(REPO_ROOT, maxim.__file__, out_path=args.out)
+    except _provenance.ProvenanceError as exc:
+        print(f"refusing: {exc}", file=sys.stderr)
+        return 3
 
-    cfg_url, cfg_key, cfg_model = target_from_config()
-    url = args.url or cfg_url
-    key = None if args.no_auth else cfg_key
-    model = args.model or cfg_model
-    if not url:
-        print("no target: pass --url or run `maxim peer connect <url>` first", file=sys.stderr)
+    target = _resolve_target(args)
+    if isinstance(target, str):
+        print(target, file=sys.stderr)
         return 2
-    if not args.no_auth and not key:
-        print(
-            "no bearer key resolved from lanes.large.remote_api_key_ref; pass --no-auth for a keyless server",
-            file=sys.stderr,
-        )
-        return 2
-    target = Target(base=url.rstrip("/"), key=key, model=model)
     host = target.split()[1]
     if is_local_host(host) and not args.allow_local:
         print(
-            f"refusing: {host} is this machine. A load harness on the leader measures its own contention "
-            "(no-harness-on-leader); run it from another machine, or pass --allow-local for a dry run.",
+            f"refusing: {host} is this machine (or does not resolve). A load harness on the leader measures its "
+            "own contention (no-harness-on-leader); run it from another machine, or pass --allow-local for a dry "
+            "run.",
+            file=sys.stderr,
+        )
+        return 2
+    attested = {
+        "admission_cap": args.admission_cap,
+        "interrupt_requests": args.attest_interrupt_requests,
+        "rate_limit_rpm": args.attest_rate_limit_rpm,
+        "no_other_clients": args.attest_no_other_clients,
+    }
+    cut = code_under_test(target, attested)
+    if not cut["is_leader_proxy"] and not args.allow_local:
+        print(
+            "refusing: the target is not a LeaderProxy (/v1/debug/status), so its 429 and admission numbers would "
+            "not describe the leader; pass --allow-local for a dry run against a bare server.",
             file=sys.stderr,
         )
         return 2
 
     print(plan.describe())
-    run = Run(target=target, plan=plan)
     report: dict[str, Any] = {
-        "_format_version": FORMAT_VERSION,
         "kind": "peer_load_probe",
-        "provenance": provenance,
-        "target": {"local": is_local_host(host), "authenticated": bool(key), "model": model},
-        "remote": remote_stamp(target),
+        "complete": False,
+        "harness_provenance": provenance,
+        "code_under_test": cut,
+        "target": {
+            "local": is_local_host(host),
+            "authenticated": bool(target.key),
+            "model": target.model,
+            "run_id": target.run_id,
+        },
         "plan": asdict(plan),
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "load": {},
+        "disconnect": None,
     }
-    report["load"] = run.load()
-    report["disconnect"] = run.disconnect() if run.left() > 0 else None
-    report["elapsed_s"] = round(time.monotonic() - run.started, 1)
-    Path(args.out).write_text(json.dumps(report, indent=2) + "\n")
+    run = Run(target=target, plan=plan, checkpoint=lambda: write_report(args.out, report))
+    try:
+        write_report(args.out, report)
+        run.load(report["load"])
+        report["disconnect"] = run.disconnect() if run.left() > 0 else None
+        report["complete"] = True
+    finally:
+        report["elapsed_s"] = round(time.monotonic() - run.started, 1)
+        write_report(args.out, report)
     print_summary(report)
     print(f"report: {args.out}")
     return 0
@@ -550,16 +754,18 @@ def main(argv: list[str] | None = None) -> int:
 
 def print_summary(report: dict[str, Any]) -> None:
     print(
-        f"{'mode':9} {'c':>2} {'n':>3} {'429%':>5} {'p50 s':>7} {'p95 s':>7} {'ttft50':>7} "
-        f"{'compl':>5} {'short':>5} {'cut':>4}"
+        f"{'mode':9} {'c':>2} {'n':>3} {'429%':>5} {'cap429':>6} {'p50 s':>7} {'p95 s':>7} {'ttft50':>7} "
+        f"{'compl':>5} {'short':>5} {'intr':>4} {'cut':>4}"
     )
-    for cell in report["load"]["cells"]:
-        rate = cell["rate_429"]
+    for cell in report["load"].get("cells", []):
         print(
-            f"{cell['mode']:9} {cell['concurrency']:>2} {cell['n']:>3} "
-            f"{(rate or 0) * 100:>5.0f} {cell['latency_p50_s'] or '-':>7} {cell['latency_p95_s'] or '-':>7} "
-            f"{cell['ttft_p50_s'] or '-':>7} {cell['complete']:>5} {cell['short']:>5} {cell['cut']:>4}"
+            f"{cell['mode']:9} {cell['concurrency']:>2} {cell.get('n', 0):>3} "
+            f"{(cell.get('rate_429') or 0) * 100:>5.0f} {(cell.get('rate_429_concurrency') or 0) * 100:>6.0f} "
+            f"{cell.get('latency_complete_p50_s') or '-':>7} {cell.get('latency_complete_p95_s') or '-':>7} "
+            f"{cell.get('ttft_complete_p50_s') or '-':>7} {cell.get('complete', 0):>5} {cell.get('short', 0):>5} "
+            f"{cell.get('interrupted', 0):>4} {cell.get('cut', 0):>4}"
         )
+    print("(latency and ttft are of complete replies; through LeaderProxy ttft includes its ~16 KiB relay, #1890)")
     disc = report.get("disconnect")
     if disc:
         after = [t["probe_after"]["latency_s"] for t in disc["trials"]]
@@ -567,7 +773,7 @@ def print_summary(report: dict[str, Any]) -> None:
         adm = disc.get("admission")
         if adm:
             print(
-                f"admission: {adm['streams_opened']} streams dropped; first admitted after "
+                f"admission: {adm['verdict']} (one-more: {adm['one_more']}); first admitted after "
                 f"{adm['admitted_after_s']} s ({len(adm['probes'])} probes)"
             )
 

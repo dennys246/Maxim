@@ -1,14 +1,20 @@
 """scripts/peer_load_probe.py (release_1_3_5.md line 6 item 1) against an in-process fake OpenAI server.
 
-The fake has one generation slot (llama_cpp.server without parallel slots) behind an admission cap that answers 429
-past ``cap`` concurrent requests (LeaderProxy's ``_check_admission``), and an ``interrupt`` switch: a new request cuts
-the running reply short with ``finish_reason: "stop"``, the #1609 shape. No real LLM, no network beyond loopback.
+The fake copies the two behaviours the harness's numbers rest on:
+- llama-cpp-python 0.3.36 (``server/app.py``): one generation at a time; with ``interrupt`` on, a newer request
+  pre-empts a running STREAM, which then ends with ``data: [DONE]`` and no finish_reason chunk; a BUFFERED request
+  is never pre-empted, it queues on the lock.
+- LeaderProxy's admission (``_ProxyHandler._check_admission``): past ``cap`` concurrent requests a 429 with
+  ``{"error": "Too many concurrent requests"}``; ``/v1/debug/status`` answers with ``maxim_uptime_s`` when
+  ``proxy=True``.
+No real LLM, no network beyond loopback.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import socket
 import sys
 import threading
 import time
@@ -33,14 +39,14 @@ plp = _load()
 
 
 class _Fake:
-    def __init__(self, *, cap: int = 4, interrupt: bool = False, tok_s: float = 0.002) -> None:
-        self.cap, self.interrupt, self.tok_s = cap, interrupt, tok_s
+    def __init__(self, *, cap: int = 4, interrupt: bool = False, tok_s: float = 0.002, proxy: bool = False) -> None:
+        self.cap, self.interrupt, self.tok_s, self.proxy = cap, interrupt, tok_s, proxy
         self.admitted = 0
         self.lock = threading.Lock()
-        self.slot = threading.Lock()
-        self.generation = 0  # bumped by each new request when interrupt is on
-        self.orphan_tokens_after_drop = 0
+        self.outer = threading.Lock()  # llama's generation lock
+        self.waiting = 0  # requests waiting for ``outer`` (what pre-empts a running stream)
         self.dropped = threading.Event()
+        self.request_ids: list[str] = []
 
 
 def _handler(fake: _Fake):
@@ -50,80 +56,96 @@ def _handler(fake: _Fake):
         def log_message(self, *a: Any) -> None:
             pass
 
-        def do_GET(self) -> None:
-            body = json.dumps({"data": [{"id": "fake-model"}]}).encode()
-            self.send_response(200 if self.path.endswith("/models") else 404)
+        def _json(self, code: int, payload: dict) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
+        def do_GET(self) -> None:
+            if self.path.endswith("/models"):
+                self._json(200, {"data": [{"id": "fake-model"}]})
+            elif self.path.endswith("/debug/status") and fake.proxy:
+                self._json(200, {"status": "ok", "maxim_uptime_s": 1.0, "llm_model": "fake-model"})
+            elif self.path.endswith("/debug/version") and fake.proxy:
+                self._json(200, {"version": "9.9.9", "git_hash": None})
+            else:
+                self._json(404, {"detail": "Not Found"})
+
         def do_POST(self) -> None:
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            fake.request_ids.append(self.headers.get("X-Maxim-Request-Id", ""))
             with fake.lock:
                 if fake.admitted >= fake.cap:
-                    self.send_response(429)
-                    self.send_header("Retry-After", "1")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                    self._json(429, {"error": "Too many concurrent requests", "queue_depth": fake.admitted})
                     return
                 fake.admitted += 1
-                fake.generation += 1
-                mine = fake.generation
             try:
-                self._serve(req, mine)
+                if req.get("stream"):
+                    self._stream(int(req["max_tokens"]))
+                else:
+                    self._buffered(int(req["max_tokens"]))
             finally:
                 with fake.lock:
                     fake.admitted -= 1
 
-        def _serve(self, req: dict, mine: int) -> None:
-            n = int(req["max_tokens"])
-            with fake.slot if not fake.interrupt else _nullctx():
-                produced, finish = 0, "length"
-                pieces = []
+        def _acquire(self) -> None:
+            with fake.lock:
+                fake.waiting += 1
+            fake.outer.acquire()
+            with fake.lock:
+                fake.waiting -= 1
+
+        def _buffered(self, n: int) -> None:
+            self._acquire()
+            try:
                 for _ in range(n):
-                    if fake.interrupt and fake.generation != mine:
-                        finish = "stop"
+                    time.sleep(fake.tok_s)
+            finally:
+                fake.outer.release()
+            self._json(
+                200,
+                {
+                    "choices": [{"message": {"content": "one " * n}, "finish_reason": "length"}],
+                    "usage": {"completion_tokens": n},
+                },
+            )
+
+        def _stream(self, n: int) -> None:
+            self.send_response(200)  # llama sends stream headers before taking the lock
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+
+            def send(text: str) -> None:
+                data = text.encode()
+                self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
+
+            self._acquire()
+            try:
+                send(f"data: {json.dumps({'choices': [{'delta': {'role': 'assistant'}}]})}\r\n\r\n")
+                for i in range(n):
+                    if fake.interrupt and fake.waiting:
+                        send("data: [DONE]\r\n\r\n")  # app.py: [DONE], no finish_reason chunk
                         break
                     time.sleep(fake.tok_s)
-                    produced += 1
-                    pieces.append("one ")
-                if not req.get("stream"):
-                    body = json.dumps(
-                        {
-                            "choices": [{"message": {"content": "".join(pieces)}, "finish_reason": finish}],
-                            "usage": {"completion_tokens": produced},
-                        }
-                    ).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                try:
-                    for i, piece in enumerate(pieces):
-                        last = i == len(pieces) - 1
-                        event = {"choices": [{"delta": {"content": piece}, "finish_reason": finish if last else None}]}
-                        self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-                        self.wfile.flush()
-                    self.wfile.write(b"data: [DONE]\n\n")
-                    self.wfile.flush()
-                except OSError:
-                    fake.dropped.set()
+                    last = i == n - 1
+                    event = {"choices": [{"delta": {"content": "one "}, "finish_reason": "length" if last else None}]}
+                    send(f"data: {json.dumps(event)}\r\n\r\n")
+                else:
+                    send("data: [DONE]\r\n\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                fake.dropped.set()
                 self.close_connection = True
+            finally:
+                fake.outer.release()
 
     return H
-
-
-class _nullctx:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, *a: Any) -> None:
-        return None
 
 
 @pytest.fixture
@@ -143,6 +165,11 @@ def server():
         srv.server_close()
 
 
+@pytest.fixture
+def no_config(monkeypatch):
+    monkeypatch.setattr(plp, "target_from_config", lambda: ("", None, None))
+
+
 # ── pure helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -153,24 +180,66 @@ def test_percentile_is_nearest_rank() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kw", "baseline", "expected"),
+    ("kw", "expected"),
     [
-        ({"status": 429}, 8, None),
-        ({"status": 200, "finish_reason": "length", "completion_tokens": 8}, 8, "complete"),
-        ({"status": 200, "finish_reason": "stop", "completion_tokens": 3}, 8, "short"),
-        ({"status": 200, "finish_reason": None, "completion_tokens": 8}, 8, "cut"),
-        ({"status": 200, "error": "IncompleteRead", "finish_reason": "length"}, 8, "cut"),
+        ({"mode": "buffered", "status": 429}, None),
+        ({"mode": "buffered", "status": 200, "finish_reason": "length", "completion_tokens": 8}, "complete"),
+        ({"mode": "buffered", "status": 200, "finish_reason": "stop", "completion_tokens": 3}, "short"),
+        ({"mode": "buffered", "status": 200, "finish_reason": None, "completion_tokens": 8}, "cut"),
+        ({"mode": "buffered", "status": 200, "error": "IncompleteRead", "finish_reason": "length"}, "cut"),
+        ({"mode": "streamed", "status": 200, "done_seen": True, "content_chunks": 3}, "interrupted"),
+        ({"mode": "streamed", "status": 200, "finish_reason": "length", "content_chunks": 8}, "cut"),
+        (
+            {"mode": "streamed", "status": 200, "done_seen": True, "finish_reason": "length", "content_chunks": 8},
+            "complete",
+        ),
+        ({"mode": "streamed", "status": 200, "done_seen": True, "finish_reason": "stop", "content_chunks": 2}, "short"),
+    ],
+    ids=["refused", "complete", "short", "no-finish", "error", "interrupted", "no-done", "s-complete", "s-short"],
+)
+def test_classify(kw: dict, expected: str | None) -> None:
+    assert plp.classify(plp.Result(**kw), 8) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b'{"error":"Too many concurrent requests","queue_depth":4}', "concurrency"),
+        (b'{"error":"Rate limit exceeded","retry_after_s":1}', "rate"),
+        (b"", "other"),
+        (b"[1]", "other"),
     ],
 )
-def test_classify_buffered(kw: dict, baseline: int, expected: str | None) -> None:
-    assert plp.classify(plp.Result(mode="buffered", **kw), baseline) == expected
+def test_429_reasons_follow_leader_proxy_bodies(body: bytes, reason: str) -> None:
+    assert plp.reason_for_429(body) == reason
 
 
-def test_a_stream_without_done_is_cut_even_with_a_finish_reason() -> None:
-    r = plp.Result(mode="streamed", status=200, finish_reason="length", content_chunks=8, done_seen=False)
-    assert plp.classify(r, 8) == "cut"
-    r.done_seen = True
-    assert plp.classify(r, 8) == "complete"
+def test_the_proxy_429_bodies_still_say_what_the_harness_matches() -> None:
+    source = (REPO / "src" / "maxim" / "runtime" / "leader_proxy.py").read_text()
+    assert "Too many concurrent requests" in source and "Rate limit exceeded" in source
+
+
+def test_the_request_id_header_is_mesh_traces() -> None:
+    from maxim.models.language.mesh_trace import REQUEST_ID_HEADER
+
+    assert plp.REQUEST_ID_HEADER == REQUEST_ID_HEADER
+
+
+def test_url_normalization_and_origin() -> None:
+    assert plp.normalize_base("http://m:8099") == "http://m:8099/v1"
+    assert plp.normalize_base("http://m:8099/v1/") == "http://m:8099/v1"
+    assert plp.same_origin("http://m:8099/v1", "http://m:8099/x")
+    assert not plp.same_origin("http://m:8099/v1", "http://evil:8099/v1")
+
+
+def test_latency_summary_excludes_interrupted_replies() -> None:
+    rows = [
+        plp.Result(mode="streamed", status=200, latency_s=2.0, klass="complete"),
+        plp.Result(mode="streamed", status=200, latency_s=0.1, klass="interrupted"),
+    ]
+    summary = plp.summarize(rows)
+    assert summary["latency_complete_p50_s"] == 2.0 and summary["latency_all200_p50_s"] == 0.1
+    assert summary["interrupted"] == 1 and summary["complete"] == 1
 
 
 # ── against the fake ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -178,30 +247,34 @@ def test_a_stream_without_done_is_cut_even_with_a_finish_reason() -> None:
 
 @pytest.mark.parametrize("mode", ["buffered", "streamed"])
 def test_an_undisturbed_reply_is_complete(server, mode: str) -> None:
-    _, target = server()
+    fake, target = server()
     r = plp.chat(target, mode=mode, max_tokens=8)
     assert r.status == 200 and r.finish_reason == "length" and r.tokens() == 8
     assert plp.classify(r, 8) == "complete"
+    assert fake.request_ids[-1].startswith(f"plp-{target.run_id}-")
     if mode == "streamed":
         assert r.done_seen and r.ttft_s is not None
 
 
-def test_a_burst_past_the_cap_counts_429s(server) -> None:
+def test_a_burst_past_the_cap_counts_concurrency_429s(server) -> None:
     _, target = server(cap=2, tok_s=0.01)
-    run = plp.Run(target=target, plan=plp.Plan())
-    results = run.burst(4, "buffered", 8)
+    results = plp.Run(target=target, plan=plp.Plan()).burst(4, "buffered", 8)
     summary = plp.summarize(results)
-    assert summary["statuses"].get("429") == 2 and summary["rate_429"] == 0.5
-    assert summary["latency_p50_s"] is not None
+    assert summary["statuses"].get("429:concurrency") == 2 and summary["rate_429_concurrency"] == 0.5
 
 
-def test_interruption_shows_as_short_replies(server) -> None:
+def test_pre_empted_streams_are_interrupted_and_buffered_ones_queue(server) -> None:
     _, target = server(interrupt=True, tok_s=0.01)
     run = plp.Run(target=target, plan=plp.Plan())
-    results = run.burst(3, "streamed", 20)
-    for r in results:
+    streamed = run.burst(3, "streamed", 20)
+    for r in streamed:
         r.klass = plp.classify(r, 20)
-    assert plp.summarize(results)["short"] >= 1
+    s = plp.summarize(streamed)
+    assert s["interrupted"] >= 1 and s["short"] == 0 and s["cut"] == 0
+    buffered = run.burst(3, "buffered", 20)
+    for r in buffered:
+        r.klass = plp.classify(r, 20)
+    assert plp.summarize(buffered)["complete"] == 3
 
 
 def test_a_dropped_stream_is_marked_aborted_and_the_server_sees_the_drop(server) -> None:
@@ -211,46 +284,76 @@ def test_a_dropped_stream_is_marked_aborted_and_the_server_sees_the_drop(server)
     assert fake.dropped.wait(10)
 
 
-def test_the_full_run_writes_every_section(server, tmp_path: Path) -> None:
-    _, target = server(cap=2, tok_s=0.001)
-    plan = plp.Plan(
-        levels=(1, 2),
-        rounds=1,
-        max_tokens=6,
-        disconnect_tokens=200,
-        disconnect_trials=1,
-        admission_cap=2,
-        admission_wait_s=5,
-        pause_s=0.01,
-    )
-    run = plp.Run(target=target, plan=plan)
-    load = run.load()
-    disc = run.disconnect()
-    assert [(c["mode"], c["concurrency"]) for c in load["cells"]] == [
-        ("buffered", 1),
-        ("buffered", 2),
-        ("streamed", 1),
-        ("streamed", 2),
-    ]
-    assert all(c["baseline_tokens"] == 6 for c in load["cells"])
-    assert disc["idle_probe_p50_s"] is not None and len(disc["trials"]) == 1
-    assert disc["admission"]["admitted_after_s"] is not None
-    plp.print_summary({"load": load, "disconnect": disc})
+def test_the_per_request_deadline_holds(server) -> None:
+    _, target = server(tok_s=0.05)
+    target.timeout_s = 0.3
+    r = plp.chat(target, mode="streamed", max_tokens=200)
+    assert r.error and "deadline" in r.error and plp.classify(r, 200) == "cut"
 
 
-def test_the_deadline_stops_the_load(server) -> None:
+def test_admission_reports_saturation_when_the_cap_is_full(server) -> None:
+    _, target = server(cap=2, tok_s=0.01)
+    plan = plp.Plan(admission_cap=2, disconnect_tokens=300, admission_wait_s=10)
+    adm = plp.Run(target=target, plan=plan).admission()
+    assert adm["verdict"] == "saturated" and adm["one_more"]["reason_429"] == "concurrency"
+    assert adm["stream_statuses"] == [200, 200] and adm["admitted_after_s"] is not None
+
+
+def test_admission_reports_not_saturated_when_the_attested_cap_is_too_low(server) -> None:
+    _, target = server(cap=8, tok_s=0.01)
+    plan = plp.Plan(admission_cap=2, disconnect_tokens=50, admission_wait_s=5)
+    assert plp.Run(target=target, plan=plan).admission()["verdict"] == "not_saturated"
+
+
+def test_the_deadline_keeps_the_partial_cell(server) -> None:
     _, target = server()
-    run = plp.Run(target=target, plan=plp.Plan(levels=(1,), rounds=5, max_tokens=4, deadline_s=0))
-    assert run.load().get("stopped_at_deadline") is True
+    saves = []
+    run = plp.Run(
+        target=target,
+        plan=plp.Plan(levels=(1,), rounds=5, max_tokens=4, deadline_s=0),
+        checkpoint=lambda: saves.append(1),
+    )
+    report: dict = {}
+    run.load(report)
+    assert report["stopped_at_deadline"] is True and report["cells"][0]["partial"] is True and saves
+
+
+def test_code_under_test_tells_a_proxy_from_a_bare_server(server) -> None:
+    _, bare = server()
+    _, proxy = server(proxy=True)
+    assert plp.code_under_test(bare, {})["is_leader_proxy"] is False
+    cut = plp.code_under_test(proxy, {"interrupt_requests": "unknown"})
+    assert cut["is_leader_proxy"] is True and cut["remote_version"] == "9.9.9" and cut["remote_git_hash"] is None
+    assert cut["source"] == "self-reported" and cut["operator_attested"] == {"interrupt_requests": "unknown"}
 
 
 # ── the refusals ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_loopback_is_local(monkeypatch) -> None:
-    monkeypatch.setattr(plp.socket, "gethostname", lambda: "localhost")  # no DNS lookup of this box's name in tests
-    assert plp.is_local_host("127.0.0.1") and plp.is_local_host("localhost")
+def test_loopback_unspecified_and_unresolvable_are_local() -> None:
+    assert plp.is_local_host("127.0.0.1") and plp.is_local_host("localhost") and plp.is_local_host("0.0.0.0")
     assert not plp.is_local_host("192.0.2.1")  # TEST-NET-1, held by no interface
+
+
+def test_an_unresolvable_host_counts_as_local(monkeypatch) -> None:
+    def fail(*a: Any, **k: Any) -> Any:
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(plp.socket, "getaddrinfo", fail)
+    assert plp.is_local_host("no-such-host.invalid")  # fail closed
+
+
+def test_an_address_of_another_interface_is_local() -> None:
+    """The Tailscale case: an address this box holds that is not loopback and not its hostname's."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # picks the outbound interface; sends nothing
+        except OSError:
+            pytest.skip("no IPv4 route on this box")
+        own = s.getsockname()[0]
+    if own.startswith("127."):
+        pytest.skip("only loopback here")
+    assert plp.is_local_host(own)
 
 
 def test_plan_sends_nothing(capsys) -> None:
@@ -258,17 +361,32 @@ def test_plan_sends_nothing(capsys) -> None:
     assert "requests" in capsys.readouterr().out
 
 
-def test_a_local_target_is_refused_without_allow_local(server, tmp_path: Path, monkeypatch, capsys) -> None:
-    _, target = server()
-    monkeypatch.setattr(plp, "target_from_config", lambda: ("", None, None))
+def test_a_local_target_is_refused_without_allow_local(server, tmp_path: Path, no_config, capsys) -> None:
+    _, target = server(proxy=True)
     out = tmp_path / "r.json"
     assert plp.main(["--url", target.base, "--no-auth", "--out", str(out)]) == 2
     assert "no-harness-on-leader" in capsys.readouterr().err and not out.exists()
 
 
-def test_a_dry_run_against_the_fake_writes_a_stamped_report(server, tmp_path: Path, monkeypatch) -> None:
-    _, target = server(cap=4, tok_s=0.001)
-    monkeypatch.setattr(plp, "target_from_config", lambda: ("", None, None))
+def test_the_mesh_key_goes_only_to_the_configured_origin(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setattr(plp, "target_from_config", lambda: ("http://mini:8099/v1", "KEY", None))
+    assert plp.main(["--url", "http://elsewhere:8099/v1", "--out", str(tmp_path / "r.json")]) == 2
+    assert "mesh key goes only there" in capsys.readouterr().err
+    args = plp._parse(["--url", "http://mini:8099", "--out", "x"])
+    target = plp._resolve_target(args)
+    assert isinstance(target, plp.Target) and target.key == "KEY" and target.base == "http://mini:8099/v1"
+
+
+def test_a_non_proxy_target_is_refused(server, tmp_path: Path, no_config, monkeypatch, capsys) -> None:
+    _, target = server()
+    monkeypatch.setattr(plp, "is_local_host", lambda host: False)
+    out = tmp_path / "r.json"
+    assert plp.main(["--url", target.base, "--no-auth", "--out", str(out)]) == 2
+    assert "not a LeaderProxy" in capsys.readouterr().err and not out.exists()
+
+
+def test_a_dry_run_against_the_fake_writes_a_stamped_report(server, tmp_path: Path, no_config) -> None:
+    _, target = server(cap=4, tok_s=0.001, proxy=True)
     out = tmp_path / "r.json"
     argv = [
         "--url",
@@ -291,11 +409,14 @@ def test_a_dry_run_against_the_fake_writes_a_stamped_report(server, tmp_path: Pa
         "1",
         "--pause-s",
         "0.01",
+        "--admission-wait-s",
+        "5",
     ]
     assert plp.main(argv) == 0
     report = json.loads(out.read_text())
-    assert report["_format_version"] == "1.0" and report["kind"] == "peer_load_probe"
-    assert report["provenance"]["harness_family"] == "in_process"
-    assert report["remote"]["models"]["status"] == 200
-    assert report["target"] == {"local": True, "authenticated": False, "model": None}
-    assert report["disconnect"]["admission"] is not None
+    assert report["_format_version"] == "1.0" and report["kind"] == "peer_load_probe" and report["complete"]
+    assert report["harness_provenance"]["harness_family"] == "in_process"
+    assert report["code_under_test"]["is_leader_proxy"] is True
+    assert report["code_under_test"]["operator_attested"]["interrupt_requests"] == "unknown"
+    assert [c["concurrency"] for c in report["load"]["cells"]] == [1, 2, 1, 2]
+    assert report["disconnect"]["admission"]["verdict"] == "saturated"
