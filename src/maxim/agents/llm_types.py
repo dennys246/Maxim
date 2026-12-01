@@ -209,11 +209,11 @@ class LLMRequest:
     # (LLMWorker) at construction; consumers (prompt_builder) read it.
     is_embodied: bool = field(default=False, compare=False)
 
-    # Whether the loop that submitted this request can DELIBERATE: continue a ``ready_to_act: false`` answer with
-    # another enrichment cycle (#1052). Set by the planning loop from "has a bio-enrichment pipeline" (owner
-    # decision 2026-10-02: per loop). False: the prompt neither offers "keep thinking" nor carries the PFC
-    # preamble, since such an answer could only be dropped as a planning failure (the sim narrator). None (any
-    # other caller): today's behaviour.
+    # Whether this turn of the loop that submitted the request can DELIBERATE: continue a ``ready_to_act: false``
+    # answer with another enrichment cycle (#1052). Set by the planning loop from "has a bio-enrichment pipeline and
+    # this turn's PFC gate passed" (per loop 2026-10-02, per turn since #1054, owner 2026-11-29). False: the
+    # prompt neither offers "keep thinking" nor carries the PFC preamble, since such an answer could only be
+    # dropped (as a planning failure for the sim narrator). None (any other caller): today's behaviour.
     deliberation_available: bool | None = field(default=None, compare=False)
 
     # Names of tools the model called that don't exist for this agent. TWO producers:
@@ -245,6 +245,11 @@ class LLMRequest:
     inbound_frame_ids: dict[str, int] = field(default_factory=dict, compare=False)
     inbound_rendered_ids: list[int] = field(default_factory=list, compare=False)
     inbound_counted: bool = field(default=False, compare=False)
+
+    # #1227: the RequestContext bound on the submitting thread (``LLMWorker.submit_context``), re-entered by the pool
+    # job (``LLMWorker._process_request``). A value, never a ``contextvars.Context``: a D13 requeue racing a hung
+    # original runs it twice at once, which a Context cannot do. None: nothing was bound (the call is unattributed).
+    identity: Any = field(default=None, compare=False)
 
     def __post_init__(self):
         # Sort by negative priority (higher priority first), then by timestamp

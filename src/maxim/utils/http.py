@@ -50,6 +50,7 @@ import httpcore
 import httpx
 
 from maxim import _offline
+from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, CallRole  # noqa: F401  (re-exported for readers)
 from maxim.utils.net import AddressPolicy
 from maxim.utils.net import is_public_address as _is_public_address
 from maxim.utils.net import redact_urls, url_origin, url_scrubbed
@@ -245,9 +246,17 @@ class HTTPEndpoint:
 class RequestContext:
     """Multi-agent routing + observability bundle.
 
-    Set via :func:`set_context` at the request boundary. Read automatically
-    by :func:`_build_headers` and the logging formatter. Callers don't have
-    to thread this through function signatures — use the contextvar.
+    Bound at the request boundary via :func:`context_scope` (``set_context`` for the few allowlisted writers) and
+    read automatically by :func:`_build_headers`. Callers don't thread it through function signatures.
+
+    Identity (#1227): ``agent_id`` is WHO, bound only by a run or thread boundary. ``role`` is WHOSE COGNITION,
+    filled only by the router's per-dispatch claim (``utils/call_identity.py::claim_call_role``, from a
+    component's ``role_scope``), never by a boundary. ``component`` is which code path; a request dict's legacy
+    ``"agent"`` / ``"agent_id"`` keys feed it and can never set ``agent_id`` or ``role``
+    (``llm_worker._normalize_request_context``).
+
+    SHAPE-FROZEN at 1.0 (CC3): no ``extra`` escape hatch, because a dict a request could write into would be a new
+    channel for identity, which is the defect #1227 closes. A new field comes by PR.
     """
 
     request_id: str
@@ -255,6 +264,15 @@ class RequestContext:
     session_id: str | None = None
     lane: str | None = None
     parent_request_id: str | None = None
+    role: str | None = None
+    component: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.role is not None and self.role not in _CALL_ROLE_VALUES:
+            raise ValueError(f"RequestContext: unknown role {self.role!r} (one of {sorted(_CALL_ROLE_VALUES)})")
+
+
+_CALL_ROLE_VALUES = frozenset(r.value for r in CallRole)
 
 
 _current_context: ContextVar[RequestContext | None] = ContextVar(
@@ -828,6 +846,90 @@ class _StartClassBackend(_AddressCheckingBackend):
 
 _proxy_warned = False
 _proxy_warned_lock = threading.Lock()
+
+
+def configured_proxies() -> list[str]:
+    """Every proxy setting ANY client library could route a connection through; ``[]`` when there is none.
+
+    Broader than :func:`_proxy_mounts` on purpose: httpx's own reading decides THIS module's routing, while a caller
+    handing a connection to a client that cannot be asked about proxies (the Reachy SDK's media signaller, #1806
+    PR 1b-ii) needs to know whether any proxy is configured at all. For clients that CAN be asked, per URL, use
+    :func:`sdk_client_proxies`. Environment names are matched case-insensitively and
+    ``no_proxy`` is not a proxy; ``urllib.request.getproxies()`` adds the platform settings (macOS System Settings,
+    the Windows registry). A failure to read them counts as configured: callers refuse on a non-empty result.
+    """
+    import urllib.request
+
+    found = sorted(
+        name
+        for name, value in os.environ.items()
+        if value.strip() and name.lower().endswith("_proxy") and name.lower() != "no_proxy"
+    )
+    try:
+        platform = urllib.request.getproxies()
+    except Exception as e:  # noqa: BLE001 - an unreadable platform setting counts as configured, and is reported
+        logger.warning("could not read the platform proxy settings: %s", e)
+        return [*found, f"platform proxy settings unreadable ({type(e).__name__})"]
+    found.extend(f"system:{scheme}" for scheme in sorted(platform) if scheme != "no" and platform[scheme])
+    return sorted(set(found))
+
+
+@dataclass(frozen=True)
+class ClientProxies:
+    """What :func:`sdk_client_proxies` found. Runtime-only, never persisted or sent: SHAPE-FROZEN at 1.0 (CC3),
+    a return value read field by field in-process.
+
+    ``proxied`` lists each client that would route through a proxy (``"websockets -> http://p:3128"``);
+    ``unanswered`` lists each resolver that could not be asked. Both empty means both clients dial direct.
+    """
+
+    proxied: tuple[str, ...] = ()
+    unanswered: tuple[str, ...] = ()
+
+    @property
+    def direct(self) -> bool:
+        return not self.proxied and not self.unanswered
+
+
+def sdk_client_proxies(ws_url: str, http_url: str) -> ClientProxies:
+    """Whether a ``websockets`` client opening ``ws_url`` and a ``requests`` client opening ``http_url`` would go
+    through a proxy, asked of each library's OWN resolver (#1806 PR 1b-ii, approach note §4.2).
+
+    The two libraries resolve proxies DIFFERENTLY from each other and from httpx (``no_proxy`` CIDR, ``ws_proxy``,
+    ``ip:port`` forms and macOS system proxies all disagree somewhere), so nothing here parses variable names:
+    ``websockets.uri.get_proxy(parse_uri(ws_url))`` and ``requests.utils.select_proxy(url, get_environ_proxies(url))``
+    ("direct" is ``None``: the dict can be non-empty for an unrelated scheme). Not httpx's reading
+    (:func:`_proxy_mounts` routes THIS module's own requests); this answers for a connection another library makes.
+
+    A ``websockets`` older than 15.0 has no proxy support at all (``get_proxy`` arrived with it), so it dials
+    direct. Any other failure to ask, a missing library included, is ``unanswered``: a caller refusing unless
+    :attr:`ClientProxies.direct` is fail-closed. Here because ``requests`` is an HTTP client module only this file
+    may import (``scripts/lint_http_surface.py``).
+    """
+    proxied: list[str] = []
+    unanswered: list[str] = []
+    try:
+        import websockets.uri as ws_uri
+
+        get_proxy = getattr(ws_uri, "get_proxy", None)
+        ws_proxy = get_proxy(ws_uri.parse_uri(ws_url)) if get_proxy is not None else None  # <15: never proxies
+    except Exception as e:  # noqa: BLE001 - an unanswerable resolver is reported, and the caller refuses
+        unanswered.append(f"websockets ({type(e).__name__}: {e})")
+    else:
+        if ws_proxy:
+            proxied.append(f"websockets -> {ws_proxy}")
+    try:
+        import importlib
+
+        # by module name: the SDK's requests ships no type stubs (types-requests is not a dependency)
+        requests_utils = importlib.import_module("requests.utils")
+        http_proxy = requests_utils.select_proxy(http_url, requests_utils.get_environ_proxies(http_url))
+    except Exception as e:  # noqa: BLE001 - as above
+        unanswered.append(f"requests ({type(e).__name__}: {e})")
+    else:
+        if http_proxy:
+            proxied.append(f"requests -> {http_proxy}")
+    return ClientProxies(proxied=tuple(proxied), unanswered=tuple(unanswered))
 
 
 def _proxy_mounts(*, limits: httpx.Limits) -> dict[str, httpx.BaseTransport | None]:
@@ -1953,6 +2055,9 @@ def raw_proxy_forward_streaming(
 
 
 __all__ = [
+    "ClientProxies",
+    "configured_proxies",
+    "sdk_client_proxies",
     # Redaction (#997)
     "url_origin",
     "redact_urls",

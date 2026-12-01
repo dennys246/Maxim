@@ -310,6 +310,7 @@ def drive_loop(
     for name in _PREIMPORT_EXTRA:
         importlib.import_module(name)
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import agent_loop as AL
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
@@ -432,7 +433,7 @@ def drive_loop(
 
         workspace = workdir / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        agent = MaximAgent(shared_router=None)
+        agent = MaximAgent(shared_router=None, role=CallRole.AUT)
         agent.wire_memory_hub(bio.memory_hub)
         state = RuntimeState()
         state.data["mode"] = "active"

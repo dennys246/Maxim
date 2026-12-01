@@ -196,6 +196,7 @@ class MinecraftAut:
 
     # Declared for the type checker: ``_run_minecraft_loop`` (#1264 ``state_home``) and the workspace/EC readers use it.
     persistence_dir: str
+    agent_id: str  # #1227: the loop seam's identity= reads it
 
     def __init__(self, **parts: Any) -> None:
         self.__dict__.update(parts)
@@ -384,6 +385,7 @@ def _run_minecraft_loop(
     from maxim.runtime.bootstrap import run_loop_stack
 
     run_loop_stack(
+        identity=aut.agent_id,  # #1227: the AUT's own id, the one its bio stack and body carry
         agent=agent,
         environment=environment,
         state=state,
@@ -435,13 +437,15 @@ def run_minecraft_aut(
 ) -> None:
     """Run one AUT's full agent loop (blocking; run each AUT on a thread)."""
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
     from maxim.runtime.state import RuntimeState
 
     workspace = Path(aut.persistence_dir) / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    agent = MaximAgent(shared_router=None)  # the Minecraft AUT runs no LLM of its own (#1228)
+    # the Minecraft AUT runs no LLM of its own (#1228); were one adopted, its calls are the AUT's (#1227)
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
     if aut.bio.memory_hub is not None:
         agent.wire_memory_hub(aut.bio.memory_hub)
     state = RuntimeState()
@@ -471,6 +475,11 @@ def run_minecraft_aut(
             aut.bio.on_session_end()
         except Exception:
             logger.warning("bio-stack session end raised for %s", aut.agent_id, exc_info=True)
+        # The agent is built per run: its plan writers end with it, their queued history written (#1263).
+        try:
+            agent.stop_plan_threads()
+        except Exception:
+            logger.warning("the Minecraft AUT's plan writers did not stop", exc_info=True)
 
 
 def smoke_verdict(aut: MinecraftAut, pump: "MinecraftSyncPump | None" = None) -> dict[str, Any]:

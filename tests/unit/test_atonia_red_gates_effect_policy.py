@@ -61,6 +61,7 @@ from typing import Any, Callable
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src"
@@ -868,7 +869,9 @@ def _sub_sim_rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNames
         loop_calls.append(dict(loop_sig.bind(*a, **kw).arguments))
 
     monkeypatch.setattr(agent_loop, "run_agentic_loop", _fake_loop)
-    monkeypatch.setattr("maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent"))
+    monkeypatch.setattr(
+        "maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent", memory_hub=None)
+    )  # run_loop_stack: #1840
     monkeypatch.setattr(
         bridge_mod.SimulationBridge,
         "send_and_wait",
@@ -876,7 +879,9 @@ def _sub_sim_rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNames
     )
     from maxim.simulation.tools import SpawnSubSimulationTool
 
-    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     return SimpleNamespace(tool=tool, loop_calls=loop_calls, registry_calls=registry_calls)
 
 
@@ -969,6 +974,9 @@ class _HubAgent:
 
     def wire_memory_hub(self, memory_hub: Any) -> None:
         self.memory_hub = memory_hub
+
+    def stop_plan_threads(self, **_kw: Any) -> bool:  # run()'s teardown stops the agent's plan writers (#1263)
+        return True
 
 
 def _drive_maxim_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, learning: bool) -> SimpleNamespace:

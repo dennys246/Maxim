@@ -216,6 +216,7 @@ def _detector(actions: list[Any]) -> tuple[Any, list[str]]:
     import threading
     from types import SimpleNamespace
 
+    from maxim.simulation.bridge import PauseGate
     from maxim.simulation.stall_detector import StallDetector
 
     injected: list[str] = []
@@ -233,7 +234,7 @@ def _detector(actions: list[Any]) -> tuple[Any, list[str]]:
         max_turns=0,
         is_interactive=False,
         is_observe_only=False,
-        paused=[False],
+        pause_gate=PauseGate(),
         sim_prompt_handler=None,
         display_status=lambda _m: None,
         emit=lambda *_a, **_k: None,

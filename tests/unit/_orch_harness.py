@@ -321,8 +321,35 @@ PROBE_ARMS: dict[str, dict[str, Any]] = {
         "env": {"MAXIM_STALL_FLOOR_S": "120", "MAXIM_SIM_STALL_CHECK_INTERVAL_S": "0.5"},
     },
 }
+# #1227's composed gate (``test_request_identity_composed_1227.py``): dual-LLM runs (``aut_model``) driven with
+# ``run_arm(..., real_routers=True)``, so each build is a REAL ``LLMRouter`` over a scripted backend
+# (``_ScriptedBackend``) and every call is counted where production counts it. Each runs another arm's script.
+PROBE_ARMS.update(
+    {
+        "identity_narrator": {"max_turns": 10, "aut_model": "orch-golden-aut", "events": True},
+        "identity_imagination": {
+            "max_turns": 10,
+            "aut_model": "orch-golden-aut",
+            "kwargs": {"entity_ref": "bodies/base_humanoid"},
+            "events": True,
+            "shipped_inputs": ("components/bodies/base_humanoid.yaml", "reflexes/humanoid.yaml"),
+        },
+        "identity_generative": {
+            "max_turns": 10,
+            "aut_model": "orch-golden-aut",
+            "kwargs": {"generative": True},
+            "arc": _GENERATIVE_ARC,
+            "events": True,
+        },
+    }
+)
 # A probe arm that runs another arm's script (its narrator, manifest and finish) under its own settings.
-_SCRIPT_OF = {"aut_llm_slots": "imagination"}
+_SCRIPT_OF = {
+    "aut_llm_slots": "imagination",
+    "identity_narrator": "narrator",
+    "identity_imagination": "imagination",
+    "identity_generative": "generative",
+}
 
 
 def _script(arm: str) -> str:
@@ -978,8 +1005,127 @@ def _model_isolation_env(work: Path) -> dict[str, str]:
     }
 
 
-def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
-    """Drive the real ``start_simulation_mode`` for one arm; return the CANONICAL trace."""
+# ── real routers over a scripted backend (#1227's composed gate) ─────────
+#
+# ``FakeRouter`` overrides ``generate_json`` and so never reaches ``LLMRouter._complete_text`` (the role claim) or
+# ``_complete_text_locked`` (where ``call_accounting`` counts each dispatch per (role, agent_id)). With
+# ``run_arm(..., real_routers=True)`` each build is instead a REAL ``LLMRouter`` (``_ScriptedLLMRouter``) whose one
+# provider is a ``_ScriptedBackend``: the whole dispatch is the router's own, and only the model is scripted. The
+# subclass's one addition records the prompt as its caller wrote it (``_ORIGINAL_PROMPT``) before handing it to the
+# real ``generate_json``: ``_generate_tool_response`` rewrites a ``TOOL_PROMPT`` before the backend sees it, so the
+# markers ``FakeRouter.classify`` reads live only in the caller's text. The backend reads it back (the router's
+# ``copy_context`` carries it), classifies it with ``FakeRouter.classify`` (the INDEPENDENT oracle: prompt markers,
+# never a role literal), answers from the shared FakeRouter's script, and records, per dispatch, the serial it serves,
+# the role the router claimed (``call_identity.dispatch_role``), the bound ``agent_id`` and the oracle's role.
+_ORIGINAL_PROMPT: Any = None  # ContextVar[tuple[str, str | None] | None], built on first use
+
+
+def _original_prompt_var() -> Any:
+    global _ORIGINAL_PROMPT
+    if _ORIGINAL_PROMPT is None:
+        from contextvars import ContextVar
+
+        _ORIGINAL_PROMPT = ContextVar("orch_harness_original_prompt", default=None)
+    return _ORIGINAL_PROMPT
+
+
+class _ScriptedBackend:
+    """The structured-backend surface ``LLMRouter._invoke_backend`` uses, answering from a FakeRouter's script."""
+
+    requires_prompt_formatting = False
+
+    def __init__(self, fake: FakeRouter, records: list[dict[str, Any]], model: str) -> None:
+        self._fake = fake
+        self._records = records
+        self._model = model
+        self.serial: int | None = None  # set once the router is built
+
+    def warmup(self) -> bool:
+        return True
+
+    def complete_with_usage(self, *, system: str, user: str, **_k: Any) -> Any:
+        from maxim.models.language.types import LLMResponse
+        from maxim.utils.call_identity import bound_agent_id, dispatch_role
+
+        original = _original_prompt_var().get()
+        prompt, system_override = original if original is not None else (user, system)
+        oracle = FakeRouter.classify(prompt, system_override) if original is not None else None
+        with self._fake._lock:
+            self._records.append(
+                {
+                    "serial": self.serial,
+                    "role": dispatch_role().value,
+                    "agent_id": bound_agent_id(),
+                    "oracle": oracle,
+                    "entry": "generate_json" if original is not None else "other",
+                    "thread": threading.current_thread().name,
+                    "head": prompt[:160],
+                }
+            )
+        answer = self._fake._answer(prompt, {"system_override": system_override}) if original is not None else None
+        content = json.dumps(answer) if answer is not None else ""
+        return LLMResponse(content=content, input_tokens=1, output_tokens=1, model=self._model, provider="scripted")
+
+
+_SCRIPTED_ROUTER_CLASS: Any = None
+
+
+def _scripted_router_class() -> Any:
+    global _SCRIPTED_ROUTER_CLASS
+    if _SCRIPTED_ROUTER_CLASS is None:
+        from maxim.models.language.router import LLMRouter
+
+        class _ScriptedLLMRouter(LLMRouter):
+            """A real ``LLMRouter``; ``generate_json`` only records its caller's prompt, then runs the real one."""
+
+            def generate_json(self, prompt: str, *args: Any, **kwargs: Any) -> dict[str, Any] | None:
+                var = _original_prompt_var()
+                token = var.set((prompt, kwargs.get("system_override")))
+                try:
+                    return super().generate_json(prompt, *args, **kwargs)
+                finally:
+                    var.reset(token)
+
+        _SCRIPTED_ROUTER_CLASS = _ScriptedLLMRouter
+    return _SCRIPTED_ROUTER_CLASS
+
+
+def _build_scripted_router(fake: FakeRouter, profile: str | None, records: list[dict[str, Any]]) -> Any:
+    """One build: a real router (its own ``call_serial``, registered by its constructor) over a scripted backend. Its
+    audit log and cost ledger are stubbed and its exit-time ledger flush unregistered: no file outside the run."""
+    import atexit
+    import dataclasses
+
+    from maxim.models.language.config import LLMConfig
+
+    model = profile or FakeRouter.model_name
+    provider = {
+        "type": "maxim_peer",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": model,
+        "allow_local_endpoints": True,
+        "pricing_required": False,
+        "n_ctx": FakeRouter.n_ctx,
+    }
+    cfg = dataclasses.replace(
+        LLMConfig(), enabled=True, profile=model, n_ctx=FakeRouter.n_ctx, providers={"scripted": provider}
+    )
+    router = _scripted_router_class()(cfg)
+    atexit.unregister(router._cost_tracker.flush)
+    router._audit_logger.write = lambda _entry: None
+    router._cost_tracker.record = lambda **_k: 0.0
+    backend = _ScriptedBackend(fake, records, model)
+    backend.serial = router.call_serial
+    router._backends["scripted"] = backend
+    return router
+
+
+def run_arm(arm: str, workdir: Path, *, real_routers: bool = False) -> dict[str, Any]:
+    """Drive the real ``start_simulation_mode`` for one arm; return the CANONICAL trace.
+
+    ``real_routers`` (#1227's composed gate): each build is a real ``LLMRouter`` over a scripted backend
+    (``_build_scripted_router``) instead of a ``_RouterView``; ``RUN_SIDE[arm]["identity"]`` then holds the per-dispatch
+    records, the builds' serials and the ``call_accounting`` snapshots around the run. Off, the run is unchanged."""
     assert_this_checkout()
     import maxim.runtime.lane_backends as LB
     from maxim.decisions.nac import NAc
@@ -1013,7 +1159,10 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     # whose session dir the trace reads (a /new re-entry saves twice, and its result is the inner run's).
     aut_nac: list[Any] = []
 
-    def _build_router(*_a: Any, **_k: Any) -> tuple[_RouterView, None]:
+    identity_records: list[dict[str, Any]] = []  # real_routers: one per dispatch that reached a backend
+    identity_side: dict[str, Any] = {}  # real_routers: RUN_SIDE[arm]["identity"]
+
+    def _build_router(*_a: Any, **_k: Any) -> tuple[Any, None]:
         from maxim.models.language import call_accounting
 
         env_profile = os.environ.get("MAXIM_LLM_PROFILE")
@@ -1021,6 +1170,10 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
         build_profiles.append({"profile": _k.get("profile"), "env": env_profile})
         if profile == AUT_BUILD_FAILS:
             raise RuntimeError(f"unknown profile {profile!r}")  # the aut_build_fails arm's AUT build
+        if real_routers:
+            real = _build_scripted_router(router, _k.get("profile"), identity_records)
+            builds.append(real.call_serial)
+            return real, None
         serial = call_accounting.register_router()
         builds.append(serial)
         return _RouterView(router, serial, profile), None
@@ -1028,7 +1181,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     stdin_feed: list[dict[str, Any]] = []
     stdin = (
         QueueStdin(tty=bool(spec.get("interactive")))
-        if arm != "precampaign" and arm != "generative"
+        if arm != "precampaign" and _script(arm) != "generative"
         else io.StringIO("")
     )
     counter = iter(range(1, 1_000_000))
@@ -1408,6 +1561,10 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
             kwargs["arc_yaml"] = str(work / "arc.yaml")
         _HOLD_HANGS.clear()
         threads_before = threading.enumerate()
+        if real_routers:
+            from maxim.models.language import call_accounting
+
+            identity_side["start"] = call_accounting.snapshot()
         t0 = time.monotonic()
         result = orch.start_simulation_mode(
             goal=GOAL,
@@ -1422,6 +1579,13 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
             raise HarnessHang(f"a causal hold timed out on a run thread: {_HOLD_HANGS}")
         stragglers = _join_sim_threads()
         threads_left = _threads_left(threads_before)
+        if real_routers:
+            identity_side.update(
+                end=call_accounting.snapshot(),
+                builds=list(builds),
+                records=list(identity_records),
+                report=json.loads((Path(result.session_dir) / "report.json").read_text()),
+            )
         env_after = maxim_overrides(os.environ)  # what the run set or leaked; never conftest's isolation
         session_dir = Path(result.session_dir)
         aut_nac_path = session_dir / "aut_nac.json"
@@ -1498,6 +1662,10 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
                     "tool_descriptions_before": state.tool_descriptions,
                     "tool_descriptions_after": copy.deepcopy(definitions.TOOL_DESCRIPTIONS),
                 }
+                if real_routers:
+                    RUN_SIDE[arm]["identity"] = identity_side
+                    RUN_SIDE[arm]["calls"] = router.calls
+                    RUN_SIDE[arm]["unsorted"] = router.unsorted
             finally:
                 # The registry is process-global: a FakeRouter call still blocked on a leftover thread would keep a
                 # "busy" entry for its 1800 s TTL and flip a later test's stall suppression.
@@ -1584,9 +1752,9 @@ _THREADS_EXCLUDED = {
 
 def _threads_left(before: list[threading.Thread]) -> dict[str, Any]:
     """The threads the run started that are still alive after it returned (and after ``_join_sim_threads``),
-    numeric suffixes normalised (``Thread-12`` -> ``Thread-<N>``), duplicates kept, sorted. This pins #1263
-    (teardown leaves both agents' plan writers running; the AUT DefaultNetwork stops since #1281) as CURRENT behaviour:
-    a slice that stops one of them, or leaks a new one, changes it."""
+    numeric suffixes normalised (``Thread-12`` -> ``Thread-<N>``), duplicates kept, sorted. It pins what #1263
+    fixed: the AUT DefaultNetwork stops since #1281, and both agents' plan writers since #1839 PR A, so a run adds
+    none of them. A slice that leaks a thread changes it."""
     added = [t for t in threading.enumerate() if t.is_alive() and not any(t is b for b in before)]
     names = sorted(re.sub(r"\d+", "<N>", t.name) for t in added if not t.name.startswith(tuple(_THREADS_EXCLUDED)))
     return {"added": names}

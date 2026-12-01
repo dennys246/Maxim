@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 from maxim.simulation.sinks import ActionRecord, RecordingSink
+from maxim.utils.call_identity import CallRole
 
 
 class TestRecordingSinkNoop:
@@ -161,8 +162,13 @@ def test_the_sub_simulation_report_counts_no_marker_as_an_action(monkeypatch, tm
         ActionRecord(timestamp=time.time(), tool_name="respond", result_success=True),
         ActionRecord(timestamp=time.time(), tool_name=DELIBERATION_NOOP, result_success=True),
     ]
-    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **kw: None)
-    monkeypatch.setattr("maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent"))
+    reached: list[bool] = []
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **kw: reached.append(True))
+    # memory_hub=None: run_loop_stack checks the agent's hub is the one it is handed (None for the sub-AUT), and a bare
+    # MagicMock's child Mock would raise in the thread while this test's report still passed (#1840).
+    monkeypatch.setattr(
+        "maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent", memory_hub=None)
+    )
     monkeypatch.setattr(
         bridge_mod.SimulationBridge,
         "send_and_wait",
@@ -172,13 +178,16 @@ def test_the_sub_simulation_report_counts_no_marker_as_an_action(monkeypatch, tm
     from maxim.tools.registry import ToolRegistry
     from tests.policy_helpers import TEST_POLICY
 
-    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=None, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     executor = build_executor(ToolRegistry([tool]), pain_bus=None, policy=TEST_POLICY)
     out = executor.execute({"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}})
     if tool._sub_thread is not None:
         tool._sub_thread.join(timeout=10)
     report = out.output if isinstance(out.output, dict) else SimpleNamespace(get=lambda k: None)
     assert out.success, out
+    assert reached == [True] and report.get("aut_error") is None, "the sub-AUT's loop was never reached"
     assert report.get("total_actions") == 1 and len(report.get("actions")) == 2
 
 

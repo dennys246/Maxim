@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from maxim import _offline
+from maxim.utils.call_identity import CallRole
 
 
 def _ledger_events() -> list[str]:
@@ -829,7 +830,7 @@ def test_a_refused_run_router_ends_the_proposal_worker_by_name(monkeypatch: pyte
     from maxim.agents import exec_agent as exec_mod
     from maxim.agents.maxim_agent import MaximAgent
 
-    exec_agent = MaximAgent(shared_router=MagicMock()).exec_agent
+    exec_agent = MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT).exec_agent
 
     def refused(_ctx: object) -> None:
         raise _offline.OfflineRefusal("router[dispatch] refused: lane-large")
@@ -848,7 +849,7 @@ def test_a_refused_run_router_ends_the_proposal_worker_by_name(monkeypatch: pyte
 def test_propose_goal_keeps_a_refusal_typed(monkeypatch: pytest.MonkeyPatch) -> None:
     from maxim.agents.maxim_agent import MaximAgent
 
-    exec_agent = MaximAgent(shared_router=MagicMock()).exec_agent
+    exec_agent = MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT).exec_agent
     exec_agent._run_pre_deliberation = lambda _ctx: ""  # type: ignore[method-assign]
 
     def refused(*_a: object) -> None:

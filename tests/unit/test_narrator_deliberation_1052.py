@@ -25,6 +25,7 @@ import pytest
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.bus import StructuredContext
 from maxim.agents.llm_types import LLMRequest, ModeInfo
+from maxim.utils.call_identity import CallRole
 
 THINK_OFFERS = ("false to keep thinking", "PRIVATE INNER THOUGHT", 'set "ready_to_act" to false')
 
@@ -85,7 +86,7 @@ def test_the_worker_carries_the_loops_answer_into_the_prompt(in_sim, deliberatio
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         assert worker.submit_context(
@@ -107,13 +108,15 @@ def test_the_worker_carries_the_loops_answer_into_the_prompt(in_sim, deliberatio
         worker.stop()
 
 
-def test_the_loop_says_it_deliberates_only_when_it_has_a_pipeline() -> None:
+def test_the_loop_says_it_deliberates_only_when_this_turn_can() -> None:
+    """Per loop (#1052), then per turn (#1054, owner 2026-11-29): behaviour pinned by
+    test_loop_submit_request_characterization.py::test_a_gate_rejected_turn_is_not_offered_think_first."""
     from tests.unit._loop_source import loop_source
 
     src = loop_source()  # the loop's modules (1.3.2 decomposition)
     # The planning submit's call site (since #1481 the try/finally lives in loop_external.submit_tick_context).
     planning_submit = src[src.index("submitted = submit_tick_context(") :][:2500]
-    assert "deliberation_available=bio_enrichment_pipeline is not None" in planning_submit
+    assert "deliberation_available=_pfc_gate_passed and bio_enrichment_pipeline is not None" in planning_submit
 
 
 @pytest.mark.parametrize(

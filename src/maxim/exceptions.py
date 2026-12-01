@@ -251,6 +251,101 @@ class ReconnectionFailedError(MaximConnectionError):
     pass
 
 
+class DeviceConnectRefused(MaximConnectionError):
+    """A connect to a robots.yaml entry that pins ``hardware_id:`` was refused or failed (#1806 PR 1b).
+
+    A pinned connect never falls back to headless mode: ``ReachyMiniController.connect`` and the registry raise one
+    of the subclasses below instead of returning ``False``, and the robot run renders the message and ``fix_hint``
+    and exits 2 (``cli._run_error_exit``, plan D13'). Each subclass names one cause, so a caller (the §4.5 reconnect)
+    can tell "retry later" from "a different robot answers here".
+    """
+
+    fix_hint = "Run `maxim doctor` to see which check failed."
+
+
+class DeviceUnreachable(DeviceConnectRefused):
+    """The pinned robot could not be reached or connected: resolution, TCP, the daemon status, its version or state,
+    or an SDK failure during the connect. Retryable: the §4.5 reconnect keeps its retry and backoff for this one,
+    and only this one."""
+
+    fix_hint = (
+        "Check that the robot is on and reachable, then run `maxim doctor`. A pinned entry never falls back to "
+        "headless mode."
+    )
+
+
+class DeviceConfigRefused(DeviceConnectRefused):
+    """A local setting refuses the connect, whatever the robot does: a proxy the SDK would route the robot connection
+    through (or an SDK client that cannot be asked), a dial address that is not
+    the robot's (loopback, link-local, multicast), LOCAL media on an entry not proven to run on the robot, a
+    ``tunnel: true`` entry without ``host:`` or whose local port is taken, a missing or mismatched local SDK. Raised
+    by a pinned connect, and by any controller's ``reconnect`` whose SDK vanished mid-run. Not retryable: the §4.5
+    reconnect ends the run on it, as on an identity failure (reviews A2, D2A3)."""
+
+    fix_hint = (
+        "Fix the setting the message names (robots.yaml, the proxy environment or the SDK), then run `maxim doctor`."
+    )
+
+
+class DeviceMediaUnavailable(DeviceConnectRefused):
+    """A reconnect of a pinned robot would come back WITHOUT the camera its previous connection had (#1806 PR 1b-ii,
+    owner decision D16): the media target can no longer be shown to be the pinned robot (its ``wlan_ip`` changed
+    or stopped answering with the pin, a proxy appeared, a carried camera release could not be undone). The run
+    stops at its next safe point rather than continue blind; never retried. Raised before ``ReachyMini(``, so the
+    daemon's camera is not released by it."""
+
+    fix_hint = (
+        "The robot's camera could not be verified on reconnect. Check that the robot's wlan_ip is reachable from "
+        "this machine (and not through a proxy), then start the run again."
+    )
+
+
+class DeviceIdentityError(DeviceConnectRefused):
+    """The daemon that answered is not provably the pinned robot. Never retried: on a mid-run reconnect the
+    controller latches its stop (``stop_motion``) and the run ends (§4.5)."""
+
+    fix_hint = (
+        "Check your network or DHCP first: another robot (or a simulator) may now answer at this address. Only if "
+        "this robot's audio board was replaced is the pin itself stale."
+    )
+
+
+class DeviceIdentityMismatch(DeviceIdentityError):
+    """The daemon's ``/api/daemon/status`` reports a different ``hardware_id`` than the entry pins, or reports a
+    simulation (``simulation_enabled``/``mockup_sim_enabled`` not ``false``). Raised before ``ReachyMini(``: nothing
+    on that daemon was touched."""
+
+
+class DeviceIdentityUnreported(DeviceIdentityError):
+    """The daemon reports no ``hardware_id`` at all (off Linux, an older daemon, or the SDK session's status left it
+    out). A null identity never matches a pin."""
+
+    fix_hint = (
+        "The daemon does not report a hardware_id (it is null off Linux and on older daemons), so a pin cannot be "
+        "checked: update the robot's daemon, or set 'hardware_id: unpinned' for this entry."
+    )
+
+
+class DeviceIdentityDivergence(DeviceIdentityError):
+    """REST (``/api/daemon/status``) and the SDK session reached DIFFERENT daemons: REST reported the pin, the
+    session did not. Raised after ``ReachyMini(``; the session's daemon received the SDK's connect-time commands
+    (``SetAutomaticBodyYaw(False)``, and for ``no_media`` a media release), which the ERROR log names. Its media
+    ownership is never touched (plan §4.3 step 4)."""
+
+    fix_hint = (
+        "Two daemons answer for this address (an IP conflict, a proxy, or a listener on the tunnel port). Find the "
+        "other one before reconnecting; the log names it and how to restore its camera."
+    )
+
+
+class DeviceIdentityUnverified(DeviceIdentityError):
+    """The registry connected a pinned entry, but the controller did not verify the pin (its constructor takes no
+    ``expected_identity``, or its ``verified_identity()`` is not the pin, e.g. a plugin ``connect()`` override that
+    skips the check), or an already-connected controller was never verified for this pin (plan §4.1)."""
+
+    fix_hint = "This controller cannot verify a pin: set 'hardware_id: unpinned' for this entry to connect it."
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Tool Execution Errors
 # ─────────────────────────────────────────────────────────────────────────────
@@ -579,18 +674,6 @@ class RobotsConfigError(ConfigurationError):
     fix_hint = "Fix robots.yaml (or move it aside), then run `maxim doctor` to check it."
 
 
-class RobotPinUnverifiable(RobotsConfigError):
-    """A robots.yaml entry pins ``hardware_id:``, and this build cannot yet verify a pin on connect (#1806 PR 1a).
-
-    Interim, fail-closed: PR 1a parses the pin and PR 1b verifies it, so until then a pinned entry is refused rather
-    than connected unverified. The file itself is valid, which is why ``fix_hint`` differs from the parent's. A
-    subclass of :class:`RobotsConfigError`, so the CLI's exit-2 path and doctor's row handle it unchanged. PR 1b
-    deletes this class.
-    """
-
-    fix_hint = "Set 'hardware_id: unpinned' (or remove the line) to connect without the check, or upgrade Maxim."
-
-
 class CampaignUnloadable(MaximError, ValueError):
     """Research mode's explicit campaign cannot be run as scripted turns: it is missing, malformed, or holds a
     percept that is not a ``cli_input`` line (#1621). Raised by ``research_orchestrator._load_campaign_turns`` before
@@ -850,6 +933,15 @@ __all__ = [
     "ConnectionTimeoutError",
     "ConnectionLostError",
     "ReconnectionFailedError",
+    "DeviceConnectRefused",
+    "DeviceUnreachable",
+    "DeviceConfigRefused",
+    "DeviceMediaUnavailable",
+    "DeviceIdentityError",
+    "DeviceIdentityMismatch",
+    "DeviceIdentityUnreported",
+    "DeviceIdentityDivergence",
+    "DeviceIdentityUnverified",
     # Tools
     "ToolExecutionError",
     "ToolNotFoundError",
@@ -884,7 +976,6 @@ __all__ = [
     "ConfigDirUnreadable",
     "UserProfilesInvalid",
     "RobotsConfigError",
-    "RobotPinUnverifiable",
     "CliOptionsRefused",
     "ComponentNotFoundError",
     "MissingConfigError",

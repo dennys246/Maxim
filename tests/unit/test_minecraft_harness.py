@@ -46,6 +46,11 @@ class TestLoopKwargsPins:
             def wire_memory_hub(self, hub: object) -> None:
                 self.memory_hub = hub
 
+            def stop_plan_threads(self, **_: object) -> bool:
+                stopped.append(self)
+                return True
+
+        stopped: list[object] = []
         aut = _Stub()
         aut.agent_id = "pin"
         aut.executor = object()
@@ -59,6 +64,8 @@ class TestLoopKwargsPins:
         monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda **kw: calls.append(kw))
         run_minecraft_aut(aut, max_steps=5, target_hz=2.0, **run)
         (kwargs,) = calls
+        # The agent is built per run, so its plan writers end with the run (#1263)
+        assert stopped == [kwargs["agent"]], "run_minecraft_aut left its agent's plan writers running"
         return aut, kwargs
 
     def test_consolidation_full_and_substrate_primary_are_pinned(self, tmp_path, monkeypatch):

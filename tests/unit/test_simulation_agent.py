@@ -10,6 +10,7 @@ import pytest
 from maxim.simulation.bridge import SimulationBridge
 from maxim.simulation.sinks import ActionRecord, RecordingSink
 from maxim.simulation.conversational_source import ConversationalSource
+from maxim.utils.call_identity import CallRole
 
 
 def _spoke(tool_name: str, words: str) -> ActionRecord:
@@ -469,7 +470,9 @@ class TestSpawnSubSimulationTool:
     def test_spawn_requires_goal(self, tmp_path):
         from maxim.simulation.tools import SpawnSubSimulationTool
 
-        tool = SpawnSubSimulationTool(llm_router=None, stop_event=threading.Event(), sim_tmpdir=str(tmp_path))
+        tool = SpawnSubSimulationTool(
+            llm_router=None, stop_event=threading.Event(), sim_tmpdir=str(tmp_path), role=CallRole.AUT
+        )
         result = tool.run(goal="")
         assert not result.success
 
@@ -477,9 +480,11 @@ class TestSpawnSubSimulationTool:
         """Teardown when nothing is active doesn't crash."""
         from maxim.simulation.tools import SpawnSubSimulationTool
 
-        tool = SpawnSubSimulationTool(llm_router=None, stop_event=threading.Event(), sim_tmpdir=str(tmp_path))
+        tool = SpawnSubSimulationTool(
+            llm_router=None, stop_event=threading.Event(), sim_tmpdir=str(tmp_path), role=CallRole.AUT
+        )
         assert tool.active_sub_bridge is None
-        tool._teardown_sub()  # Should not raise
+        tool.tear_down_sub()  # Should not raise
         assert tool.active_sub_bridge is None
 
     @pytest.mark.slow
@@ -502,6 +507,7 @@ class TestSpawnSubSimulationTool:
             stop_event=stop,
             parent_bridge=None,
             sim_tmpdir=str(tmp_path),
+            role=CallRole.AUT,
         )
         registry = SimToolRegistry()
         registry.register(tool)
@@ -514,7 +520,7 @@ class TestSpawnSubSimulationTool:
 
         # Cleanup
         stop.set()
-        tool._teardown_sub()
+        tool.tear_down_sub()
 
 
 class TestCheckCompletionContinuous:

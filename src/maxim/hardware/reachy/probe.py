@@ -20,9 +20,9 @@ The sequence mirrors the hardware-validated one (``docs/embodiment/reachy_mini/t
 
 Nothing here opens ``ReachyMini(``, starts a tunnel or sends a command: the probe never actuates.
 
-The status fields carried for later PRs (``hardware_id``, ``wlan_ip``, the sim flags, ``robot_name``, ``version``)
-are UNTRUSTED daemon text: they are type-checked and bounded (:func:`_bounded`) before they are stored, and nothing
-here treats them as identity. Identity checks are #1806 PR 1, which extends :func:`refusal`.
+The status fields (``hardware_id``, ``wlan_ip``, the sim flags, ``robot_name``, ``version``) are UNTRUSTED daemon
+text: they are type-checked and bounded (:func:`_bounded`) before they are stored. ``hardware_id`` is compared
+with a pin (:func:`identity_failure`, #1806 PR 1b) but is identity, not authentication: it is public.
 """
 
 from __future__ import annotations
@@ -32,7 +32,14 @@ import socket
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any, Literal
 
-from maxim.exceptions import MaximConnectionError
+from maxim.exceptions import (
+    DeviceIdentityError,
+    DeviceIdentityMismatch,
+    DeviceIdentityUnreported,
+    MaximConnectionError,
+)
+
+from maxim.hardware.devices_types import DevicePin
 
 if TYPE_CHECKING:
     from maxim.hardware.config import RobotConfig
@@ -273,37 +280,115 @@ def probe_daemon(
         status = read_daemon_status(address, port, deadline_s=deadline_s)
     except DaemonStatusUnreadable as e:
         return ProbeOutcome(target=target, port=port, address=address, failure="status", error=str(e), sdk_version=sdk)
-    version = _bounded(status.get("version"))
+    return outcome_from_status(status, target=target, port=port, address=address, sdk=sdk)
+
+
+def _status_field(status: Any, name: str) -> Any:
+    """``name`` from a REST JSON object or an SDK ``DaemonStatus`` model; an Enum (``DaemonState``) as its value."""
+    value = status.get(name) if isinstance(status, dict) else getattr(status, name, None)
+    return getattr(value, "value", value)
+
+
+def outcome_from_status(
+    status: Any, *, target: str, address: str, port: int = DAEMON_PORT, sdk: tuple[int, int] | None = None
+) -> ProbeOutcome:
+    """A read daemon status as a :class:`ProbeOutcome`: the ONE parse of its fields (#1806 PR 1b review A4).
+
+    ``status`` is the REST ``/api/daemon/status`` JSON object (:func:`probe_daemon`) or the SDK session's own
+    ``DaemonStatus`` model (``identity.session_outcome``), so both are type-checked and bounded the same way and
+    :func:`identity_failure` judges them by one rule.
+    """
+    version = _bounded(_status_field(status, "version"))
     daemon_mm = parse_major_minor(version) if version else None
     return ProbeOutcome(
         target=target,
         port=port,
         address=address,
         version=version,
-        state=_bounded(status.get("state")),
-        media_released=_flag(status.get("media_released")),
-        hardware_id=_bounded(status.get("hardware_id")),
-        wlan_ip=_bounded(status.get("wlan_ip")),
-        simulation_enabled=_flag(status.get("simulation_enabled")),
-        mockup_sim_enabled=_flag(status.get("mockup_sim_enabled")),
-        robot_name=_bounded(status.get("robot_name")),
+        state=_bounded(_status_field(status, "state")),
+        media_released=_flag(_status_field(status, "media_released")),
+        hardware_id=_bounded(_status_field(status, "hardware_id")),
+        wlan_ip=_bounded(_status_field(status, "wlan_ip")),
+        simulation_enabled=_flag(_status_field(status, "simulation_enabled")),
+        mockup_sim_enabled=_flag(_status_field(status, "mockup_sim_enabled")),
+        robot_name=_bounded(_status_field(status, "robot_name")),
         sdk_version=sdk,
         daemon_version=daemon_mm,
         era=_era(sdk, daemon_mm),
     )
 
 
-def refusal(outcome: ProbeOutcome, entry: RobotConfig | None) -> str | None:
+IdentityFailure = Literal["simulation", "unreported", "mismatch"]
+
+
+def identity_failure(outcome: ProbeOutcome, pin: DevicePin) -> tuple[IdentityFailure, str] | None:
+    """Why the daemon in ``outcome`` is not provably the robot ``pin`` names, or ``None`` when it is (#1806 PR 1b).
+
+    The ONE identity rule: ``identity.pinned_refusal`` (the controller's step 1 over REST, its re-probe, and
+    doctor), :func:`refusal`, and the controller's step 3 (the SDK session's own status, through the same
+    :class:`ProbeOutcome` shape) all call it. A pinned entry
+    needs the HARDWARE daemon: ``simulation_enabled`` and ``mockup_sim_enabled`` must both be ``False`` (a running
+    daemon reports concrete bools; a missing flag is not "off"). A null ``hardware_id`` never matches (it is null off
+    Linux): ``"unreported"``, a distinct cause from ``"mismatch"``. An unpinned ``pin`` is a caller error, never a
+    silent pass: there is nothing to verify against.
+    """
+    if not pin.is_pinned:
+        raise ValueError("identity_failure needs a pinned DevicePin; an unpinned entry has nothing to verify")
+    where = f"{outcome.address or outcome.target}:{outcome.port}"
+    if outcome.simulation_enabled is not False or outcome.mockup_sim_enabled is not False:
+        return (
+            "simulation",
+            f"the daemon at {where} does not report the hardware backend (simulation_enabled="
+            f"{outcome.simulation_enabled!r}, mockup_sim_enabled={outcome.mockup_sim_enabled!r}); the entry pins "
+            f"hardware_id {pin}",
+        )
+    if outcome.hardware_id is None:
+        return (
+            "unreported",
+            f"identity not reported: the daemon at {where} gives no hardware_id (the entry pins {pin})",
+        )
+    if not pin.matches(outcome.hardware_id):
+        return (
+            "mismatch",
+            f"identity mismatch: the daemon at {where} reports hardware_id {outcome.hardware_id}, the entry pins {pin}",
+        )
+    return None
+
+
+IDENTITY_FAILURE_ERRORS: dict[IdentityFailure, type[DeviceIdentityError]] = {
+    "simulation": DeviceIdentityMismatch,
+    "unreported": DeviceIdentityUnreported,
+    "mismatch": DeviceIdentityMismatch,
+}
+"""The ONE mapping from an :func:`identity_failure` kind to its typed error (the controller raises it; doctor
+reads its ``fix_hint``)."""
+
+
+def refusal(outcome: ProbeOutcome, entry: RobotConfig | None = None) -> str | None:
     """Why a strict consumer must NOT go on to connect to this daemon, or ``None`` when nothing refuses.
 
-    PR 0 refuses: an unresolvable name or a closed port (unreachable), an unreadable status, a missing local SDK,
-    an era mismatch or minor-version drift, an unreadable daemon version, and a daemon ``state`` other than
-    ``running`` (WS connects are refused with 1013 then). ``maxim doctor`` reports ok only when this is ``None``.
+    :func:`transport_refusal`, then, for an ``entry`` that pins ``hardware_id:`` (#1806 PR 1b),
+    :func:`identity_failure`'s reason. An unpinned entry is not identity-checked (nothing to compare), exactly as
+    before. ``maxim doctor`` reports ok only when this is ``None``. A pinned connect classifies the two halves
+    separately (``identity.pinned_refusal``), never by comparing the returned text.
+    """
+    transport = transport_refusal(outcome)
+    if transport is not None:
+        return transport
+    pin = entry.hardware_id if entry is not None else None
+    if pin is not None and pin.is_pinned:
+        failure = identity_failure(outcome, pin)
+        return failure[1] if failure is not None else None
+    return None
 
-    Extension point (#1806 PR 1): the identity checks against ``entry``'s pin (a null ``hardware_id`` never
-    matches), the sim/mockup flags for a hardware-pinned entry, and ``wlan_ip`` belong HERE, after the state check,
-    so every strict consumer (the ``embody`` preflight, the controller's step 1) gets them from one function. PR 0
-    reads nothing from ``entry``: it has no pin to compare yet.
+
+def transport_refusal(outcome: ProbeOutcome) -> str | None:
+    """Why this daemon cannot be connected to at all, identity aside, or ``None`` (PR 0's strict reading).
+
+    An unprobed (IPv6) target, an unresolvable name or a closed port (unreachable), an unreadable status, a missing
+    local SDK, an era mismatch or minor-version drift, an unreadable daemon version, and a daemon ``state`` other
+    than ``running`` (WS connects are refused with 1013 then). ``wlan_ip`` is not a refusal: the controller reads
+    it to decide media.
     """
     if outcome.failure == "unsupported":
         return f"not probed: {outcome.error}"
@@ -330,7 +415,12 @@ def refusal(outcome: ProbeOutcome, entry: RobotConfig | None) -> str | None:
 __all__ = [
     "DAEMON_PORT",
     "DaemonStatusUnreadable",
+    "IDENTITY_FAILURE_ERRORS",
+    "IdentityFailure",
     "ProbeOutcome",
+    "identity_failure",
+    "outcome_from_status",
+    "transport_refusal",
     "installed_sdk_version",
     "parse_major_minor",
     "probe_daemon",
