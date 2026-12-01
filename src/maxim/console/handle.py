@@ -726,8 +726,11 @@ class MaximHandle:
             # restore() is an idempotent snapshot-diff, so running it again
             # after a clean finish is a no-op.
             _safety_lease = _CampaignToolLease.snapshot(self.instance.tool_registry)
+            from maxim.simulation.sim_teardown import attended_run
+
             try:
-                return start_simulation_mode(persistent_agent=self.instance, **kwargs)
+                with attended_run():  # a console stop ends this run: no inherited unattended scope (#1866 PR 1a)
+                    return start_simulation_mode(persistent_agent=self.instance, **kwargs)
             finally:
                 _restore_campaign_lease(self.instance, _safety_lease)
                 set_interactive_mode(_prior_mode)
@@ -811,7 +814,10 @@ class MaximHandle:
         ``deadline`` (#1438 PR 1b): each wait becomes ``min(its cap, a share of what is left)`` and the agent's own
         end gets the rest. It makes NO process stop request (owner decision 2026-10-30: only the process owners do —
         the console lifespan and its drain), so an embedder stopping one handle stops nothing else. A second call
-        returns the first stop's result once it finished, and False while it still runs.
+        returns the first stop's result once it finished, and False while it still runs. Since a campaign's tail
+        joins its AUT until it exits (#1866 PR 1a), a per-handle ``deadline`` does not shorten that join either: it
+        bounds only this call's waits, and a campaign still ending past them is left to finish (a process stop
+        request is what bounds the join).
         """
         if self._stopped:
             return self._stop_result is True

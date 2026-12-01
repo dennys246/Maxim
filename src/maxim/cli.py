@@ -665,7 +665,7 @@ def _run_menu_sim(action: str) -> None:
     from pathlib import Path
 
     from maxim import cli_signals
-    from maxim.exceptions import RUN_REFUSALS
+    from maxim.exceptions import EXPECTED_RUN_STOPS
     from maxim.utils.cancellation import interruptible
 
     cli_signals.entered_sim_mode()  # a stop from here on exits 4 (#1344)
@@ -726,7 +726,7 @@ def _run_menu_sim(action: str) -> None:
             )
         except KeyboardInterrupt:
             raise
-        except RUN_REFUSALS:  # a refusal or a broken model config reaches _main_guarded, not "failed to load"
+        except EXPECTED_RUN_STOPS:  # a refusal, a broken model config or a pending stop: not "failed to load" (#1866)
             raise
         except Exception as e:
             print(f"  Failed to load campaign: {e}")
@@ -3190,6 +3190,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cli_signals.EXIT_INTERRUPTED
 
 
+def _cli_run_is_unattended() -> bool:
+    """A CLI sim with interactive mode OFF: no human at a prompt (#1866 PR 1a). ON (a TTY, ``--interactive``, the
+    menu) is attended, as is AUTO, which only a non-sim command leaves unresolved."""
+    from maxim.simulation.sim_logger import InteractiveMode, get_interactive_mode
+
+    return get_interactive_mode() is InteractiveMode.OFF
+
+
 def _main_guarded(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint with top-level :class:`BackendError` surfacing.
 
@@ -3208,9 +3216,13 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
     """
     from maxim.exceptions import SECURITY_REFUSALS
     from maxim.models.download import download_decline_scope
+    from maxim.simulation.sim_teardown import unattended_run
 
     try:
-        with download_decline_scope(armed=False):  # _main_impl arms it for the run modes (#1396)
+        # A sim run with interactive mode OFF (a harness's `maxim --sim --interactive false` under a subprocess
+        # timeout, which SIGKILLs) has no human to stop a wedged AUT: its tail's join gets the unattended ceiling
+        # (#1866 PR 1a). Read when each run's tail starts, after _main_impl resolved the mode.
+        with download_decline_scope(armed=False), unattended_run(only_if=_cli_run_is_unattended):
             return _main_impl(argv)
     except KeyboardInterrupt:
         return 130

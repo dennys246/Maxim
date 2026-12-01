@@ -232,16 +232,19 @@ def run_campaign(
         aut_model,
     )
 
-    # Run the simulation with campaign turns injected directly
-    sim_result = start_simulation_mode(
-        goal=goal,
-        mode=mode,
-        max_turns=max_turns,
-        response_timeout=response_timeout,
-        debug=debug,
-        aut_model=aut_model,
-        pre_campaign_turns=turns,
-    )
+    # Run the simulation with campaign turns injected directly; no human stops a scripted run (#1866 PR 1a)
+    from maxim.simulation.sim_teardown import unattended_run
+
+    with unattended_run():
+        sim_result = start_simulation_mode(
+            goal=goal,
+            mode=mode,
+            max_turns=max_turns,
+            response_timeout=response_timeout,
+            debug=debug,
+            aut_model=aut_model,
+            pre_campaign_turns=turns,
+        )
 
     # Build the experiment result
     result = ExperimentResult(

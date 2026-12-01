@@ -234,8 +234,13 @@ def test_a_runner_failure_is_recorded_and_a_guard_is_not_overwritten() -> None:
 
 
 def test_every_runner_call_records_its_ending() -> None:
-    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop."""
-    fn = _start_simulation_mode()
+    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop.
+
+    Walk-only, every part (``orchestrator_tree()``): #1866 PR 1a moved the pre-campaign delivery to
+    ``orchestrator._run_pre_campaign`` (rule T)."""
+    from tests.unit._orchestrator_source import orchestrator_tree
+
+    fn = orchestrator_tree()
     pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in _calls(fn, "_finish_runner"))
     assert pairs == [
         ("dm_runner", "dm_rollup"),
