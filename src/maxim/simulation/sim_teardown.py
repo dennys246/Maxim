@@ -423,20 +423,28 @@ class _RunWait:
             self.bound = None if math.isinf(share.at) else share
 
     def join(self, thread: Any, what: str) -> None:
-        """Join ``thread`` until it exits (:meth:`_join`), then log how long the tail waited for it: one INFO line,
-        ``join_wait what=<what> seconds=<s> alive=<bool> ceiling_hit=<bool> interrupted=<bool>``, the instrument the
-        #1866 approach note's §3 (iv) pass line reads (the p50/p95 of the added wait over CLI throwaway runs)."""
+        """Join ``thread`` until it exits (:meth:`_join`), then log how long the tail waited for it: one INFO record,
+        event ``join_wait`` with data ``{what, seconds, alive, ceiling_hit, interrupted}`` (in the MAXIM_LOG_FILE
+        JSONL), the instrument the #1866 approach note's §3 (iv) pass line reads (the p50/p95 of the added wait over
+        CLI throwaway runs)."""
         started = time.monotonic()
         try:
             self._join(thread, what)
         finally:
+            fields = {
+                "what": what.replace(" ", "_"),
+                "seconds": round(time.monotonic() - started, 3),
+                "alive": bool(getattr(thread, "is_alive", lambda: False)()),
+                "ceiling_hit": self.ceiling_hit,
+                "interrupted": self.interrupted,
+            }
+            # The MAXIM_LOG_FILE JSONL keeps only ``event`` and ``data`` (utils/structured_logging.py), so the fields
+            # ride there; the message repeats them for the console.
             logger.info(
-                "join_wait what=%s seconds=%.3f alive=%s ceiling_hit=%s interrupted=%s",
-                what.replace(" ", "_"),
-                time.monotonic() - started,
-                bool(getattr(thread, "is_alive", lambda: False)()),
-                self.ceiling_hit,
-                self.interrupted,
+                "join_wait what=%(what)s seconds=%(seconds).3f alive=%(alive)s ceiling_hit=%(ceiling_hit)s "
+                "interrupted=%(interrupted)s",
+                fields,
+                extra={"event": "join_wait", "data": fields},
             )
 
     def _join(self, thread: Any, what: str) -> None:

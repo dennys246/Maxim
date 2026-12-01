@@ -1082,8 +1082,11 @@ def test_every_join_logs_how_long_the_tail_waited(caplog: pytest.LogCaptureFixtu
     wait = teardown._RunWait(None, adopted=False)
     with caplog.at_level("INFO", logger="maxim.simulation.sim_teardown"):
         wait.join(thread, "AUT thread")
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("join_wait ")]
-    assert len(lines) == 1, lines
+    records = [r for r in caplog.records if getattr(r, "event", None) == "join_wait"]
+    assert len(records) == 1, [r.getMessage() for r in caplog.records]
+    data = records[0].data  # type: ignore[attr-defined]  # what the MAXIM_LOG_FILE JSONL keeps
+    assert data["what"] == "AUT_thread" and data["alive"] is False and 0.2 <= data["seconds"] < 5.0
+    lines = [records[0].getMessage()]
     m = re.fullmatch(
         r"join_wait what=AUT_thread seconds=(\d+\.\d{3}) alive=False ceiling_hit=False interrupted=False", lines[0]
     )
