@@ -430,6 +430,32 @@ def test_a_run_stopped_at_the_deadline_is_incomplete(server, tmp_path: Path, no_
     assert "CAVEAT: INCOMPLETE" in capsys.readouterr().out
 
 
+def test_a_deadline_inside_the_disconnect_phase_marks_the_run_incomplete(server) -> None:
+    _, target = server(tok_s=0.001)
+    run = plp.Run(target=target, plan=plp.Plan(disconnect_trials=3, pause_s=0.01, deadline_s=0.5))
+    run.started -= 0.45  # the load is over; the deadline falls inside the trials
+    disc = run.disconnect()
+    assert disc["stopped_at_deadline"] is True
+
+
+def test_a_probe_that_times_out_queued_counts_as_admitted(server, monkeypatch) -> None:
+    _, target = server(cap=2, tok_s=0.01)
+    run = plp.Run(target=target, plan=plp.Plan(admission_cap=2, disconnect_tokens=100, admission_wait_s=10))
+    calls = []
+    real = run.probe
+
+    def probe():
+        r = real()
+        calls.append(r.status)
+        if len(calls) > 1 and r.status == 200:  # the first admitted probe: pretend its reply timed out
+            return plp.Result(mode="buffered", status=None, error="TimeoutError: timed out")
+        return r
+
+    monkeypatch.setattr(run, "probe", probe)
+    adm = run.admission()
+    assert adm["admitted_after_s"] is not None and adm["probes"][-1]["status"] is None
+
+
 def test_an_unattested_cap_is_not_recorded_as_attested(server, tmp_path: Path, no_config) -> None:
     _, target = server(proxy=True, tok_s=0.001)
     out = tmp_path / "r.json"

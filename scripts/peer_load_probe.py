@@ -382,14 +382,15 @@ class Plan:
         reply_s = self.max_tokens / tok_s
         cells = sum(min(c, self.admission_cap) for c in self.levels) * self.rounds * len(MODES) * reply_s
         pauses = len(self.levels) * self.rounds * len(MODES) * self.pause_s
-        disconnect = self.disconnect_trials * (self.pause_s * 3 + 2) + self.admission_wait_s / 2
+        held = self.admission_cap * self.disconnect_tokens / tok_s  # the held requests generate in series
+        disconnect = self.disconnect_trials * (self.pause_s * 3 + 2) + min(held, self.admission_wait_s)
         return len(MODES) * reply_s + cells + pauses + disconnect
 
     def describe(self) -> str:
         return (
             f"{len(MODES)} modes x levels {list(self.levels)} x {self.rounds} rounds of simultaneous requests "
             f"(max_tokens={self.max_tokens}), {len(MODES)} reference requests, {self.disconnect_trials} disconnect "
-            f"trials (max_tokens={self.disconnect_tokens}), one admission test of {self.admission_cap} streams "
+            f"trials (max_tokens={self.disconnect_tokens}), one admission test of {self.admission_cap} held buffered requests "
             f"(probes for up to {self.admission_wait_s:.0f} s): about {self.request_count()} requests. Estimated "
             f"{self.estimate_s(40) / 60:.0f}-{self.estimate_s(10) / 60:.0f} min at 40-10 tok/s; the run stops at "
             f"{self.deadline_s:.0f} s whatever is left."
@@ -462,20 +463,24 @@ class Run:
         idle = [self.probe() for _ in range(3)]
         idle_ok = [r.latency_s for r in idle if r.status == 200 and r.latency_s is not None]
         trials = []
+        stopped = False
         for _ in range(self.plan.disconnect_trials):
             if self.left() <= 0:
+                stopped = True
                 break
             dropped = chat(self.target, mode="streamed", max_tokens=self.plan.disconnect_tokens, abort_after_chunks=1)
             after = self.probe()
             trials.append({"dropped": asdict(dropped), "probe_after": asdict(after)})
             time.sleep(self.plan.pause_s * 3)  # let any orphan finish before the next trial
+        admission = self.admission() if self.left() > 0 else None
         return {
             "caveat": "with interrupt_requests on, a probe pre-empts a running generation, so a fast probe does not "
             "prove the orphan stopped; through LeaderProxy the drop comes after the first ~16 KiB relay batch (#1890)",
             "idle_probes": [asdict(r) for r in idle],
             "idle_probe_p50_s": percentile(idle_ok, 50),
             "trials": trials,
-            "admission": self.admission() if self.left() > 0 else None,
+            "admission": admission,
+            "stopped_at_deadline": stopped or admission is None or bool(admission.get("stopped_at_deadline")),
         }
 
     def admission(self) -> dict[str, Any]:
@@ -487,7 +492,7 @@ class Run:
         ``admitted_after_s`` measures how long dropped clients keep holding the cap. A probe's ``sent_s`` is when it
         was sent (when the proxy admits it); its reply may then wait on llama's lock."""
         cap = self.plan.admission_cap
-        held: list[tuple[http.client.HTTPConnection, int | None]] = []
+        held: list[tuple[http.client.HTTPConnection, str | None]] = []
         _, _, _, path = self.target.split()
         for _ in range(cap):
             conn = self.target.connection(timeout=30)
@@ -523,18 +528,20 @@ class Run:
                     "error": r.error,
                 }
             )
-            if r.status == 200:
+            if r.status != 429:  # admitted: a 200, or a reply that timed out queued behind the held requests
                 admitted_after = sent_s
                 break
             time.sleep(0.5)
         return {
+            "stopped_at_deadline": admitted_after is None and self.left() <= 0,
             "held_requests": [s for _, s in held],
             "one_more": {"status": one_more.status, "reason_429": one_more.reason_429},
             "verdict": "saturated" if saturated else "not_saturated",
             "admitted_after_s": admitted_after,
             "probes": probes,
-            "caveat": "read admitted_after_s only when verdict is saturated; it is the send time of the first admitted "
-            "probe, so it is at most 0.5 s plus one 429 round trip late",
+            "caveat": "read admitted_after_s only when verdict is saturated; it is the send time of the first probe not "
+            "refused with a 429 (at most 0.5 s plus one 429 round trip late); that probe's done_s includes the drain of "
+            "the held requests on llama's lock, and a status of None there is a client timeout, still admitted",
         }
 
 
@@ -776,7 +783,10 @@ def main(argv: list[str] | None = None) -> int:
         write_report(args.out, report)
         run.load(report["load"])
         report["disconnect"] = run.disconnect() if run.left() > 0 else None
-        report["stopped_at_deadline"] = bool(report["load"].get("stopped_at_deadline")) or report["disconnect"] is None
+        disc = report["disconnect"]
+        report["stopped_at_deadline"] = (
+            bool(report["load"].get("stopped_at_deadline")) or disc is None or bool(disc.get("stopped_at_deadline"))
+        )
         report["complete"] = not report["stopped_at_deadline"]
     finally:
         report["elapsed_s"] = round(time.monotonic() - run.started, 1)
