@@ -3618,7 +3618,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
 
     pin = robot.hardware_id
     transport = reachy_probe.transport_refusal(outcome)
-    if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None or _proxy_configured()):
+    if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None):
         # Identity, dial hygiene and proxy: the run's own refusal, word for word (reviews A5, W2, E9). A pinned entry
         # never "connects as given".
         pinned = _pinned_robot_row(name, robot, outcome)
@@ -3674,11 +3674,28 @@ def _graded_robot_row(info: PlatformInfo, name: str, robot: Any, host: Any, targ
     return _grade_daemon(name, shown, outcome, reachy_probe.refusal(outcome, robot))
 
 
-def _proxy_configured() -> bool:
-    """Whether a pinned connect would refuse on a proxy: checked first, as the run does (review D2E5)."""
-    from maxim.utils import http as maxim_http
+def _pinned_media_note(name: str, robot: Any) -> CheckResult | None:
+    """A warn row when a pinned entry connects but the run will turn its camera off for a proxy (review W4/A9).
 
-    return bool(maxim_http.configured_proxies())
+    The run forces ``no_media`` while ANY proxy is configured (``identity.media_proxy_reason``), even one
+    ``NO_PROXY`` exempts from the control path, and ``no_media`` releases the camera daemon-wide. Other media
+    reasons (a ``wlan_ip`` that differs and must be re-probed) are decided at connect and are not predicted here.
+    """
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    config = robot.config if isinstance(robot.config, dict) else {}
+    if str(config.get("media_backend", "default")).lower() == "no_media":
+        return None
+    reason = reachy_identity.media_proxy_reason()
+    if reason is None:
+        return None
+    return CheckResult(
+        name,
+        "warn",
+        f"connectable, but the run will use no_media (no camera, no robot microphone): {reason}",
+        fix="unset the proxy for robot runs to keep the camera; no_media releases it for every client of the robot",
+        retry_id="robot",
+    )
 
 
 def _non_reachy_row(name: str, robot: Any) -> CheckResult:
@@ -3701,7 +3718,8 @@ def _non_reachy_row(name: str, robot: Any) -> CheckResult:
 
 
 def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None:
-    """The fail row for an entry that pins ``hardware_id:`` and that a run would refuse (#1806 PR 1b), else ``None``.
+    """The fail row for an entry that pins ``hardware_id:`` and that a run would refuse (#1806 PR 1b), the warn row
+    when the run would connect without its camera (``_pinned_media_note``), else ``None``.
 
     The SAME readings the controller's pinned connect raises (``identity.pinned_refusal``: transport, identity, dial
     hygiene; ``identity.proxy_refusal``), so doctor never reports ``ok`` (or "connects as given") for a pinned robot
@@ -3712,11 +3730,12 @@ def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None
     pin = getattr(robot, "hardware_id", None)
     if pin is None or not pin.is_pinned:
         return None
-    refused = reachy_identity.proxy_refusal() or reachy_identity.pinned_refusal(
-        outcome, pin, local_link=False, robot_id=robot.robot_id
-    )
+    refused = reachy_identity.pinned_refusal(outcome, pin, local_link=False, robot_id=robot.robot_id)
+    if refused is None and outcome.address:
+        # after the probe, per URL, as the run does (#1806 PR 1b-ii): NO_PROXY covering the robot passes
+        refused = reachy_identity.proxy_refusal(outcome.address)
     if refused is None:
-        return None
+        return _pinned_media_note(name, robot)
     return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
 
 

@@ -3,10 +3,9 @@
 ``ReachyMiniController.connect`` runs the sequence for an entry that pins ``hardware_id:``; this module holds the
 parts that need no controller state, so each is tested on its own and the controller only orders them:
 
-- :func:`proxy_refusal`: the strict 1b-i proxy rule over ``utils/http.py::configured_proxies`` (the one place
-  Maxim reads proxy settings). A pinned connect is refused while ANY proxy is configured, because the SDK's
-  WebSocket and ``requests`` clients resolve proxies differently from each other and from the probe, and a proxy
-  could answer for a robot it never reached. 1b-ii relaxes this to per-library resolvers that honour ``NO_PROXY``.
+- :func:`proxy_refusal`: the control path. Both SDK control clients must dial the robot direct, judged by each
+  library's own resolver (``utils/http.py::sdk_client_proxies``), so ``NO_PROXY`` covering the robot is honoured
+  (#1806 PR 1b-ii). :func:`media_proxy_reason`: media is allowed only when no proxy is configured at all.
 - :func:`dial_address_refusal`: candidate hygiene for the address the SDK dials (canonical IPv4 only; never the
   unspecified, link-local, multicast or broadcast address; loopback only for a local link).
 - :func:`onboard_proven`: the positive same-host proof. A ``localhost_only`` label proves nothing (a manual SSH
@@ -84,16 +83,40 @@ def session_outcome(mini: Any, *, address: str, timeout_s: float) -> reachy_prob
     return reachy_probe.outcome_from_status(status, target=address, address=address)
 
 
-def proxy_refusal() -> DeviceConfigRefused | None:
-    """The strict 1b-i proxy rule as a typed refusal, or ``None`` (the controller and doctor both call this)."""
-    proxies = maxim_http.configured_proxies()
-    if not proxies:
+def proxy_refusal(address: str) -> DeviceConfigRefused | None:
+    """The control-path proxy rule (#1806 PR 1b-ii, §4.2), or ``None``: both SDK control clients must dial direct.
+
+    ``utils/http.py::sdk_client_proxies`` asks the SDK's own ``websockets`` and ``requests`` resolvers about the
+    exact URLs at ``address`` (the verified literal); a proxy that either would use refuses the connect, because it
+    could answer for a robot it never reached. ``NO_PROXY`` covering the address is honoured by both. The fix
+    names the address to add: for a tunnel that is its local end, ``127.0.0.1``, which a proxy would carry too.
+    """
+    port = reachy_probe.DAEMON_PORT
+    found = maxim_http.sdk_client_proxies(f"ws://{address}:{port}/ws/sdk", f"http://{address}:{port}/")
+    if found.direct:
         return None
+    if found.proxied:
+        return DeviceConfigRefused(
+            f"the robot connection at {address} would go through a proxy ({'; '.join(found.proxied)}): a pinned "
+            f"connect is refused, since a proxy could answer for a robot it never reached. Add NO_PROXY={address} "
+            "(and no_proxy) for robot runs"
+        )
     return DeviceConfigRefused(
-        f"a proxy is configured ({', '.join(proxies)}): a pinned connect is refused while any proxy could carry the "
-        "robot connection (the SDK's clients resolve proxies differently from the identity probe). Unset it for "
-        "robot runs; NO_PROXY support is #1806 PR 1b-ii"
+        f"could not ask the SDK's clients whether they would proxy {address} ({'; '.join(found.unanswered)}): a "
+        "pinned connect is refused rather than assume they dial direct. Check the reachy extra's install "
+        "(pip install 'pymaxim[reachy]')"
     )
+
+
+def media_proxy_reason() -> str | None:
+    """Why media must be off for a pinned connect because of proxies, or ``None`` (§4.2, adversarial delta-4 R4-2).
+
+    The media backend opens clients that cannot be asked (GStreamer's Rust ``webrtcsrc`` signaller), so media is
+    allowed only when NO proxy is configured anywhere (``utils/http.py::configured_proxies``), whatever ``NO_PROXY``
+    says. The control connection is guarded separately, per URL, by :func:`proxy_refusal`.
+    """
+    proxies = maxim_http.configured_proxies()
+    return f"a proxy is configured ({', '.join(proxies)})" if proxies else None
 
 
 def pinned_refusal(
@@ -139,6 +162,7 @@ __all__ = [
     "LOOPBACK",
     "dial_address_refusal",
     "onboard_proven",
+    "media_proxy_reason",
     "pinned_refusal",
     "proxy_refusal",
     "same_daemon",

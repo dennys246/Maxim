@@ -275,7 +275,8 @@ class DeviceUnreachable(DeviceConnectRefused):
 
 
 class DeviceConfigRefused(DeviceConnectRefused):
-    """A local setting refuses the connect, whatever the robot does: a configured proxy, a dial address that is not
+    """A local setting refuses the connect, whatever the robot does: a proxy the SDK would route the robot connection
+    through (or an SDK client that cannot be asked), a dial address that is not
     the robot's (loopback, link-local, multicast), LOCAL media on an entry not proven to run on the robot, a
     ``tunnel: true`` entry without ``host:`` or whose local port is taken, a missing or mismatched local SDK. Raised
     by a pinned connect, and by any controller's ``reconnect`` whose SDK vanished mid-run. Not retryable: the §4.5
@@ -283,6 +284,19 @@ class DeviceConfigRefused(DeviceConnectRefused):
 
     fix_hint = (
         "Fix the setting the message names (robots.yaml, the proxy environment or the SDK), then run `maxim doctor`."
+    )
+
+
+class DeviceMediaUnavailable(DeviceConnectRefused):
+    """A reconnect of a pinned robot would come back WITHOUT the camera its previous connection had (#1806 PR 1b-ii,
+    owner decision D16): the media target can no longer be shown to be the pinned robot (its ``wlan_ip`` changed
+    or stopped answering with the pin, a proxy appeared, a carried camera release could not be undone). The run
+    stops at its next safe point rather than continue blind; never retried. Raised before ``ReachyMini(``, so the
+    daemon's camera is not released by it."""
+
+    fix_hint = (
+        "The robot's camera could not be verified on reconnect. Check that the robot's wlan_ip is reachable from "
+        "this machine (and not through a proxy), then start the run again."
     )
 
 
@@ -922,6 +936,7 @@ __all__ = [
     "DeviceConnectRefused",
     "DeviceUnreachable",
     "DeviceConfigRefused",
+    "DeviceMediaUnavailable",
     "DeviceIdentityError",
     "DeviceIdentityMismatch",
     "DeviceIdentityUnreported",

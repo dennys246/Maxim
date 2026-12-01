@@ -24,6 +24,7 @@ from maxim.exceptions import (
     DeviceConnectRefused,
     DeviceIdentityDivergence,
     DeviceIdentityUnreported,
+    DeviceMediaUnavailable,
     DeviceUnreachable,
     InvalidConfigError,
     MotionRefused,
@@ -93,6 +94,8 @@ FRESH_READ_DEADLINE_TUNNEL_S = 0.3
 _STATE_FULL_QUERY = (
     "use_pose_matrix=true&with_head_pose=true&with_body_yaw=true&with_antenna_positions=true&with_control_mode=true"
 )
+# The daemon's media re-acquire endpoint (E2, #1806 PR 1b-ii; the SDK's own acquire_media() POSTs the same path).
+MEDIA_ACQUIRE_PATH = "/api/media/acquire"
 # A retained axis whose readback is this far from the last command is refused
 # and forgotten (decision 3), and the per-chunk re-check and the final-target
 # check use the same tolerance. Provisional 5°: end-of-move lag plus a margin.
@@ -247,6 +250,11 @@ class ReachyMiniController(RobotController):
     _expected_identity: DevicePin = DevicePin.UNPINNED
     _verified_identity: DevicePin = DevicePin.UNPINNED
     _proven_onboard: bool = False
+    # D16 (#1806 PR 1b-ii): the last connection of THIS controller had a camera or microphone stream; reconnect()
+    # carries it into its connects as _media_required_on_reconnect, so only a RECONNECT that would lose it stops
+    # the run, never a deliberate connect() after a disconnect().
+    _connected_with_media: bool = False
+    _media_required_on_reconnect: bool = False
 
     def __init__(
         self,
@@ -664,7 +672,9 @@ class ReachyMiniController(RobotController):
 
         In ``network`` mode the SDK points WebRTC signalling at the daemon's ``wlan_ip:8443`` (``"localhost"`` when it
         is ``None``), which the SSH tunnel does not carry: the camera reaches either nothing, or whatever listens on
-        this host's :8443 (a local simulator), which is the wrong body. A pinned tunnel forces the same.
+        this host's :8443 (a local simulator), which is the wrong body. An UNPINNED tunnel cannot check that
+        ``wlan_ip`` is the robot's, so it never uses media; a PINNED tunnel keeps media when its ``wlan_ip``
+        re-probes as the pin (``_pinned_media``, #1806 PR 1b-ii).
         """
         if self._media_backend == "no_media":
             return "no_media"
@@ -726,6 +736,8 @@ class ReachyMiniController(RobotController):
             else None
         )
         self._audio_stream = ReachyAudioStream(self._mini) if _has_aud else None
+        # what the run actually has (review E3/W6): a run already blind is not "losing" anything on a reconnect
+        self._connected_with_media = media_backend != "no_media" and (_has_cam or _has_aud)
         if not _has_cam or not _has_aud:
             logger.info(
                 "Media streams gated by backend '%s': video=%s audio=%s",
@@ -795,14 +807,15 @@ class ReachyMiniController(RobotController):
         era = self._sdk_era_refusal()
         if era is not None:
             raise DeviceConfigRefused(era)
-        proxy = reachy_identity.proxy_refusal()
-        if proxy is not None:
-            raise proxy
         target, local_link, dial_mode = self._pinned_link(pin, timeout)
         outcome = self._pinned_probe(pin, target, local_link=local_link, timeout=timeout)
-        media = self._pinned_media(outcome, local_link=local_link)
+        proxy = reachy_identity.proxy_refusal(str(outcome.address))
+        if proxy is not None:
+            raise proxy
+        media = self._pinned_media(pin, outcome, local_link=local_link, timeout=timeout)
+        media, outcome = self._reacquire_carried_release(media, outcome)  # E2, after every no_media decision
         self._warn_if_media_already_released(outcome.media_released, outcome.address, media_backend=media)
-        snapshot = self._media_released_by_connect  # restored, never re-acquired, on a divergence (§4.3 step 4)
+        snapshot = self._media_released_by_connect  # after E2; restored, never re-acquired, on a divergence
         self._resolved_host = outcome.address
         logger.info(
             "Connecting to pinned Reachy Mini %s at %s (mode=%s, media=%s, hardware_id=%s)",
@@ -873,36 +886,114 @@ class ReachyMiniController(RobotController):
             raise refused
         return outcome
 
-    def _pinned_media(self, outcome: reachy_probe.ProbeOutcome, *, local_link: bool) -> str:
-        """The media backend THIS pinned connect uses: the configured one, or ``no_media`` forced (1b-i, strict).
+    def _pinned_media(
+        self, pin: DevicePin, outcome: reachy_probe.ProbeOutcome, *, local_link: bool, timeout: float
+    ) -> str:
+        """The media backend THIS pinned connect uses: the configured one, or ``no_media`` forced (§4.2, §4.3 step 1).
 
         ``ReachyMini.__init__`` opens WebRTC to the status ``wlan_ip`` (signalling on :8443, ``"localhost"`` when it
         is ``None``) and calls ``camera.open()`` before step 3 can run, so the media target must already be the
-        verified robot. 1b-i allows media only when it provably is: a proven-onboard entry, or a networked one whose
-        ``wlan_ip`` equals the dialled literal. Any other case (a tunnel, ``wlan_ip`` absent or different) forces
-        ``no_media`` for this connect only; ``self._media_backend`` is never rewritten (E2). 1b-ii adds the REST
-        re-probe at a differing ``wlan_ip``. A forced ``no_media`` releases the daemon's camera for EVERY client of
-        that robot (E5), which the WARNING says.
+        verified robot. In order:
+
+        - ``no_media`` configured, or a proven-onboard entry (the host's camera IS the robot's): as configured;
+        - any proxy configured at all (``identity.media_proxy_reason``): forced, since the media signaller cannot be
+          asked about proxies;
+        - ``wlan_ip`` ``None``: forced (E4: signalling would go to THIS host);
+        - ``wlan_ip`` equal to the dialled literal on a networked entry: as configured;
+        - otherwise (``wlan_ip`` differs, or a tunnel, whose media bypasses it): a REST re-probe at ``wlan_ip``
+          (``probe_daemon`` + ``identity.pinned_refusal``: same pin, sim off, a unicast IPv4) keeps the media; a
+          failed one forces it off (#1806 PR 1b-ii).
+
+        A forced ``no_media`` is for this connect only (``self._media_backend`` is never rewritten) and releases the
+        daemon's camera for every client of that robot (E5), which the WARNING says. On a RECONNECT of a controller
+        whose previous connection had media, a forced ``no_media`` raises ``DeviceMediaUnavailable`` instead (owner
+        decision D16): the run stops rather than continue blind, and nothing is released.
         """
         media = self._media_backend
         if media == "no_media" or self._proven_onboard:
             return media
-        if local_link:
-            reason = "the link is a tunnel, so the camera stream's target (the robot's wlan_ip) is unverified"
-        elif outcome.wlan_ip != outcome.address:
-            reason = f"the daemon's wlan_ip {outcome.wlan_ip!r} is not the verified address {outcome.address}"
-        else:
+        reason = reachy_identity.media_proxy_reason()
+        if reason is None and outcome.wlan_ip is None:
+            reason = "the daemon reports no wlan_ip, so the camera stream would be signalled from THIS host"
+        if reason is None and (local_link or outcome.wlan_ip != outcome.address):
+            reason = self._wlan_ip_refusal(pin, str(outcome.wlan_ip), timeout=timeout)
+        if reason is None:
             return media
+        return self._forced_no_media(media, reason, str(outcome.address))
+
+    def _wlan_ip_refusal(self, pin: DevicePin, wlan_ip: str, *, timeout: float) -> str | None:
+        """Why the media target ``wlan_ip`` is not provably the pinned robot, or ``None`` (the re-probe passed).
+
+        The SDK signals to the RAW ``wlan_ip`` string (GStreamer resolves it again), so that string itself must be
+        a canonical unicast IPv4 literal before anything is probed (reviews E2/A2), which the probe then dials as is:
+        a name such as ``reachy-mini.local`` that anyone on the LAN can answer is refused. On a
+        RECONNECT a network failure at ``wlan_ip`` is a blip, not proof: it raises ``DeviceUnreachable`` and is
+        retried (owner decision D16′); only a definite answer (another pin, the sim flags, a bad address) is.
+        """
+        hygiene = reachy_identity.dial_address_refusal(wlan_ip, local_link=False)
+        if hygiene is not None:
+            return f"the media target wlan_ip is not a robot address ({hygiene})"
+        again = reachy_probe.probe_daemon(wlan_ip, deadline_s=min(timeout, 5.0))
+        refused = reachy_identity.pinned_refusal(again, pin, local_link=False, robot_id=self._robot_id)
+        if refused is None:
+            refused = reachy_identity.proxy_refusal(wlan_ip)
+        if refused is None:
+            logger.info("Pinned robot %s: media target wlan_ip %s re-probed and verified", self._robot_id, wlan_ip)
+            return None
+        if self._media_required_on_reconnect and isinstance(refused, DeviceUnreachable):
+            raise DeviceUnreachable(f"pinned robot {self._robot_id!r}: the media target wlan_ip {wlan_ip}: {refused}")
+        return f"the media target wlan_ip {wlan_ip} did not verify as the pinned robot ({refused})"
+
+    def _forced_no_media(self, media: str, reason: str, address: str) -> str:
+        """``no_media`` for this connect, with the E5 WARNING; ``DeviceMediaUnavailable`` on a reconnect (D16)."""
+        if self._media_required_on_reconnect:
+            raise DeviceMediaUnavailable(
+                f"pinned robot {self._robot_id!r}: the reconnect would lose the camera ({reason}); the run stops "
+                "rather than continue without it (D16)"
+            )
         logger.warning(
             "Pinned robot %s: media_backend %r forced to no_media for this connect (%s). no_media releases the "
-            "camera daemon-wide, for every client of this robot, until POST http://%s:8000/api/media/acquire "
-            "(#1806 PR 1b; the re-probe that can keep the camera is PR 1b-ii).",
+            "camera and the robot microphone daemon-wide, for every client of this robot, until "
+            "POST http://%s:8000/api/media/acquire.",
             self._robot_id,
             media,
             reason,
-            outcome.address,
+            address,
         )
         return "no_media"
+
+    def _reacquire_carried_release(
+        self, media: str, outcome: reachy_probe.ProbeOutcome
+    ) -> tuple[str, reachy_probe.ProbeOutcome]:
+        """E2: undo a media release this controller carries from an earlier connect before a connect that wants media.
+
+        Runs only after step 1 passed and after every no_media decision (safety delta-4 F1), at the verified literal
+        (through the tunnel for a tunnel entry), never at connect entry. ``POST /api/media/acquire`` directly
+        (``fetch_url(..., strict=True)``: never a proxy). A 2xx clears the carried ownership and records the
+        pre-connect state as ``media_released: False``, so a later SDK release is classed as ours, not another
+        client's (N1). Any failure keeps the ownership and takes ``no_media`` for this connect (or D16's stop).
+        """
+        if media == "no_media" or not self._media_released_by_connect:
+            return media, outcome
+        from maxim.utils import http as maxim_http
+
+        url = f"http://{outcome.address}:{reachy_probe.DAEMON_PORT}{MEDIA_ACQUIRE_PATH}"
+        try:
+            maxim_http.fetch_url(
+                url, method="POST", timeout=5.0, deadline_s=5.0, address_policy="private", strict=True
+            )  # raises on a non-2xx (HTTPClientError / HTTPServerError carry the status)
+        except (maxim_http.HTTPTimeout, maxim_http.HTTPConnectionError) as e:
+            # never answered: a blip, not proof (D16′). A reconnect retries it; a first connect goes without media.
+            if self._media_required_on_reconnect:
+                raise DeviceUnreachable(f"pinned robot {self._robot_id!r}: re-acquiring its media: {e}") from e
+            reason = f"the media this controller released earlier could not be re-acquired ({e})"
+        except maxim_http.HTTPError as e:
+            reason = f"the daemon refused to re-acquire the media this controller released earlier ({e})"
+        else:
+            self._media_released_by_connect = False
+            return media, dataclasses.replace(outcome, media_released=False)
+        logger.warning("Re-acquiring the carried media release at %s failed: %s", outcome.address, reason)
+        return self._forced_no_media(media, reason, str(outcome.address)), outcome
 
     def _verify_session(
         self, pin: DevicePin, rest: reachy_probe.ProbeOutcome, *, snapshot: bool, timeout: float, local_link: bool
@@ -995,6 +1086,20 @@ class ReachyMiniController(RobotController):
         logger.error("%s", message)
         self._update_state(connection_state=RobotConnectionState.ERROR, error_message=message)
         raise DeviceIdentityDivergence(message)
+
+    def reconnect(self, timeout: float = 30.0, max_attempts: int = 3) -> bool:
+        """The base reconnect, carrying whether the previous connection had media into its connects (D16).
+
+        ``_connected_with_media`` is read here, before the reconnect's own ``disconnect``: a pinned reconnect that would
+        come back without the media the run had raises ``DeviceMediaUnavailable`` (proof) or ``DeviceUnreachable`` (a
+        network failure at ``wlan_ip``, retried; D16′). A deliberate ``connect()`` after ``disconnect()`` is a new
+        connection and is not held to it.
+        """
+        self._media_required_on_reconnect = self._connected_with_media
+        try:
+            return super().reconnect(timeout=timeout, max_attempts=max_attempts)
+        finally:
+            self._media_required_on_reconnect = False
 
     def stop_motion(self) -> None:
         """Latch and end any move at its next chunk, without disconnecting (#1499).
