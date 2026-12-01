@@ -3634,7 +3634,8 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
         pinned = _pinned_robot_row(name, robot, outcome)
         if pinned is not None:
             return pinned
-    row = _graded_robot_row(info, name, robot, host, target, outcome)
+    field = "host:" if dial.explicit_host else "hostname:"  # the field the operator wrote (delta review D2)
+    row = _graded_robot_row(info, name, robot, host, target, outcome, field=field)
     if pin.is_pinned and transport is not None and row.status == "warn":
         # The run refuses this daemon at step 1 (era drift, no SDK, not running, an unreadable status), so a pinned
         # entry fails, keeping doctor's own specific fix (reviews DE2, DW2, DW5, D2A4).
@@ -3667,7 +3668,9 @@ def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
     )
 
 
-def _graded_robot_row(info: PlatformInfo, name: str, robot: Any, host: Any, target: str, outcome: Any) -> CheckResult:
+def _graded_robot_row(
+    info: PlatformInfo, name: str, robot: Any, host: Any, target: str, outcome: Any, *, field: str = "host:"
+) -> CheckResult:
     """One probed robot's row from its outcome, as doctor has always graded it (moved out of ``_check_one_robot``,
     #1806 PR 1b)."""
     from maxim.hardware.reachy import probe as reachy_probe
@@ -3676,7 +3679,7 @@ def _graded_robot_row(info: PlatformInfo, name: str, robot: Any, host: Any, targ
         return CheckResult(name, "info", f"{target}: {outcome.error}; the robot run still connects to it as given")
     if outcome.failure == "resolve":
         if host:
-            fix = f"check host: {target} in {_robots_yaml_path_text()} (an IP is more reliable than a name)"
+            fix = f"check {field} {target} in {_robots_yaml_path_text()} (an IP is more reliable than a name)"
         else:
             fix = f"set host: <robot-ip> in {_robots_yaml_path_text()} (DHCP reservation recommended); {target} did not resolve"
         if info.os == "macos":

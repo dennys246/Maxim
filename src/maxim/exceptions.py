@@ -315,7 +315,10 @@ class DeviceSelectionRefused(DeviceConnectRefused):
     pinned connect. A ``DeviceConnectRefused`` (a ``MaximConnectionError``) rather than the plan's
     ``ConfigurationError``, so the run's existing exit-2 routing covers it (review A1)."""
 
-    fix_hint = "Run `maxim doctor` to see the robots.yaml entries, then name one with --device <name>."
+    fix_hint = (
+        "Check that the robot is on and reachable (`maxim doctor`); a robot chosen by --device/$MAXIM_DEVICE, or in "
+        "a robots.yaml that pins robots, never runs headless."
+    )
 
 
 class DeviceSelectionConflict(DeviceSelectionRefused):

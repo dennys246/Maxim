@@ -2178,6 +2178,7 @@ class TestCheckRobotReachable:
             (r,) = self._run(info=_info(os="linux"))
         assert lookup.call_args.args[0] == "rosie.lan"
         assert r.status == "fail" and "rosie.lan" in r.message
+        assert "check hostname: rosie.lan" in r.fix  # the field the operator wrote, not host: (delta review D2)
 
     # ── port ──────────────────────────────────────────────────────────────
     def test_port_closed_fix_carries_resolved_ip(self):

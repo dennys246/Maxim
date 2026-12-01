@@ -3,7 +3,8 @@
 ``--device`` / ``$MAXIM_DEVICE`` name a robots.yaml entry exactly; ``--unpinned`` is the typed grant; ``--device``
 together with ``--robot``/``--robot-name`` is refused; in a registry that pins any robot, a legacy resolution that
 does not land on a pinned entry is refused without ``--unpinned``; the re-exec replays only what was typed. Every
-refusal is a typed ``DeviceSelectionRefused`` (exit 2) raised before anything is dialled. The resolver is
+refusal is a typed ``DeviceSelectionRefused`` (exit 2), raised before anything is dialled, except D13′'s: a strict
+selection whose connect failed ends the run instead of running headless. The resolver is
 ``hardware/config.py::select_robot`` on the run's ONE read of robots.yaml; the selfy stub runs the real request path.
 Nothing here dials or touches a robot.
 """
@@ -488,8 +489,10 @@ def test_a_strict_selection_that_does_not_connect_never_runs_headless(
         stub._connect_robot("default", 1.0)
         assert stub._robot is None
     else:
-        with pytest.raises(DeviceSelectionRefused, match="never falls back to headless"):
+        with pytest.raises(DeviceSelectionRefused, match="never falls back to headless") as caught:
             stub._connect_robot("default", 1.0)
+        # the hint fits a failed connect, not "name one with --device" (delta review D1)
+        assert "reachable" in caught.value.fix_hint and "never runs headless" in caught.value.fix_hint
 
 
 def test_d16_reads_the_one_media_record():

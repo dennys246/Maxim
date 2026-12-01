@@ -483,7 +483,7 @@ class ReachyMiniController(RobotController):
                 logger.warning("%s — skipping SDK connection", outcome.error)
             return None, None
         if mdns:
-            logger.info("mDNS resolved %s -> %s", target, outcome.address)
+            logger.info("Resolved %s -> %s", target, outcome.address)
         if outcome.failure == "tcp":
             logger.warning(
                 "daemon :8000 unreachable at %s — skipping SDK connection (daemon down, "
