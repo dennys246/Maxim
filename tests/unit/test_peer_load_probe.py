@@ -616,3 +616,21 @@ def test_a_one_more_that_says_nothing_about_the_cap_is_probe_failed(server, monk
     monkeypatch.setattr(run, "probe", probe)
     adm = run.admission()
     assert adm["verdict"] == "probe_failed" and adm["admitted_after_s"] is None and adm["probes"] == []
+
+
+@pytest.mark.parametrize("reason", ["rate", "other"])
+def test_a_non_concurrency_429_after_the_drop_is_probe_failed(server, monkeypatch, reason: str) -> None:
+    _, target = server(cap=2, tok_s=0.01)
+    run = plp.Run(target=target, plan=plp.Plan(admission_cap=2, disconnect_tokens=100, admission_wait_s=5))
+    real = run.probe
+    calls = []
+
+    def probe():
+        calls.append(1)
+        if len(calls) == 1:
+            return real()  # the one-more, while the cap is full: a concurrency 429
+        return plp.Result(mode="buffered", status=429, reason_429=reason)
+
+    monkeypatch.setattr(run, "probe", probe)
+    adm = run.admission()
+    assert adm["verdict"] == "probe_failed" and len(adm["probes"]) == 1
