@@ -558,8 +558,8 @@ class Run:
             if probe_admitted(r):
                 admitted_after = sent_s
                 break
-            if r.status != 429:  # refused before admission (401/403) or never reached the proxy
-                probe_failed = True
+            if r.status != 429 or r.reason_429 != "concurrency":  # refused before admission, never reached the
+                probe_failed = True  # proxy, or hit the rate limiter (which says nothing about the cap)
                 break
             time.sleep(0.5)
         return {

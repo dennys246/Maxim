@@ -320,6 +320,39 @@ item 2 measures it):
 | 8 | Typed errors instead of empty content from `openai_compatible` backends | #1766 (OD-I9) | M | no; it may slip while the mini stays on `maxim_peer` |
 | 9 | Restart hygiene | #1627, #1613, #1498 item 3 | S each | no |
 
+**Item 1's result: #1609's baseline (rig run 2026-12-02 UTC, D17).** Run with `scripts/peer_load_probe.py` from the
+laptop against the mini's LeaderProxy, nothing else on the mini (operator-attested). The leader self-reported **1.3.3
+from a git checkout at 9176025a**, not the 1.3.4 release; the model was Qwen2.5-32B-Instruct Q4_K_M at about 7 tok/s
+(a 128-token reply takes 17–19 s). Operator-attested: cap 4, `interrupt_requests` on (the default), no rate limit.
+The report's `complete` is false because the admission test ended early (below); the load and disconnect phases are
+complete, and the numbers here come only from them.
+
+| Mode | Concurrency | n | 429 (all concurrency) | Latency p50 / p95 of complete replies | Complete | Contested, ended early |
+|---|---|---|---|---|---|---|
+| buffered | 1 | 3 | 0% | 18.0 / 18.1 s | 3 | 0 |
+| buffered | 2 | 6 | 0% | 17.6 / 34.2 s | 6 | 0 |
+| buffered | 4 | 12 | 0% | 31.5 / 63.9 s | 12 | 0 |
+| buffered | 8 | 24 | 50% | 32.3 / 65.8 s | 12 | 0 |
+| streamed | 1 | 3 | 0% | 15.9 / 15.9 s | 3 | 0 |
+| streamed | 2 | 6 | 0% | 16.2 / 17.3 s | 3 | 3 |
+| streamed | 4 | 12 | 0% | 15.9 / 17.6 s | 3 | 9 |
+| streamed | 8 | 24 | 12% | 16.9 / 17.3 s | 3 | 18 |
+
+- **The #1609 shape:** buffered requests are never cut, they queue (latency grows with concurrency). Streamed: at every
+  concurrency of 2 or more, **exactly one stream per burst completes and every other stream (30 of 30) ends in
+  0.15–1.4 s with no content, no `[DONE]` and no transport error**: pre-empted by the next request before its first
+  token. The harness labels these `cut` (its `interrupted` class expects the `[DONE]` that llama-cpp-python 0.3.36 sent
+  in the local dry run; this leader sends none), so the baseline names the shape rather than the label.
+- **Time to first content** through the proxy is about 7 s, roughly half a reply: the proxy relays in ~16 KiB batches
+  (#1890, 1.3.6), so it is not llama's first token.
+- **Disconnect:** a 1-token probe sent right after a dropped stream took 0.23–0.26 s (idle: 0.20 s). With
+  `interrupt_requests` on, a probe pre-empts the running generation, so this does not show whether an orphan keeps
+  generating; that question waits for #1609's fix.
+- **Admission (incomplete, not evidence):** 4 held buffered requests filled the cap (a 5th got the concurrency 429);
+  after they were dropped every probe got the concurrency 429 for 31 s, so dropped clients held the cap for **at
+  least 31 s**; then the leader reset a probe's connection and the harness stopped (`probe_failed`). The reset is
+  #1891 (needs a repro; line 6 item 3, 1.3.6). Owner, 2026-12-02: recorded as a lower bound, no second rig window.
+
 **Overdrive's side, not Maxim's:**
 - set `max_in_flight` for `maxim_peer` from the advertised capacity (about 1 today);
 - classify a 429 as overloaded;
