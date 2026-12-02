@@ -1938,8 +1938,8 @@ class PromptBuilder:
             if coding_context:
                 budgeter.add("coding_guidelines", coding_context, SectionPriority.IMPORTANT, source="builder")
 
-        # Foundational (Constitution/AGENTS, session-cached) and the mode's
-        # static context_prompt are session-stable → cacheable prefix.
+        # Foundational (the packaged Constitution's Runtime Preamble only, D32; never a workspace file, #1752) and
+        # the mode's static context_prompt are session-stable → cacheable prefix.
         budgeter.add(
             "foundational",
             _load_foundational_context(),
