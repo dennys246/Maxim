@@ -34,3 +34,23 @@ def test_cost_tracker_default_state_uses_isolated_data_home() -> None:
 
     state_path = Path(CostTrackerConfig().state_path)
     assert state_path.is_relative_to(Path.home() / ".maxim")
+
+
+def test_a_test_that_records_spend_on_the_default_ledger() -> None:
+    """First half of a pair (file order): spend recorded through a default-config tracker reaches the session ledger.
+
+    A tracker persists on its first ``record()``, and HOME is per process, so before the per-test ledger reset this
+    $3 blocked every later ``LLMRouter`` in the session (18 order-dependent failures in a serial full suite).
+    """
+    from maxim.models.language.cost_tracker import CostTracker, CostTrackerConfig, ModelPricing
+
+    tracker = CostTracker(pricing={"m": ModelPricing(3.0, 15.0, 0.3)}, config=CostTrackerConfig())
+    tracker.record(provider="anthropic", model="m", input_tokens=1_000_000, output_tokens=0)
+    assert Path(CostTrackerConfig().state_path).exists()
+
+
+def test_the_next_test_starts_on_an_empty_default_ledger() -> None:
+    """Second half: the spend the previous test persisted is gone, so a fresh tracker (and router) sees none."""
+    from maxim.models.language.cost_tracker import CostTracker, CostTrackerConfig
+
+    assert CostTracker(pricing={}, config=CostTrackerConfig()).get_totals()["daily"] == 0.0
