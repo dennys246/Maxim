@@ -685,8 +685,8 @@ def _relay_stream_body(
     """
     # Stream body — write each chunk in HTTP/1.1 chunked format so
     # the peer receives tokens progressively.  Accumulate locally
-    # for post-send usage logging (body is at most a few KB for
-    # non-streaming chat completions).
+    # for post-send usage logging (a few KB for a non-streaming chat
+    # completion; a long stream's whole body otherwise).
     body_chunks: list[bytes] = []
     try:
         for chunk in stream.iter_bytes(chunk_size=None):
@@ -701,9 +701,9 @@ def _relay_stream_body(
                 keepalive_stop.set()
                 with write_lock:
                     body_chunks.append(chunk)
-                    wfile.write(f"{len(chunk):x}\r\n".encode())
-                    wfile.write(chunk)
-                    wfile.write(b"\r\n")
+                    # One write per frame: per token, three small writes could each wait on Nagle and
+                    # the peer's delayed ACK.
+                    wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     wfile.flush()
     except Exception as chunk_err:
         # Mid-stream failure: log with request context so operators
@@ -1477,9 +1477,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             # Headers are available immediately (before body) — send them
             # now so Cloudflare and the peer know the response has started.
             self.send_response(resp_code)
-            # Forward upstream headers; strip hop-by-hop and content-length
-            # (we're using chunked encoding so content-length is invalid).
-            skip_resp_headers = {"transfer-encoding", "connection", "keep-alive", "content-length"}
+            # Forward upstream headers; strip hop-by-hop, content-length (we're using chunked encoding
+            # so it is invalid) and content-encoding (the relayed body is decoded, #1898).
+            skip_resp_headers = {"transfer-encoding", "connection", "keep-alive", "content-length", "content-encoding"}
             for key, val in resp_headers.items():
                 if key.lower() not in skip_resp_headers:
                     self.send_header(key, val)
