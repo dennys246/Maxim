@@ -28,7 +28,7 @@
     "kind": "silent-wrong",
     "issue": 1811,
     "owner": "Denny Schaedig (owner decisions 2026-12-01 and 2026-12-03)",
-    "reason": "The mode filesystem policy is never wired: check_write_permission has no production caller, so the per-mode write limits are not enforced by the file tools, and the agent-side approval in agents/autonomy.py matches only write_file, so edit_file writes under cwd without approval. Wiring the policy changes every mode's write behaviour, so it needs its approach note first (Deferred because: design-pass). The owner decided to wire it (2026-12-01) in 1.3.6, after that note, not inside the 1.3.5 merge freeze.",
+    "reason": "The mode filesystem policy is never wired: check_write_permission has no production caller, so the per-mode write limits are not enforced by the file tools. The agent-side approval in agents/autonomy.py covers both write_file and edit_file since #1806 PR 0, so only the mode policy is still open. Wiring the policy changes every mode's write behaviour, so it needs its approach note first (Deferred because: design-pass). The owner decided to wire it (2026-12-01) in 1.3.6, after that note, not inside the 1.3.5 merge freeze.",
     "fixed_by": "the policy wiring (#1811), after its approach note, by the 1.3.6 cut",
     "ref": "https://github.com/dennys246/Maxim/issues/1811",
     "filed": "2026-11-25",

@@ -26,14 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.3.5] - 2026-12-05 — "Quiet room"
 
 The gates release: plan approval, the framing of untrusted text and an offline mode the process enforces now hold,
-fewer private words reach the logs and the cloud, and every LLM call says who made it. It carries no new behavioural
-claim. Breaking in three places, each marked below with its migration, and more changes break some callers
-(the last bullet before the sections).
+fewer private words reach the logs and the cloud, and every LLM call is now attributed to the agent and role that made
+it, or recorded as `unattributed` when none is bound. It carries no new behavioural claim. Breaking in three places,
+each marked below with its migration, and more changes break some callers (the last bullet before the sections).
 - **Read the Security section first** (#1185, #1519, #1685, #1751, #1752, #1775, #1801, #1806 PR 0).
 - **Breaking:** `AgentConfig(with_bio_stack=True)` refuses `remembers=False` or `learns=False` (#1225); LLM-calling
   components need `role=`, and `run_loop_stack` needs `identity=` (#1227); `MaximAgent(shared_router=)` and
   `ExecAgent(shared_router=)` are required, and `None` now means no LLM (#1228).
-- **The gates:** a "yes" at the plan prompt runs the plan exactly once, and only a whole `yes`/`no` reply counts
+- **The gates:** a "yes" at the plan prompt runs the plan exactly once, and only a whole yes-or-no word counts
   (#1185); a simulation adapter no longer answers "yes" on its own (#1723); a model that keeps naming a refused tool
   no longer loops (#1549, #1550); a goal's tool call is closed instead of proposed on every pass (#1414). Stored outside
   text reaches a prompt only inside an untrusted-content frame, and a live voice request is labelled (#1519).
@@ -41,29 +41,38 @@ claim. Breaking in three places, each marked below with its migration, and more 
   refuses first with a typed `OfflineRefusal` (#1315 items 10a and 10b). `maxim.advisor` is checked point by point
   against AvServ plan 50 §18 (#1783).
 - **Routing and identity:** llm.json `tiers` now apply, and a routing config that cannot be applied as written
-  refuses the run (#1601). A two-model run runs the AUT's own cognition on the AUT's model, and refuses when that
-  router cannot be built (#1228). An LLM call's identity is bound at the run or thread boundary (#1227).
+  refuses the run (#1601). A two-model run runs the cognition of the agent under test (AUT) on the AUT's model, and
+  refuses when that router cannot be built (#1228). An LLM call's identity is bound at the run or thread boundary
+  (#1227).
 - **Robots:** `robots.yaml` is strict and typed, a broken file stops a robot run instead of running headless, a
   networked entry can no longer ask for this machine's camera, and a `hardware_id:` pin is verified on connect
   (#1806 PR 0, 1a, 1b, 1b-ii).
 - **Memory:** sleep no longer deletes a record of what a person said without compressing it first (#1710); the
   embedding file loads with pickle off and saves atomically (#1685, #1531); saved id indexes no longer follow
   `PYTHONHASHSEED` (#1789); `maxim.run(learning=True)` recalls memories into its prompt (#1844).
-- **The loop:** slices 6, 7a, 7b and 8 take `_run_agentic_loop_body` from 2,140 to 936 lines (#1323), and every agent
-  stack (talk, `maxim.run()`, the CLI, the robot, the sim's AUT, a sub-simulation, the Minecraft harness) starts its
-  loop through `bootstrap.run_loop_stack`, which makes each stack component a required keyword (#1840).
+- **The loop:** slices 6, 7a, 7b and 8 take `_run_agentic_loop_body` from 2,140 to 902 lines (#1323; #1845 moved the
+  last 34), and every agent stack (talk, `maxim.run()`, the CLI, the robot, the sim's AUT, a sub-simulation, the
+  Minecraft harness) starts its loop through `bootstrap.run_loop_stack`, which makes each stack component a required
+  keyword (#1840).
 - **The Console:** the wheel vendors maxim-pulse v0.4.4, contract 0.6.0, unchanged from 1.3.4.
 - **Evidence:** T1-16 stays EARNED (narrow), as in 1.3.4. T1-2 (Exp 37) ships STALE under the committed exception
   `release-1.3.5-T1-2`. T1-13/14/15 stay PARTIAL (floor matched under BF2).
 - **Known open defects** ship under 11 committed owner exceptions (`docs/plans/silent_wrong_exceptions.json`):
   silent-wrong #1788, #1866, #1811, #1867; security #1342, #1609, #1632, #1729, #1753, #1806, #1825.
-- **Open issues:** 231 at `v1.3.4`, 260 on 2026-12-03. Announcement: `docs/announcements/release_1_3_5.md`.
+- **Open issues:** 231 at the 1.3.4 cut, 260 on 2026-12-03. Announcement: `docs/announcements/release_1_3_5.md`.
 - **Also breaking for some callers** (each in its section, with its migration):
   `maxim.runtime.tool_dispatch.safe_agent_name` is removed (#1352); `bounded_words` and `RECALLED_WORDS_MAX_CHARS`
-  leave `maxim.memory.text` for `maxim.utils.prompt_text` (#1352); `PolicyType.ASK_ORCHESTRATOR` is removed, and
-  `run_agentic_loop(response_policy=)` without `percept_source` is a `TypeError` (#1736); `SimulationAdapter`'s
-  `response_policy=` is required (#1185); a version 1 semantic embedding file is refused and the cache starts empty
-  (#1685); an llm.json routing config that cannot be applied as written refuses the run (#1601).
+  leave `maxim.memory.text` for `maxim.utils.prompt_text` (#1352); `maxim.agents.WorkingMemorySet.add` requires
+  `provenance=`, a `maxim.utils.prompt_text.Provenance` (operator, external or internal) (#1519);
+  `PolicyType.ASK_ORCHESTRATOR` and `ask_orchestrator()` are removed, and `run_agentic_loop(response_policy=)` without
+  `percept_source` is a `TypeError` (#1736); `SimulationAdapter`'s `response_policy=` is required (#1185);
+  `maxim.simulation.interactive` (`run_interactive_sim`) and `simulation_generator.warm_generator` are deleted
+  (#1840); a version 1 semantic embedding file is refused and the cache starts empty (#1685); an llm.json routing
+  config that cannot be applied as written refuses the run (#1601); Maxim no longer reads `./robots.yaml`,
+  `./llm.json` or `./data/util/llm.json` from the launch directory, and `hardware.load_robots_config` and
+  `RobotsConfig.from_yaml` raise `RobotsConfigError` on a broken file (#1806 PR 0); setting only `MAXIM_ROBOT_NAME`
+  no longer enters the robot runtime, and `--rob`/`--robo` are ambiguous (#1806 PR 0);
+  `BenchmarkRunner.write_paper` returns `(path, cause)` (#1680).
 
 ### Breaking
 
@@ -147,7 +156,8 @@ claim. Breaking in three places, each marked below with its migration, and more 
 
 <!-- changelog.d/1519-stored-percept-framing.security.md -->
 - **Stored outside text reaches a prompt only inside an untrusted-content frame, and a live voice request is labelled
-  on its first prompt** (#1519, #1516 F15). Framing covers stored and recapped text; the turn's own live request is labelled, not framed.
+  on its first prompt** (#1519, #1516 F15). Framing covers stored and recapped text; the turn's own live request is
+  labelled, not framed.
   - Live routes closed: a recalled episode's goal and the ATL names under "Related concepts" (enrichment, so the
     enrichment section, working-memory thoughts and the deliberation transcript), a tool's result text in
     `recent_outcomes`, and the file names in the CWD listing.
@@ -242,8 +252,8 @@ claim. Breaking in three places, each marked below with its migration, and more 
 
 <!-- changelog.d/1752-exec-prompt-redaction.security.md -->
 - **Strict cloud redaction now covers every private section of the standalone exec prompt** (#1752; a residual
-  of GHSA-8r36-g3rm-mf85 / GHSA-7xgg-5cm6-g46f). The standalone `ExecAgent` prompt's (unused by Maxim's own entry points, but a
-  pymaxim user's `MaximAgent.on_start()` reaches it with a cloud-capable router) `RECENT SPEECH:`,
+  of GHSA-8r36-g3rm-mf85 / GHSA-7xgg-5cm6-g46f). The standalone `ExecAgent` prompt's (unused by Maxim's own entry
+  points, but a pymaxim user's `MaximAgent.on_start()` reaches it with a cloud-capable router) `RECENT SPEECH:`,
   `COMMS MESSAGES (SMS/Voice):` and `RECENT OUTCOMES:` sections had no redaction rule, so `strict` sent them to a
   cloud model whole. They are now classified as the main prompt's speech, inbound-message and tool-output
   sections are. Every body the prompt interpolates is now neutralized: speech, CLI inputs, comms and outcomes,
@@ -252,8 +262,15 @@ claim. Breaking in three places, each marked below with its migration, and more 
   section boundary can therefore no longer end a redacted section early.
 
 <!-- changelog.d/1752-redaction-classifications.security.md -->
-- The last #1752 cloud-redaction classifications (owner decisions 2026-11-30): `maxim_command` results are now classified as the strictest of their commands (`MAXIM_COMMAND_SENSITIVITY`, previously unread; PRIVATE per the owner, 2026-12-01: redacted under strict and standard, sent under relaxed, never logged), where they were INTERNAL; run-time `sense_<entity>` tools stay private by intent; and the foundational prompt section is pinned to the packaged preamble only, so a workspace `AGENTS.md` or `CONSTITUTION` never reaches that cacheable, unredacted section.
-- The standalone exec prompt's current percept no longer sends its `Voice command:` and `Message:` lines to the cloud under strict or standard (owner decision 2026-12-01): they are their own PRIVATE section, `CURRENT PERCEPT TEXT:`, neutralized like the prompt's other private bodies, while the percept's metadata still ships.
+- The last #1752 cloud-redaction classifications (owner decisions 2026-11-30): `maxim_command` results are now
+  classified as the strictest of their commands (`MAXIM_COMMAND_SENSITIVITY`, previously unread; PRIVATE per the
+  owner, 2026-12-01: redacted under strict and standard, sent under relaxed, never logged), where they were
+  INTERNAL; run-time `sense_<entity>` tools stay private by intent; and the foundational prompt section is pinned to
+  the packaged preamble only, so a workspace `AGENTS.md` or `CONSTITUTION` never reaches that cacheable, unredacted
+  section.
+- The standalone exec prompt's current percept no longer sends its `Voice command:` and `Message:` lines to the
+  cloud under strict or standard (owner decision 2026-12-01): they are their own PRIVATE section, `CURRENT PERCEPT
+  TEXT:`, neutralized like the prompt's other private bodies, while the percept's metadata still ships.
 
 <!-- changelog.d/1775-reply-text-not-logged.security.md -->
 - **A model's reply no longer reaches the logs as text** (#1775): replies, and text taken from them, were copied into
@@ -297,8 +314,8 @@ claim. Breaking in three places, each marked below with its migration, and more 
     abstraction buffer passed in was silently swapped for the global one (`or` where `is None` was meant).
 
 <!-- changelog.d/1806-pr0-control-plane-write-deny.security.md -->
-- **Agent file tools can no longer rewrite Maxim's own control-plane files** (#1806 PR 0, #1811): `write_file`,
-  `edit_file` and the sandbox write tools now refuse, in every mode, any path under the resolved config directory
+- **Agent file tools can no longer rewrite Maxim's own control-plane files** (#1806 PR 0; the first part of #1811,
+  whose mode policy stays open): `write_file`, `edit_file` and the sandbox write tools now refuse, in every mode, any path under the resolved config directory
   (`~/.config/maxim/` or `$XDG_CONFIG_HOME/maxim/`: `mesh.yml`, `api_key`, `console_token`, `config.json`) and
   `robots.yaml`, `robots.yaml.bak`, `util/device_state.json`, `util/internet_access.json`,
   `util/internet_policy.json`, `util/hive_release_sequence.json` (the Oasis signer's anti-rollback counter) and
@@ -411,9 +428,10 @@ claim. Breaking in three places, each marked below with its migration, and more 
   agent's memory hub against the one handed to the loop, and makes the caller state the worker's acting coach and
   embodiment. The console's talk loop is the first caller; the arguments its loop receives are unchanged.
   - `MaximAgent.memory_hub`, a read-only property: the hub `wire_memory_hub` connected, or `None`.
-  - A new CI lint, `scripts/lint_loop_stack.py`, fails any other `run_agentic_loop` entry point outside its ledger
-    (its 2 permanent entries; the 7 sites it began with have all migrated) (the orchestrator's narrator loop and the runtime/__init__ re-export), and any call of `run_loop_stack` through an alias, a `partial`
-    or a splat, or with a stack component taken from a wrapper's defaulted parameter.
+  - A new CI lint, `scripts/lint_loop_stack.py`, fails any other `run_agentic_loop` entry point outside its ledger,
+    which holds 2 permanent entries (the orchestrator's narrator loop and the `runtime/__init__` re-export; the 7
+    sites it began with have all migrated), and any call of `run_loop_stack` through an alias, a `partial` or a
+    splat, or with a stack component taken from a wrapper's defaulted parameter.
 
 <!-- changelog.d/world-clock-agent-time.added.md -->
 - **`maxim.time.agent_time`: the machinery clock and the perceived-time port** (world clock A-pre PR 1a). An agent's
@@ -430,7 +448,7 @@ claim. Breaking in three places, each marked below with its migration, and more 
 - **Identity fields in logs and run files changed meaning** (#1227):
   - `cloud_audit.jsonl`: `agent` is now the bound agent id (it was the request's code-path label). New `role` and
     `component` keys, and every line carries `"_format_version": "1.0"`; a line without one predates this change.
-  - `actions.jsonl` 1.3: an action no boundary bound reads `agent_id: "unattributed"` where it read `null`. The
+  - the `actions.jsonl` format 1.3: an action no boundary bound reads `agent_id: "unattributed"` where it read `null`. The
     console's credit check (1.2+) is unaffected.
   - The `peer_backend_call`, `peer_backend_failed`, `peer_stream_start` and `dispatch_exhausted*` events gain
     `role` and `component`, and their `agent_id` is always a string. On peer-backend calls the `X-Maxim-Agent-Id`
@@ -442,7 +460,7 @@ claim. Breaking in three places, each marked below with its migration, and more 
   - The console's run-history API returns `agent_id: "unattributed"` for an unbound action in a new run (it was
     `null`/blank).
   - `report.json`'s `provenance` gains `aut_agent_id`, the adopted agent-under-test id, which a baseline-floor
-    attribution claim will read (B0b decides any schema bump).
+    attribution claim will read.
   - Simulation JSONL lines from worker and router helper threads now carry the bound agent id where they carried
     none, so per-agent counts of `sim_exec` lines rise (a correction).
 
@@ -450,14 +468,16 @@ claim. Breaking in three places, each marked below with its migration, and more 
 - **The agent loop's LLM proposal intake moved into `runtime/loop_intake.py`** (#1323): section 2 of
   `run_agentic_loop`'s body moved verbatim (`take_llm_proposal`, `take_queued_next_action`, with
   `_drop_stale_proposal` and `_proposal_without_action_reason`). Behaviour is unchanged and pinned by a new
-  characterization through the public loop. The body shrinks from 2,140 to 1,934 lines (1.3.6 loop phase 2, slice 6).
+  characterization through the public loop. The body shrinks from 2,140 to 1,934 lines (loop phase 2, slice 6,
+  landed early in 1.3.5).
 
 <!-- changelog.d/1323-loop-slice7a-submit-gate.changed.md -->
 - **The first half of the agent loop's LLM submit moved into `runtime/loop_submit.py`** (#1323): section 6 of
   `run_agentic_loop`'s body (the tick's context, its Wire-A and grayscale annotations, and the gate that decides
   whether anything is worth a submission) moved verbatim into `prepare_submission`, with `_take_deferred_inputs` and
   `_followup_synthetic_input`. Behaviour is unchanged and pinned by a new characterization through the public loop.
-  The body shrinks from 1,773 to 1,453 lines (1.3.6 loop phase 2, slice 7a).
+  The body shrinks from 1,773 to 1,453 lines, after other changes landed (loop phase 2, slice 7a, landed early in
+  1.3.5).
 
 <!-- changelog.d/1323-loop-slice7b-submit-request.changed.md -->
 - **The rest of the agent loop's LLM submit moved into `runtime/loop_request.py`** (#1323): the request assembly of
@@ -466,7 +486,7 @@ claim. Breaking in three places, each marked below with its migration, and more 
   its logs) and the PFC deliberation after it moved verbatim into `submit_tick`, which now holds the whole submit
   `try` (its first statement is slice 7a's gate). The tool filter that section 4 also calls, `_advertisable_tools`,
   moved to `runtime/loop_state.py`. Behaviour is unchanged and pinned by a new characterization through the public
-  loop. The body shrinks from 1,453 to 1,078 lines (1.3.6 loop phase 2, slice 7b).
+  loop. The body shrinks from 1,453 to 1,078 lines (loop phase 2, slice 7b, landed early in 1.3.5).
 
 <!-- changelog.d/1323-loop-slice8-execute.changed.md -->
 - **The agent loop's pending-action execution moved into `runtime/loop_execute.py`** (#1323): section 4 moved verbatim
@@ -474,7 +494,8 @@ claim. Breaking in three places, each marked below with its migration, and more 
   consecutive same-tool cap (now `_same_tool_cap`), the parallel batch, the plan gate, and the autonomy dispatch (run,
   queue for approval, park a confirmation, or book a hard rejection). Its two log helpers moved with it. Behaviour is
   unchanged and pinned by a new characterization through the public loop. The body shrinks from 1,072 to 936 lines
-  (1,078 to 942 before #1743 landed), under the 1.4.0 gate's 1,000 (1.3.6 loop phase 2, slice 8).
+  (1,078 to 942 before #1743 landed; 902 after #1845), under the 1.4.0 gate's 1,000 (loop phase 2, slice 8, landed
+  early in 1.3.5).
 
 <!-- changelog.d/1352-loop-intake-bio-free.changed.md -->
 - **The loop's LLM proposal intake loads no bio module** (#1352): `safe_agent_name` and `tool_to_run` moved verbatim
@@ -588,10 +609,15 @@ claim. Breaking in three places, each marked below with its migration, and more 
   thought gate (#1851); that is now stated at the call, pending an owner decision.
 
 <!-- changelog.d/loop-stack-minecraft.changed.md -->
-- The Minecraft harness (`run_minecraft_aut`) now starts its agent loop through `bootstrap.run_loop_stack`, in one explicit call (`minecraft_harness._run_minecraft_loop`) that states every stack component. The loop receives the same values as before; the components it was never given are now written down as `None`, and the gap is #1858 (#1840).
+- The Minecraft harness (`run_minecraft_aut`) now starts its agent loop through `bootstrap.run_loop_stack`, in one
+  explicit call (`minecraft_harness._run_minecraft_loop`) that states every stack component. The loop receives the
+  same values as before; the components it was never given are now written down as `None`, and the gap is #1858
+  (#1840).
 
 <!-- changelog.d/loop-stack-orch-aut.changed.md -->
-- The simulation's agent under test now starts its loop through `bootstrap.run_loop_stack`, with every stack component stated and the same component set as before (#1840). Its thread body moved out of `start_simulation_mode` into `orchestrator._run_sim_aut`, which shortens that function by 78 lines.
+- The simulation's agent under test now starts its loop through `bootstrap.run_loop_stack`, with every stack
+  component stated and the same component set as before (#1840). Its thread body moved out of
+  `start_simulation_mode` into `orchestrator._run_sim_aut`, which shortens that function by 78 lines.
 
 <!-- changelog.d/loop-stack-subsim.changed.md -->
 - **The sub-simulation AUT starts its loop through `bootstrap.run_loop_stack`** (#1840, build_loop_stack PR 6): every
@@ -606,7 +632,10 @@ claim. Breaking in three places, each marked below with its migration, and more 
 ### Removed
 
 <!-- changelog.d/delete-interactive-sim-repl.removed.md -->
-- `maxim.simulation.interactive` (the old interactive simulation REPL, `run_interactive_sim`) is deleted. Nothing has called it since `maxim --sim interactive` began opening the generative sim in interactive mode (2026-04-19), so no command or user path changes. `simulation_generator.warm_generator`, whose only caller it was, goes with it; one fewer site starts the agent loop outside `bootstrap.run_loop_stack` (#1840).
+- `maxim.simulation.interactive` (the old interactive simulation REPL, `run_interactive_sim`) is deleted. Nothing
+  has called it since `maxim --sim interactive` began opening the generative sim in interactive mode (2026-04-19), so
+  no command or user path changes. `simulation_generator.warm_generator`, whose only caller it was, goes with it; one
+  fewer site starts the agent loop outside `bootstrap.run_loop_stack` (#1840).
 
 ### Fixed
 

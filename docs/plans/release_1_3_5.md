@@ -14,14 +14,32 @@ citing it later.
 >   (`maxim.time.agent_time`).
 > - **Line 6:** item 1's measurement (below), item 6 (#1782) and item 7 (#1780; its lanes half is #1781).
 > - **What had merged of the lines that do not gate:** loop slices 6, 7a, 7b and 8 (#1323, the body from 2,140 to
->   936 lines) and `bootstrap.run_loop_stack` for every agent stack (#1840); line 5's B0b fixes #1225, #1227 and
->   #1228, plus #1680 and #1710; and #1806 PR 0, 1a, 1b and 1b-ii.
+>   902 lines; #1845 moved the last 34) and `bootstrap.run_loop_stack` for every agent stack (#1840); line 5's B0b
+>   fixes #1225, #1227 and #1228, plus #1680 and #1710; and #1806 PR 0, 1a, 1b and 1b-ii.
 >
-> **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729 and
-> item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802, #1596 and the
-> rest of its groups. Open items carry to 1.3.6. T1-16 stays EARNED (narrow); T1-2 ships STALE under
+> **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729,
+> #1734, #1733 and item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802,
+> #1596 and the rest of its groups. Open items carry to 1.3.6. T1-16 stays EARNED (narrow); T1-2 ships STALE under
 > `release-1.3.5-T1-2`, re-checked by hand at the bump commit as the only STALE or BROKEN row; no new behavioural
 > claim.
+>
+> **§Exit, item by item** (a tool checks it, or it was checked by hand):
+> - **Line 1 has merged.** Checked by hand with `gh`: #1185, #1519, #1723, #1549, #1550, #1751, #1749, #1750, #1752,
+>   #1414 and #1601 are closed, and 10a (#1603) and 10b (#1735) are merged. #1734 and #1733 do not ride: they move
+>   to 1.3.6 (owner decision 2026-12-03). #1753 and 10c ride later, as §Exit allows.
+> - **AvServ hardline.** Checked by hand: #1603 and #1735 are merged. The conformance note
+>   (`docs/user/advisor.md` §Conformance) is final and was re-checked on 77880606. AvServ is told by the owner
+>   before the release: the release session drafts the note and the owner sends it (owner decision 2026-12-03).
+> - **Line 2.** Checked by hand: the S items #1684, #1685, #1686 and #1768 are closed. The world-clock A-pre plan
+>   passed its review, and its first PRs merged (#1827, #1829).
+> - **Line 6.** Checked by hand. Item 1 ran on the rig on 2026-12-02, recorded as a lower bound (owner). Item 7
+>   merged (#1821). Item 5's approach note (`docs/plans/embedder_backend_call_approach.md`) passed its review, and
+>   delta round 3's stop rule was met; its header still says DRAFT. Item 3's approach note passed review and lands
+>   after a pending change publishes.
+> - **The nightly on the merge commit.** A tool checks it: `check_nightlies.py --at` in `release.yml`.
+> - **T1-2 the only STALE row.** Checked by hand at 22195a68 with `_ledger.py`; `release-1.3.5-T1-2` is on `main`.
+> - **M97.** Checked by hand: the drift job was re-read on 2026-12-03. Overdrive's drift job was green on its
+>   2026-11-30 schedule run; the next runs 2026-12-07.
 >
 > **Owner decisions at the cut:**
 > - 11 known defects ship under committed exceptions in
@@ -29,6 +47,7 @@ citing it later.
 >   security #1342, #1609, #1632, #1729, #1753, #1806 and #1825. #1788's fix rides A-post with B2; the other ten are
 >   due by the 1.3.6 cut.
 > - Line 6 item 1's rig run (2026-12-02) is recorded as a lower bound, with no second rig window.
+> - #1734 and #1733 move from line 1 to 1.3.6 (2026-12-03).
 > - The push-run lint timeout: #1896 raised the lint job's limit from 5 to 15 minutes and accepted cfd34b5d as the
 >   push base (owner, 2026-12-03). The root cause, lint cost that grows with lints × range, is #1895, still open.
 
