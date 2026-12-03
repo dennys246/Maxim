@@ -2182,6 +2182,13 @@ def _make_lifespan(stop_budget_s: float) -> Callable[[FastAPI], Any]:
     return _lifespan
 
 
+def _install_middleware_and_api(app: FastAPI) -> None:
+    """The guard, the shutdown answer and the API router, in that order (extracted from ``build_app``, #1902)."""
+    app.add_middleware(_GuardMiddleware)
+    app.add_middleware(_ShutdownMiddleware)  # added last = outermost: a cancel anywhere inside is answered
+    app.include_router(api)
+
+
 async def _lifespan_shutdown(stop_budget_s: float) -> None:
     """Request the process stop and run the drain within its deadline; RETURN at the deadline (#1438 PR 1b).
 
@@ -2308,9 +2315,7 @@ def build_app(
     app.state.trust = _trust_with_extra_origins(extra_trusted_origins, sandbox)
     _install_pairing(app, pairing_announcer, pairing_ready, sandbox=sandbox, auth_token=auth_token)
     _install_auth_token(app, auth_token)
-    app.add_middleware(_GuardMiddleware)
-    app.add_middleware(_ShutdownMiddleware)  # added last = outermost: a cancel anywhere inside is answered
-    app.include_router(api)
+    _install_middleware_and_api(app)
 
     @app.websocket("/ws")
     async def ws_events(websocket: WebSocket) -> None:

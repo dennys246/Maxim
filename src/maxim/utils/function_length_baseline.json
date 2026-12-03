@@ -16,7 +16,7 @@
     {
       "file": "src/maxim/console/server.py",
       "qualname": "build_app",
-      "lines": 245
+      "lines": 244
     },
     {
       "file": "src/maxim/decisions/nac.py",
