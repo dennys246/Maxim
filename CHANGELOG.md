@@ -25,6 +25,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.3.5] - 2026-12-05 — "Quiet room"
 
+The gates release: plan approval, the framing of untrusted text and an offline mode the process enforces now hold,
+fewer private words reach the logs and the cloud, and every LLM call says who made it. It carries no new behavioural
+claim. Breaking in three places, each marked below with its migration, and more changes break some callers
+(the last bullet before the sections).
+- **Read the Security section first** (#1185, #1519, #1685, #1751, #1752, #1775, #1801, #1806 PR 0).
+- **Breaking:** `AgentConfig(with_bio_stack=True)` refuses `remembers=False` or `learns=False` (#1225); LLM-calling
+  components need `role=`, and `run_loop_stack` needs `identity=` (#1227); `MaximAgent(shared_router=)` and
+  `ExecAgent(shared_router=)` are required, and `None` now means no LLM (#1228).
+- **The gates:** a "yes" at the plan prompt runs the plan exactly once, and only a whole `yes`/`no` reply counts
+  (#1185); a simulation adapter no longer answers "yes" on its own (#1723); a model that keeps naming a refused tool
+  no longer loops (#1549, #1550); a goal's tool call is closed instead of proposed on every pass (#1414). Stored outside
+  text reaches a prompt only inside an untrusted-content frame, and a live voice request is labelled (#1519).
+- **Offline:** `llm.offline` (config format 1.5) runs in-process lanes only, and every path that would fetch or spawn
+  refuses first with a typed `OfflineRefusal` (#1315 items 10a and 10b). `maxim.advisor` is checked point by point
+  against AvServ plan 50 §18 (#1783).
+- **Routing and identity:** llm.json `tiers` now apply, and a routing config that cannot be applied as written
+  refuses the run (#1601). A two-model run runs the AUT's own cognition on the AUT's model, and refuses when that
+  router cannot be built (#1228). An LLM call's identity is bound at the run or thread boundary (#1227).
+- **Robots:** `robots.yaml` is strict and typed, a broken file stops a robot run instead of running headless, a
+  networked entry can no longer ask for this machine's camera, and a `hardware_id:` pin is verified on connect
+  (#1806 PR 0, 1a, 1b, 1b-ii).
+- **Memory:** sleep no longer deletes a record of what a person said without compressing it first (#1710); the
+  embedding file loads with pickle off and saves atomically (#1685, #1531); saved id indexes no longer follow
+  `PYTHONHASHSEED` (#1789); `maxim.run(learning=True)` recalls memories into its prompt (#1844).
+- **The loop:** slices 6, 7a, 7b and 8 take `_run_agentic_loop_body` from 2,140 to 936 lines (#1323), and every agent
+  stack (talk, `maxim.run()`, the CLI, the robot, the sim's AUT, a sub-simulation, the Minecraft harness) starts its
+  loop through `bootstrap.run_loop_stack`, which makes each stack component a required keyword (#1840).
+- **The Console:** the wheel vendors maxim-pulse v0.4.4, contract 0.6.0, unchanged from 1.3.4.
+- **Evidence:** T1-16 stays EARNED (narrow), as in 1.3.4. T1-2 (Exp 37) ships STALE under the committed exception
+  `release-1.3.5-T1-2`. T1-13/14/15 stay PARTIAL (floor matched under BF2).
+- **Known open defects** ship under 11 committed owner exceptions (`docs/plans/silent_wrong_exceptions.json`):
+  silent-wrong #1788, #1866, #1811, #1867; security #1342, #1609, #1632, #1729, #1753, #1806, #1825.
+- **Open issues:** 231 at `v1.3.4`, 260 on 2026-12-03. Announcement: `docs/announcements/release_1_3_5.md`.
+- **Also breaking for some callers** (each in its section, with its migration):
+  `maxim.runtime.tool_dispatch.safe_agent_name` is removed (#1352); `bounded_words` and `RECALLED_WORDS_MAX_CHARS`
+  leave `maxim.memory.text` for `maxim.utils.prompt_text` (#1352); `PolicyType.ASK_ORCHESTRATOR` is removed, and
+  `run_agentic_loop(response_policy=)` without `percept_source` is a `TypeError` (#1736); `SimulationAdapter`'s
+  `response_policy=` is required (#1185); a version 1 semantic embedding file is refused and the cache starts empty
+  (#1685); an llm.json routing config that cannot be applied as written refuses the run (#1601).
+
 ### Breaking
 
 <!-- changelog.d/1225-bio-stack-flags.breaking.md -->
@@ -267,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the provider URLs) in the data home and the default `~/.maxim`. So an agent cannot grant itself internet access,
   roll back the signer, or raise or reset the budget cap by editing that file. An `llm.json` named by
   `MAXIM_LLM_CONFIG`, or a source checkout's own `data/util/llm.json`, is not covered.
+  Before this, an agent started from your home directory could repoint or delete them. Code-execution tools
+  (`bash`, `execute_file`, opted-in `run_tests`) are not covered; passive mode refuses those.
 - **Maxim no longer reads an `llm.json` from the directory it was started from** (#1806 PR 0): with no
   `~/.maxim/config/llm.json`, `./llm.json` and `./data/util/llm.json` were the LLM config, so an agent working in the
   launch directory could plant one to raise its budget or turn on cloud calls. Move such a file to
@@ -274,8 +316,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads `llm.json` next to its virtualenv's `lib/python3.X/` either (only a source checkout keeps its own
   `data/util/llm.json`). The CPU fallback's llama.cpp check now reads the same file as the loader, instead of
   its own `<home_dir>/util/llm.json`.
-  Before this, an agent started from your home directory could repoint or delete them. Code-execution tools
-  (`bash`, `execute_file`, opted-in `run_tests`) are not covered; passive mode refuses those.
 - **`create_sandbox_script` refuses a script name that is not a plain file name** (#1806 PR 0): a name with a path
   separator or a leading dot, or one that resolves outside the sandbox, is refused, and the script path gets the
   same `.git` and control-plane refusals as the other write tools.
@@ -372,7 +412,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   embodiment. The console's talk loop is the first caller; the arguments its loop receives are unchanged.
   - `MaximAgent.memory_hub`, a read-only property: the hub `wire_memory_hub` connected, or `None`.
   - A new CI lint, `scripts/lint_loop_stack.py`, fails any other `run_agentic_loop` entry point outside its ledger
-    of 7 sites to migrate, plus 2 permanent entries (the orchestrator's narrator loop and the runtime/__init__ re-export), and any call of `run_loop_stack` through an alias, a `partial`
+    (its 2 permanent entries; the 7 sites it began with have all migrated) (the orchestrator's narrator loop and the runtime/__init__ re-export), and any call of `run_loop_stack` through an alias, a `partial`
     or a splat, or with a stack component taken from a wrapper's defaulted parameter.
 
 <!-- changelog.d/world-clock-agent-time.added.md -->
@@ -536,9 +576,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- changelog.d/loop-stack-api-cli.changed.md -->
 - **`maxim.run()` and the CLI agent now start the loop through `bootstrap.run_loop_stack`** (#1840): both state
   every stack component, and the loop receives exactly what it did before. The CLI's loop call and its `--sim`
-  verdict moved out of `cli.py::_main_impl` into `_run_cli_agentic_loop`. `maxim.run()` still passes no enrichment
-  pipeline or thought gate (#1844) and no acting coach for a robot run (#1841); both are now stated at the call,
-  pending owner decisions.
+  verdict moved out of `cli.py::_main_impl` into `_run_cli_agentic_loop`. `maxim.run()` passed no enrichment
+  pipeline or thought gate and no acting coach for a robot run at this step; #1844 and #1841 (below) settle both.
 
 <!-- changelog.d/loop-stack-embodied.changed.md -->
 - **The embodied (Reachy) runtime now starts the loop through `bootstrap.run_loop_stack`** (#1840): it states every
@@ -765,7 +804,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- changelog.d/1684-zero-time-is-a-time.fixed.md -->
 - **A caller's time of exactly 0.0 is used, not swapped for the wall clock** (#1684): `SalienceMap.update`,
   `SalienceNetwork.update_from_detections` and `CostTracker.record` / `get_totals` / `get_per_provider_totals` read
-  `x or time.time()`, so a host on a clock that starts at zero (a stepped world, a replay, a test clock) got wall time
+  `x or time.time()` (since #1769, below, the CostTracker ignores a caller's time altogether), so a host on a clock that starts at zero (a stepped world, a replay, a test clock) got wall time
   on its first tick. Two more places read a 0.0 time as "never": `SalienceMap`'s visited flag (the visit count decides
   now) and `CostTracker`'s spend-rate average (the sample count decides now). `SalienceNetwork`'s readers
   (`get_salience`, `get_novelty`, `get_top_salient`, `get_objects_at_position`, `query`, `to_context_str`) take an

@@ -5,6 +5,33 @@ day, as did M97. D14 and the third batch were decided later the same day. A thre
 ran the same day, and their findings are folded in. Numbers were read on `origin/main` b98954f7 (v1.3.4) and from `gh` on 2026-11-22. Re-check any number before
 citing it later.
 
+> **Released as v1.3.5 "Quiet room" (2026-12-05 UTC;
+> [release_1_3_5.md](../announcements/release_1_3_5.md)).** The release ships, by line:
+> - **Line 1, the gates that hold:** #1185 (with #1723 and #1736's retirement), #1519, #1549 and #1550, the advisory
+>   follow-ups #1751, #1749, #1750 and #1752, atonia 10a and 10b (`llm.offline`) with the #1783 conformance note
+>   (the AvServ hardline), #1414 and #1601.
+> - **Line 2:** the S items #1684, #1685 with #1531, #1686 and #1768, and world clock A-pre PR 1a
+>   (`maxim.time.agent_time`).
+> - **Line 6:** item 1's measurement (below), item 6 (#1782) and item 7 (#1780; its lanes half is #1781).
+> - **What had merged of the lines that do not gate:** loop slices 6, 7a, 7b and 8 (#1323, the body from 2,140 to
+>   936 lines) and `bootstrap.run_loop_stack` for every agent stack (#1840); line 5's B0b fixes #1225, #1227 and
+>   #1228, plus #1680 and #1710; and #1806 PR 0, 1a, 1b and 1b-ii.
+>
+> **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729 and
+> item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802, #1596 and the
+> rest of its groups. Open items carry to 1.3.6. T1-16 stays EARNED (narrow); T1-2 ships STALE under
+> `release-1.3.5-T1-2`, re-checked by hand at the bump commit as the only STALE or BROKEN row; no new behavioural
+> claim.
+>
+> **Owner decisions at the cut:**
+> - 11 known defects ship under committed exceptions in
+>   [silent_wrong_exceptions.json](silent_wrong_exceptions.json): silent-wrong #1788, #1866, #1811 and #1867, and
+>   security #1342, #1609, #1632, #1729, #1753, #1806 and #1825. #1788's fix rides A-post with B2; the other ten are
+>   due by the 1.3.6 cut.
+> - Line 6 item 1's rig run (2026-12-02) is recorded as a lower bound, with no second rig window.
+> - The push-run lint timeout: #1896 raised the lint job's limit from 5 to 15 minutes and accepted cfd34b5d as the
+>   push base (owner, 2026-12-03). The root cause, lint cost that grows with lints × range, is #1895, still open.
+
 **What this plan replaces.** It replaces "1.3.5 = the orchestrator" in [roadmap_1_3_x.md](roadmap_1_3_x.md)
 §1.3.5. Under the 2026-10-24 rule, labels name lines and numbers are given at the cut. The orchestrator keeps its
 line, the head of the chain to 1.4.0, and takes whichever release number it is ready for. The next number, 1.3.5,
