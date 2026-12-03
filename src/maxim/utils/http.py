@@ -51,6 +51,7 @@ import httpx
 
 from maxim import _offline
 from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, CallRole  # noqa: F401  (re-exported for readers)
+from maxim.utils.cancellation import current_cancel_event
 from maxim.utils.net import AddressPolicy
 from maxim.utils.net import is_public_address as _is_public_address
 from maxim.utils.net import redact_urls, url_origin, url_scrubbed
@@ -545,11 +546,13 @@ class _EndpointRegistry:
                         base_url=ep.base_url or "",
                         strict=ep.strict_address_check,
                     )
-                if name in _DEADLINE_ENDPOINTS:
-                    # fetch_url(deadline_s=) (#1715): only fetch_url's clients take the deadline backend on every
-                    # transport, proxy mounts included. A plain client keeps httpx's own trust_env handling
-                    # (proxies, SSL_CERT_FILE, netrc); only its transports' network backend is swapped.
-                    _install_deadline_backend(self._clients[name])
+                # Every client takes the deadline backend on every transport, proxy mounts included: fetch_url's
+                # whole-request deadline (#1715, only its _DEADLINE_ENDPOINTS set one) and an abandoned call's read
+                # (#1902: a leader behind an https:// tunnel is policy "any", a plain client, and its non-streamed
+                # reply was the read the stop could not end). Without either the streams pass through. A plain client
+                # keeps httpx's own trust_env handling (proxies, SSL_CERT_FILE, netrc); only its transports' network
+                # backend is swapped.
+                _install_deadline_backend(self._clients[name])
             return self._clients[name]
 
     def close_all(self) -> None:
@@ -627,10 +630,10 @@ class PublicAddressRefused(AddressRefused):
 #
 # httpx times the pool wait, the connect and each socket read and write, never the whole request, so a server that
 # drips its body or headers (or streams `100 Continue` forever) can hold a call indefinitely. ``fetch_url(deadline_s=)``
-# sets an absolute monotonic instant here; every stream the ``_external*`` clients open (``_DEADLINE_ENDPOINTS``) clamps
-# each read, write, TLS handshake and connect to what remains of it. The address-checking backends subclass the
-# deadline backend, so every checked client's streams are wrapped too, as a pass-through: only fetch_url sets the
-# deadline. With none set the wrapper passes through.
+# sets an absolute monotonic instant here; every stream an endpoint client opens clamps each read, write, TLS handshake
+# and connect to what remains of it. Every endpoint client and every address-checked client is wrapped (the
+# address-checking backends subclass the deadline backend; the rest take it in ``get_client``, #1902), but only
+# fetch_url (``_DEADLINE_ENDPOINTS``) sets the deadline. With none set the wrapper passes through.
 # Design and its three adversarial passes: docs/plans/http_deadline_1715.md.
 
 _REQUEST_DEADLINE: ContextVar[float | None] = ContextVar("maxim_http_request_deadline", default=None)
@@ -682,17 +685,67 @@ def _spent() -> bool:
     return remaining is not None and remaining <= 0.001
 
 
+# ─────────────────────────── Abandoned calls (#1902) ────────────────────
+#
+# A caller that abandons a call sets the cancel event it bound (``utils/cancellation.py``: ``LLMWorker`` binds one for
+# every call, the router for every call it may abandon at a stop). Its backend checks the event only BETWEEN steps, so
+# a call blocked in one long socket read (a leader still generating a non-streamed reply) kept its thread, its
+# connection and the router's ``_inference_lock`` until the reply came, past a bounded stop. Under a bound cancel event
+# a read therefore waits in slices of ``_CANCEL_POLL_S`` and raises ``_CancelledRead`` once the event is set: the call
+# unwinds, and httpx closes the connection, so the leader sees the client leave. Without one, a read is unchanged.
+# Writes are NOT sliced: httpcore's sync ``write`` loses the bytes it already sent when a timeout lands mid-buffer, so
+# a retried slice would corrupt the request. A request body is small, so a blocked write is the documented residual.
+
+_CANCEL_POLL_S = 0.25
+
+
+class _CallCancelled:
+    """Marks an httpcore timeout raised because the call's caller abandoned it (its cancel event was set, #1902), not
+    because a phase timeout or the whole-request deadline ran out. ``_classify_httpx_error`` reads it as the cause."""
+
+
+class _CancelledRead(_CallCancelled, httpcore.ReadTimeout):
+    pass
+
+
+_CANCELLED_FIX_HINT = "The call was abandoned by its caller (a stop or its own timeout) while it waited for the reply"
+
+
+def _read_unless_cancelled(read: Callable[[float | None], bytes], timeout: float | None) -> bytes:
+    """``read(timeout)``, unless a cancel event is bound: then in slices of at most ``_CANCEL_POLL_S`` that together
+    keep ``timeout``, raising ``_CancelledRead`` once the event is set. A slice that times out lost nothing: a socket
+    ``recv`` either returns bytes or raises, and an SSL socket keeps the partial record it buffered."""
+    event = current_cancel_event()
+    if event is None:
+        return read(timeout)
+    end = None if timeout is None else time.monotonic() + timeout
+    while True:
+        if event.is_set():
+            raise _CancelledRead("the call was abandoned by its caller")
+        left = None if end is None else end - time.monotonic()
+        if left is not None and left <= 0:  # never a zero socket timeout: that is non-blocking mode, a ReadError
+            raise httpcore.ReadTimeout("timed out")
+        last = left is not None and left <= _CANCEL_POLL_S
+        try:
+            return read(left if last else _CANCEL_POLL_S)
+        except httpcore.ReadTimeout:
+            if last:
+                raise  # the read's own timeout ran out: the caller's timeout, unchanged
+
+
 class _DeadlineStream(httpcore.NetworkStream):
-    """A network stream whose every read, write and TLS handshake is bounded by the request's deadline."""
+    """A network stream whose every read, write and TLS handshake is bounded by the request's deadline, and whose reads
+    end when the caller abandons the call (#1902)."""
 
     def __init__(self, inner: httpcore.NetworkStream) -> None:
         self._inner = inner
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         try:
-            return self._inner.read(max_bytes, _clamped(timeout, _DeadlineReadExceeded))
+            bounded = _clamped(timeout, _DeadlineReadExceeded)
+            return _read_unless_cancelled(lambda t: self._inner.read(max_bytes, t), bounded)
         except httpcore.ReadTimeout as e:
-            if _spent() and not isinstance(e, _DeadlineExceeded):
+            if _spent() and not isinstance(e, (_DeadlineExceeded, _CallCancelled)):
                 raise _DeadlineReadExceeded("the whole request passed its deadline") from e
             raise
 
@@ -1097,7 +1150,9 @@ _DEADLINE_ENDPOINTS = frozenset(
         *_EXTERNAL_STRICT_ENDPOINTS.values(),
     }
 )
-"""The endpoints ``fetch_url`` uses: their clients take the deadline backend on every transport (#1715)."""
+"""The endpoints ``fetch_url`` uses, the only ones whose requests carry a whole-request deadline (#1715). Every
+endpoint's client takes the deadline backend (``_EndpointRegistry.get_client``, #1902); without a deadline it passes
+through."""
 
 _external_registered = False
 _external_lock = threading.Lock()
@@ -1297,6 +1352,10 @@ def _loggable_url(url: str) -> str:
 
 
 def _classify_httpx_error(endpoint: str, exc: BaseException) -> HTTPError:
+    if isinstance(exc, httpx.TimeoutException) and isinstance(exc.__cause__, _CallCancelled):
+        # A timeout in type only (the caller's own abandon, #1902): the router records no provider failure for a
+        # cancelled call, so the server is not cooled down for it.
+        return HTTPTimeout(endpoint, fix_hint=_CANCELLED_FIX_HINT)
     if isinstance(exc, httpx.TimeoutException) and isinstance(exc.__cause__, _DeadlineExceeded):
         if isinstance(exc.__cause__, _DeadlinePoolExceeded):
             # Local contention, not a slow server: count it as pool exhaustion (#1715 delta review). The PoolTimeout

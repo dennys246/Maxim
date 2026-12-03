@@ -1083,7 +1083,7 @@ class LLMRouter:
         (``utils.cancellation.mark_abandons_on_stop``: ``LLMWorker``, whose stop event is registered with the process
         stop request) runs inline. Anyone else's call runs on a helper thread the caller polls; an exception in that
         wait (a Ctrl+C) cancels the orphan too. The orphan keeps ``_inference_lock`` until its backend call reaches
-        its next cancel checkpoint or ends, so a blocking non-streaming read still holds it.
+        its next cancel checkpoint or ends; a read through ``utils/http`` is one (#1902), a backend outside it is not.
         """
         from maxim.utils.cancellation import abandons_on_stop, yield_requested
 

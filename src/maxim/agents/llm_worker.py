@@ -8,6 +8,7 @@ LLM is slow or unavailable.
 from __future__ import annotations
 
 import concurrent.futures
+import itertools
 import json
 import logging
 import os
@@ -102,6 +103,33 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+_call_thread_ids = itertools.count()
+
+
+def _start_call_thread(fn: Any, *args: Any, **kwargs: Any) -> concurrent.futures.Future[Any]:
+    """Run ``fn(*args, **kwargs)`` on a thread of its own and return its Future.
+
+    A daemon thread, never a ``ThreadPoolExecutor`` worker: ``concurrent.futures`` joins every executor worker at
+    interpreter exit, daemon or not, so a call this worker had already abandoned (a stop, its own timeout) and whose
+    backend was still blocked held the process until the backend returned: a robot killed at its 20 s grace (#1902).
+    An abandoned call still unwinds through its cancel event (``utils/http.py`` ends its read); a backend that never
+    checks one (an in-process model) no longer keeps the process alive past its stop. Same shape as the router's
+    abandonable helper (``LLMRouter._complete_text_abandonable``)."""
+    future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+    def _run() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as e:  # re-raised to the waiter by future.result(), as the executor did
+            future.set_exception(e)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=_run, name=f"LLMCall_{next(_call_thread_ids)}", daemon=True).start()
+    return future
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -439,8 +467,11 @@ class LLMWorker:
 
         self._stop_event = threading.Event()
 
-        # Thread pool for timeout-wrapped LLM calls
-        self._llm_executor: concurrent.futures.ThreadPoolExecutor | None = None
+        # Timeout-wrapped LLM calls run on threads of their own (``_start_call_thread``, #1902) while the worker is
+        # started; each in-flight call's cancel event is held so ``stop()`` abandons it at once.
+        self._calls_open = False
+        self._inflight_lock = threading.Lock()
+        self._inflight_cancels: set[threading.Event] = set()
 
         # Metrics
         self._requests_processed = 0
@@ -697,9 +728,7 @@ class LLMWorker:
         # Initialize provider semaphores for concurrency control
         self._init_provider_semaphores()
 
-        # Always create the LLM executor (needed for _call_llm_with_timeout)
-        if self._llm_executor is None:
-            self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="LLMCall")
+        self._calls_open = True  # _call_llm_with_timeout runs calls from here until stop()
 
         # Create internal WorkerPool if none was provided
         if self._owns_pool:
@@ -723,14 +752,13 @@ class LLMWorker:
             self._pool.stop()
         logger.info("LLM worker stopped")
 
-        # Shutdown the LLM executor
-        if self._llm_executor is not None:
-            try:
-                self._llm_executor.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                # Python < 3.9 doesn't have cancel_futures
-                self._llm_executor.shutdown(wait=False)
-            self._llm_executor = None
+        # Abandon every call in flight now, not at its waiter's next 0.5 s poll: its read ends on the cancel event
+        # (utils/http.py), so its thread, its connection and the router's lock do not outlive this stop (#1902).
+        self._calls_open = False
+        with self._inflight_lock:
+            inflight = list(self._inflight_cancels)
+        for cancel_event in inflight:
+            cancel_event.set()
 
     def _call_llm_with_timeout(
         self,
@@ -771,11 +799,7 @@ class LLMWorker:
         )
         from maxim.utils.call_identity import role_scope
 
-        if self._stop_event.is_set():
-            return None
-
-        executor = self._llm_executor
-        if executor is None:
+        if self._stop_event.is_set() or not self._calls_open:
             return None
 
         # Plan 3.5 R4: bind a cancellation Event in the current context
@@ -784,6 +808,8 @@ class LLMWorker:
         # in the worker thread on its next checkpoint check.
         cancel_event = threading.Event()
         cancel_token = set_cancel_event(cancel_event)
+        with self._inflight_lock:
+            self._inflight_cancels.add(cancel_event)
         # #1227: the call's identity is the BOUND one (the boundary's context_scope, re-entered by the pool job from
         # the request's capture, ``_process_request``). Before #1227 this re-bound the contextvar from the request
         # dict, so every AUT planning call reported ``llm_worker``; the dict now names only the code path.
@@ -805,7 +831,7 @@ class LLMWorker:
             # judges a non-streaming call by the time IT was given (a timeout-retry's doubled allowance included).
             if isinstance(request_context, dict):
                 request_context = {**request_context, "allowed_s": timeout_override or self._llm_timeout}
-            future = executor.submit(
+            future = _start_call_thread(
                 ctx.run,
                 self._llm.generate_json,
                 prompt,
@@ -841,17 +867,8 @@ class LLMWorker:
             # unwinds router._inference_lock cleanly via the with-block.
             cancel_event.set()
             future.cancel()
-            # Replace the executor so if the orphaned thread is wedged
-            # before it reaches a checkpoint, future LLM calls still
-            # get a fresh worker thread. The cancellation Event is the
-            # primary unwind mechanism; this is belt-and-suspenders.
-            try:
-                old_executor = self._llm_executor
-                self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="LLMCall")
-                if old_executor is not None:
-                    old_executor.shutdown(wait=False, cancel_futures=True)
-            except Exception as e:
-                logger.error("Failed to replace LLM executor after timeout: %s", e)
+            # Each call has its own thread (#1902), so an orphan wedged before its next checkpoint never queues the
+            # next call behind it; the cancellation Event is what unwinds it.
             return {"_timeout": True, "_timeout_s": self._llm_timeout}
         except concurrent.futures.CancelledError:
             return None
@@ -878,6 +895,8 @@ class LLMWorker:
             # Always restore the prior cancellation binding to avoid
             # leaking this request's Event into any later context.
             reset_cancel_event(cancel_token)
+            with self._inflight_lock:
+                self._inflight_cancels.discard(cancel_event)
             reset_abandons_on_stop(abandons_token)
 
     def _record_usage(

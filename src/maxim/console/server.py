@@ -549,6 +549,49 @@ class _GuardMiddleware:
         await response(scope, receive, send)
 
 
+_SHUTDOWN_DETAIL = "The server is shutting down; this request was not completed. Try again once it is back."
+
+
+class _ShutdownMiddleware:
+    """Answer an HTTP request the server cancels before it responded with a 503, not uvicorn's bare 500 (#1902).
+
+    uvicorn's graceful shutdown cancels every request still open when its wait runs out (an embedder's stop arrives
+    mid-Talk-turn): the handler's await raises ``CancelledError``, which no exception handler sees, and uvicorn logged
+    it as an application error and sent 500. Here the cancel is answered with 503 and the request ends normally; the
+    turn's own thread carries on to the stop, which abandons its LLM call. A request that already started its response
+    is left to uvicorn, and a cancel delivered while sending the 503 still propagates.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def _send(message: dict[str, Any]) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except asyncio.CancelledError:
+            if started:
+                raise
+            task = asyncio.current_task()
+            if task is not None and hasattr(task, "uncancel"):  # 3.11+: this cancel is answered, not pending
+                task.uncancel()
+            logger.info("Answered %s %s with 503: the server is shutting down", scope.get("method"), scope.get("path"))
+            response = JSONResponse(
+                status_code=503, content={"detail": _SHUTDOWN_DETAIL}, headers={"Connection": "close"}
+            )
+            await response(scope, receive, send)
+
+
 # ── live verbs (wrap existing api.py facades) ───────────────────────────────
 
 
@@ -1533,6 +1576,10 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
     finally:
         _talk_lock.release()
 
+    if current_stop() is not None and not result.get("response"):
+        # The process stop abandoned the turn's LLM call (`maxim serve` requests it before uvicorn waits on open
+        # requests): the turn did not time out, the server is going away (#1902).
+        raise HTTPException(status_code=503, detail=_SHUTDOWN_DETAIL)
     timed_out = bool(result.get("timed_out"))
     from maxim.console.handle import nothing_done_text  # the wording's one home (#1743)
 
@@ -2262,6 +2309,7 @@ def build_app(
     _install_pairing(app, pairing_announcer, pairing_ready, sandbox=sandbox, auth_token=auth_token)
     _install_auth_token(app, auth_token)
     app.add_middleware(_GuardMiddleware)
+    app.add_middleware(_ShutdownMiddleware)  # added last = outermost: a cancel anywhere inside is answered
     app.include_router(api)
 
     @app.websocket("/ws")
