@@ -1698,7 +1698,9 @@ class StreamingResponse:
     _owns_client: bool = False
     _stream_ctx: Any | None = None  # keeps httpx stream context alive until close()
 
-    def iter_bytes(self, chunk_size: int = 65536) -> Iterator[bytes]:
+    def iter_bytes(self, chunk_size: int | None = 65536) -> Iterator[bytes]:
+        """Yield the decoded body. ``chunk_size=None`` yields each network read as it arrives; a size re-chunks
+        and holds bytes until that many have arrived (the leader proxy's relay passes None, #1898)."""
         yield from self._raw.iter_bytes(chunk_size=chunk_size)
 
     def iter_lines(self) -> Iterator[str]:

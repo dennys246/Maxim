@@ -146,7 +146,7 @@
     {
       "file": "src/maxim/runtime/leader_proxy.py",
       "qualname": "_ProxyHandler._proxy_request",
-      "lines": 324
+      "lines": 295
     },
     {
       "file": "src/maxim/runtime/substrate_proposal.py",
