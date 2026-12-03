@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 from unittest.mock import Mock
 
 import pytest
@@ -512,6 +512,24 @@ def _reset_maxim_path_caches() -> None:
         yield
     finally:
         _reset_caches()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cost_ledger_per_test() -> Iterator[None]:
+    """Give every test an empty default cost ledger.
+
+    HOME is redirected once per PROCESS, so the default ``CostTrackerConfig().state_path`` is one file the whole
+    session shares, and a tracker persists on its first ``record()`` (``_last_persist_time`` starts at 0). A test that
+    recorded $3 through a default-config tracker left it on disk, and every later ``LLMRouter`` loaded it, judged the
+    budget ``blocked`` and dispatched to no provider: 18 order-dependent failures in a serial full suite, invisible to
+    CI's sharded run. The path is resolved at setup, before the test can override ``MAXIM_DATA_HOME``.
+    """
+    ledger = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / "cost_state.json"
+    ledger.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        ledger.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)
