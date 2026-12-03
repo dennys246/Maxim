@@ -788,7 +788,11 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 15, not 5: a push run's diff-scoped lints read the Actions API and judge the whole range since the last green
+    # push, so the last green one (4b56b557, a one-commit range) took 4.5 min. From 2026-11-30 every push run hit 5
+    # and was cancelled, and each cancel left the push base where it was, so the next range grew. A pull request's
+    # lint takes about 2.5 min. Pinned by tests/unit/test_ci_workflow_shape.py.
+    timeout-minutes: 15
     # On a push to main the diff-scoped lints judge the range since the last push whose job passed
     # (scripts/_lint_git.py::push_base, #1089): they read the Actions runs and each landed commit's merged PR through
     # `gh api`, so the job needs those read scopes and a token. Pinned by tests/unit/test_lint_git_push.py.
