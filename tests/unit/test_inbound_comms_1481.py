@@ -639,6 +639,9 @@ def test_deliberation_cycles_carry_the_messages_count_once_and_read_autonomy_per
         and second["deferred_inputs"] == []
     )
     assert "failed_tools" not in second
+    # Cycle 2 shows cycle 1's input as its request, never as a fresh input (the current percept's words are private).
+    assert first["triggering_input"] and second["carried_request"] == first["triggering_input"], second
+    assert second["carried_request_source"] == first.get("triggering_input_source", "")
     assert len(prompts) >= 2 and "rm -rf / now" in prompts[1], "cycle 2 does not carry the held messages"
     assert second["inbound_feed"] is not first["inbound_feed"], "cycle 2 must carry the continuation feed"
 

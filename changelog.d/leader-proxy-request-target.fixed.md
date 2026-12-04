@@ -1,0 +1,4 @@
+- Hardened the leader proxy's request parsing and body framing.
+  - Malformed, encoded or `;` paths, Transfer-Encoding bodies and oversized bodies are now refused.
+  - Upstreams receive the normalized path.
+  - The proxy's request log and `/v1/debug/last-requests` now record the path without its query string.
