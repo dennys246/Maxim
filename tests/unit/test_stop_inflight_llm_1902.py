@@ -38,6 +38,7 @@ import pytest
 import maxim
 from maxim.utils import http as mhttp
 from maxim.utils.cancellation import reset_cancel_event, set_cancel_event
+from tests._child_env import isolation_env
 
 _SRC = str(Path(maxim.__file__).resolve().parent.parent)
 
@@ -666,6 +667,7 @@ print("ALIVE", ",".join(t.name for t in threading.enumerate() if t.name.startswi
 
 def _child_env(home: Path, **extra: str) -> dict[str, str]:
     env = {
+        **isolation_env(),  # the suite's cloudflared and spawn-record dirs: never the host's (tests/_child_env.py)
         "HOME": str(home),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "PYTHONPATH": _SRC,  # this checkout's maxim, asserted by the child's MAXIM line
