@@ -93,6 +93,14 @@ Read the Security section of the
 - **A `hardware_id:` pin is verified on connect**: an entry that pins one connects only to that robot, and a refused
   connect exits 2 with a fix hint ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1b and PR 1b-ii).
   Nothing writes `hardware_id:` yet.
+- **Choose a robot by name, experimental.** `maxim --device <name>`, or `$MAXIM_DEVICE`, connects exactly one
+  robots.yaml entry or refuses before dialling anything. Once any entry is pinned, a run that would land on an unpinned
+  robot is refused unless you pass `--unpinned`. A pinned reconnect that comes back without its camera or microphone
+  ends the run rather than continuing blind or deaf ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1c).
+- **Stopping mid-reply no longer gets the app killed.** When the app is stopped while Maxim is waiting on a reply,
+  the call is abandoned within about a quarter of a second and the process exits within its deadline, instead of being
+  killed at the host's 20-second grace. A request cut off at shutdown now gets a 503 instead of a bare 500
+  ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
 
 ## Memory
 
@@ -151,7 +159,7 @@ Security:
 - [#1632](https://github.com/dennys246/Maxim/issues/1632): a leader's llama-cpp-server holds its own local key, not the mesh key.
 - [#1729](https://github.com/dennys246/Maxim/issues/1729): a room-mic wake-word turn can run effects without typed confirmation.
 - [#1753](https://github.com/dennys246/Maxim/issues/1753): framing and cloud redaction use two different rules for where a prompt section starts.
-- [#1806](https://github.com/dennys246/Maxim/issues/1806): robot selection, PR 1c onward.
+- [#1806](https://github.com/dennys246/Maxim/issues/1806): the device registry, from PR 1d on (PR 1c, robot selection, ships here).
 - [#1825](https://github.com/dennys246/Maxim/issues/1825): response and whisper config are still read from the launch directory.
 
 ## Upgrading
@@ -182,6 +190,11 @@ Security:
   - `BenchmarkRunner.write_paper` returns `(path, cause)` ([#1680](https://github.com/dennys246/Maxim/issues/1680)).
   - Setting only `MAXIM_ROBOT_NAME` no longer enters the robot runtime, and `--rob`/`--robo` are ambiguous
     abbreviations ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 0).
+  - Once robots.yaml pins any robot, a run that would land on an unpinned one (`--robot`, `$MAXIM_ROBOT_NAME`, or
+    no name) is refused with exit 2; add `--unpinned` to run it anyway. A failed connect of a pinned or `--device`
+    robot ends the run instead of running headless ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1c).
+  - A failed mid-stream read through `maxim.utils.http.stream_post` raises Maxim's typed `HTTPError` subclasses
+    instead of a raw `httpx.HTTPError` ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
   - `safe_agent_name` moved to `maxim.runtime.loop_state`, and `bounded_words` and `RECALLED_WORDS_MAX_CHARS` to
     `maxim.utils.prompt_text` ([#1352](https://github.com/dennys246/Maxim/issues/1352)).
 - **Other changes you may notice:**

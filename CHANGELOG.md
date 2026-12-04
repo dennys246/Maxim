@@ -46,7 +46,9 @@ each marked below with its migration, and more changes break some callers (the l
   (#1227).
 - **Robots:** `robots.yaml` is strict and typed, a broken file stops a robot run instead of running headless, a
   networked entry can no longer ask for this machine's camera, and a `hardware_id:` pin is verified on connect
-  (#1806 PR 0, 1a, 1b, 1b-ii).
+  (#1806 PR 0, 1a, 1b, 1b-ii). `maxim --device <name>` (or `$MAXIM_DEVICE`) connects exactly one robots.yaml entry or
+  refuses, and once any entry is pinned an unpinned robot needs `--unpinned` (#1806 PR 1c, experimental). Stopping
+  the app mid-reply now lets the process exit within its deadline instead of being killed (#1902).
 - **Memory:** sleep no longer deletes a record of what a person said without compressing it first (#1710); the
   embedding file loads with pickle off and saves atomically (#1685, #1531); saved id indexes no longer follow
   `PYTHONHASHSEED` (#1789); `maxim.run(learning=True)` recalls memories into its prompt (#1844).
@@ -72,7 +74,9 @@ each marked below with its migration, and more changes break some callers (the l
   `./llm.json` or `./data/util/llm.json` from the launch directory, and `hardware.load_robots_config` and
   `RobotsConfig.from_yaml` raise `RobotsConfigError` on a broken file (#1806 PR 0); setting only `MAXIM_ROBOT_NAME`
   no longer enters the robot runtime, and `--rob`/`--robo` are ambiguous (#1806 PR 0);
-  `BenchmarkRunner.write_paper` returns `(path, cause)` (#1680).
+  `BenchmarkRunner.write_paper` returns `(path, cause)` (#1680); once robots.yaml pins any robot, a run that would
+  land on an unpinned one is refused unless you pass `--unpinned`, and a failed connect of a pinned or `--device`
+  robot ends the run instead of running headless (#1806 PR 1c).
 
 ### Breaking
 
@@ -442,6 +446,22 @@ each marked below with its migration, and more changes break some callers (the l
   Hippocampus window, each keeping the host default. This is capability until OD-A10's embedded entry point passes a
   non-default.
 
+<!-- changelog.d/1806-pr1c-selection.added.md -->
+- **`maxim --device <name>` connects exactly one robots.yaml entry, or refuses** (#1806 PR 1c, experimental). The
+  name must match an entry exactly (no fallback to the primary). `$MAXIM_DEVICE` does the same when no robot flag is
+  typed; typed flags always beat it, and the startup log says which source chose the robot.
+  - `--device` together with `--robot`/`--robot-name` is refused, whatever the values.
+  - An entry without `hardware_id:` needs `--unpinned` with `--device`/`$MAXIM_DEVICE`, in any robots.yaml. An
+    unpinned entry with no `host:`, `hostname:` or `config.robot_name` is refused even then: it would be dialled at a
+    guessed `<name>.local` that could be a different robot.
+  - A mode switch that re-launches Maxim keeps `--device` and a typed `--unpinned`; a robot named only by
+    `$MAXIM_DEVICE` is re-resolved by the new process from the same environment.
+  - Each refusal exits 2 (`DeviceSelectionRefused`) with a fix hint, before anything is dialled.
+- **A pinned reconnect that comes back without its camera or microphone ends the run** (#1806 PR 1c, owner decision
+  D19): when the reconnect connects but the robot's media comes back without a stream the run had, the run stops its
+  motion and exits 2 (`DeviceMediaUnavailable`) rather than continue blind or deaf. The message names the stream that
+  was lost, so a microphone-only run is no longer told it lost "the camera".
+
 ### Changed
 
 <!-- changelog.d/1227-request-identity-records.changed.md -->
@@ -628,6 +648,29 @@ each marked below with its migration, and more changes break some callers (the l
   wires the body into the executor (pain bridge, campaigns) but never gives talk the embodied prompt, which forbids
   the generic `respond` that talk replies with; `maxim.run(robot=...)` matches `maxim --robot`. The `body=`
   docstring now says so.
+
+<!-- changelog.d/1806-pr1c-legacy.changed.md -->
+- **A robots.yaml that pins any robot now refuses to run an unpinned one by accident** (#1806 PR 1c). Once an entry
+  has `hardware_id:`, a run selected the old way (`--robot`/`--robot-name`, `$MAXIM_ROBOT_NAME`, or no name) that does
+  not land on a pinned entry is refused (exit 2): no matching entry, an unpinned entry, or a name that matches nothing
+  (which used to dial `<name>.local`). Add `--unpinned` to run it anyway. A robots.yaml with no pinned entry behaves
+  exactly as before.
+- **A pinned entry is looked for only at its `host:` or `hostname:`** (#1806 PR 1c): a pinned entry with neither is
+  refused rather than dialled at its daemon name's `.local`, and `maxim doctor` reports it as a failure. The
+  entry-level `hostname:` (the name re-resolved when there is no `host:`) is the address for pinned and unpinned
+  entries alike.
+- **`maxim doctor` no longer probes a guessed address** (#1806 PR 1c): an unpinned Reachy entry with no `host:`,
+  `hostname:` or `config.robot_name` reports `warn: no address`. A legacy run may still connect it through
+  `$MAXIM_ROBOT_NAME` or `reachy_mini.local`, so doctor under-reports in that case, never over-reports.
+- **The robot runtime registers a robot under its robots.yaml entry name**, not the daemon name it was found by
+  (#1806 PR 1c), so the two can differ. An explicit `Maxim(robot_id=...)` still wins. In one process, a
+  `maxim.connect("reachy_mini")` therefore no longer reuses the runtime's controller for an entry named otherwise;
+  it opens a second one.
+- **A failed connect of a robot chosen by `--device`/`$MAXIM_DEVICE`, or of any robot once robots.yaml pins one, ends
+  the run** (exit 2) instead of running headless (#1806 D13′). Only a legacy launch with no pinned entry keeps the
+  headless fallback.
+- **`maxim.connect()` and `maxim.run(robot=...)` say in the log that they are unpinned** (#1806 PR 1c): they read
+  neither robots.yaml nor its pins, as documented; use `maxim --device <name>` for a pinned robot.
 
 ### Removed
 
@@ -1021,6 +1064,15 @@ each marked below with its migration, and more changes break some callers (the l
   gate passed are unchanged. In a loop whose gate alternates (a sim AUT, talk), each flip changes the response-format
   block at the head of the cached prompt prefix, so it costs one prefix cache miss (accepted by the owner,
   2026-11-29); the CLI and `maxim.run` are never offered think-first and keep one prefix per session.
+
+<!-- changelog.d/1902-stop-inflight-llm.fixed.md -->
+- **A stop mid-reply no longer keeps the process alive until the reply arrives** (#1902): `MaximHandle.stop(deadline=)`
+  returned on time, but the LLM call it abandoned stayed blocked reading the leader's reply. Interpreter exit joined
+  that call's thread, so a robot stopped mid-reply was killed at its 20 s grace. An abandoned call now drops its
+  connection within a quarter second (a read through `utils/http` ends on the call's cancel event, on every endpoint
+  client). `LLMWorker` runs each call on a thread that interpreter exit does not join, and its `stop()` cancels every
+  call in flight at once. A console request cut off by the server's shutdown is now answered `503`, not a bare `500`.
+  So is a Talk turn the process stop abandoned.
 
 ## [1.3.4] - 2026-11-22 — "Robot and recall"
 

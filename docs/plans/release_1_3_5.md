@@ -15,7 +15,9 @@ citing it later.
 > - **Line 6:** item 1's measurement (below), item 6 (#1782) and item 7 (#1780; its lanes half is #1781).
 > - **What had merged of the lines that do not gate:** loop slices 6, 7a, 7b and 8 (#1323, the body from 2,140 to
 >   902 lines; #1845 moved the last 34) and `bootstrap.run_loop_stack` for every agent stack (#1840); line 5's B0b
->   fixes #1225, #1227 and #1228, plus #1680 and #1710; and #1806 PR 0, 1a, 1b and 1b-ii.
+>   fixes #1225, #1227 and #1228, plus #1680 and #1710; #1806 PR 0, 1a, 1b, 1b-ii and 1c (#1889, merged
+>   2026-12-04); and #1902's stop fix (#1905, merged 2026-12-04: maxim-pulse's release needs it; owner decision
+>   after two independent reviews).
 >
 > **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729,
 > #1734, #1733 and item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802,
