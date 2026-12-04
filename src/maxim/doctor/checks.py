@@ -852,7 +852,7 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     mode != 0600 / keyring not installed / inline pre-migration."""
     from pathlib import Path
 
-    from maxim.runtime.config_loader import resolve_setting
+    from maxim.runtime.config_loader import printable_setting, resolve_setting
 
     out: list[CheckResult] = []
     for tier in ("large", "medium", "small"):
@@ -901,7 +901,11 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
                     CheckResult(
                         name=f"lanes.{tier}.remote_api_key_ref",
                         status="warn",
-                        message=f"keyring URI {ref} but keyring package not installed",
+                        # printable: a malformed `keyring:<key>` is key material, not a reference
+                        message=(
+                            f"keyring URI {printable_setting(f'lanes.{tier}.remote_api_key_ref', ref)} "
+                            "but keyring package not installed"
+                        ),
                         fix="  pip install keyring",
                     )
                 )

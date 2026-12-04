@@ -491,3 +491,22 @@ def test_a_planted_key_reaches_no_surface(field_path, planting, isolated_config_
 
     surfaces = _every_surface(field_path, capsys, caplog)
     assert _CANARY not in surfaces, f"{planting}: the planted key reached a surface"
+
+
+@pytest.mark.parametrize("keyring_installed", [True, False])
+def test_doctor_key_ref_rows_never_echo_a_malformed_keyring_value(keyring_installed, isolated_config_dir, monkeypatch):
+    """A `keyring:<key>` with one colon is key material, not a reference. Doctor's key-ref health row printed it
+    raw when the keyring package was missing (CI has no keyring; a box with it never reached that branch), so the
+    canary above failed only on CI. Both branches are forced here so either machine checks both."""
+    import sys
+
+    from maxim.doctor import checks
+    from maxim.runtime.config_loader import load_config
+
+    if not keyring_installed:
+        monkeypatch.setitem(sys.modules, "keyring", None)  # import keyring -> ImportError
+    monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", f"keyring:{_CANARY}")
+    reset_config_cache()
+    rows = checks._check_lane_api_key_refs_health(load_config())
+    text = "\n".join(f"{r.message}\n{r.fix or ''}" for r in rows)
+    assert _CANARY not in text
