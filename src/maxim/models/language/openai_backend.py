@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
 from maxim.utils.cancellation import is_cancelled
 from maxim.models.language.config import LLMConfig
-from maxim.models.language.types import LLMResponse, resolved_entry_key
+from maxim.models.language.types import LLMResponse, profile_field, resolved_entry_key
 
 # Fix #6 (R2 review): Plan 2 R2d moved the SSRF check from this module
 # to maxim.utils.net. The alias preserves backward compatibility for
@@ -157,9 +157,12 @@ def _wait_unless_abandoned(seconds: float) -> bool:
 class _OpenAIBackend:
     """OpenAI backend using the official SDK."""
 
-    def __init__(self, cfg: LLMConfig, provider_key: str = "openai") -> None:
+    def __init__(self, cfg: LLMConfig, provider_key: str = "openai", *, requires_base_url: bool = False) -> None:
         self.cfg = cfg
         self._provider_key = provider_key
+        # The router passes its own normalized dispatch type here (LLMRouter._provider_type), so this backend
+        # cannot disagree with the router about whether the provider has a default endpoint to fall back to.
+        self._requires_base_url_by_type = requires_base_url
         self._client: Any | None = None
         self.requires_prompt_formatting = False
         self.supports_model_override = True
@@ -169,6 +172,10 @@ class _OpenAIBackend:
         providers = getattr(self.cfg, "providers", {}) or {}
         raw = providers.get(self._provider_key, {})
         return raw if isinstance(raw, dict) else {}
+
+    def _profile_value(self, name: str) -> str:
+        """The profile's top-level field for the profile's own provider only (types.py::profile_field)."""
+        return profile_field(self.cfg, self._provider_key, name)
 
     def _get_api_key(self) -> str:
         cfg = self._provider_cfg()
@@ -182,17 +189,19 @@ class _OpenAIBackend:
         # Provider entry wins; fall back to the top-level LLMConfig.api_key_env
         # (set from the active profile by load_llm_config) for the default cloud
         # path where the provider entry is synthesized in the router and the
-        # backend's cfg.providers is empty — same fallback shape as model /
-        # prompt_cache. Without this, an OpenAI-compatible profile with a custom
-        # key env (e.g. DeepSeek → DEEPSEEK_API_KEY) silently reads OPENAI_API_KEY.
-        env_key = str(cfg.get("api_key_env") or getattr(self.cfg, "api_key_env", "") or "OPENAI_API_KEY")
+        # backend's cfg.providers is empty (_profile_value). Without this, an
+        # OpenAI-compatible profile with a custom key env (e.g. DeepSeek →
+        # DEEPSEEK_API_KEY) silently reads OPENAI_API_KEY. An explicit entry never
+        # takes the profile's key: with its own endpoint, that would send another
+        # provider's key to it.
+        env_key = str(cfg.get("api_key_env") or self._profile_value("api_key_env") or "OPENAI_API_KEY")
         env_val = str(os.getenv(env_key, "")).strip()
         if env_val:
             return env_val
         # Config-carried key (placement api_key_ref resolved at lane build) —
         # read directly so the build never mutates os.environ (Exec #3).
         # Env-first keeps the CLI > env > config precedence invariant.
-        return str(cfg.get("api_key") or getattr(self.cfg, "api_key", "") or "").strip()
+        return str(cfg.get("api_key") or self._profile_value("api_key") or "").strip()
 
     def _prompt_cache_enabled(self) -> bool:
         """Whether to emit ``openai_cache`` instrumentation for this provider.
@@ -245,19 +254,27 @@ class _OpenAIBackend:
             },
         )
 
+    def _configured_base_url(self) -> str:
+        """The base_url this provider was configured with, before validation ("" when none was set)."""
+        # Provider entry wins; the top-level LLMConfig.base_url (the active profile's) only for the profile's own,
+        # router-synthesized provider (_profile_value), never for an explicit entry.
+        return str(self._provider_cfg().get("base_url") or self._profile_value("base_url") or "").strip()
+
     def _get_base_url(self) -> str | None:
-        cfg = self._provider_cfg()
-        # Provider entry wins; fall back to the top-level LLMConfig.base_url (set
-        # from the active profile) for the default cloud path — see _get_api_key.
-        base_url = cfg.get("base_url") or getattr(self.cfg, "base_url", "")
+        base_url = self._configured_base_url()
         if not base_url:
             return None
-        allow_local = bool(cfg.get("allow_local_endpoints", False))
-        validated = _validate_base_url(str(base_url).strip(), allow_local)
+        allow_local = bool(self._provider_cfg().get("allow_local_endpoints", False))
+        validated = _validate_base_url(base_url, allow_local)
         if not validated:
             warn("Blocked base_url for provider %s (SSRF protection)", self._provider_key)
             return None
         return validated
+
+    def _requires_base_url(self) -> bool:
+        """An OpenAI-compatible provider has no default endpoint to fall back to: the router's normalized dispatch
+        type says so (passed at construction), or, for a backend built outside the router, its key does."""
+        return self._requires_base_url_by_type or self._provider_key in ("openai_compatible", "openai_compat")
 
     def _get_timeout(self) -> float:
         cfg = self._provider_cfg()
@@ -287,7 +304,16 @@ class _OpenAIBackend:
             return None
         try:
             base_url = self._get_base_url()
-            if self._provider_key in ("openai_compatible", "openai_compat") and not base_url:
+            if not base_url and self._configured_base_url():
+                # A blocked endpoint is a refusal. Passing base_url=None would let the SDK fall back to
+                # OPENAI_BASE_URL or api.openai.com and send the prompt to a cloud the operator never configured.
+                # Keyed on the configured URL, never on the provider's name (the router dispatches on its type).
+                warn(
+                    "Provider %s: its base_url was blocked (set allow_local_endpoints on its provider entry if the endpoint is intended); refusing to fall back to the SDK default",
+                    self._provider_key,
+                )
+                return None
+            if not base_url and self._requires_base_url():
                 warn("OpenAI-compatible provider requires a valid base_url")
                 return None
             client_kwargs: dict[str, Any] = {

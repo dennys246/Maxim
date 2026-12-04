@@ -68,6 +68,14 @@ _LIVE_SENSITIVE_HEADERS = [
     "=== Inbound Messages (held until you act on them) ===",
     "=== Tool Result (private) ===",
     "=== Tool Result (secret) ===",
+    # The experience-derived sections (owner decision 2026-12-01), PromptBuilder's and the Acting Coach's.
+    "=== Active Concepts ===",
+    "=== Semantic Knowledge ===",
+    "=== Causal Predictions (learned from experience) ===",
+    "=== Learned Associations (from experience) ===",
+    "=== Available Motor Programs ===",
+    "=== Learned Experience (from your past actions) ===",
+    "=== Predicted Outcomes (from forward models) ===",
 ]
 
 # Source substrings the rules are pinned against (quote-agnostic so a
@@ -88,6 +96,13 @@ _PINNED_SOURCE_LITERALS = [
     "=== Your inner deliberation (private — not speech) ===",
     "=== Your prior reasoning ===",
     "=== Inbound Messages (held until you act on them) ===",
+    "=== What you heard just now ===",
+    "=== The input you just received ===",
+    "=== Active Concepts ===",
+    "=== Semantic Knowledge ===",
+    "=== Causal Predictions (learned from experience) ===",
+    "=== Learned Associations (from experience) ===",
+    "=== Available Motor Programs ===",
 ]
 
 # budgeter.add section names for every rule-matched section. Each must be added header-separate
@@ -106,6 +121,8 @@ _SENSITIVE_SECTION_NAMES = frozenset(
         "working_memory_thoughts",
         "reasoning_carryover",
         "inbound_messages",
+        "heard_now",
+        "input_now",
     }
 )
 
@@ -180,6 +197,18 @@ class TestSectionRulesPinnedToPromptBuilder:
                 f"pinned header literal {literal} no longer in prompt_builder.py — "
                 f"update _SECTION_RULES in cloud_redaction.py and this pin together"
             )
+
+    def test_the_acting_coach_experience_headers_are_rules(self) -> None:
+        from maxim.prompts import acting_coach
+
+        for header in (acting_coach.LEARNED_EXPERIENCE_HEADER, acting_coach.PREDICTED_OUTCOMES_HEADER):
+            assert _rules_match(header), header
+
+    def test_predict_outcome_is_private_like_its_siblings(self) -> None:
+        from maxim.utils.cloud_redaction import TOOL_SENSITIVITY, DataSensitivity
+
+        for tool in ("predict_outcome", "causal_links", "concept_query"):
+            assert TOOL_SENSITIVITY[tool] == DataSensitivity.PRIVATE, tool
 
     def test_reasoning_carryover_header_pinned_in_llm_fallback(self) -> None:
         """The ReasoningCarryover header lives in llm_fallback.py, not
@@ -411,3 +440,15 @@ def test_every_maxim_command_is_classified() -> None:
 
     assert set(MAXIM_COMMAND_SENSITIVITY) == set(MaximCommandTool._ALLOWED)
     assert set(MAXIM_COMMAND_SENSITIVITY) == set(NoOpMaximCommandTool._ALLOWED)  # the stub's own copy (delta round)
+
+
+def test_inspect_aut_is_its_strictest_query_and_every_query_is_classified() -> None:
+    """Wire review: the orchestrator's narrator reads the AUT's memories, causal links, concepts and predicted outcomes
+    through ``inspect_aut``, which was INTERNAL, so strict shipped what the same-named tools redact."""
+    from maxim.simulation.introspection import Observer
+    from maxim.utils.cloud_redaction import INSPECT_AUT_SENSITIVITY, TOOL_SENSITIVITY, _strictest
+
+    assert set(INSPECT_AUT_SENSITIVITY) == set(Observer.ALLOWED_QUERIES)
+    for query, level in INSPECT_AUT_SENSITIVITY.items():
+        assert level == TOOL_SENSITIVITY[query], query  # each query as its same-named tool
+    assert TOOL_SENSITIVITY["inspect_aut"] == _strictest(INSPECT_AUT_SENSITIVITY.values()) == DataSensitivity.PRIVATE

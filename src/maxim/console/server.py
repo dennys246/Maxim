@@ -2661,6 +2661,47 @@ def _serve(app: FastAPI, *, port: int, stop_budget_s: float) -> int:
     return 0
 
 
+_TOKEN_NOT_SHOWN = (
+    "maxim serve → the console token is not printed here: stdout is not a terminal, so this line may be kept in a "
+    "log (on a robot, the journal its daemon serves on the LAN). Get it with `maxim serve --show-token` in a terminal, "
+    "or read ~/.config/maxim/console_token (0600)."
+)
+
+
+def _print_serve_banner(*, port: int, token: str | None, ui_dist: Path | None) -> None:
+    """``maxim serve``'s sign-in banner. The token is printed only to a terminal: a redirected
+    stdout (a log file, launchd, the Reachy app runner, whose stdout is the journal its daemon serves unauthenticated on
+    the LAN) gets the URL without it and where to read it."""
+    if token is not None and not sys.stdout.isatty():
+        print(f"maxim serve → http://127.0.0.1:{port}  (sign in with the console token)", flush=True)
+        print(_TOKEN_NOT_SHOWN, flush=True)
+        return
+    if token is not None and ui_dist is not None:
+        # FRAGMENT, not query: a #token never reaches the server, so it cannot
+        # land in access logs (design A5). The UI reads it, stores it, and
+        # strips it from the address bar; every later visit needs no token.
+        print(f"maxim serve → http://127.0.0.1:{port}/#token={token}", flush=True)
+        print(
+            "maxim serve → open the URL above (the token signs this browser in once; --show-token reprints)",
+            flush=True,
+        )
+        print(
+            "maxim serve → /docs and /openapi.json require the Bearer token (API clients, not browsers)",
+            flush=True,
+        )
+    elif token is not None:
+        # No UI bundle: a #token= URL would land on the static fallback page,
+        # which cannot consume it, and /docs 401s in a browser (review fold) —
+        # hand the operator the working form instead.
+        print(f"maxim serve → http://127.0.0.1:{port}  (no UI bundle; API is Bearer-authenticated)", flush=True)
+        print(
+            f'maxim serve → e.g.  curl -H "Authorization: Bearer {token}" http://127.0.0.1:{port}/api/identity',
+            flush=True,
+        )
+    else:
+        print(f"maxim serve → http://127.0.0.1:{port}  (API docs: /docs · schema: /openapi.json)", flush=True)
+
+
 def run_serve(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="maxim serve",
@@ -2748,32 +2789,11 @@ def run_serve(argv: list[str]) -> int:
     # immediately — the operator's one sign-in handoff, invisible exactly
     # when the console runs unattended. The token stays on STDOUT on
     # purpose (A7): the banner is the deliberate handoff; a logger is not.
+    # And only to a terminal (_print_serve_banner): a redirected stdout gets
+    # where to read it. `--show-token` and device_console_handoff are explicit asks and still return it.
     if ui_dist is not None:
         print(f"maxim serve → serving Console UI from {ui_dist}", flush=True)
-    if token is not None and ui_dist is not None:
-        # FRAGMENT, not query: a #token never reaches the server, so it cannot
-        # land in access logs (design A5). The UI reads it, stores it, and
-        # strips it from the address bar; every later visit needs no token.
-        print(f"maxim serve → http://127.0.0.1:{port}/#token={token}", flush=True)
-        print(
-            "maxim serve → open the URL above (the token signs this browser in once; --show-token reprints)",
-            flush=True,
-        )
-        print(
-            "maxim serve → /docs and /openapi.json require the Bearer token (API clients, not browsers)",
-            flush=True,
-        )
-    elif token is not None:
-        # No UI bundle: a #token= URL would land on the static fallback page,
-        # which cannot consume it, and /docs 401s in a browser (review fold) —
-        # hand the operator the working form instead.
-        print(f"maxim serve → http://127.0.0.1:{port}  (no UI bundle; API is Bearer-authenticated)", flush=True)
-        print(
-            f'maxim serve → e.g.  curl -H "Authorization: Bearer {token}" http://127.0.0.1:{port}/api/identity',
-            flush=True,
-        )
-    else:
-        print(f"maxim serve → http://127.0.0.1:{port}  (API docs: /docs · schema: /openapi.json)", flush=True)
+    _print_serve_banner(port=port, token=token, ui_dist=ui_dist)
     if agent_id != _DEFAULT_HANDLE_AGENT_ID:
         print(f"maxim serve → fronting agent {agent_id!r} (console.agent_id)", flush=True)
     if sandbox_on:

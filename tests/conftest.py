@@ -166,7 +166,7 @@ _EXTRA_SKIP_REASONS: dict[str, tuple[str, ...]] = {
 }
 
 # A requirement whose distribution name is not its import name (``extra_import_names``, ``core_import_names``).
-_DIST_IMPORT_NAMES: dict[str, str] = {"piper_tts": "piper", "pyyaml": "yaml"}
+_DIST_IMPORT_NAMES: dict[str, str] = {"opentelemetry_api": "opentelemetry", "piper_tts": "piper", "pyyaml": "yaml"}
 
 
 @functools.cache
