@@ -13,6 +13,7 @@ from maxim.utils.structured_logging import log_structured
 
 log = logging.getLogger(__name__)
 from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
+from maxim.utils.cancellation import is_cancelled
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.types import LLMResponse, resolved_entry_key
 
@@ -136,6 +137,21 @@ def _address_refusal(exc: BaseException) -> str | None:
             return str(cur)
         cur = cur.__cause__ or cur.__context__
     return None
+
+
+def _wait_unless_abandoned(seconds: float) -> bool:
+    """Sleep ``seconds`` between retries; True when cut short by a process shutdown OR the call's own cancel (its
+    caller abandoned it: a timeout, a worker stop). ``shutdown_wait`` alone woke only on the shutdown, so an abandoned
+    call slept out a gateway backoff of up to 20 s under the router's lock (#1902 delta review)."""
+    end = time.monotonic() + seconds
+    while True:
+        if is_cancelled():
+            return True
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        if shutdown_wait(min(0.25, left)):
+            return True
 
 
 class _OpenAIBackend:
@@ -411,6 +427,10 @@ class _OpenAIBackend:
                 log.warning("OpenAI call aborted: shutdown requested during retry loop [req=%s]", request_id)
                 last_err = last_err or RuntimeError("shutdown requested")
                 break
+            if is_cancelled():  # the caller abandoned it (its timeout, a worker stop): retry for nobody (#1902)
+                log.info("OpenAI call abandoned by its caller during the retry loop [req=%s]", request_id)
+                last_err = last_err or RuntimeError("call abandoned by its caller")
+                break
             try:
                 if stream:
                     return self._stream_response(client, model, messages, temperature, max_tokens, stop, start)
@@ -472,10 +492,9 @@ class _OpenAIBackend:
                         backoff,
                         request_id,
                     )
-                    # shutdown_wait returns early when shutdown fires; the
-                    # next iteration's is_shutdown_requested() check then
-                    # exits the loop cleanly.
-                    if shutdown_wait(backoff):
+                    # The wait returns early when shutdown fires or the call is
+                    # abandoned (#1902); either way the loop exits here.
+                    if _wait_unless_abandoned(backoff):
                         log.warning("OpenAI call aborted during gateway backoff [req=%s]", request_id)
                         break
                     # Don't consume a normal retry for gateway errors
@@ -485,7 +504,7 @@ class _OpenAIBackend:
                     backoff = 0.5 * (attempt + 1)
                     if _is_rate_limit_error(e):
                         backoff = min(backoff * 4, 30.0)
-                    if shutdown_wait(backoff):
+                    if _wait_unless_abandoned(backoff):
                         log.warning(
                             "OpenAI call aborted during rate-limit backoff [req=%s]",
                             request_id,
