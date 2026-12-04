@@ -748,17 +748,18 @@ class LLMWorker:
         """Stop the LLM worker."""
         self._stop_event.set()
 
-        if self._pool is not None and self._owns_pool:
-            self._pool.stop()
-        logger.info("LLM worker stopped")
-
-        # Abandon every call in flight now, not at its waiter's next 0.5 s poll: its read ends on the cancel event
-        # (utils/http.py), so its thread, its connection and the router's lock do not outlive this stop (#1902).
+        # Abandon every call in flight now, before the pool's stop and not at its waiter's next 0.5 s poll: its read
+        # ends on the cancel event (utils/http.py), so its thread, its connection and the router's lock do not
+        # outlive this stop (#1902).
         self._calls_open = False
         with self._inflight_lock:
             inflight = list(self._inflight_cancels)
         for cancel_event in inflight:
             cancel_event.set()
+
+        if self._pool is not None and self._owns_pool:
+            self._pool.stop()
+        logger.info("LLM worker stopped")
 
     def _call_llm_with_timeout(
         self,

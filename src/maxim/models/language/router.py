@@ -1451,6 +1451,13 @@ class LLMRouter:
         )
         try:
             for provider_key in providers:
+                if self._is_cancelled():
+                    # The caller abandoned this call (its timeout, a worker stop, a process stop). Since a cancelled
+                    # read ends at once (#1902), falling through would start the NEXT provider for nobody: a cloud
+                    # call that costs money, or a local model run, under the lock. Not a dispatch failure: no WARN.
+                    self._dispatch_attempts.clear()
+                    logger.info("LLM dispatch stopped: the call was abandoned by its caller")
+                    return "", None, "exhausted", None
                 outcome = self._try_provider(
                     provider_key=provider_key,
                     system=system,

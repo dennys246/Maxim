@@ -585,7 +585,13 @@ class _ShutdownMiddleware:
             task = asyncio.current_task()
             if task is not None and hasattr(task, "uncancel"):  # 3.11+: this cancel is answered, not pending
                 task.uncancel()
-            logger.info("Answered %s %s with 503: the server is shutting down", scope.get("method"), scope.get("path"))
+            stop = current_stop()
+            logger.info(
+                "Answered %s %s with 503: the request was cancelled before it responded (stop: %s)",
+                scope.get("method"),
+                scope.get("path"),
+                stop.reason if stop is not None else "none requested",
+            )
             response = JSONResponse(
                 status_code=503, content={"detail": _SHUTDOWN_DETAIL}, headers={"Connection": "close"}
             )
@@ -1578,7 +1584,8 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
 
     if current_stop() is not None and not result.get("response"):
         # The process stop abandoned the turn's LLM call (`maxim serve` requests it before uvicorn waits on open
-        # requests): the turn did not time out, the server is going away (#1902).
+        # requests): the turn did not time out, the server is going away (#1902). A heuristic: the turn dict carries
+        # no "stopped" flag, so a turn that ended empty for its own reason just as the stop landed also reads as 503.
         raise HTTPException(status_code=503, detail=_SHUTDOWN_DETAIL)
     timed_out = bool(result.get("timed_out"))
     from maxim.console.handle import nothing_done_text  # the wording's one home (#1743)

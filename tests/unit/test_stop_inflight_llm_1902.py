@@ -187,6 +187,199 @@ def test_every_endpoint_client_carries_the_deadline_stream() -> None:
         _drop(name)
 
 
+class _ScriptedServer:
+    """A raw TCP server: each connection that sends a request is counted and handed to ``reply(conn)``."""
+
+    def __init__(self, reply: Any) -> None:
+        self.requests = 0
+        self.seen = threading.Event()
+        self._reply = reply
+        self._stop = threading.Event()
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _one(self, conn: socket.socket) -> None:
+        conn.settimeout(5.0)
+        try:
+            if not conn.recv(65536):
+                return
+            self.requests += 1
+            self.seen.set()
+            self._reply(conn, self._stop)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._sock.close()
+
+
+def _in_cancel_scope(fn: Any) -> tuple[threading.Thread, threading.Event, list[Any]]:
+    event, outcome = threading.Event(), []
+    token = set_cancel_event(event)
+    try:
+        ctx = contextvars.copy_context()
+    finally:
+        reset_cancel_event(token)
+
+    def _run() -> None:
+        try:
+            outcome.append(("ok", fn()))
+        except BaseException as e:  # noqa: BLE001 -- the outcome under test
+            outcome.append(("raised", e))
+
+    return threading.Thread(target=ctx.run, args=(_run,), daemon=True), event, outcome
+
+
+def test_an_abandoned_sdk_call_never_resends_its_request() -> None:
+    """Review W1: the OpenAI SDK retries a timeout. A cancelled read raised one, and every retry re-POSTed the prompt;
+    an abandoned call now dials nothing and writes nothing, so the leader sees ONE request."""
+    openai = pytest.importorskip("openai")
+    server = _ScriptedServer(lambda conn, stop: stop.wait(10.0))
+    http_client = mhttp.address_checked_client("private", timeout=30.0, base_url=None)
+    assert http_client is not None
+    client = openai.OpenAI(base_url=f"http://127.0.0.1:{server.port}/v1", api_key="k", http_client=http_client)
+    t, event, outcome = _in_cancel_scope(
+        lambda: client.chat.completions.create(model="m", messages=[{"role": "user", "content": "hi"}])
+    )
+    try:
+        t.start()
+        assert server.seen.wait(5.0)
+        time.sleep(0.3)
+        event.set()
+        t.join(15.0)
+        assert not t.is_alive()
+        assert outcome and outcome[0][0] == "raised"
+        time.sleep(0.3)
+        assert server.requests == 1, f"the abandoned call reached the server {server.requests} times"
+    finally:
+        event.set()
+        http_client.close()
+        server.close()
+
+
+def test_a_cancel_mid_stream_raises_a_typed_error() -> None:
+    """Review W2: a read error while iterating a stream escaped as a raw httpx error (counted as a backend error
+    outside the typed taxonomy); it is classified like every other failure."""
+
+    def _one_line_then_silence(conn: socket.socket, stop: threading.Event) -> None:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        line = b"data: {}\n\n"
+        conn.sendall(b"%x\r\n%s\r\n" % (len(line), line))
+        stop.wait(10.0)
+
+    server = _ScriptedServer(_one_line_then_silence)
+    name = "_t1902_stream"
+    _register(name, server.port, read_s=30.0)
+    first = threading.Event()
+
+    def _iterate() -> None:
+        with mhttp.stream_post(name, "/chat", json={}) as response:
+            for _line in response.iter_lines():
+                first.set()
+
+    t, event, outcome = _in_cancel_scope(_iterate)
+    try:
+        t.start()
+        assert first.wait(5.0), "no line arrived"
+        event.set()
+        t.join(2.0)
+        assert not t.is_alive()
+        kind, err = outcome[0]
+        assert kind == "raised" and isinstance(err, mhttp.HTTPTimeout), repr(err)
+        assert err.fix_hint == mhttp._CANCELLED_FIX_HINT
+    finally:
+        event.set()
+        _drop(name)
+        server.close()
+
+
+def test_a_cancelled_call_never_falls_through_to_the_next_provider(caplog: pytest.LogCaptureFixture) -> None:
+    """Review W3/SF1: a cancelled read now fails at once, so the dispatch loop went on to the next provider (a billed
+    cloud call, a local model run) for a call nobody waits for. It stops, with no dispatch-exhausted WARN."""
+    import dataclasses
+    import logging
+    from unittest.mock import patch
+
+    from maxim.models.language.config import LLMConfig
+    from maxim.models.language.router import LLMRouter
+
+    cfg = dataclasses.replace(
+        LLMConfig(),
+        enabled=True,
+        providers={
+            "peer": {"type": "maxim_peer", "base_url": "http://127.0.0.1:1/v1", "model": "m"},
+            "cloud": {"type": "maxim_peer", "base_url": "http://127.0.0.1:2/v1", "model": "m"},
+        },
+    )
+    router = LLMRouter(cfg)
+    event = threading.Event()
+    tried: list[str] = []
+
+    def fake_try_provider(*, provider_key: str, **_k: Any) -> tuple[str, None, str]:
+        tried.append(provider_key)
+        event.set()  # the caller abandons the call while the first provider's read is blocked
+        return "", None, "failed"
+
+    token = set_cancel_event(event)
+    try:
+        with caplog.at_level(logging.WARNING):
+            with patch.object(router, "_try_provider", side_effect=fake_try_provider):
+                with patch.object(router, "_candidate_providers", return_value=(["peer", "cloud"], "local_only", {})):
+                    with router._inference_lock:
+                        text, _usage = router._complete_text_locked("", "hi", temperature=0.0, max_tokens=1)
+    finally:
+        reset_cancel_event(token)
+    assert tried == ["peer"], f"the abandoned call went on to {tried[1:]}"
+    assert text == ""
+    assert not [r for r in caplog.records if "dispatch_exhausted" in r.getMessage()]
+
+
+def test_a_call_abandoned_while_it_waited_for_the_lock_is_never_sent() -> None:
+    """Executor review 2: calls no longer queue on a one-worker executor, so a call that timed out while another held
+    ``_inference_lock`` reached the dispatch once the lock freed, a full provider call for nobody. It sends nothing."""
+    import dataclasses
+    from unittest.mock import patch
+
+    from maxim.models.language.config import LLMConfig
+    from maxim.models.language.router import LLMRouter
+
+    cfg = dataclasses.replace(
+        LLMConfig(),
+        enabled=True,
+        providers={"cloud": {"type": "maxim_peer", "base_url": "http://127.0.0.1:2/v1", "model": "m"}},
+    )
+    router = LLMRouter(cfg)
+    tried: list[str] = []
+    event = threading.Event()
+    event.set()  # its caller's timeout fired while it waited for the lock
+    token = set_cancel_event(event)
+    try:
+        with patch.object(
+            router, "_try_provider", side_effect=lambda *, provider_key, **_k: tried.append(provider_key)
+        ):
+            with patch.object(router, "_candidate_providers", return_value=(["cloud"], "local_only", {})):
+                with router._inference_lock:
+                    text, _usage = router._complete_text_locked("", "hi", temperature=0.0, max_tokens=1)
+    finally:
+        reset_cancel_event(token)
+    assert tried == [] and text == ""
+
+
 # ── the worker half (agents/llm_worker.py) ──────────────────────────────────────────────────────────────────────────
 
 
@@ -343,6 +536,16 @@ def test_a_request_cancelled_before_it_responded_is_answered_503() -> None:
     assert raised is None
     assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 503
     assert b"shutting down" in sent[1]["body"]
+
+
+def test_build_app_installs_the_shutdown_answer_outermost() -> None:
+    """Executor review 4: the unit tests call the middleware directly; this pins that the app actually has it."""
+    pytest.importorskip("fastapi")
+    from maxim.console.server import _GuardMiddleware, _ShutdownMiddleware, build_app
+
+    classes = [m.cls for m in build_app(None, auth_token="mxc_" + "t" * 43).user_middleware]
+    assert classes[0] is _ShutdownMiddleware, classes  # Starlette's first user middleware is the outermost
+    assert _GuardMiddleware in classes
 
 
 def test_a_cancel_after_the_response_started_is_left_to_the_server() -> None:

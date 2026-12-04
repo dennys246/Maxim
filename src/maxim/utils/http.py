@@ -708,6 +708,22 @@ class _CancelledRead(_CallCancelled, httpcore.ReadTimeout):
     pass
 
 
+class _CancelledWrite(_CallCancelled, httpcore.WriteTimeout):
+    pass
+
+
+class _CancelledConnect(_CallCancelled, httpcore.ConnectTimeout):
+    pass
+
+
+def _refuse_if_cancelled(cancelled: type[Exception]) -> None:
+    """Raise ``cancelled`` when the bound cancel event is already set: an abandoned call dials nothing and sends no
+    byte, whoever retries it (an SDK's own retry loop re-sent the whole POST after each cancelled read, #1902 review)."""
+    event = current_cancel_event()
+    if event is not None and event.is_set():
+        raise cancelled("the call was abandoned by its caller")
+
+
 _CANCELLED_FIX_HINT = "The call was abandoned by its caller (a stop or its own timeout) while it waited for the reply"
 
 
@@ -750,6 +766,7 @@ class _DeadlineStream(httpcore.NetworkStream):
             raise
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        _refuse_if_cancelled(_CancelledWrite)  # checked before a write, never inside one (see the block above)
         try:
             self._inner.write(buffer, _clamped(timeout, _DeadlineWriteExceeded))
         except httpcore.WriteTimeout as e:
@@ -787,6 +804,7 @@ class _DeadlineBackend(httpcore.SyncBackend):
         local_address: str | None = None,
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.NetworkStream:
+        _refuse_if_cancelled(_CancelledConnect)  # an abandoned call opens no connection (#1902)
         bounded = _clamped(timeout, _DeadlineConnectExceeded)
         try:
             stream = super().connect_tcp(host, port, bounded, local_address, socket_options)
@@ -1353,8 +1371,8 @@ def _loggable_url(url: str) -> str:
 
 def _classify_httpx_error(endpoint: str, exc: BaseException) -> HTTPError:
     if isinstance(exc, httpx.TimeoutException) and isinstance(exc.__cause__, _CallCancelled):
-        # A timeout in type only (the caller's own abandon, #1902): the router records no provider failure for a
-        # cancelled call, so the server is not cooled down for it.
+        # A timeout in type only (the caller's own abandon, #1902), named so its logs say so. The router's own
+        # cancel guards (``_is_cancelled``) are what keep a cancelled call from cooling the server down.
         return HTTPTimeout(endpoint, fix_hint=_CANCELLED_FIX_HINT)
     if isinstance(exc, httpx.TimeoutException) and isinstance(exc.__cause__, _DeadlineExceeded):
         if isinstance(exc.__cause__, _DeadlinePoolExceeded):
@@ -1758,7 +1776,10 @@ class StreamingResponse:
     _stream_ctx: Any | None = None  # keeps httpx stream context alive until close()
 
     def iter_bytes(self, chunk_size: int = 65536) -> Iterator[bytes]:
-        yield from self._raw.iter_bytes(chunk_size=chunk_size)
+        try:
+            yield from self._raw.iter_bytes(chunk_size=chunk_size)
+        except httpx.HTTPError as e:  # mid-stream: typed like every other failure here (#1902 review)
+            raise _classify_httpx_error(self.endpoint, e) from e
 
     def iter_lines(self) -> Iterator[str]:
         """Yield decoded lines from the response stream.
@@ -1766,9 +1787,14 @@ class StreamingResponse:
         Used by :mod:`maxim.models.language.maxim_peer_backend` to parse
         server-sent events (``data: ...``) from a streaming chat-completion
         response. Httpx's ``iter_lines`` already strips the trailing
-        newline; we pass-through.
+        newline; we pass-through. A mid-stream httpx failure (a dropped connection, a read the caller abandoned)
+        raises the typed :class:`HTTPError` :func:`_classify_httpx_error` gives it, never a raw httpx error (#1902
+        review: an abandoned stream counted as a backend error outside the typed taxonomy).
         """
-        yield from self._raw.iter_lines()
+        try:
+            yield from self._raw.iter_lines()
+        except httpx.HTTPError as e:
+            raise _classify_httpx_error(self.endpoint, e) from e
 
     def close(self) -> None:
         try:
@@ -1813,8 +1839,8 @@ def stream_post(
 
     Used by :class:`maxim.models.language.maxim_peer_backend._MaximPeerBackend`
     for streaming chat completions. Exactly one HTTP call; partial-stream
-    failures mid-iteration surface as ``httpx.HTTPError`` to the caller
-    which maps them to ``BackendDown``.
+    failures mid-iteration surface as the typed :class:`HTTPError` (the
+    iterators classify them), which the caller maps to a ``BackendError``.
     """
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)

@@ -13,6 +13,7 @@ from maxim.utils.structured_logging import log_structured
 
 log = logging.getLogger(__name__)
 from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
+from maxim.utils.cancellation import is_cancelled
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.types import LLMResponse, resolved_entry_key
 
@@ -410,6 +411,10 @@ class _OpenAIBackend:
             if is_shutdown_requested():
                 log.warning("OpenAI call aborted: shutdown requested during retry loop [req=%s]", request_id)
                 last_err = last_err or RuntimeError("shutdown requested")
+                break
+            if is_cancelled():  # the caller abandoned it (its timeout, a worker stop): retry for nobody (#1902)
+                log.info("OpenAI call abandoned by its caller during the retry loop [req=%s]", request_id)
+                last_err = last_err or RuntimeError("call abandoned by its caller")
                 break
             try:
                 if stream:
