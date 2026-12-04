@@ -28,8 +28,9 @@ citing it later.
 >   #1414 and #1601 are closed, and 10a (#1603) and 10b (#1735) are merged. #1734 and #1733 do not ride: they move
 >   to 1.3.6 (owner decision 2026-12-03). #1753 and 10c ride later, as §Exit allows.
 > - **AvServ hardline.** Checked by hand: #1603 and #1735 are merged. The conformance note
->   (`docs/user/advisor.md` §Conformance) is final and was re-checked on 77880606. AvServ is told by the owner
->   before the release: the release session drafts the note and the owner sends it (owner decision 2026-12-03).
+>   (`docs/user/advisor.md` §Conformance) is final and was re-checked on 77880606. The owner told AvServ on
+>   2026-12-03 that 10a and 10b changed nothing in §18 (the release session drafted the note; owner decision
+>   2026-12-03).
 > - **Line 2.** Checked by hand: the S items #1684, #1685, #1686 and #1768 are closed. The world-clock A-pre plan
 >   passed its review, and its first PRs merged (#1827, #1829).
 > - **Line 6.** Checked by hand. Item 1 ran on the rig on 2026-12-02, recorded as a lower bound (owner). Item 7
