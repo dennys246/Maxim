@@ -27,6 +27,7 @@ from maxim.hardware.config import (
     RobotConfig,
     RobotsConfig,
     check_reachy_media,
+    RobotRequest,
     resolve_robot_connection,
 )
 from maxim.hardware.devices_types import DevicePin
@@ -300,34 +301,41 @@ def test_the_check_returns_a_copy():
 _LOG = logging.getLogger("test_1806_pr1a")
 
 
+def _resolve(media_backend: str):
+    """``(robot_type, config, entry)`` for the registry id ``bot`` with the default daemon name, through PR 1c's request."""
+    request = RobotRequest(typed_name="reachy_mini", typed_source="argument", robot_id="bot")
+    selection, robot_type, config = resolve_robot_connection(request, media_backend, log=_LOG)
+    return robot_type, config, selection.entry
+
+
 def test_the_runs_local_default_is_refused_with_no_robots_yaml(data_home):
     with pytest.raises(InvalidConfigError, match="the run's media_backend"):
-        resolve_robot_connection("bot", "reachy_mini", "local", log=_LOG)
+        _resolve("local")
 
 
 def test_the_runs_local_default_is_allowed_for_an_onboard_entry(data_home):
     (data_home / "robots.yaml").write_text(_entry("config: {connection_mode: localhost_only}"))
-    _type, config, _entry_found = resolve_robot_connection("bot", "reachy_mini", "Local", log=_LOG)
+    _type, config, _entry_found = _resolve("Local")
     assert config["media_backend"] == "local"
 
 
 def test_the_files_media_backend_wins_and_is_not_rechecked_as_the_default(data_home):
     (data_home / "robots.yaml").write_text(_entry("config: {media_backend: no_media}"))
-    _type, config, _ = resolve_robot_connection("bot", "reachy_mini", "local", log=_LOG)
+    _type, config, _ = _resolve("local")
     assert config["media_backend"] == "no_media"
 
 
 def test_a_pinned_entry_reaches_the_connect_with_its_pin(data_home):
     """1b lifted 1a's interim refusal: the resolver hands the entry on, and the registry verifies its pin."""
     (data_home / "robots.yaml").write_text(_entry(f"hardware_id: '{PIN}'\nconfig: {{host: 10.0.0.9}}"))
-    _type, config, entry = resolve_robot_connection("bot", "reachy_mini", "default", log=_LOG)
+    _type, config, entry = _resolve("default")
     assert entry is not None and entry.hardware_id == DevicePin(PIN)
     assert config["host"] == "10.0.0.9" and "expected_identity" not in config
 
 
 def test_an_unpinned_entry_still_connects(data_home):
     (data_home / "robots.yaml").write_text(_entry("hardware_id: unpinned\nconfig: {host: 10.0.0.9}"))
-    _type, config, entry = resolve_robot_connection("bot", "reachy_mini", "default", log=_LOG)
+    _type, config, entry = _resolve("default")
     assert config["host"] == "10.0.0.9" and entry is not None
 
 

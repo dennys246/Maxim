@@ -6,7 +6,7 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1053
+      "lines": 1034
     },
     {
       "file": "src/maxim/cli_parser.py",
@@ -16,7 +16,7 @@
     {
       "file": "src/maxim/console/server.py",
       "qualname": "build_app",
-      "lines": 245
+      "lines": 244
     },
     {
       "file": "src/maxim/decisions/nac.py",
@@ -56,7 +56,7 @@
     {
       "file": "src/maxim/embodied_runtime/selfy.py",
       "qualname": "Maxim.__init__",
-      "lines": 210
+      "lines": 203
     },
     {
       "file": "src/maxim/embodiment/body.py",

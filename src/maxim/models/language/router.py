@@ -1083,7 +1083,7 @@ class LLMRouter:
         (``utils.cancellation.mark_abandons_on_stop``: ``LLMWorker``, whose stop event is registered with the process
         stop request) runs inline. Anyone else's call runs on a helper thread the caller polls; an exception in that
         wait (a Ctrl+C) cancels the orphan too. The orphan keeps ``_inference_lock`` until its backend call reaches
-        its next cancel checkpoint or ends, so a blocking non-streaming read still holds it.
+        its next cancel checkpoint or ends; a read through ``utils/http`` is one (#1902), a backend outside it is not.
         """
         from maxim.utils.cancellation import abandons_on_stop, yield_requested
 
@@ -1451,6 +1451,13 @@ class LLMRouter:
         )
         try:
             for provider_key in providers:
+                if self._is_cancelled():
+                    # The caller abandoned this call (its timeout, a worker stop, a process stop). Since a cancelled
+                    # read ends at once (#1902), falling through would start the NEXT provider for nobody: a cloud
+                    # call that costs money, or a local model run, under the lock. Not a dispatch failure: no WARN.
+                    self._dispatch_attempts.clear()
+                    logger.info("LLM dispatch stopped: the call was abandoned by its caller")
+                    return "", None, "exhausted", None
                 outcome = self._try_provider(
                     provider_key=provider_key,
                     system=system,
@@ -1480,6 +1487,9 @@ class LLMRouter:
                     return "", None, "budget_reject", None
                 # status == "failed" → try next provider
 
+            if self._is_cancelled():  # the last provider's failure was the caller's own abandon: no WARN (#1902)
+                self._dispatch_attempts.clear()
+                return "", None, "exhausted", None
             # All providers failed — emit one aggregated WARN with the
             # full per-attempt breakdown and multi-agent context.
             total_elapsed_ms = (time.monotonic() - dispatch_t0) * 1000
