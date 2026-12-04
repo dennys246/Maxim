@@ -349,6 +349,44 @@ each marked below with its migration, and more changes break some callers (the l
 <!-- changelog.d/redact-text-keeps-frame-markers.security.md -->
 - Cloud redaction no longer rewrites a frame marker. A tool output whose last line ended with a secret key (`token:`, `API_KEY=`) lost its frame's real closer to `[REDACTED_SECRET]`, so the cloud model read the rest of the prompt as framed data; and the frame rule's literal closer was redacted as a path, so every framed cloud dispatch stated a rule naming a marker no frame carries and reported `file_paths` redacted. A secret on the line after its key is still redacted.
 
+<!-- changelog.d/blocked-base-url-fails-closed.security.md -->
+- An OpenAI-protocol provider now sends its prompts only to the endpoint its own configuration names, with its own key.
+  - A configured `base_url` that the endpoint check blocks (for example a loopback server without `allow_local_endpoints`) now builds no client, whatever the provider is called. Only providers keyed `openai_compatible` or `openai_compat` used to refuse; any other provider of an OpenAI type built a client with no base URL, and the OpenAI SDK fell back to `OPENAI_BASE_URL` or api.openai.com with the provider's configured API key.
+  - A provider the router dispatches as `openai_compatible` (by its `type`, its `backend`, or the profile's backend, in any spelling) with no base URL is refused the same way.
+  - An explicit provider entry no longer inherits the active profile's top-level `base_url`, `api_key_env` or `api_key`. An entry with none of its own used to take the profile's, so, for example, a separate `openai` entry beside a DeepSeek profile sent its prompts to DeepSeek. The Anthropic backend follows the same rule for its key, so a Claude fallback behind a DeepSeek primary no longer sends the DeepSeek key to Anthropic. The profile's own provider keeps its endpoint and key. A separate llm.json provider entry that relied on inheriting the profile's key (including a cloud placement's resolved `api_key_ref`) now needs its own `api_key_env` or `api_key`; without one it is refused with a missing-key warning.
+  - `--cloud-fallback` and cloud-profile placement fallbacks now carry their profile's `base_url` (Gemini, Groq, DeepSeek, Mistral, Together, Fireworks and the other OpenAI-compatible cloud profiles), where they used to reach api.openai.com with that provider's key.
+  - With no base URL configured, a provider of type `openai` still uses the SDK's default, which honours `OPENAI_BASE_URL` from the environment.
+
+<!-- changelog.d/lane-key-redaction.security.md -->
+- **A lane API key is no longer written to the log or printed**: `resolve_setting`'s "config
+  override" warning printed a secret setting's value whenever its env layer held the key and config.json held a
+  reference. pymaxim creates that shape itself on every host that uses a key reference:
+  - the router build reads the key file (or keyring entry) named by `lanes.<tier>.remote_api_key_ref` into
+    `MAXIM_LANE_<TIER>_REMOTE_API_KEY`;
+  - `peer.yml`'s key is exported there too.
+
+  Every later resolve, including each `GET /api/diagnose` the Console makes, logged the key. On a device that log is
+  the system journal. Inline key material in a secret field now prints as `<redacted>` everywhere through one rule
+  (`config_loader.printable_setting`): both of `resolve_setting`'s log lines, doctor's rows, `maxim config get` and
+  `config list` (`--json` too).
+  - The errors for a key written inline in config.json, or pasted after `keyring:`, no longer quote it (doctor shows
+    them in the rows `/api/diagnose` returns).
+  - A value counts as a keyring reference only in the `keyring:<service>:<account>` form.
+  - `maxim peer connect` and `peer key set` show only the key's last 4 characters (a key shorter than 12, none). They
+    used to show its first and last 6, and the whole key if it had 13 characters or fewer.
+  - `maxim serve` prints the console token in its startup banner only to a terminal. A redirected stdout (a log, the
+    Reachy app runner's journal) gets where to read it: `maxim serve --show-token`, or
+    `~/.config/maxim/console_token`. `--show-token` and `device_console_handoff` still return it.
+
+  **Rotate the leader key** on any host that ran pymaxim 1.3.4 or earlier with `lanes.<tier>.remote_url` and
+  `remote_api_key_ref` set (the recommended setup), with `peer.yml`, or with a key written inline in config.json:
+  its logs, and doctor output it served, may hold the key. Rotate the console token (`maxim serve --rotate-token`)
+  where `maxim serve` ran with stdout redirected to a log.
+
+<!-- changelog.d/observation-words-redaction.security.md -->
+- Strict cloud redaction now covers the current percept's words. The latest heard speech (up to 200 characters, a bystander's when no wake word was said) and the typed input were shown in `=== Current Observation ===`, which no redaction rule matched, so under `strict` and `standard` they reached a cloud provider while the same classes were redacted from Recent Speech and the exec prompt's RECENT CLI INPUTS. They now render as their own private sections (`=== What you heard just now ===`, `=== The input you just received ===`); the observation keeps what is seen. An input the loop answers still reaches the model as its request, and a deliberation's cycles 2+ now show cycle 1's input as their request (they submit no triggering input, and used to see their task only through the observation).
+- The `predict_outcome` tool's result (the agent's learned predictions of what an action leads to) is now classified private, like the other memory tools' results, so `strict` and `standard` redact it from the follow-up prompt instead of sending it to a cloud provider. So is the simulation orchestrator's `inspect_aut` tool, which answers the same queries about the agent under test (its memories, causal links, concepts and predicted outcomes) and was classified internal, so `strict` sent those answers to a cloud narrator; under `strict` and `standard` a cloud narrator now sees none of that tool's answers (its energy, pain and statistics queries included), and its results are no longer written to logs, only their size. The other prompt sections built from the same learned experience (Active Concepts, Semantic Knowledge, Causal Predictions, Learned Associations, Available Motor Programs, and the Acting Coach's Learned Experience and Predicted Outcomes notes) are classified private too. The loop does not fill them today; they stay redacted if a caller fills them.
+
 ### Added
 
 <!-- changelog.d/1315-item10a-offline-router.added.md -->
@@ -1077,6 +1115,15 @@ each marked below with its migration, and more changes break some callers (the l
   call in flight at once. A console request cut off by the server's shutdown is now answered `503`, not a bare `500`.
   So is a Talk turn the process stop abandoned. A failed mid-stream read through `maxim.utils.http`'s streaming
   responses now raises Maxim's typed `HTTPError` subclasses instead of a raw `httpx.HTTPError`.
+
+<!-- changelog.d/leader-proxy-request-target.fixed.md -->
+- Hardened the leader proxy's request parsing and body framing.
+  - Malformed, encoded or `;` paths, Transfer-Encoding bodies and oversized bodies are now refused.
+  - Upstreams receive the normalized path.
+  - The proxy's request log and `/v1/debug/last-requests` now record the path without its query string.
+
+<!-- changelog.d/otel-api-cap.fixed.md -->
+- **The `console`, `llm-server` and `comms` extras exclude `opentelemetry-api` 1.46.0.** FastAPI 0.165 records its own telemetry through OpenTelemetry, and `opentelemetry-api` 1.46.0 (released 2026-12-04, replaced by 1.46.1 the same day) changed a call FastAPI makes, so on an install that resolved it, every request to the Console, the local LLM server or the Twilio webhooks answered 500. An existing install holding 1.46.0 can run `pip install -U opentelemetry-api`.
 
 ## [1.3.4] - 2026-11-22 — "Robot and recall"
 
