@@ -789,34 +789,24 @@ def _format_doctor_value(value: object) -> str:
 # Secret handling for the "Resolved Config" section. Doctor output is not
 # only the operator's terminal — the console hands it to every caller of
 # ``GET /api/diagnose`` — so a resolved value that IS a credential must
-# never be rendered verbatim. Same marker as
-# ``runtime/decision_log.py::_capture_env_snapshot``.
-_REDACTED = "<redacted>"
-_SECRET_FIELD_SUFFIXES: tuple[str, ...] = ("api_key", "api_key_ref", "token", "secret")
+# never be rendered verbatim. The rule lives in ``config_loader`` (its own
+# resolve_setting log lines apply it too); these names
+# delegate so doctor and the loader can never disagree about what is secret.
+_REDACTED = "<redacted>"  # == config_loader.SECRET_REDACTED (pinned by a test)
 
 
 def _is_secret_field(field_path: str) -> bool:
-    """True when the LAST segment of a dotted field path names a credential.
+    """``config_loader.is_secret_field`` — the one predicate for what names a credential."""
+    from maxim.runtime.config_loader import is_secret_field
 
-    One predicate for the whole doctor module, so a future ``x.y.token``
-    or ``x.secret`` entry in ``_FIELD_TO_ENV`` inherits redaction without
-    anyone remembering to list it here.
-    """
-    leaf = field_path.rsplit(".", 1)[-1]
-    return any(leaf == suffix or leaf.endswith("_" + suffix) for suffix in _SECRET_FIELD_SUFFIXES)
+    return is_secret_field(field_path)
 
 
 def _is_secret_reference(value: object) -> bool:
-    """True when a secret-field value is a REFERENCE — a file path or a
-    ``keyring:<service>:<account>`` URI — rather than the credential itself.
+    """``config_loader.is_secret_reference`` — a file path or keyring URI, safe to print."""
+    from maxim.runtime.config_loader import is_secret_reference
 
-    These are exactly the two shapes ``config_loader._validate_api_key_ref``
-    accepts for config.json. References are safe to print; anything else in
-    a secret field is inline key material (the loader deliberately lets
-    ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see
-    ``config_loader._coerce_for_field``).
-    """
-    return isinstance(value, str) and (value.startswith(("/", "~")) or value.startswith("keyring:"))
+    return is_secret_reference(value)
 
 
 def _render_resolved_value(field_path: str, value: object) -> str:
@@ -826,11 +816,10 @@ def _render_resolved_value(field_path: str, value: object) -> str:
     For secret fields the value prints only when it is a path / keyring
     reference (or unset / empty); an inline key renders as ``<redacted>``.
     """
-    if not _is_secret_field(field_path):
-        return _format_doctor_value(value)
-    if value is None or value == "" or _is_secret_reference(value):
-        return _format_doctor_value(value)
-    return _REDACTED
+    from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+
+    printable = printable_setting(field_path, value)
+    return SECRET_REDACTED if printable is SECRET_REDACTED else _format_doctor_value(printable)
 
 
 def _shadow_fix(field_path: str, env_name: str, env_raw: str) -> str:
