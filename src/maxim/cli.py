@@ -852,7 +852,8 @@ def _requested_run_action(args: Any, raw_argv: Sequence[str] | None, *, sim_path
     """The quick-start gate (#1806 PR 0): whether the operator TYPED a run, so a bare ``maxim`` shows the menu.
 
     It reads only explicit flags: ``--sim``, an explicit ``--mode`` (its parsed value has a default, so the
-    typed form is read from ``raw_argv``), a typed ``--robot-name``/``--robot`` (parsed default ``None``) and
+    typed form is read from ``raw_argv``), a typed ``--robot-name``/``--robot`` or ``--device`` (parsed default
+    ``None``) and
     ``--llm``/``--language-model``. It never reads an environment variable or a default, so ``MAXIM_ROBOT_NAME``
     alone does not start the robot runtime, while ``--robot-name reachy_mini`` (the default name, typed) does.
     The leader / ``MAXIM_LLM_ENABLED`` server path is a separate decision (``_quick_start_route``).
@@ -863,7 +864,8 @@ def _requested_run_action(args: Any, raw_argv: Sequence[str] | None, *, sim_path
     # the MAXIM_LLM_ENABLED env var, so `maxim --llm qwen2.5-14b` silently
     # exited with the quick-start banner instead of entering the main loop.
     has_llm_cli = bool(str(getattr(args, "language_model", "") or "").strip())
-    has_robot = getattr(args, "robot_name", None) is not None
+    # a typed --device names a robot exactly (#1806 PR 1c); $MAXIM_DEVICE alone, like $MAXIM_ROBOT_NAME, does not
+    has_robot = getattr(args, "robot_name", None) is not None or getattr(args, "device", None) is not None
     return sim_path is not None or _explicit_mode_flag(raw_argv) or has_robot or has_llm_cli
 
 
@@ -883,16 +885,68 @@ def _quick_start_route(args: Any, raw_argv: Sequence[str] | None, *, sim_path: o
     return "server" if (is_leader or has_llm) else "menu"
 
 
-def _robot_name_for_log(args: Any) -> str:
-    """The daemon name a robot run will use, for the startup log: never ``None`` (#1806 PR 0).
+def _robot_request_from_args(args: Any) -> Any:
+    """The run's ``hardware/config.py::RobotRequest`` from its TYPED flags (#1806 PR 1c, approach note §3.1).
 
-    It calls ``hardware/config.py::resolve_daemon_name``, the same chain ``embodied_runtime.selfy.Maxim`` dials,
-    and names the source so the log says which.
+    ``--device``, ``--robot``/``--robot-name`` and ``--unpinned`` as parsed; ``$MAXIM_DEVICE`` is read by
+    ``robot_request`` itself, after the typed flags. Built ONCE per invocation and kept on ``args``, so the startup log
+    and the runtime see the same request and an outranked variable is logged once (review A6/W7). Raises
+    ``DeviceSelectionConflict`` for ``--device`` together with a typed ``--robot``/``--robot-name`` (exit 2,
+    ``_run_stopped_on``).
     """
-    from maxim.hardware.config import resolve_daemon_name
+    cached = getattr(args, "_robot_request", None)
+    if cached is not None:
+        return cached
+    from maxim.hardware.config import robot_request
 
-    name, source = resolve_daemon_name(getattr(args, "robot_name", None))
-    return f"{name} ({source})"
+    built = robot_request(
+        device=getattr(args, "device", None),
+        typed_name=getattr(args, "robot_name", None),
+        unpinned=getattr(args, "unpinned", False) is True,
+        log=logging.getLogger("maxim"),
+    )
+    args._robot_request = built
+    return built
+
+
+def _robot_name_for_log(args: Any) -> str:
+    """The robot a run asks for, for the startup log: never ``None``, and it names the source (#1806 PR 0, PR 1c).
+
+    A ``--device``/``$MAXIM_DEVICE`` run names the entry (``entry 'bob' (--device)``); a legacy run the daemon name
+    through ``hardware/config.py::resolve_daemon_name``, the chain ``embodied_runtime.selfy.Maxim`` dials. It builds
+    the run's request, so a conflicting ``--device`` + ``--robot-name`` is refused before anything starts.
+    """
+    return str(_robot_request_from_args(args).describe())
+
+
+def _build_robot_runtime(args: Any, *, mode: str, epochs: int) -> Any:
+    """The robot runtime (``embodied_runtime.selfy.Maxim``) for this run's args (moved out of ``_main_impl``,
+    #1806 PR 1c, the touch rule).
+
+    It hands ``Maxim`` the run's :func:`_robot_request_from_args`, so the selection (``--device``,
+    ``$MAXIM_DEVICE``, the typed name, ``--unpinned``) is applied to the runtime's one read of robots.yaml. A refused
+    selection or connect raises out of here (exit 2). ``sleep`` always records audio.
+    """
+    from maxim.embodied_runtime.selfy import Maxim
+
+    audio_enabled = bool(getattr(args, "audio", True))
+    if mode == "sleep":
+        audio_enabled = True
+
+    return Maxim(
+        robot_request=_robot_request_from_args(args),  # carries the typed name; never both (review A5)
+        home_dir=args.home_dir,
+        timeout=args.timeout,
+        epochs=epochs,
+        verbosity=args.verbosity,
+        mode=mode,
+        audio=audio_enabled,
+        audio_len=float(getattr(args, "audio_len", 5.0) or 5.0),
+        interactive=bool(getattr(args, "interactive", True)),
+        operational_mode=getattr(args, "operational_mode", None),
+        tts=bool(getattr(args, "tts", False)),
+        tts_model=getattr(args, "tts_model", None),
+    )
 
 
 def _validate_operational_grant(args: Any, raw_argv: Sequence[str] | None) -> int | None:
@@ -2818,7 +2872,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
             epochs_value = _normalize_epoch_value(getattr(args, "epochs", 0))
             epochs_label = "unlimited" if epochs_value <= 0 else str(epochs_value)
             logger.info(
-                "Starting Maxim (robot_name=%s, home_dir=%s, timeout=%.1fs, epochs=%s, mode=%s, log=%s)",
+                "Starting Maxim (robot=%s, home_dir=%s, timeout=%.1fs, epochs=%s, mode=%s, log=%s)",
                 _robot_name_for_log(args),
                 args.home_dir,
                 float(args.timeout),
@@ -3114,26 +3168,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
             if mode == "server":
                 return _run_server_mode(logger)
 
-            from maxim.embodied_runtime.selfy import Maxim
-
-            audio_enabled = bool(getattr(args, "audio", True))
-            if mode == "sleep":
-                audio_enabled = True
-
-            maxim = Maxim(
-                robot_name=args.robot_name,
-                home_dir=args.home_dir,
-                timeout=args.timeout,
-                epochs=epochs_value,
-                verbosity=args.verbosity,
-                mode=mode,
-                audio=audio_enabled,
-                audio_len=float(getattr(args, "audio_len", 5.0) or 5.0),
-                interactive=bool(getattr(args, "interactive", True)),
-                operational_mode=getattr(args, "operational_mode", None),
-                tts=bool(getattr(args, "tts", False)),
-                tts_model=getattr(args, "tts_model", None),
-            )
+            maxim = _build_robot_runtime(args, mode=mode, epochs=epochs_value)
 
             if mode == "sleep":
                 logger.info("Maxim sleeping (audio-only).")
