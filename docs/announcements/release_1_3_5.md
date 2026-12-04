@@ -94,13 +94,14 @@ Read the Security section of the
   connect exits 2 with a fix hint ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1b and PR 1b-ii).
   Nothing writes `hardware_id:` yet.
 - **Choose a robot by name, experimental.** `maxim --device <name>`, or `$MAXIM_DEVICE`, connects exactly one
-  robots.yaml entry or refuses before dialling anything. Once any entry is pinned, a run that would land on an unpinned
-  robot is refused unless you pass `--unpinned`. A pinned reconnect that comes back without its camera or microphone
+  robots.yaml entry or refuses before dialling anything; an unpinned entry needs `--unpinned` with it (and since
+  nothing writes `hardware_id:` yet, that is every entry today). Once any entry is pinned, a run selected the old way
+  that would land on an unpinned robot is refused unless you pass `--unpinned`. A pinned reconnect that comes back without its camera or microphone
   ends the run rather than continuing blind or deaf ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1c).
 - **Stopping mid-reply no longer gets the app killed.** When the app is stopped while Maxim is waiting on a reply,
-  the call is abandoned within about a quarter of a second and the process exits within its deadline, instead of being
-  killed at the host's 20-second grace. A request cut off at shutdown now gets a 503 instead of a bare 500
-  ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
+  a call to the leader or a peer drops its connection within about a quarter of a second, and no abandoned call holds
+  the process past its deadline any more, instead of the app being killed at the robot app host's 20-second grace. A
+  Console request cut off at shutdown now gets a 503 instead of a bare 500 ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
 
 ## Memory
 
@@ -191,8 +192,9 @@ Security:
   - Setting only `MAXIM_ROBOT_NAME` no longer enters the robot runtime, and `--rob`/`--robo` are ambiguous
     abbreviations ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 0).
   - Once robots.yaml pins any robot, a run that would land on an unpinned one (`--robot`, `$MAXIM_ROBOT_NAME`, or
-    no name) is refused with exit 2; add `--unpinned` to run it anyway. A failed connect of a pinned or `--device`
-    robot ends the run instead of running headless ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1c).
+    no name) is refused with exit 2; add `--unpinned` to run it anyway. A failed connect of a robot chosen by
+    `--device`/`$MAXIM_DEVICE`, or of any robot once robots.yaml pins one (even with `--unpinned`), ends the run instead
+    of running headless ([#1806](https://github.com/dennys246/Maxim/issues/1806) PR 1c).
   - A failed mid-stream read through `maxim.utils.http.stream_post` raises Maxim's typed `HTTPError` subclasses
     instead of a raw `httpx.HTTPError` ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
   - `safe_agent_name` moved to `maxim.runtime.loop_state`, and `bounded_words` and `RECALLED_WORDS_MAX_CHARS` to

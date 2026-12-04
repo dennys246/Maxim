@@ -47,7 +47,8 @@ each marked below with its migration, and more changes break some callers (the l
 - **Robots:** `robots.yaml` is strict and typed, a broken file stops a robot run instead of running headless, a
   networked entry can no longer ask for this machine's camera, and a `hardware_id:` pin is verified on connect
   (#1806 PR 0, 1a, 1b, 1b-ii). `maxim --device <name>` (or `$MAXIM_DEVICE`) connects exactly one robots.yaml entry or
-  refuses, and once any entry is pinned an unpinned robot needs `--unpinned` (#1806 PR 1c, experimental). Stopping
+  refuses (an unpinned entry needs `--unpinned`), and once any entry is pinned a legacy run on an unpinned robot
+  needs `--unpinned` too (#1806 PR 1c, experimental). Stopping
   the app mid-reply now lets the process exit within its deadline instead of being killed (#1902).
 - **Memory:** sleep no longer deletes a record of what a person said without compressing it first (#1710); the
   embedding file loads with pickle off and saves atomically (#1685, #1531); saved id indexes no longer follow
@@ -75,8 +76,10 @@ each marked below with its migration, and more changes break some callers (the l
   `RobotsConfig.from_yaml` raise `RobotsConfigError` on a broken file (#1806 PR 0); setting only `MAXIM_ROBOT_NAME`
   no longer enters the robot runtime, and `--rob`/`--robo` are ambiguous (#1806 PR 0);
   `BenchmarkRunner.write_paper` returns `(path, cause)` (#1680); once robots.yaml pins any robot, a run that would
-  land on an unpinned one is refused unless you pass `--unpinned`, and a failed connect of a pinned or `--device`
-  robot ends the run instead of running headless (#1806 PR 1c).
+  land on an unpinned one is refused unless you pass `--unpinned`, and a failed connect of a robot chosen by
+  `--device`/`$MAXIM_DEVICE`, or of any robot once robots.yaml pins one (even with `--unpinned`), ends the run instead
+  of running headless (#1806 PR 1c); a failed mid-stream read through `maxim.utils.http.stream_post` raises Maxim's
+  typed `HTTPError` subclasses instead of a raw `httpx.HTTPError` (#1902).
 
 ### Breaking
 
@@ -581,8 +584,8 @@ each marked below with its migration, and more changes break some callers (the l
     apart from Maxim running on the robot; #1806 PR 1b closes it for a pinned entry.
 - **A `hardware_id:` pin is parsed** (#1806 PR 1a) into a typed pin; `hardware_id: unpinned`, or no line, is an
   unpinned entry, as before. #1806 PR 1b verifies it on connect (its own entry below). Nothing writes `hardware_id:`
-  yet. Until #1806 PR 1c's pinned-registry rule, a run whose robot id matches no entry (with no primary) still
-  connects with defaults, unpinned, as before.
+  yet. With no pinned entry, a run whose robot id matches no entry (with no primary) still connects with defaults,
+  unpinned, as before; once an entry is pinned, #1806 PR 1c (below) refuses it.
 - **These checks also hold for a `RobotConfig`/`RobotsConfig` built directly** (the `maxim.hardware` exports), not
   only for a loaded file.
 
@@ -1072,7 +1075,8 @@ each marked below with its migration, and more changes break some callers (the l
   connection within a quarter second (a read through `utils/http` ends on the call's cancel event, on every endpoint
   client). `LLMWorker` runs each call on a thread that interpreter exit does not join, and its `stop()` cancels every
   call in flight at once. A console request cut off by the server's shutdown is now answered `503`, not a bare `500`.
-  So is a Talk turn the process stop abandoned.
+  So is a Talk turn the process stop abandoned. A failed mid-stream read through `maxim.utils.http`'s streaming
+  responses now raises Maxim's typed `HTTPError` subclasses instead of a raw `httpx.HTTPError`.
 
 ## [1.3.4] - 2026-11-22 — "Robot and recall"
 
