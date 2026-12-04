@@ -244,15 +244,48 @@ class PromptBudgeter:
     def _truncated(self, section: PromptSection, remaining: int) -> PromptSection:
         """``section`` with its body cut to fit ``remaining`` tokens, header included. A truncator may cut a frame,
         front or back (Session R, rule 2); a header-separate body stays neutralized whatever the truncator returns,
-        and its header is never offered to the truncator, so it cannot be cut."""
+        and its header is never offered to the truncator, so it cannot be cut. A body cut to nothing (or to a stub that
+        is only whitespace once its partial frames go) stays empty, so ``_fit`` drops the section: neutralizing an
+        empty body yields a mark, and the header would render over it. The truncator is offered the body's share of
+        ``remaining``, but the rendered section is counted whole (header, join and neutralization marks), and a
+        truncator with a floor (a last line, a last turn, a minimum line count) returns more than its budget. When the
+        cut overruns, it is retried once at a budget smaller by the overrun, then the largest budget whose cut fits is
+        bisected for: a section is dropped only when no cut fits, never at one budget between two that keep it, in at
+        most ``floor(log2(remaining)) + 3`` truncator calls (a walk down by the overrun could take one per token). This
+        assumes a truncator's output does not shrink as its budget grows (the budgets whose cut fits run 0..k), which
+        every truncator in prompt_builder.py meets; a truncator that counts internally adds its own counts per call."""
         assert section.truncate_fn is not None
         header_tokens = 0 if section.header is None else self._counter.count_tokens(section.header + "\n")
-        body = section.truncate_fn(section.content, max(0, remaining - header_tokens))
+        budget = max(0, remaining - header_tokens)
+        cut = self._cut(section, budget)
+        if cut.token_count <= remaining or not cut.content or budget == 0:
+            return cut
+        budget = max(0, budget - (cut.token_count - remaining))
+        cut = self._cut(section, budget)
+        if cut.token_count <= remaining or not cut.content or budget == 0:
+            return cut
+        lo, hi, best = 0, budget - 1, cut  # ``budget`` overruns: the largest budget below it whose cut fits
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            tried = self._cut(section, mid)
+            if tried.token_count <= remaining:
+                best, lo = tried, mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def _cut(self, section: PromptSection, budget: int) -> PromptSection:
+        """``section`` with its body cut by its truncator to ``budget`` tokens, partial frames dropped and a
+        header-separate body neutralized (``_truncated``)."""
+        assert section.truncate_fn is not None
+        body = section.truncate_fn(section.content, budget)
         if "TOOL_OUTPUT" in body:
             from maxim.utils.content_safety import drop_unbalanced_frames
 
             body = drop_unbalanced_frames(body)[0]
-        if section.header is not None:
+        if not body.strip():
+            body = ""
+        elif section.header is not None:
             from maxim.utils.content_safety import neutralize_section_body
 
             body = neutralize_section_body(body)

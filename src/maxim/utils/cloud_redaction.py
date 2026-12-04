@@ -54,6 +54,20 @@ MAXIM_COMMAND_SENSITIVITY: dict[str, DataSensitivity] = {
     "label_outcome": DataSensitivity.PRIVATE,
     "update_interests": DataSensitivity.PRIVATE,
 }
+# What each ``inspect_aut`` query's result is: one entry per query ``simulation.introspection.Observer.ALLOWED_QUERIES``
+# admits (pinned by tests/unit/test_cloud_redaction_headers.py), each as its same-named tool. The orchestrator's narrator
+# reads the AUT's memories, causal links, concepts and predicted outcomes through this one tool, so, as with
+# ``maxim_command``, the tool is classified as its STRICTEST query.
+INSPECT_AUT_SENSITIVITY: dict[str, DataSensitivity] = {
+    "memory_recall": DataSensitivity.PRIVATE,
+    "causal_links": DataSensitivity.PRIVATE,
+    "predict_outcome": DataSensitivity.PRIVATE,
+    "concept_query": DataSensitivity.PRIVATE,
+    "temporal_patterns": DataSensitivity.PRIVATE,
+    "pain_history": DataSensitivity.INTERNAL,
+    "energy_status": DataSensitivity.INTERNAL,
+    "system_stats": DataSensitivity.INTERNAL,
+}
 _SENSITIVITY_RANK = (_PUBLIC, _INTERNAL, _PRIVATE, _SECRET)
 
 
@@ -124,7 +138,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "sense_tools": _INTERNAL,
     "focus_interests": _INTERNAL,
     "novelty_track": _INTERNAL,
-    "predict_outcome": _INTERNAL,
+    "predict_outcome": _PRIVATE,  # NAc predicted outcomes: the Causal Predictions class (owner 2026-12-01)
     # embodied and simulated actions and worlds
     "move": _INTERNAL,
     "sense": _INTERNAL,
@@ -138,7 +152,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "set_entity_sensor": _INTERNAL,
     "inject_pain": _INTERNAL,
     "damage_component": _INTERNAL,
-    "inspect_aut": _INTERNAL,
+    "inspect_aut": _strictest(INSPECT_AUT_SENSITIVITY.values()),  # its strictest query (the AUT's memories)
     "observe_actions": _INTERNAL,
     "design_entity": _INTERNAL,
     "browse_components": _INTERNAL,
@@ -253,6 +267,10 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     (re.compile(r"^=== Conversation History ===$"), "conversation_history", DataSensitivity.PRIVATE),
     (re.compile(r"^=== Recent Action Outcomes ===$"), "tool_outputs", DataSensitivity.PRIVATE),
     (re.compile(r"^=== Recent Speech ===$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    # The current percept's words (prompt_builder.HEARD_NOW_HEADER / INPUT_NOW_HEADER): the same classes as the
+    # Recent Speech history and the exec prompt's RECENT CLI INPUTS. Heard speech may be a bystander's.
+    (re.compile(r"^=== What you heard just now ===$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    (re.compile(r"^=== The input you just received ===$"), "cli_inputs", DataSensitivity.PRIVATE),
     # workspace_manifest: legacy static header + the live parameterized
     # headers from build_workspace_manifest_sections (the CWD listing is
     # the same file-listing class as the workspace one).
@@ -272,6 +290,25 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     # gap), + legacy exec_agent prompt marker (still emitted by the
     # standalone-agent path).
     (re.compile(r"^=== Relevant Memories ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    # The experience-derived sections (owner decision 2026-12-01): what the agent learned from its own experience
+    # (concepts, knowledge, causal predictions, associations, motor programs) is the recalls' class. PromptBuilder
+    # renders each by identity (prompt_builder.CONCEPTS_HEADER and its siblings).
+    (re.compile(r"^=== Active Concepts ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    (re.compile(r"^=== Semantic Knowledge ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    (
+        re.compile(r"^=== Causal Predictions \(learned from experience\) ===$"),
+        "memory_contents",
+        DataSensitivity.PRIVATE,
+    ),
+    (re.compile(r"^=== Learned Associations \(from experience\) ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    (re.compile(r"^=== Available Motor Programs ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    # The same class in the Acting Coach (prompts/acting_coach.py::compose_experience_sections).
+    (
+        re.compile(r"^=== Learned Experience \(from your past actions\) ===$"),
+        "memory_contents",
+        DataSensitivity.PRIVATE,
+    ),
+    (re.compile(r"^=== Predicted Outcomes \(from forward models\) ===$"), "memory_contents", DataSensitivity.PRIVATE),
     (
         re.compile(r"^=== What your experience tells you about this situation ===$"),
         "memory_contents",
@@ -330,11 +367,9 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
     f"=== {name} ==="
     for name in (
         "Acting Coach",
-        "Active Concepts",
         "Active Protocols",
         "Additional Tools",
         "Agent States",
-        "Available Motor Programs",
         "Available Tools",
         "BASH SCRIPTING BEST PRACTICES",
         "BATCHED EXPLORATION RESULTS",
@@ -349,7 +384,6 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
         "CORRECT FORMAT EXAMPLE 1",
         "CORRECT FORMAT EXAMPLE 2",
         "CURRENT DATE/TIME (IMPORTANT)",
-        "Causal Predictions (learned from experience)",
         "Correction",
         "Current Observation",
         "DOCKER BEST PRACTICES",
@@ -363,20 +397,16 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
         "Instructions",
         "JAVASCRIPT BEST PRACTICES",
         "JSON BEST PRACTICES",
-        "Learned Associations (from experience)",
-        "Learned Experience (from your past actions)",
         "MARKDOWN & RESEARCH DOCUMENT GUIDELINES",
         "New Instructions",
         "OPERATIONAL STATE",
         "PYTHON BEST PRACTICES",
         "Physical Exploration",
         "Planning Rule",
-        "Predicted Outcomes (from forward models)",
         "RESEARCH DOCUMENT STRUCTURE",
         "Recent Observations",
         "SQL BEST PRACTICES",
         "Scene",
-        "Semantic Knowledge",
         "Substrate associations from prior experience",
         "Tool Parameters",
         "Tool Selection",
