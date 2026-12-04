@@ -130,7 +130,7 @@ def test_the_extras_import_names_come_from_pyproject():
     # (utils/optional_deps.py). Only the mapped names: a shared package (fastapi: comms and console) has one entry there.
     from maxim.utils.optional_deps import EXTRA_FOR_IMPORT
 
-    # ``yaml`` is core (pyyaml), so it has no extra. ``opentelemetry`` is only a version cap on FastAPI's own
+    # ``yaml`` is core (pyyaml), so it has no extra. ``opentelemetry`` is only a version exclusion on FastAPI's own
     # dependency (pyproject's console extra, 2026-12-04): Maxim never imports it, so it has no extra either.
     assert {imp: EXTRA_FOR_IMPORT.get(imp) for imp in _DIST_IMPORT_NAMES.values()} == {
         "opentelemetry": None,
