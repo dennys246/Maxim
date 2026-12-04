@@ -534,7 +534,8 @@ class LLMRouter:
         elif provider_type in ("openai_compatible", "openai_compat"):
             from maxim.models.language.openai_backend import _OpenAIBackend
 
-            backend = _OpenAIBackend(self.cfg, provider_key=provider_key)
+            # the backend refuses with no base_url on THIS type, the one dispatched on (not its raw "type" field)
+            backend = _OpenAIBackend(self.cfg, provider_key=provider_key, requires_base_url=True)
         elif _maybe_dispatch_backend_class(provider_type) is not None:
             # Plan 3 R2.5 / R3 review fix: the
             # ``lane_backends.BACKEND_CLASSES`` dispatch table is now
