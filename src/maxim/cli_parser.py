@@ -621,8 +621,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _add_hardware_args(parser: argparse.ArgumentParser) -> None:
-    """The ``hardware`` argument group: the robot's daemon name (``--robot-name``/``--robot``), connection timeout,
-    vision engine, audio, TTS and ``--comms``."""
+    """The ``hardware`` argument group: the robot's daemon name (``--robot-name``/``--robot``), ``--device`` and
+    ``--unpinned`` (#1806 PR 1c), connection timeout, vision engine, audio, TTS and ``--comms``."""
     hw = parser.add_argument_group("hardware", "Robot and hardware options")
     # ``--robot`` is an explicit alias (#1806 PR 0): before, it worked only as an argparse prefix abbreviation of
     # ``--robot-name``. Defining it makes ``--rob``/``--robo`` ambiguous (an error), which cli-reference.md states.
@@ -636,6 +636,24 @@ def _add_hardware_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Reachy Mini daemon robot_name; alias --robot. Typing it starts the robot runtime "
         "(default: unset, then $MAXIM_ROBOT_NAME, else 'reachy_mini').",
+    )
+    # #1806 PR 1c (approach note §3.1): the strict selection surfaces. ``--device`` beats ``$MAXIM_DEVICE``; given
+    # with --robot/--robot-name it is refused. Both are read by ``hardware/config.py::robot_request``; the re-exec
+    # replays only what was typed (``cli_utils.reexec_with_mode``).
+    hw.add_argument(
+        "--device",
+        dest="device",
+        default=None,
+        metavar="NAME",
+        help="[experimental] Connect only the robots.yaml entry named exactly NAME (refused otherwise; an unpinned "
+        "entry also needs --unpinned). Typing it starts the robot runtime. Env: $MAXIM_DEVICE.",
+    )
+    hw.add_argument(
+        "--unpinned",
+        action="store_true",
+        default=False,
+        help="Allow a robot without an identity check: an unpinned entry named by --device/$MAXIM_DEVICE, or any "
+        "non-pinned robot when robots.yaml pins one.",
     )
     hw.add_argument(
         "--timeout",
