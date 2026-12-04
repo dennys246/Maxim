@@ -1487,6 +1487,9 @@ class LLMRouter:
                     return "", None, "budget_reject", None
                 # status == "failed" → try next provider
 
+            if self._is_cancelled():  # the last provider's failure was the caller's own abandon: no WARN (#1902)
+                self._dispatch_attempts.clear()
+                return "", None, "exhausted", None
             # All providers failed — emit one aggregated WARN with the
             # full per-attempt breakdown and multi-agent context.
             total_elapsed_ms = (time.monotonic() - dispatch_t0) * 1000

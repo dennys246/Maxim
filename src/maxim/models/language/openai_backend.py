@@ -139,6 +139,21 @@ def _address_refusal(exc: BaseException) -> str | None:
     return None
 
 
+def _wait_unless_abandoned(seconds: float) -> bool:
+    """Sleep ``seconds`` between retries; True when cut short by a process shutdown OR the call's own cancel (its
+    caller abandoned it: a timeout, a worker stop). ``shutdown_wait`` alone woke only on the shutdown, so an abandoned
+    call slept out a gateway backoff of up to 20 s under the router's lock (#1902 delta review)."""
+    end = time.monotonic() + seconds
+    while True:
+        if is_cancelled():
+            return True
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        if shutdown_wait(min(0.25, left)):
+            return True
+
+
 class _OpenAIBackend:
     """OpenAI backend using the official SDK."""
 
@@ -477,10 +492,9 @@ class _OpenAIBackend:
                         backoff,
                         request_id,
                     )
-                    # shutdown_wait returns early when shutdown fires; the
-                    # next iteration's is_shutdown_requested() check then
-                    # exits the loop cleanly.
-                    if shutdown_wait(backoff):
+                    # The wait returns early when shutdown fires or the call is
+                    # abandoned (#1902); either way the loop exits here.
+                    if _wait_unless_abandoned(backoff):
                         log.warning("OpenAI call aborted during gateway backoff [req=%s]", request_id)
                         break
                     # Don't consume a normal retry for gateway errors
@@ -490,7 +504,7 @@ class _OpenAIBackend:
                     backoff = 0.5 * (attempt + 1)
                     if _is_rate_limit_error(e):
                         backoff = min(backoff * 4, 30.0)
-                    if shutdown_wait(backoff):
+                    if _wait_unless_abandoned(backoff):
                         log.warning(
                             "OpenAI call aborted during rate-limit backoff [req=%s]",
                             request_id,

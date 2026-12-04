@@ -349,6 +349,59 @@ def test_a_cancelled_call_never_falls_through_to_the_next_provider(caplog: pytes
     assert not [r for r in caplog.records if "dispatch_exhausted" in r.getMessage()]
 
 
+def test_a_cancelled_call_on_its_only_provider_logs_no_dispatch_failure(caplog: pytest.LogCaptureFixture) -> None:
+    """Delta review 1: with one provider (a peer-only setup) the cancel lands on the LAST attempt, after which the loop
+    fell through to the dispatch-exhausted WARN for a call nobody waited on."""
+    import dataclasses
+    import logging
+    from unittest.mock import patch
+
+    from maxim.models.language.config import LLMConfig
+    from maxim.models.language.router import LLMRouter
+
+    cfg = dataclasses.replace(
+        LLMConfig(),
+        enabled=True,
+        providers={"peer": {"type": "maxim_peer", "base_url": "http://127.0.0.1:1/v1", "model": "m"}},
+    )
+    router = LLMRouter(cfg)
+    event = threading.Event()
+
+    def fake_try_provider(*, provider_key: str, **_k: Any) -> tuple[str, None, str]:
+        event.set()
+        return "", None, "failed"
+
+    token = set_cancel_event(event)
+    try:
+        with caplog.at_level(logging.WARNING):
+            with patch.object(router, "_try_provider", side_effect=fake_try_provider):
+                with patch.object(router, "_candidate_providers", return_value=(["peer"], "local_only", {})):
+                    with router._inference_lock:
+                        router._complete_text_locked("", "hi", temperature=0.0, max_tokens=1)
+    finally:
+        reset_cancel_event(token)
+    assert not [r for r in caplog.records if "dispatch_exhausted" in r.getMessage()]
+
+
+def test_an_openai_retry_backoff_wakes_when_the_call_is_abandoned() -> None:
+    """Delta review 2: a gateway backoff (up to 20 s) slept out its time under the router's lock after the caller
+    abandoned the call; it ends on the cancel."""
+    from maxim.models.language.openai_backend import _wait_unless_abandoned
+
+    event = threading.Event()
+    token = set_cancel_event(event)
+    try:
+        threading.Timer(0.3, event.set).start()
+        started = time.monotonic()
+        assert _wait_unless_abandoned(20.0) is True
+        assert time.monotonic() - started < 1.0
+    finally:
+        reset_cancel_event(token)
+    started = time.monotonic()
+    assert _wait_unless_abandoned(0.3) is False  # no cancel bound: the full backoff
+    assert time.monotonic() - started >= 0.3
+
+
 def test_a_call_abandoned_while_it_waited_for_the_lock_is_never_sent() -> None:
     """Executor review 2: calls no longer queue on a one-worker executor, so a call that timed out while another held
     ``_inference_lock`` reached the dispatch once the lock freed, a full provider call for nobody. It sends nothing."""
