@@ -146,7 +146,7 @@
     {
       "file": "src/maxim/runtime/leader_proxy.py",
       "qualname": "_ProxyHandler._proxy_request",
-      "lines": 324
+      "lines": 271
     },
     {
       "file": "src/maxim/runtime/substrate_proposal.py",
@@ -411,6 +411,7 @@
     "slice 8 re-merged onto #1835 (#1743, 2026-11-27): _run_agentic_loop_body 1072 -> 936, the same 136 lines slice 8 moved out on its own base (1078 -> 942).",
     "#1801 (2026-11-25, rule T, no exemption): record_outcome 385 -> 381: its agent_id guard moved to tool_dispatch._require_agent_id, paying for the URL reduction of error at its top and before the NAc summary cut.",
     "#1601 (2026-11-27, rule T, no exemption): _main_impl 1098 -> 1094: its profiles.yml check and the new llm.json routing check moved together to cli._require_valid_model_config, paying for the llm.json check added beside it.",
+    "2026-11-28 (rule T, no exemption): _ProxyHandler._proxy_request tightened 324 -> 271 when its body read, context-admission refusal and upstream-URL build moved to _prepare_forward and _refused_oversize and its header filter to _forwarded_headers, carrying the edit that makes the request target parse once and the upstream URL build from parts.",
     "#1549 (2026-11-28, rule T, no exemption): record_outcome 381 -> 376: the recent-outcome stamp (untrusted_output and the new refused flag) moves into tool_dispatch._append_recent_outcome, and the learning valence's if/elif/else into tool_dispatch._learn_valence, paying for the refused stamp the refusal-chain test reads.",
     "#1262 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1782: the /pause closure cell and its two writes are replaced by the bridge's PauseGate (the dispatch path enforces the pause), and the stall detector reads that gate.",
     "#1262 review fold (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 281 (the mother-scaffold toggles moved to generative_runner._mother_scaffold_for, paying for the turn-top pause hold and the not-sent stop); FixtureDrivenOrchestrator.run 218 -> 186, under the threshold, so its entry is removed (its two identical text-percept branches moved to _text_turn, paying for the per-percept pause hold).",
