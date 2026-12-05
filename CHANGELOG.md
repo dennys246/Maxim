@@ -29,11 +29,11 @@ The gates release: plan approval, the framing of untrusted text and an offline m
 fewer private words reach the logs and the cloud, and every LLM call is now attributed to the agent and role that made
 it, or recorded as `unattributed` when none is bound. It carries no new behavioural claim. Breaking in three places,
 each marked below with its migration, and more changes break some callers (the last bullet before the sections).
-- **Read the Security section first** (#1185, #1519, #1685, #1751, #1752, #1775, #1801, #1806 PR 0). It includes
-  four advisories: [GHSA-vqv5-8452-qvm5](https://github.com/dennys246/Maxim/security/advisories/GHSA-vqv5-8452-qvm5) (strict redaction and the current percept), [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr) (the
+- **Read the Security section first** (#1185, #1519, #1685, #1751, #1752, #1775, #1801, #1806 PR 0). It names
+  four advisories (three in Security, GHSA-6q46 under Fixed): [GHSA-vqv5-8452-qvm5](https://github.com/dennys246/Maxim/security/advisories/GHSA-vqv5-8452-qvm5) (strict redaction and the current percept), [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr) (the
   leader proxy's request target), [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p) (a provider's endpoint and key are its own) and
   [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff) (lane API keys and the console token in logs). **Rotate your leader key** if a peer ran
-  1.3.4 or earlier with a remote lane, and the console token if `maxim serve` ran with its output going to a log.
+  1.3.4 or earlier with a remote lane, and the console token (`maxim serve --rotate-token`) if `maxim serve` ran with its output going to a log.
 - **Breaking:** `AgentConfig(with_bio_stack=True)` refuses `remembers=False` or `learns=False` (#1225); LLM-calling
   components need `role=`, and `run_loop_stack` needs `identity=` (#1227); `MaximAgent(shared_router=)` and
   `ExecAgent(shared_router=)` are required, and `None` now means no LLM (#1228).
@@ -83,7 +83,10 @@ each marked below with its migration, and more changes break some callers (the l
   land on an unpinned one is refused unless you pass `--unpinned`, and a failed connect of a robot chosen by
   `--device`/`$MAXIM_DEVICE`, or of any robot once robots.yaml pins one (even with `--unpinned`), ends the run instead
   of running headless (#1806 PR 1c); a failed mid-stream read through `maxim.utils.http.stream_post` raises Maxim's
-  typed `HTTPError` subclasses instead of a raw `httpx.HTTPError` (#1902).
+  typed `HTTPError` subclasses instead of a raw `httpx.HTTPError` (#1902); an explicit llm.json provider entry no longer
+  inherits the active profile's `base_url`, `api_key_env` or `api_key`, so one that relied on that needs its own key
+  (GHSA-rjg9-f5r9-7x7p); `maxim serve` no longer prints the console token to a redirected stdout (`--show-token`
+  still does).
 
 ### Breaking
 
@@ -383,9 +386,10 @@ each marked below with its migration, and more changes break some callers (the l
     Reachy app runner's journal) gets where to read it: `maxim serve --show-token`, or
     `~/.config/maxim/console_token`. `--show-token` and `device_console_handoff` still return it.
 
-  **Rotate the leader key** on any host that ran pymaxim 1.3.4 or earlier with `lanes.<tier>.remote_url` and
+  **Rotate the leader key** if any host ran pymaxim 1.3.4 or earlier with `lanes.<tier>.remote_url` and
   `remote_api_key_ref` set (the recommended setup), with `peer.yml`, or with a key written inline in config.json:
-  its logs, and doctor output it served, may hold the key. Rotate the console token (`maxim serve --rotate-token`)
+  its logs, and doctor output it served, may hold the key. Rotate it on the
+  leader (`maxim tunnel key rotate`, then restart the leader), then run `maxim peer key set <new key>` on each peer. Rotate the console token (`maxim serve --rotate-token`)
   where `maxim serve` ran with stdout redirected to a log.
 
 <!-- changelog.d/observation-words-redaction.security.md -->
@@ -1128,7 +1132,7 @@ each marked below with its migration, and more changes break some callers (the l
   - The proxy's request log and `/v1/debug/last-requests` now record the path without its query string.
 
 <!-- changelog.d/otel-api-cap.fixed.md -->
-- **The `console`, `llm-server` and `comms` extras exclude `opentelemetry-api` 1.46.0.** FastAPI 0.165 records its own telemetry through OpenTelemetry, and `opentelemetry-api` 1.46.0 (released 2026-12-04, replaced by 1.46.1 the same day) changed a call FastAPI makes, so on an install that resolved it, every request to the Console, the local LLM server or the Twilio webhooks answered 500. An existing install holding 1.46.0 can run `pip install -U opentelemetry-api`.
+- **The `console`, `llm-server` and `comms` extras exclude `opentelemetry-api` 1.46.0.** Recent FastAPI releases (0.165 included) record their own telemetry through OpenTelemetry, and `opentelemetry-api` 1.46.0 (released 2026-12-04, replaced by 1.46.1 the same day) changed a call FastAPI makes, so on an install that resolved it, every request to the Console, the local LLM server or the Twilio webhooks answered 500. An existing install holding 1.46.0 can run `pip install -U opentelemetry-api`.
 
 ## [1.3.4] - 2026-11-22 — "Robot and recall"
 

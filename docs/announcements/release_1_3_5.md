@@ -15,14 +15,16 @@ break on purpose; each is marked in the [CHANGELOG](https://github.com/dennys246
   input, and some learned-experience tool results, still reached a cloud provider.
 - [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr): the leader proxy's handling of the request target and body framing let a client steer the upstream
   request.
-- [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p): a provider whose configured `base_url` was blocked fell back to the OpenAI default endpoint, and an
-  explicit provider entry could inherit another provider's endpoint or key.
-- [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff): the leader API key could be written to logs, a doctor row and `maxim config` output, and the console
+- [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p): a provider whose configured `base_url` was blocked fell back to `OPENAI_BASE_URL` or api.openai.com
+  with its own key, `--cloud-fallback` sent other cloud providers' keys to api.openai.com, and an explicit provider
+  entry could inherit another provider's endpoint or key.
+- [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff): a lane's remote API key (the leader key, in a peer setup) could be written to logs, a doctor row and `maxim config`
+  output, and the console
   token to a log through the `maxim serve` startup banner.
 
-**Rotate your leader key** (on the leader, then `maxim peer key set` on each peer) if a peer ran 1.3.4 or earlier
-with a remote lane. **Rotate the console token** if `maxim serve` ran with its output going to a log file or a system
-journal. On a Reachy Mini, also clear the robot's journal after upgrading.
+**Rotate the key your remote lane uses** if a host ran 1.3.4 or earlier with a remote lane. For the leader key:
+`maxim tunnel key rotate` on the leader and restart it, then `maxim peer key set <new key>` on each peer. **Rotate the console token** (`maxim serve --rotate-token`) if `maxim serve` ran with its output going to a log file or a system
+journal. On a Reachy Mini, also clear the robot's journal after upgrading (the GHSA-rm3x advisory gives the steps).
 
 Read the Security section of the
 [CHANGELOG](https://github.com/dennys246/Maxim/blob/v1.3.5/CHANGELOG.md) first. In short:
@@ -214,6 +216,9 @@ Security:
     instead of a raw `httpx.HTTPError` ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
   - `safe_agent_name` moved to `maxim.runtime.loop_state`, and `bounded_words` and `RECALLED_WORDS_MAX_CHARS` to
     `maxim.utils.prompt_text` ([#1352](https://github.com/dennys246/Maxim/issues/1352)).
+- **An explicit llm.json provider entry no longer inherits the active profile's `base_url`, `api_key_env` or
+  `api_key`**: one that relied on that needs its own key ([GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p)).
+- **`maxim serve` no longer prints the console token when its output is redirected**; use `maxim serve --show-token`.
 - **If FastAPI requests answer 500 after a fresh install:** `opentelemetry-api` 1.46.0 breaks FastAPI 0.165's
   telemetry; 1.3.5's extras exclude it. An existing install holding it can run `pip install -U opentelemetry-api`.
 - **Other changes you may notice:**
