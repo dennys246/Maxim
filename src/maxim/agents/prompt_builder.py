@@ -87,6 +87,15 @@ INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
 # a deliberation continuation's ``carried_request``), which is not a private section.
 HEARD_NOW_HEADER = "=== What you heard just now ==="
 INPUT_NOW_HEADER = "=== The input you just received ==="
+# Data sections no redaction rule matches, rendered by identity too (#1753, owner decision G5(a)): the header is always
+# the section's first line, the frame rule sits under it, and the body is neutralized, so a line break in a stored
+# field (an agent's goal, a protocol, an auto-sense reading) cannot forge a section line.
+USER_REQUEST_HEADER = "=== User Request ==="
+NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
+ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
+OBSERVATION_HEADER = "=== Current Observation ==="
+AGENT_STATES_HEADER = "=== Agent States ==="
+AUTO_SENSE_HEADER = "=== What you perceive right now ==="
 
 
 # Static block injected when sim mode is active. Extracted to a module
@@ -905,13 +914,13 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
 
 
 def build_observation_section(percept: Any) -> str:
-    """Build the current observation section: what is seen. The percept's words are private sections of their own
-    (``heard_now_body``, ``input_now_body``), never this one, which no redaction rule matches."""
-    lines = ["=== Current Observation ==="]
-    if percept.detections:
-        objects = [d.get("label", "?") for d in percept.detections[:5]]
-        lines.append(f"Visible objects: {', '.join(objects)}")
-    return "\n".join(lines) if len(lines) > 1 else ""
+    """The body of ``OBSERVATION_HEADER`` (#1753: the header is passed apart): what is seen, or ''. The percept's
+    words are private sections of their own (``heard_now_body``, ``input_now_body``), never this one, which no
+    redaction rule matches."""
+    if not percept.detections:
+        return ""
+    objects = [d.get("label", "?") for d in percept.detections[:5]]
+    return f"Visible objects: {', '.join(objects)}"
 
 
 def heard_now_body(percept: Any) -> str:
@@ -1138,10 +1147,10 @@ def _outcome_result(outcome: dict[str, Any], result: str) -> str:
 
 
 def _deferred_section(request: Any) -> str:
-    """The inputs a request carries that arrived while the previous planning job was in flight: a follow-up's
-    (#1048) and a re-plan's (#1451), defanged, under one heading; empty when it carries none."""
+    """The body of ``NEW_INSTRUCTIONS_HEADER``: the inputs a request carries that arrived while the previous planning
+    job was in flight, a follow-up's (#1048) and a re-plan's (#1451), defanged; empty when it carries none."""
     held = getattr(request, "deferred_inputs", None) or []
-    return "=== New Instructions ===\n" + "\n".join(_defanged(d) for d in held) if held else ""
+    return "\n".join(_defanged(d) for d in held)
 
 
 def _defanged(text: str) -> str:
@@ -1194,6 +1203,7 @@ class PromptBuilder:
             prompt = self._build_followup_prompt(action_followup_input, tools=set(request.available_tools))
             # Inputs held back while the previous planning request was in flight (#1048) follow the result.
             deferred = _deferred_section(request)
+            deferred = render_headed_section(NEW_INSTRUCTIONS_HEADER, deferred) if deferred.strip() else ""
             correction = build_followup_retry_correction(request)
             inbound = self._inbound_text(request)  # #1481: the follow-up bypasses the budgeter, so it states its rule
             inbound = (
@@ -1371,7 +1381,13 @@ class PromptBuilder:
         )
         # #1451: a re-plan carries every input held behind the answer it set aside. CRITICAL: the operator's words
         # are why the request exists, and they are already marked read.
-        budgeter.add("held_inputs", _deferred_section(request), SectionPriority.CRITICAL, source="data", header=None)
+        budgeter.add(
+            "held_inputs",
+            _deferred_section(request),
+            SectionPriority.CRITICAL,
+            source="data",
+            header=NEW_INSTRUCTIONS_HEADER,
+        )
         self._add_deliberation_transcript_section(budgeter, request.context, response_reserve)
         self._add_working_memory_section(budgeter, request.context)
         self._add_memory_sections(
@@ -1471,10 +1487,10 @@ class PromptBuilder:
         if question_text:
             budgeter.add(
                 "user_request",
-                f'=== User Request ===\n{_request_source_label(request)}"{_defanged(question_text)}"',
+                f'{_request_source_label(request)}"{_defanged(question_text)}"',
                 SectionPriority.MANDATORY,
                 source="data",
-                header=None,
+                header=USER_REQUEST_HEADER,
             )
 
     def _add_critical_sections(
@@ -1924,10 +1940,10 @@ class PromptBuilder:
         if request.protocol_context:
             budgeter.add(
                 "active_protocols",
-                "=== Active Protocols ===\n" + request.protocol_context,
+                request.protocol_context,
                 SectionPriority.IMPORTANT,
                 source="data",
-                header=None,
+                header=ACTIVE_PROTOCOLS_HEADER,
             )
 
         carryover_text = self._reasoning_carryover.get_prompt_body()
@@ -2016,7 +2032,9 @@ class PromptBuilder:
             percept = context.current_percept
             obs_text = build_observation_section(percept)
             if obs_text:
-                budgeter.add("observation", obs_text, SectionPriority.IMPORTANT, source="data", header=None)
+                budgeter.add(
+                    "observation", obs_text, SectionPriority.IMPORTANT, source="data", header=OBSERVATION_HEADER
+                )
             budgeter.add(
                 "heard_now", heard_now_body(percept), SectionPriority.IMPORTANT, source="data", header=HEARD_NOW_HEADER
             )
@@ -2031,14 +2049,18 @@ class PromptBuilder:
             )
 
         if request.agent_states:
-            state_lines = ["=== Agent States ==="]
+            state_lines: list[str] = []  # the body; AGENT_STATES_HEADER is passed apart
             for state in request.agent_states[-5:]:
                 agent_name = state.get("agent", "unknown")
                 agent_state = state.get("state", "unknown")
                 goal = state.get("goal", "")
                 state_lines.append(f"- {agent_name}: {agent_state}" + (f" (goal: {goal})" if goal else ""))
             budgeter.add(
-                "agent_states", "\n".join(state_lines), SectionPriority.NICE_TO_HAVE, source="data", header=None
+                "agent_states",
+                "\n".join(state_lines),
+                SectionPriority.NICE_TO_HAVE,
+                source="data",
+                header=AGENT_STATES_HEADER,
             )
 
         if request.recent_outcomes:
@@ -2085,13 +2107,13 @@ class PromptBuilder:
         if _auto_sense:
             budgeter.add(
                 "auto_sense",
-                f"=== What you perceive right now ===\n{_auto_sense}",
+                _auto_sense,
                 SectionPriority.IMPORTANT,
                 truncatable=True,
                 min_tokens=30,
-                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(2, m // 15)]),
+                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(1, m // 15 - 1)]),
                 source="data",
-                header=None,
+                header=AUTO_SENSE_HEADER,
             )
 
     def _add_deliberation_transcript_section(
@@ -2248,16 +2270,12 @@ class PromptBuilder:
                 )
 
         if context.statistical_context and context.active_pattern_count > 0:
-            stat_lines = [
-                f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
-                context.statistical_context,
-            ]
+            stat_lines = [context.statistical_context]  # the body; its header is passed apart (#1753)
             # A suggestion names a tool call: only ones the agent has (#1042).
             suggestions = [
                 sg for sg in getattr(context, "statistical_suggestions", []) if sg.get("tool_call", "math") in tools
             ]
             if suggestions:
-                stat_lines.append("")
                 stat_lines.append("Recommended analyses (ranked by priority):")
                 for i, s in enumerate(suggestions[:3], 1):
                     stat_lines.append(
@@ -2273,7 +2291,11 @@ class PromptBuilder:
                 stat_lines.append("Use 'internet_search' to research unfamiliar patterns or analysis techniques.")
             # Data (the patterns) with builder lines gated inline above.
             budgeter.add(
-                "statistical_patterns", "\n".join(stat_lines), SectionPriority.NICE_TO_HAVE, source="data", header=None
+                "statistical_patterns",
+                "\n".join(stat_lines),
+                SectionPriority.NICE_TO_HAVE,
+                source="data",
+                header=f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
             )
 
     def _build_followup_prompt(self, followup_input: str, *, tools: set[str] | None = None) -> str:

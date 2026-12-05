@@ -37,7 +37,7 @@ from maxim.utils.cloud_redaction import (
     _ends_section,
     _rule_for,
 )
-from maxim.utils.content_safety import PLAIN_BOUNDARY_LINES, is_section_boundary_line
+from maxim.utils.content_safety import PLAIN_BOUNDARY_LINES, is_prompt_boundary_line
 
 _SRC = Path(prompt_builder_mod.__file__).resolve().parents[1]
 
@@ -223,14 +223,17 @@ class TestSectionRulesPinnedToPromptBuilder:
     def test_every_private_section_is_added_header_separate_and_dynamic(self) -> None:
         """Every rule-matched section passes its header apart (``header=``) as ``source="data"``, so no rewrite of
         its body (truncation, frame cleanup) can cut, move or delete the header, and the body cannot forge one. And
-        it is never cacheable (the system message is not redacted)."""
+        it is never cacheable (the system message is not redacted). Private implies header-separate, not the
+        reverse (#1753 G5): a public data section rendered by identity names a header the filter knows as a
+        boundary, so it ends a private section before it."""
         tree = ast.parse(Path(prompt_builder_mod.__file__).read_text(encoding="utf-8"))
         seen: set[str] = set()
         for name, kws in _add_calls(tree):
             header = kws.get("header")
             given = header is not None and not (isinstance(header, ast.Constant) and header.value is None)
-            if given:
-                assert name in _SENSITIVE_SECTION_NAMES, f"{name!r} is added header-separate but is not pinned here"
+            value = _constant_header(header) if given else None
+            if value is not None:
+                assert _ends_section(value), f"{name!r}: its header {value!r} is no known boundary"
             if name not in _SENSITIVE_SECTION_NAMES:
                 continue
             seen.add(name)
@@ -242,7 +245,6 @@ class TestSectionRulesPinnedToPromptBuilder:
                 f"section {name!r} is redaction-matched but tagged cacheable=True — "
                 f"it would move into the system message where _redact_sections never runs"
             )
-            value = _constant_header(header)
             if value is not None:  # a loop variable (the manifest) is pinned by its own test below
                 assert _rules_match(value), f"{name!r}: its header {value!r} matches no rule"
         assert seen == set(_SENSITIVE_SECTION_NAMES), (
@@ -284,7 +286,7 @@ class TestSectionRulesPinnedToPromptBuilder:
             assert trailer in PLAIN_BOUNDARY_LINES and _ends_section(trailer)
 
     def test_every_boundary_is_neutralized_inside_a_body(self) -> None:
-        """The renderer prefixes every line ``is_section_boundary_line`` accepts; every boundary the filter knows
+        """The renderer prefixes every line ``is_prompt_boundary_line`` accepts; every boundary the filter knows
         must be one of those, or a body could carry it."""
         samples = [*_KNOWN_HEADER_LITERALS, *PLAIN_BOUNDARY_LINES, *_LIVE_SENSITIVE_HEADERS]
         for pattern in (*_KNOWN_HEADER_PATTERNS, *(rule[0] for rule in _SECTION_RULES)):
@@ -292,7 +294,7 @@ class TestSectionRulesPinnedToPromptBuilder:
             # a plain marker's rule must MATCH a plain boundary line (its source may escape parentheses, #1752)
             assert header_shaped or any(pattern.match(line) for line in PLAIN_BOUNDARY_LINES), pattern.pattern
         for line in samples:
-            assert is_section_boundary_line(line), line
+            assert is_prompt_boundary_line(line), line
 
 
 class TestToolSensitivity:

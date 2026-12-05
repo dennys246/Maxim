@@ -146,8 +146,10 @@ class PromptBudgeter:
         body, and every rewrite (frame cleanup, truncation) acts on the body, which is neutralized
         (``content_safety.neutralize_section_body``) so it holds neither a section boundary nor a blank line. The
         header line is therefore always the section's first line. Every private section (the ones
-        ``utils/cloud_redaction.py::_SECTION_RULES`` redact) is added this way. Every data section also loses any
-        ``\x1e`` (the prompt segment delimiter, ``prompt_builder.PROMPT_SEGMENT_DELIMITER``) to a line break.
+        ``utils/cloud_redaction.py::_SECTION_RULES`` redact) is added this way. Every data section also has every
+        line break turned into ``\n`` (``content_safety.normalize_line_breaks``, #1753), so it never carries ``\x1e``
+        (the prompt segment delimiter, ``prompt_builder.PROMPT_SEGMENT_DELIMITER``) or a break one reader honours and
+        another does not.
         """
         if phase_scoped and not cacheable:
             raise ValueError(f"prompt section {name!r}: phase_scoped=True requires cacheable=True")
@@ -164,7 +166,11 @@ class PromptBudgeter:
                 raise ValueError(f"prompt section {name!r}: a header-separate section is source='data'")
             check_section_header(header)
         if source == "data" and content:
-            content = content.replace("\x1e", "\n")  # never the segment delimiter, cacheable or not
+            from maxim.utils.content_safety import normalize_line_breaks
+
+            # Every line break any reader honours becomes "\n" (#1753): the segment delimiter (\x1e) included, so
+            # pairing below and every whole-prompt reader see the same lines. It can only remove frame markers.
+            content = normalize_line_breaks(content)
         if source == "builder" and self._builder_gate is not None and content:
             content = self._builder_gate(content)
         if content and "TOOL_OUTPUT" in content:
