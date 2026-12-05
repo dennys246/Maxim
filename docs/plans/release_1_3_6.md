@@ -31,6 +31,10 @@ for it. What 1.3.6 must carry is the work 1.3.5 deferred under committed excepti
 
 ## Exit
 
+**Target cut: Friday 2026-12-18** (owner decision 2026-12-05, two weeks after 1.3.5). Each session holding an
+exception row says by about 2026-12-11 whether its fix makes that date. A row that will not is renewed in a committed
+owner exception before the bump PR, on purpose and not on the day.
+
 1.3.6 is ready to cut when all of these hold:
 
 1. **The ten exceptions due at this cut are repaid.** For each row of the table below, either the fix has merged and
