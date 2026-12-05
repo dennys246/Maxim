@@ -1,10 +1,19 @@
 # Proxy admission: a queue, a truthful cap, principals and the hold mark (approach note, #1762)
 
-> **Status:** DRAFT v8 2026-11-28: design-pass rounds stopped at divergence; parsing-layer decision with the owner (1.3.5 line 6 item 3, plan [release_1_3_5.md](release_1_3_5.md); D6, D12). No
-> **Disclosure (2026-12-05):** §1 items 6, 9, 10 and 11 are the four request-parsing flaws in [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr). The fix (origin-form targets only, the upstream URL built from its parts, `Transfer-Encoding` refused, a 32 MiB body ceiling) shipped in pymaxim 1.3.5 and the advisory was published with it, so this note is pushed under decision 12(a). The rest of PR 1 (§7) and the admission work are not built yet; read PR 1's input-hardening bullets as already shipped where they match the advisory's Patches list.
-> code yet. This is a GATE (CLAUDE.md "Faster without lowering the bar" (1)), so the owner decisions in §6 are asked
-> together. Read on `origin/main` at `e54bb8b3`. Item 1's measurements (D17's rig window) are not taken, so every
-> claim about the upstream under load is the code's reading, not a number.
+> **Status:** v10 2026-12-05, ready for the owner. Every §6 decision is taken. Decisions 1–5 and 7–13 were taken
+> 2026-11-28. **Decisions 6 and 14 were re-decided 2026-12-05** after v9's review:
+> - **6: a `max_concurrent` of 0 is refused loudly.** `proxy.max_inflight` is the cap key.
+> - **14: (a), keep `http.server`,** with a bounded request-parsing checklist.
+> v9's h11 text rested on a false premise. h11 0.16 accepts absolute-form targets and chunked or TE+CL framing; a
+> probe confirmed it (§6 decision 14). v8 (2026-11-28) stopped the design-pass rounds at divergence (1.3.5 line 6
+> item 3, plan [release_1_3_5.md](release_1_3_5.md); D6, D12). Read on `origin/main` at `e54bb8b3`, re-checked on
+> `bafb8e46`. This is a GATE (CLAUDE.md "Faster without lowering the bar" (1)), so the owner decisions in §6 were
+> asked together. Item 1's measurements (D17's rig window) are not taken, so every claim about the upstream under load
+> is the code's reading, not a number.
+> **Disclosure (2026-12-05):** §1 items 9, 10 and 11, and item 6's fixed body ceiling, are the request-parsing flaws
+> in [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr). The fix shipped
+> in pymaxim 1.3.5 (`leader_proxy.py::_parse_request_target`, `_upstream_url_for`, `_framing_refusal` and
+> `_MAX_REQUEST_BODY_BYTES`), and the advisory was published with it. So this note is pushed under decision 12(a).
 > - **Round 1** (adversarial design pass) returned 1 DO-NOT-BUILD, 8 SHOULD-FIX and 7 NITs. All are folded and
 >   tagged below: [D1], [S1]–[S8], [N].
 > - **Round 2** (three lenses on v2) returned 0 DO-NOT-BUILD. Its findings are folded and tagged by lens: [A]
@@ -78,7 +87,7 @@ Admission today is `runtime/leader_proxy.py::_ProxyHandler._check_admission`. It
    returns 0 there.
 6. **`security`: the proxied path does not
    bound or validate request input as the other routes do**, and an authenticated client can tie up the proxy's
-   capacity with it [S5, S8]. PR 1 fixes it. The detail waits for decision 12.
+   capacity with it [S5, S8]. 1.3.5 shipped a fixed 32 MiB ceiling (GHSA-6q46); the rest is PR 1b.
 7. **Leader-box callers bypass the proxy.** `lane_backends.py::_maybe_auto_spawn_server` routes the leader's own
    client and every reused-server sub-sim to `http://127.0.0.1:8100/v1` directly. No proxy cap, count or hold can
    see them [N]. #1609 records the same gap.
@@ -88,24 +97,25 @@ Admission today is `runtime/leader_proxy.py::_ProxyHandler._check_admission`. It
 9. **`security`: a path spelling can skip
    the context admission check** [delta2]. `_proxy_request` matches the raw `self.path` against
    `_PROXY_INFERENCE_PATHS` and the lane-metrics paths, and forwards that raw path upstream. So the paths the
-   checks see are not normalised the way routing is. It is an existing defect: a skipped safety check. PR 1 fixes it
-   with a regression test, under decision 12's disclosure rule.
+   checks see are not normalised the way routing is. It was an existing defect, a skipped safety check, and it was
+   **fixed in 1.3.5** (`_parse_request_target`: one parsed path for routing, checks and forwarding).
 10. **`security`: a request-target form lets
     the client influence the upstream URL** [delta4]. `_proxy_request` builds the upstream URL by joining strings
     (`f"{self.upstream_url}{self.path}"`). `http.server` does not require the target to start with `/`, and
-    `utils/http.py::raw_proxy_forward_streaming` does no host check. It is an existing defect. PR 1 fixes it with a
-    regression test, under decision 12's disclosure rule (both the disclosure and how the fix ships).
+    `utils/http.py::raw_proxy_forward_streaming` does no host check. It was an existing defect, **fixed in 1.3.5**
+    (origin form only, and `_upstream_url_for` builds the URL from its parts).
 11. **`security`: the request body's framing
     is read from one header only** [delta5]. `_proxy_request` reads `Content-Length` and never checks
     `Transfer-Encoding`, on keep-alive HTTP/1.1 connections (`protocol_version = "HTTP/1.1"`). A request framed any
     other way leaves bytes on the connection that are then read as a further request. That request still passes auth
     on its own headers, so this is not an auth bypass. But behind a front end that shares connections across clients
-    (the tunnel), responses can be matched to the wrong request, and a real chunked client loses its body. It is an
-    existing defect. PR 1 fixes it with a guard test, under decision 12.
+    (the tunnel), responses can be matched to the wrong request, and a real chunked client loses its body. It was an
+    existing defect, **fixed in 1.3.5** (`_framing_refusal`: any `Transfer-Encoding` gets a 411).
 
 **Three request-parsing classes in four rounds** (items 9, 10 and 11, found by the delta rounds on v4, v6 and v7).
 Each round found a new class, so this is divergence under CLAUDE.md's cycle rule, and the design pass on parsing
-has stopped. Whether to keep hand-hardening `http.server` is decision 14.
+has stopped. Decision 14 took (a), keep `http.server`, and it closes the parsing layer with a bounded checklist,
+not further review rounds (§6, §7 PR 1a).
 
 ## 2. The front-gate question: can this ride on existing infrastructure?
 
@@ -231,7 +241,7 @@ internals. So `src/` owns the mark's format and its one reader and writer, and `
 | 6 | The hold mark file | Stale (its holder died), malformed, a future `_format_version`, a symlink, another user's file, a hand edit, two writers at once [S3]. | Opened `O_NOFOLLOW`, must be a regular file owned by our uid and not group or world writable. Anything unreadable or invalid is **held by `<unreadable mark>`**, and all inference is refused with the path and the fix. A stale holder stays held until an operator releases it (decision 4). Created exclusively; cleared only by compare-and-delete (§4e). |
 | 7 | **A missing mark** [S2] | The writer and the proxy resolve different util dirs (a scratch HOME, sudo, a worktree's env), so the writer's mark is never seen and the hold silently does nothing. | Missing means "not held", so the writer cannot trust its own write. It reads the hold back from the proxy (`/v1/debug/status` → `capacity.hold`), and refuses to start its command unless the proxy names its holder. The status also reports `hold.mark_path`, so a mismatch shows where each side looked. |
 | 8 | The holder's name in the mark | Text that reaches every refused client's logs. | `[A-Za-z0-9._:-]{1,64}`, otherwise the mark is invalid (row 6). The body still goes through `url_scrubbed` (#1801). |
-| 9 | Config `proxy.*` | Malformed, negative, 0, a cap above the upstream's slots, an older file whose 0 meant "unlimited" [A]. | `resolve_setting` raises `ConfigurationError` at start (no more "invalid, using 4"). **`max_concurrent`'s 0 is refused from PR 1 on**, the PR that makes the config live [S7]. Refusing a value that used to be valid changes what the key means, so PR 1 carries the config format bump and its migration (§4b, decision 6). `proxy.rate_limit_rpm` and `cloud.max_lanes` keep 0 (unlimited, none); PR 1 splits the shared `{cloud.max_lanes, proxy.max_concurrent, proxy.rate_limit_rpm}` set in `config_loader.py::_coerce_int` and `_range_check_int` [E]. Doctor warns when the cap is above the resolved slots. |
+| 9 | Config `proxy.*` | Malformed, negative, 0, a cap above the upstream's slots, an older file whose 0 meant "unlimited" [A]. | `resolve_setting` raises `ConfigurationError` at start (no more "invalid, using 4"). **`max_concurrent`'s 0 is refused where it is used, from env or config** (decision 6, re-decided 2026-12-05): by `resolve_setting` and at `start_leader_proxy`, never on the load path, so `maxim config unset` and doctor still work (§4b). Today it means unlimited, and an unlimited cap on a one-slot upstream is §1's defect. Refusing a value that used to be valid changes what the key means, so PR 1a carries a meaning-change format bump (§4b). The cap key is the new `proxy.max_inflight` (≥ 1, absent = auto, PR 2). `max_concurrent` caps only when set explicitly; its default 4 never caps. `proxy.rate_limit_rpm` and `cloud.max_lanes` keep 0 (unlimited, none). Doctor warns when the cap is above the resolved slots. |
 | 10 | Env `MAXIM_PROXY_MAX_CONCURRENT` / `_RATE_LIMIT_RPM` | Leaks from a shell or into a test. | It stays the env layer of `resolve_setting`. PR 1 adds a conftest autouse scrub for both, because it changes their read path. |
 | 11 | `Content-Length` / the body | See §1 item 6. | Validated and bounded, and read **before** a slot or a queue place is taken [S5]. The bound is sized from `n_ctx`, not a flat 1 MB, so long-context and vision requests fit [N]. The 413 context check also runs before queueing, so a doomed request never takes a place. |
 | 12 | The upstream's reported state (which spawner owns it, `/props`) | A reused or foreign server has no spawner of ours. A foreign server reports 8 slots it lacks. `llama_cpp.server` has no slots endpoint. | Unknown means **1**. An explicit config value wins. A probe can lower the default but never raise it above config. |
@@ -296,38 +306,52 @@ leaves on its deadline, on a disconnect or on a hold.
   stays bound by `max_queue`.
 - **Substrate routes get their own semaphore of 4**, the old default, so they never take an inference slot.
 
-**(b) A cap that defaults to the upstream's real parallelism.** `proxy.max_concurrent` becomes `int | None`, where
-None means auto, and it is read through `resolve_setting` (fixing §1 item 1). A new resolver,
-`_resolve_upstream_slots`, gives `(slots, source)`:
-- an explicit config value wins (`"config"`);
-- this process's spawner, when it is `llama_cpp.server`, gives 1 (`"spawner:llama_cpp.server"`);
-- anything unknown or reused gives 1 (`"unknown"`).
+**(b) A cap that defaults to the upstream's real parallelism (decision 6, re-decided 2026-12-05).** A new key,
+`proxy.max_inflight` (`int | None`, ≥ 1, None or absent = auto), carries the cap. It is config-only
+(`_CONFIG_ONLY_FIELDS`, decision 9(a)), with no env alias and no scrub. Both keys are read through `resolve_setting`
+(fixing §1 item 1). A new resolver, `_resolve_upstream_slots`, gives `(slots, source)`:
+- an explicit `max_inflight` (`"config"`);
+- else this process's spawner, when it is `llama_cpp.server`, gives 1 (`"spawner:llama_cpp.server"`);
+- else anything unknown or reused gives 1 (`"unknown"`).
 
-It lands **with the queue** (PR 2), never after it, so the queue never fronts a cap of 4 on a one-slot upstream
-[S7].
+**The admitted cap** is those slots, lowered to `max_concurrent` only when `max_concurrent` is set explicitly (it
+appears in `explicit_paths`, or its env var is set). Its default 4 is never a ceiling, so an explicit `max_inflight: 8`
+or a future `--parallel 8` branch is never silently capped by a value nobody chose. Doctor reports the effective cap
+and its source, and warns when it is above the resolved slots. The resolver and `max_inflight` land **with the queue**
+(PR 2), never after it, so the queue never fronts a cap of 4 on a one-slot upstream [S7]. Until PR 2, an explicit
+`max_concurrent: N` gives N and an unset one keeps today's 4.
 
-**What an existing value means** [A]. Today `max_concurrent` 0 means unlimited, from the env (the only layer that
-works) and in config.json (read, but never applied). persistence-config.md's config.json 1.2 rule says a change in
-what a key means bumps the format, and #856's minors are additive only. So the strict path (decision 6(a)) bumps
-`config_loader.py::CONFIG_FORMAT_VERSION` from its current **1.5** to **1.6** in PR 1. The earlier minors were 1.3
-(`allow_remote_update`), 1.4 (`stop_budget_s`) and 1.5 (`llm.offline`) [delta]. A file then resolves like this:
-- **`max_concurrent: 0`, at any version**, is a `ConfigurationError` naming the fix (`maxim config unset
-  proxy.max_concurrent` for auto, or `set … N`). The leader refuses to start rather than silently changing from
-  "unlimited" to 1. The env's `0` is refused the same way. No version key is needed for this row.
-- **`max_concurrent: 4` in a `< 1.2` full dump** must read as unset, so it resolves to auto: a full dump never chose
-  4. This needs **new work in PR 1** [delta]. `config_loader.py::non_default_paths` compares every file with the
-  current `MaximConfig()`. Once the default is None, an old dump's 4 would read as an explicit 4. PR 1 therefore adds
-  a lookup of **the default before 1.2**: a small table of `field → its default before 1.2`. Its only entry is
-  `proxy.max_concurrent: 4`. `non_default_paths` takes no version, and today an unparseable version also ends up on
-  its path. So the lookup is consulted on that path, whatever the stamp: every file `non_default_paths` reads is
-  treated as a full dump from before 1.2 [delta2]. This is the only row that depends on the version.
-- **`max_concurrent: N` in a file of 1.2 or later** is explicit, so it stays N, and doctor warns when N is above the
-  slots.
-- **`null`, or the key absent**, means auto. Under sparse 1.2, `unset` already removes the key.
+**What an existing value means** [A]. Two steps change the config format:
+- **PR 1a's meaning-change bump, 1.5 → 1.6.** `max_concurrent: 0` means "unlimited" today, from the env (the only
+  layer that works) and in config.json (read, but never applied). From PR 1a it is refused **where the value is
+  used**, not where the file is loaded: `resolve_setting` for this key (which covers env and config alike) raises
+  `ConfigurationError`, and `start_leader_proxy` refuses to start, at any version and from either layer. The load
+  path (`config_loader.py::_range_check_int`) keeps accepting 0, because `maxim config unset` loads the file
+  before it edits it (`config_writer.py::mutate_config`), and `maxim doctor` must still run; doctor reports the 0
+  as a FAIL. The error names the fix: `maxim config unset proxy.max_concurrent`, or
+  `set … N`, and for the env, unset `MAXIM_PROXY_MAX_CONCURRENT`. The leader refuses to start rather than silently
+  changing from unlimited to a cap. persistence-config.md's config.json 1.2 rule makes this a format bump, because
+  a key's meaning changes. The refusal lands in the same PR that makes the config layer live, so a config.json 0
+  never becomes live unlimited admission (v9 review S3).
+- **PR 2's additive step, 1.6 → 1.7,** for `max_inflight` and §4's queue keys.
+
+A file then resolves like this:
+- **`max_concurrent: 0`** (env or config, any version): refused, as above. No version key is needed for this row.
+- **`max_concurrent: N ≥ 1`**: explicit. Until PR 2 it is the cap; from PR 2 it is a ceiling on the resolved slots.
+  Doctor and the start log WARN when it is above the resolved slots ("a ceiling only; set `proxy.max_inflight` to
+  raise the cap"), so an operator whose explicit 8 narrows to the auto 1 at PR 2 is told.
+- **`max_concurrent` absent, or a `< 1.2` full dump's 4:** not a ceiling. A full dump never chose its 4. Since the
+  default 4 is never a ceiling, v8's "default before 1.2" lookup is not needed: a dumped 4 and the default 4 behave
+  the same.
+- **`max_inflight` absent or `null`:** auto. Every file older than 1.7 lands here.
+- **`max_inflight: N ≥ 1`:** explicit. A 0 or a negative is a `ConfigurationError` that names the fix.
 
 Each of these gets an append-only row in `tests/fixtures/config_resolution_by_version.json`, driven by
 `tests/unit/test_config_format_version_856.py`. That fixture's `proxy` block today pins `proxy.max_concurrent` as
-`unset`.
+`unset`. That fixture records only set or unset per version, so the refused 0 is tested in config_loader's and
+doctor's own tests. PR 1a's 1.6 still adds a `"1.6"` entry to `config_schema_by_version.json` (the same field list
+as 1.5) and a carry-forward `"1.6"` row to `config_resolution_by_version.json`, so
+`test_the_current_version_has_a_pinned_resolution` holds. `proxy.max_inflight` gets fixture rows with PR 2's 1.7 step.
 
 **Conditional:** if item 1's numbers lead the owner to serve llama.cpp's own `llama-server` with `--parallel N`,
 the resolver gains one branch that reads the server's reported slot count (it is believed to be `/props`'s
@@ -413,9 +437,8 @@ PR.
 
 **Config keys and env.** The new keys are `proxy.max_queue` (default 8), `proxy.queue_timeout_s` (default 60) and
 `proxy.max_connections` (default 64) [S5]. They are **config-only** (`_CONFIG_ONLY_FIELDS`), with no env alias, so
-no new conftest scrub is owed for them (decision 9). Adding them is an additive minor (#856). `max_concurrent`'s
-change of meaning is the separate 1.6 bump in PR 1 (§4b). If the two land in different PRs, they are two bumps,
-each with its fixture rows. The existing `ProxyConfigSection` is SHAPE-FROZEN, and that exception covers
+no new conftest scrub is owed for them (decision 9). Adding them is PR 2's additive 1.7 step (#856), shared with
+`max_inflight` (§4b). PR 1a's 1.6 is the separate meaning-change bump. The existing `ProxyConfigSection` is SHAPE-FROZEN, and that exception covers
 config sections. If the owner wants env aliases, each needs an autouse scrub in `tests/conftest.py` in the same
 commit, and a row in llm-routing.md §7.
 
@@ -475,7 +498,11 @@ territory, and it is noted here, not built.
 5. **Work in flight when a hold starts:** (a) let it finish, and the hold counts as taken only after the read-back
    sees `in_flight_other == 0`; (b) cancel it.
 6. **The default cap, and what an existing `0` means** [A, E]:
-   - **OWNER DECISION 2026-11-28: (b)**, the additive `proxy.max_inflight` key. Also recorded: decisions 1–5, 7–11 and 13 take option (a). Decision 12 took (a): the fix shipped in 1.3.5 and the advisory, [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr), was published with it on 2026-12-05, with a 32 MiB fixed outer body ceiling that this note's n_ctx-derived bound must take the smaller of (or replace on purpose). Decision 14 is deferred to its own design pass.
+   - **OWNER DECISION 2026-11-28: (b)**, the additive `proxy.max_inflight` key. **Re-decided 2026-12-05:** v9's
+     review showed (b) cannot keep "no key changes meaning". An env `0` (unlimited) becomes a cap under any combine
+     rule, and the default 4 would silently cap an explicit `max_inflight`. So `max_inflight` stays the cap key, a
+     `max_concurrent` of 0 is **refused loudly** with a meaning-change bump (0 only), `max_concurrent` caps only when
+     set explicitly, and its default never caps (§4b). Also recorded: decisions 1–5, 7–11 and 13 take option (a). Decision 12 took (a): the fix shipped in 1.3.5 and the advisory, [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr), was published with it on 2026-12-05, with a 32 MiB fixed outer body ceiling that this note's n_ctx-derived bound must take the smaller of (or replace on purpose). Decision 14: see its entry (re-decided (a), 2026-12-05).
    - (a) auto (1 for `llama_cpp.server` or an unknown upstream; an explicit value wins). `max_concurrent`'s 0 is
      refused from PR 1 on, through a config format bump to 1.6 and the migration in §4b.
      - The cost: a leader whose config.json or env carries `0` refuses to start after the upgrade, until the
@@ -506,7 +533,18 @@ territory, and it is noted here, not built.
     `MAXIM_LANE_LARGE_REMOTE_API_KEY` env override, a stated exception to #1371 (not recommended).
 14. **The parsing layer** (the cycle rule's
     audit question) [delta5]. Keep hardening a hand-rolled HTTP/1.1 proxy on `http.server`, or move the proxy's
-    request parsing to a maintained HTTP stack? **No recommendation yet.**
+    request parsing to a maintained HTTP stack?
+    - **OWNER DECISION 2026-12-05: (a), keep `http.server`,** with the 1.3.5 rules and a **bounded request-parsing
+      checklist** (§7 PR 1a). It was first taken as (b), h11, on option text that overstated h11, and re-decided the
+      same day.
+      - **What a probe of h11 0.16 (the installed version, server role) showed:** it accepts an absolute-form
+        target (`http://host/…`), it accepts `Transfer-Encoding: chunked`, also together with `Content-Length`
+        (TE wins), and it reads a POST with no length as an empty body. It refuses only conflicting
+        `Content-Length`, an unknown or repeated TE, malformed syntax and oversized headers, and it never answers
+        411.
+      - So h11 would remove part of one of the three classes (framing), and none of the path or target rules,
+        under any option (uvicorn parses with h11 or httptools). It would also cost every response write, the
+        keepalive emitter's included, a route through a non-thread-safe h11 connection.
     - **The evidence:** three request-parsing classes, one per delta round (§1 items 9, 10 and 11):
       - a path spelling skips a check;
       - the request-target form steers the upstream URL;
@@ -518,7 +556,7 @@ territory, and it is noted here, not built.
       hop-by-hop) is ours to get right. The rounds so far suggest the list is not finished, and each new class is
       found only by review.
     - **(b) Parse requests with h11.** It is already installed with every pymaxim, through httpx and httpcore; verify
-      the pinned range. h11 rejects malformed framing and target forms itself, and the proxy's threads and
+      the pinned range. *(v8's claim, corrected above: h11 does not reject target forms or chunked framing.)* The proxy's threads and
       `write_lock` keepalive stay. The cost: the request loop in `_ProxyHandler` is rewritten (reading, chunked
       responses, close semantics). That is about M-size, plus a re-review of the keepalive invariant
       (llm-routing.md).
@@ -537,28 +575,35 @@ Every slice gets the three-lens review, a `changelog.d/` fragment, and a test pr
 guards. `_ProxyHandler._proxy_request` is pinned at 324 lines, so the touch rule applies: each edit moves its code
 out into a helper, and the function shrinks.
 
-1. **Truthful refusals and input hardening** (S–M; labels `security` + `silent-wrong` [S8]; under decision 12(a) a
-   local full suite, and no early draft push).
+1. **Truthful refusals and input hardening** (S–M; labels `security` + `silent-wrong` [S8]). PR 1 has two halves:
+   the public **PR 1a**, which follows M64's normal draft flow, and **PR 1b**, which stays under decision 12(a) (owner,
+   2026-12-05). 1b is never pushed as an early public draft, and it gets a local full suite. 1b lands after 1a. 1a carries everything below except the bullets marked **(1b)**.
+   - **The request-parsing checklist (decision 14(a)).** A test table in `tests/unit/test_leader_proxy.py`, whose
+     row set is defined by citation, not by judgment: **every recipient or server requirement (MUST, MUST NOT,
+     SHOULD) in RFC 9112 §2–§7, §9 (connection management) and §11 (security, including §11.2 request smuggling),
+     and in RFC 9110 §5 (fields), §9.1 (methods) and §10.1.1 (`Expect`).** Each row is keyed by section and
+     requirement and says one of two things: "enforced by <the 1.3.5 or PR 1a code, or the stdlib>", with a request
+     that must be refused, normalised or answered as the rule says; or "N/A because <reason>". There is no silent
+     omission, so the list is closed by its citation rather than by review. That is what "bounded" means here: a
+     rule outside the cited sections is out of scope by definition, and widening the citation is a reviewed
+     change. The GHSA-6q46 tests stay unchanged as rows of it.
    - **Config:**
-     - `resolve_setting` for both `proxy.*` keys;
-     - `max_concurrent`'s **0 refused** from this PR on [S7], with the 1.6 format bump, the per-version default lookup, its migration and the
-       fixture rows (§4b) [A];
-     - the `_coerce_int` / `_range_check_int` set split, so `rate_limit_rpm` and `cloud.max_lanes` keep 0 [E].
+     - `resolve_setting` for both `proxy.*` keys, which makes them live (§1 item 1);
+     - `max_concurrent`'s **0 refused** at start, from env or config, with the 1.6 meaning-change bump and its tests (§4b);
+     - an explicit `max_concurrent: N` is honoured, and an unset one keeps today's 4 until PR 2's resolver;
+     - the load path still accepts 0 for all three of `cloud.max_lanes`, `proxy.max_concurrent` and
+       `proxy.rate_limit_rpm`, so no `_coerce_int` / `_range_check_int` set split is needed (v8's [E] item, dropped).
    - **Refusals:** a `Retry-After` header and `X-Maxim-Queue-Depth` on every 429.
    - **Counter:** an honest proxy in-flight counter behind `_queue_depth()`, exposed as `capacity.in_flight` (the
      rest of the block comes in PR 3). It is given to #1609's ping, and `b1_floor_run.py::rig_problems` and its run
      record are repointed to it [W].
    - **Extraction:** the context check moves out of `_proxy_request` into a pre-admission phase [E].
-   - **Path normalisation** (§1 items 9
-     and 10) [delta2, delta4]:
-     - PR 1 adds the origin-form rule, the malformed-path 400 and one normaliser;
-     - the upstream URL is built from its parts, never by joining strings;
-     - `_proxy_request`, the context check and the lane metrics read the normalised path from it;
-     - the upstream receives the normalised path.
-
-     PR 4's route table then builds on this normaliser and does not write a second one.
-   - **Input hardening:**
-     - the input bound and validation (§1 item 6, sized from `n_ctx`);
+   - **Path normalisation, target form, framing and hop-by-hop headers (§1 items 9–11): shipped in 1.3.5**
+     (`_parse_request_target`, `_upstream_url_for`, `_framing_refusal`, the extended `skip_headers`). PR 1a only
+     adds their checklist rows. PR 4's route table builds on `_RequestTarget` and does not write a second
+     normaliser.
+   - **Input hardening (1b, under 12(a)):**
+     - the input bound and validation (§1 item 6), sized from `n_ctx` and never above 1.3.5's 32 MiB ceiling;
      - the per-phase socket timeout, kept above twice the keepalive interval while a reply streams [W];
      - the connection cap, whose refusal is a typed 429 [W];
      - `do_POST` reads and bounds the body **before** it takes a slot [S5].
@@ -568,16 +613,19 @@ out into a helper, and the function shrinks.
    - **Tests:** conftest scrubs for both env vars.
 
    Guards in `tests/unit/test_leader_proxy.py`:
-   - a config-only cap applies, and a 0 is refused;
+   - a config-only `max_concurrent` applies, and its 0 (from config or env) is refused at `start_leader_proxy`,
+     naming the fix; a config.json holding the 0 can still be `maxim config unset`, and `maxim doctor` still runs
+     and reports it as a FAIL;
    - the retry hint round-trips to `BackendOverloaded.retry_after_s`;
    - a header-only depth reaches `_parse_queue_depth`;
    - the input-hardening tests (the GHSA-6q46 fix in 1.3.5 added them);
-   - a slot stays free while a client has not finished sending;
-   - a keepalive-paced stream outlives the read-phase timeout;
-   - the connection-cap refusal maps to `BackendOverloaded`;
+   - (1b) a slot stays free while a client has not finished sending;
+   - (1b) a keepalive-paced stream outlives the read-phase timeout;
+   - (1b) the connection-cap refusal maps to `BackendOverloaded`;
    - `rig_problems` reports a proxied request as in flight;
-   - the fixture rows for an older `0`, a `< 1.2` dump's `4`, and an absent key;
+   - an unset `max_concurrent`, and a `< 1.2` dump's 4, both keep today's 4 (never a ceiling once PR 2 lands);
    - `rate_limit_rpm: 0` still loads;
+   - the request-parsing checklist table, every row enforced;
    - every spelling of an inference path
      gets the context check or a 400. The test uses a table of variants: escapes, a raw `#`, out-of-range bytes,
      and a target that is not in origin form, each described generically here, with the literals in the test file
@@ -591,7 +639,9 @@ out into a helper, and the function shrinks.
 2. **`AdmissionQueue` and the slots resolver** (M) [S7]. The queue and its deadline replace the semaphore, and
    `_resolve_upstream_slots` lands with it, so the default cap is 1 from the first queued build. Also: the
    header's validation, the client's deadline header from `_MaximPeerBackend`, the dequeue peek, the new config
-   keys and the format bump. Guards, as thread tests:
+   keys (`max_inflight`, config-only with its ≥ 1 range check, and the queue keys) and their additive 1.7 step, with
+   `max_inflight`'s fixture rows. The ceiling rule (§4b): an explicit `max_concurrent` lowers the cap, and its
+   default never does. Guards, as thread tests:
    - FIFO order;
    - the deadline giving a 429, and a full queue giving a 429;
    - a NaN, `inf` or negative header giving a 400;
