@@ -1052,7 +1052,7 @@ def _checked_client(
     ``strict``, httpx's own proxy mounts carry proxied URLs (see ``_proxy_mounts``). Under the offline latch every
     client is built strict (#1315 §6 layer 2): online proxy behaviour (#921) is unchanged."""
     strict = strict or _offline.is_offline()
-    return httpx.Client(
+    client = httpx.Client(
         base_url=base_url,
         timeout=timeout,
         follow_redirects=follow_redirects,
@@ -1061,6 +1061,9 @@ def _checked_client(
         trust_env=False,  # the proxy configuration is the explicit mounts above, nothing implicit
         event_hooks=_OFFLINE_EVENT_HOOKS,
     )
+    # The checked default transport already dials through a _DeadlineBackend; the proxy mounts get one here, so an
+    # abandoned call through a proxy ends its read within a slice too (#1902). The registry re-applies it, a no-op.
+    return _install_deadline_backend(client)
 
 
 def provider_strict_address_check(provider_cfg: Mapping[str, Any]) -> bool:
@@ -1080,7 +1083,7 @@ def _proxyless_client(
     ``trust_env=False`` on the client alone would also drop ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``: httpx builds the
     default transport's TLS context from the client's ``trust_env``. So the transport is built here with its own
     ``trust_env`` (True: the env CA is honoured), as ``_checked_client``'s is, and the client mounts nothing."""
-    return httpx.Client(
+    client = httpx.Client(
         base_url=base_url,
         timeout=timeout,
         follow_redirects=follow_redirects,
@@ -1088,6 +1091,7 @@ def _proxyless_client(
         trust_env=False,
         event_hooks=_OFFLINE_EVENT_HOOKS,
     )
+    return _install_deadline_backend(client)  # cancel-aware reads, as every other client (#1902)
 
 
 def _checked_transport(limits: httpx.Limits, backend: _AddressCheckingBackend) -> httpx.HTTPTransport:

@@ -273,6 +273,69 @@ def test_an_abandoned_sdk_call_never_resends_its_request() -> None:
         server.close()
 
 
+def _sdk_transports(client: Any) -> list[Any]:
+    return [t for t in (client._transport, *client._mounts.values()) if t is not None]  # noqa: SLF001
+
+
+def _proxy_env(monkeypatch: pytest.MonkeyPatch, proxy_port: int) -> None:
+    for var in ("ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
+
+
+def test_the_sdk_clients_carry_the_deadline_stream_on_every_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two OpenAI-SDK transports #1902 first missed: the strict "any" client (``_proxyless_client``) and the
+    proxy mounts of a checked client (``_proxy_mounts``)."""
+    strict_any = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=True)
+    _proxy_env(monkeypatch, 9)
+    proxied = mhttp.address_checked_client("private", timeout=30.0, base_url=None)
+    try:
+        assert strict_any is not None and proxied is not None
+        assert proxied._mounts, "no proxy mount was built: the test checks nothing"  # noqa: SLF001
+        for client in (strict_any, proxied):
+            for transport in _sdk_transports(client):
+                assert isinstance(transport._pool._network_backend, mhttp._DeadlineBackend)  # noqa: SLF001
+    finally:
+        for client in (strict_any, proxied):
+            if client is not None:
+                client.close()
+
+
+@pytest.mark.parametrize("route", ["strict-any", "env-proxy"])
+def test_an_abandoned_sdk_call_ends_its_read_on_every_transport(route: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The behaviour, not just the wiring: an abandoned OpenAI-SDK call on either transport drops its blocked read
+    within a slice. Before #1902's follow-up both read to the SDK's own timeout (30 s here)."""
+    openai = pytest.importorskip("openai")
+    server = _ScriptedServer(lambda conn, stop: stop.wait(10.0))
+    if route == "strict-any":
+        http_client = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=True)
+        base_url = f"http://127.0.0.1:{server.port}/v1"
+    else:  # the server is the proxy: it receives the request for an upstream it never forwards to
+        _proxy_env(monkeypatch, server.port)
+        http_client = mhttp.address_checked_client("private", timeout=30.0, base_url=None)
+        base_url = "http://upstream.test/v1"
+    assert http_client is not None
+    client = openai.OpenAI(base_url=base_url, api_key="k", http_client=http_client, max_retries=0)
+    t, event, outcome = _in_cancel_scope(
+        lambda: client.chat.completions.create(model="m", messages=[{"role": "user", "content": "hi"}])
+    )
+    try:
+        t.start()
+        assert server.seen.wait(5.0), "the request never reached the server"
+        time.sleep(0.3)  # the read is now blocked on the reply
+        cancelled_at = time.monotonic()
+        event.set()
+        t.join(5.0)
+        assert not t.is_alive(), f"{route}: the read did not end on the cancel event"
+        assert time.monotonic() - cancelled_at < 1.5
+        assert outcome and outcome[0][0] == "raised"
+    finally:
+        event.set()
+        http_client.close()
+        server.close()
+
+
 def test_a_cancel_mid_stream_raises_a_typed_error() -> None:
     """Review W2: a read error while iterating a stream escaped as a raw httpx error (counted as a backend error
     outside the typed taxonomy); it is classified like every other failure."""
