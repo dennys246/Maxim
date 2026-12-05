@@ -315,14 +315,15 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
     # (operator explicitly configured) so backend defaults remain in
     # play for unconfigured tiers.
     if timeout_s is not None and timeout_source != "default":
-        _project_env(env_timeout, str(float(timeout_s)))
+        _project_env(env_timeout, str(float(timeout_s)), derived=True)
 
     if url:
         # Set env var only if not already populated — preserves the
         # "env wins" precedence for downstream code.
-        _project_env(env_url, url)
+        # every write here is a copy of a config.json setting, never an operator export: marked derived
+        _project_env(env_url, url, derived=True)
         if model:
-            _project_env(env_model, model)
+            _project_env(env_model, model, derived=True)
         if key_ref:
             # I-1 / I-2 fold: resolve the api_key_ref lazily here.
             # File path / keyring lookup. If unresolvable, leave the

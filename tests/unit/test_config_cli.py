@@ -547,6 +547,13 @@ def test_the_projected_key_reads_as_config_not_env(isolated_config_dir, monkeypa
     rows = checks._check_lane_api_key_refs_health(load_config())
     assert not any("inline key from env" in r.message for r in rows), [r.message for r in rows]
 
+    # the legacy-migration rows give no "persist"/"unset" advice for it, even with another absorbed var exported
+    monkeypatch.setenv("MAXIM_LANE_MEDIUM_REMOTE_MODEL", "m")
+    rows = checks._check_legacy_env_migration(load_config())
+    assert rows and "MAXIM_LANE_MEDIUM_REMOTE_MODEL" in rows[0].message + (rows[0].fix or "")  # the row ran
+    text = "\n".join(f"{r.message}\n{r.fix or ''}" for r in rows)
+    assert "MAXIM_LANE_LARGE_REMOTE_API_KEY" not in text and "MAXIM_LANE_LARGE_REMOTE_URL" not in text
+
     monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", "mxk_operator-export-0123456789")
     assert resolve_setting("lanes.large.remote_api_key_ref") == ("mxk_operator-export-0123456789", "env")
 

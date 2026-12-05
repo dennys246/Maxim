@@ -1128,7 +1128,8 @@ def is_secret_reference(value: object) -> bool:
 
     Narrower than :func:`_validate_api_key_ref` on purpose: that decides what may be STORED (any ``/``/``~`` path,
     any two-colon keyring URI); this decides what may be PRINTED, so a path counts only when its file exists and a
-    keyring URI only when it parses with no key-shaped part (#1912). References are safe to print; anything else in a secret field is inline key material (the loader deliberately lets
+    keyring URI only when it is exactly ``keyring:<service>:<account>`` with each part a short name and neither
+    key-shaped (#1912). References are safe to print; anything else in a secret field is inline key material (the loader deliberately lets
     ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see :func:`_coerce_for_field`, and ``peer/config.py`` exports
     ``peer.yml``'s key into it).
     """
@@ -1139,8 +1140,8 @@ def is_secret_reference(value: object) -> bool:
         # `/` or `~`, and a missing "file" is exactly what it then looks like. os.path never raises here.
         return os.path.isfile(os.path.expanduser(value))
     if value.startswith("keyring:"):
-        # `keyring:<service>:<account>` with both parts non-empty and no key-shaped segment (#1912 B): a key pasted
-        # into either slot, or after an extra colon, still has two colons. Same split as resolve_api_key_ref.
+        # `keyring:<service>:<account>` (#1912 B): a key pasted into either slot still has two colons. Split on EVERY
+        # colon, unlike resolve_api_key_ref's split(":", 2): a third colon fails closed here.
         # An allow-list, like the path half: exactly two parts, each a conservative name (#1912 executor review: a
         # deny-list alone printed keys with a space, a `~` or extra colons in them)
         parts = value.split(":")
