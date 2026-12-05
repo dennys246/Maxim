@@ -28,7 +28,9 @@ tracked here for triage, not auto-removed.
 string is missed (fail-open, the safe direction). A bare-name table plus an f-string (``advisor/__init__.py`` loads
 ``f"maxim.advisor.{name}"``) would FLAG a live module once its other importers go (fail-closed): add it to
 ``_DYNAMIC_ALLOW`` with that reason. Not scanned, as before: workflow ``python -m`` lines, shell scripts, YAML/JSON
-under ``src/maxim``, and packages with only an ``__init__.py``.
+under ``src/maxim``, and packages with only an ``__init__.py``. The lookbehind refuses any preceding word character,
+so a mention right after a literal ``\\n`` escape in a string is not a token (fail-closed; such modules are imported
+elsewhere today). A module that imports its own dotted name stays live (imports are not own-file excluded; rare).
 
 **The allow-lists, checked by ``check()`` itself:**
 
@@ -68,7 +70,7 @@ _DORMANT: dict[str, str] = {
 # it to `_DYNAMIC_ALLOW` with a reason.
 _GRANDFATHERED: set[str] = set()
 
-_DORMANT_MARKER = re.compile(r"^Dormant since \d{4}-\d{2}-\d{2}: \S", re.MULTILINE)
+_DORMANT_MARKER = re.compile(r"^Dormant since \d{4}-\d{2}-\d{2}(?: \([^)]*\))?: \S", re.MULTILINE)
 
 
 def _dotted(path: Path) -> str:
@@ -111,7 +113,7 @@ def _imports(tree: ast.AST, package: str | None) -> set[str]:
                     continue
                 base_parts = package.split(".") if package else []
                 if node.level > 1:
-                    base_parts = base_parts[: len(base_parts) - (node.level - 1)]
+                    base_parts = base_parts[: max(0, len(base_parts) - (node.level - 1))]
                 base = ".".join(base_parts + ([node.module] if node.module else []))
             else:
                 base = node.module or ""
@@ -178,9 +180,13 @@ def _all_orphans(mods: dict[str, Path] | None = None) -> list[str]:
     )
 
 
-def _orphans() -> list[str]:
+def _judged(all_orphans: list[str] | set[str]) -> set[str]:
     """The orphans the ratchet judges: every unreferenced module not allow-listed."""
-    return [o for o in _all_orphans() if o not in _DYNAMIC_ALLOW and o not in _DORMANT]
+    return {o for o in all_orphans if o not in _DYNAMIC_ALLOW and o not in _DORMANT}
+
+
+def _orphans() -> list[str]:
+    return sorted(_judged(_all_orphans()))
 
 
 def _allow_list_findings(mods: dict[str, Path], all_orphans: set[str]) -> list[str]:
@@ -195,7 +201,10 @@ def _allow_list_findings(mods: dict[str, Path], all_orphans: set[str]) -> list[s
             continue
         doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8", errors="ignore"))) or ""
         if not _DORMANT_MARKER.search(doc):
-            findings.append(f"_DORMANT: {name}'s docstring has no 'Dormant since YYYY-MM-DD: <reason>' line")
+            findings.append(
+                f"_DORMANT: {name}'s docstring has no line 'Dormant since YYYY-MM-DD: <reason>' "
+                "(or 'Dormant since YYYY-MM-DD (#NNN): <reason>')"
+            )
         if name not in all_orphans:
             findings.append(
                 f"_DORMANT: {name} is referenced again: remove it from _DORMANT and drop its marker, "
@@ -207,7 +216,7 @@ def _allow_list_findings(mods: dict[str, Path], all_orphans: set[str]) -> list[s
 def check() -> int:
     mods = _candidate_modules()
     all_orphans = set(_all_orphans(mods))
-    orphans = {o for o in all_orphans if o not in _DYNAMIC_ALLOW and o not in _DORMANT}
+    orphans = _judged(all_orphans)
     new = sorted(orphans - _GRANDFATHERED)
     healed = sorted(_GRANDFATHERED - orphans)
     allow = _allow_list_findings(mods, all_orphans)

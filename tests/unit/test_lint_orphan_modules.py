@@ -51,8 +51,18 @@ def _n(dotted_tail: str) -> str:
 # ── the real repo ────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_clean_on_main_zero_orphans():
-    assert _LINT._orphans() == []
+@pytest.fixture(scope="module")
+def real_scan():
+    """One scan of the real repo (tens of seconds), shared by the tests that read its result."""
+    mods = _LINT._candidate_modules()
+    return mods, set(_LINT._all_orphans(mods))
+
+
+def test_clean_on_main_zero_orphans(real_scan):
+    assert _LINT._judged(real_scan[1]) == set()
+
+
+def test_check_passes_on_main():
     assert _LINT.check() == 0
 
 
@@ -125,6 +135,20 @@ def test_a_longer_name_does_not_revive_its_prefix(monkeypatch, tmp_path):
 def test_whole_token_text_mentions_count(monkeypatch, tmp_path, mention):
     _fake_repo(monkeypatch, tmp_path, {"src/{R}/rt/mod.py": "x = 1\n", "scripts/s.py": mention + "\n"})
     assert _LINT._orphans() == []
+
+
+@pytest.mark.parametrize(
+    "mention",
+    [
+        "s = 'py{R}.rt.mod'",  # a word character before the dotted token
+        "s = 'src.{R}.rt.mod'",  # a '.' before it
+        "# see x{R}/rt/mod.py",  # a word character before the path token
+        "# see {R}/rt/mod.pyc",  # a word character after it
+    ],
+)
+def test_text_that_only_contains_the_name_does_not_count(monkeypatch, tmp_path, mention):
+    _fake_repo(monkeypatch, tmp_path, {"src/{R}/rt/mod.py": "x = 1\n", "scripts/s.py": mention + "\n"})
+    assert _LINT._orphans() == [_n("rt.mod")]
 
 
 def test_a_bare_stem_mention_does_not_count(monkeypatch, tmp_path):
@@ -209,13 +233,25 @@ def test_a_dynamic_entry_may_be_mentioned(monkeypatch, tmp_path):
     assert _LINT.check() == 0
 
 
+def test_a_healed_grandfathered_entry_is_only_a_note(monkeypatch, tmp_path, capsys):
+    _fake_repo(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(_LINT, "_GRANDFATHERED", {_n("rt.healed")})
+    assert _LINT.check() == 0
+    assert "no longer orphaned" in capsys.readouterr().out
+
+
+def test_a_parenthetical_dormant_marker_passes(monkeypatch, tmp_path):
+    marked = "'''A thing.\n\nDormant since 2026-12-05 (#1): nothing uses it yet.\n'''\n"
+    _fake_repo(monkeypatch, tmp_path, {"src/{R}/rt/old.py": marked}, dormant={_n("rt.old"): "kept"})
+    assert _LINT.check() == 0
+
+
 def test_a_stale_dynamic_entry_fails(monkeypatch, tmp_path, capsys):
     _fake_repo(monkeypatch, tmp_path, {}, dynamic={_n("rt.gone"): "importlib"})
     assert _LINT.check() == 1
     assert "is not a module" in capsys.readouterr().out
 
 
-def test_the_real_dormant_entries_are_marked_and_still_orphans():
+def test_the_real_dormant_entries_are_marked_and_still_orphans(real_scan):
     """Each real _DORMANT entry passes its own checks (the keys come from the lint, never a literal here)."""
-    mods = _LINT._candidate_modules()
-    assert _LINT._allow_list_findings(mods, set(_LINT._all_orphans(mods))) == []
+    assert _LINT._allow_list_findings(*real_scan) == []
