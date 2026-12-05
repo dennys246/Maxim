@@ -16,4 +16,6 @@
     their reprs;
   - `maxim serve`'s hint names the console token's real file (`XDG_CONFIG_HOME` or `APPDATA` apply) and no longer
     says that `--show-token` needs a terminal;
-  - every redacting site uses the one `<redacted>` marker.
+  - every redacting site uses the one `<redacted>` marker;
+  - `maxim tunnel key rotate` shows the new and old keys as their last 4 characters, like `maxim peer key set`. It
+    showed the first and last 6, and a key of 13 characters or fewer whole.
