@@ -128,19 +128,36 @@ def normalize_providers(cfg: Any) -> dict[str, dict[str, Any]]:
     return {"local": entry}
 
 
-# The OpenAI SDK's own default. Passed EXPLICITLY when a provider configures no base_url, so the SDK never reads
-# OPENAI_BASE_URL: an env var left by another tool would otherwise receive the prompt and the key, unvalidated (#1913).
+# The cloud SDKs' own defaults. Passed EXPLICITLY when a provider configures no base_url, so an SDK never reads its
+# base-URL env var: one left by another tool (a gateway, a proxy) would otherwise receive the prompt and the key,
+# unvalidated (#1913; owner decision 2026-12-05, option (b), extended to Anthropic the same day).
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 OPENAI_BASE_URL_ENV = "OPENAI_BASE_URL"
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_BASE_URL_ENV = "ANTHROPIC_BASE_URL"
+
+# The provider types each SDK backend serves, as the router dispatches them (``router.normalize_provider_type`` form).
+# The one copy: the router, the backends and doctor all read these.
+OPENAI_TYPES: frozenset[str] = frozenset({"openai", "gpt", "openai_compatible", "openai_compat"})
+OPENAI_COMPATIBLE_TYPES: frozenset[str] = frozenset({"openai_compatible", "openai_compat"})
+ANTHROPIC_TYPES: frozenset[str] = frozenset({"anthropic", "claude"})
 
 
-def openai_endpoint(configured: str, *, allow_local: bool, requires_base_url: bool) -> tuple[str | None, str]:
-    """The endpoint an OpenAI-type provider dials, and where it came from; ``None`` when the backend refuses.
+def openai_requires_base_url(provider_type: str, provider_key: str) -> bool:
+    """An OpenAI-compatible provider has no default endpoint: its dispatch type says so, or (a backend built outside
+    the router) its key does."""
+    return provider_type in OPENAI_COMPATIBLE_TYPES or provider_key in OPENAI_COMPATIBLE_TYPES
 
-    One rule for the backend (``openai_backend._OpenAIBackend._ensure_client``) and ``maxim doctor``: a configured
-    ``base_url`` passes ``utils.net.validate_base_url`` or is refused (never a fallback, GHSA-rjg9-f5r9-7x7p); an
-    OpenAI-compatible provider without one is refused; otherwise :data:`OPENAI_DEFAULT_BASE_URL`, never
-    ``OPENAI_BASE_URL``."""
+
+def sdk_endpoint(
+    configured: str, *, allow_local: bool, requires_base_url: bool, default: str, env_name: str
+) -> tuple[str | None, str]:
+    """The endpoint a cloud-SDK provider dials, and where it came from; ``None`` when the backend refuses.
+
+    One rule for the backends (``_OpenAIBackend`` / ``_AnthropicBackend._ensure_client``) and ``maxim doctor``: a
+    configured ``base_url`` passes ``utils.net.validate_base_url`` or is refused (never a fallback,
+    GHSA-rjg9-f5r9-7x7p); a provider that needs one and has none is refused; otherwise ``default``, never the SDK's
+    ``env_name``."""
     from maxim.utils.net import validate_base_url
 
     configured = configured.strip()
@@ -148,10 +165,32 @@ def openai_endpoint(configured: str, *, allow_local: bool, requires_base_url: bo
         validated = validate_base_url(configured, allow_local)
         if validated:
             return validated, "the provider's base_url"
-        return None, "its base_url is blocked (allow_local_endpoints on the provider entry admits a local one)"
+        return None, (
+            "its base_url did not validate (https is required, the host must resolve, and a private address needs "
+            "allow_local_endpoints on the provider entry)"
+        )
     if requires_base_url:
         return None, "an OpenAI-compatible provider needs a base_url, and none is set"
-    return OPENAI_DEFAULT_BASE_URL, f"the OpenAI default ({OPENAI_BASE_URL_ENV} is not read)"
+    return default, f"the SDK default ({env_name} is not read)"
+
+
+_env_base_url_warned: set[str] = set()
+
+
+def warn_if_env_base_url_ignored(env_name: str, default: str) -> None:
+    """ONE warning per process per variable, the first time a provider with no ``base_url`` builds its client while
+    ``env_name`` is set (#1913). Never the value: it may carry credentials."""
+    from maxim.utils.logging import warn
+
+    if not (os.environ.get(env_name) or "").strip() or env_name in _env_base_url_warned:
+        return
+    _env_base_url_warned.add(env_name)
+    warn(
+        "%s is set but not read: a provider with no base_url dials %s. To use another endpoint, set base_url on the "
+        "provider entry in llm.json (#1913).",
+        env_name,
+        default,
+    )
 
 
 def load_routing_policy(raw: dict[str, Any]) -> RoutingPolicy:

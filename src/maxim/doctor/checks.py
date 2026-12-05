@@ -3572,21 +3572,19 @@ def check_llm_routing() -> CheckResult:
     return CheckResult(name="llm.json routing", status="ok", message=f"tier overrides from {path}: {shown}")
 
 
-_OPENAI_TYPES = ("openai", "gpt", "openai_compatible", "openai_compat")
-_OPENAI_COMPATIBLE_TYPES = ("openai_compatible", "openai_compat")
+def check_cloud_endpoints() -> list[CheckResult]:
+    """Every OpenAI- or Anthropic-type provider in llm.json: the endpoint its backend will dial and where that came
+    from (#1913).
 
-
-def check_openai_endpoints() -> list[CheckResult]:
-    """Every OpenAI-type provider in llm.json: the endpoint its backend will dial and where that came from (#1913).
-
-    The backend's own rule (``cloud_dispatch.openai_endpoint``), on the entries the router builds
-    (``normalize_providers``), so the row cannot disagree with the call. The URL is shown as its origin only
-    (``utils.net.redact_urls``): a base_url may carry userinfo or a key in its query. No OpenAI-type provider, no row.
+    The backends' own rule (``cloud_dispatch.sdk_endpoint``) on the entries the router builds
+    (``normalize_providers``), with the router's type sets, so a row cannot disagree with the call. Scope: llm.json's
+    providers (lane and placement entries carry their own base_url). The URL is shown as its origin only
+    (``utils.net.redact_urls``): a base_url may carry userinfo or a key in its query. No such provider, no row.
     """
     import os
 
     from maxim.exceptions import LLMRoutingConfigInvalid
-    from maxim.models.language.cloud_dispatch import OPENAI_BASE_URL_ENV, normalize_providers, openai_endpoint
+    from maxim.models.language import cloud_dispatch as cd
     from maxim.models.language.config import load_llm_config
     from maxim.models.language.router import normalize_provider_type
     from maxim.utils.net import redact_urls
@@ -3596,32 +3594,39 @@ def check_openai_endpoints() -> list[CheckResult]:
     except (LLMRoutingConfigInvalid, OSError, ValueError) as exc:
         return [
             CheckResult(
-                name="OpenAI endpoints",
+                name="Cloud endpoints",
                 status="warn",
                 message=f"not checked: llm.json did not load ({type(exc).__name__}; the llm.json routing row has it)",
             )
         ]
-    env_set = bool((os.environ.get(OPENAI_BASE_URL_ENV) or "").strip())
     out: list[CheckResult] = []
-    for key, entry in sorted(normalize_providers(cfg).items()):
+    for key, entry in sorted(cd.normalize_providers(cfg).items()):
         ptype = normalize_provider_type(entry.get("type") or entry.get("backend") or cfg.backend)
-        if ptype not in _OPENAI_TYPES:
+        if ptype in cd.OPENAI_TYPES:
+            sdk, default, env_name = "OpenAI", cd.OPENAI_DEFAULT_BASE_URL, cd.OPENAI_BASE_URL_ENV
+            requires = cd.openai_requires_base_url(ptype, key)
+        elif ptype in cd.ANTHROPIC_TYPES:
+            sdk, default, env_name = "Anthropic", cd.ANTHROPIC_DEFAULT_BASE_URL, cd.ANTHROPIC_BASE_URL_ENV
+            requires = False
+        else:
             continue
         configured = str(entry.get("base_url") or "")
-        endpoint, why = openai_endpoint(
+        endpoint, why = cd.sdk_endpoint(
             configured,
             allow_local=bool(entry.get("allow_local_endpoints", False)),
-            requires_base_url=ptype in _OPENAI_COMPATIBLE_TYPES or key in _OPENAI_COMPATIBLE_TYPES,
+            requires_base_url=requires,
+            default=default,
+            env_name=env_name,
         )
-        name = f"OpenAI endpoint ({key})"
+        name = f"{sdk} endpoint ({key})"
         if endpoint is None:
             out.append(CheckResult(name=name, status="warn", message=f"no client is built: {why}"))
-        elif env_set and not configured.strip():
+        elif not configured.strip() and (os.environ.get(env_name) or "").strip():
             out.append(
                 CheckResult(
                     name=name,
                     status="warn",
-                    message=f"{redact_urls(endpoint)} ({why}; {OPENAI_BASE_URL_ENV} is set and ignored)",
+                    message=f"{redact_urls(endpoint)} ({why}; {env_name} is set and ignored)",
                     fix=f"To use another endpoint, set base_url on the {key!r} provider entry in llm.json.",
                 )
             )
@@ -4017,7 +4022,7 @@ def run_all_checks(
         check_storage_footprint(),
         check_user_profiles(),
         check_llm_routing(),
-        *check_openai_endpoints(),
+        *check_cloud_endpoints(),
     ]
     # Splice env-var checks in after the hardware checks so operators see
     # misconfigurations right alongside the hardware context.
