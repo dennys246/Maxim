@@ -50,6 +50,8 @@ import httpcore
 import httpx
 
 from maxim import _offline
+from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, CallRole  # noqa: F401  (re-exported for readers)
+from maxim.utils.cancellation import current_cancel_event
 from maxim.utils.net import AddressPolicy
 from maxim.utils.net import is_public_address as _is_public_address
 from maxim.utils.net import redact_urls, url_origin, url_scrubbed
@@ -245,9 +247,17 @@ class HTTPEndpoint:
 class RequestContext:
     """Multi-agent routing + observability bundle.
 
-    Set via :func:`set_context` at the request boundary. Read automatically
-    by :func:`_build_headers` and the logging formatter. Callers don't have
-    to thread this through function signatures — use the contextvar.
+    Bound at the request boundary via :func:`context_scope` (``set_context`` for the few allowlisted writers) and
+    read automatically by :func:`_build_headers`. Callers don't thread it through function signatures.
+
+    Identity (#1227): ``agent_id`` is WHO, bound only by a run or thread boundary. ``role`` is WHOSE COGNITION,
+    filled only by the router's per-dispatch claim (``utils/call_identity.py::claim_call_role``, from a
+    component's ``role_scope``), never by a boundary. ``component`` is which code path; a request dict's legacy
+    ``"agent"`` / ``"agent_id"`` keys feed it and can never set ``agent_id`` or ``role``
+    (``llm_worker._normalize_request_context``).
+
+    SHAPE-FROZEN at 1.0 (CC3): no ``extra`` escape hatch, because a dict a request could write into would be a new
+    channel for identity, which is the defect #1227 closes. A new field comes by PR.
     """
 
     request_id: str
@@ -255,6 +265,15 @@ class RequestContext:
     session_id: str | None = None
     lane: str | None = None
     parent_request_id: str | None = None
+    role: str | None = None
+    component: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.role is not None and self.role not in _CALL_ROLE_VALUES:
+            raise ValueError(f"RequestContext: unknown role {self.role!r} (one of {sorted(_CALL_ROLE_VALUES)})")
+
+
+_CALL_ROLE_VALUES = frozenset(r.value for r in CallRole)
 
 
 _current_context: ContextVar[RequestContext | None] = ContextVar(
@@ -527,11 +546,13 @@ class _EndpointRegistry:
                         base_url=ep.base_url or "",
                         strict=ep.strict_address_check,
                     )
-                if name in _DEADLINE_ENDPOINTS:
-                    # fetch_url(deadline_s=) (#1715): only fetch_url's clients take the deadline backend on every
-                    # transport, proxy mounts included. A plain client keeps httpx's own trust_env handling
-                    # (proxies, SSL_CERT_FILE, netrc); only its transports' network backend is swapped.
-                    _install_deadline_backend(self._clients[name])
+                # Every client takes the deadline backend on every transport, proxy mounts included: fetch_url's
+                # whole-request deadline (#1715, only its _DEADLINE_ENDPOINTS set one) and an abandoned call's read
+                # (#1902: a leader behind an https:// tunnel is policy "any", a plain client, and its non-streamed
+                # reply was the read the stop could not end). Without either the streams pass through. A plain client
+                # keeps httpx's own trust_env handling (proxies, SSL_CERT_FILE, netrc); only its transports' network
+                # backend is swapped.
+                _install_deadline_backend(self._clients[name])
             return self._clients[name]
 
     def close_all(self) -> None:
@@ -609,10 +630,10 @@ class PublicAddressRefused(AddressRefused):
 #
 # httpx times the pool wait, the connect and each socket read and write, never the whole request, so a server that
 # drips its body or headers (or streams `100 Continue` forever) can hold a call indefinitely. ``fetch_url(deadline_s=)``
-# sets an absolute monotonic instant here; every stream the ``_external*`` clients open (``_DEADLINE_ENDPOINTS``) clamps
-# each read, write, TLS handshake and connect to what remains of it. The address-checking backends subclass the
-# deadline backend, so every checked client's streams are wrapped too, as a pass-through: only fetch_url sets the
-# deadline. With none set the wrapper passes through.
+# sets an absolute monotonic instant here; every stream an endpoint client opens clamps each read, write, TLS handshake
+# and connect to what remains of it. Every endpoint client and every address-checked client is wrapped (the
+# address-checking backends subclass the deadline backend; the rest take it in ``get_client``, #1902), but only
+# fetch_url (``_DEADLINE_ENDPOINTS``) sets the deadline. With none set the wrapper passes through.
 # Design and its three adversarial passes: docs/plans/http_deadline_1715.md.
 
 _REQUEST_DEADLINE: ContextVar[float | None] = ContextVar("maxim_http_request_deadline", default=None)
@@ -664,21 +685,88 @@ def _spent() -> bool:
     return remaining is not None and remaining <= 0.001
 
 
+# ─────────────────────────── Abandoned calls (#1902) ────────────────────
+#
+# A caller that abandons a call sets the cancel event it bound (``utils/cancellation.py``: ``LLMWorker`` binds one for
+# every call, the router for every call it may abandon at a stop). Its backend checks the event only BETWEEN steps, so
+# a call blocked in one long socket read (a leader still generating a non-streamed reply) kept its thread, its
+# connection and the router's ``_inference_lock`` until the reply came, past a bounded stop. Under a bound cancel event
+# a read therefore waits in slices of ``_CANCEL_POLL_S`` and raises ``_CancelledRead`` once the event is set: the call
+# unwinds, and httpx closes the connection, so the leader sees the client leave. Without one, a read is unchanged.
+# Writes are NOT sliced: httpcore's sync ``write`` loses the bytes it already sent when a timeout lands mid-buffer, so
+# a retried slice would corrupt the request. A request body is small, so a blocked write is the documented residual.
+
+_CANCEL_POLL_S = 0.25
+
+
+class _CallCancelled:
+    """Marks an httpcore timeout raised because the call's caller abandoned it (its cancel event was set, #1902), not
+    because a phase timeout or the whole-request deadline ran out. ``_classify_httpx_error`` reads it as the cause."""
+
+
+class _CancelledRead(_CallCancelled, httpcore.ReadTimeout):
+    pass
+
+
+class _CancelledWrite(_CallCancelled, httpcore.WriteTimeout):
+    pass
+
+
+class _CancelledConnect(_CallCancelled, httpcore.ConnectTimeout):
+    pass
+
+
+def _refuse_if_cancelled(cancelled: type[Exception]) -> None:
+    """Raise ``cancelled`` when the bound cancel event is already set: an abandoned call dials nothing and sends no
+    byte, whoever retries it (an SDK's own retry loop re-sent the whole POST after each cancelled read, #1902 review)."""
+    event = current_cancel_event()
+    if event is not None and event.is_set():
+        raise cancelled("the call was abandoned by its caller")
+
+
+_CANCELLED_FIX_HINT = "The call was abandoned by its caller (a stop or its own timeout) while it waited for the reply"
+
+
+def _read_unless_cancelled(read: Callable[[float | None], bytes], timeout: float | None) -> bytes:
+    """``read(timeout)``, unless a cancel event is bound: then in slices of at most ``_CANCEL_POLL_S`` that together
+    keep ``timeout``, raising ``_CancelledRead`` once the event is set. A slice that times out lost nothing: a socket
+    ``recv`` either returns bytes or raises, and an SSL socket keeps the partial record it buffered."""
+    event = current_cancel_event()
+    if event is None:
+        return read(timeout)
+    end = None if timeout is None else time.monotonic() + timeout
+    while True:
+        if event.is_set():
+            raise _CancelledRead("the call was abandoned by its caller")
+        left = None if end is None else end - time.monotonic()
+        if left is not None and left <= 0:  # never a zero socket timeout: that is non-blocking mode, a ReadError
+            raise httpcore.ReadTimeout("timed out")
+        last = left is not None and left <= _CANCEL_POLL_S
+        try:
+            return read(left if last else _CANCEL_POLL_S)
+        except httpcore.ReadTimeout:
+            if last:
+                raise  # the read's own timeout ran out: the caller's timeout, unchanged
+
+
 class _DeadlineStream(httpcore.NetworkStream):
-    """A network stream whose every read, write and TLS handshake is bounded by the request's deadline."""
+    """A network stream whose every read, write and TLS handshake is bounded by the request's deadline, and whose reads
+    end when the caller abandons the call (#1902)."""
 
     def __init__(self, inner: httpcore.NetworkStream) -> None:
         self._inner = inner
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         try:
-            return self._inner.read(max_bytes, _clamped(timeout, _DeadlineReadExceeded))
+            bounded = _clamped(timeout, _DeadlineReadExceeded)
+            return _read_unless_cancelled(lambda t: self._inner.read(max_bytes, t), bounded)
         except httpcore.ReadTimeout as e:
-            if _spent() and not isinstance(e, _DeadlineExceeded):
+            if _spent() and not isinstance(e, (_DeadlineExceeded, _CallCancelled)):
                 raise _DeadlineReadExceeded("the whole request passed its deadline") from e
             raise
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        _refuse_if_cancelled(_CancelledWrite)  # checked before a write, never inside one (see the block above)
         try:
             self._inner.write(buffer, _clamped(timeout, _DeadlineWriteExceeded))
         except httpcore.WriteTimeout as e:
@@ -716,6 +804,7 @@ class _DeadlineBackend(httpcore.SyncBackend):
         local_address: str | None = None,
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.NetworkStream:
+        _refuse_if_cancelled(_CancelledConnect)  # an abandoned call opens no connection (#1902)
         bounded = _clamped(timeout, _DeadlineConnectExceeded)
         try:
             stream = super().connect_tcp(host, port, bounded, local_address, socket_options)
@@ -828,6 +917,90 @@ class _StartClassBackend(_AddressCheckingBackend):
 
 _proxy_warned = False
 _proxy_warned_lock = threading.Lock()
+
+
+def configured_proxies() -> list[str]:
+    """Every proxy setting ANY client library could route a connection through; ``[]`` when there is none.
+
+    Broader than :func:`_proxy_mounts` on purpose: httpx's own reading decides THIS module's routing, while a caller
+    handing a connection to a client that cannot be asked about proxies (the Reachy SDK's media signaller, #1806
+    PR 1b-ii) needs to know whether any proxy is configured at all. For clients that CAN be asked, per URL, use
+    :func:`sdk_client_proxies`. Environment names are matched case-insensitively and
+    ``no_proxy`` is not a proxy; ``urllib.request.getproxies()`` adds the platform settings (macOS System Settings,
+    the Windows registry). A failure to read them counts as configured: callers refuse on a non-empty result.
+    """
+    import urllib.request
+
+    found = sorted(
+        name
+        for name, value in os.environ.items()
+        if value.strip() and name.lower().endswith("_proxy") and name.lower() != "no_proxy"
+    )
+    try:
+        platform = urllib.request.getproxies()
+    except Exception as e:  # noqa: BLE001 - an unreadable platform setting counts as configured, and is reported
+        logger.warning("could not read the platform proxy settings: %s", e)
+        return [*found, f"platform proxy settings unreadable ({type(e).__name__})"]
+    found.extend(f"system:{scheme}" for scheme in sorted(platform) if scheme != "no" and platform[scheme])
+    return sorted(set(found))
+
+
+@dataclass(frozen=True)
+class ClientProxies:
+    """What :func:`sdk_client_proxies` found. Runtime-only, never persisted or sent: SHAPE-FROZEN at 1.0 (CC3),
+    a return value read field by field in-process.
+
+    ``proxied`` lists each client that would route through a proxy (``"websockets -> http://p:3128"``);
+    ``unanswered`` lists each resolver that could not be asked. Both empty means both clients dial direct.
+    """
+
+    proxied: tuple[str, ...] = ()
+    unanswered: tuple[str, ...] = ()
+
+    @property
+    def direct(self) -> bool:
+        return not self.proxied and not self.unanswered
+
+
+def sdk_client_proxies(ws_url: str, http_url: str) -> ClientProxies:
+    """Whether a ``websockets`` client opening ``ws_url`` and a ``requests`` client opening ``http_url`` would go
+    through a proxy, asked of each library's OWN resolver (#1806 PR 1b-ii, approach note §4.2).
+
+    The two libraries resolve proxies DIFFERENTLY from each other and from httpx (``no_proxy`` CIDR, ``ws_proxy``,
+    ``ip:port`` forms and macOS system proxies all disagree somewhere), so nothing here parses variable names:
+    ``websockets.uri.get_proxy(parse_uri(ws_url))`` and ``requests.utils.select_proxy(url, get_environ_proxies(url))``
+    ("direct" is ``None``: the dict can be non-empty for an unrelated scheme). Not httpx's reading
+    (:func:`_proxy_mounts` routes THIS module's own requests); this answers for a connection another library makes.
+
+    A ``websockets`` older than 15.0 has no proxy support at all (``get_proxy`` arrived with it), so it dials
+    direct. Any other failure to ask, a missing library included, is ``unanswered``: a caller refusing unless
+    :attr:`ClientProxies.direct` is fail-closed. Here because ``requests`` is an HTTP client module only this file
+    may import (``scripts/lint_http_surface.py``).
+    """
+    proxied: list[str] = []
+    unanswered: list[str] = []
+    try:
+        import websockets.uri as ws_uri
+
+        get_proxy = getattr(ws_uri, "get_proxy", None)
+        ws_proxy = get_proxy(ws_uri.parse_uri(ws_url)) if get_proxy is not None else None  # <15: never proxies
+    except Exception as e:  # noqa: BLE001 - an unanswerable resolver is reported, and the caller refuses
+        unanswered.append(f"websockets ({type(e).__name__}: {e})")
+    else:
+        if ws_proxy:
+            proxied.append(f"websockets -> {ws_proxy}")
+    try:
+        import importlib
+
+        # by module name: the SDK's requests ships no type stubs (types-requests is not a dependency)
+        requests_utils = importlib.import_module("requests.utils")
+        http_proxy = requests_utils.select_proxy(http_url, requests_utils.get_environ_proxies(http_url))
+    except Exception as e:  # noqa: BLE001 - as above
+        unanswered.append(f"requests ({type(e).__name__}: {e})")
+    else:
+        if http_proxy:
+            proxied.append(f"requests -> {http_proxy}")
+    return ClientProxies(proxied=tuple(proxied), unanswered=tuple(unanswered))
 
 
 def _proxy_mounts(*, limits: httpx.Limits) -> dict[str, httpx.BaseTransport | None]:
@@ -995,7 +1168,9 @@ _DEADLINE_ENDPOINTS = frozenset(
         *_EXTERNAL_STRICT_ENDPOINTS.values(),
     }
 )
-"""The endpoints ``fetch_url`` uses: their clients take the deadline backend on every transport (#1715)."""
+"""The endpoints ``fetch_url`` uses, the only ones whose requests carry a whole-request deadline (#1715). Every
+endpoint's client takes the deadline backend (``_EndpointRegistry.get_client``, #1902); without a deadline it passes
+through."""
 
 _external_registered = False
 _external_lock = threading.Lock()
@@ -1195,6 +1370,10 @@ def _loggable_url(url: str) -> str:
 
 
 def _classify_httpx_error(endpoint: str, exc: BaseException) -> HTTPError:
+    if isinstance(exc, httpx.TimeoutException) and isinstance(exc.__cause__, _CallCancelled):
+        # A timeout in type only (the caller's own abandon, #1902), named so its logs say so. The router's own
+        # cancel guards (``_is_cancelled``) are what keep a cancelled call from cooling the server down.
+        return HTTPTimeout(endpoint, fix_hint=_CANCELLED_FIX_HINT)
     if isinstance(exc, httpx.TimeoutException) and isinstance(exc.__cause__, _DeadlineExceeded):
         if isinstance(exc.__cause__, _DeadlinePoolExceeded):
             # Local contention, not a slow server: count it as pool exhaustion (#1715 delta review). The PoolTimeout
@@ -1597,7 +1776,10 @@ class StreamingResponse:
     _stream_ctx: Any | None = None  # keeps httpx stream context alive until close()
 
     def iter_bytes(self, chunk_size: int = 65536) -> Iterator[bytes]:
-        yield from self._raw.iter_bytes(chunk_size=chunk_size)
+        try:
+            yield from self._raw.iter_bytes(chunk_size=chunk_size)
+        except httpx.HTTPError as e:  # mid-stream: typed like every other failure here (#1902 review)
+            raise _classify_httpx_error(self.endpoint, e) from e
 
     def iter_lines(self) -> Iterator[str]:
         """Yield decoded lines from the response stream.
@@ -1605,9 +1787,14 @@ class StreamingResponse:
         Used by :mod:`maxim.models.language.maxim_peer_backend` to parse
         server-sent events (``data: ...``) from a streaming chat-completion
         response. Httpx's ``iter_lines`` already strips the trailing
-        newline; we pass-through.
+        newline; we pass-through. A mid-stream httpx failure (a dropped connection, a read the caller abandoned)
+        raises the typed :class:`HTTPError` :func:`_classify_httpx_error` gives it, never a raw httpx error (#1902
+        review: an abandoned stream counted as a backend error outside the typed taxonomy).
         """
-        yield from self._raw.iter_lines()
+        try:
+            yield from self._raw.iter_lines()
+        except httpx.HTTPError as e:
+            raise _classify_httpx_error(self.endpoint, e) from e
 
     def close(self) -> None:
         try:
@@ -1652,8 +1839,8 @@ def stream_post(
 
     Used by :class:`maxim.models.language.maxim_peer_backend._MaximPeerBackend`
     for streaming chat completions. Exactly one HTTP call; partial-stream
-    failures mid-iteration surface as ``httpx.HTTPError`` to the caller
-    which maps them to ``BackendDown``.
+    failures mid-iteration surface as the typed :class:`HTTPError` (the
+    iterators classify them), which the caller maps to a ``BackendError``.
     """
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
@@ -1953,6 +2140,9 @@ def raw_proxy_forward_streaming(
 
 
 __all__ = [
+    "ClientProxies",
+    "configured_proxies",
+    "sdk_client_proxies",
     # Redaction (#997)
     "url_origin",
     "redact_urls",

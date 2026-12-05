@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pymaxim"
-version = "1.3.4"
+version = "1.3.5"
 description = "Bio-inspired LLM agent harness with embodied sensation, homeostatic drives, and experience-grounded persistent context across sessions without fine-tuning."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -107,6 +107,9 @@ console = [
     # #1647, development-flow-speed.md §7). 2.7 is the floor the CI-pinned contract generator (fastapi 0.127,
     # .github/constraints/console.txt) requires, and it also resolves with the fastapi floor (0.110).
     "pydantic>=2.7,<3.0",
+    # FastAPI 0.165+ calls opentelemetry._logs.get_logger() with arguments opentelemetry-api 1.46.0 did not take, so
+    # every request 500'd on it (2026-12-04; 1.46.1 fixed it). Only that release is excluded; 1.44 is FastAPI's floor.
+    "opentelemetry-api>=1.44,!=1.46.0",
 ]
 # Hivemind bundle signing + verification (1.2 P2P Slice A) — ed25519 release
 # signatures. Asymmetric: a Queen signs with a private key, any consumer verifies
@@ -135,6 +138,9 @@ llm-server = [
     "uvicorn>=0.22.0",
     "fastapi>=0.100.0",
     "pydantic-settings>=2.0.0",
+    # FastAPI 0.165+ calls opentelemetry._logs.get_logger() with arguments opentelemetry-api 1.46.0 did not take, so
+    # every request 500'd on it (2026-12-04; 1.46.1 fixed it). Only that release is excluded; 1.44 is FastAPI's floor.
+    "opentelemetry-api>=1.44,!=1.46.0",
     "starlette-context>=0.3.6",
     "openai>=1.0.0",
     "tiktoken>=0.7.0",
@@ -174,6 +180,9 @@ yolo = [
 comms = [
     "twilio>=9.0.0",
     "fastapi>=0.100.0",
+    # FastAPI 0.165+ calls opentelemetry._logs.get_logger() with arguments opentelemetry-api 1.46.0 did not take, so
+    # every request 500'd on it (2026-12-04; 1.46.1 fixed it). Only that release is excluded; 1.44 is FastAPI's floor.
+    "opentelemetry-api>=1.44,!=1.46.0",
     "uvicorn>=0.24.0",
     "python-multipart>=0.0.18",  # the Twilio webhooks parse form bodies (request.form()); 0.0.18 fixes CVE-2024-53981 (#1466)
 ]

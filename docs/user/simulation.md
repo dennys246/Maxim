@@ -173,7 +173,7 @@ maxim --sim "test basic recall" --interactive false --sim-max-turns 5
 - **Scene context** — the agent calls `set_scene` to describe the current situation (location, objective). The gold header at the top updates dynamically.
 - **Live display switching** — type `/display clean`, `/display bio`, or `/display debug` to change verbosity on the fly.
 - **Scroll the log** — arrow up/down (3 lines), left (page up), right (jump to bottom). Scroll position holds when scrolled up.
-- **Pause/resume** — `/pause` stops the orchestrator from sending probes. You can talk to the agent freely while paused. `/resume` continues.
+- **Pause/resume** — `/pause` holds everything that acts on the agent: the orchestrator's probes, pain and damage injections, campaign and DM turns, and sub-simulations. A probe already planned waits until `/resume`, and is dropped if you `/cancel` first. You can talk to the agent freely while paused; its replies to you are not counted as answers to a probe. `/resume` continues.
 - **Post-sim review** — when the simulation finishes, the report appears in the scrollable log. You can scroll through it, then type a new goal to run another simulation or press Enter to finish. The narrator's memory carries over to the next run, the agent under test keeps its episodic memory, causal links, EC and ATL, and the run's settings carry too (the sandbox, the models, the turn limits). A campaign's own inputs do not, and `--report-json` describes the last run.
 - **End-of-sim review** — when the simulation finishes, the display waits for you to press Enter before showing the report. Scroll the logs at your own pace.
 

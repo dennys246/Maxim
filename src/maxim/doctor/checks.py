@@ -8,7 +8,7 @@ hint is rendered verbatim in the doctor output — it should be copy-pasteable.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -789,34 +789,24 @@ def _format_doctor_value(value: object) -> str:
 # Secret handling for the "Resolved Config" section. Doctor output is not
 # only the operator's terminal — the console hands it to every caller of
 # ``GET /api/diagnose`` — so a resolved value that IS a credential must
-# never be rendered verbatim. Same marker as
-# ``runtime/decision_log.py::_capture_env_snapshot``.
-_REDACTED = "<redacted>"
-_SECRET_FIELD_SUFFIXES: tuple[str, ...] = ("api_key", "api_key_ref", "token", "secret")
+# never be rendered verbatim. The rule lives in ``config_loader`` (its own
+# resolve_setting log lines apply it too); these names
+# delegate so doctor and the loader can never disagree about what is secret.
+_REDACTED = "<redacted>"  # == config_loader.SECRET_REDACTED (pinned by a test)
 
 
 def _is_secret_field(field_path: str) -> bool:
-    """True when the LAST segment of a dotted field path names a credential.
+    """``config_loader.is_secret_field`` — the one predicate for what names a credential."""
+    from maxim.runtime.config_loader import is_secret_field
 
-    One predicate for the whole doctor module, so a future ``x.y.token``
-    or ``x.secret`` entry in ``_FIELD_TO_ENV`` inherits redaction without
-    anyone remembering to list it here.
-    """
-    leaf = field_path.rsplit(".", 1)[-1]
-    return any(leaf == suffix or leaf.endswith("_" + suffix) for suffix in _SECRET_FIELD_SUFFIXES)
+    return is_secret_field(field_path)
 
 
 def _is_secret_reference(value: object) -> bool:
-    """True when a secret-field value is a REFERENCE — a file path or a
-    ``keyring:<service>:<account>`` URI — rather than the credential itself.
+    """``config_loader.is_secret_reference`` — a file path or keyring URI, safe to print."""
+    from maxim.runtime.config_loader import is_secret_reference
 
-    These are exactly the two shapes ``config_loader._validate_api_key_ref``
-    accepts for config.json. References are safe to print; anything else in
-    a secret field is inline key material (the loader deliberately lets
-    ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see
-    ``config_loader._coerce_for_field``).
-    """
-    return isinstance(value, str) and (value.startswith(("/", "~")) or value.startswith("keyring:"))
+    return is_secret_reference(value)
 
 
 def _render_resolved_value(field_path: str, value: object) -> str:
@@ -826,11 +816,10 @@ def _render_resolved_value(field_path: str, value: object) -> str:
     For secret fields the value prints only when it is a path / keyring
     reference (or unset / empty); an inline key renders as ``<redacted>``.
     """
-    if not _is_secret_field(field_path):
-        return _format_doctor_value(value)
-    if value is None or value == "" or _is_secret_reference(value):
-        return _format_doctor_value(value)
-    return _REDACTED
+    from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+
+    printable = printable_setting(field_path, value)
+    return SECRET_REDACTED if printable is SECRET_REDACTED else _format_doctor_value(printable)
 
 
 def _shadow_fix(field_path: str, env_name: str, env_raw: str) -> str:
@@ -863,7 +852,7 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     mode != 0600 / keyring not installed / inline pre-migration."""
     from pathlib import Path
 
-    from maxim.runtime.config_loader import resolve_setting
+    from maxim.runtime.config_loader import printable_setting, resolve_setting
 
     out: list[CheckResult] = []
     for tier in ("large", "medium", "small"):
@@ -912,7 +901,11 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
                     CheckResult(
                         name=f"lanes.{tier}.remote_api_key_ref",
                         status="warn",
-                        message=f"keyring URI {ref} but keyring package not installed",
+                        # printable: a malformed `keyring:<key>` is key material, not a reference
+                        message=(
+                            f"keyring URI {printable_setting(f'lanes.{tier}.remote_api_key_ref', ref)} "
+                            "but keyring package not installed"
+                        ),
                         fix="  pip install keyring",
                     )
                 )
@@ -3600,7 +3593,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
         return CheckResult(name, "info", "refused (offline): the robot probe needs the network", retry_id="robot")
     config = robot.config if isinstance(robot.config, dict) else {}
     if robot.robot_type != "reachy_mini":
-        return CheckResult(name, "info", f"type {robot.robot_type!r}: not a networked Reachy Mini, so no daemon probe")
+        return _non_reachy_row(name, robot)
     if config.get("tunnel"):
         return CheckResult(name, "info", "tunnel entry: checked at connect (doctor does not start the SSH tunnel)")
     if str(config.get("connection_mode", "")).lower() == "localhost_only":
@@ -3610,17 +3603,76 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             "localhost_only entry: checked at connect (onboard, or through a tunnel doctor does not start)",
         )
 
-    # Address: config host: verbatim, else <robot_name>.local (PR 0 keeps doctor's own choice).
-    host = config.get("host")
-    target = str(host) if host else str(config.get("robot_name", "reachy_mini")).replace("_", "-") + ".local"
-    # per stage, as the old checks (review E2); the IPv6 lookup only for a typed host:, as the run (review D1)
-    outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=bool(host))
+    # Address: the run's own rule (probe.dial_target, #1806 PR 1c), as a NON-legacy walk: host:, else hostname:, else
+    # (unpinned only) config.robot_name's .local. Never $MAXIM_ROBOT_NAME or a reachy_mini default: an entry with no
+    # address is reported as such, never probed at a guessed name that could answer for another robot.
+    pin = robot.hardware_id
+    dial = reachy_probe.dial_target(
+        host=config.get("host"),
+        hostname=getattr(robot, "hostname", None),
+        daemon_name=config.get("robot_name"),
+        pinned=pin.is_pinned,
+    )
+    if dial is None:
+        return _no_address_row(name, pinned=pin.is_pinned)
+    host = dial.target if dial.typed else None  # a typed address (host: or hostname:), for doctor's fix wording (A10)
+    target = dial.target
+    # per stage, as the old checks (review E2); the IPv6 lookup only for a typed address, as the run (review D1)
+    outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=dial.explicit_host)
+
+    transport = reachy_probe.transport_refusal(outcome)
+    if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None):
+        # Identity, dial hygiene and proxy: the run's own refusal, word for word (reviews A5, W2, E9). A pinned entry
+        # never "connects as given".
+        pinned = _pinned_robot_row(name, robot, outcome)
+        if pinned is not None:
+            return pinned
+    field = "host:" if dial.explicit_host else "hostname:"  # the field the operator wrote (delta review D2)
+    row = _graded_robot_row(info, name, robot, host, target, outcome, field=field)
+    if pin.is_pinned and transport is not None and row.status == "warn":
+        # The run refuses this daemon at step 1 (era drift, no SDK, not running, an unreadable status), so a pinned
+        # entry fails, keeping doctor's own specific fix (reviews DE2, DW2, DW5, D2A4).
+        return replace(row, status="fail")
+    return row
+
+
+def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
+    """The row for a Reachy entry with nothing to dial (#1806 PR 1c, approach note §3.1 "Doctor too").
+
+    An unpinned entry warns: a legacy run may still connect through the legacy chain (``$MAXIM_ROBOT_NAME`` or
+    ``reachy_mini.local``), so doctor under-reports, never over-reports (wire delta-8 N8-1). A pinned entry fails:
+    its run refuses, since a pinned robot is looked for only at ``host:``/``hostname:``.
+    """
+    where = _robots_yaml_path_text()
+    if pinned:
+        return CheckResult(
+            name,
+            "fail",
+            "no address: a pinned entry is looked for only at host: or hostname:, and it has neither",
+            fix=f"add host: <robot-ip> (or hostname:) to this entry in {where}",
+            retry_id="robot",
+        )
+    return CheckResult(
+        name,
+        "warn",
+        "no address: no host:, hostname: or config.robot_name, so doctor does not guess one",
+        fix=f"add host: <robot-ip> (or set config.robot_name) for this entry in {where}",
+        retry_id="robot",
+    )
+
+
+def _graded_robot_row(
+    info: PlatformInfo, name: str, robot: Any, host: Any, target: str, outcome: Any, *, field: str = "host:"
+) -> CheckResult:
+    """One probed robot's row from its outcome, as doctor has always graded it (moved out of ``_check_one_robot``,
+    #1806 PR 1b)."""
+    from maxim.hardware.reachy import probe as reachy_probe
 
     if reachy_probe.connects_as_given(outcome):
         return CheckResult(name, "info", f"{target}: {outcome.error}; the robot run still connects to it as given")
     if outcome.failure == "resolve":
         if host:
-            fix = f"check host: {target} in {_robots_yaml_path_text()} (an IP is more reliable than a name)"
+            fix = f"check {field} {target} in {_robots_yaml_path_text()} (an IP is more reliable than a name)"
         else:
             fix = f"set host: <robot-ip> in {_robots_yaml_path_text()} (DHCP reservation recommended); {target} did not resolve"
         if info.os == "macos":
@@ -3651,6 +3703,71 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             retry_id="robot",
         )
     return _grade_daemon(name, shown, outcome, reachy_probe.refusal(outcome, robot))
+
+
+def _pinned_media_note(name: str, robot: Any) -> CheckResult | None:
+    """A warn row when a pinned entry connects but the run will turn its camera off for a proxy (review W4/A9).
+
+    The run forces ``no_media`` while ANY proxy is configured (``identity.media_proxy_reason``), even one
+    ``NO_PROXY`` exempts from the control path, and ``no_media`` releases the camera daemon-wide. Other media
+    reasons (a ``wlan_ip`` that differs and must be re-probed) are decided at connect and are not predicted here.
+    """
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    config = robot.config if isinstance(robot.config, dict) else {}
+    if str(config.get("media_backend", "default")).lower() == "no_media":
+        return None
+    reason = reachy_identity.media_proxy_reason()
+    if reason is None:
+        return None
+    return CheckResult(
+        name,
+        "warn",
+        f"connectable, but the run will use no_media (no camera, no robot microphone): {reason}",
+        fix="unset the proxy for robot runs to keep the camera; no_media releases it for every client of the robot",
+        retry_id="robot",
+    )
+
+
+def _non_reachy_row(name: str, robot: Any) -> CheckResult:
+    """A non-Reachy entry is not probed; a PINNED one fails when its type cannot take the pin (review DE3).
+
+    Asks the registry the run connects through (``RobotRegistry.pinned_type_refusal``), so a built-in type that
+    cannot verify a pin, or an unregistered type, is the same refusal here as at connect.
+    """
+    note = f"type {robot.robot_type!r}: not a networked Reachy Mini, so no daemon probe"
+    if not robot.hardware_id.is_pinned:
+        return CheckResult(name, "info", note)
+    from maxim.hardware.registry import RobotRegistry
+
+    registry = RobotRegistry()
+    registry.register_builtin_types()  # a doctor process imports none of the run's registration sites (D2A1)
+    refused = registry.pinned_type_refusal(robot.robot_type, robot.hardware_id, robot.robot_id)
+    if refused is not None:
+        return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
+    return CheckResult(name, "info", note + "; its controller takes the pin and verifies it at connect")
+
+
+def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None:
+    """The fail row for an entry that pins ``hardware_id:`` and that a run would refuse (#1806 PR 1b), the warn row
+    when the run would connect without its camera (``_pinned_media_note``), else ``None``.
+
+    The SAME readings the controller's pinned connect raises (``identity.pinned_refusal``: transport, identity, dial
+    hygiene; ``identity.proxy_refusal``), so doctor never reports ``ok`` (or "connects as given") for a pinned robot
+    the run refuses (reviews A5, W2, E9). The row's fix is the typed error's own ``fix_hint``.
+    """
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    pin = getattr(robot, "hardware_id", None)
+    if pin is None or not pin.is_pinned:
+        return None
+    refused = reachy_identity.pinned_refusal(outcome, pin, local_link=False, robot_id=robot.robot_id)
+    if refused is None and outcome.address:
+        # after the probe, per URL, as the run does (#1806 PR 1b-ii): NO_PROXY covering the robot passes
+        refused = reachy_identity.proxy_refusal(outcome.address)
+    if refused is None:
+        return _pinned_media_note(name, robot)
+    return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
 
 
 def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | None) -> CheckResult:
@@ -3762,11 +3879,6 @@ def check_robot_reachable(info: PlatformInfo) -> list[CheckResult]:
 
 def _check_one_robot_never_raises(info: PlatformInfo, robot: Any) -> CheckResult:
     """One robot's row; an unexpected error becomes that robot's warn row, never a failed doctor run."""
-    from maxim.hardware.config import pinned_connect_refusal
-
-    refusal = pinned_connect_refusal(robot)
-    if refusal is not None:  # the run would refuse it, so doctor must not report it reachable (#1806 PR 1a)
-        return CheckResult(f"robot:{robot.robot_id}", "warn", str(refusal), fix=refusal.fix_hint, retry_id="robot")
     try:
         return _check_one_robot(info, robot)
     except Exception as e:  # noqa: BLE001 - reported as the row below, never swallowed

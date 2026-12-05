@@ -23,13 +23,17 @@ from __future__ import annotations
 from maxim.runtime.config_loader import non_default_paths
 
 import json
+import os
 
 import pytest
 
 from maxim.runtime.config_cli import run_config_subcommand
 from maxim.runtime.config_loader import (
+    SETTABLE_FIELDS,
+    ConfigurationError,
     LLMConfigSection,
     MaximConfig,
+    is_secret_field,
     config_path,
     load_config,
     reset_config_cache,
@@ -225,6 +229,14 @@ class TestSet:
         assert rc == 2
         assert "Inline plaintext" in err
 
+    def test_set_inline_api_key_rejection_never_echoes_the_key(self, capsys, isolated_config_dir):
+        """the rejection names the rule, never the key (its message also reaches doctor)."""
+        key = "mxk_canary-set-inline-0123456789"
+        rc = run_config_subcommand(["set", "lanes.large.remote_api_key_ref", key])
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert key not in captured.err + captured.out
+
     def test_set_file_path_api_key_ref_accepted(self, capsys, isolated_config_dir):
         rc = run_config_subcommand(
             [
@@ -346,3 +358,155 @@ class TestWriterAllowList:
         # No raw write() of config.json
         assert ".write_text(json.dumps" not in source
         assert "open(" not in source or "open(tmp" not in source
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# an inline key never prints
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class TestInlineKeyNeverPrints:
+    KEY = "mxk_canary-inline-key-0123456789"
+
+    def test_get_and_list_redact_an_inline_env_key(self, capsys, isolated_config_dir, monkeypatch):
+        """The legacy env form legitimately holds the key itself (peer.yml's export does too); get, list and
+        list --json print it as <redacted>, like doctor's rows."""
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", self.KEY)
+        for argv in (["get", "lanes.large.remote_api_key_ref"], ["list"], ["list", "--json"]):
+            run_config_subcommand(argv)
+            out = capsys.readouterr().out
+            assert self.KEY not in out, argv
+            assert "<redacted>" in out, argv
+
+    def test_get_still_prints_a_reference(self, capsys, isolated_config_dir, monkeypatch):
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", "/keys/leader")
+        run_config_subcommand(["get", "lanes.large.remote_api_key_ref"])
+        assert "/keys/leader" in capsys.readouterr().out
+
+    def test_an_inline_key_in_config_json_never_reaches_doctors_rows(self, isolated_config_dir):
+        """A hand-edited config.json with the key inline fails to load; doctor shows the error in a row, and
+        ``GET /api/diagnose`` hands those rows to every caller. The row names the rule, never the key."""
+
+        from maxim.doctor.checks import check_resolved_config
+
+        config_file = isolated_config_dir / "maxim" / "config.json"
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        config_file.write_text(
+            json.dumps(
+                {"_format_version": "1.3", "lanes": {"large": {"remote_api_key_ref": self.KEY}}},
+            ),
+            encoding="utf-8",
+        )
+        reset_config_cache()
+        rows = check_resolved_config()
+        text = " ".join(f"{r.name} {r.message} {r.fix or ''}" for r in rows)
+        assert "Inline plaintext" in text, text
+        assert self.KEY not in text
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# key-redaction canary: a planted key reaches no surface, for every secret field
+# ─────────────────────────────────────────────────────────────────────────────
+
+_SECRET_FIELDS = sorted(f for f in SETTABLE_FIELDS if is_secret_field(f))
+_CANARY = "mxk_CANARY-planted-key-0123456789abcdef"
+
+
+def _every_surface(field_path: str, capsys, caplog) -> str:
+    """Everything a secret field's value could reach: the loader's logs (DEBUG), doctor's rows (what /api/diagnose
+    serves), and `maxim config get` / `list` / `list --json` (stdout and stderr)."""
+    import logging
+
+    from maxim.doctor.checks import check_resolved_config
+    from maxim.runtime.config_loader import resolve_setting
+
+    texts: list[str] = []
+    with caplog.at_level(logging.DEBUG):
+        reset_config_cache()
+        try:
+            resolve_setting(field_path)
+        except ConfigurationError as e:
+            texts.append(str(e))
+        texts += [f"{r.name} {r.message} {r.fix or ''}" for r in check_resolved_config()]
+        for argv in (["get", field_path], ["list"], ["list", "--json"]):
+            try:
+                run_config_subcommand(argv)
+            except ConfigurationError as e:  # a config.json that cannot load: its message is a surface too
+                texts.append(str(e))
+            captured = capsys.readouterr()
+            texts += [captured.out, captured.err]
+    texts += [r.getMessage() for r in caplog.records]
+    return "\n".join(texts)
+
+
+def _write_config(root, tier_section: dict) -> None:
+    path = root / "maxim" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"_format_version": "1.3", "lanes": tier_section}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("field_path", _SECRET_FIELDS)
+@pytest.mark.parametrize(
+    "planting",
+    ["env-inline", "env-keyring-shaped", "config-inline", "config-keyring-shaped", "projected-from-key-file"],
+)
+def test_a_planted_key_reaches_no_surface(field_path, planting, isolated_config_dir, monkeypatch, capsys, caplog):
+    """Every secret field, every way a key gets there: inline in the env layer (the legacy form, and peer.yml's
+    export), `keyring:<key>` (one colon is key material, not a URI), inline in config.json, and a key FILE the router
+    build's projection reads into the env (`lane_backends._project_lane_env_for_build`: the self-shadow every
+    file-ref host had on <= 1.3.4). The canary appears on no surface."""
+    from maxim.runtime import lane_backends
+    from maxim.runtime.config_loader import _FIELD_TO_ENV
+
+    tier = field_path.split(".")[1]
+    env_name = _FIELD_TO_ENV[field_path]
+    lane_vars = [
+        f"MAXIM_LANE_{tier.upper()}_{s}" for s in ("REMOTE_API_KEY", "REMOTE_URL", "REMOTE_MODEL", "TIMEOUT_S")
+    ]
+    for var in (*lane_vars, "MAXIM_MAX_CLOUD_LANES"):  # monkeypatch undoes what the projection writes
+        monkeypatch.setenv(var, "__placeholder__")
+        monkeypatch.delenv(var)
+    monkeypatch.setattr(lane_backends, "_lane_env_written", dict(lane_backends._lane_env_written))
+
+    if planting == "env-inline":
+        monkeypatch.setenv(env_name, _CANARY)
+        _write_config(isolated_config_dir, {tier: {"remote_api_key_ref": "/keys/leader"}})
+    elif planting == "env-keyring-shaped":
+        monkeypatch.setenv(env_name, f"keyring:{_CANARY}")
+    elif planting == "config-inline":
+        _write_config(isolated_config_dir, {tier: {"remote_api_key_ref": _CANARY}})
+    elif planting == "config-keyring-shaped":
+        _write_config(isolated_config_dir, {tier: {"remote_api_key_ref": f"keyring:{_CANARY}"}})
+    else:
+        key_file = isolated_config_dir / "leader_key"
+        key_file.write_text(_CANARY + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+        _write_config(
+            isolated_config_dir,
+            {tier: {"remote_url": "http://127.0.0.1:9/v1", "remote_api_key_ref": str(key_file)}},
+        )
+        reset_config_cache()
+        lane_backends._project_lane_env_for_build(None)
+        assert os.environ.get(env_name) == _CANARY, "the projection did not load the key: the canary tests nothing"
+
+    surfaces = _every_surface(field_path, capsys, caplog)
+    assert _CANARY not in surfaces, f"{planting}: the planted key reached a surface"
+
+
+@pytest.mark.parametrize("keyring_installed", [True, False])
+def test_doctor_key_ref_rows_never_echo_a_malformed_keyring_value(keyring_installed, isolated_config_dir, monkeypatch):
+    """A `keyring:<key>` with one colon is key material, not a reference. Doctor's key-ref health row printed it
+    raw when the keyring package was missing (CI has no keyring; a box with it never reached that branch), so the
+    canary above failed only on CI. Both branches are forced here so either machine checks both."""
+    import sys
+
+    from maxim.doctor import checks
+    from maxim.runtime.config_loader import load_config
+
+    if not keyring_installed:
+        monkeypatch.setitem(sys.modules, "keyring", None)  # import keyring -> ImportError
+    monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", f"keyring:{_CANARY}")
+    reset_config_cache()
+    rows = checks._check_lane_api_key_refs_health(load_config())
+    text = "\n".join(f"{r.message}\n{r.fix or ''}" for r in rows)
+    assert _CANARY not in text

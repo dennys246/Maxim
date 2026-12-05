@@ -767,13 +767,16 @@ def _validate_api_key_ref(value: str, field_path: str) -> str:
     if value.startswith("keyring:"):
         if value.count(":") < 2:
             raise ConfigurationError(
-                f"config: {field_path}: keyring URI must be 'keyring:<service>:<account>', got {value!r}"
+                # Never echo the value: a key pasted after `keyring:` is key material.
+                f"config: {field_path}: keyring URI must be 'keyring:<service>:<account>' (the value is not shown)"
             )
         return value
     raise ConfigurationError(
         f"config: {field_path}: must be a file path (starting with '/' or '~') "
         f"or a keyring URI ('keyring:<service>:<account>'). "
-        f"Inline plaintext API keys are NOT supported — got {value!r}. "
+        # Never echo the value: it is key material, and this message reaches doctor's rows, which ``GET /api/diagnose``
+        # hands to every caller, and any log of the error.
+        f"Inline plaintext API keys are NOT supported — got an inline value (not shown). "
         f"Fix: write the key to a mode-0600 file (e.g., ~/.config/maxim/api_key) "
         f"and reference it by path."
     )
@@ -1092,6 +1095,47 @@ def resolve_hippocampus_memory_kwargs(config: MaximConfig | None = None) -> dict
     return kwargs
 
 
+# A resolved value that IS a credential must never be rendered verbatim — not in a log line (the robot's journal is
+# persistent and its daemon serves it on the LAN), not in a doctor row (``GET /api/diagnose`` hands those to every
+# caller). The one rule for both; ``doctor/checks.py`` imports it. Same marker as
+# ``runtime/decision_log.py::_capture_env_snapshot``.
+SECRET_REDACTED = "<redacted>"
+_SECRET_FIELD_SUFFIXES: tuple[str, ...] = ("api_key", "api_key_ref", "token", "secret")
+
+
+def is_secret_field(field_path: str) -> bool:
+    """True when the LAST segment of a dotted field path names a credential.
+
+    A predicate, not a list, so a future ``x.y.token`` or ``x.secret`` field inherits redaction without anyone
+    remembering to list it.
+    """
+    leaf = field_path.rsplit(".", 1)[-1]
+    return any(leaf == suffix or leaf.endswith("_" + suffix) for suffix in _SECRET_FIELD_SUFFIXES)
+
+
+def is_secret_reference(value: object) -> bool:
+    """True when a secret-field value is a REFERENCE — a file path or a ``keyring:<service>:<account>`` URI — rather
+    than the credential itself.
+
+    These are exactly the two shapes :func:`_validate_api_key_ref` accepts for config.json. References are safe to
+    print; anything else in a secret field is inline key material (the loader deliberately lets
+    ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see :func:`_coerce_for_field`, and ``peer/config.py`` exports
+    ``peer.yml``'s key into it).
+    """
+    # A keyring URI only in the shape _validate_api_key_ref accepts (two colons): "keyring:<key>" is key material.
+    return isinstance(value, str) and (
+        value.startswith(("/", "~")) or (value.startswith("keyring:") and value.count(":") >= 2)
+    )
+
+
+def printable_setting(field_path: str, value: object) -> object:
+    """``value`` as it may be printed: unchanged unless ``field_path`` is a secret field holding inline key material,
+    which becomes :data:`SECRET_REDACTED`. Unset and empty values, and references, print as themselves."""
+    if not is_secret_field(field_path) or value is None or value == "" or is_secret_reference(value):
+        return value
+    return SECRET_REDACTED
+
+
 def resolve_setting(
     field_path: str,
     cli_value: Any | None = None,
@@ -1112,6 +1156,9 @@ def resolve_setting(
       (CR3 fold).
     - **Divergence** (env set AND config sets different value): WARNING
       log naming both values (CR3 fold).
+
+    Both name a value through :func:`printable_setting`, so inline key material in a secret field logs as
+    ``<redacted>`` (the raw key reached the robot's journal on every ``/api/diagnose``).
     - **Deprecation** (env set for an absorbed var): INFO log
       suggesting migration, fired exactly once per env var per startup
       via the module-level :data:`_warned_envs` set (I-4 fold).
@@ -1159,14 +1206,14 @@ def resolve_setting(
                     "config: %s has source=env AND config.json sets the same "
                     "value (%r). config.json is ignored until env var is unset.",
                     field_path,
-                    env_value,
+                    printable_setting(field_path, env_value),
                 )
             else:
                 logger.warning(
                     "config override: %s=%r (env) shadows %r (config.json)",
                     field_path,
-                    env_value,
-                    config_value,
+                    printable_setting(field_path, env_value),
+                    printable_setting(field_path, config_value),
                 )
 
         # I-4 fold: once-per-startup deprecation INFO.

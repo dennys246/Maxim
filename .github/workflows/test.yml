@@ -788,7 +788,11 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 15, not 5: a push run's diff-scoped lints read the Actions API and judge the whole range since the last green
+    # push, so the last green one (4b56b557, a one-commit range) took 4.5 min. From 2026-11-30 every push run hit 5
+    # and was cancelled, and each cancel left the push base where it was, so the next range grew. A pull request's
+    # lint takes about 2.5 min. Pinned by tests/unit/test_ci_workflow_shape.py.
+    timeout-minutes: 15
     # On a push to main the diff-scoped lints judge the range since the last push whose job passed
     # (scripts/_lint_git.py::push_base, #1089): they read the Actions runs and each landed commit's merged PR through
     # `gh api`, so the job needs those read scopes and a token. Pinned by tests/unit/test_lint_git_push.py.
@@ -1585,6 +1589,17 @@ jobs:
         # Positive control: tests/unit/test_lint_loop_stack.py.
         run: |
           python3 scripts/lint_loop_stack.py
+
+      - name: Request identity writes and role scopes (#1227)
+        # docs/plans/request_identity_1227_approach.md §3.9. An AST lint over src/ and scripts/ (aliases resolved,
+        # dynamic access to utils.http refused): every identity write (set_context, context_scope,
+        # new_request_context, RequestContext(...), replace on one, the raw contextvar sets, the router's claim,
+        # an explicit context= to utils.http, copy_context / Context.run) needs an exact-count allowlist entry keyed
+        # (file, qualname), and every role_scope wraps exactly one router call (or an allowlisted copy) with a
+        # CallRole member or self.role. Prints the count and every role_scope site every run.
+        # Positive control: tests/unit/test_lint_request_identity.py.
+        run: |
+          python3 scripts/lint_request_identity.py
 
       - name: Body rest-at-neutral lint (L11 range principle; Exp 60 saturation lesson)
         # Every A4-gained sensor must declare where it RESTS (`rest:` or a

@@ -574,6 +574,12 @@ def outside_tool_output(text: str) -> str:
 # The two markers ``frame_tool_output`` writes. Only a hex id is a real one, so the rule text's literal
 # ``id=...`` (TOOL_OUTPUT_RULE) is never read as a marker.
 _FRAME_MARKER = re.compile(r"<<(/?)TOOL_OUTPUT id=([0-9a-f]+)(?: [^\n]*?)?>>")
+# A whole marker as a text REWRITER must leave it (cloud redaction's secret and path rules), from just after its ``<<``
+# or ``<</``: a real one (``_FRAME_MARKER``'s shape) or the frame rule's literal ``id=...`` one. Case-sensitive, like
+# ``_FRAME_MARKER``. Nothing is required after the ``>>``: a real closer may be followed directly by text
+# (``bio_enrichment``'s ``(goal: <frame>)``), and both rules take one space-free token, which inside a marker is only
+# its ``<<TOOL_OUTPUT`` word, so the exemption can never carry a secret or a path past redaction.
+MARKER_TAIL_PATTERN = r"(?-i:TOOL_OUTPUT id=(?:[0-9a-f]+|\.\.\.)(?: [^\n]*?)?>>)"
 # Anything shaped like a marker, real id or not, in any case or spacing: what ``defang_frame_markers`` neutralizes.
 # Zero-width characters anywhere in the ``<<`` and the ``/`` count as part of the shape (#1519): stripped there, in
 # that span only, never elsewhere in the text (a ZWJ emoji or a Persian ZWNJ in the user's words stays whole). ``_ZW``
@@ -768,7 +774,11 @@ PLAIN_BOUNDARY_LINES: frozenset[str] = frozenset(
         "Respond with ONLY a valid JSON object. No text before or after the JSON.",
         "IMPORTANT: Follow the PLANNING MODE format exactly as shown above.",
         "RELEVANT MEMORIES:",
+        "CURRENT PERCEPT TEXT:",
         "RECENT CLI INPUTS:",
+        "RECENT SPEECH:",
+        "COMMS MESSAGES (SMS/Voice):",
+        "RECENT OUTCOMES:",
     }
 )
 # Shown before a body line that would otherwise read as a section boundary.

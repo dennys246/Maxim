@@ -726,7 +726,7 @@ def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
     return report_path
 
 
-_ACTIONS_JSONL_FORMAT_VERSION = "1.2"
+_ACTIONS_JSONL_FORMAT_VERSION = "1.3"
 """actions.jsonl ``_format_version``. Per release_0_9_1.md Stage 0b
 ("Cross-cutting: persistence schema"), "1.1" added the header line +
 ``agent_id`` / ``session_id`` / ``entity_class`` per-record fields, a minor
@@ -734,7 +734,11 @@ bump from the pre-0b unversioned ("0.x" per CC1) format. "1.2" adds the
 per-action credit fields ``rpe`` / ``pain`` / ``nac_failure_booked``: the
 console's run history (``console/run_store.py``) reads credit only from a 1.2+
 header, so a 1.1 file reads as "credit not recorded" rather than "no credit".
-A future change that requires readers to handle a removed field is a major
+"1.3" (#1227) changes ``agent_id``'s meaning: it is the BOUND identity, and an
+action no boundary bound reads ``"unattributed"`` instead of ``null`` (a 1.2
+file's ``null`` and a 1.3 file's ``"unattributed"`` mean the same). Readers
+comparing the version as a tuple (the console's credit check, 1.2+) are
+unaffected. A future change that requires readers to handle a removed field is a major
 bump."""
 
 
@@ -791,9 +795,9 @@ def save_action_log(bridge: Any, base_dir: str, session_id: str) -> Path | None:
                     "error": _url_scrubbed(a.result_error),
                     "blocked": a.blocked,
                     "block_reason": _url_scrubbed(a.block_reason),
-                    # Stage 0b telemetry — None when RequestContext was unbound
-                    # (pre-0b sims, headless API) or entity_class couldn't be
-                    # derived from tool_args.
+                    # Stage 0b telemetry. agent_id is the bound identity, "unattributed"
+                    # when no boundary bound one (#1227, format 1.3; None before);
+                    # entity_class is None when it couldn't be derived from tool_args.
                     "agent_id": a.agent_id,
                     "session_id": a.session_id,
                     "entity_class": a.entity_class,
@@ -907,21 +911,27 @@ def analyze_simulation(
         logger.info("No LLM router available, skipping simulation roundup")
         return report
 
+    from maxim.utils.call_identity import CallRole, role_scope
+
     # Build analysis prompt from report data
     prompt = _build_roundup_prompt(report)
+    system = (
+        "You are a QA analyst reviewing a simulation test run of a robot assistant. "
+        "Analyze the results and provide: 1) A concise summary, 2) Any issues or bugs found, "
+        "3) Recommendations for improvement. Be specific and actionable."
+    )
+    request_context = {"agent": "sim_roundup", "lane": "large"}  # "agent" feeds only `component` (#1227)
 
     try:
-        response = llm_router.generate_json(
-            prompt,
-            system_override=(
-                "You are a QA analyst reviewing a simulation test run of a robot assistant. "
-                "Analyze the results and provide: 1) A concise summary, 2) Any issues or bugs found, "
-                "3) Recommendations for improvement. Be specific and actionable."
-            ),
-            temperature=0.2,
-            max_tokens=2048,
-            request_context={"agent": "sim_roundup", "lane": "large"},
-        )
+        # A function, so the role binds at the call: the roundup is narrator wherever it falls (#1227, I7).
+        with role_scope(CallRole.NARRATOR):
+            response = llm_router.generate_json(
+                prompt,
+                system_override=system,
+                temperature=0.2,
+                max_tokens=2048,
+                request_context=request_context,
+            )
 
         if isinstance(response, dict):
             report.llm_summary = str(response.get("summary", ""))

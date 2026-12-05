@@ -27,7 +27,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
-
+from maxim.utils.call_identity import CallRole
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -324,7 +324,7 @@ class TestWorkerParseFailurePath:
         from maxim.agents.llm_types import LLMRequest
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0)
+        worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0, role=CallRole.AUT)
         worker.start()
         try:
             assert _submit_test_context(worker) is True
@@ -342,7 +342,7 @@ class TestWorkerParseFailurePath:
         from maxim.agents.llm_worker import LLMWorker
 
         llm = NoneLLM()
-        worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+        worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
         worker.start()
         try:
             _submit_test_context(worker)
@@ -365,7 +365,7 @@ class TestWorkerParseFailurePath:
         from maxim.agents.llm_worker import LLMWorker
 
         llm = NoneLLM()
-        worker = LLMWorker(llm=llm, stale_threshold_s=0.5)
+        worker = LLMWorker(llm=llm, stale_threshold_s=0.5, role=CallRole.AUT)
         worker.start()
         try:
             _submit_test_context(worker)
@@ -381,7 +381,7 @@ class TestWorkerParseFailurePath:
     def test_requeue_last_request_after_submit(self):
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0)
+        worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0, role=CallRole.AUT)
         worker.start()
         try:
             assert worker.requeue_last_request() is False, "nothing submitted yet"
@@ -396,7 +396,7 @@ class TestWorkerParseFailurePath:
         from maxim.agents.llm_worker import LLMWorker
 
         llm = NoneLLM()
-        worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+        worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
         worker.start()
         try:
             assert _submit_test_context(worker) is True
@@ -414,7 +414,7 @@ class TestWorkerParseFailurePath:
         from maxim.agents.llm_worker import LLMAttemptState, LLMWorker
 
         llm = BlockingLLM()
-        worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+        worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
         worker.start()
         try:
             assert _submit_test_context(worker) is True

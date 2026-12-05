@@ -319,10 +319,13 @@ class TestBuildObservationSection:
         result = build_observation_section(self._make_percept())
         assert result == ""
 
-    def test_transcript(self):
-        result = build_observation_section(self._make_percept(transcript="hello world"))
-        assert "hello world" in result
-        assert "Heard" in result
+    def test_transcript_is_its_own_private_section(self):
+        """The heard words are ``heard_now_body`` (a private section), never the public observation (security)."""
+        from maxim.agents.prompt_builder import heard_now_body
+
+        percept = self._make_percept(transcript="hello world")
+        assert build_observation_section(percept) == ""
+        assert heard_now_body(percept) == 'Heard: "hello world"'
 
     def test_detections(self):
         dets = [{"label": "person"}, {"label": "cup"}]
@@ -330,14 +333,19 @@ class TestBuildObservationSection:
         assert "person" in result
         assert "cup" in result
 
-    def test_cli_input(self):
-        result = build_observation_section(self._make_percept(cli_input="do something"))
-        assert "do something" in result
+    def test_cli_input_is_its_own_private_section(self):
+        from maxim.agents.prompt_builder import input_now_body
 
-    def test_combined(self):
-        result = build_observation_section(self._make_percept(transcript="hi", cli_input="test"))
-        assert "hi" in result
-        assert "test" in result
+        percept = self._make_percept(cli_input="do something")
+        assert build_observation_section(percept) == ""
+        assert input_now_body(percept) == 'User input: "do something"'
+
+    def test_combined_keeps_only_what_is_seen(self):
+        from maxim.agents.prompt_builder import heard_now_body, input_now_body
+
+        percept = self._make_percept(transcript="hi", detections=[{"label": "cup"}], cli_input="test")
+        assert build_observation_section(percept) == "=== Current Observation ===\nVisible objects: cup"
+        assert heard_now_body(percept) == 'Heard: "hi"' and input_now_body(percept) == 'User input: "test"'
 
 
 # ── build_instructions_section ────────────────────────────────────────────

@@ -731,6 +731,31 @@ def _derive_nickname(config: AgentConfig) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _require_fear_role(fear_llm: Any, fear_role: Any) -> None:
+    """``create_full_agent``'s fear gate thinks with ``fear_llm`` only on behalf of a named ``CallRole`` (#1227)."""
+    from maxim.utils.call_identity import CallRole
+
+    if fear_llm is not None and not isinstance(fear_role, CallRole):
+        raise TypeError(f"create_full_agent: fear_role= must be a CallRole when fear_llm= is given, got {fear_role!r}")
+
+
+def _wrap_fear_gate(instance: Any, config: Any, fear_llm: Any, fear_role: Any) -> None:
+    """``create_full_agent``'s Step 4, moved out for rule T (#1227 pays for ``fear_role=``): wrap the executor with
+    ``FearGatedExecutor`` when the config asks for a fear gate."""
+    if config.with_fear_gate and instance.executor is not None:
+        try:
+            from maxim.agents.fear_agent import FearAgent
+            from maxim.runtime.fear_gate import FearGatedExecutor
+
+            # FearAgent gets the caller's LLM router for code analysis
+            # when fear_llm is provided (sim mode).  Otherwise falls
+            # back to pattern-matching only (headless, NPC).
+            fear_agent = FearAgent(llm=fear_llm, role=fear_role)
+            instance.executor = FearGatedExecutor(instance.executor, fear_agent)
+        except Exception as e:
+            log.warning("Agent %s: FearGatedExecutor failed: %s", config.agent_id, e)
+
+
 class AgentFactory:
     """Creates independent AgentInstance objects with isolated subsystems.
 
@@ -989,6 +1014,7 @@ class AgentFactory:
         tool_registry: Any = None,
         pain_bus: Any = None,
         fear_llm: Any = None,
+        fear_role: Any = None,
         auto_load: bool = False,
     ) -> AgentInstance:
         """Create a fully wired agent with bio-stack, executor, and fear gating.
@@ -1014,6 +1040,9 @@ class AgentFactory:
                 ``None`` (default), FearAgent uses pattern-matching only.
                 Pass the agent's LLM router for full LLM-powered safety
                 review (sim mode uses this).
+            fear_role: The ``CallRole`` the FearAgent's LLM calls carry (#1227). Required when ``fear_llm``
+                is given; checked before any construction, so a missing role is a ``TypeError`` here rather
+                than a dropped fear gate inside Step 4's logged fallback.
             auto_load: Restore persisted state on the ``create_agent``
                 SKELETON subsystems only. When ``with_bio_stack=True``
                 those skeleton instances are discarded and replaced by
@@ -1032,6 +1061,7 @@ class AgentFactory:
         """
         if config.with_executor and tool_registry is None:
             raise ValueError("create_full_agent requires tool_registry when config.with_executor=True")
+        _require_fear_role(fear_llm, fear_role)
         config.refuse_contradictions()  # again: a flag set after construction skipped __post_init__ (#1225)
 
         # Step 1: Memory subsystems (hippocampus, NAc, ATL, MemoryHub)
@@ -1153,18 +1183,7 @@ class AgentFactory:
                 raise
 
         # Step 4: Fear gating (wraps executor with FearGatedExecutor)
-        if config.with_fear_gate and instance.executor is not None:
-            try:
-                from maxim.agents.fear_agent import FearAgent
-                from maxim.runtime.fear_gate import FearGatedExecutor
-
-                # FearAgent gets the caller's LLM router for code analysis
-                # when fear_llm is provided (sim mode).  Otherwise falls
-                # back to pattern-matching only (headless, NPC).
-                fear_agent = FearAgent(llm=fear_llm)
-                instance.executor = FearGatedExecutor(instance.executor, fear_agent)
-            except Exception as e:
-                log.warning("Agent %s: FearGatedExecutor failed: %s", config.agent_id, e)
+        _wrap_fear_gate(instance, config, fear_llm, fear_role)
 
         # Non-bio-stack construction keeps create_agent's hub, which deferred its
         # open; the bio-stack path already opened above, and start_session is

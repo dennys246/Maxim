@@ -31,7 +31,7 @@ from maxim.simulation.generative_runner import (
     run_generative_campaign,
 )
 from maxim.simulation.narrator import Narrator
-
+from maxim.utils.call_identity import CallRole
 
 # ---------------------------------------------------------------------------
 # NarrativeArc
@@ -232,7 +232,7 @@ class TestNarrator:
     def test_decide(self):
         llm = self._make_mock_llm()
         arc = BUILTIN_ARCS["memory_recall"]
-        narrator = Narrator(llm, arc, goal="test memory")
+        narrator = Narrator(llm, arc, goal="test memory", role=CallRole.NARRATOR)
 
         decision = narrator.decide()
         assert "phase" in decision
@@ -241,7 +241,7 @@ class TestNarrator:
     def test_generate(self):
         llm = self._make_mock_llm()
         arc = BUILTIN_ARCS["memory_recall"]
-        narrator = Narrator(llm, arc, goal="test memory")
+        narrator = Narrator(llm, arc, goal="test memory", role=CallRole.NARRATOR)
 
         decision = {"phase": "seed", "scene_type": "intro", "notes": "start"}
         text = narrator.generate(decision)
@@ -258,7 +258,7 @@ class TestNarrator:
             }
         )
         arc = BUILTIN_ARCS["memory_recall"]
-        narrator = Narrator(llm, arc, goal="test memory")
+        narrator = Narrator(llm, arc, goal="test memory", role=CallRole.NARRATOR)
 
         text, decision = narrator.generate_single()
         assert "forest" in text
@@ -275,7 +275,7 @@ class TestNarrator:
                 NarrativePhase("b", "Phase B", 1, 1),
             ],
         )
-        narrator = Narrator(llm, arc, goal="test")
+        narrator = Narrator(llm, arc, goal="test", role=CallRole.NARRATOR)
 
         # First turn in phase A
         assert narrator.current_phase == "a"
@@ -292,7 +292,7 @@ class TestNarrator:
             description="Tiny",
             phases=[NarrativePhase("only", "Only phase", 1, 1)],
         )
-        narrator = Narrator(llm, arc, goal="test")
+        narrator = Narrator(llm, arc, goal="test", role=CallRole.NARRATOR)
         narrator.generate({"phase": "only"})
         narrator.decide()  # Should trigger done
         assert narrator.is_done
@@ -308,7 +308,7 @@ class TestNarrator:
             }
         )
         arc = BUILTIN_ARCS["memory_recall"]
-        narrator = Narrator(llm, arc, goal="test")
+        narrator = Narrator(llm, arc, goal="test", role=CallRole.NARRATOR)
         decision = narrator.decide()
         assert decision["done"] is True
         assert narrator.is_done

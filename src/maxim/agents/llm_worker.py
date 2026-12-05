@@ -8,6 +8,7 @@ LLM is slow or unavailable.
 from __future__ import annotations
 
 import concurrent.futures
+import itertools
 import json
 import logging
 import os
@@ -97,11 +98,39 @@ except ImportError:
 
 
 if TYPE_CHECKING:
+    from maxim.utils.call_identity import CallRole
     from maxim.agents.bus import StructuredContext
     from maxim.runtime.worker_pool import WorkerPool
 
 
 logger = logging.getLogger(__name__)
+
+_call_thread_ids = itertools.count()
+
+
+def _start_call_thread(fn: Any, *args: Any, **kwargs: Any) -> concurrent.futures.Future[Any]:
+    """Run ``fn(*args, **kwargs)`` on a thread of its own and return its Future.
+
+    A daemon thread, never a ``ThreadPoolExecutor`` worker: ``concurrent.futures`` joins every executor worker at
+    interpreter exit, daemon or not, so a call this worker had already abandoned (a stop, its own timeout) and whose
+    backend was still blocked held the process until the backend returned: a robot killed at its 20 s grace (#1902).
+    An abandoned call still unwinds through its cancel event (``utils/http.py`` ends its read); a backend that never
+    checks one (an in-process model) no longer keeps the process alive past its stop. Same shape as the router's
+    abandonable helper (``LLMRouter._complete_text_abandonable``)."""
+    future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+    def _run() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as e:  # re-raised to the waiter by future.result(), as the executor did
+            future.set_exception(e)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=_run, name=f"LLMCall_{next(_call_thread_ids)}", daemon=True).start()
+    return future
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -200,43 +229,34 @@ def _read_llm_call_timeout_env(fallback: float = DEFAULT_LLM_CALL_TIMEOUT_S) -> 
 
 
 def _normalize_request_context(ctx: dict[str, Any] | None) -> Any:
-    """Canonical shim from legacy ``dict`` shape to typed ``RequestContext``.
+    """The call's typed ``RequestContext``: the BOUND identity, with only the request dict's routing fields layered
+    on (#1227, owner decision I1).
 
-    This is the ONLY location in the codebase that bridges the legacy
-    ``ctx["agent"]`` key to the new ``agent_id`` field. Plan 3's
-    ``_MaximPeerBackend._build_request_context`` imports and delegates to
-    this function — it does NOT define a parallel shim. Do not duplicate.
+    ``agent_id`` comes only from the boundary-bound contextvar (``http.context_scope``), ``UNATTRIBUTED_AGENT_ID``
+    when none is bound; ``role`` only from the router's per-dispatch claim (``call_identity.dispatch_role``). A request
+    dict can never set either: its legacy ``"agent"`` / ``"agent_id"`` keys (and ``"component"``) name the CODE
+    PATH, ``component``. Before #1227 any non-None dict won outright, so an AUT planning call inside a correctly
+    bound scope reported ``llm_worker``, and a dict with no agent key blanked a bound scope.
 
-    The legacy ``"agent"`` key read is a one-minor-version compatibility
-    window. Drop it in 0.5 and require the ``"agent_id"`` spelling.
-
-    **Plan 4 A.2 (2026-04-13):** when ``ctx is None``, fall back to the
-    ``_current_context`` ContextVar before manufacturing an empty
-    RequestContext. The fallback catches paths where an upstream caller
-    bound the contextvar via :func:`maxim.utils.http.set_context` but
-    didn't thread the dict through function signatures — without it,
-    every such path produced ``peer_backend_call`` events with
-    ``agent_id=null`` (the Phase D observability gap). The contextvar
-    takes precedence over manufacturing an empty context but is still
-    superseded by an explicit non-None dict.
-
-    Returns a :class:`maxim.utils.http.RequestContext`. Lazy-imports
-    ``utils.http`` to avoid a bootstrap circular dependency.
+    Only the dict's non-None ``request_id`` / ``session_id`` / ``lane`` layer over the bound ones, so a sub-call's
+    ``session_id=None`` cannot blank the bound session; the bound ``parent_request_id`` is kept. This is the ONLY
+    bridge from the dict shape; the peer backend and the router delegate to it. Lazy-imports ``utils.http`` to
+    avoid a bootstrap circular dependency.
     """
+    from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, dispatch_role
     from maxim.utils.http import RequestContext, current_context, generate_request_id
 
-    if ctx is None:
-        # Plan 4 A.2 fallback: use the boundary-bound contextvar if set.
-        bound = current_context()
-        if bound is not None:
-            return bound
-        return RequestContext(request_id=generate_request_id())
-    agent_id = ctx.get("agent_id") or ctx.get("agent")
+    bound = current_context()
+    d = ctx or {}
+    component = d.get("component") or d.get("agent") or d.get("agent_id") or (bound.component if bound else None)
     return RequestContext(
-        request_id=ctx.get("request_id") or generate_request_id(),
-        agent_id=agent_id,
-        session_id=ctx.get("session_id"),
-        lane=ctx.get("lane"),
+        request_id=d.get("request_id") or (bound.request_id if bound else None) or generate_request_id(),
+        agent_id=(bound.agent_id if bound and bound.agent_id else UNATTRIBUTED_AGENT_ID),
+        session_id=d.get("session_id") or (bound.session_id if bound else None),
+        lane=d.get("lane") or (bound.lane if bound else None),
+        parent_request_id=bound.parent_request_id if bound else None,
+        role=dispatch_role().value,
+        component=str(component) if component else None,
     )
 
 
@@ -338,10 +358,19 @@ class LLMWorker:
         tool_index: Any = None,
         session_id: str | None = None,
         *,
+        role: "CallRole",
         port: PerceivedTime = HOST_PERCEIVED_TIME,
     ):
         """``port`` is the perceived-time port every prompt this worker builds renders its date and time from (I1); the
         default is the host's, today's local calendar (world clock A-pre PR 2, D-WC7)."""
+        from maxim.utils.call_identity import CallRole
+
+        if not isinstance(role, CallRole):
+            raise TypeError(f"LLMWorker: role= must be a CallRole, got {role!r} (#1227)")
+        # Whose cognition this worker's calls are (#1227, owner decision I6/I10): bound around each dispatch's
+        # context copy in ``_call_llm_with_timeout``. The worker holds a router; it is the component that thinks
+        # only on behalf of its owner, so B0b cross-checks this role against the boundary-bound agent_id.
+        self._role = role
         self._llm = llm
         self._stale_threshold = stale_threshold_s
         # Plan 4 follow-up (2026-04-14): the owning sim/session passes
@@ -442,8 +471,11 @@ class LLMWorker:
 
         self._stop_event = threading.Event()
 
-        # Thread pool for timeout-wrapped LLM calls
-        self._llm_executor: concurrent.futures.ThreadPoolExecutor | None = None
+        # Timeout-wrapped LLM calls run on threads of their own (``_start_call_thread``, #1902) while the worker is
+        # started; each in-flight call's cancel event is held so ``stop()`` abandons it at once.
+        self._calls_open = False
+        self._inflight_lock = threading.Lock()
+        self._inflight_cancels: set[threading.Event] = set()
 
         # Metrics
         self._requests_processed = 0
@@ -671,7 +703,7 @@ class LLMWorker:
         def _retry_fn(prefetched=None):
             if self._stop_event.is_set():
                 return None
-            proposal = self._process_request(request)
+            proposal = self._run_request(request)
             self._requests_processed += 1
             return proposal
 
@@ -701,9 +733,7 @@ class LLMWorker:
         # Initialize provider semaphores for concurrency control
         self._init_provider_semaphores()
 
-        # Always create the LLM executor (needed for _call_llm_with_timeout)
-        if self._llm_executor is None:
-            self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="LLMCall")
+        self._calls_open = True  # _call_llm_with_timeout runs calls from here until stop()
 
         # Create internal WorkerPool if none was provided
         if self._owns_pool:
@@ -723,18 +753,18 @@ class LLMWorker:
         """Stop the LLM worker."""
         self._stop_event.set()
 
+        # Abandon every call in flight now, before the pool's stop and not at its waiter's next 0.5 s poll: its read
+        # ends on the cancel event (utils/http.py), so its thread, its connection and the router's lock do not
+        # outlive this stop (#1902).
+        self._calls_open = False
+        with self._inflight_lock:
+            inflight = list(self._inflight_cancels)
+        for cancel_event in inflight:
+            cancel_event.set()
+
         if self._pool is not None and self._owns_pool:
             self._pool.stop()
         logger.info("LLM worker stopped")
-
-        # Shutdown the LLM executor
-        if self._llm_executor is not None:
-            try:
-                self._llm_executor.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                # Python < 3.9 doesn't have cancel_futures
-                self._llm_executor.shutdown(wait=False)
-            self._llm_executor = None
 
     def _call_llm_with_timeout(
         self,
@@ -773,13 +803,9 @@ class LLMWorker:
             reset_cancel_event,
             set_cancel_event,
         )
-        from maxim.utils.http import reset_context, set_context
+        from maxim.utils.call_identity import role_scope
 
-        if self._stop_event.is_set():
-            return None
-
-        executor = self._llm_executor
-        if executor is None:
+        if self._stop_event.is_set() or not self._calls_open:
             return None
 
         # Plan 3.5 R4: bind a cancellation Event in the current context
@@ -788,19 +814,11 @@ class LLMWorker:
         # in the worker thread on its next checkpoint check.
         cancel_event = threading.Event()
         cancel_token = set_cancel_event(cancel_event)
-        # Plan 4 A.2: bind the typed RequestContext into the utils/http
-        # contextvar so (a) outbound X-Maxim-* headers on internal
-        # endpoints populate correctly, (b) the peer backend's
-        # _normalize_request_context fallback resolves to a real agent_id
-        # when callers didn't thread the dict, and (c) copy_context()
-        # below snapshots this binding into the worker thread alongside
-        # the cancellation Event. Without this, peer_backend_call events
-        # logged from the worker thread had agent_id=null (Phase D report
-        # observability gap). The binding is symmetric with set_cancel_event
-        # — both must reset in finally to avoid leaking per-request state
-        # into subsequent calls on the main thread.
-        normalized_ctx = _normalize_request_context(request_context)
-        context_token = set_context(normalized_ctx)
+        with self._inflight_lock:
+            self._inflight_cancels.add(cancel_event)
+        # #1227: the call's identity is the BOUND one (the boundary's context_scope, re-entered by the pool job from
+        # the request's capture, ``_process_request``). Before #1227 this re-bound the contextvar from the request
+        # dict, so every AUT planning call reported ``llm_worker``; the dict now names only the code path.
         try:
             # This worker abandons its own call when the process stop is requested (its stop event is registered
             # with it, #1438 PR 1b), so the router runs the call inline rather than abandoning it a second time. Set
@@ -813,12 +831,13 @@ class LLMWorker:
             # worker thread. Without this wrapper, ContextVars don't
             # propagate across ThreadPoolExecutor boundaries — see the
             # regression test in tests/unit/test_cancellation.py.
-            ctx = contextvars.copy_context()
+            with role_scope(self._role):  # the ONE dispatch this copy carries claims the worker's role (#1227)
+                ctx = contextvars.copy_context()
             # The time this call is allowed, stamped for the in-flight registry so the simulation stall detector
             # judges a non-streaming call by the time IT was given (a timeout-retry's doubled allowance included).
             if isinstance(request_context, dict):
                 request_context = {**request_context, "allowed_s": timeout_override or self._llm_timeout}
-            future = executor.submit(
+            future = _start_call_thread(
                 ctx.run,
                 self._llm.generate_json,
                 prompt,
@@ -854,17 +873,8 @@ class LLMWorker:
             # unwinds router._inference_lock cleanly via the with-block.
             cancel_event.set()
             future.cancel()
-            # Replace the executor so if the orphaned thread is wedged
-            # before it reaches a checkpoint, future LLM calls still
-            # get a fresh worker thread. The cancellation Event is the
-            # primary unwind mechanism; this is belt-and-suspenders.
-            try:
-                old_executor = self._llm_executor
-                self._llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="LLMCall")
-                if old_executor is not None:
-                    old_executor.shutdown(wait=False, cancel_futures=True)
-            except Exception as e:
-                logger.error("Failed to replace LLM executor after timeout: %s", e)
+            # Each call has its own thread (#1902), so an orphan wedged before its next checkpoint never queues the
+            # next call behind it; the cancellation Event is what unwinds it.
             return {"_timeout": True, "_timeout_s": self._llm_timeout}
         except concurrent.futures.CancelledError:
             return None
@@ -891,11 +901,9 @@ class LLMWorker:
             # Always restore the prior cancellation binding to avoid
             # leaking this request's Event into any later context.
             reset_cancel_event(cancel_token)
+            with self._inflight_lock:
+                self._inflight_cancels.discard(cancel_event)
             reset_abandons_on_stop(abandons_token)
-            # Plan 4 A.2: reset the RequestContext binding for the same
-            # reason — sequential LLM calls must not inherit a previous
-            # request's agent_id/session_id via contextvar leakage.
-            reset_context(context_token)
 
     def _record_usage(
         self,
@@ -907,6 +915,12 @@ class LLMWorker:
         lane: str,
         mode_name: str = "unknown",
     ) -> None:
+        """Book one call's tokens, latency and cost into the energy tracker and registry.
+
+        ``mode_name`` is a CODE-PATH label (the request's mode, or ``generate_json_direct``'s caller label such as
+        ``"exec_agent"``): it lands as the energy record's ``mode`` and is never the call's identity (#1227). Who
+        made the call and whose cognition it was are the bound ``agent_id`` and the router's claimed ``role``,
+        which ``call_accounting`` counts per dispatch; nothing reads ``mode`` as an agent."""
         if not response or not isinstance(response, dict):
             return
 
@@ -1038,7 +1052,7 @@ class LLMWorker:
             latency_ms=latency_ms,
             request_id=request_id,
             lane=lane_name,
-            mode_name=agent_name,
+            mode_name=agent_name,  # the caller's code-path label (the request's ``component``), not its identity (#1227)
         )
         self._requests_processed += 1
         return response
@@ -1068,6 +1082,8 @@ class LLMWorker:
         use_tool_prompting: bool = False,
         triggering_input: str = "",
         triggering_input_source: str = "",
+        carried_request: str = "",
+        carried_request_source: str = "",
         conversation_history_text: str = "",
         pending_modification: dict[str, Any] | None = None,
         prefetch_context: str = "",
@@ -1102,6 +1118,8 @@ class LLMWorker:
             triggering_input_source: Where it came from ("CLI", "voice"; "" unknown): a voice input is labelled (#1519)
             conversation_history_text: Formatted conversation history for context
         """
+        from maxim.utils.http import current_context
+
         request = LLMRequest(
             request_id=f"req-{time.time_ns()}",
             context=context,
@@ -1118,6 +1136,8 @@ class LLMWorker:
             use_tool_prompting=use_tool_prompting,
             triggering_input=triggering_input,
             triggering_input_source=triggering_input_source,
+            carried_request=carried_request,
+            carried_request_source=carried_request_source,
             conversation_history_text=conversation_history_text,
             pending_modification=pending_modification,
             prefetch_context=prefetch_context,
@@ -1131,6 +1151,7 @@ class LLMWorker:
             deliberation_available=deliberation_available,
             deferred_inputs=list(deferred_inputs),
             inbound_feed=inbound_feed,
+            identity=current_context(),  # #1227: the loop thread's bound identity, re-entered by the pool job
         )
 
         if self._pool is not None:
@@ -1154,7 +1175,7 @@ class LLMWorker:
                     return None
                 if self._stop_event.is_set():
                     return None
-                proposal = self._process_request(request)
+                proposal = self._run_request(request)
                 self._requests_processed += 1
                 return proposal
 
@@ -1215,6 +1236,18 @@ class LLMWorker:
                 if completed.result is not None:
                     proposals.append(completed.result)
         return proposals
+
+    def _run_request(self, request: LLMRequest) -> LLMProposal | None:
+        """Run ``_process_request`` inside the identity its submitter's thread had bound (#1227): the pool's
+        executor and dispatcher threads copy no context, so the capture made at ``submit_context`` is re-entered
+        here, fresh per run (a requeue reuses the same capture and never re-captures). No capture: no binding, so
+        the call is ``unattributed``, which fails a B0b claim closed."""
+        from maxim.utils.http import context_scope
+
+        if request.identity is None:
+            return self._process_request(request)
+        with context_scope(request.identity):
+            return self._process_request(request)
 
     def _process_request(self, request: LLMRequest) -> LLMProposal | None:
         """Process a single LLM request."""

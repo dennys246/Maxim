@@ -203,10 +203,19 @@ def register_leader_endpoint(base_url: str) -> None:
     )
 
 
-def truncate_key(key: str, *, keep: int = 6) -> str:
-    if len(key) <= keep * 2 + 1:
-        return key
-    return f"{key[:keep]}…{key[-keep:]}"
+_MIN_KEY_LEN_FOR_TAIL = 12
+
+
+def truncate_key(key: str, *, keep: int = 4) -> str:
+    """The key as an operator may see it: ``…`` and its last ``keep`` characters, enough to tell two keys apart.
+
+    Never its head, and never the whole key: it printed the first and last 6 characters, and a key of 13 characters or
+    fewer in full. A key shorter than 12 characters shows no characters at all, since its last 4
+    would be a third of it or more.
+    """
+    if len(key) < max(_MIN_KEY_LEN_FOR_TAIL, keep * 3):
+        return "…"
+    return f"…{key[-keep:]}"
 
 
 __all__ = [
