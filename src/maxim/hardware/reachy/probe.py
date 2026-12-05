@@ -45,6 +45,11 @@ if TYPE_CHECKING:
     from maxim.hardware.config import RobotConfig
 
 DAEMON_PORT = 8000
+# The SDK range the `reachy` extra installs, and the one every fix hint names. The pinned path refuses any SDK/daemon
+# minor drift (``transport_refusal``), so the extra tracks the minor line of the daemon Maxim is tested against
+# (reachy-mini 1.8.x; owner 2026-12-05). Bump it, with pyproject's ``reachy`` extra, when that daemon moves.
+# tests/unit/test_reachy_sdk_pin.py holds the two equal.
+SDK_REQUIREMENT = "reachy-mini>=1.8.3,<1.9"
 STATUS_PATH = "/api/daemon/status"
 _MAX_FIELD_LEN = 128
 
@@ -451,6 +456,7 @@ def transport_refusal(outcome: ProbeOutcome) -> str | None:
 
 __all__ = [
     "DAEMON_PORT",
+    "SDK_REQUIREMENT",
     "DaemonStatusUnreadable",
     "IDENTITY_FAILURE_ERRORS",
     "IdentityFailure",

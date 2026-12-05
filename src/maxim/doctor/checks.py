@@ -3772,6 +3772,8 @@ def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None
 
 def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | None) -> CheckResult:
     """The era / minor / state rows for a daemon whose status was read; ``ok`` only when nothing refuses."""
+    from maxim.hardware.reachy.probe import SDK_REQUIREMENT
+
     daemon_version = outcome.version
     state_note = f", state={outcome.state}" if outcome.state else ""
     sdk_mm = outcome.sdk_version
@@ -3780,7 +3782,7 @@ def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | Non
             name,
             "warn",
             f"reachable (daemon {daemon_version or '?'}{state_note}) but no local reachy-mini SDK found",
-            fix="pip install 'reachy-mini[gstreamer]>=1.8.3,<2.0' (in the interpreter you run Maxim from)",
+            fix=f"pip install '{SDK_REQUIREMENT}' (in the interpreter you run Maxim from)",
             retry_id="robot",
         )
     if outcome.era == "era_mismatch":
