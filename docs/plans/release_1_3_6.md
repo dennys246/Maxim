@@ -1,7 +1,7 @@
 # 1.3.6: the owed fixes, the last T1-2 clause, and the lines that carry
 
 **Status:** proposed 2026-12-05, the day 1.3.5 shipped, by the 1.3.6 merge-train session. The owner answered Q1 and
-Q6 the same day (relayed by the line 5 session; Q6 re-decided the same day), and Q3, Q4, Q5 and Q7 directly; the rest are listed together under §Owner decisions owed. Numbers were read on `origin/main`
+Q6 the same day (relayed by the line 5 session; Q6 re-decided the same day), and Q2, Q3, Q4, Q5 and Q7 directly. All seven are recorded under §Owner decisions. Numbers were read on `origin/main`
 bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later.
 
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
@@ -63,18 +63,22 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 | Exception | Issue | What repays it | Line | Needs first |
 |---|---|---|---|---|
 | silent-wrong-1866 | #1866 | #1866 PR 3 (lease restore), after PR 1a (#1883) and PR 1b | 3 (orchestrator) | #1883 merges; PR 3 follows [lease_restore_live_aut_approach.md](lease_restore_live_aut_approach.md) |
-| silent-wrong-1811 | #1811 | the mode filesystem policy wired into the file tools | 5 | its approach note (decided 2026-12-01: wire it) |
-| silent-wrong-1867 | #1867 | the option the owner picks in the issue | unowned | **owner picks the option** |
-| security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry | unowned | none (known cause) |
+| silent-wrong-1811 | #1811 | the mode filesystem policy wired into the file tools | 7 (moved from 5, Q2) | its approach note (decided 2026-12-01: wire it) |
+| silent-wrong-1867 | #1867 | option 1, the strict one: save the NAc after the imagination step on every path (Q2), folded into #1866 PR 3 | 3 (orchestrator) | none |
+| security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry | 7 | none (known cause) |
 | security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7); draft #1888 is flag-only and must not merge alone | 5 | the tolerance build |
-| security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it) | unowned | its design pass |
-| security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)) | unowned | its approach note's review; >80 `src/` lines |
+| security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it) | 5, after #1609 | its design pass |
+| security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)) | 1, after #1912 and the polish | its approach note's review; >80 `src/` lines |
 | security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5) | 5 | #1886 to the owner |
 | security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features | 2 | none for 1d; the robot check after repair is not on this path |
-| security-1825 | #1825 | response and whisper config move to the data home | unowned | none (the decision it waited on is taken) |
+| security-1825 | #1825 | response and whisper config move to the data home | 7 | none (the decision it waited on is taken) |
 
-Four rows have no session: #1867, #1342, #1632 and #1729. §Owner decisions owed asks who takes them. #1342 and #1825
-are known-cause fixes and could go to line 1 after #1912; #1632 sits next to line 5's proxy work.
+**Owners (owner decision 2026-12-05, Q2).** #1342, #1825 and #1811 form a new line 7, because #1342's fix runs
+through the same file-write policy #1811 wires; it also takes #1811 off line 5's load. #1632 goes to line 5 after
+#1609, since both edit the leader's server spawner and `leader_proxy.py`; it needs a design pass first and is the row
+most likely to need a renewal. #1729 goes to line 1 after #1912 and the redaction polish, ahead of line 1's items that
+do not gate the cut. #1867 goes to line 3 with option 1, folded into #1866 PR 3: it was found reviewing #1866's design,
+it lives in the same teardown, and option 2 depends on the session-end order #1866 is changing.
 
 **security-1806 is a feature line under a security label.** Its five PRs (1d, 2, 2b, 3, and the robot check after
 repair) are about 1,000 `src/` lines. The owner decided (2026-12-05, Q3) that the row closes when PR 2 merges: 1d
@@ -123,7 +127,8 @@ signed merge and prepr PASS before its push. PR 5 waits for #1200. Does not gate
 ### Line 5: gates, the proxy and the path to 1.4
 
 - T1-2's evidence path (exit item 4), and the `release-1.3.6-T1-2` clause (exit item 3).
-- #1609 with its probe tolerance; #1753 from #1886; #1811's approach note and wiring (exception rows).
+- #1609 with its probe tolerance, then #1632 (its design pass first); #1753 from #1886 (exception rows). #1811 moved
+  to line 7 (Q2).
 - #1762, the proxy admission note (draft #1911): docs only, so it goes ready after its v10 fold. Owner decisions
   2026-12-05:
   - decision 14 is (a): keep `http.server` and the 1.3.5 rules, plus a bounded RFC 9112 request-parsing checklist as
@@ -146,6 +151,13 @@ signed merge and prepr PASS before its push. PR 5 waits for #1200. Does not gate
 The grounding-claims correction now; a site PR template line, "engine companion merged: #___" (the merge order slipped
 at 1.3.3 and 1.3.5); and the 1.3.6 refresh at the release. The T1-2 evidence line on the site says what exit item 3
 says: 1.3.6 ships T1-2 STALE under the last per-patch clause.
+
+### Line 7: the working-directory and file-write boundary (new, Q2)
+
+#1342 (`maxim.run()` can write anywhere under the working directory, and prefetch reads it outside the tool registry),
+#1825 (response and whisper config read from the launch directory) and #1811 (the mode filesystem policy is never
+wired). All three are exception rows and gate the cut. #1811 needs its approach note first (a gate, so an adversarial
+design pass); #1342's fix lands on that wiring; #1825 is a known-cause fix that can go first.
 
 ### Carried from 1.3.5, without a line yet
 
@@ -197,14 +209,15 @@ names it.
    that lands second merges `main` and re-measures on the merged tree; it never takes either side's number. Today:
    #1901 sets the `_proxy_request` length pin to 242 and #1904 the `maxim/tunnel` coverage floor to 79.7.
 
-## Owner decisions owed (asked together)
+## Owner decisions (asked together, all answered 2026-12-05)
 
 - **Q1. T1-2 at 1.3.6. Answered 2026-12-05 ("record as written"):** 1.3.6 takes `release-1.3.6-T1-2`, the last
   clause the 2026-10-18 amendment allows. Line 5 writes T1-2's evidence plan to B4 (B2, B3, B4, stamped under M1),
   so neither a 1.3.7 nor 1.4.0 has an exception route. No T1-2 rig run is planned before 1.3.6. B4's outcomes are
   declared strict in advance: NOT_ISOLATED drops the claim; NO_HEADROOM or INCOMPLETE means 1.4.0 waits for a
   re-run. The path goes in [baseline_floors.md](baseline_floors.md) §Stages (line 5's PR).
-- **Q2. Owners for the four unowned exception rows:** #1867 (and its option), #1342, #1632, #1729.
+- **Q2. Owners for the unowned exception rows. Answered 2026-12-05:** #1342, #1825 and #1811 to a new line 7;
+  #1632 to line 5 after #1609; #1729 to line 1 after #1912; #1867 to line 3 with option 1 (§The ten exceptions).
 - **Q3. security-1806. Answered 2026-12-05:** the row closes when PR 2 merges.
 - **Q4. The reachy-mini extra. Answered 2026-12-05:** pin `[reachy]` to the daemon's minor version.
 - **Q5. #1913. Answered 2026-12-05:** option (b), an explicit `base_url`.
