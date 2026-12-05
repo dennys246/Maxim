@@ -17,13 +17,6 @@
       "reason": "a capture/access stamp, a saved_at stamp a loader can read back, or a reader of one; stamps move as whole reader sets"
     },
     {
-      "site": "agents/context_pool.py::ContextPool._entries_to_text",
-      "reads": {
-        "pending:PR 2 (OD-A3)": 2
-      },
-      "reason": "context stamps render through perceive, omitted under NO_CALENDAR"
-    },
-    {
       "site": "agents/context_pool.py::ContextPool._summarize_old_entries",
       "reads": {
         "pending:A-post, OD-A4 stamp half (D-WC6)": 1
@@ -43,13 +36,6 @@
         "pending:A-post, OD-A4 stamp half (D-WC6)": 1
       },
       "reason": "a capture/access stamp, a saved_at stamp a loader can read back, or a reader of one; stamps move as whole reader sets"
-    },
-    {
-      "site": "agents/context_pool.py::ContextPool.get_context_text",
-      "reads": {
-        "pending:PR 2 (OD-A3)": 2
-      },
-      "reason": "context stamps render through perceive, omitted under NO_CALENDAR"
     },
     {
       "site": "agents/context_pool.py::ContextPool.save",
@@ -177,20 +163,6 @@
         "pending:A-post, OD-A4 stamp half (D-WC6)": 1
       },
       "reason": "a capture/access stamp, a saved_at stamp a loader can read back, or a reader of one; stamps move as whole reader sets"
-    },
-    {
-      "site": "agents/prompt_builder.py::PromptBuilder._build_engage_prompt",
-      "reads": {
-        "pending:PR 2 (OD-A3)": 1
-      },
-      "reason": "the prompt's date and time render from the port"
-    },
-    {
-      "site": "agents/prompt_builder.py::PromptBuilder.build_prompt",
-      "reads": {
-        "pending:PR 2 (OD-A3)": 1
-      },
-      "reason": "the prompt's date and time render from the port"
     },
     {
       "site": "agents/statistician_agent.py::StatisticianAgent._assess_with_temporal_context",
@@ -1177,9 +1149,9 @@
     {
       "site": "tools/introspection.py::SceneSummaryTool.execute",
       "reads": {
-        "pending:PR 2 (OD-A3)": 1
+        "real-world-io": 1
       },
-      "reason": "SceneSummaryTool's raw epoch is omitted under NO_CALENDAR"
+      "reason": "a real camera scene's raw epoch (vision only: headless returns first), shown only under a declared calendar (PR 2; omitted under NO_CALENDAR); not on the embedded roster, like FocusOnSoundTool's (§(g))"
     }
   ]
 }
