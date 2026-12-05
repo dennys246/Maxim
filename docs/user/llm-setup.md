@@ -508,8 +508,12 @@ python -m llama_cpp.server \
     --n_gpu_layers -1 \
     --host 0.0.0.0 \
     --port 8000 \
-    --chat_format chatml
+    --chat_format chatml \
+    --interrupt_requests false
 ```
+
+`--interrupt_requests false` stops any second request, a `/v1/models` health check included, from cutting a
+running stream short (#1609). The server Maxim spawns itself always passes it.
 
 Keep that terminal running. The server exposes an OpenAI-compatible API at
 `http://<host>:8000/v1`.
