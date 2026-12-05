@@ -170,6 +170,11 @@ class LLMRequest:
     # Where that input came from, as the loop stored it (``pending_user_input_source``: "CLI" or "voice"), "" when
     # unknown. A "voice" request is labelled in the prompt as heard on the room mic (#1519, owner decision 2026-11-21).
     triggering_input_source: str = field(default="", compare=False)
+    # A deliberation continuation's task: cycle 1's triggering input and its source, shown as the request but never a
+    # fresh input (no conversation turn, no ``answers_a_fresh_input``). Without it a continuation under strict cloud
+    # redaction saw no task: the current percept's words are a private section, the request is not.
+    carried_request: str = field(default="", compare=False)
+    carried_request_source: str = field(default="", compare=False)
 
     # Lane hint for WorkerPool routing
     lane: str = field(default="", compare=False)

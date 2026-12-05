@@ -468,6 +468,61 @@ class TestOverrideLogging:
         ]
         assert not warnings_with_shadow
 
+    def test_divergence_never_logs_an_inline_key(self, monkeypatch, caplog):
+        """an inline key in the env layer of a secret field logs as ``<redacted>``.
+
+        The shape found on a robot: config.json references the key FILE, the env var holds the key itself. The
+        warning still names the field and the reference (both safe), so the operator can act on it."""
+        key = "mxk_inline-secret-0123456789"
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", key)
+        cfg = MaximConfig(lanes=LanesConfigSection(large=LaneTierConfig(remote_api_key_ref="/keys/leader")))
+        with caplog.at_level(logging.DEBUG, logger="maxim.runtime.config_loader"):
+            value, source = resolve_setting("lanes.large.remote_api_key_ref", config=cfg)
+        assert (value, source) == (key, "env")  # resolution is unchanged — only the log line is
+        assert all(key not in r.getMessage() for r in caplog.records)
+        [warning] = [r.getMessage() for r in caplog.records if "shadows" in r.getMessage()]
+        assert "lanes.large.remote_api_key_ref='<redacted>' (env)" in warning
+        assert "'/keys/leader' (config.json)" in warning
+
+    def test_peer_yml_export_never_logs_its_key(self, tmp_path, monkeypatch, caplog):
+        """The path the robot took end to end: ``peer.yml``'s key, exported by pymaxim itself, then any resolve of
+        the ref (every ``GET /api/diagnose`` does one) — the key never reaches a log record at any level."""
+        from maxim.peer.config import PeerConfig, apply_peer_config_to_env
+
+        key = "mxk_peer-yml-secret-9876543210"
+        # setenv-then-delenv so monkeypatch undoes what apply_peer_config_to_env writes (it bypasses monkeypatch for
+        # vars that were absent — the same trick as test_peer_config.py::TestApplyToEnv).
+        for var in ("MAXIM_LANE_LARGE_REMOTE_API_KEY", "MAXIM_LANE_LARGE_REMOTE_URL", "MAXIM_MAX_CLOUD_LANES"):
+            monkeypatch.setenv(var, "__placeholder__")
+            monkeypatch.delenv(var)
+        key_file = tmp_path / "leader_key"
+        cfg = MaximConfig(lanes=LanesConfigSection(large=LaneTierConfig(remote_api_key_ref=str(key_file))))
+        with caplog.at_level(logging.DEBUG):
+            apply_peer_config_to_env(PeerConfig(url="http://127.0.0.1:9/v1", api_key=key))
+            resolve_setting("lanes.large.remote_api_key_ref", config=cfg)
+        assert caplog.records, "the divergence warning must still fire — redacted, not silenced"
+        assert all(key not in r.getMessage() for r in caplog.records)
+
+    def test_doctor_and_loader_share_one_redaction_rule(self):
+        """Doctor's rows and the loader's log lines redact by the SAME rule — two copies drifted is how a field
+        could be redacted in ``/api/diagnose`` yet print raw in the journal."""
+        from maxim.doctor import checks
+        from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+
+        assert checks._REDACTED == SECRET_REDACTED
+        for field_path, value in (
+            ("lanes.large.remote_api_key_ref", "mxk_inline"),
+            ("lanes.large.remote_api_key_ref", "/keys/leader"),
+            ("lanes.large.remote_api_key_ref", "keyring:maxim:leader"),
+            ("lanes.large.remote_api_key_ref", None),
+            ("lanes.large.remote_url", "http://10.0.0.1:8099/v1"),
+            ("llm.profile", "qwen-32b"),
+        ):
+            redacted = printable_setting(field_path, value) == SECRET_REDACTED
+            assert (checks._render_resolved_value(field_path, value) == SECRET_REDACTED) is redacted, field_path
+        assert printable_setting("lanes.large.remote_api_key_ref", "mxk_inline") == SECRET_REDACTED
+        assert printable_setting("lanes.large.remote_api_key_ref", "/keys/leader") == "/keys/leader"
+
     def test_env_only_no_config_logs_no_override(self, monkeypatch, caplog):
         monkeypatch.setenv("MAXIM_LLM_PROFILE", "from-env")
         with caplog.at_level(logging.INFO, logger="maxim.runtime.config_loader"):

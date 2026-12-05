@@ -138,13 +138,50 @@ _IPV6_NOT_PROBED = "IPv6 host: not probed (the daemon probe is IPv4 only)"
 
 
 def connects_as_given(outcome: "ProbeOutcome") -> bool:
-    """Whether a robot run skips the pre-check and dials this target as typed: an unprobed (IPv6) ``host:``.
+    """Whether an UNPINNED robot run skips the pre-check and dials this target as typed: an unprobed (IPv6) ``host:``.
 
     The ONE rule doctor and ``ReachyMiniController._precheck_daemon`` share, so doctor never reports "connects as
     given" for a target the run will skip (review D1). ``"unsupported"`` only arises for an IPv6 literal or, with
-    ``explicit_host``, an IPv6-only ``host:`` name.
+    ``explicit_host``, an IPv6-only ``host:`` name. It is the legacy, unpinned rule only: a pinned entry goes through
+    ``identity.pinned_refusal``, which refuses ``"unsupported"`` (IPv6 is out of v1), and never reaches this
+    (PR 0 review A5).
     """
     return outcome.failure == "unsupported"
+
+
+@dataclass(frozen=True)
+class DialTarget:
+    """Where a robots.yaml Reachy entry is probed, and how the operator gave it (#1806 PR 1c).
+
+    ``explicit_host`` is :func:`probe_daemon`'s flag and the "dialled as given" rule: True only for ``host:``, which an
+    unpinned run hands the SDK verbatim. ``typed`` is True for ``host:`` or ``hostname:`` (the operator wrote the
+    address; doctor's fix wording). A ``hostname:`` is a name RE-RESOLVED at each connect (§4.2), so, like a derived
+    ``<daemon name>.local``, the SDK gets the resolved IPv4 address and no second (IPv6) lookup is paid (review E2).
+    In-process only (never persisted or sent); CC3 does not apply.
+    """
+
+    target: str
+    explicit_host: bool
+    typed: bool = False
+
+
+def dial_target(*, host: object, hostname: object, daemon_name: object, pinned: bool) -> DialTarget | None:
+    """THE address rule for a Reachy entry (#1806 PR 1c, approach note §4.2; PR 0 delta-2 A5), or ``None``.
+
+    ``host:``, else ``hostname:`` (the name to re-resolve when ``host:`` is absent), each typed by the operator.
+    Otherwise an UNPINNED entry derives ``<daemon name>.local`` (``_`` becomes ``-``) from the daemon name it is
+    given, and ``None`` when it has none; a PINNED entry gets ``None``: its candidates come only from
+    ``host:``/``hostname:``, so the daemon name never chooses where a pinned robot is looked for. The one copy the
+    controller's pre-checks and doctor share, so ``explicit_host`` is derived once. The device cache, a pinned
+    entry's second candidate, arrives with ``device_state.json`` (PR 1d). Empty strings count as unset.
+    """
+    if host:
+        return DialTarget(str(host), True, typed=True)
+    if hostname:
+        return DialTarget(str(hostname), False, typed=True)
+    if pinned or not daemon_name:
+        return None
+    return DialTarget(str(daemon_name).replace("_", "-") + ".local", False)
 
 
 def _is_ipv6_literal(name: str) -> bool:
@@ -253,9 +290,9 @@ def probe_daemon(
     around the lookup (carried over from the copies it replaced; not thread-safe, a stated residual).
 
     The probe is IPv4 only. An IPv6 literal is ``failure="unsupported"``; so is a name with only an IPv6 address,
-    but that second lookup runs ONLY for an operator-typed ``explicit_host`` (``host:``), the one case a robot run
-    connects to as given (:func:`connects_as_given`). An unresolvable ``<name>.local`` stays ``"resolve"``, exactly
-    as before #1806, and an untyped name never pays a second mDNS wait; a typed `host: x.local` that fails the IPv4
+    but that second lookup runs ONLY for an operator-typed ``explicit_host`` (``host:``, see :func:`dial_target`), the
+    one case an unpinned robot run connects to as given (:func:`connects_as_given`). An unresolvable
+    ``<name>.local`` stays ``"resolve"``, exactly as before #1806, and an untyped name never pays a second mDNS wait; a typed `host: x.local` that fails the IPv4
     lookup does pay one more (unbounded) lookup before its refusal (reviews E1, D1, D4; round 2 N4). Never raises
     for a network outcome: every failure is recorded as ``ProbeOutcome.failure`` + ``error``.
     """

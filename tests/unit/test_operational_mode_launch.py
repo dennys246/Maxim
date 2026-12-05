@@ -365,7 +365,8 @@ def test_the_robot_runtime_carries_the_grant() -> None:
     assert '**({"operational_mode": _granted_mode} if _granted_mode else {})' in source
     from maxim.embodied_runtime import selfy
 
-    assert '"passive", "active")' in inspect.getsource(selfy)  # a capability request never parks the head
+    # a capability request never parks the head (#1806 PR 1c derived the no-park set from RUN_MODES; behaviour pin)
+    assert {"passive", "active"} <= selfy._NO_PARK_MODES and "singularity" not in selfy._NO_PARK_MODES
 
 
 def test_the_capability_predicate_and_dispatch_agree_on_an_unknown_mode() -> None:

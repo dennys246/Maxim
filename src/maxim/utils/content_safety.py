@@ -774,6 +774,7 @@ PLAIN_BOUNDARY_LINES: frozenset[str] = frozenset(
         "Respond with ONLY a valid JSON object. No text before or after the JSON.",
         "IMPORTANT: Follow the PLANNING MODE format exactly as shown above.",
         "RELEVANT MEMORIES:",
+        "CURRENT PERCEPT TEXT:",
         "RECENT CLI INPUTS:",
         "RECENT SPEECH:",
         "COMMS MESSAGES (SMS/Voice):",
