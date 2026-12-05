@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 import itertools
+import functools
 import logging
 import os
-import re
 import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from maxim.evaluation.base import Evaluator
-from maxim.memory.text import Provenance
-from maxim.utils.cloud_redaction import text_shape
-from maxim.utils.content_safety import safe_tool_name
+from maxim.utils.prompt_text import Provenance
 from maxim.utils.cancellation import stop_event_registered, yield_requested
 from maxim.utils.logging import log_swallowed_exception, warn
 from maxim.utils.structured_logging import log_agentic
@@ -19,8 +17,6 @@ from maxim.utils.structured_logging import log_agentic
 # Extracted to tool_dispatch.py
 from maxim.runtime.tool_dispatch import (
     book_agent_fallback_failure,
-    safe_agent_name as _safe_agent_name,
-    execute_parallel_actions as _execute_parallel,
     log_tool_result as _log_tool_result,
 )
 
@@ -32,24 +28,17 @@ from maxim.runtime.bio_integration import (
 )
 from maxim.runtime.loop_gates import GateOutcome, pre_tick_gate
 from maxim.runtime.loop_intake import take_llm_proposal, take_queued_next_action
+
+from maxim.runtime.loop_request import log_submit_blocked, submit_tick
+from maxim.runtime.loop_execute import execute_pending_tick
 from maxim.runtime.loop_setup import RESPONSE_POLICY_UNSET, build_loop_run
 from maxim.runtime.loop_external import (
     ExternalInbox,
     inbound_comms_subscription,
-    planning_submit_shared_kwargs,
-    submit_tick_context,
-)
-from maxim.runtime.loop_controller import (
-    is_unread_input,
-    note_system_outcome,
-    set_aside_run_end,
-    take_replan_inputs,
 )
 from maxim.runtime.loop_substrate import substrate_tick
-from maxim.runtime.loop_planning import annotate_tool_variance, drain_approved
+from maxim.runtime.loop_planning import drain_approved
 from maxim.runtime.loop_perception import (
-    context_addresses_the_llm,
-    is_tool_followup,
     perceive,
     percept_enrichment_context,
     percept_text,
@@ -82,20 +71,9 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-# Wire 3 (release_0_9_1.md Stage 1): regex matching the felt-sensation
-# annotations Embodiment.integrity_to_felt_phrase produces. The agent_loop
-# hook uses this to strip a stale annotation before re-applying the
-# current-tick one — guards against multi-tick integrity drift accumulating
-# multiple suffixes (e.g., integrity 0.55 → ``(feels strained)``, then 0.40
-# → ``(feels weakened, prone to failing)``; without the strip, both would
-# coexist in the description). The phrases are pinned in tests so a future
-# additional band must update both this regex AND
-# ``Embodiment.integrity_to_felt_phrase`` together.
-_WIRE3_PHRASE_RE = re.compile(r" \((?:feels strained|feels weakened, prone to failing)\)$")
-
-
 from maxim.runtime.loop_state import (
     loop_liveness_scope,
+    safe_agent_name as _safe_agent_name,
     operational_mode,
     seed_runtime_run_mode,
     start_run_state,
@@ -359,6 +337,24 @@ def run_agent_loop(
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def _end_deliberation(
+    cycle: int, log_text: str, summary: str, *, max_cycles: int, thought_gate: Any, step_num: int
+) -> None:
+    """One exit of ``_run_deliberation_cycles`` (each of its three, verbatim but for the names, #1743's rule-T carry):
+    the contemplation and end events, the sim log line, and the thought gate's refractory reset."""
+    from maxim.simulation.sim_logger import sim_contemplation, sim_deliberation_end, sim_log
+
+    sim_contemplation(
+        gate_passed=True,
+        refined=True,
+        score=0.0,
+    )
+    sim_log("DELIBERATION", log_text)
+    sim_deliberation_end(cycle=cycle, max_cycles=max_cycles, summary=summary)
+    if thought_gate is not None:
+        thought_gate.reset_refractory(step_num)
+
+
 def _wait_for_proposal(
     llm_worker: Any,
     stop_event: Any,
@@ -383,8 +379,9 @@ def _wait_for_proposal(
             return None
         proposal = llm_worker.get_latest_proposal()
         if proposal is not None:
-            if ctrl is not None:
+            if ctrl is not None:  # as §2's poll does on ANY proposal (#1743: one intake, both halves)
                 ctrl.last_proposal_time = time.time()
+                ctrl.reset_planning_transport_failures()
             return proposal
         time.sleep(0.1)
     logger.warning("_wait_for_proposal timed out after %.0fs", timeout)
@@ -394,7 +391,7 @@ def _wait_for_proposal(
 def _planning_submit_in_flight(llm_worker: Any, liveness_on: bool) -> bool:
     """Whether this loop's previous planning job can still publish a proposal (one planning request in flight per
     narrator, #1048). Only loops with planning liveness (the sim narrator) wait; the AUT is unaffected. Inputs that
-    arrive meanwhile ride the next submit (``_take_deferred_inputs``)."""
+    arrive meanwhile ride the next submit (``loop_submit._take_deferred_inputs``)."""
     attempt_state = getattr(llm_worker, "latest_attempt_state", None)
     held = bool(liveness_on and callable(attempt_state) and _planning_attempt_is_active(attempt_state()))
     if callable(attempt_state) and held != _PLANNING_HELD.get(id(llm_worker), False):  # on a change: asked every tick
@@ -402,51 +399,6 @@ def _planning_submit_in_flight(llm_worker: Any, liveness_on: bool) -> bool:
         # With "received CLI input" and "Submitted", tells an input that waited its turn from a stranded one (#1488).
         logger.debug("Planning job %s (#1048)", "in flight: new inputs wait" if held else "done: inputs are free")
     return held
-
-
-def _log_goal_proposed(*, tool: Any, confidence: Any, reasoning: str | None) -> None:
-    """§4's ``goal_proposed`` event (moved out of ``_run_agentic_loop_body``, rule T for #1775). The model's reasoning
-    is logged by its shape only: the stream reaches stdout and can quote a PRIVATE tool's output."""
-    log_agentic(
-        "agent_loop",
-        "goal_proposed",
-        {
-            "tool": tool,
-            "confidence": confidence,
-            "reasoning": text_shape(reasoning) if reasoning else None,
-            "source": "llm_worker",
-        },
-    )
-
-
-def _log_autonomy_check(action: dict[str, Any], can_execute: bool, reason: Any, confidence: Any) -> None:
-    """§4's autonomy-check log line and event (moved verbatim out of ``_run_agentic_loop_body``, rule T for #1185)."""
-    logger.info("Autonomy check: can_execute=%s, reason=%s", can_execute, reason)
-
-    # Log autonomy check
-    log_agentic(
-        "agent_loop",
-        "autonomy_check",
-        {
-            "tool": action.get("tool_name"),
-            "can_execute": can_execute,
-            "reason": reason if not can_execute else None,
-            "confidence": confidence,
-        },
-    )
-
-
-def _triggering(new_cli_input: Any, followup_original_query: str, pending_modification: Any, state: Any) -> dict:
-    """The input a §6 submit answers (the new input, else the follow-up's original query, else a pending plan
-    modification's text; moved out of ``_run_agentic_loop_body``, rule T for #1451), and where it came from: the source
-    ``store_user_input`` recorded for that same text (``pending_user_input_source``: "CLI" or "voice"), "" when the
-    text is not the stored input (#1519: the prompt labels a voice request as heard on the room mic)."""
-    modification = pending_modification.get("user_modification", "") if pending_modification else ""
-    text = new_cli_input or followup_original_query or modification
-    data = state.data
-    stored = new_cli_input and str(data.get("pending_user_input", "")).strip() == str(new_cli_input).strip()
-    source = str(data.get("pending_user_input_source", "")) if stored else ""
-    return {"triggering_input": text, "triggering_input_source": source}
 
 
 def _submit_held_or_stopped(llm_worker: Any, liveness_on: bool, stop_event: Any) -> bool:
@@ -465,20 +417,6 @@ def _submit_held_or_stopped(llm_worker: Any, liveness_on: bool, stop_event: Any)
 # Each worker's last planning-held state, for the change-only log above. Keyed by id(): a run builds a handful of
 # workers, and an id reused after one is collected costs at most one missing or extra DEBUG line.
 _PLANNING_HELD: dict[int, bool] = {}
-
-
-def _take_deferred_inputs(context: Any, processed_cli_inputs: Any, liveness_on: bool) -> list[str]:
-    """The inputs held back while a planning job was in flight, taken alongside the follow-up that is now being
-    submitted (#1048): without this the follow-up branch would drop them, or they would preempt the follow-up.
-    Marks them processed. Empty for a loop without planning liveness."""
-    if not liveness_on or context is None:
-        return []
-    taken = [c for c in (context.cli_inputs or []) if is_unread_input(c, processed_cli_inputs)]
-    for c in taken:
-        processed_cli_inputs.append(c)
-    if taken:
-        logger.debug("Deferred inputs ride the follow-up: %s", [c[:60] for c in taken])
-    return taken
 
 
 def _jaccard_similarity(keywords_a: set[str], keywords_b: set[str]) -> float:
@@ -554,7 +492,7 @@ def _run_deliberation_cycles(
     step_num: int,
     max_cycles: int = 3,
     ctrl: Any | None = None,
-) -> Any | None:
+) -> Any:
     """PFC deliberation cycles 2+ — recurrence after first proposal.
 
     Called from the LLM submission point (section 6) when cycle 1 returned
@@ -579,15 +517,11 @@ def _run_deliberation_cycles(
         max_cycles: Hard cap including cycle 1 (default 3).
 
     Returns:
-        LLMProposal or None.
+        The last answer consumed, never None: one with no action is a declined turn, which §2's intake drops (#1743).
     """
-    from maxim.simulation.sim_logger import (
-        sim_log,
-        sim_pre_deliberation,
-        sim_contemplation,
-        sim_deliberation_update,
-        sim_deliberation_end,
-    )
+    from maxim.simulation.sim_logger import sim_deliberation_update, sim_log, sim_pre_deliberation
+
+    _end = functools.partial(_end_deliberation, max_cycles=max_cycles, thought_gate=thought_gate, step_num=step_num)
 
     recent_keywords: list[set[str]] = []
     last_proposal = first_proposal
@@ -712,15 +646,11 @@ def _run_deliberation_cycles(
 
         # 6. Check ready_to_act
         if proposal.ready_to_act:
-            sim_contemplation(
-                gate_passed=True,
-                refined=True,
-                score=0.0,
+            _end(
+                cycle,
+                f"deliberation converged: ready_to_act after {cycle} cycles",
+                f"Ready to act after {cycle} cycles",
             )
-            sim_log("DELIBERATION", f"deliberation converged: ready_to_act after {cycle} cycles")
-            sim_deliberation_end(cycle=cycle, max_cycles=max_cycles, summary=f"Ready to act after {cycle} cycles")
-            if thought_gate is not None:
-                thought_gate.reset_refractory(step_num)
             return proposal
 
         # 7. Not ready — check convergence before looping
@@ -730,40 +660,21 @@ def _run_deliberation_cycles(
 
         if len(recent_keywords) >= 2 and _jaccard_convergence(recent_keywords[-1], recent_keywords[-2]):
             logger.info("Deliberation converged after %d cycles (Jaccard >= 0.8)", cycle)
-            sim_contemplation(
-                gate_passed=True,
-                refined=True,
-                score=0.0,
+            _end(
+                cycle,
+                f"deliberation converged (Jaccard) after {cycle} cycles",
+                f"Converged (Jaccard) after {cycle} cycles",
             )
-            sim_log("DELIBERATION", f"deliberation converged (Jaccard) after {cycle} cycles")
-            sim_deliberation_end(
-                cycle=cycle, max_cycles=max_cycles, summary=f"Converged (Jaccard) after {cycle} cycles"
-            )
-            if thought_gate is not None:
-                thought_gate.reset_refractory(step_num)
-            return proposal if proposal.action else None
+            return proposal  # one with no action is a declined turn: the intake drops it (#1743)
 
         # 8. Feed reasoning back for next enrichment
         enrich_text = reasoning
         logger.debug("Deliberation cycle %d: reasoning fed back for enrichment (%d chars)", cycle, len(reasoning))
 
     # Max cycles reached without ready_to_act
-    sim_contemplation(
-        gate_passed=True,
-        refined=True,
-        score=0.0,
-    )
-    sim_log("DELIBERATION", f"max cycles ({max_cycles}) reached, forcing action")
-    sim_deliberation_end(
-        cycle=max_cycles, max_cycles=max_cycles, summary=f"Max cycles ({max_cycles}) reached, forcing action"
-    )
-    if thought_gate is not None:
-        thought_gate.reset_refractory(step_num)
-
-    # Return last proposal if it has an action, otherwise None (IDLE)
-    if last_proposal is not None and last_proposal.action:
-        return last_proposal
-    return None
+    _forced = "forcing action" if last_proposal.action else "no action"  # #1743: the intake drops an action-less one
+    _end(max_cycles, f"max cycles ({max_cycles}) reached, {_forced}", f"Max cycles ({max_cycles}) reached, {_forced}")
+    return last_proposal  # as above: the intake (loop_intake.accept_llm_proposal) drops one with no action (#1743)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -851,82 +762,6 @@ def _loop_bio_tick_maintenance(nac: Any) -> None:
             log_swallowed_exception(site=f"agent_loop.py:_loop_bio_tick_maintenance:{name}")
 
 
-def _thaw(value: Any) -> Any:
-    """A read-only mapping (and any nested in it) as plain ``dict``s (#1260's overlay)."""
-    if isinstance(value, Mapping):
-        return {k: _thaw(v) for k, v in value.items()}
-    return value
-
-
-def _advertisable_tools(tools: Any, executor: Any | None, autonomy_controller: Any | None) -> list[str]:
-    """The tools the model may be shown: only what will be let through.
-
-    A hard allow/deny list (``tools.allow``/``tools.deny``) used to gate at dispatch only, so the model kept
-    seeing, and choosing, tools that could only ever answer with a denial (bugs ledger D82): ``executor.permits``.
-    An autonomy hard forbid is the same class (#1412, Console Talk offered ``bash`` and then refused it):
-    ``AutonomyController.forbids_tool``, the static ``SafetyConstraints.forbidden_tools``, never the moment's pause.
-    """
-    return [
-        t
-        for t in tools
-        if (executor is None or executor.permits(t))
-        and (autonomy_controller is None or not autonomy_controller.forbids_tool(t))
-    ]
-
-
-def _describe_tools_for_prompt(
-    available_tools: Any,
-    executor: Any,
-    *,
-    overlay: Mapping[str, Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Full tool info for the prompt (description, params, example).
-
-    Builtin tools come from ``TOOL_DESCRIPTIONS`` with the agent's own entries (``overlay``, the run's
-    ``LoopRun.tool_overlay``: the narrator's, from its registry, #1260) layered over them; dynamic tools (skills,
-    protocols, SEM affordances) are described from the ``Tool`` instance
-    via ``Tool.to_json_schema()`` so tools authored in either input_schema
-    format render correctly. Pre-CC9 this iterated ``input_schema.items()``
-    directly and silently produced empty params for JSONSchema-authored
-    tools (the ``@maxim.tool`` decorator path) via the swallow-everything
-    except below. Extracted from ``run_agentic_loop`` 2026-09-04 (P21).
-    """
-    # The overlay is read-only (``NARRATOR_TOOL_DESCRIPTIONS``): thawed into fresh dicts, which every downstream
-    # reader expects (the prompt builder renders only ``dict`` entries; Wire 1/3 copy-on-write over them).
-    from maxim.modes.definitions import TOOL_DESCRIPTIONS
-
-    described = {**TOOL_DESCRIPTIONS, **{name: _thaw(entry) for name, entry in overlay.items()}}
-    tool_descriptions: dict[str, Any] = {}
-    for name in available_tools:
-        if name in described:
-            tool_descriptions[name] = described[name]
-            continue
-        try:
-            tool = executor.registry.get(name)
-            json_schema = (
-                tool.to_json_schema() if hasattr(tool, "to_json_schema") else {"properties": {}, "required": []}
-            )
-            properties = json_schema.get("properties", {}) or {}
-            required = set(json_schema.get("required", []) or [])
-            params: dict[str, str] = {}
-            for param_name, prop in properties.items():
-                prop_type = prop.get("type", "string") if isinstance(prop, dict) else "string"
-                if param_name in required:
-                    params[param_name] = str(prop_type)
-                else:
-                    default = prop.get("default") if isinstance(prop, dict) else None
-                    params[param_name] = f"({prop_type}, default={default!r})"
-            tool_descriptions[name] = {
-                "description": tool.description,
-                "params": params,
-                "example": None,
-                "followup_type": None,
-            }
-        except (KeyError, Exception):
-            pass
-    return tool_descriptions
-
-
 _MISSING_CLOSE_HOOK_WARNED: set[tuple[type, str]] = set()
 
 
@@ -1003,25 +838,6 @@ def _fallback_rejected(
     if found is not None:
         tool_call_id, refuse = found
         refuse(tool_call_id, f"Rejected by autonomy: {reason}")
-
-
-def _followup_synthetic_input(followup: Any) -> str:
-    """The follow-up input the LLM receives, with the tool result FRAMED as data (#823).
-
-    The single consumer every ``ActionFollowup`` producer converges on (the loop's result paths,
-    the batched-exploration path, and ``LoopController``'s human-confirmed path), so no producer
-    can bypass the frame. ``batched_exploration`` may contain fetched pages, so it is framed as
-    external, and so is a tool that declares ``untrusted_output`` (recalled or stored text). The query
-    is quoted so it cannot shift the parser's ``']: `` split.
-    """
-    from maxim.modes.definitions import output_is_external
-    from maxim.utils.content_safety import frame_tool_output
-
-    tool = followup.tool
-    external = output_is_external(tool, untrusted_output=followup.untrusted_output)
-    result = frame_tool_output(tool, followup.result or "", external=external)
-    query = str(followup.original_query or "").replace("'", "\u2019")
-    return f"[ACTION_FOLLOWUP type={followup.followup_type} tool={tool} mode={followup.mode} query='{query}']: {result}"
 
 
 class _LoopOwner:
@@ -1261,9 +1077,6 @@ def _run_agentic_loop_body(
         AutonomyLevel,
         check_hard_stop,
     )
-    from maxim.agents.llm_worker import ModeInfo
-    from maxim.modes.definitions import get_mode
-    from maxim.runtime.loop_types import ActionFollowup
 
     # The setup block (1.3.2 decomposition, slice 1): built once, unpacked into the local names the
     # body below has always read. ``ctrl`` stays the only mutable carrier (runtime/loop_setup.py).
@@ -1331,7 +1144,6 @@ def _run_agentic_loop_body(
     _consecutive_same_tool: str = ""
     _consecutive_same_tool_count: int = 0
     _consecutive_same_content_hash: int = 0  # hash of params for content-aware cap
-    _MAX_CONSECUTIVE_SAME_TOOL: int = 5
 
     def _get_all_tools() -> set[str]:
         return ctrl.get_all_tools()
@@ -1524,7 +1336,7 @@ def _run_agentic_loop_body(
                             )
                             if _f
                         )
-                        from maxim.simulation.sim_logger import sim_log, sim_pre_deliberation, sim_deliberation_update
+                        from maxim.simulation.sim_logger import sim_log, sim_pre_deliberation
 
                         # Real numbers here too — a PASS logged as 0.00/0.00 is
                         # just as uninformative as a rejection was.
@@ -1615,41 +1427,7 @@ def _run_agentic_loop_body(
             cli_text = str(cli_input).strip()
             source_type = "voice" if is_agentic_voice_input else "CLI"
 
-            # ───────────────────────────────────────────────────────────────
-            # PREEMPTION: New user/sim input interrupts followup chains
-            # ───────────────────────────────────────────────────────────────
-            # In simulation mode, the AUT can get stuck in bash→followup→bash
-            # loops (e.g., "ls /tmp" → process output → "ls /tmp" again).
-            # When a new percept arrives from the orchestrator during this
-            # loop, we must cancel the pending followup so the new input
-            # gets submitted to the LLM instead.
-            if not is_tool_followup(cli_text):
-                ctrl.note_user_input(cli_text)  # a new user turn, whatever its channel (#1413)
-                if ctrl.pending_action_followup:
-                    _preempted_tool = ctrl.pending_action_followup.tool
-                    ctrl.pending_action_followup = None
-                    logger.info(
-                        "Preempted followup chain (%s) for new input: %s",
-                        _preempted_tool,
-                        cli_text[:60],
-                    )
-                    sim.log("PIPELINE", f"Preempted {_preempted_tool} followup for new CLI input")
-                if ctrl.pending_proposal and getattr(ctrl.pending_proposal, "strategy_used", None) in (
-                    "multi_step",
-                    "fallback",
-                ):
-                    _preempted_tool = (
-                        ctrl.pending_proposal.action.get("tool_name", "?")
-                        if isinstance(ctrl.pending_proposal.action, dict)
-                        else "?"
-                    )
-                    logger.info(
-                        "Preempted pending %s proposal for new input: %s",
-                        _preempted_tool,
-                        cli_text[:60],
-                    )
-                    sim.log("PIPELINE", f"Preempted pending {_preempted_tool} proposal for new CLI input")
-                    ctrl.pending_proposal = None
+            ctrl.take_tick_input(cli_text, _user_input, sim)  # the cap's turn (#1413, #1845) and the preemption
 
             # ───────────────────────────────────────────────────────────────
             # CONFIRMATION / TIMEOUT / PLAN APPROVAL — delegated to controller
@@ -1947,171 +1725,37 @@ def _run_agentic_loop_body(
         # ─────────────────────────────────────────────────────────────────
         # 4. EXECUTE PENDING LLM ACTION (if autonomy allows)
         # ─────────────────────────────────────────────────────────────────
-        set_aside_run_end(ctrl, memory, executor, sim, _planning_liveness_on)  # re-plan once (#1451)
-        if ctrl.pending_proposal and ctrl.pending_proposal.action:
-            action = ctrl.pending_proposal.action
-            confidence = ctrl.pending_proposal.confidence
-
-            ctrl.pending_proposal = _sp._attach_live_situation(
-                ctrl.pending_proposal,
-                aut_mode=aut_mode,
-                sensor_encoder=_loop_sensor_encoder,
-                agent_id=_loop_agent_id,
-                executor=executor,
-            )
-
-            # ── Consecutive same-tool cap (respond loop prevention) ──────
-            # Content-aware: only counts consecutive calls with the SAME
-            # tool AND same params hash.  Different params (e.g. varied
-            # send_message text) reset the counter — the cap targets
-            # hallucination loops, not legitimate varied usage.
-            _this_tool = action.get("tool_name", "") if isinstance(action, dict) else ""
-            _this_params = action.get("params", {}) if isinstance(action, dict) else {}
-            try:
-                _this_content_hash = hash(
-                    str(sorted(_this_params.items())) if isinstance(_this_params, dict) else str(_this_params)
-                )
-            except Exception:
-                _this_content_hash = 0
-            if _this_tool == _consecutive_same_tool and _this_content_hash == _consecutive_same_content_hash:
-                _consecutive_same_tool_count += 1
-            elif _this_tool == _consecutive_same_tool:
-                # Same tool, different content — reset count (varied usage)
-                _consecutive_same_tool_count = 1
-                _consecutive_same_content_hash = _this_content_hash
-            else:
-                _consecutive_same_tool = _this_tool
-                _consecutive_same_tool_count = 1
-                _consecutive_same_content_hash = _this_content_hash
-
-            if _consecutive_same_tool_count > _MAX_CONSECUTIVE_SAME_TOOL:
-                logger.warning(
-                    "Consecutive same-tool cap hit: %s called %d times with identical params — breaking chain",
-                    _this_tool,
-                    _consecutive_same_tool_count,
-                )
-                sim.log(
-                    "EXEC",
-                    f"CAPPED: {_this_tool} repeated {_consecutive_same_tool_count}x (identical params) — breaking respond loop",
-                )
-                # Fix 2: Tell the LLM the cap fired so it doesn't blindly
-                # re-propose the same call.  Inject into recent_outcomes
-                # which the prompt builder surfaces in the LLM's context.
-                # NOTE: we deliberately do NOT write to pending_cli_input
-                # because that's a single-slot user-input channel and
-                # using it for system feedback risks silent overwrite of
-                # real input (cross-confirmed by both review lenses).
-                _other_tools = sorted(
-                    _advertisable_tools(_get_all_tools() - {_this_tool}, executor, autonomy_controller)
-                )
-                _cap_msg = (
-                    f"SYSTEM: '{safe_tool_name(_this_tool)}' was called {_consecutive_same_tool_count} times "
-                    f"with identical parameters — blocked to prevent a loop. "
-                    f"Try a DIFFERENT tool or different parameters. "
-                    f"Available tools: {', '.join([t for t in _other_tools if safe_tool_name(t) == t][:8]) if _other_tools else 'none'}"
-                )
-                note_system_outcome(recent_outcomes, max_recent_outcomes, _this_tool, _cap_msg, "consecutive_tool_cap")
-
-                ctrl.pending_proposal = None
-                _consecutive_same_tool_count = 0
-                _consecutive_same_tool = ""
-                _consecutive_same_content_hash = 0
-                continue
-
-            # ───────────────────────────────────────────────────────────────
-            # PARALLEL ACTIONS: Execute all together for efficient batching
-            # ───────────────────────────────────────────────────────────────
-            parallel_actions = getattr(ctrl.pending_proposal, "parallel_actions", [])
-            if parallel_actions:
-                all_parallel_actions = ctrl.pending_proposal.get_parallel_actions()
-                _par_results, combined_results = _execute_parallel(
-                    agent_id=_loop_agent_id,
-                    actions=all_parallel_actions,
-                    executor=executor,
-                    autonomy_controller=autonomy_controller,
-                    confidence=confidence,
-                    reasoning=getattr(ctrl.pending_proposal, "reasoning", "") if ctrl.pending_proposal else "",
-                    recent_outcomes=recent_outcomes,
-                    max_recent=max_recent_outcomes,
-                    llm_worker=llm_worker,
-                    context_pool=context_pool,
-                    nac=_loop_nac,
-                    active_goal=state.data.get("active_goal") if hasattr(state, "data") else None,
-                    cluster_id=getattr(ctrl.pending_proposal, "cluster_id", None),
-                    clusters=getattr(ctrl.pending_proposal, "clusters", None),
-                    drive_relief_only=_drive_relief_only,
-                    proposal=ctrl.pending_proposal,
-                )
-
-                # Queue as a followup for the next LLM call
-                ctrl.pending_action_followup = ActionFollowup(
-                    tool="batched_exploration",
-                    result=combined_results,
-                    original_query=ctrl.pending_proposal.triggering_input,
-                    followup_type="process",
-                    mode=operational_mode(executor, state),
-                    timestamp=time.time(),
-                )
-                logger.info("Batched exploration complete, queuing followup for LLM")
-
-                # Clear proposal - will be handled via followup
-                ctrl.pending_proposal = None
-                continue  # Skip normal execution flow
-
-            # ───────────────────────────────────────────────────────────────
-            # PLANNING MODE: Check if this proposal requires user approval
-            # ───────────────────────────────────────────────────────────────
-            if ctrl.gate_plan_approval(  # a plan: run once if approved, parked for the person, or refused
-                execute_and_learn=_execute_and_learn,
-                book_machine_refusal=_book_machine_refusal,
-                observation=observation,
-                sim=sim,
-            ):
-                continue
-
-            logger.info("Executing LLM proposal: tool=%s, confidence=%.2f", action.get("tool_name"), confidence)
-
-            _log_goal_proposed(
-                tool=action.get("tool_name"), confidence=confidence, reasoning=ctrl.pending_proposal.reasoning
-            )
-
-            _verdict = autonomy_controller.action_verdict(action, confidence=confidence)  # typed (#1185)
-            can_execute, reason = _verdict.allowed, _verdict.reason
-
-            _log_autonomy_check(action, can_execute, reason, confidence)  # moved out (rule T, #1185)
-
-            if can_execute:
-                # Execute it and book what it teaches: ONE function for every path that runs an action
-                # the agent chose (#1133; moved verbatim from here into tool_dispatch.execute_and_learn).
-                _outcome = _execute_and_learn(
-                    action=action,
-                    confidence=confidence,
-                    proposal=ctrl.pending_proposal,
-                    observation=observation,
-                    human_involved=False,
-                )
-                if _outcome.followup is not None:
-                    ctrl.pending_action_followup = _outcome.followup
-
-                ctrl.pending_proposal = None
-
-            elif autonomy_controller.current_level == AutonomyLevel.PLANNING:
-                ctrl.queue_for_approval(action, confidence=confidence, sim=sim)  # Queue for human approval
-
-            else:
-                # A confirmation request (a reason a person's approval satisfies), not a hard rejection (#1185: typed)
-                if _verdict.needs_confirmation:
-                    ctrl.park_confirmation(action, sim=sim)
-                else:  # Hard rejection: booked, then fed back to the model or the turn ends (#1413, tool_dispatch)
-                    _rejected = _book_hard_rejection(
-                        proposal=ctrl.pending_proposal,
-                        action=action,
-                        reason=reason,
-                        confidence=confidence,
-                        active_goal=state.data.get("active_goal") if hasattr(state, "data") else None,
-                    )
-                    ctrl.pending_action_followup = _rejected or ctrl.pending_action_followup
-                ctrl.pending_proposal = None
+        _exec_out = execute_pending_tick(  # §4, runtime/loop_execute.py (slice 8)
+            ctrl=ctrl,
+            memory=memory,
+            executor=executor,
+            sim=sim,
+            state=state,
+            observation=observation,
+            llm_worker=llm_worker,
+            context_pool=context_pool,
+            autonomy_controller=autonomy_controller,
+            recent_outcomes=recent_outcomes,
+            max_recent_outcomes=max_recent_outcomes,
+            aut_mode=aut_mode,
+            _loop_sensor_encoder=_loop_sensor_encoder,
+            _loop_agent_id=_loop_agent_id,
+            _loop_nac=_loop_nac,
+            _drive_relief_only=_drive_relief_only,
+            _planning_liveness_on=_planning_liveness_on,
+            _execute_and_learn=_execute_and_learn,
+            _book_machine_refusal=_book_machine_refusal,
+            _book_hard_rejection=_book_hard_rejection,
+            _get_all_tools=_get_all_tools,
+            _consecutive_same_tool=_consecutive_same_tool,
+            _consecutive_same_tool_count=_consecutive_same_tool_count,
+            _consecutive_same_content_hash=_consecutive_same_content_hash,
+        )
+        _consecutive_same_tool = _exec_out.consecutive_same_tool  # read on the next pass's §4
+        _consecutive_same_tool_count = _exec_out.consecutive_same_tool_count
+        _consecutive_same_content_hash = _exec_out.consecutive_same_content_hash
+        if _exec_out.skip_rest_of_pass:
+            continue
 
         # ─────────────────────────────────────────────────────────────────
         # 5. CHECK FOR APPROVED PROPOSALS (PLANNING mode) -- runtime/loop_planning.py (#1085)
@@ -2133,16 +1777,7 @@ def _run_agentic_loop_body(
         # 6. SUBMIT NEW CONTEXT TO LLM (non-blocking, event-driven)
         # Only trigger LLM when there's something meaningful to respond to
         # ─────────────────────────────────────────────────────────────────
-        # Diagnostic: trace why LLM submission is skipped
-        if llm_worker and ctrl.pending_proposal is not None and cli_input and sim.is_sim_mode:
-            _pp_tool = (
-                ctrl.pending_proposal.action.get("tool_name", "?")
-                if isinstance(ctrl.pending_proposal.action, dict)
-                else "?"
-            )
-            sim.log(
-                "PIPELINE", f"LLM gate BLOCKED: ctrl.pending_proposal={_pp_tool}, new cli_input={str(cli_input)[:40]}"
-            )
+        log_submit_blocked(llm_worker=llm_worker, ctrl=ctrl, cli_input=cli_input, sim=sim)  # runtime/loop_request.py
 
         # ─────────────────────────────────────────────────────────────────
         # Substrate-primary action generation (Phase -1 of grounded
@@ -2175,744 +1810,54 @@ def _run_agentic_loop_body(
                 # Cache tool registry snapshot for this submission (avoids 3 redundant traversals)
                 _all_tools = _get_all_tools()
 
-                # Build context for LLM
-                try:
-                    context = None
-                    if hasattr(memory, "build_context"):
-                        context = memory.build_context()
-
-                    # CRITICAL: If there's a pending action followup but no context,
-                    # create a minimal context to ensure the followup gets processed.
-                    # This fixes the bug where search results were returned but not
-                    # processed because memory.build_context() returned None.
-                    if (ctrl.pending_action_followup or state.data.get("pending_modification")) and context is None:
-                        from maxim.agents.bus import StructuredContext
-
-                        context = StructuredContext(
-                            timestamp=time.time(),
-                            mode=operational_mode(executor, state),
-                            autonomy_level=state.data.get("autonomy_level", "supervised"),
-                            internet_access=state.data.get("internet_access", False),
-                        )
-                        logger.info("Created minimal context for pending action followup")
-
-                    # §1.16 B1: a salient audio percept escalated this tick but
-                    # carries no text, so memory may have built no context — mint
-                    # a minimal one to carry the auto_sense_context (the azimuth
-                    # line) into the submission.
-                    if _audio_escalate_this_tick and context is None:
-                        from maxim.agents.bus import StructuredContext
-
-                        context = StructuredContext(
-                            timestamp=time.time(),
-                            mode=operational_mode(executor, state),
-                            autonomy_level=state.data.get("autonomy_level", "supervised"),
-                            internet_access=state.data.get("internet_access", False),
-                        )
-                        logger.debug("Created minimal context for audio-orient escalation")
-
-                    # Inject bio-enrichment context if percept passed novelty gate
-                    if context is not None and _percept_enrichment_text:
-                        context.bio_enrichment_context = _percept_enrichment_text
-
-                    # Auto-sense context (section 1.15) — passive perception
-                    if context is not None and _auto_sense_text:
-                        context.auto_sense_context = _auto_sense_text
-
-                    # Wire-A (release_0_9_1.md Stage 2): cluster-bias annotation.
-                    # Surface NAc agent-wide tool-bias to the LLM proposer so it
-                    # can read substrate-acquired signal across percept regimes
-                    # the substrate didn't directly drill (Roy-2c finding).
-                    #
-                    # The env var MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION=1 disables
-                    # the read for the Roy-3 ablation; absence → on by default.
-                    # Truthy-value parsing is shared with the conftest scrub +
-                    # test suite via ``annotation_disabled_via_env`` so a future
-                    # divergence here trips the test layer.
-                    #
-                    # ValueError narrowing per pre-merge review (architecture
-                    # lens): a misconfigured per-agent stash (empty agent_id)
-                    # MUST surface loudly via the WARNING log so the Roy-3
-                    # measurement arm doesn't silently degrade to
-                    # annotation-off behavior. Other exceptions propagate —
-                    # the producer is on the LLM-submission hot path; a real
-                    # bug here is correctness-critical (Roy-3 evidence
-                    # integrity), not a recoverable nuisance.
-                    #
-                    # NOTE: the deliberation cycle re-submits the same context
-                    # object without re-running this hook, so biases captured
-                    # here are the snapshot at first submission. Bias change
-                    # within a 1-tick deliberation cycle is bounded by
-                    # ``reward_bias_alpha`` per call (~0.15); the stale-by-one-
-                    # tick read is acceptable, and avoiding per-cycle re-reads
-                    # keeps NAc lock contention bounded.
-                    from maxim.prompts.cluster_bias_annotation import annotation_disabled_via_env
-
-                    if (
-                        context is not None
-                        and _loop_nac is not None
-                        and not annotation_disabled_via_env(os.environ.get("MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION"))
-                    ):
-                        try:
-                            context.cluster_bias_annotations = _loop_nac.get_agent_tool_biases(
-                                agent_id=_loop_agent_id,
-                                top_n=5,
-                            )
-                            # S1 credit-source provenance: same agent-wide
-                            # aggregation, keyed by RAW tool signature so the
-                            # composer can join before the prefix strip.
-                            # Pre-S1 persisted state has no sources — the
-                            # empty dict renders the pre-S1 format.
-                            context.cluster_bias_sources = _loop_nac.get_cluster_reward_sources(
-                                agent_id=_loop_agent_id,
-                            )
-                        except ValueError as e:
-                            logger.warning(
-                                "Wire-A annotation skipped due to invalid agent_id (%s); "
-                                "Roy-3 measurement integrity may be affected.",
-                                e,
-                            )
-                            context.cluster_bias_annotations = None
-                            context.cluster_bias_sources = None
-
-                    # W1 sense_tool_registry MVP (grayscale visibility).
-                    # Surfaces SEM-derived tools the substrate has a
-                    # non-zero reward bias for but that are NOT in the
-                    # active scene roster — the Roy-3a-retry gap. The
-                    # full filter (strip ``tool:`` prefix, exclude
-                    # active, require SEM kind, cap at top-N) lives in
-                    # ``prompts/grayscale_tools_annotation.py`` so it
-                    # can be unit-tested against realistic NAc-shaped
-                    # input — the pre-merge bio-fidelity review caught
-                    # a silent prefix mismatch the in-line producer
-                    # would have hidden in production.
-                    #
-                    # Reuses ``cluster_bias_annotations`` populated by
-                    # the Wire-A block above so the producer makes ONE
-                    # NAc call per submission, not two.
-                    #
-                    # Shares Wire-A's env-var kill switch
-                    # (MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION=1). The two
-                    # sections are different surfaces of the same
-                    # substrate signal; disabling one without the other
-                    # leaks the signal under a different header and
-                    # pollutes Roy ablation evidence.
-                    if (
-                        context is not None
-                        and _loop_nac is not None
-                        and executor is not None
-                        and not annotation_disabled_via_env(os.environ.get("MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION"))
-                    ):
-                        try:
-                            _gs_registry = getattr(executor, "_registry", None) or getattr(executor, "registry", None)
-                            # Reuse Wire-A's biases when present; the
-                            # env-var gate above means the only way
-                            # ``cluster_bias_annotations`` is None here
-                            # is the Wire-A ValueError branch (invalid
-                            # agent_id), in which case grayscale would
-                            # hit the same error — skip rather than
-                            # double-log.
-                            _gs_biases = context.cluster_bias_annotations
-                            if _gs_biases:
-                                from maxim.prompts.grayscale_tools_annotation import (
-                                    build_grayscale_annotations,
-                                )
-
-                                _gs_annotations = build_grayscale_annotations(
-                                    _gs_biases,
-                                    _gs_registry,
-                                    top_n=5,
-                                )
-                                if _gs_annotations:
-                                    context.grayscale_tool_annotations = _gs_annotations
-                        except (AttributeError, ValueError) as e:
-                            # Narrowed per architecture-lens review:
-                            # AttributeError catches broken executor /
-                            # registry shape (out-of-tree subclass
-                            # without the new helpers); ValueError
-                            # mirrors Wire-A's discipline. Other
-                            # exceptions propagate — the producer is on
-                            # the LLM-submission hot path and a real
-                            # bug here is correctness-critical, not a
-                            # recoverable nuisance.
-                            logger.warning("Grayscale tools annotation skipped: %s", e)
-                            context.grayscale_tool_annotations = None
-
-                    # Check if there's something meaningful to react to
-                    # Only submit to LLM if we have:
-                    # 1. New CLI input with "maxim" keyword - not already processed
-                    # 2. New speech detected (transcription with "maxim" keyword)
-                    # 3. Direct address via maxim keyword in recent percepts
-                    # 4. Hard override commands
-                    # 5. Exploration mode with high novelty detection (periodic checks)
-                    #
-                    # SLEEP STATE: Skip LLM processing unless wake keyword detected
-                    is_sleeping = state.data.get("processing_state", "awake") == "sleep"
-                    has_meaningful_input = False
-                    new_cli_input = None
-                    _deferred_inputs: list[str] = []
-
-                    # If a fresh percept arrived THIS iteration (cli_input from
-                    # observation), it must be processed even if the same text was
-                    # seen before.  The context.cli_inputs dedup below catches
-                    # stale entries from the MemoryAgent deque, but a fresh percept
-                    # is a new turn — e.g., the orchestrator sending the same probe
-                    # twice is intentional and each must reach the LLM.
-                    if cli_input and not is_sleeping:
-                        new_cli_input = str(cli_input)
-                        has_meaningful_input = True
-                    # §1.16 B1: a salient audio percept escalated this tick — it
-                    # must reach the LLM even with no text input, or the folded
-                    # azimuth line is discarded at the `context = None` gate below.
-                    if _audio_escalate_this_tick and not is_sleeping:
-                        has_meaningful_input = True
-                    # Track original query from followups for conversation history
-                    # This ensures followup responses are saved with the original user question
-                    followup_original_query = ""
-                    if context:
-                        # Known commands that should NOT be sent to LLM
-                        # These are handled by Selfy's phrase response system
-                        SKIP_LLM_COMMANDS = frozenset(
-                            {
-                                # System commands
-                                "maxim shutdown",
-                                "shutdown maxim",
-                                "maxim stop",
-                                "stop maxim",
-                                "maxim pause",
-                                "pause maxim",
-                                "maxim resume",
-                                "resume maxim",
-                                # Sleep/wake (processing state)
-                                "maxim sleep",
-                                "sleep maxim",
-                                "maxim nap",
-                                "maxim rest",
-                                "maxim wake",
-                                "wake maxim",
-                                "maxim wake up",
-                                "wake up maxim",
-                                # Strategy switching
-                                "maxim observe",
-                                "observe maxim",
-                                "maxim watch",
-                                "maxim explore",
-                                "explore maxim",
-                                "maxim research",
-                                "research maxim",
-                                "maxim assist",
-                                "maxim help",
-                                "maxim reflect",
-                                "maxim reflection",
-                                "maxim learn",
-                                "maxim train",
-                                # Mode switching
-                                "maxim passive",
-                                "maxim active",
-                                "maxim singularity",
-                            }
-                        )
-
-                        # Check for NEW CLI input (not already processed)
-                        # CLI input always goes to LLM (maxim prefix presumed)
-                        # Voice input still requires "maxim" wake word
-                        input_source = state.data.get("pending_user_input_source", "CLI")
-                        if context.cli_inputs:
-                            for cli_input in context.cli_inputs:
-                                if cli_input and cli_input not in processed_cli_inputs:
-                                    cli_lower = cli_input.lower().strip()
-                                    # CLI source: always process (prefix presumed)
-                                    # Voice source: require "maxim" or "reachy" wake word
-                                    should_process = (
-                                        (input_source == "CLI") or ("maxim" in cli_lower) or ("reachy" in cli_lower)
-                                    )
-                                    if should_process:
-                                        # Skip LLM for known commands (handled by Selfy)
-                                        if cli_lower in SKIP_LLM_COMMANDS:
-                                            logger.info("Skipping LLM for command: %s", cli_input)
-                                            processed_cli_inputs.append(cli_input)
-                                            continue
-                                        new_cli_input = cli_input
-                                        has_meaningful_input = True
-                                        break
-                                    else:
-                                        # Mark voice inputs without wake word as processed
-                                        processed_cli_inputs.append(cli_input)
-
-                        # Speech or a percept naming the agent, a hard override, or a requested change (#1185)
-                        if context_addresses_the_llm(context, state):
-                            has_meaningful_input = True
-
-                        # Check for pending action followup (tools that need LLM processing)
-                        if ctrl.pending_action_followup:
-                            has_meaningful_input = True
-                            # Inject the action result into CLI inputs so LLM can process
-                            followup_query = ctrl.pending_action_followup.original_query
-                            followup_result = ctrl.pending_action_followup.result or ""
-                            followup_tool = ctrl.pending_action_followup.tool
-                            followup_type = ctrl.pending_action_followup.followup_type
-                            followup_mode = ctrl.pending_action_followup.mode
-
-                            # Preserve original query for conversation history tracking
-                            # This ensures followup responses are saved with the original user question
-                            followup_original_query = followup_query
-
-                            # Create a synthetic input with followup metadata
-                            # Format: [ACTION_FOLLOWUP type=X tool=Y query='Z']: result
-                            synthetic_input = _followup_synthetic_input(ctrl.pending_action_followup)
-                            if context.cli_inputs:
-                                context.cli_inputs.append(synthetic_input)
-                            else:
-                                context.cli_inputs = [synthetic_input]
-                            _deferred_inputs = _take_deferred_inputs(
-                                context, processed_cli_inputs, _planning_liveness_on
-                            )
-                            # A fold submits the follow-up as itself (the trim keeps it); its original query stays
-                            # the request's triggering input. The held inputs are already marked processed.
-                            new_cli_input = None if _deferred_inputs else new_cli_input
-                            logger.info(
-                                "Injected action followup into context: type=%s, tool=%s, result_len=%d",
-                                followup_type,
-                                followup_tool,
-                                len(followup_result),
-                            )
-                            # Clear the followup after processing
-                            ctrl.pending_action_followup = None
-
-                    # Skip LLM if nothing to react to
-                    if not has_meaningful_input:
-                        if sim.is_sim_mode and context and context.cli_inputs:
-                            _unprocessed = [c for c in context.cli_inputs if c not in processed_cli_inputs]
-                            if _unprocessed:
-                                sim.log(
-                                    "PIPELINE",
-                                    f"LLM skip: has_meaningful=False but {len(_unprocessed)} unprocessed cli_inputs (all already processed)",
-                                )
-                        context = None  # Skip this submission
-
-                    # Sleep state: Skip LLM unless wake keyword detected
-                    # This allows background processing while monitoring for activation
-                    if is_sleeping and context:
-                        from maxim.modes.definitions import is_wake_keyword
-
-                        has_wake_keyword = False
-                        if context.cli_inputs:
-                            for cli in context.cli_inputs:
-                                if cli and is_wake_keyword(cli):
-                                    has_wake_keyword = True
-                                    break
-                        if not has_wake_keyword and context.detected_speech:
-                            for speech in context.detected_speech:
-                                if speech and is_wake_keyword(speech):
-                                    has_wake_keyword = True
-                                    break
-                        if not has_wake_keyword:
-                            logger.debug("Sleep state: skipping LLM (no wake keyword)")
-                            context = None
-
-                    # Mark new CLI input as processed to prevent duplicate submissions
-                    # deque(maxlen=20) auto-evicts oldest on overflow — no manual check needed
-                    if new_cli_input:
-                        processed_cli_inputs.append(new_cli_input)
-
-                    if context:
-                        # Get mode info -- the operator's grant wins, as at dispatch (#829; one reader, #963)
-                        mode_name = operational_mode(executor, state)
-
-                        # Get mode definition for tool access (unknown = passive, as dispatch enforces, #829)
-                        mode_def = get_mode(mode_name) or get_mode("passive")
-                        available_tools_for_mode = set()
-                        if mode_def and _all_tools:
-                            available_tools_for_mode = mode_def.get_available_tools(_all_tools)
-
-                        # Both the budgeter's response reserve and the request's max_tokens
-                        # read this one field; unset = ModeInfo's own default.
-                        _mode_info_overrides: dict[str, Any] = (
-                            {"max_response_tokens": _max_response_tokens_override}
-                            if _max_response_tokens_override is not None
-                            else {}
-                        )
-                        mode_info = ModeInfo(
-                            name=mode_name,
-                            goal=mode_def.goal if mode_def else "Respond to user requests",
-                            context_prompt=mode_def.context_prompt if mode_def else "",
-                            allowed_tools=available_tools_for_mode,
-                            forbidden_tools=mode_def.forbidden_tools if mode_def else set(),
-                            can_access_filesystem=mode_def.can_access_filesystem if mode_def else True,
-                            can_access_network=mode_def.can_access_network if mode_def else True,
-                            uses_tool_relevance_filter=(mode_def.uses_tool_relevance_filter if mode_def else False),
-                            **_mode_info_overrides,
-                        )
-
-                        # Get internet access status
-                        internet_access = state.data.get("internet_access", False)
-                        internet_policy_summary = state.data.get("internet_policy_summary", "")
-
-                        # Filter CLI inputs to only include new ones (not already processed)
-                        # This prevents the LLM from seeing the same input multiple times
-                        if context.cli_inputs:
-                            new_inputs = [
-                                inp
-                                for inp in context.cli_inputs
-                                if inp not in processed_cli_inputs or inp == new_cli_input
-                            ]
-                            # Only keep the most recent new input
-                            if new_cli_input:
-                                context.cli_inputs = [new_cli_input]
-                            else:
-                                context.cli_inputs = new_inputs[-1:] if new_inputs else []
-
-                        # Get available tools for this mode (a set; the filters below rebind it to a list)
-                        available_tools: set[str] | list[str]
-                        available_tools = mode_info.get_available_tools(_all_tools)
-
-                        # Body ownership is not a mode privilege
-                        # (sem_motor_binding.md Phase 1): SEM affordance
-                        # tools generated from a wired body join the
-                        # described tool list past the mode filter —
-                        # otherwise a live mode's non-empty allowed_tools
-                        # hides reachy_mini_turn_* and they surface only
-                        # as bare tokens via the relevance filter (the
-                        # 'move' bare-token lesson).
-                        if executor is not None and getattr(executor, "embodiment", None) is not None:
-                            try:
-                                from maxim.embodiment.tool_bridge import always_active_sem_tools
-
-                                _exec_registry = executor.registry
-                                for _sem_tool in always_active_sem_tools(_exec_registry):
-                                    if _exec_registry.is_tool_active(_sem_tool.name):
-                                        available_tools.add(_sem_tool.name)
-                            except Exception:
-                                # Silent loss here re-creates the bare-token
-                                # bug this union exists to fix — log it.
-                                logger.debug("SEM prompt union failed", exc_info=True)
-
-                        # Wire 3 (release_0_9_1.md Stage 1): filter tools
-                        # routed through critically-damaged components and
-                        # collect degraded-affordance annotations. Pulls
-                        # from Embodiment.get_disabled_affordances() /
-                        # .get_degraded_affordances() which read each
-                        # modulator's compute_integrity(). Default
-                        # thresholds: integrity < 0.3 → disabled
-                        # (filtered out); 0.3 <= integrity < 0.6 →
-                        # annotated with a felt-sensation phrase
-                        # ("feels strained" / "feels weakened, prone to
-                        # failing") so the LLM proposer reads the
-                        # affordance's cost in proprioceptive voice
-                        # rather than as a system advisor (bio-fidelity
-                        # fold). Fail-open at the narrowed exception
-                        # surface (no embodiment, missing methods, broken
-                        # modulator shape) — the filter is a no-op but
-                        # the WARNING surfaces operator-visible signal.
-                        #
-                        # NOTE on `last_surfaced_tools`: post-filter is
-                        # intentional. The learned tool-relevance index
-                        # at line ~1700 calls `record_surfaced_but_unused`
-                        # — disabled tools weren't surfaced, so they
-                        # don't decay. Future: if a disabled tool
-                        # recovers, the relevance index resumes decay
-                        # the next tick the tool surfaces again.
-                        _wire3_embodiment = getattr(executor, "embodiment", None)
-                        _wire3_degraded: dict[str, float] = {}
-                        _wire3_disabled: set[str] = set()
-                        if _wire3_embodiment is not None:
-                            try:
-                                _wire3_disabled = _wire3_embodiment.get_disabled_affordances()
-                                if _wire3_disabled:
-                                    available_tools = [t for t in available_tools if t not in _wire3_disabled]
-                                _wire3_degraded = _wire3_embodiment.get_degraded_affordances()
-                            except (AttributeError, TypeError) as e:
-                                # Narrowed from broad Exception per
-                                # arch-lens A4: the inner body.py guard
-                                # already swallows compute_integrity
-                                # raises with a WARNING. Outer surface
-                                # failures here are method-shape
-                                # mismatches (non-Embodiment object
-                                # plugged into executor.embodiment) —
-                                # WARN so operator review catches it.
-                                logger.warning(
-                                    "Wire 3: get_disabled/degraded_affordances shape mismatch — filter no-op: %s",
-                                    e,
-                                )
-                                _wire3_degraded = {}
-                                _wire3_disabled = set()
-                            # Emit Roy-3 disambiguator (bio-fidelity B2):
-                            # without this, "Wire 3 hid the tool" and
-                            # "substrate learned avoidance" are
-                            # indistinguishable post-hoc. The event
-                            # lists which affordances were filtered /
-                            # annotated each LLM submission so Roy-3
-                            # can quantify Wire 3's effect surface.
-                            if _wire3_disabled or _wire3_degraded:
-                                try:
-                                    from maxim.simulation import sim_logger as _sl_w3
-
-                                    _w3_tick = int(time.time() - _sl_w3._sim_start) if _sl_w3._sim_start > 0.0 else 0
-                                    _sl_w3.sim_log(
-                                        "WIRE_3_FILTER",
-                                        f"wire_3: disabled={len(_wire3_disabled)} degraded={len(_wire3_degraded)}",
-                                        {
-                                            "tick": _w3_tick,
-                                            "disabled_tools": sorted(_wire3_disabled),
-                                            # Pass integrity floats only here — the LLM
-                                            # sees the felt phrases above.
-                                            "degraded_integrities": {
-                                                name: round(integrity, 4) for name, integrity in _wire3_degraded.items()
-                                            },
-                                        },
-                                    )
-                                except ImportError:
-                                    # Non-sim runtime — observability
-                                    # is optional, never load-bearing.
-                                    pass
-                        available_tools = _advertisable_tools(available_tools, executor, autonomy_controller)
-                        last_surfaced_tools = list(available_tools)
-
-                        tool_descriptions = _describe_tools_for_prompt(available_tools, executor, overlay=_tool_overlay)
-
-                        # Wire 3: annotate degraded tools' descriptions in
-                        # place with a felt-sensation phrase (bio-fidelity
-                        # fold). The annotation lives at the end of the
-                        # description string so the LLM reads the body's
-                        # state in proprioceptive voice without losing
-                        # the tool's normal capability blurb. Uses the
-                        # per-tool entry's structure (dict for dynamic
-                        # tools, TOOL_DESCRIPTIONS dict for builtin);
-                        # skips any tool whose description shape we don't
-                        # recognise, fail-open.
-                        #
-                        # Idempotency under integrity drift (arch A1):
-                        # if integrity ticks 0.5 → 0.4 → 0.5 across a
-                        # session, the felt phrase changes per band.
-                        # The regex strip removes any existing
-                        # ``(feels …)`` Wire 3 annotation before
-                        # appending the current one so phrases don't
-                        # accumulate. Healthy / disabled affordances
-                        # never enter this loop, so the only way to
-                        # have an annotation present is via a prior
-                        # Wire 3 pass.
-                        if _wire3_degraded and _wire3_embodiment is not None:  # only filled when embodied
-                            for name, integrity in _wire3_degraded.items():
-                                entry = tool_descriptions.get(name)
-                                if not isinstance(entry, dict):
-                                    continue
-                                base_desc = entry.get("description", "")
-                                if not isinstance(base_desc, str):
-                                    continue
-                                phrase = _wire3_embodiment.integrity_to_felt_phrase(integrity)
-                                if not phrase:
-                                    continue
-                                annotation = f" ({phrase})"
-                                # Strip any prior felt annotation pinned
-                                # by Embodiment.integrity_to_felt_phrase
-                                # — the two bands give two distinct
-                                # suffixes which could otherwise stack.
-                                stripped = _WIRE3_PHRASE_RE.sub("", base_desc)
-                                # Copy-on-write — TOOL_DESCRIPTIONS is
-                                # a shared module-level dict; mutating
-                                # it would poison the description for
-                                # future calls (and other agents).
-                                tool_descriptions[name] = {**entry, "description": stripped + annotation}
-
-                        annotate_tool_variance(  # Wire 1, moved verbatim to loop_planning (#1481 Rule T, A's grant)
-                            tool_descriptions=tool_descriptions,
-                            available_tools=available_tools,
-                            _loop_nac=_loop_nac,
-                            _loop_agent_id=_loop_agent_id,
-                            logger=logger,
-                        )
-
-                        # Get context pool text
-                        context_pool_text = context_pool.get_context_text(
-                            max_tokens=mode_info.context_window_tokens // 2
-                        )
-
-                        # Get conversation history for context
-                        conversation_history_text = context_pool.get_conversation_text(max_turns=5)
-
-                        # Check for pending modification request
-                        pending_modification = state.data.pop("pending_modification", None)
-
-                        # Format prefetch context if available
-                        prefetch_context_text = ""
-                        skip_exploration = False
-                        if pending_prefetch is not None:
-                            prefetch_context_text = prefetcher.format_prefetch_context(pending_prefetch)
-                            skip_exploration = pending_prefetch.skip_exploration
-                            # Clear after use
-                            pending_prefetch = None
-
-                        # Get protocol context (re-injected fresh each submission)
-                        _protocol_context = ""
-                        if protocol_registry is not None:
-                            _protocol_context = protocol_registry.get_context_for_llm()
-
-                        if callable(on_event):
-                            try:
-                                on_event(StreamEvent("inference_start", {}))
-                            except Exception as e:
-                                log_swallowed_exception(e, operation="on_event:inference_start")
-
-                        # EXPERIMENTAL — hallucination-hint feature.
-                        # MAXIM_TOOL_FAILURE_HINTS=1 enables (default off).
-                        # Disable for grounded-language acquisition Phase 0/1.
-                        # See docs/plans/grounded_language_acquisition.md.
-                        _failed_tools: list[str] = []
-                        if os.environ.get("MAXIM_TOOL_FAILURE_HINTS", "0") != "0":
-                            # __getattr__ on wrappers (InstrumentedExecutor,
-                            # PainInterceptorExecutor, FearGatedExecutor) walks
-                            # down to the base Executor where the list lives.
-                            _failed_tools = list(getattr(executor, "_tools_hallucinated", []))
-
-                        _shared_submit = planning_submit_shared_kwargs(
-                            mode_info=mode_info,
-                            internet_access=internet_access,
-                            internet_policy_summary=internet_policy_summary,
-                            available_tools=available_tools,
-                            tool_descriptions=tool_descriptions,
-                            context_pool_text=context_pool_text,
-                            agent_states=agent_states,
-                            recent_outcomes=recent_outcomes,
-                            use_tool_prompting=use_tool_prompting and bool(available_tools),
-                            conversation_history_text=conversation_history_text,
-                            is_sleeping=is_sleeping,
-                            protocol_context=_protocol_context,
-                        )
-                        submitted = submit_tick_context(
-                            llm_worker,
-                            context=context,
-                            shared=_shared_submit,
-                            autonomy_level=autonomy_controller.current_level,
-                            _failed_tools=_failed_tools,
-                            **_triggering(new_cli_input, followup_original_query, pending_modification, state),
-                            pending_modification=pending_modification,
-                            prefetch_context_text=prefetch_context_text,
-                            skip_exploration=skip_exploration,
-                            deliberation_available=bio_enrichment_pipeline is not None,
-                            processed_cli_inputs=processed_cli_inputs,
-                            _deferred_inputs=_deferred_inputs
-                            or take_replan_inputs(ctrl, memory, _planning_liveness_on),
-                            inbound_feed=inbound_inbox,
-                        )
-                        ctrl.last_llm_submit_time = now
-                        # Log submission for both user input and followups
-                        if submitted:
-                            # Check if this is a followup submission
-                            is_followup = context.cli_inputs and any(
-                                is_tool_followup(inp) for inp in context.cli_inputs
-                            )
-                            if is_followup:
-                                logger.info("Submitted followup to LLM for processing")
-                            elif new_cli_input:
-                                logger.info(
-                                    "Submitted to LLM: %s",
-                                    new_cli_input[:50] if len(new_cli_input) > 50 else new_cli_input,
-                                )
-                            log_agentic(
-                                "agent_loop",
-                                "llm_submit",
-                                {
-                                    "input": new_cli_input[:50]
-                                    if new_cli_input
-                                    else "followup"
-                                    if is_followup
-                                    else None,
-                                    "mode": mode_info.name,
-                                    "autonomy": autonomy_controller.current_level.value,
-                                    "tools_available": len(available_tools),
-                                },
-                            )
-                            sim.log("EXEC", f"LLM submit: {new_cli_input if new_cli_input else 'followup'}")
-
-                        # ── PFC multi-cycle deliberation ──────────────────
-                        # When the gate passed in section 1.2 and the first
-                        # proposal says ready_to_act=False, run cycles 2+
-                        # right here where all submission params are in scope.
-                        if submitted and _pfc_gate_passed and bio_enrichment_pipeline is not None:
-                            _first = _wait_for_proposal(llm_worker, stop_event, ctrl=ctrl)
-                            if _first is not None:
-                                _max_cyc = (
-                                    _max_cycles_override
-                                    if _max_cycles_override is not None
-                                    else (3 if percept_source is not None else 2)
-                                )
-                                if not _first.ready_to_act:
-                                    # Build a submit closure that captures all params
-                                    _submit_kwargs = dict(
-                                        **_shared_submit,
-                                        autonomy_level=autonomy_controller.current_level,
-                                        triggering_input="",
-                                        pending_modification=None,
-                                        prefetch_context="",
-                                        skip_exploration=False,
-                                        deliberation_available=True,
-                                        deferred_inputs=[],
-                                        inbound_feed=inbound_inbox.continuation()
-                                        if inbound_inbox is not None
-                                        else None,
-                                    )
-
-                                    def _submit_fn(_ctx: Any, _kw: dict = _submit_kwargs) -> bool:
-                                        return llm_worker.submit_context(context=_ctx, **_kw)
-
-                                    _active_goal = state.data.get("active_goal") if hasattr(state, "data") else None
-                                    _delib = _run_deliberation_cycles(
-                                        first_proposal=_first,
-                                        bio_enrichment=bio_enrichment_pipeline,
-                                        working_memory=_wms,
-                                        context=context,
-                                        submit_fn=_submit_fn,
-                                        llm_worker=llm_worker,
-                                        stop_event=stop_event,
-                                        thought_gate=thought_gate,
-                                        active_goal=_active_goal,
-                                        step_num=step_num,
-                                        max_cycles=_max_cyc,
-                                        ctrl=ctrl,
-                                    )
-                                    if _delib is not None:
-                                        ctrl.pending_proposal = _delib
-                                        sim.log(
-                                            "DELIBERATION",
-                                            f"multi-cycle deliberation yielded proposal: "
-                                            f"tool={_delib.action.get('tool_name') if isinstance(_delib.action, dict) else None}",
-                                        )
-                                    else:
-                                        sim.log("DELIBERATION", "multi-cycle deliberation returned None (IDLE)")
-                                else:
-                                    # ready_to_act == True on cycle 1 — use directly
-                                    ctrl.pending_proposal = _first
-                                    from maxim.simulation.sim_logger import (
-                                        sim_contemplation,
-                                        sim_deliberation_end,
-                                        sim_deliberation_update,
-                                    )
-
-                                    # Update thinking panel with the AUT's actual reasoning
-                                    # Only if the thought is novel enough vs recent thoughts
-                                    _first_reasoning = _first.reasoning or ""
-                                    if _first_reasoning and _is_novel_thought(_first_reasoning):
-                                        sim_deliberation_update(
-                                            _first_reasoning,
-                                            cycle=1,
-                                            max_cycles=_max_cyc,
-                                            salience=locals().get("_salience_c1"),
-                                        )
-                                    # NOTE: score=0.0 is a placeholder here —
-                                    # the gate decision is not in this scope
-                                    # (different function). Left explicit
-                                    # rather than silently fabricated; wire a
-                                    # real value if this log is ever relied on.
-                                    sim_contemplation(gate_passed=True, refined=False, score=0.0)
-                                    sim_deliberation_end(cycle=1, max_cycles=_max_cyc, summary="Ready to act (cycle 1)")
-                                    if thought_gate is not None:
-                                        thought_gate.reset_refractory(step_num)
-
-                except Exception as e:
-                    import traceback
-
-                    logger.warning(f"Failed to submit context to LLM: {type(e).__name__}: {e}")
-                    logger.debug(f"Full traceback:\n{traceback.format_exc()}")
+                # Build context for LLM, submit it, deliberate (§6, runtime/loop_request.py; its gate: loop_submit, 7a)
+                _carry = submit_tick(
+                    memory=memory,
+                    ctrl=ctrl,
+                    executor=executor,
+                    state=state,
+                    sim=sim,
+                    cli_input=cli_input,
+                    processed_cli_inputs=processed_cli_inputs,
+                    _audio_escalate_this_tick=_audio_escalate_this_tick,
+                    _percept_enrichment_text=_percept_enrichment_text,
+                    _auto_sense_text=_auto_sense_text,
+                    _loop_nac=_loop_nac,
+                    _loop_agent_id=_loop_agent_id,
+                    _planning_liveness_on=_planning_liveness_on,
+                    _all_tools=_all_tools,
+                    _max_response_tokens_override=_max_response_tokens_override,
+                    autonomy_controller=autonomy_controller,
+                    _tool_overlay=_tool_overlay,
+                    context_pool=context_pool,
+                    prefetcher=prefetcher,
+                    llm_worker=llm_worker,
+                    agent_states=agent_states,
+                    recent_outcomes=recent_outcomes,
+                    use_tool_prompting=use_tool_prompting,
+                    protocol_registry=protocol_registry,
+                    on_event=on_event,
+                    bio_enrichment_pipeline=bio_enrichment_pipeline,
+                    inbound_inbox=inbound_inbox,
+                    now=now,
+                    _pfc_gate_passed=_pfc_gate_passed,
+                    stop_event=stop_event,
+                    _max_cycles_override=_max_cycles_override,
+                    percept_source=percept_source,
+                    _wms=_wms,
+                    thought_gate=thought_gate,
+                    step_num=step_num,
+                    _is_novel_thought=_is_novel_thought,
+                    _salience_c1=locals().get("_salience_c1"),
+                    _run_deliberation_cycles=_run_deliberation_cycles,
+                    _wait_for_proposal=_wait_for_proposal,
+                    last_surfaced_tools=last_surfaced_tools,
+                    pending_prefetch=pending_prefetch,
+                    action_sink=action_sink,
+                    _consecutive_llm_fallbacks=_consecutive_llm_fallbacks,
+                )
+                last_surfaced_tools, pending_prefetch = _carry.last_surfaced_tools, _carry.pending_prefetch
+                _consecutive_llm_fallbacks = _carry.consecutive_llm_fallbacks  # #1743; its exhaustion: the gate's latch
 
         # ─────────────────────────────────────────────────────────────────
         # 7. CALL STEP CALLBACK
@@ -2952,7 +1897,7 @@ def _run_agentic_loop_body(
     # D13 planning liveness: RETURNED, and raised by run_agentic_loop AFTER its bio_session ends (#1438 PR 0), so
     # state persistence and the bio session end ran, but the sim still aborts loudly (the orchestrator converts this
     # into a typed finish report) instead of having idled forever on a silently-dropped planning turn.
-    return _planning_liveness_abort(ctrl) if _planning_liveness_exhausted else None
+    return _planning_liveness_abort(ctrl) if _planning_liveness_exhausted or ctrl.planning_exhausted else None
 
 
 def _planning_liveness_abort(ctrl: Any) -> Exception:

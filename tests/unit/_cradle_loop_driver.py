@@ -85,6 +85,7 @@ def run_cradle(
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
     from maxim.agents.llm_types import LLMProposal
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.embodiment.component_registry import ComponentRegistry
     from maxim.embodiment.sem import _resolve_sensor_slot
     from maxim.environment.filesystem_env import FileSystemEnv
@@ -183,7 +184,7 @@ def run_cradle(
     state = RuntimeState()
     state.data["mode"] = "active"
     hub, hippo = bio.memory_hub, bio.hippocampus
-    agent = MaximAgent(shared_router=None)
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
     agent.wire_memory_hub(hub)
     clock.install()
     try:

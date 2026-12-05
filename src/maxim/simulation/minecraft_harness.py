@@ -14,8 +14,8 @@ Design notes, load-bearing:
   ``persistence_dir`` (never a shared ``~/.maxim``), separate percept
   source/sink, separate bio-stack. (`AgentPool.run_turn` is explicitly not
   the full loop; this is.) The loop's runtime-state snapshot (diagnostics
-  only) is one file per run in the AUT's own home (``_loop_kwargs`` passes
-  ``state_home=persistence_dir``):
+  only) is one file per run in the AUT's own home (``_run_minecraft_loop``
+  passes ``state_home=persistence_dir``):
   ``<persistence_dir>/runtime_state/<name>/state_<run_id>_<token>.json``
   (#1264), so the two AUTs never overlap there and neither writes the
   operator's data home.
@@ -26,7 +26,7 @@ Design notes, load-bearing:
 * **``consolidation="full"`` always** (the ship gate's second half): a
   benchmark session that closes lightweight silently loses the very
   consolidation being measured (`runtime/sim_adapter.py`'s own warning).
-  Pinned by `tests/unit/test_minecraft_harness.py` against `_loop_kwargs`.
+  Pinned by `tests/unit/test_minecraft_harness.py` on the kwargs `_run_minecraft_loop` hands the loop.
 * **Live-run coherence (PR 3 obligation):** `items/minecraft_bread.yaml` is
   a SEM-only finite-resource item — on live-bridge runs it is a phantom
   (its portions are not game inventory) and MUST NOT be spawned; the fake
@@ -194,8 +194,9 @@ class FakeBridgeServer:
 class MinecraftAut:
     """Everything one AUT owns — built by :func:`build_minecraft_aut`."""
 
-    # Declared for the type checker: ``_loop_kwargs`` (#1264 ``state_home``) and the workspace/EC readers use it.
+    # Declared for the type checker: ``_run_minecraft_loop`` (#1264 ``state_home``) and the workspace/EC readers use it.
     persistence_dir: str
+    agent_id: str  # #1227: the loop seam's identity= reads it
 
     def __init__(self, **parts: Any) -> None:
         self.__dict__.update(parts)
@@ -339,60 +340,90 @@ class MinecraftSyncPump:
                 logger.warning("minecraft sync pump (%s): tick raised", self._aut.agent_id, exc_info=True)
 
 
-def _loop_kwargs(
+def _harness_autonomy_controller() -> Any:
+    """The harness's permission posture: a fresh AUTONOMOUS controller (one per run).
+
+    AUTONOMOUS, as the orchestrator hands its sim AUTs (orchestrator.py `aut_autonomy`):
+    the loop's default is PLANNING — "requires human approval for all actions" — under
+    which NO BODY AFFORDANCE is ever executed (only the ALWAYS_ALLOWED no-op head tools
+    could pass; Exp 60, 2026-09-16: fear proposed `flee` every tick, executor calls = [];
+    no harness on this path had ever executed a body affordance). At AUTONOMOUS the
+    SupervisionPolicy is not consulted, so the default policy equals the orchestrator's;
+    the no-op head tools (move, track_target, …) are now in the substrate's competitive
+    universe here too (always succeed — a credit-snowball risk the harness's per-window
+    call record makes visible; follow-up in the simulation brief).
+    Guard: tests/unit/test_substrate_primary_wake.py
+    ::test_substrate_proposal_is_executed_on_the_harness_loop (RED on the pre-fix runner).
+    """
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel
+
+    return AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+
+
+def _run_minecraft_loop(
     aut: MinecraftAut,
+    agent: Any,
+    environment: Any,
+    state: Any,
+    memory: Any,
+    decision_engine: Any,
     *,
+    autonomy_controller: Any,
     max_steps: int,
     stop_event: threading.Event,
     target_hz: float,
-    substrate_telemetry: Any | None = None,
-    substrate_policy: "SubstratePolicy | None" = None,
-) -> dict[str, Any]:
-    """The `run_agentic_loop` keyword set — a DETERMINISTIC function (it mints a fresh
-    autonomy controller per call, so not pure) so the ship
-    gate's consolidation/aut-mode pins test the exact kwargs the harness
-    passes (not a hand-composed sequence; the D43 §5 lesson).
+    substrate_telemetry: Any | None,
+    substrate_policy: "SubstratePolicy | None",
+) -> None:
+    """The harness's ONE loop call, every stack component stated (#1840): ``run_minecraft_aut`` and the tests that
+    drive the real loop under their own patches call this, so a test runs the shipped composition, not a
+    hand-composed sequence (the D43 §5 lesson).
 
-    ``substrate_telemetry`` (a ``SubstrateTelemetry`` writer) is forwarded ONLY when
-    given — a harness that must SEE what the loop proposed per tick (Exp 60 chunk iii:
-    120 probe windows with zero executed actions and no telemetry to say why) passes
-    it; the kwargs are otherwise byte-identical to the pinned set. ``substrate_policy`` (a
-    ``SubstratePolicy``, baseline floors B1) is likewise forwarded only when given."""
-    from maxim.agents.autonomy import AutonomyController, AutonomyLevel
+    ``substrate_telemetry`` (a ``SubstrateTelemetry`` writer; Exp 60 chunk iii: 120 probe windows with zero
+    executed actions and no telemetry to say why) and ``substrate_policy`` (a ``SubstratePolicy``, baseline floors
+    B1) reach the loop as given; ``None`` is the loop's own default, so a run that passes neither is unchanged."""
+    from maxim.runtime.bootstrap import run_loop_stack
 
-    kwargs: dict[str, Any] = {
-        "aut_mode": "substrate-primary",
-        # AUTONOMOUS, as the orchestrator hands its sim AUTs (orchestrator.py `aut_autonomy`):
-        # the loop's default is PLANNING — "requires human approval for all actions" — under
-        # which NO BODY AFFORDANCE is ever executed (only the ALWAYS_ALLOWED no-op head tools
-        # could pass; Exp 60, 2026-09-16: fear proposed `flee` every tick, executor calls = [];
-        # no harness on this path had ever executed a body affordance). At AUTONOMOUS the
-        # SupervisionPolicy is not consulted, so the default policy equals the orchestrator's;
-        # the no-op head tools (move, track_target, …) are now in the substrate's competitive
-        # universe here too (always succeed — a credit-snowball risk the harness's per-window
-        # call record makes visible; follow-up in the simulation brief).
-        # Guard: tests/unit/test_substrate_primary_wake.py
-        # ::test_substrate_proposal_is_executed_on_the_harness_loop (RED on the pre-fix runner).
-        "autonomy_controller": AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
-        "percept_source": aut.percept_source,
-        "response_policy": None,  # the world is no bridge: no policy answers prompts (the harness runs AUTONOMOUS)
-        "pain_bus": aut.bio.pain_bus,
-        "memory_hub": aut.bio.memory_hub,
-        "hippocampus": aut.bio.hippocampus,
-        "max_steps": max_steps,
-        "stop_event": stop_event,
-        "target_hz": target_hz,
+    run_loop_stack(
+        identity=aut.agent_id,  # #1227: the AUT's own id, the one its bio stack and body carry
+        agent=agent,
+        environment=environment,
+        state=state,
+        memory=memory,
+        decision_engine=decision_engine,
+        executor=aut.executor,
+        autonomy_controller=autonomy_controller,
+        llm_worker=None,  # substrate-primary: no LLM in the action path (#1228)
+        hippocampus=aut.bio.hippocampus,
+        memory_hub=aut.bio.memory_hub,
+        pain_bus=aut.bio.pain_bus,
+        # Stated, not changed (owner Q1, 2026-11-27): the bio stack builds a default network, an enrichment
+        # pipeline and a thought gate that this loop has never been given: #1858.
+        bio_enrichment_pipeline=None,
+        thought_gate=None,
+        default_network=None,
+        imagination_trigger=None,
+        evaluators=None,
+        protocol_registry=None,
+        sim_adapter=None,
+        aut_mode="substrate-primary",
+        substrate_telemetry=substrate_telemetry,
+        substrate_policy=substrate_policy,
+        substrate_action_gate=None,
+        percept_source=aut.percept_source,
+        action_sink=None,
+        response_policy=None,  # the world is no bridge: no policy answers prompts (the harness runs AUTONOMOUS)
+        # #1264: the run's state file stays in this AUT's own home (never the operator's data home, never shared).
+        state_home=aut.persistence_dir,
         # THE GATE'S SECOND HALF: a benchmark session must take the FULL
         # close, or the consolidation being measured never persists.
-        "consolidation": "full",
-        # #1264: the run's state file stays in this AUT's own home (never the operator's data home, never shared).
-        "state_home": aut.persistence_dir,
-    }
-    if substrate_telemetry is not None:
-        kwargs["substrate_telemetry"] = substrate_telemetry
-    if substrate_policy is not None:
-        kwargs["substrate_policy"] = substrate_policy
-    return kwargs
+        consolidation="full",
+        acting_coach=None,
+        is_embodied=False,
+        max_steps=max_steps,
+        stop_event=stop_event,
+        target_hz=target_hz,
+    )
 
 
 def run_minecraft_aut(
@@ -406,35 +437,34 @@ def run_minecraft_aut(
 ) -> None:
     """Run one AUT's full agent loop (blocking; run each AUT on a thread)."""
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
-    from maxim.runtime.agent_loop import run_agentic_loop
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
     from maxim.runtime.state import RuntimeState
 
     workspace = Path(aut.persistence_dir) / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    agent = MaximAgent(shared_router=None)  # the Minecraft AUT runs no LLM of its own (#1228)
+    # the Minecraft AUT runs no LLM of its own (#1228); were one adopted, its calls are the AUT's (#1227)
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
     if aut.bio.memory_hub is not None:
         agent.wire_memory_hub(aut.bio.memory_hub)
     state = RuntimeState()
     state.data["mode"] = "active"
     state.data["active_goal"] = "survive in the world"
     try:
-        run_agentic_loop(
+        _run_minecraft_loop(
+            aut,
             agent,
             FileSystemEnv(str(workspace)),
             state,
             build_memory(),
             build_decision_engine(),
-            aut.executor,
-            **_loop_kwargs(
-                aut,
-                max_steps=max_steps,
-                stop_event=stop_event or threading.Event(),
-                target_hz=target_hz,
-                substrate_telemetry=substrate_telemetry,
-                substrate_policy=substrate_policy,
-            ),
+            autonomy_controller=_harness_autonomy_controller(),
+            max_steps=max_steps,
+            stop_event=stop_event or threading.Event(),
+            target_hz=target_hz,
+            substrate_telemetry=substrate_telemetry,
+            substrate_policy=substrate_policy,
         )
     finally:
         # The bio-stack's OWN session end (cerebellum save + distributor
@@ -445,6 +475,11 @@ def run_minecraft_aut(
             aut.bio.on_session_end()
         except Exception:
             logger.warning("bio-stack session end raised for %s", aut.agent_id, exc_info=True)
+        # The agent is built per run: its plan writers end with it, their queued history written (#1263).
+        try:
+            agent.stop_plan_threads()
+        except Exception:
+            logger.warning("the Minecraft AUT's plan writers did not stop", exc_info=True)
 
 
 def smoke_verdict(aut: MinecraftAut, pump: "MinecraftSyncPump | None" = None) -> dict[str, Any]:

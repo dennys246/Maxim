@@ -30,10 +30,13 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, NamedTuple
+from urllib.parse import urlsplit, urlunsplit
 
 from maxim.exceptions import LeaderRefusal
 from maxim.utils.child_env import child_env
+from maxim.utils.logging import ensure_redacting_record_factory
+from maxim.utils.net import redact_urls, url_scrubbed
 
 # ── Input validation ─────────────────────────────────────────────────────────
 
@@ -401,6 +404,84 @@ _PROXY_DEFAULT_MAX_TOKENS = 2048
 _PROXY_INFERENCE_PATHS: frozenset[str] = frozenset({"/v1/chat/completions", "/v1/completions"})
 
 
+# ─── request target and body framing (parsed once, in parse_request) ─────
+
+_CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,18}")
+
+# The largest request body the proxy accepts on any route, refused from the Content-Length header before any byte
+# is read. A fixed bound for now; a bound derived from the context window waits for #1762.
+_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
+
+
+class _RequestTarget(NamedTuple):
+    """A request target in origin form, parsed once per request by ``_ProxyHandler.parse_request``.
+
+    ``path`` is the raw path with one trailing slash dropped (``"/"`` stays ``"/"``); the strict rule refuses
+    every percent escape and ``;`` in it, so there is no second spelling of a route. Every route match, every
+    check, every log line and the upstream URL use this one value, so what a check sees is what is forwarded.
+    ``query`` is the raw query string, ``""`` when absent.
+    """
+
+    path: str
+    query: str
+
+
+def _parse_request_target(raw: str) -> _RequestTarget | None:
+    """Parse a request target, or return None when it is not a plain origin-form target.
+
+    Refused: anything not starting with exactly one ``/`` (absolute form, authority form, ``*``, a ``//`` prefix),
+    non-ASCII or control characters, a fragment, a backslash, any ``%`` or ``;`` in the path, and an empty, ``.``
+    or ``..`` path segment. One trailing slash is tolerated and dropped. The query is kept raw.
+    """
+    if not raw.startswith("/") or raw.startswith("//"):
+        return None
+    if not raw.isascii() or any(ord(c) < 0x21 or ord(c) == 0x7F for c in raw) or "#" in raw or "\\" in raw:
+        return None
+    path, _, query = raw.partition("?")
+    if "%" in path or ";" in path:
+        return None
+    segments = path.split("/")[1:]
+    if segments and segments[-1] == "":
+        segments.pop()
+    if any(s in ("", ".", "..") for s in segments):
+        return None
+    return _RequestTarget(path="/" + "/".join(segments), query=query)
+
+
+def _upstream_url_for(upstream_base: str, target: _RequestTarget) -> str | None:
+    """Build the upstream URL from its parts: the configured scheme and host, then the parsed target.
+
+    Never a string join of the base and the raw target. Returns None if the result would name any host other
+    than the configured upstream's (not expected for a parsed target; the caller refuses the request).
+    """
+    base = urlsplit(upstream_base)
+    url = urlunsplit((base.scheme, base.netloc, base.path.rstrip("/") + target.path, target.query, ""))
+    if urlsplit(url).netloc != base.netloc:
+        return None
+    return url
+
+
+def _framing_refusal(headers: Any) -> tuple[int, str] | None:
+    """The status and reason to refuse a request's headers or body framing with, or None when they are sound.
+
+    Every header line must parse (no header parse defect, no whitespace in a header name), so no framing header
+    can hide from the checks below. Only ``Content-Length`` framing is accepted: any ``Transfer-Encoding`` gets
+    411; every ``Content-Length`` value must be the same plain decimal number (400) no larger than
+    ``_MAX_REQUEST_BODY_BYTES`` (413). Anything else would leave bytes on a kept-alive connection to be read as a
+    further request, or ask the proxy to buffer an unbounded body.
+    """
+    if getattr(headers, "defects", None) or any(any(c.isspace() for c in name) for name in headers.keys()):
+        return 400, "Malformed header"
+    if headers.get_all("Transfer-Encoding"):
+        return 411, "Transfer-Encoding is not supported; send the body with a Content-Length"
+    lengths = [v.strip() for v in headers.get_all("Content-Length") or []]
+    if any(not _CONTENT_LENGTH_RE.fullmatch(v) for v in lengths) or len(set(lengths)) > 1:
+        return 400, "Malformed Content-Length"
+    if lengths and int(lengths[0]) > _MAX_REQUEST_BODY_BYTES:
+        return 413, f"Request body too large (max {_MAX_REQUEST_BODY_BYTES} bytes)"
+    return None
+
+
 def _resolve_context_overhead_tokens() -> int:
     """Parse ``MAXIM_PROXY_CONTEXT_OVERHEAD_TOKENS`` with bounds."""
     raw = os.environ.get("MAXIM_PROXY_CONTEXT_OVERHEAD_TOKENS")
@@ -721,7 +802,9 @@ class _LogBuffer(logging.Handler):
                 "ts": record.created,
                 "level": record.levelname,
                 "logger": record.name,
-                "message": self.format(record),
+                # Belt-and-braces on the highest-reach sink (#1801 R4): network-served, and it covers a handler
+                # that re-renders ``exc_info`` itself.
+                "message": redact_urls(self.format(record)),
             }
             with self._lock:
                 self._buffer.append(entry)
@@ -747,6 +830,20 @@ class _LogBuffer(logging.Handler):
 _log_buffer: _LogBuffer | None = None
 
 
+def _reduced_error_body(body: bytes, content_type: str) -> bytes:
+    """An error body with its URLs reduced (#1801 H5, J6, K6, L4). A JSON body is parsed, its string leaves scrubbed
+    and re-encoded: ``redact_urls`` over the raw bytes could span compact-JSON field boundaries. Anything else is
+    decoded and re-encoded as ``utf-8`` with ``surrogateescape`` (a strict re-encode raises on a ``\x80`` byte)."""
+    if "json" in (content_type or "").lower():
+        try:
+            return json.dumps(url_scrubbed(json.loads(body))).encode()
+        # Not JSON after all (``JSONDecodeError`` and ``UnicodeDecodeError`` are ValueErrors), or nested past the
+        # parser's recursion limit: fail CLOSED to reducing the decoded text below (code review NIT).
+        except (ValueError, RecursionError):
+            pass
+    return redact_urls(body.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+
+
 def _ensure_log_buffer() -> _LogBuffer:
     """Install the log buffer handler on the maxim logger (idempotent)."""
     global _log_buffer
@@ -762,6 +859,7 @@ def _ensure_log_buffer() -> _LogBuffer:
     # Local DEBUG diagnostics belong in MAXIM_LOG_FILE, not on the wire.
     _log_buffer.setLevel(logging.INFO)
     logging.getLogger("maxim").addHandler(_log_buffer)
+    ensure_redacting_record_factory()  # the behavioural chain check on each buffer install (#1801 R4)
     return _log_buffer
 
 
@@ -880,14 +978,44 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # threatens memory (the concurrency semaphore bounds how many land at once).
     SUBSTRATE_MAX_BUNDLE_BYTES = 16 * 1_048_576
 
+    # This request's target, set once by ``parse_request``. ``None`` means not parsed (a handler built without
+    # it); it then matches no route and ``_proxy_request`` refuses it.
+    _request_target: _RequestTarget | None = None
+
+    def parse_request(self) -> bool:
+        """Parse the request line and headers, then refuse a malformed target, header or body framing.
+
+        This is the one gate every method passes before routing or auth, and the one reader of the raw
+        ``self.path``: a target that is not plain origin form gets 400, and a malformed header, a
+        ``Transfer-Encoding``, a malformed ``Content-Length`` or an oversized body is refused, each with the
+        connection closed (``_send_json`` closes on every error), so no unread bytes are parsed as a request.
+        """
+        self._request_target = None
+        if not super().parse_request():
+            return False
+        refusal = _framing_refusal(self.headers)
+        if refusal is None:
+            self._request_target = _parse_request_target(self.path)
+            if self._request_target is None:
+                refusal = (400, "Malformed request target")
+        if refusal is None:
+            return True
+        logger.warning("Refused request: peer=%s status=%d %s", self.client_address[0], refusal[0], refusal[1])
+        self._send_json(refusal[0], {"error": refusal[1]})
+        return False
+
+    def _route_path(self) -> str:
+        """The path routes match on: the target ``parse_request`` stored, or ``""`` (no route) when unparsed."""
+        return self._request_target.path if self._request_target is not None else ""
+
     def _read_body(self, max_size: int | None = None) -> bytes | None:
         """Read request body with size limit. Returns None if no body or over limit."""
         limit = max_size or self.MAX_BODY_SIZE
         try:
             content_length = int(self.headers.get("Content-Length", 0))
         except (ValueError, TypeError):
-            # A malformed Content-Length header (e.g. "abc") is a client error,
-            # not a reason to 500 — treat it as "no readable body".
+            # parse_request already refused a malformed Content-Length with a 400, so a served request never
+            # reaches this; a handler built without parse_request treats it as "no readable body".
             return None
         if content_length <= 0:
             return None
@@ -1056,10 +1184,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         buf = _ensure_log_buffer()
 
         # Parse query params
-        from urllib.parse import parse_qs, urlparse
+        from urllib.parse import parse_qs
 
-        parsed = urlparse(self.path)
-        params = parse_qs(parsed.query)
+        params = parse_qs(self._request_target.query if self._request_target is not None else "")
         since_seq = int(params.get("since_seq", ["-1"])[0])
         since_ts = float(params.get("since_ts", ["0"])[0])
         limit = min(int(params.get("limit", ["200"])[0]), 500)
@@ -1245,8 +1372,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         )
 
     def _is_debug_path(self, path: str) -> bool:
-        stripped = path.rstrip("/").split("?")[0]
-        return stripped in (
+        """True when ``path``, a parsed target's path (see ``_route_path``), is a debug route."""
+        return path in (
             "/v1/debug/ping",
             "/v1/debug/status",
             "/v1/debug/heartbeat",
@@ -1260,7 +1387,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         )
 
     def _route_debug(self, path: str) -> None:
-        stripped = path.rstrip("/").split("?")[0]
+        """Dispatch ``path``, a parsed target's path (see ``_route_path``), to its debug handler."""
+        stripped = path
         if stripped == "/v1/debug/ping":
             self._handle_debug_ping()
         elif stripped == "/v1/debug/status":
@@ -1286,6 +1414,96 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     # ─── reverse proxy ────────────────────────────────────────────────
 
+    def _prepare_forward(
+        self, request_id: str, peer_ip: str, t0: float
+    ) -> tuple[_RequestTarget, bytes | None, str] | None:
+        """Read the body and build the upstream URL, or send the refusal and return None.
+
+        ``parse_request`` already refused any framing but one plain ``Content-Length`` within
+        ``_MAX_REQUEST_BODY_BYTES``, so the read is bounded. The upstream URL is built from its parts, never
+        joined with the raw target.
+        """
+        target = self._request_target
+        if target is None:
+            self._send_json(400, {"error": "Malformed request target"})
+            return None
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length) if content_length > 0 else None
+        if self._refused_oversize(body, target, request_id, peer_ip, t0):
+            return None
+        upstream = _upstream_url_for(self.upstream_url, target)
+        if upstream is None:
+            logger.error("Refused request: peer=%s upstream URL left the configured host", peer_ip)
+            self._send_json(400, {"error": "Malformed request target"})
+            return None
+        return target, body, upstream
+
+    def _refused_oversize(
+        self, body: bytes | None, target: _RequestTarget, request_id: str, peer_ip: str, t0: float
+    ) -> bool:
+        """Send a 413 and return True when an inference request would overflow the context window.
+
+        llm_timeout_scalability.md follow-up: context-overflow admission. Reject prompts that would exceed the
+        upstream model's context window with a typed 413 BEFORE forwarding. Without this gate, oversize prompts
+        cause llama-cpp-server to silently abort mid-generation, producing a stream that limps along with
+        keepalives until upstream gives up — terrible debugging UX and wasted upstream compute on a
+        guaranteed-to-fail request.
+
+        The gate is OFF when MAXIM_LLM_N_CTX is unset (graceful default for existing setups) or when
+        MAXIM_PROXY_CONTEXT_ADMISSION=0 (explicit opt-out). It matches the canonical target path, the one that is
+        forwarded, so no spelling of an inference path skips it.
+        """
+        if body is None or target.path not in _PROXY_INFERENCE_PATHS or not _is_admission_enabled():
+            return False
+        n_ctx = _get_proxy_context_window()
+        if n_ctx is None:
+            return False
+        rejection = _check_context_admission(body, n_ctx, _resolve_context_overhead_tokens())
+        if rejection is None:
+            return False
+        elapsed_ms = (time.time() - t0) * 1000
+        err = rejection["error"]
+        logger.warning(
+            "Rejected oversize request: req=%s peer=%s path=%s prompt_tokens=%d max_tokens=%d ctx=%d",
+            request_id[:8] if request_id else "none",
+            peer_ip,
+            target.path,
+            err["estimated_prompt_tokens"],
+            err["max_tokens"],
+            n_ctx,
+        )
+        body_bytes = json.dumps(rejection).encode()
+        self.send_response(413)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Maxim-Proxy-Ms", f"{elapsed_ms:.0f}")
+        self.send_header("Content-Length", str(len(body_bytes)))
+        self.end_headers()
+        self.wfile.write(body_bytes)
+        self.wfile.flush()
+        return True
+
+    # Hop-by-hop headers never forwarded upstream; httpx sets Content-Length from the body itself.
+    _SKIP_FORWARD_HEADERS = frozenset(
+        {
+            "host",
+            "connection",
+            "transfer-encoding",
+            "te",
+            "trailer",
+            "upgrade",
+            "proxy-connection",
+            "keep-alive",
+            "content-length",
+        }
+    )
+
+    def _forwarded_headers(self) -> dict[str, str]:
+        """The client's headers to forward upstream verbatim, without the hop-by-hop ones: the fixed set, plus
+        every header the request's own ``Connection`` header names (RFC 9110 §7.6.1)."""
+        named = {t.strip().lower() for t in (self.headers.get("Connection") or "").split(",") if t.strip()}
+        skip = self._SKIP_FORWARD_HEADERS | named
+        return {k: v for k, v in self.headers.items() if k.lower() not in skip}
+
     def _proxy_request(self, method: str) -> None:
         """Forward the request to the upstream llama-cpp-server."""
         from maxim.utils import http as _http
@@ -1294,64 +1512,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         peer_ip = self.client_address[0]
         t0 = time.time()
 
-        # Read request body
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length) if content_length > 0 else None
-
-        # llm_timeout_scalability.md follow-up: context-overflow admission.
-        # Reject prompts that would exceed the upstream model's context
-        # window with a typed 413 BEFORE forwarding. Without this gate,
-        # oversize prompts cause llama-cpp-server to silently abort
-        # mid-generation, producing a stream that limps along with
-        # keepalives until upstream gives up — terrible debugging UX and
-        # wasted upstream compute on a guaranteed-to-fail request.
-        #
-        # The gate is OFF when MAXIM_LLM_N_CTX is unset (graceful default
-        # for existing setups) or when MAXIM_PROXY_CONTEXT_ADMISSION=0
-        # (explicit opt-out).
-        if body is not None and self.path in _PROXY_INFERENCE_PATHS and _is_admission_enabled():
-            n_ctx = _get_proxy_context_window()
-            if n_ctx is not None:
-                overhead = _resolve_context_overhead_tokens()
-                rejection = _check_context_admission(body, n_ctx, overhead)
-                if rejection is not None:
-                    elapsed_ms = (time.time() - t0) * 1000
-                    err = rejection["error"]
-                    logger.warning(
-                        "Rejected oversize request: req=%s peer=%s path=%s prompt_tokens=%d max_tokens=%d ctx=%d",
-                        request_id[:8] if request_id else "none",
-                        peer_ip,
-                        self.path,
-                        err["estimated_prompt_tokens"],
-                        err["max_tokens"],
-                        n_ctx,
-                    )
-                    body_bytes = json.dumps(rejection).encode()
-                    self.send_response(413)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-Maxim-Proxy-Ms", f"{elapsed_ms:.0f}")
-                    self.send_header("Content-Length", str(len(body_bytes)))
-                    self.end_headers()
-                    self.wfile.write(body_bytes)
-                    self.wfile.flush()
-                    return
-
-        # Build upstream request — forward client headers verbatim
-        upstream = f"{self.upstream_url}{self.path}"
-
-        # Forward headers (skip hop-by-hop)
-        skip_headers = {
-            "host",
-            "connection",
-            "transfer-encoding",
-            "proxy-connection",
-            "keep-alive",
-            "content-length",  # httpx sets this from the body automatically
-        }
-        forwarded_headers: dict[str, str] = {}
-        for key, val in self.headers.items():
-            if key.lower() not in skip_headers:
-                forwarded_headers[key] = val
+        prepared = self._prepare_forward(request_id, peer_ip, t0)
+        if prepared is None:
+            return
+        target, body, upstream = prepared
+        forwarded_headers = self._forwarded_headers()
 
         # Forward to upstream — use raw_proxy_forward_streaming to stream
         # chunks as they arrive from llama-cpp-server.  This prevents
@@ -1473,7 +1638,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     "Upstream stream interrupted (req=%s peer=%s path=%s chunks=%d elapsed_ms=%.0f): %s",
                     request_id[:8] if request_id else "none",
                     peer_ip,
-                    self.path,
+                    target.path,
                     len(body_chunks),
                     (time.time() - t0) * 1000,
                     chunk_err,
@@ -1568,7 +1733,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             "request_id": request_id,
             "peer_ip": peer_ip,
             "method": method,
-            "path": self.path,
+            "path": target.path,
             "model": model,
             "status": resp_code,
             "latency_ms": round(elapsed_ms, 1),
@@ -1585,7 +1750,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.request_log.record(log_entry)
 
         # Phase 8: record into LaneMetrics for doctor / admission control
-        if self.lane_metrics is not None and "/chat/completions" in self.path:
+        if self.lane_metrics is not None and "/chat/completions" in target.path:
             self.lane_metrics.record_call(
                 elapsed_ms,
                 success=(resp_code == 200),
@@ -1598,7 +1763,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         parts = [
             f"req={request_id[:8]}" if request_id else "req=none",
             f"peer={peer_ip}",
-            f"{method} {self.path}",
+            f"{method} {target.path}",
             f"status={resp_code}",
             f"latency={elapsed_ms:.0f}ms",
         ]
@@ -1931,7 +2096,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "pip install failed"})
             return None
 
-        pip_output = pip_result.stdout[-500:] if pip_result.stdout else ""
+        pip_output = redact_urls(pip_result.stdout)[-500:] if pip_result.stdout else ""  # reduce, then cut (#1801)
         if pip_result.returncode == 0:
             return pip_output
 
@@ -2144,7 +2309,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             shutil.rmtree(rollback_dir, ignore_errors=True)
             return None
 
-        pip_output = result.stdout[-500:] if result.stdout else ""
+        pip_output = redact_urls(result.stdout)[-500:] if result.stdout else ""  # reduce, then cut (#1801)
         if result.returncode == 0:
             shutil.rmtree(rollback_dir, ignore_errors=True)
             return pip_output
@@ -2179,7 +2344,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             500,
             {
                 "error": f"pip upgrade failed, rollback {rollback_status}",
-                "stderr": (result.stderr or "")[-500:],
+                "stderr": redact_urls(result.stderr or "")[-500:],
             },
         )
         return None
@@ -2271,14 +2436,16 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                         cwd=repo_root,
                         env=child_env(),
                     )
-                    _install_status["pip_output"] += (r.stdout or "")[-500:]
+                    # Served in a 2xx body at /v1/debug/install-status, which _send_json's error reduction misses:
+                    # reduced here, before the cut (#1801 F3).
+                    _install_status["pip_output"] += redact_urls(r.stdout or "")[-500:]
                     if r.returncode != 0:
                         _install_status["status"] = "error"
-                        _install_status["error"] = r.stderr[-500:] if r.stderr else "pip failed"
+                        _install_status["error"] = redact_urls(r.stderr)[-500:] if r.stderr else "pip failed"
                         return
                 except Exception as exc:
                     _install_status["status"] = "error"
-                    _install_status["error"] = str(exc)
+                    _install_status["error"] = redact_urls(str(exc))
                     return
             _install_status["status"] = "ok"
 
@@ -2436,7 +2603,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
         except FileNotFoundError as e:
-            msg = str(e)
+            msg = redact_urls(str(e))  # reduce, then split (#1801)
             parts = msg.split("|", 1)
             # Sanitize — don't leak file paths in error responses
             safe_error = re.sub(r"/[\w./-]{5,}", "<path>", parts[0])
@@ -2459,11 +2626,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         # local: a cloudflared tunnel's ingress is http://localhost:<port>, so
         # every request from the internet arrives from 127.0.0.1 (2026-10-14:
         # the old localhost bypass served /v1/debug/logs to the internet).
-        if self._is_debug_path(self.path):
+        stripped = self._route_path()
+        if self._is_debug_path(stripped):
             if self._check_auth():
-                self._route_debug(self.path)
+                self._route_debug(stripped)
             return
-        stripped = self.path.split("?")[0].rstrip("/")
         if stripped == "/v1/substrate" or stripped.startswith("/v1/substrate/"):
             self._handle_substrate_get(stripped)
             return
@@ -2474,9 +2641,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._check_auth():
             return
-        # Query first, then the trailing slash -- the order do_GET uses, so one path means one route
-        # (reversed, "/v1/substrate/contribute/?x" fell through to the LLM proxy).
-        stripped = self.path.split("?")[0].rstrip("/")
+        # One canonical path for every route (``_parse_request_target``): the query, a trailing slash and any
+        # escaped spelling resolve the same way here, in do_GET and in _proxy_request's checks.
+        stripped = self._route_path()
         if stripped == "/v1/admin/update":
             self._handle_admin_update()
             return
@@ -2518,6 +2685,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # ─── helpers ──────────────────────────────────────────────────────
 
     def _send_json(self, code: int, body: dict) -> None:
+        if code >= 400:
+            # #1801 (S2, G2, H5): every string leaf of an error body is URL-reduced (the 500 reply's ``"stderr"`` too,
+            # not only ``"error"``), keeping a dict-shaped OpenAI error's structure and its int ``code``, which
+            # ``maxim_peer_backend._context_overflow_counts`` parses; before ``json.dumps``, which sizes the body.
+            body = url_scrubbed(body)
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -2540,7 +2712,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _send_bytes(self, code: int, body: bytes, content_type: str) -> None:
-        """Send a raw byte body (bundle download) with the same security headers as _send_json."""
+        """Send a raw byte body (bundle download) with the same security headers as _send_json. An error body
+        (``code >= 400``) is URL-reduced first (#1801), before ``Content-Length`` is computed."""
+        if code >= 400:
+            body = _reduced_error_body(body, content_type)
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))

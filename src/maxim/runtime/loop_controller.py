@@ -17,9 +17,13 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.llm_worker import LLMProposal
-from maxim.runtime.tool_dispatch import safe_agent_name as _safe_agent_name, tool_to_run
 from maxim.runtime.dn_controller import DefaultNetworkController
-from maxim.runtime.loop_state import no_person_to_ask, operational_mode
+from maxim.runtime.loop_state import (
+    no_person_to_ask,
+    operational_mode,
+    safe_agent_name as _safe_agent_name,
+    tool_to_run,
+)
 from maxim.runtime.loop_types import (
     ActionFollowup,
     PendingConfirmation,
@@ -35,6 +39,7 @@ if TYPE_CHECKING:
     from maxim.agents.autonomy import AutonomyController
     from maxim.agents.llm_worker import LLMWorker
     from maxim.evaluation.base import Evaluator
+    from maxim.runtime.loop_perception import UserInput
     from maxim.runtime.tool_dispatch import ExecutionOutcome
 
 logger = logging.getLogger(__name__)
@@ -187,8 +192,59 @@ class LoopController:
 
     def note_user_input(self, text: str) -> None:
         """A fresh user input arrived, by any channel (the observation, the interactive CLI, voice, the API seed):
-        a new turn, so its rejection count starts again (#1413). Called where the loop settles the tick's input."""
+        a new turn, so its rejection count starts again (#1413). Called by ``take_tick_input`` where the loop settles
+        the tick's input, never for the loop's own reply to its pending prompt (#1845)."""
         self.rejection_turn, self.rejection_followups = text, 0
+
+    def take_tick_input(self, cli_text: str, user_input: UserInput, sim: Any) -> None:
+        """The tick's settled input (``loop_perception.UserInput``) starts the refusal cap's turn and preempts a
+        follow-up chain (moved from ``_run_agentic_loop_body``, #1845, rule T).
+
+        A new turn is input a person addressed or a sim narrator's percept. The loop's own reply to its pending prompt
+        (``UserInput.loop_reply``: a sim response policy's answer, the non-interactive auto-yes, a timeout retry's
+        answer) is not one (owner decision 2026-11-28, #1845 (a)): before, a sim's "yes" to each confirmation reset
+        the count, so a model that kept naming a gate-refused tool re-planned for the whole run. It still preempts,
+        as before. A tool's ``[ACTION_FOLLOWUP`` result does neither. Its two lines log as the loop's (``_loop_logger``),
+        as they did in the body."""
+        from maxim.runtime.loop_perception import is_tool_followup
+
+        # ───────────────────────────────────────────────────────────────
+        # PREEMPTION: New user/sim input interrupts followup chains
+        # ───────────────────────────────────────────────────────────────
+        # In simulation mode, the AUT can get stuck in bash→followup→bash
+        # loops (e.g., "ls /tmp" → process output → "ls /tmp" again).
+        # When a new percept arrives from the orchestrator during this
+        # loop, we must cancel the pending followup so the new input
+        # gets submitted to the LLM instead.
+        if is_tool_followup(cli_text):
+            return
+        if not user_input.loop_reply:
+            self.note_user_input(cli_text)  # a new user turn, whatever its channel (#1413)
+        if self.pending_action_followup:
+            _preempted_tool = self.pending_action_followup.tool
+            self.pending_action_followup = None
+            _loop_logger.info(
+                "Preempted followup chain (%s) for new input: %s",
+                _preempted_tool,
+                cli_text[:60],
+            )
+            sim.log("PIPELINE", f"Preempted {_preempted_tool} followup for new CLI input")
+        if self.pending_proposal and getattr(self.pending_proposal, "strategy_used", None) in (
+            "multi_step",
+            "fallback",
+        ):
+            _preempted_tool = (
+                self.pending_proposal.action.get("tool_name", "?")
+                if isinstance(self.pending_proposal.action, dict)
+                else "?"
+            )
+            _loop_logger.info(
+                "Preempted pending %s proposal for new input: %s",
+                _preempted_tool,
+                cli_text[:60],
+            )
+            sim.log("PIPELINE", f"Preempted pending {_preempted_tool} proposal for new CLI input")
+            self.pending_proposal = None
 
     # ── Pending proposal (planning-liveness recovery point) ──────────────
 
@@ -1160,7 +1216,7 @@ def _warn_replan_off_once(obj: Any, lacks: str) -> None:
 
 def is_unread_input(line: Any, processed_cli_inputs: Any) -> bool:
     """THE test of an input the loop has heard but not yet submitted, shared by the follow-up's fold of held inputs
-    (``agent_loop._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
+    (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
     The triggering-input scan's own rules (the ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word) are
     not applied: they mark such inputs processed as the scan meets them, and a planning-liveness loop's inputs are
     the narrator's CLI lines, which those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""

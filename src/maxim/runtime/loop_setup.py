@@ -17,7 +17,7 @@ container aliases) stays a local of ``run_agentic_loop``.
 
 **Imports.** Helpers with a home outside ``agent_loop`` are imported from it directly
 (``bio_integration.bio_session``, ``loop_state.start_run_state``,
-``tool_dispatch.safe_agent_name``; each is the same object ``agent_loop`` re-binds). The five helpers
+``loop_state.safe_agent_name``; each is the same object ``agent_loop`` re-binds). The five helpers
 only the setup calls moved here with it, bodies verbatim (rule (a) of the roadmap's import-direction
 paragraph): ``_prepare_executor``, ``_planning_liveness_enabled_via_env``, ``_loop_bio_handles``,
 ``_build_loop_sensor_encoder``, ``_resolve_situation_cue`` (which imports the ``NO_SITUATION_CUE``
@@ -48,14 +48,14 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.runtime import tool_dispatch as _td
 from maxim.runtime.bio_integration import BioSession
-from maxim.runtime.loop_state import run_mode, start_run_state, tool_description_overlay
+from maxim.runtime.loop_state import run_mode, safe_agent_name, start_run_state, tool_description_overlay
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.tool_dispatch import (
     book_hard_rejection,
     book_machine_refusal,
     book_refusal,
+    capped_execute_and_learn,
     execute_and_learn,
-    safe_agent_name,
 )
 from maxim.utils.logging import log_swallowed_exception
 
@@ -410,13 +410,15 @@ def _bind_execute_and_learn(
     nac: Any,
     memory_hub_enabled: bool,
     tool_overlay: Mapping[str, Mapping[str, Any]],
+    aut_mode: str,
 ) -> Callable[..., ExecutionOutcome]:
     """The run's ``tool_dispatch.execute_and_learn`` with every per-run argument bound, like ``rec_outcome``
     (#1133). The loop's own handles are read off ``ctrl``, which holds the same objects the loop does for
     the whole run (the setup built it from them). ``memory_hub`` is ``None`` when the hub's session did
     not start: that is how the function knows to skip the plan outcome. ``tool_overlay`` is the run's own tool
-    descriptions (``LoopRun.tool_overlay``, #1260), bound as ``overlay``."""
-    return functools.partial(
+    descriptions (``LoopRun.tool_overlay``, #1260), bound as ``overlay``. Wrapped in
+    ``tool_dispatch.capped_execute_and_learn`` (#1549), so every caller's gate-refusal follow-up is capped."""
+    learn = functools.partial(
         execute_and_learn,
         agent=ctrl.agent,
         agent_name=agent_name,
@@ -439,6 +441,7 @@ def _bind_execute_and_learn(
         run_id=ctrl.run_id,
         overlay=tool_overlay,
     )
+    return functools.partial(capped_execute_and_learn, learn, ctrl=ctrl, aut_mode=aut_mode)
 
 
 def _bind_book_refusal(
@@ -666,6 +669,7 @@ def build_loop_run(
         nac=_loop_nac,
         memory_hub_enabled=memory_hub_enabled,
         tool_overlay=_tool_overlay,
+        aut_mode=aut_mode,
     )
     _book_refusal = _bind_book_refusal(ctrl, agent_id=_loop_agent_id, rec_outcome=_rec_outcome, nac=_loop_nac)
     _book_machine_refusal = _bind_book_machine_refusal(ctrl, agent_id=_loop_agent_id, rec_outcome=_rec_outcome)

@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from tests.unit._orch_harness import GOAL, HELD_GUIDANCE, RUN_SIDE, assert_this_checkout, canonical_json, run_arm
+from maxim.utils.call_identity import CallRole
 
 
 class _Warnings(logging.Handler):
@@ -232,7 +233,7 @@ def test_the_re_plan_takes_every_held_input_once() -> None:
 def test_the_follow_up_fold_and_the_re_plan_share_one_unread_test() -> None:
     from types import SimpleNamespace
 
-    from maxim.runtime.agent_loop import _take_deferred_inputs
+    from maxim.runtime.loop_submit import _take_deferred_inputs
     from maxim.runtime.loop_controller import _unread_inputs, is_unread_input
 
     lines = ["", "seen", "[ACTION_FOLLOWUP type=x]: r", "new"]
@@ -245,7 +246,7 @@ def test_the_follow_up_fold_and_the_re_plan_share_one_unread_test() -> None:
 def test_the_tool_a_call_would_run_is_resolved_through_its_alias() -> None:
     from types import SimpleNamespace
 
-    from maxim.runtime.tool_dispatch import tool_to_run
+    from maxim.runtime.loop_state import tool_to_run
     from maxim.simulation.tools import FinishSimulationTool
 
     executor = SimpleNamespace(
@@ -343,7 +344,7 @@ def _plan_prompt(triggering_input: str, held: list[str], *, tools: bool = True) 
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())

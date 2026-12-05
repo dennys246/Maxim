@@ -204,6 +204,8 @@ class FixtureDrivenOrchestrator:
 
         # Drive each percept through the bridge
         for i, percept_dict in enumerate(self._definition.percepts):
+            if not bridge.hold_dispatch():  # the run ended during an operator pause: nothing more is sent (#1262)
+                break
             text = (
                 percept_dict.get("cli_input")
                 or percept_dict.get("content")
@@ -258,45 +260,11 @@ class FixtureDrivenOrchestrator:
                     # Generic sensor — inject as CLI with metadata for now
                     # (inject_vision stub is S1 scope, deferred to S1+)
                     if text:
-                        result = bridge.send_and_wait(
-                            text,
-                            salience=salience,
-                            novelty=novelty,
-                            timeout=self._turn_timeout,
-                            settle_s=self._settle_s,
-                        )
-                        turn_records.append(
-                            {
-                                "index": i,
-                                "source": source,
-                                "text": text[:500],
-                                "response": result.get("response"),
-                                "actions": [a.tool_name for a in result.get("actions", [])],
-                                "timed_out": result.get("timed_out", False),
-                                "duration_ms": result.get("duration_ms", 0),
-                            }
-                        )
+                        turn_records.append(self._text_turn(bridge, i, source, text, salience, novelty))
             else:
                 # Narrative or unknown source — inject as text if content exists
                 if text:
-                    result = bridge.send_and_wait(
-                        text,
-                        salience=salience,
-                        novelty=novelty,
-                        timeout=self._turn_timeout,
-                        settle_s=self._settle_s,
-                    )
-                    turn_records.append(
-                        {
-                            "index": i,
-                            "source": source,
-                            "text": text[:500],
-                            "response": result.get("response"),
-                            "actions": [a.tool_name for a in result.get("actions", [])],
-                            "timed_out": result.get("timed_out", False),
-                            "duration_ms": result.get("duration_ms", 0),
-                        }
-                    )
+                    turn_records.append(self._text_turn(bridge, i, source, text, salience, novelty))
 
         duration_s = time.time() - start
 
@@ -339,6 +307,28 @@ class FixtureDrivenOrchestrator:
         )
 
         return result
+
+    def _text_turn(
+        self, bridge: Any, i: int, source: str, text: str, salience: float, novelty: float
+    ) -> dict[str, Any]:
+        """Send a sensor or narrative percept as text and return its turn record (the two identical branches of
+        :meth:`run`, moved out for rule T, #1262)."""
+        result = bridge.send_and_wait(
+            text,
+            salience=salience,
+            novelty=novelty,
+            timeout=self._turn_timeout,
+            settle_s=self._settle_s,
+        )
+        return {
+            "index": i,
+            "source": source,
+            "text": text[:500],
+            "response": result.get("response"),
+            "actions": [a.tool_name for a in result.get("actions", [])],
+            "timed_out": result.get("timed_out", False),
+            "duration_ms": result.get("duration_ms", 0),
+        }
 
     def _substrate_pretrigger(
         self,
@@ -485,11 +475,7 @@ class FixtureDrivenOrchestrator:
             # Fail-soft: pre-trigger failure must NOT abort the fixture run.
             # The S1 contract (drive percepts → snapshot state) is preserved.
             logger.warning("Fix B fixture pre-trigger failed: %s", e, exc_info=True)
-            try:
-                sim_log("SEM_TRACE", f"Fix B fixture pre-trigger: failed ({type(e).__name__}: {e})")
-            except Exception:
-                # Don't let the trace emission itself break fail-soft.
-                pass
+            sim_log("SEM_TRACE", f"Fix B fixture pre-trigger: failed ({type(e).__name__}: {e})")
             return ()
 
     def _collect_substrate_state(

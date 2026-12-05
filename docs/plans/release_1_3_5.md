@@ -5,6 +5,59 @@ day, as did M97. D14 and the third batch were decided later the same day. A thre
 ran the same day, and their findings are folded in. Numbers were read on `origin/main` b98954f7 (v1.3.4) and from `gh` on 2026-11-22. Re-check any number before
 citing it later.
 
+> **Released as v1.3.5 "Quiet room" (2026-12-05 UTC;
+> [release_1_3_5.md](../announcements/release_1_3_5.md)).** The release ships, by line:
+> - **Line 1, the gates that hold:** #1185 (with #1723 and #1736's retirement), #1519, #1549 and #1550, the advisory
+>   follow-ups #1751, #1749, #1750 and #1752, atonia 10a and 10b (`llm.offline`) with the #1783 conformance note
+>   (the AvServ hardline), #1414 and #1601.
+> - **Line 2:** the S items #1684, #1685 with #1531, #1686 and #1768, and world clock A-pre PR 1a
+>   (`maxim.time.agent_time`).
+> - **Line 6:** item 1's measurement (below), item 6 (#1782) and item 7 (#1780; its lanes half is #1781).
+> - **What had merged of the lines that do not gate:** loop slices 6, 7a, 7b and 8 (#1323, the body from 2,140 to
+>   902 lines; #1845 moved the last 34) and `bootstrap.run_loop_stack` for every agent stack (#1840); line 5's B0b
+>   fixes #1225, #1227 and #1228, plus #1680 and #1710; #1806 PR 0, 1a, 1b, 1b-ii and 1c (#1889, merged
+>   2026-12-04); and #1902's stop fix (#1905, merged 2026-12-04: maxim-pulse's release needs it; owner decision
+>   after two independent reviews).
+>   Four private security fixes (GHSA-vqv5-8452-qvm5, GHSA-6q46-55c7-j3qr, GHSA-rjg9-f5r9-7x7p, GHSA-rm3x-grr2-hfff),
+>   each reviewed and locally full-suited in private, merged together as #1909 (owner decision 2026-12-04: one public
+>   PR, because advisory forks run no CI); GHSA-rm3x was added to 1.3.5 on 2026-12-04 (owner). #1909 also excludes
+>   `opentelemetry-api` 1.46.0 (an upstream break of FastAPI 0.165, fixed by 1.46.1 the same day).
+>
+> **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729,
+> #1734, #1733 and item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802,
+> #1596 and the rest of its groups. Open items carry to 1.3.6. T1-16 stays EARNED (narrow); T1-2 ships STALE under
+> `release-1.3.5-T1-2`, re-checked by hand at the bump commit as the only STALE or BROKEN row; no new behavioural
+> claim.
+>
+> **§Exit, item by item** (a tool checks it, or it was checked by hand):
+> - **Line 1 has merged.** Checked by hand with `gh`: #1185, #1519, #1723, #1549, #1550, #1751, #1749, #1750, #1752,
+>   #1414 and #1601 are closed, and 10a (#1603) and 10b (#1735) are merged. #1734 and #1733 do not ride: they move
+>   to 1.3.6 (owner decision 2026-12-03). #1753 and 10c ride later, as §Exit allows.
+> - **AvServ hardline.** Checked by hand: #1603 and #1735 are merged. The conformance note
+>   (`docs/user/advisor.md` §Conformance) is final and was re-checked on 77880606. The owner told AvServ on
+>   2026-12-03 that 10a and 10b changed nothing in §18 (the release session drafted the note; owner decision
+>   2026-12-03).
+> - **Line 2.** Checked by hand: the S items #1684, #1685, #1686 and #1768 are closed. The world-clock A-pre plan
+>   passed its review, and its first PRs merged (#1827, #1829).
+> - **Line 6.** Checked by hand. Item 1 ran on the rig on 2026-12-02, recorded as a lower bound (owner). Item 7
+>   merged (#1821). Item 5's approach note (`docs/plans/embedder_backend_call_approach.md`) passed its review, and
+>   delta round 3's stop rule was met; its header still says DRAFT. Item 3's approach note passed review and lands
+>   after a pending change publishes.
+> - **The nightly on the merge commit.** A tool checks it: `check_nightlies.py --at` in `release.yml`.
+> - **T1-2 the only STALE row.** Checked by hand at 22195a68 with `_ledger.py`; `release-1.3.5-T1-2` is on `main`.
+> - **M97.** Checked by hand: the drift job was re-read on 2026-12-03. Overdrive's drift job was green on its
+>   2026-11-30 schedule run; the next runs 2026-12-07.
+>
+> **Owner decisions at the cut:**
+> - 11 known defects ship under committed exceptions in
+>   [silent_wrong_exceptions.json](silent_wrong_exceptions.json): silent-wrong #1788, #1866, #1811 and #1867, and
+>   security #1342, #1609, #1632, #1729, #1753, #1806 and #1825. #1788's fix rides A-post with B2; the other ten are
+>   due by the 1.3.6 cut.
+> - Line 6 item 1's rig run (2026-12-02) is recorded as a lower bound, with no second rig window.
+> - #1734 and #1733 move from line 1 to 1.3.6 (2026-12-03).
+> - The push-run lint timeout: #1896 raised the lint job's limit from 5 to 15 minutes and accepted cfd34b5d as the
+>   push base (owner, 2026-12-03). The root cause, lint cost that grows with lints × range, is #1895, still open.
+
 **What this plan replaces.** It replaces "1.3.5 = the orchestrator" in [roadmap_1_3_x.md](roadmap_1_3_x.md)
 §1.3.5. Under the 2026-10-24 rule, labels name lines and numbers are given at the cut. The orchestrator keeps its
 line, the head of the chain to 1.4.0, and takes whichever release number it is ready for. The next number, 1.3.5,
@@ -51,8 +104,9 @@ goes to the lines below.
   cut. **Risk:** B2's entry condition is the `start_simulation_mode` decomposition (baseline_floors.md §B2), and B4
   is the longest chain to 1.4.0 (roadmap_1_3_x.md §Risks 4). If line 4 stalls, 1.4.0 slips. D9's owner for line 4
   is the mitigation.
-- **D2. 10b's breaking change ships in a patch.** `MaximAgent(llm_router=)` becomes required (V29). It ships with a
-  `changelog.d/<slug>.breaking.md` fragment in 10b's PR that carries the migration.
+- **D2. The `MaximAgent` breaking change ships in a patch.** `MaximAgent(shared_router=)` is required. #1228 landed it
+  with its `changelog.d/1228-maxim-agent-router.breaking.md` fragment, which carries the migration; 10b's own V29
+  version (`llm_router=`) was dropped in favour of it when 10b merged main (2026-11-25).
 - **D3. 1.3.5 takes its own T1-2 clause.** It is called `release-1.3.5-T1-2`, in
   `docs/experiments/evidence_exceptions.json`, under the 2026-10-18 per-patch amendment (which covers 1.3.3 to
   1.3.6). It lands on `main` before the bump PR. At the clause's commit, someone re-checks by hand that T1-2 is the
@@ -126,6 +180,22 @@ goes to the lines below.
   It runs from the laptop, before item 2 reaches the mini.
 - **D18.** An Overdrive session writes `maxim_response_2` from §Answers to Overdrive, through Overdrive's process.
 
+**Fourth batch (owner, 2026-11-25):**
+- **D19. #1802 joins line 5.** A failure mode's pain has no onset latch, so it re-fires on every tick while the
+  trigger holds and floods the PainBus learners. Overdrive's slice 2 session reported it, and a sustained heat stage
+  would hit it directly. Its companion #1803 (`_human_is_driving()` is process-wide) is filed but stays out of
+  1.3.5 (owner-decision on per-agent ownership).
+
+**Fifth batch (owner, 2026-11-29):**
+- **D20. Line 6 item 2 (#1609) moves to 1.3.6.** This row once sized it S with no design pass, which was wrong. The
+  issue's own owner decisions (2026-11-09) and design-review condition 1 say the flag alone regresses every peer:
+  with interruption off, a keyed health probe waits behind a running stream, times out, and drops the leader lane to
+  local. The tolerance has to ship with or before the flag: the proxy answers `/v1/models` itself, a `busy` probe
+  outcome across every consumer, a keyless upstream readiness probe, `loading`, and the "Auth in health probes"
+  invariant amended. A flag-only build's three-lens round found the regression twice, and the work lands in
+  `leader_proxy.py`. Item 1 still runs in 1.3.5: it is the baseline #1609's fix is measured against, and the fix
+  still never reaches the mini before it.
+
 ## The lines
 
 ### Line 1 (headline): gates that hold
@@ -140,7 +210,7 @@ These are the agent's safety gates: plan approval, the framing of untrusted text
 | Autonomy refusals | #1550, #1549 | not started; ride on #1185 | agent_loop |
 | The advisory follow-ups | #1751 (logs tool output at WARNING) first, then #1749, #1750, #1752 | filed 2026-11-22 | none |
 | One prompt-line grammar | #1753 | after #1519 | none |
-| The offline latch, `llm.offline` | #1315 item 10a (#1603), then 10b (#1735) | draft PRs; synced heads not pushed | router, cli, exec_agent, orchestrator |
+| The offline latch, `llm.offline` (**AvServ hardline**, with #1783) | #1315 item 10a (#1603), then 10b (#1735) | merged 2026-11-25 (0f50fdc9, 77880606); #1783 final | router, cli, exec_agent, orchestrator |
 | Goal calls closed on the fallback path | #1414 (PR #1747) | draft; synced head not pushed | agent_loop, exec_agent |
 | llm.json tiers apply | #1601 | decided (above) | router; after 10a and 10b |
 
@@ -159,7 +229,7 @@ which needs #1305 too, so #1305 rides here.
 | A caller's time of 0.0 becomes the wall clock (5 sites) | OD-I1 | #1684 | S | none |
 | A pickle-capable load of the global embeddings file | OD-I3, cand. A5 | #1685, with #1531 (atomic save) | S | none |
 | ARCHITECTURE.md says DM NPCs are built through AgentFactory | OD-I4 | #1686 | S | none |
-| pymaxim caps `rich<14` for every embedder | OD-I6 | **to file** (`pyproject.toml` `[project] dependencies`) | S | none |
+| pymaxim caps `rich<14` for every embedder | OD-I6 | #1768, fixed by #1773 (`rich>=13.0.0,<16.0`; #1761 closed as its duplicate) | S | none |
 | Seeded runs are not reproducible (the global `random`/`np.random`) | cand. A2's first half | #1305 (a 1.4.0 gate item) | M | to be checked by the world-clock plan |
 | The perceived-time port, A-pre half: prompt and observation time and the SCN-derived renders through the port (host or no-calendar), the hippocampus's 30 s window on the injected clock; the refractories in 1.3.6; live-path stamps in A-post as whole reader sets | OD-A2 to OD-A6, cand. A3 A-pre | [world_clock_a_pre.md](world_clock_a_pre.md) (PROPOSED 2026-11-24; owner decisions D-WC1 to D-WC7), from Overdrive's roadmap rows, the draft as background; then one PR per site family | M–L | none (A-pre by definition) |
 | One `AgentHome` per agent | OD-A12, cand. A1 | with #984 | M | to be checked |
@@ -215,7 +285,11 @@ Line 3 does not gate the 1.3.5 cut.
   - #1093, #1123 and #1455 (from the 1.3.4 carry list) ride here. #1093 and #1123 are the same class: the
     orchestrator prompt names parts or sensors the body lacks.
   - The first new slice waits until the line 1 branches that edit `orchestrator.py` have merged: #1185, 10a, 10b,
-    #1228 and #1680.
+    #1228 and #1680. **All five have merged.** The line runs as session maxim-e6.
+  - **The approach is settled** in [orchestrator_simrun_approach.md](orchestrator_simrun_approach.md): staged frozen
+    run-state bundles (`SimRun`, `SimAut`, `SimOrch`, `SimAutLate`), each unpacked into the original local names, under
+    strict rule (d). The owner decided it on 2026-11-27, after three review rounds. The #863 orchestrator fixes
+    land before the builder moves (#1838). The slices also build in the setup-abort teardown (owner, 2026-11-27).
 - **B2's prerequisites, beside it (D5).**
 - **The known trap is settled by D10.**
 
@@ -226,7 +300,7 @@ Line 3 does not gate the 1.3.5 cut.
 | The agent gets the wrong model or the wrong stores (B0b) | #1225, #1227, #1228 (branch exists), #1728; the `arm_effective` stamp that M46's floor check needs is built with #1227. Whatever release it lands in, it must land before B4 (owner 2026-10-18). | Runtime correctness | S–M | exec_agent, orchestrator, cli |
 | CI that tells the truth | M95 (open an issue when a nightly goes red); the flakes #1710, #1534, #1557, #954, #1553, #1576, #1493, #1456, each closed on a structural probe; the tooling items #1313 (which unblocks M60b), #1271, #1325, #1384, #1031, #1246 | Test/CI truthfulness | ~3–4 days | none |
 | Unsafe loads and stray writes | #1666; #1390 with #1676; #1342; #1404's residuals (`$HOME` to `~`); the 12 hand-rolled atomic renames down to 0 (#1685 and #1531 are in line 2) | Runtime correctness, persistence | ~2 days | #1390 touches exec_agent and cli |
-| Small standalone defects | #1680 (branch exists), #1692, #1742, #1596 (`--sandbox docker` silently runs with no sandbox), #1670 | Runtime correctness | S each | #1680: cli, orchestrator, exec_agent; #1596: orchestrator |
+| Small standalone defects | #1680 (branch exists), #1692, #1742, #1596 (`--sandbox docker` silently runs with no sandbox), #1670, #1802 (failure-mode pain has no onset latch, D19) | Runtime correctness | S each | #1680: cli, orchestrator, exec_agent; #1596: orchestrator; #1802: embodiment/sem.py, body.py |
 | Console truth and health | #1430, #1285, #1286, #1287, #1291 | Runtime correctness | S–M each | none |
 | Routing setup truth | #1396 (routers built outside `build_primary_router` never ask to download a model), #1295 (doctor checks the installed version against published advisories) | Runtime correctness | S–M | #1396: router, after 10a and 10b |
 | Bio-memory state, the small items | #982, #988, #985, #1474, #1471, #1532, #1575 | Runtime correctness | S each | none |
@@ -290,14 +364,48 @@ item 2 measures it):
 | # | Item | Closes / files | Size | Design pass |
 |---|---|---|---|---|
 | 1 | **Measure first:** N concurrent buffered and streamed calls against the mini's proxy (the 429 rate, latency and truncations), and what a client disconnect does to an upstream generation. It runs off the leader, in the rig window D17 grants under D12, and **before** item 2 reaches the mini, so #1609's truncations get a baseline. | answers the transport half of Overdrive's cancellation question | S | no |
-| 2 | Spawn with `--interrupt_requests False`, plus a `_build_cmd` guard test. Reaching the mini takes `maxim peer update && maxim peer restart`, which needs `proxy.allow_remote_update`: an owner step. | #1609 | S | no |
-| 3 | **The shared admission primitive in `_check_admission`:** a bounded FIFO with a deadline instead of an instant 429; a cap that defaults to the upstream's real parallelism; capacity advertised on `/v1/models` or `/v1/debug/status`; per-client accounting; and D12's hold mark: while an experiment holds the leader, non-experiment clients are refused, naming the holder. The proxy cannot tell clients apart today, because `_check_admission` buckets by IP and every peer shares one cluster key. So the approach note must name how a client proves it is the experiment (a distinct key or principal, with #1632's key work), or D12 has no refusal path. Whether the leader should serve llama.cpp's own `llama-server` with parallel slots is decided from item 1's numbers. Then console_tunnel_hardening PR 3's console half (`limit_concurrency`, `ws_max_size`, the input cap, the `/api/pair/claim` rate limit) follows as a PR on this primitive (D6). | to file ("LeaderProxy: queueing admission and advertised capacity"); PR 3 | M | **yes, a gate**: an approach note first |
+| 2 | **Moved to 1.3.6 (D20).** Spawn with `--interrupt_requests False` **together with** the probe tolerance in #1609's 2026-11-09 design (proxy-served `/v1/models`, `busy`, keyless upstream probe, `loading`, the amended health-probe invariant), plus a `_build_cmd` guard test. Reaching the mini takes `maxim peer update && maxim peer restart`, which needs `proxy.allow_remote_update`: an owner step. | #1609 | M–L | yes: the 2026-11-09 design, conditions 1–7 |
+| 3 | **The shared admission primitive in `_check_admission`:** a bounded FIFO with a deadline instead of an instant 429; a cap that defaults to the upstream's real parallelism; capacity advertised on `/v1/models` or `/v1/debug/status`; per-client accounting; and D12's hold mark: while an experiment holds the leader, non-experiment clients are refused, naming the holder. The proxy cannot tell clients apart today, because `_check_admission` buckets by IP and every peer shares one cluster key. So the approach note must name how a client proves it is the experiment (a distinct key or principal, with #1632's key work), or D12 has no refusal path. Whether the leader should serve llama.cpp's own `llama-server` with parallel slots is decided from item 1's numbers. Then console_tunnel_hardening PR 3's console half (`limit_concurrency`, `ws_max_size`, the input cap, the `/api/pair/claim` rate limit) follows as a PR on this primitive (D6). | #1762; PR 3 | M | **yes, a gate**: an approach note first |
 | 4 | Keys: the server holds the mesh key, then show and rotate, then the creation lock | #1632, #1633, #1478 | M | yes for #1632 |
-| 5 | **The question, not the answer: how does an embedder make one backend call?** Overdrive's gateway resolves placement itself (its pushback, OD-A24) and builds the private `_MaximPeerBackend`. The design pass starts from the front-gate question: can a one-provider `LLMRouter` from `create.router` do it, once its router defects (the `_inference_lock` serialisation, per-read timeouts, no whole-call deadline) are fixed in the router? Only if not does a public factory get built, inside `models/language/` with an allow-listed importer, like the precedent `closed_local.py`. Two invariants are in play: CLAUDE.md's router-only LLM access (and [llm-router-only-access.md](../lessons/llm-router-only-access.md) with test.yml's "1.0 guard promotion" grep), and llm-routing.md's "placement rides on `provider_priority`, NOT a new resolver". An amendment to either needs a DECISIONS entry. #1737 is designed in the same note. | to file (OD-A24, OD-A14); #1737 | M | **yes** |
-| 6 | Pin with tests that `NO_PROXY` is honoured on the backend path and that the proxy wins for operator commands (D16), and expose `strict_address_check` | to file (OD-I10) | S | no (decided, D16) |
-| 7 | `peer connect` sets all three lanes, or says which it left local; plus a "Tailscale peer" troubleshooting page (the 8099 URL, the lanes, `doctor --as peer`, the one-generation fact) | to file | S | no |
-| 8 | Typed errors instead of empty content from `openai_compatible` backends | to file (OD-I9) | M | no; it may slip while the mini stays on `maxim_peer` |
+| 5 | **The question, not the answer: how does an embedder make one backend call?** Overdrive's gateway resolves placement itself (its pushback, OD-A24) and builds the private `_MaximPeerBackend`. The design pass starts from the front-gate question: can a one-provider `LLMRouter` from `create.router` do it, once its router defects (the `_inference_lock` serialisation, per-read timeouts, no whole-call deadline) are fixed in the router? Only if not does a public factory get built, inside `models/language/` with an allow-listed importer, like the precedent `closed_local.py`. Two invariants are in play: CLAUDE.md's router-only LLM access (and [llm-router-only-access.md](../lessons/llm-router-only-access.md) with test.yml's "1.0 guard promotion" grep), and llm-routing.md's "placement rides on `provider_priority`, NOT a new resolver". An amendment to either needs a DECISIONS entry. #1737 is designed in the same note. | #1763 (OD-A24, OD-A14); #1737 | M | **yes** |
+| 6 | Pin with tests that `NO_PROXY` is honoured on the backend path and that the proxy wins for operator commands (D16), and expose `strict_address_check` | #1782 (OD-I10), fixed by #1822 (#1764 closed as its duplicate) | S | no (decided, D16) |
+| 7 | `peer connect` sets all three lanes, or says which it left local; plus a "Tailscale peer" troubleshooting page (the 8099 URL, the lanes, `doctor --as peer`, the one-generation fact) | #1780, fixed by #1821 as re-scoped (the lanes half → #1781; #1765 closed as its duplicate) | S | no |
+| 8 | Typed errors instead of empty content from `openai_compatible` backends | #1766 (OD-I9) | M | no; it may slip while the mini stays on `maxim_peer` |
 | 9 | Restart hygiene | #1627, #1613, #1498 item 3 | S each | no |
+
+**Item 1's result: #1609's baseline (rig run 2026-12-02 UTC, D17).** Run with `scripts/peer_load_probe.py` from the
+laptop against the mini's LeaderProxy, nothing else on the mini (operator-attested). The leader self-reported **1.3.3
+from a git checkout at 9176025a**, not the 1.3.4 release; the model was Qwen2.5-32B-Instruct (self-reported), at about
+7–8 tok/s end to end (derived from latency: a solo 128-token reply took 16–19 s). Operator-attested: cap 4, `interrupt_requests` on (the default), no rate limit.
+The report's `complete` is false because the admission test ended early (below); the load and disconnect phases are
+complete, and the numbers here come only from them.
+
+| Mode | Concurrency | n | 429 (all concurrency) | Latency p50 / p95 of complete replies | Complete | Contested, ended early |
+|---|---|---|---|---|---|---|
+| buffered | 1 | 3 | 0% | 18.0 / 18.1 s | 3 | 0 |
+| buffered | 2 | 6 | 0% | 17.6 / 34.2 s | 6 | 0 |
+| buffered | 4 | 12 | 0% | 31.5 / 63.9 s | 12 | 0 |
+| buffered | 8 | 24 | 50% | 32.3 / 65.8 s | 12 | 0 |
+| streamed | 1 | 3 | 0% | 15.9 / 15.9 s | 3 | 0 |
+| streamed | 2 | 6 | 0% | 16.2 / 17.3 s | 3 | 3 |
+| streamed | 4 | 12 | 0% | 15.9 / 17.6 s | 3 | 9 |
+| streamed | 8 | 24 | 12.5% | 16.9 / 17.3 s | 3 | 18 |
+
+- **The #1609 shape:** none of the 33 admitted buffered requests was cut; they queue (latency grows with concurrency).
+  Streamed: at every concurrency of 2 or more, **exactly one stream per burst completes and every other admitted stream
+  (30 of 30) ends in 0.15–1.4 s with no content, no `[DONE]` and no transport error** (the other 3 at c=8 got the
+  concurrency 429). That is consistent with pre-emption by a later request under `interrupt_requests` (inferred: no
+  content was relayed, and the proxy's batching hides whether llama produced any). The harness labels these `cut` (its `interrupted` class expects the `[DONE]` that llama-cpp-python 0.3.36 sent
+  in the local dry run; this leader sends none), so the baseline names the shape rather than the label.
+- **Time to first content** through the proxy is about 7 s, roughly half a reply: the proxy relays in ~16 KiB batches
+  (#1890, 1.3.6), so it is not llama's first token.
+- **Disconnect:** a 1-token probe sent right after a dropped stream took 0.23–0.26 s (idle: 0.20 s). With
+  `interrupt_requests` on, a probe pre-empts the running generation, so this does not show whether an orphan keeps
+  generating; that question waits for #1609's fix.
+- **Admission (incomplete, not evidence):** 4 held buffered requests filled the cap (a 5th got the concurrency 429);
+  after they were dropped 59 consecutive probes got the concurrency 429 (the last sent at 30.9 s), so dropped clients
+  held the cap for at least 30.9 s; then the leader reset a probe's connection and the harness stopped (`probe_failed`). The reset is
+  #1891 (needs a repro; line 6 item 3, 1.3.6). Owner, 2026-12-02: recorded as a lower bound, no second rig window.
 
 **Overdrive's side, not Maxim's:**
 - set `max_in_flight` for `maxim_peer` from the advertised capacity (about 1 today);
@@ -315,7 +423,7 @@ item 2 measures it):
 The last batch of answers went to Overdrive as `docs/design/reviews/maxim_response_1/`. This batch becomes
 `maxim_response_2`, relayed by the owner or an Overdrive session through Overdrive's own process:
 - OD-I7 is fixed (#1719, 1.3.4).
-- OD-I6 (the `rich` cap): the issue number, once it is filed.
+- OD-I6 (the `rich` cap): fixed in #1768 (PR #1773): pymaxim allows `rich>=13.0.0,<16.0`, tested on 13.9.4, 14.3.4 and 15.0.0.
 - OD-A25 (streaming): after 1.4.0, with the stepped `think`.
 - OD-A23 (cancellation), transport half: item 1's measurement.
 - OD-A24 and OD-A14: item 5's design pass, which starts from the question above.
@@ -368,8 +476,11 @@ T (touch it, shrink it) applies. All five fix branches pass it standalone today.
 
 1.3.5 is ready to cut when all of these hold:
 - line 1 has merged (#1753 and 10c may ride later);
+- **AvServ hardline (owner, 2026-11-23):** #1603 and #1735 have merged, and the `maxim.advisor` conformance note
+  against AvServ plan 50 §18 (#1783, `docs/user/advisor.md` §Conformance) is final: re-checked on the merged code, its
+  DRAFT status removed, and AvServ told whether 10a or 10b changed anything in §18;
 - line 2's S items are fixed, the world-clock A-pre plan has passed its review, and its first PR has merged;
-- line 6 items 1, 2 and 7 have merged or run, and the approach notes for items 3 and 5 have passed review (item 1
+- line 6 items 1 and 7 have merged or run (item 2 moved to 1.3.6, D20), and the approach notes for items 3 and 5 have passed review (item 1
   needs the owner's rig window);
 - the nightly on the merge commit is green (`check_nightlies.py --at <sha>`), and `release-1.3.5-T1-2` is on `main`
   with T1-2 re-checked as the only STALE or BROKEN row;

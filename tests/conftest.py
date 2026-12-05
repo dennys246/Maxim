@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 from unittest.mock import Mock
 
 import pytest
@@ -166,7 +166,7 @@ _EXTRA_SKIP_REASONS: dict[str, tuple[str, ...]] = {
 }
 
 # A requirement whose distribution name is not its import name (``extra_import_names``, ``core_import_names``).
-_DIST_IMPORT_NAMES: dict[str, str] = {"piper_tts": "piper", "pyyaml": "yaml"}
+_DIST_IMPORT_NAMES: dict[str, str] = {"opentelemetry_api": "opentelemetry", "piper_tts": "piper", "pyyaml": "yaml"}
 
 
 @functools.cache
@@ -377,6 +377,26 @@ _SESSION_SIGINT_HANDLER = signal.getsignal(signal.SIGINT)
 
 
 @pytest.fixture(autouse=True)
+def _restore_log_record_factory():
+    """#1801 R6: ``configure_logging`` installs the URL-redacting record factory, and 14+ test files call it (or
+    ``cli.main``) without restoring it, so one test's factory would shape every later test's records. Save and
+    restore the process factory and the module's chain state around every test."""
+    import logging
+
+    from maxim.utils import logging as maxim_logging
+
+    saved = (
+        logging.getLogRecordFactory(),
+        maxim_logging._chained_factory,
+        maxim_logging._factory_installed_once,
+    )
+    yield
+    logging.setLogRecordFactory(saved[0])
+    maxim_logging._chained_factory = saved[1]
+    maxim_logging._factory_installed_once = saved[2]
+
+
+@pytest.fixture(autouse=True)
 def _clear_stop_request():
     """A process stop request is sticky (#1438): one test's `request_stop` must not make every later loop yield.
 
@@ -492,6 +512,24 @@ def _reset_maxim_path_caches() -> None:
         yield
     finally:
         _reset_caches()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cost_ledger_per_test() -> Iterator[None]:
+    """Give every test an empty default cost ledger.
+
+    HOME is redirected once per PROCESS, so the default ``CostTrackerConfig().state_path`` is one file the whole
+    session shares, and a tracker persists on its first ``record()`` (``_last_persist_time`` starts at 0). A test that
+    recorded $3 through a default-config tracker left it on disk, and every later ``LLMRouter`` loaded it, judged the
+    budget ``blocked`` and dispatched to no provider: 18 order-dependent failures in a serial full suite, invisible to
+    CI's sharded run. The path is resolved at setup, before the test can override ``MAXIM_DATA_HOME``.
+    """
+    ledger = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / "cost_state.json"
+    ledger.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        ledger.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)
@@ -651,6 +689,18 @@ def _scrub_ci_event_env(monkeypatch):
     lint test running in that job would otherwise judge its fixture repo against the REAL push. Tests that want an
     event set it themselves (``tests/unit/_push_event_helpers.py::fake_push``)."""
     for name in ("GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_BASE_REF", "PR_TITLE", "PR_BODY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _scrub_robot_selection_env(monkeypatch):
+    """A test never inherits the operator's robot-selection env (#1806 PR 0, PR 1c).
+
+    ``MAXIM_ROBOT_NAME`` picks the daemon name on every legacy robot run, ``MAXIM_DEVICE`` names the robots.yaml
+    entry exactly (``hardware/config.py::robot_request``), ``MAXIM_REACHY_HOST`` is ``maxim-diagnostics``' default host and ``MAXIM_ROBOT_TIMEOUT`` overrides the connect
+    timeout. A leaked value from the developer's shell would make CLI-gate, selfy and diagnostics tests resolve a
+    real robot name or host. Tests that want one set it themselves."""
+    for name in ("MAXIM_ROBOT_NAME", "MAXIM_DEVICE", "MAXIM_REACHY_HOST", "MAXIM_ROBOT_TIMEOUT"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -2251,3 +2301,19 @@ def _isolate_maxim_console_sandbox_env():
             os.environ.pop(name, None)
             if value is not None:
                 os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _reset_robot_registry_singleton():
+    """Drop the process-wide ``RobotRegistry`` singleton after every test.
+
+    A test that connected a robot left it in the singleton, so a later test asking the registry to connect the same
+    id took the "already connected" reuse branch instead of its own path (2026-11-27:
+    ``test_robots_yaml_connect_config`` left ``r1``/``r2`` behind, and ``test_motion_path_1499``'s
+    ``automatic_body_yaw`` refusal and broadcast tests then failed in that order). Only reset when the module was
+    imported, so tests that never touch hardware pay nothing.
+    """
+    yield
+    registry = sys.modules.get("maxim.hardware.registry")
+    if registry is not None:
+        registry.RobotRegistry.reset_instance()

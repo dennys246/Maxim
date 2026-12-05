@@ -28,7 +28,7 @@ Talk and an adventure are mutually
 exclusive: both drive the same bio-stack, so starting a campaign stops the
 talk loop first (the next ``talk()`` rebuilds it lazily).
 
-The constructor is **body-agnostic**: the embodied (Reachy) flavor is the
+The constructor is **body-agnostic**: the body-wired (Reachy) flavor is the
 same interface with ``body="bodies/reachy_mini"`` — ``RunSurface`` drives a
 HANDLE, not "a robot".
 """
@@ -59,6 +59,21 @@ def _failed_actions(turn: dict[str, Any]) -> list[str]:
     return out
 
 
+def nothing_done_text(actions: Any) -> str:
+    """Why a turn that settled on the loop's no-op marker did nothing, in the person's words (#1743): the model
+    chose not to act, its answer failed (with the error, URLs already reduced), or its answer came too late. The one
+    home of this wording; ``server._post_run_talk`` reads it too. Callers pass a turn that settled on the marker
+    (``noop_count``); records with no marker read as declined."""
+    from maxim.simulation.sinks import nothing_done_kind
+
+    kind, detail = nothing_done_kind(actions) or ("declined", "")
+    if kind == "error":
+        return f"the model's answer failed ({detail})" if detail else "the model's answer failed"
+    if kind == "stale":
+        return "the model's answer came too late and was dropped"
+    return "the model chose not to act on this one"
+
+
 def _describe_silent_turn(turn: dict[str, Any]) -> str:
     """Explain a turn that produced no words, in the user's terms.
 
@@ -67,6 +82,8 @@ def _describe_silent_turn(turn: dict[str, Any]) -> str:
     what happened, which is the difference between a wedge and a degraded
     state that is SHOWN.
     """
+    if turn.get("timed_out") and turn.get("noop_count"):  # settled on the loop's no-op marker (#1743)
+        return f"(no reply — {nothing_done_text(turn.get('actions'))})"
     if turn.get("timed_out"):
         return "(no reply — the turn timed out before finishing)"
     refused_records = [
@@ -182,9 +199,11 @@ class MaximHandle:
         home: Persistence directory for the agent. Default: the factory's
             ``~/.maxim/agents/<agent_id>`` home.
         body: Optional SEM component ref (e.g. ``"bodies/reachy_mini"``) for
-            the embodied flavor. The handle wires it at CONSTRUCTION
+            the body-wired flavor. The handle wires it at CONSTRUCTION
             (``AgentConfig.embodiment_ref``) — never via the sim's
-            ``entity_ref``, which is incompatible with injection.
+            ``entity_ref``, which is incompatible with injection. It gives the
+            executor a body (pain bridge, campaigns); :meth:`talk` stays
+            conversational and never embodies its LLM worker (#1841).
     """
 
     def __init__(
@@ -448,13 +467,16 @@ class MaximHandle:
                 return self._talk_bridge  # another caller won the race
 
             from maxim.agents.llm_worker import LLMWorker
+            from maxim.utils.call_identity import CallRole
 
             workspace = self._workspace
             workspace.mkdir(parents=True, exist_ok=True)
 
             generation = config_generation()  # read BEFORE the build: a write during it rebuilds next time
             router = _build_talk_router()
-            worker = LLMWorker(llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter())
+            worker = LLMWorker(
+                llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter(), role=CallRole.AGENT
+            )
             worker.start()
             try:
                 bridge = self._launch_talk_loop(worker, workspace)
@@ -473,8 +495,8 @@ class MaximHandle:
         """
         from maxim.agents.maxim_agent import MaximAgent
         from maxim.environment.filesystem_env import FileSystemEnv
-        from maxim.runtime.agent_loop import run_agentic_loop
-        from maxim.runtime.bootstrap import build_decision_engine, build_memory
+        from maxim.utils.call_identity import CallRole
+        from maxim.runtime.bootstrap import build_decision_engine, build_memory, run_loop_stack
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
 
@@ -525,7 +547,8 @@ class MaximHandle:
         enrichment = getattr(bio_stack, "bio_enrichment_pipeline", None)
         thought_gate = getattr(bio_stack, "thought_gate", None)
 
-        agent = MaximAgent(shared_router=worker.router)  # talk's own router, never a second, private one (#1228)
+        # talk's own router, never a second, private one (#1228); the persistent agent's own cognition (#1227)
+        agent = MaximAgent(shared_router=worker.router, role=CallRole.AGENT)
         if self.instance.memory_hub is not None:
             # Connects MemoryAgent → hippocampus, registers the promotion
             # source + deletion callback. The orchestrator does this for
@@ -536,33 +559,58 @@ class MaximHandle:
 
         def _worker() -> None:
             try:
-                run_agentic_loop(
-                    agent,
-                    FileSystemEnv(str(workspace)),
-                    state,
-                    build_memory(),
-                    build_decision_engine(),
-                    self.instance.executor,
+                # The one sanctioned loop caller (docs/plans/loop_stack_builder.md): every stack component is
+                # stated, so what talk leaves out is written down here, not silently absent.
+                run_loop_stack(
+                    identity=self.agent_id,  # #1227: the handle's persistent agent_id, bound on this thread
+                    agent=agent,
+                    environment=FileSystemEnv(str(workspace)),
+                    state=state,
+                    memory=build_memory(),
+                    decision_engine=build_decision_engine(),
+                    executor=self.instance.executor,
                     autonomy_controller=autonomy,
                     llm_worker=worker,
                     hippocampus=self.instance.hippocampus,
                     memory_hub=self.instance.memory_hub,
+                    pain_bus=self.instance.pain_bus,
                     bio_enrichment_pipeline=enrichment,
                     thought_gate=thought_gate,
-                    max_steps=0,  # unlimited — ends on bridge.finish()/stop_event
-                    stop_event=stop_event,
-                    target_hz=2.0,
+                    default_network=None,  # headless: no reactive behaviours
+                    imagination_trigger=None,
+                    evaluators=None,
+                    protocol_registry=None,
+                    sim_adapter=None,
+                    aut_mode="llm-primary",
+                    substrate_telemetry=None,
+                    substrate_policy=None,
+                    substrate_action_gate=None,
                     percept_source=bridge.percept_source,
-                    response_policy=bridge.response_policy,  # the sim's answers to gating prompts (#1185)
                     action_sink=bridge.action_sink,
-                    pain_bus=self.instance.pain_bus,
+                    response_policy=bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                    state_home=None,
                     # Persistent agent: its session-end is the explicit
                     # full consolidation, never the sim default.
                     consolidation="full",
+                    # Talk is deliberately disembodied, even with a body (#1841, owner 2026-11-29): is_embodied
+                    # selects the body-only-scene prompt ("You do NOT talk", no generic respond), and talk_autonomy
+                    # hides every body tool, so embodying talk would forbid the one tool that answers.
+                    acting_coach=None,
+                    is_embodied=False,
+                    max_steps=0,  # unlimited — ends on bridge.finish()/stop_event
+                    stop_event=stop_event,
+                    target_hz=2.0,
                     end_bound=end_bound,
                 )
             except Exception:
                 logger.exception("talk loop failed for agent %r", self.agent_id)
+            finally:
+                # This loop's MaximAgent is built per loop: its plan writers end with it (#1263), within a stop's
+                # bound when one was set on this loop's EndBound.
+                try:
+                    agent.stop_plan_threads(deadline=end_bound.get())
+                except Exception:
+                    logger.warning("talk loop's plan writers did not stop for agent %r", self.agent_id, exc_info=True)
 
         thread = threading.Thread(target=_worker, name=f"console.talk.{self.agent_id}", daemon=True)
         self._talk_bridge, self._talk_thread, self._talk_stop, self._talk_worker, self._talk_bound = (

@@ -78,6 +78,39 @@ def test_a_run_mode_switch_keeps_the_operators_grant(monkeypatch) -> None:
     assert parsed.mode == "sleep" and parsed.operational_mode == "active"
 
 
+@pytest.mark.parametrize("typed", [["--robot-name", "alice"], ["--robot=alice"], ["--robot-name", "reachy_mini"]])
+def test_a_reexec_carries_the_typed_robot_name(monkeypatch, typed) -> None:
+    """#1806 PR 0: a parent that typed a robot flag hands the child that same name, typed."""
+    monkeypatch.delenv("MAXIM_ROBOT_NAME", raising=False)
+    parent = _build_parser().parse_args([*typed, "--mode", "exploration"])
+    argv = _reexec_argv(monkeypatch, parent, "sleep")
+    assert argv.count("--robot-name") == 1
+    assert _build_parser().parse_args(argv).robot_name == parent.robot_name
+
+
+def test_a_reexec_omits_an_untyped_robot_name(monkeypatch) -> None:
+    """``robot_name`` is None when nothing was typed: the child gets no robot flag, never ``--robot-name None``
+    (which would make the child dial ``None.local``)."""
+    monkeypatch.delenv("MAXIM_ROBOT_NAME", raising=False)
+    argv = _reexec_argv(monkeypatch, _args(mode="exploration"), "sleep")
+    assert "--robot-name" not in argv and "--robot" not in argv and "None" not in argv
+    assert _build_parser().parse_args(argv).robot_name is None
+
+
+def test_an_env_only_parent_reexecs_with_no_robot_flag(monkeypatch) -> None:
+    """An env-only parent (``MAXIM_ROBOT_NAME`` set, nothing typed) passes no robot flag: the child inherits the
+    variable through ``child_env()`` and resolves it the same way, so an env value never becomes a typed flag."""
+    monkeypatch.setenv("MAXIM_ROBOT_NAME", "alice")
+    parent = _build_parser().parse_args(["--mode", "exploration"])
+    assert parent.robot_name is None
+    captured: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr("maxim.cli_utils.os.execve", lambda exe, argv, env: captured.append((list(argv), env)))
+    reexec_with_mode(parent, mode="sleep")
+    argv, env = captured[0]
+    assert "--robot-name" not in argv and "alice" not in argv
+    assert env.get("MAXIM_ROBOT_NAME") == "alice"
+
+
 def test_the_launch_flag_accepts_the_three_operational_modes_only() -> None:
     for name in ("passive", "active", "singularity"):
         assert _build_parser().parse_args(["--operational-mode", name]).operational_mode == name
@@ -332,7 +365,8 @@ def test_the_robot_runtime_carries_the_grant() -> None:
     assert '**({"operational_mode": _granted_mode} if _granted_mode else {})' in source
     from maxim.embodied_runtime import selfy
 
-    assert '"passive", "active")' in inspect.getsource(selfy)  # a capability request never parks the head
+    # a capability request never parks the head (#1806 PR 1c derived the no-park set from RUN_MODES; behaviour pin)
+    assert {"passive", "active"} <= selfy._NO_PARK_MODES and "singularity" not in selfy._NO_PARK_MODES
 
 
 def test_the_capability_predicate_and_dispatch_agree_on_an_unknown_mode() -> None:

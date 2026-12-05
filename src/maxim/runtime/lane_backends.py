@@ -1283,17 +1283,18 @@ class LaneBackendManager:
         # Build providers dict — ensure local provider exists first
         providers = dict(llm_config.providers or {})
         if not providers:
-            providers["local"] = {
-                "type": llm_config.backend,
-                "model": llm_config.model,
-                "n_ctx": llm_config.n_ctx,
-            }
+            providers["local"] = _profile_provider_entry(
+                llm_config, {"type": llm_config.backend, "model": llm_config.model, "n_ctx": llm_config.n_ctx}
+            )
         providers["cloud-fallback"] = {
             "type": backend_type,
             "model": fallback_model,
             "api_key_env": api_key_env,
             "n_ctx": n_ctx,
         }
+        # an OpenAI-compatible cloud profile names its endpoint; without it the SDK default
+        if profile_data.get("base_url"):
+            providers["cloud-fallback"]["base_url"] = profile_data["base_url"]
 
         # Append cloud-fallback to priority (after primary)
         routing = dict(llm_config.routing or {})
@@ -1612,6 +1613,18 @@ def _warn_cloud_flag_deprecated(flag: str, logger: Any | None) -> None:
     )
 
 
+def _profile_provider_entry(llm_config: Any, entry: dict[str, Any]) -> dict[str, Any]:
+    """``entry`` (the profile's own provider, made explicit so a fallback can be added after it) plus the profile's
+    endpoint and key fields. An explicit provider entry never inherits the top-level LLMConfig's base_url or key
+    (``models/language/types.py::profile_field``), so the entry that stands for the profile must carry them."""
+    out = dict(entry)
+    for field_name in ("base_url", "api_key_env", "api_key"):
+        value = getattr(llm_config, field_name, "") or ""
+        if value:
+            out[field_name] = value
+    return out
+
+
 def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[dict[str, Any] | None, bool]:
     """Compile one (non-primary) placement entry into an LLMRouter provider dict.
 
@@ -1688,6 +1701,8 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
             "api_key_env": api_key_env,
             "n_ctx": profile.get("n_ctx", 200000),
         }
+        if profile.get("base_url"):  # an OpenAI-compatible cloud profile names its endpoint; without it the SDK default
+            prov["base_url"] = profile["base_url"]
         if entry.api_key:
             prov["api_key"] = entry.api_key
         if entry.timeout_s is not None:
@@ -1734,12 +1749,15 @@ def _inject_placement_tail(
         return llm_config
     providers = dict(getattr(llm_config, "providers", None) or {})
     if not providers:
-        providers["primary"] = {
-            "type": llm_config.backend,
-            "model": llm_config.model,
-            "model_path": getattr(llm_config, "model_path", ""),
-            "n_ctx": llm_config.n_ctx,
-        }
+        providers["primary"] = _profile_provider_entry(
+            llm_config,
+            {
+                "type": llm_config.backend,
+                "model": llm_config.model,
+                "model_path": getattr(llm_config, "model_path", ""),
+                "n_ctx": llm_config.n_ctx,
+            },
+        )
     routing = dict(getattr(llm_config, "routing", None) or {})
     priority = list(routing.get("provider_priority", list(providers.keys())))
     any_cloud = False
@@ -1897,6 +1915,11 @@ def _ensure_lane_profiles_available(
     caller passes ``interactive=False`` (#1658: it asked on any thread, so a console talk request sat on the server's
     stdin).
 
+    Offline (#1315 item 10b, owner decision V25): a pinned profile, the build's own ``profile`` or one the operator
+    pinned (:func:`_profile_is_pinned`), is refused by name (``ensure_available`` raises ``OfflineRefusal`` before any
+    consent prompt); an auto-detected one is never downloaded and re-walks straight away, recorded as degraded with the
+    model the lane runs instead.
+
     No-op for cloud lanes, remote lanes, and lanes with no profile.
     """
     from maxim.models.download import consent_interactive
@@ -1942,7 +1965,12 @@ def _ensure_lane_profiles_available(
                 lane_name,
                 lane_profile,
             )
-        ok = ensure_available(lane_profile, interactive=asks, logger=logger)
+        # Offline (owner decision V25): a pinned profile (the build's own, #1538, or the operator's) refuses by name
+        # inside ensure_available; an auto-detected one skips a download that cannot happen and re-walks to a model
+        # on disk, said as degraded.
+        pinned = lane_profile == profile or _profile_is_pinned(lane_profile, lane_name)
+        auto_offline = _offline.is_offline() and not pinned
+        ok = False if auto_offline else ensure_available(lane_profile, interactive=asks, logger=logger)
         if ok:
             continue
         if declined_out is not None:
@@ -1962,6 +1990,10 @@ def _ensure_lane_profiles_available(
             # just clear the broken profile so downstream lane assembly
             # falls back to its own defaults.
             out[lane_name] = dataclasses.replace(cfg, model_profile=None)
+            if auto_offline:
+                _offline.mark_degraded(
+                    "lanes.model_profile", f"{lane_profile} is not on disk; lane {lane_name} has no model on disk"
+                )
             continue
         try:
             new_tiers = detect_tiers(
@@ -1973,6 +2005,10 @@ def _ensure_lane_profiles_available(
             if logger is not None:
                 logger.warning("Tier re-walk after failed download failed: %s", e)
             out[lane_name] = dataclasses.replace(cfg, model_profile=None)
+            if auto_offline:
+                _offline.mark_degraded(
+                    "lanes.model_profile", f"{lane_profile} is not on disk; lane {lane_name} has no model on disk"
+                )
             continue
         re_walked = True
         # Replace lanes with their re-walked counterparts. We deliberately
@@ -1983,6 +2019,10 @@ def _ensure_lane_profiles_available(
             if existing is None:
                 out[new_name] = new_cfg
                 continue
+            if new_name != lane_name:
+                # Only the lane whose model is missing is re-picked. Another lane keeps what the stages above gave it:
+                # an llm.json tier override or a MAXIM_LANE_* setting is not undone by a different lane's miss (#1601).
+                continue
             out[new_name] = dataclasses.replace(
                 existing,
                 model_profile=new_cfg.model_profile,
@@ -1992,8 +2032,38 @@ def _ensure_lane_profiles_available(
                 kv_quant_mode=new_cfg.kv_quant_mode,
                 requires_gpu=new_cfg.requires_gpu,
             )
+        if auto_offline:
+            substitute = getattr(out.get(lane_name), "model_profile", None)
+            # The report's offline block is a claim (V27): a re-walk that hands back the missing profile, one that is
+            # not on disk either, or none, gave the lane no model, and the record says so (delta rounds 7 and 8).
+            runs = substitute and substitute != lane_profile and _profile_has_local_file(substitute)
+            ran = f"runs {substitute}" if runs else "has no model on disk"
+            _offline.mark_degraded("lanes.model_profile", f"{lane_profile} is not on disk; lane {lane_name} {ran}")
 
     return out
+
+
+def _profile_is_pinned(profile: str, lane_name: str) -> bool:
+    """Whether the operator chose ``profile`` for ``lane_name``, not tier detection: offline a pinned profile is never
+    swapped (owner decisions V25, V28). Pinned: ``--llm`` / ``MAXIM_LLM_PROFILE`` or ``llm.profile`` in config.json
+    (``resolve_setting`` reads both), or the lane's own ``model_profile`` in llm.json ``tiers``. Maxim's GPU-less
+    default, which the CPU fallbacks export as MAXIM_LLM_PROFILE, reads as pinned too: on a GPU-less box the served
+    model comes from ``load_llm_config``, whose only input for it is that env value, so offline a missing default
+    refuses by name rather than swapping (owner decision V31, fail closed; the redesign is #1737)."""
+    from maxim.models.language.config import llm_json_routing_sections
+    from maxim.runtime.config_loader import resolve_setting
+
+    # A malformed tiers section raises (#1601): the router build has already refused it on its own path.
+    tiers, _functions = llm_json_routing_sections()
+    override = tiers.get(lane_name)
+    if isinstance(override, dict) and override.get("model_profile") == profile:
+        return True
+    try:
+        value, source = resolve_setting("llm.profile")
+    except Exception as e:  # an unreadable config pins nothing here; the router build reports it on its own path
+        logger.debug("llm.profile unresolved while checking a pin: %s", e)
+        return False
+    return source != "default" and value == profile
 
 
 def _apply_local_llm_override(
@@ -2150,16 +2220,59 @@ def _require_valid_user_profiles() -> None:
     require_valid_user_profiles()
 
 
+def _require_valid_llm_routing() -> None:
+    """``build_primary_router``'s first step: :func:`maxim.runtime.lane_models.require_valid_llm_routing` (#1601)."""
+    from maxim.runtime.lane_models import require_valid_llm_routing
+
+    require_valid_llm_routing()
+
+
+def _apply_llm_json_tiers(lane_configs: dict[str, Any], capabilities: Any, *, profile: str | None) -> tuple[dict, dict]:
+    """The llm.json ``tiers`` overlay on the detected lanes, and the ``functions`` section, which
+    ``require_valid_llm_routing`` has already refused unless it is empty (#1601).
+
+    Every local lane's backend serves the session's model when one is set (``_build_local_backend`` resolves
+    ``build_profile`` first: ``--llm``, ``MAXIM_LLM_PROFILE``, config.json ``llm.profile`` or the persisted choice). So a
+    ``tiers`` ``model_profile`` that names another model would be reported, preflighted and pinned, but never served:
+    it refuses instead (owner decision 2026-11-27)."""
+    from maxim.exceptions import LLMRoutingConfigInvalid
+    from maxim.runtime.lane_models import apply_tier_config_overrides, require_valid_llm_routing
+
+    tiers, functions = require_valid_llm_routing()
+    session = _build_profile(profile)
+    # Where the session model came from, for the message: a build handed its profile (--llm, a dual-LLM run's
+    # --aut-model, a benchmarked model) or the process's (review W/E: the AUT build named the wrong source).
+    source = (
+        "this build's requested model (--llm, --aut-model or a benchmarked model)"
+        if profile
+        else "MAXIM_LLM_PROFILE, config.json llm.profile or the persisted --llm choice"
+    )
+    for lane, entry in tiers.items():
+        chosen = entry.get("model_profile")
+        if session and chosen and chosen != session:
+            raise LLMRoutingConfigInvalid(
+                f"llm.json tiers.{lane}.model_profile is {chosen!r}, but this build serves {session!r} on every lane "
+                f"it starts (from {source}), so the tier's model would never run. Remove the tiers model_profile, or "
+                "use the same profile for the session",
+                context={"lane": lane, "tiers_profile": chosen, "session_profile": session},
+            )
+    if tiers:
+        lane_configs = apply_tier_config_overrides(lane_configs, tiers, vram_gb=getattr(capabilities, "vram_gb", None))
+    return lane_configs, functions
+
+
 def _router_build_preflight(logger: Any | None) -> None:
     """``build_primary_router``'s first step: engage the offline latch from ``llm.offline`` (#1315 item 10a; before
     the process services, capability detection, a URL probe or auto-spawn can spawn or dial, and for a library caller
-    such as ``maxim.create.router()`` that never ran ``cli.main``), then :func:`_start_process_services` (#1610) and
-    :func:`_require_valid_user_profiles`."""
+    such as ``maxim.create.router()`` that never ran ``cli.main``), then :func:`_start_process_services` (#1610),
+    :func:`_require_valid_user_profiles` and :func:`_require_valid_llm_routing` (#1601: before a model is downloaded or a
+    server spawned)."""
     from maxim.runtime.config_loader import engage_offline_if_configured
 
     engage_offline_if_configured()
     _start_process_services(logger)
     _require_valid_user_profiles()
+    _require_valid_llm_routing()
 
 
 def _capabilities_or_detected(capabilities: Any | None) -> Any:
@@ -2298,7 +2411,6 @@ def build_primary_router(
     """
     from maxim.runtime.lane_models import (
         apply_lane_env_overrides,
-        apply_tier_config_overrides,
         detect_tiers,
     )
 
@@ -2378,20 +2490,7 @@ def build_primary_router(
 
     _add_remote_large_placeholder(lane_configs)
 
-    # Apply tier/function config from llm.json if present
-    _llm_json_tier_config: dict = {}
-    _llm_json_func_config: dict = {}
-    try:
-        from maxim.models.language.config import load_llm_config as _load_cfg
-
-        _raw_cfg = _load_cfg()
-        _raw = getattr(_raw_cfg, "_raw", {}) or {}
-        _llm_json_tier_config = _raw.get("tiers", {})
-        _llm_json_func_config = _raw.get("functions", {})
-    except Exception:
-        pass
-    if _llm_json_tier_config:
-        lane_configs = apply_tier_config_overrides(lane_configs, _llm_json_tier_config)
+    lane_configs, _llm_json_func_config = _apply_llm_json_tiers(lane_configs, capabilities, profile=profile)
 
     lane_configs = apply_lane_env_overrides(lane_configs)
     # lane_capability_placement_split.md Phase 3c: apply the declarative

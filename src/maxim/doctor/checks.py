@@ -8,7 +8,7 @@ hint is rendered verbatim in the doctor output — it should be copy-pasteable.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -789,34 +789,24 @@ def _format_doctor_value(value: object) -> str:
 # Secret handling for the "Resolved Config" section. Doctor output is not
 # only the operator's terminal — the console hands it to every caller of
 # ``GET /api/diagnose`` — so a resolved value that IS a credential must
-# never be rendered verbatim. Same marker as
-# ``runtime/decision_log.py::_capture_env_snapshot``.
-_REDACTED = "<redacted>"
-_SECRET_FIELD_SUFFIXES: tuple[str, ...] = ("api_key", "api_key_ref", "token", "secret")
+# never be rendered verbatim. The rule lives in ``config_loader`` (its own
+# resolve_setting log lines apply it too); these names
+# delegate so doctor and the loader can never disagree about what is secret.
+_REDACTED = "<redacted>"  # == config_loader.SECRET_REDACTED (pinned by a test)
 
 
 def _is_secret_field(field_path: str) -> bool:
-    """True when the LAST segment of a dotted field path names a credential.
+    """``config_loader.is_secret_field`` — the one predicate for what names a credential."""
+    from maxim.runtime.config_loader import is_secret_field
 
-    One predicate for the whole doctor module, so a future ``x.y.token``
-    or ``x.secret`` entry in ``_FIELD_TO_ENV`` inherits redaction without
-    anyone remembering to list it here.
-    """
-    leaf = field_path.rsplit(".", 1)[-1]
-    return any(leaf == suffix or leaf.endswith("_" + suffix) for suffix in _SECRET_FIELD_SUFFIXES)
+    return is_secret_field(field_path)
 
 
 def _is_secret_reference(value: object) -> bool:
-    """True when a secret-field value is a REFERENCE — a file path or a
-    ``keyring:<service>:<account>`` URI — rather than the credential itself.
+    """``config_loader.is_secret_reference`` — a file path or keyring URI, safe to print."""
+    from maxim.runtime.config_loader import is_secret_reference
 
-    These are exactly the two shapes ``config_loader._validate_api_key_ref``
-    accepts for config.json. References are safe to print; anything else in
-    a secret field is inline key material (the loader deliberately lets
-    ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see
-    ``config_loader._coerce_for_field``).
-    """
-    return isinstance(value, str) and (value.startswith(("/", "~")) or value.startswith("keyring:"))
+    return is_secret_reference(value)
 
 
 def _render_resolved_value(field_path: str, value: object) -> str:
@@ -826,11 +816,10 @@ def _render_resolved_value(field_path: str, value: object) -> str:
     For secret fields the value prints only when it is a path / keyring
     reference (or unset / empty); an inline key renders as ``<redacted>``.
     """
-    if not _is_secret_field(field_path):
-        return _format_doctor_value(value)
-    if value is None or value == "" or _is_secret_reference(value):
-        return _format_doctor_value(value)
-    return _REDACTED
+    from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+
+    printable = printable_setting(field_path, value)
+    return SECRET_REDACTED if printable is SECRET_REDACTED else _format_doctor_value(printable)
 
 
 def _shadow_fix(field_path: str, env_name: str, env_raw: str) -> str:
@@ -863,7 +852,7 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     mode != 0600 / keyring not installed / inline pre-migration."""
     from pathlib import Path
 
-    from maxim.runtime.config_loader import resolve_setting
+    from maxim.runtime.config_loader import printable_setting, resolve_setting
 
     out: list[CheckResult] = []
     for tier in ("large", "medium", "small"):
@@ -912,7 +901,11 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
                     CheckResult(
                         name=f"lanes.{tier}.remote_api_key_ref",
                         status="warn",
-                        message=f"keyring URI {ref} but keyring package not installed",
+                        # printable: a malformed `keyring:<key>` is key material, not a reference
+                        message=(
+                            f"keyring URI {printable_setting(f'lanes.{tier}.remote_api_key_ref', ref)} "
+                            "but keyring package not installed"
+                        ),
                         fix="  pip install keyring",
                     )
                 )
@@ -3551,102 +3544,238 @@ def check_user_profiles() -> CheckResult:
     )
 
 
+def check_llm_routing() -> CheckResult:
+    """llm.json's ``tiers``/``functions`` sections, checked the way every run checks them (#1601).
+
+    A run refuses up front (``lane_models.require_valid_llm_routing``, raising ``LLMRoutingConfigInvalid``) when
+    llm.json does not parse or a routing entry is malformed; doctor is the repair command, so it runs that same check and
+    reports the error instead of raising. It cannot see the session-model conflict, which needs the run's ``--llm``.
+    """
+    from maxim.exceptions import LLMRoutingConfigInvalid
+    from maxim.models.language.config import llm_config_file
+    from maxim.runtime.lane_models import require_valid_llm_routing
+
+    path = llm_config_file()
+    try:
+        tiers, _functions = require_valid_llm_routing()
+    except LLMRoutingConfigInvalid as exc:
+        return CheckResult(
+            name="llm.json routing",
+            status="fail",
+            message=str(exc),
+            fix=f"{exc.fix_hint} Every `maxim` run stops with this error until it is fixed.",
+        )
+    if not tiers:
+        where = f"in {path}" if path else "(no llm.json)"
+        return CheckResult(name="llm.json routing", status="info", message=f"no tier overrides {where}")
+    shown = ", ".join(f"{lane}: {sorted(entry)}" for lane, entry in sorted(tiers.items()))
+    return CheckResult(name="llm.json routing", status="ok", message=f"tier overrides from {path}: {shown}")
+
+
 # ─── robot checks (docs/plans/archive/doctor_robot_reachable.md) ────────────────────
 
 
-def _parse_major_minor(version: str) -> tuple[int, int] | None:
-    try:
-        parts = version.split(".")
-        return (int(parts[0]), int(parts[1]))
-    except (ValueError, IndexError, AttributeError):
-        return None
-
-
-def _robot_sdk_version() -> tuple[int, int] | None:
-    """(major, minor) of the locally installed reachy-mini SDK, or None.
-
-    Package metadata, not ``__version__`` — pre-1.5 (zenoh-era) SDKs have no
-    ``__version__`` attribute, so metadata is the only cross-era probe.
-    """
-    try:
-        from importlib.metadata import version
-
-        return _parse_major_minor(version("reachy-mini"))
-    except Exception:  # noqa: BLE001 - not installed / metadata unreadable
-        return None
-
-
 def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
-    """Reachability + era coherence for one configured robot.
+    """Reachability + era coherence for one configured robot, through the one daemon probe.
 
-    Probe order mirrors the hardware-validated sequence
-    (docs/embodiment/reachy_mini/troubleshooting.md): resolve → TCP :8000 →
-    GET /api/daemon/status → era/pin coherence.
+    ``hardware/reachy/probe.py::probe_daemon`` runs the hardware-validated sequence
+    (docs/embodiment/reachy_mini/troubleshooting.md): resolve -> TCP :8000 -> GET /api/daemon/status ->
+    era/pin coherence -> state. This function only grades its outcome into one row, and reports ``ok`` only when
+    ``refusal`` agrees nothing would refuse. Doctor never actuates and never starts a tunnel: a non-Reachy entry,
+    a ``tunnel:`` entry and a ``localhost_only`` entry are reported as info, checked at connect.
     """
-    import socket
+    from maxim.hardware.reachy import probe as reachy_probe
+
+    from maxim import _offline
 
     name = f"robot:{robot.robot_id}"
+    if _offline.is_offline():  # every probe below dials or resolves: say so per robot, before any of them
+        return CheckResult(name, "info", "refused (offline): the robot probe needs the network", retry_id="robot")
+    config = robot.config if isinstance(robot.config, dict) else {}
+    if robot.robot_type != "reachy_mini":
+        return _non_reachy_row(name, robot)
+    if config.get("tunnel"):
+        return CheckResult(name, "info", "tunnel entry: checked at connect (doctor does not start the SSH tunnel)")
+    if str(config.get("connection_mode", "")).lower() == "localhost_only":
+        return CheckResult(
+            name,
+            "info",
+            "localhost_only entry: checked at connect (onboard, or through a tunnel doctor does not start)",
+        )
 
-    # 1. Resolve — config host: verbatim; else IPv4-only gethostbyname of
-    # <robot_name>.local (sidesteps the getaddrinfo/IPv6-first flake).
-    host = robot.config.get("host")
-    if not host:
-        mdns_name = str(robot.config.get("robot_name", "reachy_mini")).replace("_", "-") + ".local"
-        old_timeout = socket.getdefaulttimeout()
-        socket.setdefaulttimeout(2.0)
-        try:
-            host = socket.gethostbyname(mdns_name)
-        except OSError:
-            fix = f"set host: <robot-ip> in ~/.maxim/robots.yaml (DHCP reservation recommended); {mdns_name} did not resolve"
-            if info.os == "macos":
-                fix = (
-                    "grant this terminal Local Network permission (System Settings → "
-                    "Privacy & Security → Local Network) and/or " + fix
-                )
-            return CheckResult(name, "fail", f"{mdns_name} does not resolve", fix=fix, retry_id="robot")
-        finally:
-            socket.setdefaulttimeout(old_timeout)
+    # Address: the run's own rule (probe.dial_target, #1806 PR 1c), as a NON-legacy walk: host:, else hostname:, else
+    # (unpinned only) config.robot_name's .local. Never $MAXIM_ROBOT_NAME or a reachy_mini default: an entry with no
+    # address is reported as such, never probed at a guessed name that could answer for another robot.
+    pin = robot.hardware_id
+    dial = reachy_probe.dial_target(
+        host=config.get("host"),
+        hostname=getattr(robot, "hostname", None),
+        daemon_name=config.get("robot_name"),
+        pinned=pin.is_pinned,
+    )
+    if dial is None:
+        return _no_address_row(name, pinned=pin.is_pinned)
+    host = dial.target if dial.typed else None  # a typed address (host: or hostname:), for doctor's fix wording (A10)
+    target = dial.target
+    # per stage, as the old checks (review E2); the IPv6 lookup only for a typed address, as the run (review D1)
+    outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=dial.explicit_host)
 
-    # 2. TCP :8000 — the single WS-era control port (FastAPI + /ws/sdk).
-    try:
-        with socket.create_connection((host, 8000), timeout=2.0):
-            pass
-    except OSError:
+    transport = reachy_probe.transport_refusal(outcome)
+    if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None):
+        # Identity, dial hygiene and proxy: the run's own refusal, word for word (reviews A5, W2, E9). A pinned entry
+        # never "connects as given".
+        pinned = _pinned_robot_row(name, robot, outcome)
+        if pinned is not None:
+            return pinned
+    field = "host:" if dial.explicit_host else "hostname:"  # the field the operator wrote (delta review D2)
+    row = _graded_robot_row(info, name, robot, host, target, outcome, field=field)
+    if pin.is_pinned and transport is not None and row.status == "warn":
+        # The run refuses this daemon at step 1 (era drift, no SDK, not running, an unreadable status), so a pinned
+        # entry fails, keeping doctor's own specific fix (reviews DE2, DW2, DW5, D2A4).
+        return replace(row, status="fail")
+    return row
+
+
+def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
+    """The row for a Reachy entry with nothing to dial (#1806 PR 1c, approach note §3.1 "Doctor too").
+
+    An unpinned entry warns: a legacy run may still connect through the legacy chain (``$MAXIM_ROBOT_NAME`` or
+    ``reachy_mini.local``), so doctor under-reports, never over-reports (wire delta-8 N8-1). A pinned entry fails:
+    its run refuses, since a pinned robot is looked for only at ``host:``/``hostname:``.
+    """
+    where = _robots_yaml_path_text()
+    if pinned:
         return CheckResult(
             name,
             "fail",
-            f"daemon port {host}:8000 unreachable",
+            "no address: a pinned entry is looked for only at host: or hostname:, and it has neither",
+            fix=f"add host: <robot-ip> (or hostname:) to this entry in {where}",
+            retry_id="robot",
+        )
+    return CheckResult(
+        name,
+        "warn",
+        "no address: no host:, hostname: or config.robot_name, so doctor does not guess one",
+        fix=f"add host: <robot-ip> (or set config.robot_name) for this entry in {where}",
+        retry_id="robot",
+    )
+
+
+def _graded_robot_row(
+    info: PlatformInfo, name: str, robot: Any, host: Any, target: str, outcome: Any, *, field: str = "host:"
+) -> CheckResult:
+    """One probed robot's row from its outcome, as doctor has always graded it (moved out of ``_check_one_robot``,
+    #1806 PR 1b)."""
+    from maxim.hardware.reachy import probe as reachy_probe
+
+    if reachy_probe.connects_as_given(outcome):
+        return CheckResult(name, "info", f"{target}: {outcome.error}; the robot run still connects to it as given")
+    if outcome.failure == "resolve":
+        if host:
+            fix = f"check {field} {target} in {_robots_yaml_path_text()} (an IP is more reliable than a name)"
+        else:
+            fix = f"set host: <robot-ip> in {_robots_yaml_path_text()} (DHCP reservation recommended); {target} did not resolve"
+        if info.os == "macos":
+            fix = (
+                "grant this terminal Local Network permission (System Settings → "
+                "Privacy & Security → Local Network) and/or " + fix
+            )
+        return CheckResult(name, "fail", f"{target} does not resolve", fix=fix, retry_id="robot")
+    shown = target if host else outcome.address
+    if outcome.failure == "tcp":
+        return CheckResult(
+            name,
+            "fail",
+            f"daemon port {shown}:8000 unreachable",
             fix=(
-                f"ssh pollen@{host} → systemctl status reachy-mini-daemon; after a Wi-Fi "
+                f"ssh pollen@{shown} → systemctl status reachy-mini-daemon; after a Wi-Fi "
                 "change, reboot the robot (the daemon binds at startup)"
                 + ("; on macOS also check Local Network permission" if info.os == "macos" else "")
             ),
             retry_id="robot",
         )
-
-    # 3. Daemon status (version + backend state).
-    daemon_version: str | None = None
-    daemon_state: str | None = None
-    try:
-        from maxim.utils import http as maxim_http
-
-        status = maxim_http.fetch_url(f"http://{host}:8000/api/daemon/status", timeout=2.0).json()
-        daemon_version = str(status.get("version", "")) or None
-        daemon_state = str(status.get("state", "")) or None
-    except Exception:  # noqa: BLE001
+    if outcome.failure == "status":
         return CheckResult(
             name,
             "warn",
-            f"{host}:8000 open but /api/daemon/status unreadable (pre-1.5 daemon or endpoint moved)",
+            f"{shown}:8000 open but /api/daemon/status unreadable (pre-1.5 daemon or endpoint moved)",
             fix="check the daemon era: docs/embodiment/reachy_mini/troubleshooting.md",
             retry_id="robot",
         )
+    return _grade_daemon(name, shown, outcome, reachy_probe.refusal(outcome, robot))
 
-    # 4. Era / pin coherence — daemon vs local SDK (v1.5.0 zenoh→WS pivot).
-    sdk_mm = _robot_sdk_version()
-    daemon_mm = _parse_major_minor(daemon_version or "")
-    state_note = f", state={daemon_state}" if daemon_state else ""
-    if sdk_mm is None:
+
+def _pinned_media_note(name: str, robot: Any) -> CheckResult | None:
+    """A warn row when a pinned entry connects but the run will turn its camera off for a proxy (review W4/A9).
+
+    The run forces ``no_media`` while ANY proxy is configured (``identity.media_proxy_reason``), even one
+    ``NO_PROXY`` exempts from the control path, and ``no_media`` releases the camera daemon-wide. Other media
+    reasons (a ``wlan_ip`` that differs and must be re-probed) are decided at connect and are not predicted here.
+    """
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    config = robot.config if isinstance(robot.config, dict) else {}
+    if str(config.get("media_backend", "default")).lower() == "no_media":
+        return None
+    reason = reachy_identity.media_proxy_reason()
+    if reason is None:
+        return None
+    return CheckResult(
+        name,
+        "warn",
+        f"connectable, but the run will use no_media (no camera, no robot microphone): {reason}",
+        fix="unset the proxy for robot runs to keep the camera; no_media releases it for every client of the robot",
+        retry_id="robot",
+    )
+
+
+def _non_reachy_row(name: str, robot: Any) -> CheckResult:
+    """A non-Reachy entry is not probed; a PINNED one fails when its type cannot take the pin (review DE3).
+
+    Asks the registry the run connects through (``RobotRegistry.pinned_type_refusal``), so a built-in type that
+    cannot verify a pin, or an unregistered type, is the same refusal here as at connect.
+    """
+    note = f"type {robot.robot_type!r}: not a networked Reachy Mini, so no daemon probe"
+    if not robot.hardware_id.is_pinned:
+        return CheckResult(name, "info", note)
+    from maxim.hardware.registry import RobotRegistry
+
+    registry = RobotRegistry()
+    registry.register_builtin_types()  # a doctor process imports none of the run's registration sites (D2A1)
+    refused = registry.pinned_type_refusal(robot.robot_type, robot.hardware_id, robot.robot_id)
+    if refused is not None:
+        return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
+    return CheckResult(name, "info", note + "; its controller takes the pin and verifies it at connect")
+
+
+def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None:
+    """The fail row for an entry that pins ``hardware_id:`` and that a run would refuse (#1806 PR 1b), the warn row
+    when the run would connect without its camera (``_pinned_media_note``), else ``None``.
+
+    The SAME readings the controller's pinned connect raises (``identity.pinned_refusal``: transport, identity, dial
+    hygiene; ``identity.proxy_refusal``), so doctor never reports ``ok`` (or "connects as given") for a pinned robot
+    the run refuses (reviews A5, W2, E9). The row's fix is the typed error's own ``fix_hint``.
+    """
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    pin = getattr(robot, "hardware_id", None)
+    if pin is None or not pin.is_pinned:
+        return None
+    refused = reachy_identity.pinned_refusal(outcome, pin, local_link=False, robot_id=robot.robot_id)
+    if refused is None and outcome.address:
+        # after the probe, per URL, as the run does (#1806 PR 1b-ii): NO_PROXY covering the robot passes
+        refused = reachy_identity.proxy_refusal(outcome.address)
+    if refused is None:
+        return _pinned_media_note(name, robot)
+    return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
+
+
+def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | None) -> CheckResult:
+    """The era / minor / state rows for a daemon whose status was read; ``ok`` only when nothing refuses."""
+    daemon_version = outcome.version
+    state_note = f", state={outcome.state}" if outcome.state else ""
+    sdk_mm = outcome.sdk_version
+    if outcome.era == "sdk_missing":
         return CheckResult(
             name,
             "warn",
@@ -3654,7 +3783,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             fix="pip install 'reachy-mini[gstreamer]>=1.8.3,<2.0' (in the interpreter you run Maxim from)",
             retry_id="robot",
         )
-    if daemon_mm is not None and ((sdk_mm < (1, 5)) != (daemon_mm < (1, 5)) or sdk_mm < (1, 5)):
+    if outcome.era == "era_mismatch":
         return CheckResult(
             name,
             "fail",
@@ -3663,7 +3792,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             fix=(f'pip install "reachy_mini=={daemon_version}" — see docs/embodiment/reachy_mini/troubleshooting.md'),
             retry_id="robot",
         )
-    if daemon_mm is not None and daemon_mm != sdk_mm:
+    if outcome.era == "minor_drift":
         return CheckResult(
             name,
             "warn",
@@ -3671,38 +3800,70 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             fix=f'pip install "reachy_mini=={daemon_version}" to match exactly',
             retry_id="robot",
         )
-    if daemon_state and daemon_state != "running":
+    if outcome.state and outcome.state != "running":
         return CheckResult(
             name,
             "warn",
-            f"daemon up (version {daemon_version}) but state={daemon_state} — WS connects will be refused (1013)",
-            fix=f"journalctl -u reachy-mini-daemon on the robot (ssh pollen@{host})",
+            f"daemon up (version {daemon_version}) but state={outcome.state} — WS connects will be refused (1013)",
+            fix=f"journalctl -u reachy-mini-daemon on the robot (ssh pollen@{shown})",
+            retry_id="robot",
+        )
+    if refused is not None:
+        return CheckResult(
+            name,
+            "warn",
+            f"reachable at {shown}:8000 but a strict connect would refuse it: {refused}",
+            fix="docs/embodiment/reachy_mini/troubleshooting.md",
             retry_id="robot",
         )
     return CheckResult(
         name,
         "ok",
-        f"reachable at {host}:8000 (daemon {daemon_version or '?'}{state_note}, SDK match)",
+        f"reachable at {shown}:8000 (daemon {daemon_version or '?'}{state_note}, SDK match)",
     )
 
 
+def _robots_yaml_path_text() -> str:
+    """The robots.yaml path this run reads (``<data_home>/robots.yaml``, so ``MAXIM_DATA_HOME`` is honoured), for
+    fix texts. When the data home itself cannot be resolved, the load row already names why, so the text stays
+    generic rather than naming a path the run would not read."""
+    from maxim.exceptions import RobotsConfigError
+    from maxim.hardware.config import ROBOTS_YAML_NAME, robots_yaml_data_home
+
+    try:
+        return str(robots_yaml_data_home() / ROBOTS_YAML_NAME)
+    except RobotsConfigError:  # reported by check_robot_reachable's load row; this is display text only
+        return f"<data home>/{ROBOTS_YAML_NAME}"
+
+
 def check_robot_reachable(info: PlatformInfo) -> list[CheckResult]:
-    """Per-robot reachability + era coherence for ~/.maxim/robots.yaml entries.
+    """Per-robot reachability + era coherence for the ``<data_home>/robots.yaml`` entries.
 
     Full spec: docs/plans/archive/doctor_robot_reachable.md. The gate NEVER fails —
     a machine without robots must not fail doctor because of this check.
     """
+    from maxim.exceptions import RobotsConfigError
+
     try:
         from maxim.hardware.config import load_robots_config
 
         cfg = load_robots_config()
-    except Exception as e:  # noqa: BLE001 - malformed yaml etc.
+    except RobotsConfigError as e:  # a malformed file, a relative or unresolvable data home (#1806 PR 0)
         return [
             CheckResult(
                 "robots.yaml",
                 "warn",
                 f"could not load robots config: {e}",
-                fix="fix ~/.maxim/robots.yaml (YAML syntax / schema)",
+                fix=f"{e.fix_hint} ({_robots_yaml_path_text()})",
+            )
+        ]
+    except Exception as e:  # noqa: BLE001 - anything else: reported as the row below
+        return [
+            CheckResult(
+                "robots.yaml",
+                "warn",
+                f"could not load robots config: {e}",
+                fix=f"fix {_robots_yaml_path_text()} (YAML syntax / schema)",
             )
         ]
     if not cfg.robots:
@@ -3710,10 +3871,25 @@ def check_robot_reachable(info: PlatformInfo) -> list[CheckResult]:
             CheckResult(
                 "robots",
                 "info",
-                "no robots configured — skipping robot checks (add ~/.maxim/robots.yaml to enable)",
+                f"no robots configured — skipping robot checks (add {_robots_yaml_path_text()} to enable)",
             )
         ]
-    return [_check_one_robot(info, robot) for robot in cfg.robots]
+    return [_check_one_robot_never_raises(info, robot) for robot in cfg.robots]
+
+
+def _check_one_robot_never_raises(info: PlatformInfo, robot: Any) -> CheckResult:
+    """One robot's row; an unexpected error becomes that robot's warn row, never a failed doctor run."""
+    try:
+        return _check_one_robot(info, robot)
+    except Exception as e:  # noqa: BLE001 - reported as the row below, never swallowed
+        logger.warning("robot check for %s raised: %s", getattr(robot, "robot_id", "?"), e, exc_info=True)
+        return CheckResult(
+            f"robot:{getattr(robot, 'robot_id', '?')}",
+            "warn",
+            f"robot check raised {type(e).__name__}: {e}",
+            fix="re-run with MAXIM_LOG_FILE set and report the traceback",
+            retry_id="robot",
+        )
 
 
 def _configured_peer_key_for(peer_url: str) -> str | None:
@@ -3782,6 +3958,7 @@ def run_all_checks(
         check_maxim_install(),
         check_storage_footprint(),
         check_user_profiles(),
+        check_llm_routing(),
     ]
     # Splice env-var checks in after the hardware checks so operators see
     # misconfigurations right alongside the hardware context.
@@ -3925,6 +4102,7 @@ __all__ = [
     "check_remote_reachability",
     "check_storage_footprint",
     "check_user_profiles",
+    "check_llm_routing",
     "check_mesh_nodes",
     "run_all_checks",
 ]
@@ -3937,7 +4115,9 @@ __all__ = [
 
 
 def _refused_offline_row(fn: Any) -> Any:
+    import dataclasses
     import functools
+    import threading
 
     from maxim import _offline
 
@@ -3948,6 +4128,11 @@ def _refused_offline_row(fn: Any) -> Any:
         row = CheckResult(name=name, status="info", message=f"refused (offline): {detail}")
         return [row] if returns_list else row
 
+    def mark(row: CheckResult, detail: str) -> CheckResult:
+        if row.status == "ok":
+            return row
+        return dataclasses.replace(row, status="info", message=f"refused (offline): {detail} — {row.message}")
+
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         booked = len(_offline.ledger())
@@ -3955,12 +4140,19 @@ def _refused_offline_row(fn: Any) -> Any:
             result = fn(*args, **kwargs)
         except _offline.OfflineRefusal as e:
             return refused(e)
-        # A check that caught the refusal itself would report it as its own verdict ("nothing responding",
-        # "probe failed"), which offline is not: the ledger says the latch answered, so its row says so.
-        new = _offline.ledger()[booked:]
-        if new:
-            return refused(f"{new[-1].event}: {new[-1].detail}")
-        return result
+        # A check that caught the refusal itself reports it as its own verdict ("nothing responding", "probe
+        # failed"), which offline is not. The ledger (this thread's entries only) says the latch answered. A
+        # single-row check's row keeps its name and message, marked as refused rather than failed. A list check
+        # cannot say which of its rows the latch answered (one robot's probe, another's real failure), so its rows
+        # stand and one "refused (offline)" row is added; a per-item probe that knows (``_check_one_robot``) says
+        # so itself, by name.
+        mine = [r for r in _offline.ledger()[booked:] if r.thread == threading.get_ident()]
+        if not mine:
+            return result
+        detail = f"{mine[-1].event}: {mine[-1].detail}"
+        if isinstance(result, list):
+            return [*result, CheckResult(name=name, status="info", message=f"refused (offline): {detail}")]
+        return mark(result, detail) if isinstance(result, CheckResult) else result
 
     return wrapper
 
@@ -3970,7 +4162,9 @@ def _wrap_checks_for_offline() -> None:
 
     module = globals()
     for attr, value in list(module.items()):
-        if attr.startswith("check_") and inspect.isfunction(value) and value.__module__ == __name__:
+        if not (inspect.isfunction(value) and value.__module__ == __name__):
+            continue
+        if attr.startswith("check_"):
             module[attr] = _refused_offline_row(value)
 
 

@@ -289,15 +289,29 @@
           "id": "1262",
           "ref": "#1262",
           "scope": "/pause is a state the dispatch path enforces, not a percept the narrator is asked to obey: while a run is paused, no narrator send_message reaches the agent under test.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_pause_gate_1262.py::test_a_send_while_paused_is_held_until_resume",
+            "tests/unit/test_pause_gate_1262.py::test_what_the_aut_does_while_paused_is_not_the_held_turns",
+            "tests/unit/test_pause_gate_1262.py::test_send_message_reports_a_probe_the_pause_never_sent"
+          ],
+          "red_gate": {
+            "commit": "44aab2a2795bb790631ae718dafb7d3ce04db1eb",
+            "nodeid": "tests/unit/test_pause_gate_1262.py::test_a_send_while_paused_is_held_until_resume"
+          }
         },
         {
           "id": "1263.plan-writers",
           "ref": "#1263",
           "scope": "#1263 part 1: no plan-logger or plan-dashboard writer thread started by a sim's agents outlives that sim's teardown (each writer has an owner that stops it).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_orchestrator_characterization_golden.py::test_the_run_leaves_no_plan_writer_running_1263",
+            "tests/unit/test_sim_teardown_steps.py::test_the_tail_ends_the_last_sub_simulation_and_its_agents_plan_writers",
+            "tests/unit/test_sim_teardown_steps.py::test_no_thread_is_left_by_a_stopped_writer_pair"
+          ],
+          "red_gate": {
+            "commit": "5a8d490ab58f9ccef8f40c125a33990198e511ce",
+            "nodeid": "tests/unit/test_orchestrator_characterization_golden.py::test_the_run_leaves_no_plan_writer_running_1263"
+          }
         },
         {
           "id": "1263.memctx",
@@ -448,8 +462,13 @@
           "id": "863.orch.sem_trace_tools",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_orch_sem_trace_863.py::test_a_fault_building_the_sem_tool_trace_surfaces_863"
+          ],
+          "red_gate": {
+            "commit": "22b126b85573872e3d6945c9e513db932d65b526",
+            "nodeid": "tests/unit/test_orch_sem_trace_863.py::test_a_fault_building_the_sem_tool_trace_surfaces_863"
+          },
           "site": {
             "file": "src/maxim/simulation/orchestrator.py",
             "symbol": "start_simulation_mode",
@@ -461,8 +480,13 @@
           "id": "863.orch.sem_trace_imagination_active",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_orch_sem_trace_863.py::test_a_fault_building_the_imagination_active_trace_surfaces_863"
+          ],
+          "red_gate": {
+            "commit": "22b126b85573872e3d6945c9e513db932d65b526",
+            "nodeid": "tests/unit/test_orch_sem_trace_863.py::test_a_fault_building_the_imagination_active_trace_surfaces_863"
+          },
           "site": {
             "file": "src/maxim/simulation/orchestrator.py",
             "symbol": "start_simulation_mode",
@@ -474,8 +498,13 @@
           "id": "863.orch.sem_trace_imagination_failed",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_orch_sem_trace_863.py::test_a_fault_building_the_imagination_failed_trace_surfaces_863"
+          ],
+          "red_gate": {
+            "commit": "22b126b85573872e3d6945c9e513db932d65b526",
+            "nodeid": "tests/unit/test_orch_sem_trace_863.py::test_a_fault_building_the_imagination_failed_trace_surfaces_863"
+          },
           "site": {
             "file": "src/maxim/simulation/orchestrator.py",
             "symbol": "start_simulation_mode",
@@ -487,8 +516,13 @@
           "id": "863.loop.imagine",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_imagination_skipped_trace_ends_the_run_863"
+          ],
+          "red_gate": {
+            "commit": "718b104333c337e4c8243be9417240afe55358f0",
+            "nodeid": "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_imagination_skipped_trace_ends_the_run_863"
+          },
           "site": {
             "file": "src/maxim/runtime/loop_perception.py",
             "symbol": "imagine",
@@ -500,8 +534,13 @@
           "id": "863.loop.auto_sense",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_auto_sense_trace_ends_the_run_863"
+          ],
+          "red_gate": {
+            "commit": "718b104333c337e4c8243be9417240afe55358f0",
+            "nodeid": "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_auto_sense_trace_ends_the_run_863"
+          },
           "site": {
             "file": "src/maxim/runtime/loop_perception.py",
             "symbol": "auto_sense",
@@ -513,8 +552,13 @@
           "id": "863.loop.orient_to_audio.reflex",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_orienting_reflex_trace_ends_the_run_863"
+          ],
+          "red_gate": {
+            "commit": "718b104333c337e4c8243be9417240afe55358f0",
+            "nodeid": "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_orienting_reflex_trace_ends_the_run_863"
+          },
           "site": {
             "file": "src/maxim/runtime/loop_perception.py",
             "symbol": "orient_to_audio",
@@ -526,8 +570,13 @@
           "id": "863.loop.orient_to_audio.percept",
           "ref": "#863",
           "scope": "#863 step 2 at this site: the broad except no longer swallows caller logic around the sim_logger call. The wrap is dropped where the call cannot raise, narrowed to the fallible expression, or the argument construction is hoisted out of it, and a caller-side fault introduced at the site surfaces in the evidence test.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_audio_orient_trace_ends_the_run_863"
+          ],
+          "red_gate": {
+            "commit": "718b104333c337e4c8243be9417240afe55358f0",
+            "nodeid": "tests/unit/test_loop_perception_characterization.py::test_a_fault_at_the_audio_orient_trace_ends_the_run_863"
+          },
           "site": {
             "file": "src/maxim/runtime/loop_perception.py",
             "symbol": "orient_to_audio",

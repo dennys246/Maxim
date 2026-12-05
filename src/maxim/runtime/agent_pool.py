@@ -175,7 +175,25 @@ class AgentPool:
             TurnResult with the agent's response and actions. A failed turn, including an LLM call that failed or
             returned no text (#1338), comes back with ``error`` set, ``error_type`` naming the failure's class
             (``"ModelInferenceError"`` for the LLM) and ``response`` None; it never raises.
+
+        The turn runs inside ``context_scope`` bound to ``agent_id`` (#1227, owner decision I9), keeping the calling
+        thread's bound ``session_id`` when there is one, so the NPC's LLM call carries the NPC's id on any thread.
         """
+        from maxim.utils.http import current_context
+
+        outer = current_context()
+        return self._scoped_turn(agent_id, percept, outer.session_id if outer is not None else None, **kwargs)
+
+    def _scoped_turn(self, agent_id: str, percept: str, session_id: str | None, **kwargs: Any) -> TurnResult:
+        """One turn under ``context_scope(agent_id=agent_id, session_id=session_id)`` (#1227). ``run_round`` passes the
+        session it read on ITS thread, since the pool's threads copy no context."""
+        from maxim.utils.http import context_scope, new_request_context
+
+        with context_scope(new_request_context(agent_id=agent_id, session_id=session_id)):
+            return self._run_turn_in_scope(agent_id, percept, **kwargs)
+
+    def _run_turn_in_scope(self, agent_id: str, percept: str, **kwargs: Any) -> TurnResult:
+        """:meth:`run_turn`'s body, under the NPC's bound context."""
         import time
 
         start = time.time()
@@ -273,8 +291,12 @@ class AgentPool:
         if self._executor is None:
             self._executor = ThreadPoolExecutor(max_workers=self._max_workers)
 
+        from maxim.utils.http import current_context
+
+        outer = current_context()  # the caller's session, carried into the pool's context-free threads (#1227)
+        session_id = outer.session_id if outer is not None else None
         futures = {
-            self._executor.submit(self.run_turn, agent_id, percept): agent_id
+            self._executor.submit(self._scoped_turn, agent_id, percept, session_id): agent_id
             for agent_id, percept in percepts.items()
             if agent_id in self._agents
         }
@@ -382,7 +404,7 @@ class AgentPool:
 
     def _generate_llm_response(self, agent_id: str, personality: str, percept: str) -> str:
         """One in-character LLM line via ``LLMRouter.generate``, or a typed ``ModelError`` (#1338: never a stub)."""
-        from maxim.exceptions import LeaderRefusal, ModelError, ModelInferenceError
+        from maxim.exceptions import SECURITY_REFUSALS, ModelError, ModelInferenceError
 
         system = "You are an NPC in a narrative scenario.\n"
         if personality:
@@ -391,9 +413,15 @@ class AgentPool:
         router = self._llm_router
         if router is None:  # callers route here only with a router; fail loud, never a stub, if that changes
             raise ModelInferenceError(f"NPC '{agent_id}' has no LLM router", context={"agent_id": agent_id})
+        from maxim.utils.call_identity import CallRole, role_scope
+
         try:
-            text = router.generate(percept, system=system, max_tokens=100, request_context={"agent_id": agent_id})
-        except (ModelError, LeaderRefusal):
+            # #1227: the NPC's own cognition; the dict's "agent_id" now feeds ``component`` only (the bound scope wins)
+            with role_scope(CallRole.NPC):
+                text = router.generate(percept, system=system, max_tokens=100, request_context={"agent_id": agent_id})
+        except ModelError:
+            raise
+        except SECURITY_REFUSALS:  # a leader or offline refusal stays itself (#1315 item 10b)
             raise
         except Exception as e:  # a router that is not an LLMRouter: still a typed failure, never a stub
             raise ModelInferenceError(

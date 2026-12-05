@@ -52,6 +52,7 @@ def _run_llm_loop(
     forbidden: frozenset[str] = frozenset(),
     channel: str = "observation",
     ctrls: list[Any] | None = None,
+    rejection_before: tuple[str, int] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """One user input on tick 0, then drained observations. The stub worker answers on ``answered_at_tick`` (the
     loop's ``pending_user_input`` cleared, as a real proposal clears it; until then §3 is gated off), proposing
@@ -76,6 +77,8 @@ def _run_llm_loop(
     def _init(self: Any, *a: Any, **k: Any) -> None:
         real_init(self, *a, **k)
         self.llm_submit_interval = 0.0  # 200 Hz ticks last ms: the 0.5 s wall-clock cadence would never resubmit
+        if rejection_before is not None:  # a capped chain earlier in the run (#1845)
+            self.rejection_turn, self.rejection_followups = rejection_before
         if ctrls is not None:
             ctrls.append(self)
 
@@ -93,6 +96,11 @@ def _run_llm_loop(
             if clock["tick"] == 0:
                 if channel == "pending_cli":  # the interactive CLI / robot / API seed channel, not the observation
                     state.data["pending_cli_input"] = "what is the news today"
+                    return {}
+                if channel.startswith("loop_reply:"):  # the loop's own reply to a pending confirmation (#1845)
+                    state.data["pending_loop_reply"] = "yes"  # LOOP_REPLY_SLOT
+                    state.data["pending_loop_reply_source"] = channel.removeprefix("loop_reply:")
+                    state.data["pending_loop_reply_for"] = "confirmation"
                     return {}
                 return {"cli_input": "what is the news today"}
             if clock["tick"] == answered_at_tick:  # the LLM answered: the loop's pending input is cleared
@@ -321,7 +329,7 @@ def test_substrate_primary_keeps_the_booking_only():
 
 def test_the_refused_prompt_says_the_tool_did_not_run_outside_the_frame():
     from maxim.agents.prompt_builder import PromptBuilder
-    from maxim.runtime.agent_loop import _followup_synthetic_input
+    from maxim.runtime.loop_submit import _followup_synthetic_input
     from maxim.runtime.loop_types import ActionFollowup
 
     followup = ActionFollowup(
@@ -371,6 +379,81 @@ def test_an_input_by_the_cli_channel_starts_a_turn_too(monkeypatch: pytest.Monke
     _run_llm_loop(monkeypatch, tmp_path, channel="pending_cli", ctrls=ctrls)
     [ctrl] = ctrls
     assert ctrl.rejection_turn == "what is the news today" and ctrl.rejection_followups == 0
+
+
+@pytest.mark.parametrize("source", ["sim", "loop"])
+def test_the_loops_own_reply_does_not_start_a_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, source: str):
+    """#1845 (a), owner decision 2026-11-28: a sim response policy's "yes" (``sim``) or the loop's own (``loop``)
+    answers the pending prompt; it is no new turn, so a capped chain stays capped. Before, it reset the count and a
+    model that kept naming a gate-refused tool re-planned on every confirmation."""
+    ctrls: list[Any] = []
+    _run_llm_loop(monkeypatch, tmp_path, channel=f"loop_reply:{source}", ctrls=ctrls, rejection_before=("news?", 2))
+    [ctrl] = ctrls
+    assert (ctrl.rejection_turn, ctrl.rejection_followups) == ("news?", 2)
+
+
+@pytest.mark.parametrize("channel", ["observation", "pending_cli"])
+def test_a_person_or_a_narrator_after_a_capped_chain_starts_a_new_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, channel: str
+):
+    """The other side of #1845: a narrator's percept (the observation) or a person's input resets the count."""
+    ctrls: list[Any] = []
+    _run_llm_loop(monkeypatch, tmp_path, channel=channel, ctrls=ctrls, rejection_before=("news?", 2))
+    [ctrl] = ctrls
+    assert (ctrl.rejection_turn, ctrl.rejection_followups) == ("what is the news today", 0)
+
+
+def test_take_tick_input_preempts_for_the_loops_reply_but_keeps_the_count():
+    """The loop's own reply still preempts a follow-up chain, as before #1845; only the count is kept. A tool's
+    ``[ACTION_FOLLOWUP`` result does neither."""
+    from types import SimpleNamespace
+
+    from maxim.runtime.loop_controller import LoopController
+    from maxim.runtime.loop_perception import UserInput
+
+    def ctrl_with_chain() -> Any:
+        ctrl = SimpleNamespace(
+            rejection_turn="news?", rejection_followups=2, pending_action_followup=SimpleNamespace(tool="bash")
+        )
+        ctrl.pending_proposal = None
+        ctrl.note_user_input = lambda text: LoopController.note_user_input(ctrl, text)
+        return ctrl
+
+    sim = SimpleNamespace(log=lambda *_a: None)
+    reply = UserInput(None, None, "yes", False, "", loop_reply=True)
+    ctrl = ctrl_with_chain()
+    LoopController.take_tick_input(ctrl, "yes", reply, sim)
+    assert ctrl.pending_action_followup is None and (ctrl.rejection_turn, ctrl.rejection_followups) == ("news?", 2)
+
+    ctrl = ctrl_with_chain()
+    followup = "[ACTION_FOLLOWUP type=success tool=bash] ok"
+    LoopController.take_tick_input(ctrl, followup, UserInput(None, None, followup, False, ""), sim)
+    assert ctrl.pending_action_followup is not None and ctrl.rejection_followups == 2
+
+    ctrl = ctrl_with_chain()
+    LoopController.take_tick_input(ctrl, "hi", UserInput(None, None, "hi", False, "hi"), sim)
+    assert ctrl.pending_action_followup is None and (ctrl.rejection_turn, ctrl.rejection_followups) == ("hi", 0)
+
+
+@pytest.mark.parametrize(("strategy", "preempted"), [("multi_step", True), ("fallback", True), ("llm", False)])
+def test_take_tick_input_preempts_a_multi_step_or_fallback_proposal(strategy: str, preempted: bool):
+    """The moved preemption's second half: a new input drops a pending multi-step or fallback proposal (the
+    bash -> follow-up loop it exists for) and keeps any other, the loop's own reply included (#1845 moved it)."""
+    from types import SimpleNamespace
+
+    from maxim.runtime.loop_controller import LoopController
+    from maxim.runtime.loop_perception import UserInput
+
+    logged: list[str] = []
+    proposal = SimpleNamespace(strategy_used=strategy, action={"tool_name": "bash"})
+    ctrl = SimpleNamespace(rejection_turn="news?", rejection_followups=2, pending_action_followup=None)
+    ctrl.pending_proposal = proposal
+    ctrl.note_user_input = lambda text: LoopController.note_user_input(ctrl, text)
+    sim = SimpleNamespace(log=lambda _kind, text: logged.append(text))
+    LoopController.take_tick_input(ctrl, "yes", UserInput(None, None, "yes", False, "", loop_reply=True), sim)
+    assert (ctrl.pending_proposal is None) is preempted
+    assert logged == (["Preempted pending bash proposal for new CLI input"] if preempted else [])
+    assert ctrl.rejection_followups == 2  # the loop's reply keeps the count either way
 
 
 def test_a_mixed_turn_names_the_failure_and_the_refusal_separately():

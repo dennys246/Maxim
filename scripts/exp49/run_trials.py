@@ -197,6 +197,10 @@ def _trial_env(arm: str, home: Path, jsonl: Path, *, min_confidence: float | Non
     env["MAXIM_DISABLE_IMAGINATION"] = "1"
     env["MAXIM_MOTOR_CREDIT_TRACE"] = "1"
     env["MAXIM_ROBOT_TIMEOUT"] = "10"
+    # A trial child is never a named robot run (#1806 PR 0, PR 1c): an operator's $MAXIM_ROBOT_NAME would pick the
+    # daemon the child dials and $MAXIM_DEVICE the robots.yaml entry, so both are dropped rather than inherited.
+    env.pop("MAXIM_ROBOT_NAME", None)
+    env.pop("MAXIM_DEVICE", None)
     if arm == "C":
         env["MAXIM_SUBSTRATE_PATH"] = "1"
         env["MAXIM_LLM_ENABLED"] = "0"

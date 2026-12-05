@@ -645,6 +645,8 @@ def _new_defs(root: Path, base: str, m: Measure, taken: set[Key]) -> list[Key]:
     move claimed, and pinned keys, which are judged as themselves) excluded."""
     out: list[Key] = []
     for rel, old in changed_files(root, base, SCOPE):
+        if not (root / rel).exists():
+            continue  # deleted on this branch: it has no HEAD defs (the other changed_files callers guard alike)
         text = show(root, base, old) if old else ""
         try:
             had = defs_in(text, old) if old else {}

@@ -6,7 +6,7 @@ delivers them via the simulation bridge, classifies AUT responses to
 determine choices, and advances the campaign state.
 
 Example:
-    dm = DMRuntime(campaign, bridge, embodiment, rng)
+    dm = DMRuntime(campaign, bridge, llm_router, rng, role=CallRole.NARRATOR)
     dm.run()  # Blocks until campaign ends or __END__ reached
 """
 
@@ -22,6 +22,8 @@ from typing import Any
 
 from maxim.exceptions import ToolEffectRefused
 from maxim.simulation.dm_schema import CampaignDef, EncounterDef, roll_dice
+from maxim.utils.call_identity import CallRole, role_scope
+from maxim.utils.net import redact_urls
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +117,9 @@ class DMRuntime:
         LLM router for choice classification fallback.
     rng : random.Random | None
         Seeded RNG for dice rolls. Created from campaign.seed if None.
+    role : CallRole
+        Whose cognition the classification call is (#1227; REQUIRED, keyword-only): the DM is the world, so its
+        caller passes ``CallRole.NARRATOR``, bound by this component whatever router it was handed.
     """
 
     def __init__(
@@ -126,7 +131,12 @@ class DMRuntime:
         choose_tool: Any = None,
         executor: Any = None,
         prompt_handler: Any = None,
+        *,
+        role: CallRole,
     ) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"DMRuntime: role= must be a CallRole, got {role!r} (#1227)")
+        self.role = role
         self._campaign = campaign
         self._bridge = bridge
         self._llm = llm_router
@@ -521,7 +531,7 @@ class DMRuntime:
             return result if isinstance(result, dict) else {"raw": str(result)}
         except Exception as e:
             log.warning("DM: Bridge delivery failed: %s", e)
-            return {"error": str(e)}
+            return {"error": redact_urls(str(e))}  # a success-shaped payload (#1801 G6)
 
     def _classify_choice(self, response: dict[str, Any], encounter: EncounterDef) -> str:
         """Map AUT response to one of the encounter's declared choices.
@@ -568,7 +578,8 @@ class DMRuntime:
                     f'The player responded: "{response_text[:300]}"\n'
                     f'Which choice did the player pick? Reply with JSON: {{"choice": "<choice_name>"}}'
                 )
-                llm_result = self._llm.generate_json(prompt, max_tokens=30)
+                with role_scope(self.role):
+                    llm_result = self._llm.generate_json(prompt, max_tokens=30)
                 if isinstance(llm_result, dict):
                     picked = llm_result.get("choice", "").lower()
                     for choice in encounter.choices:

@@ -14,6 +14,7 @@ from typing import Any
 
 from maxim.simulation.arcs import NarrativeArc
 from maxim.utils.cloud_redaction import text_shape
+from maxim.utils.call_identity import CallRole, role_scope
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +140,9 @@ class Narrator:
         The simulation goal.
     memory_context : str
         Optional context from AdaptivePlanner/PlanningContext.
+    role : CallRole
+        Whose cognition this narrator's calls are (#1227; REQUIRED, keyword-only): ``CallRole.NARRATOR``, the
+        world, bound by this component whatever router it was handed.
     """
 
     def __init__(
@@ -148,7 +152,12 @@ class Narrator:
         aut_name: str = "AUT",
         goal: str = "",
         memory_context: str = "",
+        *,
+        role: CallRole,
     ) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"Narrator: role= must be a CallRole, got {role!r} (#1227)")
+        self.role = role
         self._llm = llm
         self._arc = arc
         self._aut_name = aut_name
@@ -202,12 +211,11 @@ class Narrator:
             memory_context=self._memory_context,
         )
         user = self._build_decision_context(last_aut_response)
+        prompt = f"{system}\n\n{user}"
 
         try:
-            result = self._llm.generate_json(
-                f"{system}\n\n{user}",
-                max_tokens=200,
-            )
+            with role_scope(self.role):
+                result = self._llm.generate_json(prompt, max_tokens=200)
             if isinstance(result, dict):
                 decision = {
                     "phase": result.get("phase", self.current_phase),
@@ -278,10 +286,9 @@ class Narrator:
         try:
             # LLMRouter only has generate_json, not generate_text.
             # We ask for {"narrative": "<text>"} and extract the text.
-            result = self._llm.generate_json(
-                f'{system}\n\nRespond with JSON: {{"narrative": "<your scene text>"}}\n\n{user}',
-                max_tokens=500,
-            )
+            prompt = f'{system}\n\nRespond with JSON: {{"narrative": "<your scene text>"}}\n\n{user}'
+            with role_scope(self.role):
+                result = self._llm.generate_json(prompt, max_tokens=500)
             text = ""
             if isinstance(result, dict):
                 text = result.get("narrative", "")
@@ -354,12 +361,11 @@ class Narrator:
             memory_context=self._memory_context,
         )
         user = self._build_decision_context(last_aut_response)
+        prompt = f"{system}\n\n{user}"
 
         try:
-            result = self._llm.generate_json(
-                f"{system}\n\n{user}",
-                max_tokens=600,
-            )
+            with role_scope(self.role):
+                result = self._llm.generate_json(prompt, max_tokens=600)
             if isinstance(result, dict):
                 narrative = result.get("narrative", "The story continues.")
                 done = bool(result.get("done", False))
@@ -569,10 +575,12 @@ def generate_scene_manifest(
         # Use generate_json since LLMRouter doesn't have generate_text.
         # Ask for JSON with an "entities" key to get structured output,
         # then join into text for the imagination pipeline.
-        result = llm.generate_json(
-            f'{prompt}\n\nRespond with JSON: {{"entities": ["entity 1 description", "entity 2 description", ...]}}',
-            max_tokens=300,
+        request = (
+            f'{prompt}\n\nRespond with JSON: {{"entities": ["entity 1 description", "entity 2 description", ...]}}'
         )
+        # A function, so the role binds at the call: the manifest is world generation (#1227, B0 decision D).
+        with role_scope(CallRole.NARRATOR):
+            result = llm.generate_json(request, max_tokens=300)
         if isinstance(result, dict):
             entities = result.get("entities", [])
             if entities:

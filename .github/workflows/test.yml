@@ -788,7 +788,11 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 15, not 5: a push run's diff-scoped lints read the Actions API and judge the whole range since the last green
+    # push, so the last green one (4b56b557, a one-commit range) took 4.5 min. From 2026-11-30 every push run hit 5
+    # and was cancelled, and each cancel left the push base where it was, so the next range grew. A pull request's
+    # lint takes about 2.5 min. Pinned by tests/unit/test_ci_workflow_shape.py.
+    timeout-minutes: 15
     # On a push to main the diff-scoped lints judge the range since the last push whose job passed
     # (scripts/_lint_git.py::push_base, #1089): they read the Actions runs and each landed commit's merged PR through
     # `gh api`, so the job needs those read scopes and a token. Pinned by tests/unit/test_lint_git_push.py.
@@ -826,8 +830,8 @@ jobs:
           pip install "ruff==0.14.14"
           pip install "pyyaml>=6.0,<7.0"  # scripts/lint_body_rest_neutral.py reads body YAML
           pip install "mypy==1.20.0"  # scripts/lint_mypy_ratchet.py; same pin as unit-tests' mypy step
-          ruff check src/ tests/
-          ruff format --check src/ tests/
+          ruff check src/ tests/ scripts/
+          ruff format --check src/ tests/ scripts/
 
       - name: Version sync (pyproject == __init__ == CHANGELOG header == the three version lines)
         # CLAUDE.md "Versioning" (policy decided 2026-08-29, roadmap 1.1.x item
@@ -1312,7 +1316,7 @@ jobs:
           # Allow list:
           #   - agents/llm_agent.py: grandfathered — LLMAgent is a
           #     pre-router standalone llama.cpp agent still wired into
-          #     simulation_generator/interactive. Migrating it onto the
+          #     simulation_generator. Migrating it onto the
           #     router is tracked follow-up work, not a drive-by change.
           #   - agents/exec_agent.py: line-scoped to the PROPOSED_GOAL_TOOL
           #     constant import only (a future backend-class import in the
@@ -1499,6 +1503,14 @@ jobs:
           # per-file; new files start at zero; burn-down is free).
           python3 scripts/lint_atomic_io_ratchet.py
 
+      - name: Cuts of exception text before URL reduction (#1801)
+        # A ratchet, not the boundary: an AST taint lint over src/maxim that fails on a slice, precision, shorten or
+        # split/partition result of exception text (an except name, an e/exc/err/error parameter, .stderr/.stdout,
+        # traceback.format_exc()) that is not redact_urls/url_scrubbed first. Reviewed cuts sit in its allowlist,
+        # keyed file::innermost_function + the cut's text, with an exact count. Prints the count EVERY run.
+        # Positive control: tests/unit/test_lint_cut_before_redact.py.
+        run: python3 scripts/lint_cut_before_redact.py
+
       - name: HTTP surface (HTTP clients only in utils/http.py; raw dials + egress SDKs pinned)
         # CLAUDE.md's HTTP invariant. The urlopen grep in "CI grep invariants" stays (CLAUDE.md cites it);
         # this AST lint also sees urllib3/requests/httpx/httpcore/aiohttp/http.client in any spelling,
@@ -1568,6 +1580,27 @@ jobs:
         run: |
           python3 scripts/lint_loop_mode_reads.py
 
+      - name: One sanctioned agent-loop caller (loop_stack_builder.md)
+        # Every run_agentic_loop entry point goes through bootstrap.run_loop_stack, whose stack keywords are
+        # all required: any other load of run_agentic_loop / _run_agentic_loop_body / run_agent_loop in
+        # src/maxim or scripts needs an entry in scripts/loop_stack_ledger.json (strict counts, shrink-only
+        # against the merge-base, moved_from for a relocated site), and run_loop_stack is only ever called
+        # directly, without a splat. Prints the ledger every run; a broken scope or ledger exits 2.
+        # Positive control: tests/unit/test_lint_loop_stack.py.
+        run: |
+          python3 scripts/lint_loop_stack.py
+
+      - name: Request identity writes and role scopes (#1227)
+        # docs/plans/request_identity_1227_approach.md §3.9. An AST lint over src/ and scripts/ (aliases resolved,
+        # dynamic access to utils.http refused): every identity write (set_context, context_scope,
+        # new_request_context, RequestContext(...), replace on one, the raw contextvar sets, the router's claim,
+        # an explicit context= to utils.http, copy_context / Context.run) needs an exact-count allowlist entry keyed
+        # (file, qualname), and every role_scope wraps exactly one router call (or an allowlisted copy) with a
+        # CallRole member or self.role. Prints the count and every role_scope site every run.
+        # Positive control: tests/unit/test_lint_request_identity.py.
+        run: |
+          python3 scripts/lint_request_identity.py
+
       - name: Body rest-at-neutral lint (L11 range principle; Exp 60 saturation lesson)
         # Every A4-gained sensor must declare where it RESTS (`rest:` or a
         # homeostatic set_point) and that rest must be its range midpoint —
@@ -1602,6 +1635,13 @@ jobs:
         # Positive control: tests/unit/test_lint_dead_imports.py.
         run: |
           python3 scripts/lint_dead_imports.py
+
+      - name: Wall-clock reads lint (M72, world clock A-pre D-WC4)
+        # No wall-clock or calendar read in M72's machinery and prompt scopes outside
+        # scripts/wall_clock_allowlist.json, each entry pinning its function's exact read count.
+        # Absolute from birth (owner, PR 1b). Positive control: tests/unit/test_lint_wall_clock_reads.py.
+        run: |
+          python3 scripts/lint_wall_clock_reads.py
 
       - name: Harness provenance lint (Exp 42b retraction lesson)
         run: |

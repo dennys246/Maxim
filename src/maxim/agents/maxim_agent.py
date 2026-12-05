@@ -24,6 +24,7 @@ from maxim.agents.agentic_goal_agent import AgenticGoalAgent
 
 if TYPE_CHECKING:
     from maxim.runtime.capture import CaptureManager
+    from maxim.utils.call_identity import CallRole
 
 
 class MaximAgent(Agent):
@@ -67,6 +68,7 @@ class MaximAgent(Agent):
         capture_manager: CaptureManager | None = None,
         agent_id: str = "maxim",
         shared_router: Any,
+        role: CallRole,
     ) -> None:
         """``shared_router`` (REQUIRED, keyword-only, #1228) is the router this agent's ExecAgent runs on, a choice every
         caller states: a router (the one its runtime built, so no second one is built), ``None`` (no LLM, and none
@@ -77,7 +79,11 @@ class MaximAgent(Agent):
         In the sim the ExecAgent goal-proposal path is dormant (``_worker_loop`` starts only from :meth:`on_start`,
         which no production runtime calls), so no private router was ever built there; the AUT's ExecAgent slot now
         holds the AUT's router all the same. Its default used to be a lazy build, so the dual-LLM AUT's slot would
-        have built the narrator's profile (#1228)."""
+        have built the narrator's profile (#1228).
+
+        ``role`` (REQUIRED, keyword-only, #1227) is whose cognition its ExecAgent's LLM calls are (``CallRole.AUT`` for
+        a sim's agent under test, ``NARRATOR`` for the orchestrator's, ``AGENT`` for a standalone agent), bound by the
+        component, never inferred from the router it was handed."""
         super().__init__(name=name, enabled=enabled)
         self._agent_id = agent_id
 
@@ -123,6 +129,7 @@ class MaximAgent(Agent):
             quantization=quantization,
             shared_router=shared_router,
             agent_id=agent_id,
+            role=role,
         )
 
         # Wire WorkingMemorySet: Exec owns it, MemoryAgent writes to it (0.8).
@@ -185,6 +192,13 @@ class MaximAgent(Agent):
         self._min_intent_interval = 0.1  # 10 Hz max
         self._last_log_time = 0.0
         self._log_interval = 1.0  # Log at most once per second
+
+    @property
+    def memory_hub(self) -> Any:
+        """The MemoryHub this agent's MemoryAgent is wired to, or None: it reads ``self.memory._memory_hub``, which
+        ``wire_memory_hub`` sets, so it needs ``self.memory`` to be set (``__init__`` builds it). Read-only: wire it with
+        ``wire_memory_hub``. ``runtime/bootstrap.py::run_loop_stack`` checks it against the hub handed to the loop."""
+        return self.memory._memory_hub
 
     def wire_memory_hub(self, memory_hub: Any) -> None:
         """Wire MemoryHub for multi-layer knowledge queries and promotion.
@@ -296,7 +310,25 @@ class MaximAgent(Agent):
         self.exec_agent.on_stop(**kwargs)
         self.memory.on_stop(**kwargs)
         self.perception.on_stop(**kwargs)
+        self.stop_plan_threads()  # their handlers go before the bus is cleared (#1263)
         self._bus.clear()
+
+    # A plan writer's drain-join, each; a caller's deadline caps it.
+    PLAN_THREADS_JOIN_S = 5.0
+
+    def stop_plan_threads(self, *, deadline: Any = None) -> bool:
+        """Stop the plan dashboard's and plan logger's writer threads, flushing what they hold (#1263). Idempotent.
+
+        Each ``MaximAgent`` starts both in ``__init__`` and nothing else ends them, so every caller that builds an
+        agent per run (a simulation's two agents and its sub-simulations, ``maxim.run()``, the console's talk loop, the
+        Minecraft harness) calls this at the run's end. Each join waits up to ``PLAN_THREADS_JOIN_S``, capped by
+        ``deadline`` (a ``Deadline``; None: no cap) when that join starts, so the pair never outlasts the deadline.
+        Returns whether both ended."""
+        ended = True
+        for writer in (self._plan_dashboard, self._plan_logger):
+            timeout = self.PLAN_THREADS_JOIN_S if deadline is None else deadline.cap(self.PLAN_THREADS_JOIN_S)
+            ended = writer.stop(timeout=timeout) and ended
+        return ended
 
     def publish_arrival(self, state: Any, text: str, *, source: str) -> str | None:
         """A user's input, published once as it arrives (``PerceptionAgent.publish_arrival``): memory hears it then,

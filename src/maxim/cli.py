@@ -253,6 +253,7 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
     the main thread (:func:`_cli_agentic_llm_worker`), so the CLI hands the agent no router."""
     from maxim.agents import MaximAgent
     from maxim.agents.exec_agent import BUILD_OWN
+    from maxim.utils.call_identity import CallRole
 
     # Get LLM profile
     llm_profile = str(getattr(args, "language_model", "") or "").strip()
@@ -267,6 +268,7 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
         enable_embeddings=bool(getattr(args, "enable_embeddings", False)),
         reset_on_startup=bool(getattr(args, "reset", False)),
         shared_router=BUILD_OWN,
+        role=CallRole.AGENT,  # #1227: the operator's own agent, outside any simulation
     )
 
 
@@ -285,6 +287,7 @@ def _cli_agentic_llm_worker(
     ``--llm`` model refuses the run (:func:`_refuse_if_named_model_missing`), any other runs without the LLM. Moved out
     of ``_main_impl`` (rule T)."""
     from maxim.agents.llm_worker import LLMWorker
+    from maxim.utils.call_identity import CallRole
 
     llm_worker = None
     llm_router = None
@@ -312,6 +315,7 @@ def _cli_agentic_llm_worker(
             llm_router,
             n_ctx=getattr(llm_router, "n_ctx", 4096),
             token_counter=(llm_router.get_token_counter() if hasattr(llm_router, "get_token_counter") else None),
+            role=CallRole.AGENT,
         )
         llm_worker.start()
         # B3: Enable Acting Coach when embodiment tools are available
@@ -665,7 +669,7 @@ def _run_menu_sim(action: str) -> None:
     from pathlib import Path
 
     from maxim import cli_signals
-    from maxim.exceptions import SECURITY_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS
     from maxim.utils.cancellation import interruptible
 
     cli_signals.entered_sim_mode()  # a stop from here on exits 4 (#1344)
@@ -726,7 +730,7 @@ def _run_menu_sim(action: str) -> None:
             )
         except KeyboardInterrupt:
             raise
-        except SECURITY_REFUSALS:  # a leader/offline refusal reaches _main_guarded's refusal, not "failed to load"
+        except RUN_REFUSALS:  # a refusal or a broken model config reaches _main_guarded, not "failed to load"
             raise
         except Exception as e:
             print(f"  Failed to load campaign: {e}")
@@ -844,6 +848,107 @@ def _explicit_mode_flag(raw_argv: Sequence[str] | None) -> bool:
     return _explicit_flag(raw_argv, "--mode")
 
 
+def _requested_run_action(args: Any, raw_argv: Sequence[str] | None, *, sim_path: object) -> bool:
+    """The quick-start gate (#1806 PR 0): whether the operator TYPED a run, so a bare ``maxim`` shows the menu.
+
+    It reads only explicit flags: ``--sim``, an explicit ``--mode`` (its parsed value has a default, so the
+    typed form is read from ``raw_argv``), a typed ``--robot-name``/``--robot`` or ``--device`` (parsed default
+    ``None``) and
+    ``--llm``/``--language-model``. It never reads an environment variable or a default, so ``MAXIM_ROBOT_NAME``
+    alone does not start the robot runtime, while ``--robot-name reachy_mini`` (the default name, typed) does.
+    The leader / ``MAXIM_LLM_ENABLED`` server path is a separate decision (``_quick_start_route``).
+    """
+    # --llm / --language-model on the command line is a meaningful action
+    # by itself ("start maxim with this model loaded"). Previously this
+    # flag set args.language_model but the quick-start gate only checked
+    # the MAXIM_LLM_ENABLED env var, so `maxim --llm qwen2.5-14b` silently
+    # exited with the quick-start banner instead of entering the main loop.
+    has_llm_cli = bool(str(getattr(args, "language_model", "") or "").strip())
+    # a typed --device names a robot exactly (#1806 PR 1c); $MAXIM_DEVICE alone, like $MAXIM_ROBOT_NAME, does not
+    has_robot = getattr(args, "robot_name", None) is not None or getattr(args, "device", None) is not None
+    return sim_path is not None or _explicit_mode_flag(raw_argv) or has_robot or has_llm_cli
+
+
+def _quick_start_route(args: Any, raw_argv: Sequence[str] | None, *, sim_path: object) -> str:
+    """Where a parsed invocation goes: ``"run"`` (a typed action), ``"server"`` or ``"menu"`` (#1806 PR 0).
+
+    A typed action (``_requested_run_action``) always runs. Without one, a leader (``MAXIM_ROLE=leader``) or
+    ``MAXIM_LLM_ENABLED=1`` goes to server mode: start the LLM server for peer inference, then block idle.
+    The LeaderProxy (started earlier) handles peer commands. This avoids entering the agentic/exploration
+    loop, which would burn GPU on agent inference cycles with no user interaction. Otherwise the menu.
+    Those two environment variables pick the server, never the robot runtime.
+    """
+    if _requested_run_action(args, raw_argv, sim_path=sim_path):
+        return "run"
+    is_leader = os.environ.get("MAXIM_ROLE", "").strip().lower() == "leader"
+    has_llm = os.environ.get("MAXIM_LLM_ENABLED", "").strip() == "1"
+    return "server" if (is_leader or has_llm) else "menu"
+
+
+def _robot_request_from_args(args: Any) -> Any:
+    """The run's ``hardware/config.py::RobotRequest`` from its TYPED flags (#1806 PR 1c, approach note §3.1).
+
+    ``--device``, ``--robot``/``--robot-name`` and ``--unpinned`` as parsed; ``$MAXIM_DEVICE`` is read by
+    ``robot_request`` itself, after the typed flags. Built ONCE per invocation and kept on ``args``, so the startup log
+    and the runtime see the same request and an outranked variable is logged once (review A6/W7). Raises
+    ``DeviceSelectionConflict`` for ``--device`` together with a typed ``--robot``/``--robot-name`` (exit 2,
+    ``_run_stopped_on``).
+    """
+    cached = getattr(args, "_robot_request", None)
+    if cached is not None:
+        return cached
+    from maxim.hardware.config import robot_request
+
+    built = robot_request(
+        device=getattr(args, "device", None),
+        typed_name=getattr(args, "robot_name", None),
+        unpinned=getattr(args, "unpinned", False) is True,
+        log=logging.getLogger("maxim"),
+    )
+    args._robot_request = built
+    return built
+
+
+def _robot_name_for_log(args: Any) -> str:
+    """The robot a run asks for, for the startup log: never ``None``, and it names the source (#1806 PR 0, PR 1c).
+
+    A ``--device``/``$MAXIM_DEVICE`` run names the entry (``entry 'bob' (--device)``); a legacy run the daemon name
+    through ``hardware/config.py::resolve_daemon_name``, the chain ``embodied_runtime.selfy.Maxim`` dials. It builds
+    the run's request, so a conflicting ``--device`` + ``--robot-name`` is refused before anything starts.
+    """
+    return str(_robot_request_from_args(args).describe())
+
+
+def _build_robot_runtime(args: Any, *, mode: str, epochs: int) -> Any:
+    """The robot runtime (``embodied_runtime.selfy.Maxim``) for this run's args (moved out of ``_main_impl``,
+    #1806 PR 1c, the touch rule).
+
+    It hands ``Maxim`` the run's :func:`_robot_request_from_args`, so the selection (``--device``,
+    ``$MAXIM_DEVICE``, the typed name, ``--unpinned``) is applied to the runtime's one read of robots.yaml. A refused
+    selection or connect raises out of here (exit 2). ``sleep`` always records audio.
+    """
+    from maxim.embodied_runtime.selfy import Maxim
+
+    audio_enabled = bool(getattr(args, "audio", True))
+    if mode == "sleep":
+        audio_enabled = True
+
+    return Maxim(
+        robot_request=_robot_request_from_args(args),  # carries the typed name; never both (review A5)
+        home_dir=args.home_dir,
+        timeout=args.timeout,
+        epochs=epochs,
+        verbosity=args.verbosity,
+        mode=mode,
+        audio=audio_enabled,
+        audio_len=float(getattr(args, "audio_len", 5.0) or 5.0),
+        interactive=bool(getattr(args, "interactive", True)),
+        operational_mode=getattr(args, "operational_mode", None),
+        tts=bool(getattr(args, "tts", False)),
+        tts_model=getattr(args, "tts_model", None),
+    )
+
+
 def _validate_operational_grant(args: Any, raw_argv: Sequence[str] | None) -> int | None:
     """Refuse ``--operational-mode`` where it would be silently ignored, and announce singularity (#829).
 
@@ -940,20 +1045,56 @@ def _runtime_mode_switch_allowed(requested: str, *, current_operational: str, gr
     return True
 
 
+def _require_valid_model_config() -> None:
+    """Refuse a broken model config before any run mode starts (``CONFIG_REFUSALS``; ``_main_guarded`` exits 2).
+
+    Every run mode reads profiles.yml, many through fallbacks that would hide a broken file: refuse it here (#1315
+    step 0a; owner decision 2026-10-30). llm.json's ``tiers``/``functions`` are refused the same way (#1601). The
+    repair commands (doctor, config, model, ...) dispatch before this, so they still run against a broken file."""
+    from maxim.models.language.config import require_valid_user_profiles
+    from maxim.runtime.lane_models import require_valid_llm_routing
+
+    require_valid_user_profiles()
+    require_valid_llm_routing()
+
+
 def _run_stopped_on(error: Exception, logger: Any, *, verbosity: int) -> int:
     """A robot/agentic run stopped on ``error``: the run loop's exit code (#1468, owner decisions 2026-10-26).
 
     A typed backend error, a leader refusal or a spoken-response refusal (``--tts`` that cannot play, #1437)
     is RE-RAISED to :func:`main`, which renders its fix hint (or the refusal's reason) and exits 2, so a
     supervisor can tell "the operator must act" from a crash; a refusal is never absorbed by a broad handler
-    (``exceptions.LeaderRefusal``). Anything else is logged as before and is a crash: 1. The loop's
-    ``finally`` (``_end_robot_run``) runs either way."""
-    from maxim.exceptions import LeaderRefusal
+    (``exceptions.RUN_REFUSALS``: a leader or an offline refusal, or a model config that cannot be applied, #1601,
+    which ``_main_guarded`` renders as the exit-2 config refusal). Anything else is logged as before and is a
+    crash: 1. The loop's ``finally`` (``_end_robot_run``) runs either way.
+
+    A robot configuration the operator must fix (#1806 PR 0) is rendered here, message and ``fix_hint``, and exits 2
+    as ``UserProfilesInvalid`` does in ``_main_guarded``: a broken ``robots.yaml`` (``RobotsConfigError``) or a bad
+    configuration value such as ``MAXIM_ROBOT_TIMEOUT`` (``InvalidConfigError``), both raised out of the runtime's
+    ``Maxim(...)``. It is handled here, not in ``_main_guarded``, so only a run's ``InvalidConfigError`` changes
+    meaning (exit 2, not a crash), not one raised anywhere else in the CLI. A refused connect to a robots.yaml entry
+    that pins ``hardware_id:`` (``DeviceConnectRefused``, #1806 PR 1b, D13') exits 2 the same way, whether ``Maxim(...)``
+    raised it or a mid-run reconnect ended the run on the robot's identity. A pinned connect whose SDK is missing raises
+    ``DeviceConfigRefused`` (chained to the ``OptionalDependencyError``), so it exits 2 here too."""
+    from maxim.exceptions import RUN_REFUSALS, DeviceConnectRefused, InvalidConfigError, RobotsConfigError
     from maxim.models.language.types import BackendError
     from maxim.utils.response_output import SpeechOutputUnavailable
 
-    if isinstance(error, (BackendError, LeaderRefusal, SpeechOutputUnavailable)):
+    if isinstance(error, (BackendError, *RUN_REFUSALS, SpeechOutputUnavailable)):
         raise error
+    # Exactly these two, not InvalidConfigError subclasses (InvalidAgentIdError, AgentConfigContradiction): those
+    # keep their pre-#1806 exit 1 and logged traceback (review E3).
+    if isinstance(error, (RobotsConfigError, DeviceConnectRefused)) or type(error) is InvalidConfigError:
+        from maxim.utils.logging import user_warn
+
+        logger.debug("robot run configuration refused", exc_info=error)
+        fix = getattr(error, "fix_hint", "")
+        user_warn(
+            f"{type(error).__name__}: {error}" + (f"\n    → {fix}" if fix else ""),
+            source="config",
+            event="run_config_invalid",
+        )
+        return 2
     log_exception(logger, error, verbosity=verbosity, message="❌ Maxim stopped")
     return 1
 
@@ -1298,7 +1439,7 @@ def _validate_sim_only_flags(args: Any) -> None:
 
 def _sim_value_kind(value: str) -> str:
     """What a ``--sim`` value selects: ``"yaml"`` (a scenario or campaign file), the legacy aliases ``"agent"``,
-    ``"research"`` and ``"benchmark"``, ``"interactive"`` (the REPL; ``--sim`` with no value), else ``"goal"`` (a goal
+    ``"research"`` and ``"benchmark"``, ``"interactive"`` (an interactive generative sim; ``--sim`` with no value), else ``"goal"`` (a goal
     string for the generative campaign). The goal-string dispatch and ``--sim-script`` decide by it; a few older
     sites (``_declare_run_mode``, the benchmark and REPL checks) still compare the value inline."""
     value = value.strip()
@@ -1420,7 +1561,7 @@ def _early_leader_boot() -> int | None:
     that answers without auth) returns 2 with the reason, the role's source and
     the fix (2026-10-14: it used to warn and serve without auth).
     """
-    from maxim.exceptions import LeaderRefusal
+    from maxim.exceptions import SECURITY_REFUSALS, LeaderRefusal
 
     detected_role = None
     try:
@@ -1445,6 +1586,8 @@ def _early_leader_boot() -> int | None:
         )
         logging.getLogger(__name__).error("leader boot refused: %s", _e)
         return 2
+    except SECURITY_REFUSALS:
+        raise  # an offline refusal (a refused bind or probe): cli.main says why and exits 2, not "port conflict" (#1315)
     except Exception as _e:
         # Only surface to operators when role resolved to leader. Solo users
         # should never see leader-boot noise.
@@ -1469,9 +1612,10 @@ def _early_leader_boot() -> int | None:
 def _start_server_llm(logger: logging.Logger) -> str | None:
     """Server mode's LLM: ``None`` once it is ready, else why it is not (#1338: never "ready" when it is not).
 
-    A ``LeaderRefusal`` propagates: a security refusal is not "run without the LLM".
+    A refusal (``RUN_REFUSALS``: a leader or offline refusal, or an llm.json the build cannot apply, #1601) propagates:
+    neither is "run without the LLM".
     """
-    from maxim.exceptions import SECURITY_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS
 
     try:
         from maxim.runtime.lane_backends import build_primary_router
@@ -1482,7 +1626,7 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
         _srv_router.warmup()
         if not _srv_router.wait_ready(timeout=180.0):
             return "the LLM did not become ready within 180s"
-    except SECURITY_REFUSALS:
+    except RUN_REFUSALS:
         raise
     except Exception as _srv_err:
         logger.error("LLM server init failed: %s", _srv_err)
@@ -1512,15 +1656,16 @@ def _report_server_not_ready(logger: logging.Logger, reason: str) -> int | None:
 def _run_server_mode(logger: logging.Logger) -> int:
     """``--mode server``: the LLM server + proxy, no agent loop, until Ctrl+C. An LLM that never becomes ready is
     reported NOT READY: the process stays up behind a LeaderProxy, and exits 1 without one (#1338)."""
-    from maxim.exceptions import SECURITY_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS
 
     print("Maxim — server mode")
     try:
         try:
             _not_ready = _start_server_llm(logger)
-        except SECURITY_REFUSALS as _refusal:
+        except RUN_REFUSALS as _refusal:
             # A server mode that kept going would leave the proxy forwarding to what it refused.
-            print(f"\n  ✗ Refusing to serve: {_refusal}\n", file=sys.stderr)
+            _fix = getattr(_refusal, "fix_hint", None)
+            print(f"\n  ✗ Refusing to serve: {_refusal}\n" + (f"    → {_fix}\n" if _fix else ""), file=sys.stderr)
             logger.error("server mode refused: %s", _refusal)
             return 2
         if _not_ready is not None:
@@ -1679,6 +1824,8 @@ def _curate_router_factory(profile: str, built: list[Any]) -> Callable[[], Any |
     (#1657), so the curation model is not still resident while the sim loads its own. It waits for the warmed router
     like foundry does; one that is not ready in time is not handed to the runners (template fallback)."""
 
+    from maxim.exceptions import RUN_REFUSALS
+
     def build() -> Any | None:
         router = None
         try:
@@ -1690,6 +1837,8 @@ def _curate_router_factory(profile: str, built: list[Any]) -> Callable[[], Any |
             if not router.wait_ready(timeout=_LOCAL_ROUTER_READY_TIMEOUT_S):
                 print("  WARNING: LLM failed to load — curation will use template fallback.")
                 return None
+        except RUN_REFUSALS:
+            raise  # an offline refusal is not a template fallback (#1315 item 10b)
         except Exception as _llm_err:
             logging.getLogger("maxim").debug("LLM init for curation failed: %s", _llm_err)
         return router
@@ -1701,6 +1850,8 @@ def _auto_curate_before_sim(args: Any, _sim_entity_ref: str | None) -> None:
     """E3: pre-sim auto-curation (``--auto-curate``). Moved out of ``_main_impl`` (rule T) by #1396, which routes its
     ``--llm`` router through :func:`_cli_local_router`, so a missing model is asked about before warmup, and builds
     it only once ``auto_curate`` finds a gap (:func:`_curate_router_factory`)."""
+    from maxim.exceptions import RUN_REFUSALS
+
     _auto_curate = bool(getattr(args, "auto_curate", False))
     _no_curate = bool(getattr(args, "no_curate", False))
     if _auto_curate and not _no_curate and _sim_entity_ref:
@@ -1750,6 +1901,8 @@ def _auto_curate_before_sim(args: Any, _sim_entity_ref: str | None) -> None:
                 print("  Coverage OK — no curation needed")
             else:
                 print(f"  Generated {_curate_report.total_generated} candidates, none promoted (below score threshold)")
+        except RUN_REFUSALS:
+            raise  # the run refuses, exit 2 (cli.main), not "Auto-curation failed" (#1315 item 10b)
         except Exception as _cur_err:
             logging.getLogger("maxim").warning("Auto-curation failed: %s", _cur_err)
             print(f"  WARNING: Auto-curation failed ({_cur_err})", file=sys.stderr)
@@ -1767,6 +1920,8 @@ def _handle_foundry(args: Any, _foundry_theme: str) -> int:
     # Build a lightweight LLM router for generation when --llm is set.
     # The foundry dispatches before the full agent stack, so it creates
     # its own router from the profile name (same pattern as ExecAgent).
+    from maxim.exceptions import RUN_REFUSALS
+
     _foundry_llm = None
     _foundry_profile = str(getattr(args, "language_model", "") or "").strip()
     if _foundry_profile:
@@ -1781,6 +1936,8 @@ def _handle_foundry(args: Any, _foundry_theme: str) -> int:
                     _foundry_llm = None
                 else:
                     print(f"  LLM ready: {_foundry_profile}")
+        except RUN_REFUSALS:
+            raise  # the foundry refuses, exit 2 (cli.main), never a template run that reports success (#1315 item 10b)
         except Exception as e:
             print(f"  WARNING: LLM init failed ({e}) — using template fallback.")
 
@@ -1804,6 +1961,10 @@ def _handle_foundry(args: Any, _foundry_theme: str) -> int:
     return 0
 
 
+# The CLI agent's id: its AgentConfig's and the loop seam's identity= (#1227), one source.
+_CLI_AGENT_ID = "cli_agent"
+
+
 def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref: str | None) -> Any:
     """The CLI agent's ``AgentConfig`` (moved out of ``_main_impl``, #1315 item 3), carrying its tool policy:
     ``runtime/tool_policy.py::cli_tool_policy``, the operator's own agent, gated at dispatch by the run mode and
@@ -1812,7 +1973,7 @@ def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref:
     from maxim.runtime.tool_policy import cli_tool_policy
 
     return AgentConfig(
-        agent_id="cli_agent",
+        agent_id=_CLI_AGENT_ID,
         role="pc",
         persistence_dir=mem_dir,
         with_bio_stack=True,
@@ -1895,6 +2056,109 @@ def _cleanup_sim_sandbox(args: Any) -> None:
             print(f"  Sandbox cleaned up: {sim_tmpdir}")
         except Exception as e:
             print(f"  Warning: failed to clean sandbox: {e}")
+
+
+def _run_cli_agentic_loop(
+    args: Any,
+    *,
+    agent: Any,
+    environment: Any,
+    state: Any,
+    memory: Any,
+    decision_engine: Any,
+    executor: Any,
+    autonomy_controller: Any,
+    llm_worker: Any,
+    hippocampus: Any,
+    memory_hub: Any,
+    pain_bus: Any,
+    nac: Any,
+    bio_enrichment_pipeline: Any,
+    thought_gate: Any,
+    evaluators: Any,
+    max_steps: int,
+    run_id: str,
+    embodiment_ref: Any,
+) -> int:
+    """The CLI agent's loop, through ``bootstrap.run_loop_stack`` (#1840), then a ``--sim`` scenario's verdict; returns
+    the exit code. Moved out of ``_main_impl`` (rule T), which builds every component; this states the full stack, the
+    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends."""
+    from maxim.runtime.bootstrap import run_loop_stack
+
+    # Check for simulation mode — wire percept_source and action_sink
+    sim_source = getattr(args, "_sim_source", None)
+    sim_sink = getattr(args, "_sim_sink", None)
+
+    # In sim mode, reuse the bio-stack's PainBus for headless
+    # pain routing.  Pre-F2 this built a SECOND PainBus on
+    # the same hippocampus/nac — review fix (Arch #1) caught
+    # the double-subscription.  The bio-stack already has
+    # hippocampus + nac subscribers wired.
+    if sim_source is not None:
+        _reuse_bio_pain_bus_for_sim(args, pain_bus=pain_bus, hippocampus=hippocampus, nac=nac)
+
+    try:
+        run_loop_stack(
+            identity=_CLI_AGENT_ID,  # #1227: the CLI agent's id, bound on this (the main) thread
+            agent=agent,
+            environment=environment,
+            state=state,
+            memory=memory,
+            decision_engine=decision_engine,
+            executor=executor,
+            autonomy_controller=autonomy_controller,
+            llm_worker=llm_worker,
+            hippocampus=hippocampus,
+            memory_hub=memory_hub,
+            pain_bus=getattr(args, "_sim_pain_bus", None) or pain_bus,
+            bio_enrichment_pipeline=bio_enrichment_pipeline,
+            thought_gate=thought_gate,
+            default_network=None,  # the CLI agent has no reactive behaviours
+            imagination_trigger=None,
+            evaluators=evaluators,
+            protocol_registry=None,
+            sim_adapter=None,
+            aut_mode="llm-primary",
+            substrate_telemetry=None,
+            substrate_policy=None,
+            substrate_action_gate=None,
+            percept_source=sim_source,
+            action_sink=sim_sink,
+            response_policy=None,  # a scripted scenario has no response policy: it answers no prompt
+            state_home=getattr(args, "_sim_tmpdir", None),  # a --sim run's state goes with its sandbox
+            consolidation=None,  # the loop's default session-end
+            # _cli_agentic_llm_worker sets the coach and embodiment on the worker exactly when --embodiment is given
+            # (and the run is not a --sim): both stated here from the same embodiment_ref. Without it the statement is
+            # "no coach", a real check; with it the coach object is the one that helper built, so only that case reads
+            # it back from the worker.
+            acting_coach=llm_worker.acting_coach if llm_worker is not None and embodiment_ref is not None else None,
+            is_embodied=llm_worker is not None and embodiment_ref is not None,
+            max_steps=max_steps,
+            run_id=run_id,
+            stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
+        )
+    finally:
+        if llm_worker:
+            llm_worker.stop()
+
+    # If simulation mode, validate expectations and report
+    if sim_source is not None and sim_sink is not None:
+        passed = _report_scenario_validation(
+            args, sim_source, sim_sink, nac=nac, memory_hub=memory_hub, executor=executor
+        )
+
+        # Save sim log and disable logging
+        from maxim.simulation.sim_logger import disable_sim_logging
+
+        saved_log = disable_sim_logging()
+        if saved_log:
+            print(f"  Simulation log saved: {saved_log}")
+
+        _cleanup_sim_sandbox(args)  # Clean up simulation sandbox (but preserve the log)
+
+        return 0 if passed else 1
+
+    return 0
 
 
 def _main_impl(argv: Sequence[str] | None = None) -> int:
@@ -2083,11 +2347,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     if clear_memory is not None:
         return _handle_clear_memory(clear_memory, args, raw_argv)
 
-    # Every run mode below reads profiles.yml, many through fallbacks that would hide a broken file: refuse it HERE
-    # (#1315 step 0a; owner decision 2026-10-30). The repair commands (doctor, config, model, ...) dispatch above.
-    from maxim.models.language.config import require_valid_user_profiles
-
-    require_valid_user_profiles()
+    _require_valid_model_config()  # profiles.yml + llm.json refuse HERE; the repair commands dispatched above
 
     # ── Asset Foundry dispatch ──────────────────────────────────────────
     _foundry_theme = getattr(args, "foundry", None)
@@ -2165,8 +2425,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         if getattr(args, "write_paper", False):
             _write_benchmark_paper(runner, report, report_dir)
 
-        all_passed = all(mr.passed for mr in report.results.values())
-        sys.exit(0 if all_passed else 1)
+        sys.exit(report.exit_code())  # 2 refused (V26), 0 all passed, 1 otherwise
 
     _validate_sim_only_flags(args)
     sim_path = getattr(args, "sim", None)
@@ -2431,8 +2690,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 _write_benchmark_paper(runner, report, report_dir)
 
             # Exit with 0 if all models passed, 1 if any failed
-            all_passed = all(mr.passed for mr in report.results.values())
-            sys.exit(0 if all_passed else 1)
+            sys.exit(report.exit_code())
 
         # Check for research mode (legacy alias — deprecated, use --research flag)
         _sim_research = _is_legacy_research
@@ -2539,10 +2797,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
             # (all_results / any_failed removed — unused; batch scenario
             # result aggregation is handled by ScenarioRunner directly)
 
-            from maxim.simulation.sim_logger import (
-                enable_sim_logging,
-                disable_sim_logging,
-            )
+            from maxim.simulation.sim_logger import enable_sim_logging
 
             sim_log_path = str(sim_workspace / f"sim_log_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
             enable_sim_logging(log_path=sim_log_path, debug=_sim_debug)
@@ -2560,7 +2815,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
                 args._sim_source = source
                 args._sim_sink = sink
-                args._sim_scenario_file = scenario_file
                 args._sim_tmpdir = sim_tmpdir
                 break  # Process one scenario, let the main loop handle it
 
@@ -2597,28 +2851,10 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         sys.exit(0 if diff.ok else 1)
 
     # If no meaningful action was specified, show quick-start guidance
-    _has_sim = sim_path is not None
-    _has_mode_override = _explicit_mode_flag(raw_argv)
-    _has_robot = getattr(args, "robot_name", "reachy_mini") != "reachy_mini" or "--robot" in (raw_argv or [])
-    _is_leader = os.environ.get("MAXIM_ROLE", "").strip().lower() == "leader"
-    _has_llm = os.environ.get("MAXIM_LLM_ENABLED", "").strip() == "1"
-    # --llm / --language-model on the command line is a meaningful action
-    # by itself ("start maxim with this model loaded"). Previously this
-    # flag set args.language_model but the quick-start gate only checked
-    # the MAXIM_LLM_ENABLED env var, so `maxim --llm qwen2.5-14b` silently
-    # exited with the quick-start banner instead of entering the main loop.
-    _has_llm_cli = bool(str(getattr(args, "language_model", "") or "").strip())
-    _has_action = _has_sim or _has_mode_override or _has_robot or _has_llm_cli
-
-    if not (_has_action or _is_leader or _has_llm):
+    _route = _quick_start_route(args, raw_argv, sim_path=sim_path)
+    if _route == "menu":
         return _bare_maxim_menu()
-
-    # Leader/LLM-enabled without explicit action → server mode.
-    # Start the LLM server for peer inference, then block idle.
-    # The LeaderProxy (started earlier) handles peer commands.
-    # This avoids entering the agentic/exploration loop, which would
-    # burn GPU on agent inference cycles with no user interaction.
-    if not _has_action and (_is_leader or _has_llm):
+    if _route == "server":
         args.mode = "server"
 
     build_home(args.home_dir)
@@ -2636,8 +2872,8 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
             epochs_value = _normalize_epoch_value(getattr(args, "epochs", 0))
             epochs_label = "unlimited" if epochs_value <= 0 else str(epochs_value)
             logger.info(
-                "Starting Maxim (robot_name=%s, home_dir=%s, timeout=%.1fs, epochs=%s, mode=%s, log=%s)",
-                args.robot_name,
+                "Starting Maxim (robot=%s, home_dir=%s, timeout=%.1fs, epochs=%s, mode=%s, log=%s)",
+                _robot_name_for_log(args),
                 args.home_dir,
                 float(args.timeout),
                 epochs_label,
@@ -2666,7 +2902,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     build_state,
                     build_tool_registry,
                 )
-                from maxim.runtime.agent_loop import run_agentic_loop
                 from maxim.utils.structured_logging import configure_agentic_verbosity
 
                 # Agentic console output is ON by default (unless --no-agentic-console).
@@ -2905,90 +3140,35 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                         if llm_worker:
                             llm_worker.stop()
 
-                # Check for simulation mode — wire percept_source and action_sink
-                sim_source = getattr(args, "_sim_source", None)
-                sim_sink = getattr(args, "_sim_sink", None)
-
-                # In sim mode, reuse the bio-stack's PainBus for headless
-                # pain routing.  Pre-F2 this built a SECOND PainBus on
-                # the same hippocampus/nac — review fix (Arch #1) caught
-                # the double-subscription.  The bio-stack already has
-                # hippocampus + nac subscribers wired.
-                if sim_source is not None:
-                    _reuse_bio_pain_bus_for_sim(
-                        args, pain_bus=_cli_pain_bus, hippocampus=_cli_hippocampus, nac=_cli_nac
-                    )
-
-                try:
-                    run_agentic_loop(
-                        agentic_agent,
-                        env,
-                        state,
-                        memory,
-                        decision_engine,
-                        executor,
-                        autonomy_controller=autonomy_controller,
-                        llm_worker=llm_worker,
-                        hippocampus=_cli_hippocampus,
-                        memory_hub=_cli_memory_hub,
-                        evaluators=evaluators,
-                        max_steps=epochs_value,
-                        run_id=run_id,
-                        percept_source=sim_source,
-                        response_policy=None,  # a scripted scenario has no response policy: it answers no prompt
-                        action_sink=sim_sink,
-                        pain_bus=getattr(args, "_sim_pain_bus", None) or _cli_pain_bus,
-                        bio_enrichment_pipeline=_cli_bio_enrichment,
-                        thought_gate=_cli_thought_gate,
-                        stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
-                        state_home=getattr(args, "_sim_tmpdir", None),  # a --sim run's state goes with its sandbox
-                    )
-                finally:
-                    if llm_worker:
-                        llm_worker.stop()
-
-                # If simulation mode, validate expectations and report
-                if sim_source is not None and sim_sink is not None:
-                    scenario_file = getattr(args, "_sim_scenario_file", None)
-                    passed = _report_scenario_validation(
-                        args, sim_source, sim_sink, nac=_cli_nac, memory_hub=_cli_memory_hub, executor=executor
-                    )
-
-                    # Save sim log and disable logging
-                    saved_log = disable_sim_logging()
-                    if saved_log:
-                        print(f"  Simulation log saved: {saved_log}")
-
-                    _cleanup_sim_sandbox(args)  # Clean up simulation sandbox (but preserve the log)
-
-                    return 0 if passed else 1
-
-                return 0
+                # The loop, through the one sanctioned caller (bootstrap.run_loop_stack, #1840), then a --sim
+                # scenario's verdict: moved out of _main_impl (rule T).
+                return _run_cli_agentic_loop(
+                    args,
+                    agent=agentic_agent,
+                    environment=env,
+                    state=state,
+                    memory=memory,
+                    decision_engine=decision_engine,
+                    executor=executor,
+                    autonomy_controller=autonomy_controller,
+                    llm_worker=llm_worker,
+                    hippocampus=_cli_hippocampus,
+                    memory_hub=_cli_memory_hub,
+                    pain_bus=_cli_pain_bus,
+                    nac=_cli_nac,
+                    bio_enrichment_pipeline=_cli_bio_enrichment,
+                    thought_gate=_cli_thought_gate,
+                    evaluators=evaluators,
+                    max_steps=epochs_value,
+                    run_id=run_id,
+                    embodiment_ref=_embodiment_ref,
+                )
 
             # ── Server mode: LLM server + proxy, no agent loop ──────────
             if mode == "server":
                 return _run_server_mode(logger)
 
-            from maxim.embodied_runtime.selfy import Maxim
-
-            audio_enabled = bool(getattr(args, "audio", True))
-            if mode == "sleep":
-                audio_enabled = True
-
-            maxim = Maxim(
-                robot_name=args.robot_name,
-                home_dir=args.home_dir,
-                timeout=args.timeout,
-                epochs=epochs_value,
-                verbosity=args.verbosity,
-                mode=mode,
-                audio=audio_enabled,
-                audio_len=float(getattr(args, "audio_len", 5.0) or 5.0),
-                interactive=bool(getattr(args, "interactive", True)),
-                operational_mode=getattr(args, "operational_mode", None),
-                tts=bool(getattr(args, "tts", False)),
-                tts_model=getattr(args, "tts_model", None),
-            )
+            maxim = _build_robot_runtime(args, mode=mode, epochs=epochs_value)
 
             if mode == "sleep":
                 logger.info("Maxim sleeping (audio-only).")
@@ -3087,6 +3267,7 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
         return 2
     except Exception as e:
         from maxim.exceptions import (
+            CONFIG_REFUSALS,
             CampaignUnloadable,
             CliOptionsRefused,
             ConfigDirUnreadable,
@@ -3105,11 +3286,15 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
             logging.getLogger(__name__).debug("research campaign unloadable", exc_info=True)
             user_warn(f"{e}\n    → {e.fix_hint}", source="research", event="campaign_unloadable")
             return 2
-        if isinstance(e, UserProfilesInvalid):  # a malformed profiles.yml, refused at run start (#1315 step 0a)
+        if isinstance(e, CONFIG_REFUSALS):  # profiles.yml (#1315 step 0a) or llm.json routing (#1601), refused at start
             from maxim.utils.logging import user_warn
 
-            logging.getLogger(__name__).debug("user profiles invalid", exc_info=True)
-            user_warn(f"{type(e).__name__}: {e}\n    → {e.fix_hint}", source="config", event="user_profiles_invalid")
+            event = "user_profiles_invalid" if isinstance(e, UserProfilesInvalid) else "llm_routing_invalid"
+            logging.getLogger(__name__).debug("model config invalid", exc_info=True)
+            fix = getattr(
+                e, "fix_hint", "Run `maxim doctor` to check it."
+            )  # both classes define it; the tuple is untyped
+            user_warn(f"{type(e).__name__}: {e}\n    → {fix}", source="config", event=event)
             return 2
         if isinstance(e, LLMServerPortBusy):  # a port held by a server this process must not kill (#1344 PR 3a)
             from maxim.utils.logging import user_warn

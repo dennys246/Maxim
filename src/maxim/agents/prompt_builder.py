@@ -12,7 +12,6 @@ import logging
 import functools
 import re
 from datetime import datetime
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.autonomy import AutonomyLevel
@@ -30,10 +29,11 @@ from maxim.agents.prompt_budgeter import (
     _truncate_tool_guidance,
 )
 from maxim.utils.coding_guidelines import build_coding_context
-from maxim.memory.text import frame_external, whole_frames
+from maxim.utils.prompt_text import frame_external, whole_frames
 from maxim.utils.cloud_redaction import text_shape, tool_result_header
 from maxim.utils.content_safety import (
     INBOUND_WORDING,
+    frame_spans,
     frame_tool_output,
     framed_section,
     render_headed_section,
@@ -74,7 +74,19 @@ BIO_ENRICHMENT_HEADER = "=== What your experience tells you about this situation
 DELIBERATION_HEADER = "=== Your inner deliberation (private — not speech) ==="
 PRIOR_REASONING_HEADER = "=== Your prior reasoning ==="
 RELEVANT_MEMORIES_HEADER = "=== Relevant Memories ==="
+# The experience-derived sections (owner decision 2026-12-01): PRIVATE like the recalls (memory_contents), so each is
+# rendered by identity with its header apart from the body (cloud_redaction._SECTION_RULES matches these lines).
+CONCEPTS_HEADER = "=== Active Concepts ==="
+KNOWLEDGE_HEADER = "=== Semantic Knowledge ==="
+CAUSAL_HEADER = "=== Causal Predictions (learned from experience) ==="
+VALENCE_HEADER = "=== Learned Associations (from experience) ==="
+MOTOR_PROGRAMS_HEADER = "=== Available Motor Programs ==="
 INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
+# The current percept's words: what was heard (any speech, addressed or not) and what was typed or narrated. Private
+# like the Recent Speech history. An input the loop answers reaches the model as its request (``triggering_input``, or
+# a deliberation continuation's ``carried_request``), which is not a private section.
+HEARD_NOW_HEADER = "=== What you heard just now ==="
+INPUT_NOW_HEADER = "=== The input you just received ==="
 
 
 # Static block injected when sim mode is active. Extracted to a module
@@ -893,16 +905,23 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
 
 
 def build_observation_section(percept: Any) -> str:
-    """Build the current observation section."""
+    """Build the current observation section: what is seen. The percept's words are private sections of their own
+    (``heard_now_body``, ``input_now_body``), never this one, which no redaction rule matches."""
     lines = ["=== Current Observation ==="]
-    if percept.transcript_chunk:
-        lines.append(f'Heard: "{percept.transcript_chunk[:200]}"')
     if percept.detections:
         objects = [d.get("label", "?") for d in percept.detections[:5]]
         lines.append(f"Visible objects: {', '.join(objects)}")
-    if percept.cli_input:
-        lines.append(f'User input: "{percept.cli_input}"')
     return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def heard_now_body(percept: Any) -> str:
+    """The body of ``HEARD_NOW_HEADER``: the current percept's transcript (capped at 200 characters), or ''."""
+    return f'Heard: "{percept.transcript_chunk[:200]}"' if percept.transcript_chunk else ""
+
+
+def input_now_body(percept: Any) -> str:
+    """The body of ``INPUT_NOW_HEADER``: the current percept's typed input, or ''."""
+    return f'User input: "{percept.cli_input}"' if percept.cli_input else ""
 
 
 def build_instructions_section(request: LLMRequest) -> str:
@@ -1074,7 +1093,7 @@ def cost_energy_divergence(policy: Any, totals: dict[str, float]) -> str:
 def _whole_frames(text: str) -> str:
     """``text`` without any partial untrusted-content frame (Session R, rule 2): the loop stores enrichment text cut to
     a length (``[:500]``, ``[:200]``, ``[:800]``), and a cut through a recalled frame would show its body bare. The
-    label a dropped frame leaves goes too (``memory/text.py::whole_frames``, #1519)."""
+    label a dropped frame leaves goes too (``utils/prompt_text.py::whole_frames``, #1519)."""
     return whole_frames(text)
 
 
@@ -1088,10 +1107,19 @@ VOICE_REQUEST_LABEL = (
 )
 
 
+def _shown_request(request: Any) -> tuple[str, str]:
+    """The request a prompt shows and its source: the triggering input, else a deliberation continuation's carried
+    request (cycle 1's input), else nothing."""
+    if getattr(request, "triggering_input", ""):
+        return request.triggering_input, str(getattr(request, "triggering_input_source", "") or "")
+    return str(getattr(request, "carried_request", "") or ""), str(getattr(request, "carried_request_source", "") or "")
+
+
 def _request_source_label(request: Any) -> str:
     """The label above the user's request, from the source the loop recorded with it (``triggering_input_source``,
-    never the text): a voice request is labelled, a typed one is not."""
-    source = str(getattr(request, "triggering_input_source", "") or "").strip().lower()
+    or a continuation's ``carried_request_source``; never the text): a voice request is labelled, a typed one is
+    not."""
+    source = _shown_request(request)[1].strip().lower()
     return VOICE_REQUEST_LABEL if source == "voice" else ""
 
 
@@ -1178,8 +1206,9 @@ class PromptBuilder:
 
         # Check for pending user input
         user_question = ""
-        if request.triggering_input:
-            user_question = request.triggering_input
+        shown = _shown_request(request)[0]
+        if shown:
+            user_question = shown
         elif context.cli_inputs:
             latest_input = context.cli_inputs[-1] if context.cli_inputs else None
             if latest_input and ("maxim" in latest_input.lower() or "reachy" in latest_input.lower()):
@@ -1325,7 +1354,7 @@ class PromptBuilder:
         self._add_mandatory_sections(budgeter, request, question_text)
         self._add_critical_sections(budgeter, request, question_text, date_str, time_str, effective_cwd, is_rt)
         self._add_pfc_preamble_section(budgeter, request)
-        self._add_acting_coach_section(budgeter, request)
+        self._add_acting_coach_section(budgeter, request, counter=self._token_counter)
         self._add_entity_context_section(budgeter, request)
         self._add_cluster_bias_annotation_section(budgeter, request)
         self._add_grayscale_tools_section(budgeter, request)
@@ -1345,7 +1374,9 @@ class PromptBuilder:
         budgeter.add("held_inputs", _deferred_section(request), SectionPriority.CRITICAL, source="data", header=None)
         self._add_deliberation_transcript_section(budgeter, request.context, response_reserve)
         self._add_working_memory_section(budgeter, request.context)
-        self._add_memory_sections(budgeter, request.context, tools=set(request.available_tools))
+        self._add_memory_sections(
+            budgeter, request.context, tools=set(request.available_tools), counter=self._token_counter
+        )
 
         # Segment into a byte-stable cacheable prefix (class-(a)/(c) sections,
         # tagged cacheable=True at their add sites) + a dynamic remainder. The
@@ -1654,24 +1685,24 @@ class PromptBuilder:
     def _add_acting_coach_section(
         budgeter: PromptBudgeter,
         request: LLMRequest,
+        *,
+        counter: Any,
     ) -> None:
         """Acting Coach: meta-prompt for affordance exploration (B3).
 
-        Composes the acting coach section from config + bio-system signals
-        already present on the request context (causal_context, body_state,
-        motor_programs). Each bio-system layer annotates the base exploration
-        directive — none suppresses it.
+        Composes the acting coach section from config + body_state, then adds its
+        experience-derived layers (NAc annotations, cerebellum predictions) as their
+        own PRIVATE sections (owner decision 2026-12-01). None suppresses the base
+        exploration directive.
         """
         if request.acting_coach is None:
             return
-        from maxim.prompts.acting_coach import compose_acting_coach_section
+        from maxim.prompts.acting_coach import compose_acting_coach_section, compose_experience_sections
 
         coach_text = compose_acting_coach_section(
             request.acting_coach,
             available_tools=request.available_tools,
-            causal_context=request.context.causal_context,
             body_state=request.context.body_state,
-            motor_programs=request.context.motor_programs,
         )
         if coach_text:
             budgeter.add(
@@ -1680,6 +1711,22 @@ class PromptBuilder:
                 SectionPriority.CRITICAL,
                 source="data",
                 header=None,
+            )
+        for name, header, body in compose_experience_sections(
+            request.acting_coach,
+            available_tools=request.available_tools,
+            causal_context=request.context.causal_context,
+            motor_programs=request.context.motor_programs,
+        ):  # PRIVATE sections (memory_contents), rendered by identity; whole entries cut from the tail
+            budgeter.add(
+                name,
+                body,
+                SectionPriority.CRITICAL,
+                truncatable=True,
+                min_tokens=30,
+                truncate_fn=lambda c, max_tok: _truncate_whole_entries(c, max_tok, counter),
+                source="data",
+                header=header,
             )
 
     @staticmethod
@@ -1938,8 +1985,8 @@ class PromptBuilder:
             if coding_context:
                 budgeter.add("coding_guidelines", coding_context, SectionPriority.IMPORTANT, source="builder")
 
-        # Foundational (Constitution/AGENTS, session-cached) and the mode's
-        # static context_prompt are session-stable → cacheable prefix.
+        # Foundational (the packaged Constitution's Runtime Preamble only, D32; never a workspace file, #1752) and
+        # the mode's static context_prompt are session-stable → cacheable prefix.
         budgeter.add(
             "foundational",
             _load_foundational_context(),
@@ -1966,9 +2013,16 @@ class PromptBuilder:
         context = request.context
 
         if context.current_percept:
-            obs_text = build_observation_section(context.current_percept)
+            percept = context.current_percept
+            obs_text = build_observation_section(percept)
             if obs_text:
                 budgeter.add("observation", obs_text, SectionPriority.IMPORTANT, source="data", header=None)
+            budgeter.add(
+                "heard_now", heard_now_body(percept), SectionPriority.IMPORTANT, source="data", header=HEARD_NOW_HEADER
+            )
+            budgeter.add(
+                "input_now", input_now_body(percept), SectionPriority.IMPORTANT, source="data", header=INPUT_NOW_HEADER
+            )
 
         if context.detected_speech:
             speech_lines = [f'- "{speech[:100]}"' for speech in context.detected_speech[-3:]]
@@ -2154,6 +2208,7 @@ class PromptBuilder:
         context: Any,
         *,
         tools: set[str],
+        counter: Any,
     ) -> None:
         """Episodic recalls, ATL concepts, semantic knowledge, causal predictions, motor programs, statistics.
         Dormant since 2026-10-06 (memory sections unfed; see MemoryAgent._run_parallel_memory_queries, #845).
@@ -2161,23 +2216,35 @@ class PromptBuilder:
         cannot reopen the stored-injection channel (#1519, #1516 F15)."""
         PromptBuilder._add_relevant_memories_section(budgeter, context)
         important, critical = SectionPriority.IMPORTANT, SectionPriority.CRITICAL
-        for name, items, render, priority, min_tok, cut in (
-            ("concept_context", context.concept_context, _render_concepts, important, 30, _lines_cut(15)),
-            ("knowledge_context", context.knowledge_context, _render_knowledge, important, 30, _lines_cut(15)),
-            ("causal_context", context.causal_context, _render_causal, critical, 30, _lines_cut(15)),
-            ("valence_context", context.valence_context, _render_valence, critical, 30, _lines_cut(15)),
-            ("motor_programs", context.motor_programs, _render_motor_programs, important, 30, _truncate_motor_programs),
+        for name, header, items, render, priority in (
+            ("concept_context", CONCEPTS_HEADER, context.concept_context, _render_concepts, important),
+            (
+                "knowledge_context",
+                KNOWLEDGE_HEADER,
+                context.knowledge_context,
+                _render_knowledge,
+                important,
+            ),
+            ("causal_context", CAUSAL_HEADER, context.causal_context, _render_causal, critical),
+            ("valence_context", VALENCE_HEADER, context.valence_context, _render_valence, critical),
+            (
+                "motor_programs",
+                MOTOR_PROGRAMS_HEADER,
+                context.motor_programs,
+                _render_motor_programs,
+                important,
+            ),
         ):
-            if items:  # each renders its own ``=== X ===`` line in its body: none is a private section (#1739)
+            if items:  # PRIVATE sections (memory_contents), rendered by identity: the header apart from the body
                 budgeter.add(
                     name,
                     render(items),
                     priority,
                     truncatable=True,
-                    min_tokens=min_tok,
-                    truncate_fn=cut,
+                    min_tokens=30,
+                    truncate_fn=lambda c, max_tok: _truncate_whole_entries(c, max_tok, counter),
                     source="data",
-                    header=None,
+                    header=header,
                 )
 
         if context.statistical_context and context.active_pattern_count > 0:
@@ -2433,10 +2500,6 @@ Your response (use tool_name "respond"):"""
 # (#1519, #1516 F15): the numbers and labels beside it are the agent's own.
 
 
-def _lines_cut(per_line: int) -> Callable[[str, int], str]:
-    return lambda c, m: "\n".join(c.split("\n")[: max(2, m // per_line)])
-
-
 def _render_relevant_memories(memories: list[Any]) -> str:
     """The recalled memories, as the section body: the header (``RELEVANT_MEMORIES_HEADER``) is passed apart."""
     lines: list[str] = []
@@ -2471,7 +2534,7 @@ def _render_relations(entry: dict[str, Any], label: str) -> list[str]:
 
 
 def _render_concepts(concepts: list[Any]) -> str:
-    lines = ["=== Active Concepts ==="]
+    lines: list[str] = []  # the body; CONCEPTS_HEADER is passed apart
     for concept in concepts[:5]:
         name = frame_external("recalled_concept", str(concept.get("name", "?")))
         category = concept.get("category", "?")
@@ -2483,7 +2546,7 @@ def _render_concepts(concepts: list[Any]) -> str:
 
 
 def _render_knowledge(entries: list[Any]) -> str:
-    lines = ["=== Semantic Knowledge ==="]
+    lines: list[str] = []  # the body; KNOWLEDGE_HEADER is passed apart
     for entry in entries[:5]:
         text = frame_external("recalled_knowledge", f"{entry.get('concept_name', '?')}: {entry.get('definition', '')}")
         lines.append(f"- {text} ({entry.get('source_layer', '?')}, confidence={entry.get('confidence', 0):.2f})")
@@ -2492,7 +2555,7 @@ def _render_knowledge(entries: list[Any]) -> str:
 
 
 def _render_causal(predictions: list[Any]) -> str:
-    lines = ["=== Causal Predictions (learned from experience) ==="]
+    lines: list[str] = []  # the body; CAUSAL_HEADER is passed apart
     for pred in predictions[:5]:
         valence = pred.get("valence", "neutral")
         conf = pred.get("confidence", 0)
@@ -2503,7 +2566,7 @@ def _render_causal(predictions: list[Any]) -> str:
 
 
 def _render_valence(entries: list[Any]) -> str:
-    lines = ["=== Learned Associations (from experience) ==="]
+    lines: list[str] = []  # the body; VALENCE_HEADER is passed apart
     for entry in entries[:5]:
         valence = entry.get("valence", 0.0)
         if valence < -0.1:
@@ -2520,7 +2583,7 @@ def _render_valence(entries: list[Any]) -> str:
 
 
 def _render_motor_programs(programs: list[Any]) -> str:
-    lines = ["=== Available Motor Programs ==="]
+    lines: list[str] = []  # the body; MOTOR_PROGRAMS_HEADER is passed apart
     for prog in programs[:8]:
         conf = prog.get("confidence", 0)
         rate = prog.get("success_rate", 0)
@@ -2536,20 +2599,24 @@ def _render_motor_programs(programs: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def _truncate_motor_programs(content: str, max_tok: int) -> str:
-    """Drop full motor program entries (name + steps + risks) from the tail. Slicing by line count left partial
-    entries (e.g. a Steps line with no name), because each entry spans several lines. Pure function: uses the
-    conservative ~4-chars-per-token estimate (same as the deliberation-transcript truncator), since there is no
-    token counter in scope. A cut through a frame is dropped by the budgeter (rule 2)."""
+def _truncate_whole_entries(content: str, max_tok: int, counter: Any) -> str:
+    """Drop whole entries from the tail until the body fits ``max_tok`` by the budgeter's own ``counter`` (a guessed
+    chars-per-token rate over-runs a conservative counter, and the budgeter then drops the whole section). An entry starts
+    at a ``- `` line outside every untrusted-content frame (``content_safety.frame_spans``), so a cut never lands inside
+    a framed entry and leaves a stub (``- ``, a label with no value); stored text that itself starts a line with
+    ``- `` is not an entry start. Returns ``""`` when no entry fits, so the budgeter drops the section rather than
+    rendering its header over nothing."""
     lines = content.split("\n")
-    target_chars = max_tok * 4
-    while len("\n".join(lines)) > target_chars:
-        cut = None
-        for i in range(len(lines) - 1, 0, -1):
-            if lines[i].startswith("- "):
-                cut = i
-                break
-        if cut is None:
-            break  # only header left, can't drop more
-        lines = lines[:cut]
-    return "\n".join(lines)
+    spans = frame_spans(content)[0]
+    starts, offset = [], 0
+    for i, line in enumerate(lines):
+        if line.startswith("- ") and not any(a < offset < b for a, b in spans):
+            starts.append(i)
+        offset += len(line) + 1
+    if not starts:
+        return content if counter.count_tokens(content) <= max_tok else ""
+    prefix = lines[: starts[0]]
+    entries = [lines[a:b] for a, b in zip(starts, [*starts[1:], len(lines)])]
+    while entries and counter.count_tokens("\n".join(prefix + [ln for e in entries for ln in e])) > max_tok:
+        entries.pop()
+    return "\n".join(prefix + [ln for e in entries for ln in e]) if entries else ""

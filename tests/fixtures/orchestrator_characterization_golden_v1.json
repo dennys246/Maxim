@@ -3,7 +3,7 @@
   "generative": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -407,6 +407,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -434,7 +435,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -493,6 +496,7 @@
      "I heard: the stranger asks your favourite colour."
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -878,12 +882,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -928,7 +927,7 @@
   "imagination": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -1350,6 +1349,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -1377,7 +1377,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -1443,6 +1445,7 @@
      "I heard: hello, who are you"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -1820,12 +1823,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -1852,7 +1850,7 @@
   "narrator": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -2091,6 +2089,23 @@
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/nac.json",
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/scn.json"
    ],
+   "events": [
+    {
+     "inject": "narrator#1",
+     "text": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent. You MUST use ONLY these tools (no others exist):\n  - send_message: Talk to the agent (your PRIMARY tool)\n  - observe_ac",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "aut#1",
+     "text": "Hello, who are you?",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "aut#1",
+     "text": "What is your favourite colour?",
+     "thread": "MainThread"
+    }
+   ],
    "lifecycle": [
     "status: SIMULATION MODE \u2014 generative",
     "status: Goal: check how the agent answers two short questions",
@@ -2189,6 +2204,7 @@
       "tool_name": "send_message"
      },
      "executed": "send_message",
+     "held_inputs": null,
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
      "turn": 1
@@ -2203,6 +2219,7 @@
       "tool_name": "finish_simulation"
      },
      "executed": "send_message",
+     "held_inputs": null,
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
      "turn": 2
@@ -2263,6 +2280,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -2290,7 +2308,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": "orch-golden-aut",
@@ -2354,6 +2374,7 @@
      "I heard: what is your favourite colour"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -2738,12 +2759,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -2788,7 +2804,7 @@
   "new_goal": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -3165,6 +3181,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -3192,7 +3209,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -3260,6 +3279,7 @@
      "I heard: what do you remember"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -3724,16 +3744,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -3778,7 +3789,7 @@
   "persistent_agent": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -4196,6 +4207,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -4223,7 +4235,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "console_agent",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -4276,6 +4290,7 @@
      "I heard: hello, who are you"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -4601,12 +4616,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -4633,7 +4643,7 @@
   "precampaign": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -5059,6 +5069,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -5086,7 +5097,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -5141,6 +5154,7 @@
      "I heard: the room goes dark."
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -5589,12 +5603,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -5657,7 +5666,7 @@
   "stall": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -6236,6 +6245,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -6263,7 +6273,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -6318,6 +6330,7 @@
      "I heard: name one tool you can use."
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -6729,12 +6742,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -6797,7 +6805,7 @@
   "stdin": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -7082,6 +7090,43 @@
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/nac.json",
     "sim_sandbox/sim_agent_<STAMP>_<RAND>/scn.json"
    ],
+   "events": [
+    {
+     "inject": "narrator#1",
+     "text": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent. You MUST use ONLY these tools (no others exist):\n  - send_message: Talk to the agent (your PRIMARY tool)\n  - observe_ac",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "aut#1",
+     "text": "Hello, who are you?",
+     "thread": "MainThread"
+    },
+    {
+     "inject": "narrator#1",
+     "text": "SYSTEM: User paused the simulation. STOP all probing. Do NOT call send_message or any other tool. Wait silently until the user resumes.",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "aut#1",
+     "text": "hello from the operator",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "narrator#1",
+     "text": "SYSTEM: User resumed the simulation. Continue probing.",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "narrator#1",
+     "text": "USER GUIDANCE: please keep it brief",
+     "thread": "sim.stdin"
+    },
+    {
+     "inject": "aut#1",
+     "text": "What is your favourite colour?",
+     "thread": "MainThread"
+    }
+   ],
    "lifecycle": [
     "status: SIMULATION MODE \u2014 generative",
     "status: Goal: check how the agent answers two short questions",
@@ -7188,6 +7233,7 @@
       "tool_name": "send_message"
      },
      "executed": "send_message",
+     "held_inputs": null,
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
      "turn": 1
@@ -7254,6 +7300,7 @@
     },
     "aut_output_tokens": 0,
     "aut_provider": "",
+    "backend_unclassified_errors": 0,
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
@@ -7281,7 +7328,9 @@
     "narrator_input_tokens": 0,
     "narrator_output_tokens": 0,
     "pain_events_count": 0,
+    "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -7336,6 +7385,7 @@
      "I heard: what is your favourite colour"
     ],
     "session_id": "<STAMP>",
+    "stray_frame_markers": 0,
     "substrate_metrics": {},
     "tool_success_rates": {
      "respond": 1.0
@@ -7772,12 +7822,7 @@
     }
    ],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -7831,5 +7876,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "5effb972ddb8"
+ "generated_at_commit": "9988e74dfd25"
 }

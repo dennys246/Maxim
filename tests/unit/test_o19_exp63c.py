@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import o19_rerun as h  # noqa: E402
 import o19_verdict as v  # noqa: E402
+from tests.unit.test_o19_rerun import recordable_host  # noqa: E402, F401 -- autouse: a recordable host (#1166)
 
 REPLAY = REPO / "docs/experiments/rationale/exp63c-scripted-recall/replay"
 PREREG_PATH = REPO / "docs/experiments/exp63c_scripted_recall_prereg.md"

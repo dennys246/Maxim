@@ -1,0 +1,221 @@
+"""A blocked base_url is a refusal, whatever the provider is called (private advisory, fixed in 1.3.5).
+
+``_OpenAIBackend._get_base_url`` returns None when ``validate_base_url`` refuses the configured URL (for example a
+loopback endpoint without ``allow_local_endpoints``). ``_ensure_client`` used to refuse a missing base_url only when
+the provider's KEY was ``openai_compatible``/``openai_compat``, while the router dispatches on the provider's TYPE.
+So a provider keyed ``local`` of type ``openai`` built a client with ``base_url=None``, and the OpenAI SDK fell back to
+``OPENAI_BASE_URL`` or api.openai.com: a configuration meant to stay local sent its prompt to a cloud endpoint.
+
+These tests build the real backend against a stub SDK and assert whether a client is constructed, and with what URL.
+"""
+
+from __future__ import annotations
+
+import types
+from typing import Any
+
+import pytest
+
+from maxim.models.language.config import LLMConfig
+from maxim.models.language.openai_backend import _OpenAIBackend
+
+LOOPBACK = "http://127.0.0.1:8080/v1"
+
+
+@pytest.fixture
+def built(monkeypatch) -> list[dict[str, Any]]:
+    """Every OpenAI(...) construction's kwargs, with the SDK and the address-checked client stubbed out."""
+    calls: list[dict[str, Any]] = []
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    from maxim.models.language import openai_backend
+    from maxim.utils import http
+
+    monkeypatch.setattr(
+        openai_backend, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(OpenAI=_FakeOpenAI)
+    )
+    monkeypatch.setattr(http, "address_checked_client", lambda *a, **k: None)
+    monkeypatch.setenv("TEST_PROVIDER_KEY", "sk-test")
+    return calls
+
+
+def _backend(provider_key: str, entry: dict[str, Any], **top: Any) -> _OpenAIBackend:
+    cfg = LLMConfig(providers={provider_key: {"api_key_env": "TEST_PROVIDER_KEY", **entry}}, **top)
+    return _OpenAIBackend(cfg, provider_key=provider_key)
+
+
+@pytest.mark.parametrize(
+    "provider_key, provider_type",
+    [("local", "openai"), ("my-llama", "openai_compatible"), ("openai", "openai"), ("openai_compatible", "openai")],
+)
+def test_a_blocked_base_url_builds_no_client_whatever_the_provider_is_called(built, provider_key, provider_type):
+    backend = _backend(provider_key, {"type": provider_type, "base_url": LOOPBACK})
+    assert backend._ensure_client() is None
+    assert built == []  # never constructed with base_url=None, so the SDK default is never reached
+
+
+def test_a_blocked_profile_base_url_builds_no_client(built, monkeypatch):
+    """The profile's own provider (router-synthesized, so no entry in the backend's cfg.providers) is refused too."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    backend = _OpenAIBackend(LLMConfig(backend="openai", base_url=LOOPBACK), provider_key="local")
+    assert backend._ensure_client() is None and built == []
+
+
+def test_an_openai_compatible_type_without_a_base_url_builds_no_client(built):
+    """Through the router, the shipped path: it builds this backend with its own dispatch type."""
+    cfg = LLMConfig(
+        enabled=True,
+        cloud_enabled=True,
+        providers={"my-llama": {"type": "openai_compatible", "api_key_env": "TEST_PROVIDER_KEY"}},
+    )
+    backend = _routed(cfg, "my-llama")
+    assert backend is not None and backend._ensure_client() is None and built == []
+
+
+def test_a_permitted_loopback_endpoint_is_used(built):
+    backend = _backend("local", {"type": "openai", "base_url": LOOPBACK, "allow_local_endpoints": True})
+    assert backend._ensure_client() is not None
+    assert [c["base_url"] for c in built] == [LOOPBACK]
+
+
+def test_openai_with_no_base_url_configured_still_uses_the_sdk_default(built):
+    """Nothing was configured, so nothing was blocked: the real OpenAI provider keeps its default endpoint."""
+    backend = _backend("openai", {"type": "openai"})
+    assert backend._ensure_client() is not None
+    assert [c["base_url"] for c in built] == [None]
+
+
+# ── the router's dispatch type decides, not the entry's raw "type" field ─────────────────────────────────────
+
+
+def _routed(cfg: LLMConfig, provider_key: str):
+    from maxim.models.language.router import LLMRouter
+
+    router = LLMRouter(cfg)
+    return router._get_backend_for_provider(provider_key)
+
+
+@pytest.mark.parametrize(
+    "providers, top",
+    [
+        ({"ds": {"type": "OpenAI-Compatible", "api_key_env": "TEST_PROVIDER_KEY"}}, {}),
+        ({"ds": {"backend": "openai_compatible", "api_key_env": "TEST_PROVIDER_KEY"}}, {}),
+        ({"ds": {"api_key_env": "TEST_PROVIDER_KEY"}}, {"backend": "openai_compatible"}),
+    ],
+)
+def test_an_openai_compatible_dispatch_without_a_base_url_builds_no_client(built, providers, top):
+    backend = _routed(LLMConfig(enabled=True, cloud_enabled=True, providers=providers, **top), "ds")
+    assert backend is not None and backend._ensure_client() is None
+    assert built == []
+
+
+def test_the_default_openai_compatible_profile_without_a_base_url_builds_no_client(built, monkeypatch):
+    """The default path: no providers; the router synthesizes the profile's provider under the key "local"."""
+    cfg = LLMConfig(enabled=True, cloud_enabled=True, backend="openai_compatible", api_key_env="TEST_PROVIDER_KEY")
+    from maxim.models.language.router import LLMRouter
+
+    router = LLMRouter(cfg)
+    key = next(iter(router._providers))
+    backend = router._get_backend_for_provider(key)
+    assert backend is not None and backend._ensure_client() is None
+    assert built == []
+
+
+# ── an explicit provider entry uses only its own endpoint and key, never the profile's ──────────────────────
+
+
+def test_an_explicit_openai_entry_beside_a_local_profile_keeps_its_default_endpoint(built, monkeypatch):
+    """The profile's base_url belongs to the profile's provider; a separate OpenAI entry is not refused for it."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    cfg = LLMConfig(base_url=LOOPBACK, providers={"openai": {"type": "openai"}})
+    assert _OpenAIBackend(cfg, provider_key="openai")._ensure_client() is not None
+    assert built == [{**built[0], "api_key": "sk-openai", "base_url": None}]
+
+
+def test_an_explicit_entry_never_sends_its_key_to_the_profiles_endpoint_or_the_profiles_key_to_its_own(
+    built, monkeypatch
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek")
+    cfg = LLMConfig(
+        base_url="https://api.deepseek.com/v1", api_key_env="DEEPSEEK_API_KEY", providers={"openai": {"type": "openai"}}
+    )
+    assert _OpenAIBackend(cfg, provider_key="openai")._ensure_client() is not None
+    assert (built[0]["api_key"], built[0]["base_url"]) == ("sk-openai", None)
+
+
+# ── the lane builders give the entries they synthesize their own endpoint ───────────────────────────────────
+
+
+def test_a_cloud_profile_fallback_placement_carries_its_profiles_endpoint():
+    from maxim.runtime.lane_backends import _placement_entry_to_provider
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    prov, is_cloud = _placement_entry_to_provider(ProviderPlacement(origin=Origin.CLOUD, model="gemini-2.5-flash"), "k")
+    assert is_cloud and prov["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert prov["api_key_env"] == "GOOGLE_API_KEY"
+
+
+def test_the_cloud_fallback_flag_carries_its_profiles_endpoint_and_keeps_the_primarys(monkeypatch):
+    from maxim.runtime.lane_backends import LaneBackendManager
+
+    monkeypatch.setenv("MAXIM_CLOUD_FALLBACK_MODEL", "deepseek-chat")
+    primary = LLMConfig(backend="openai_compatible", base_url="https://example.org/v1", api_key_env="TEST_PROVIDER_KEY")
+    lane = types.SimpleNamespace(name="large")
+    out = LaneBackendManager._maybe_inject_cloud_fallback(object.__new__(LaneBackendManager), lane, primary)
+    assert out.providers["cloud-fallback"]["base_url"] == "https://api.deepseek.com/v1"
+    assert out.providers["local"]["base_url"] == "https://example.org/v1"
+    assert out.providers["local"]["api_key_env"] == "TEST_PROVIDER_KEY"
+
+
+def test_a_placement_tail_keeps_the_primarys_endpoint():
+    from maxim.runtime.lane_backends import _inject_placement_tail
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    primary = LLMConfig(backend="openai_compatible", base_url="https://example.org/v1", api_key_env="TEST_PROVIDER_KEY")
+    out = _inject_placement_tail(
+        primary, (ProviderPlacement(origin=Origin.CLOUD, model="gemini-2.5-flash"),), lane_name="large", logger=None
+    )
+    assert out.providers["primary"]["base_url"] == "https://example.org/v1"
+    assert out.providers["primary"]["api_key_env"] == "TEST_PROVIDER_KEY"
+
+
+# ── the Anthropic backend follows the same rule for its key ─────────────────────────────────────────────────
+
+
+def test_an_explicit_anthropic_entry_never_takes_the_profiles_key(monkeypatch):
+    from maxim.models.language.anthropic_backend import _AnthropicBackend
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek")
+    cfg = LLMConfig(
+        api_key_env="DEEPSEEK_API_KEY", api_key="sk-deepseek-config", providers={"claude": {"type": "anthropic"}}
+    )
+    assert _AnthropicBackend(cfg, provider_key="claude")._get_api_key() == ""
+
+
+def test_the_anthropic_profiles_own_provider_keeps_the_profiles_key(monkeypatch):
+    from maxim.models.language.anthropic_backend import _AnthropicBackend
+
+    monkeypatch.setenv("CLAUDE_KEY_ENV", "sk-claude")
+    cfg = LLMConfig(backend="anthropic", api_key_env="CLAUDE_KEY_ENV")
+    assert _AnthropicBackend(cfg, provider_key="local")._get_api_key() == "sk-claude"
+
+
+def test_a_placement_tails_anthropic_fallback_never_gets_the_primarys_key(monkeypatch):
+    """The lane path: a DeepSeek primary with its key on LLMConfig.api_key, then a Claude fallback with no key."""
+    from maxim.models.language.anthropic_backend import _AnthropicBackend
+    from maxim.runtime.lane_backends import _inject_placement_tail
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    primary = LLMConfig(backend="openai", base_url="https://api.deepseek.com/v1", api_key="sk-deepseek-placement")
+    out = _inject_placement_tail(
+        primary, (ProviderPlacement(origin=Origin.CLOUD, model="claude-sonnet"),), lane_name="large", logger=None
+    )
+    fallback = next(k for k in out.providers if k != "primary")
+    assert _AnthropicBackend(out, provider_key=fallback)._get_api_key() == ""
+    assert out.providers["primary"]["api_key"] == "sk-deepseek-placement"

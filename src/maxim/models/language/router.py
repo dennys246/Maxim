@@ -8,7 +8,9 @@ from collections.abc import Callable
 from typing import Any
 
 from maxim import _offline
+from maxim.utils import call_identity
 from maxim.utils.logging import info, log_swallowed_exception, warn
+from maxim.utils.net import redact_urls
 from maxim.utils.optional_deps import OptionalDependencyError
 
 logger = logging.getLogger(__name__)
@@ -133,30 +135,34 @@ def _maybe_dispatch_backend_class(provider_type: str) -> type | None:
 
 
 _stray_frame_markers = 0
+_prompt_guard_lock = threading.Lock()  # guards both process counters here (#1749)
 
 
-def _neutralize_stray_frame_markers(text: str) -> str:
+def _neutralize_stray_frame_markers(text: str) -> tuple[str, int]:
     """The last line of the untrusted-content frame (Session R, rule 2 backstop): every router call's system and user
     text, each on its own, with an UNBALANCED frame marker neutralized in place, never deleted (a deletion here could
     remove instructions; balanced frames are untouched). The prompt builders drop partial frames before this; a
-    marker that reaches here is a cut site they missed, so the first one is logged and the rest counted."""
+    marker that reaches here is a cut site they missed, so the first one is logged and the rest counted. Returns
+    ``(text, markers neutralized)``; the router adds the count to its session record (``prompt_guard_counts``, #1749)."""
     global _stray_frame_markers
     from maxim.utils.content_safety import defang_frame_markers, may_hold_marker
 
     if not text or not may_hold_marker(text):  # zero-width characters ignored (#1519): ``TOO\u200bL_OUTPUT`` too
-        return text
+        return text, 0
 
     text, n = defang_frame_markers(text, unbalanced_only=True)
     if n:
-        _stray_frame_markers += n
-        if _stray_frame_markers == n:
+        with _prompt_guard_lock:  # a router serves several threads (#1749): an unlocked += loses counts
+            _stray_frame_markers += n
+            first = _stray_frame_markers == n
+        if first:
             logger.warning(
                 "LLM prompt carried %d unbalanced untrusted-content frame marker(s), neutralized in place: a cut site "
                 "that does not drop partial frames (Session R). Further ones counted in "
-                "maxim.models.language.router._stray_frame_markers",
+                "the router's prompt_guard_counts() and the sim report's stray_frame_markers",
                 n,
             )
-    return text
+    return text, n
 
 
 # The in-process provider types: the only lanes that run under the offline latch (``_refuse_offline_lanes``).
@@ -167,29 +173,34 @@ _IN_PROCESS_TYPES = frozenset(LLAMA_CPP_PROVIDER_TYPES + _TORCH_TYPES)
 _segment_split_refused = 0  # tool prompts sent whole to the user message (logged once, then counted)
 
 
-def _split_prompt_segments(tool_prompt: str) -> tuple[str, str]:
-    """``(stable_prefix, dynamic)`` of a tool prompt: PromptBuilder emits ``<stable>\\x1e<dynamic>`` with exactly one
-    delimiter, and the stable prefix goes into the system message, which the cloud redaction filter does not section.
-    Fails closed: a prompt with more than one delimiter, or whose prefix holds a private section's header, is all
-    dynamic (every delimiter a line break), so all of it passes through the section redaction."""
+def _split_prompt_segments(tool_prompt: str) -> tuple[str, str, bool]:
+    """``(stable_prefix, dynamic, refused)`` of a tool prompt: PromptBuilder emits ``<stable>\\x1e<dynamic>`` with
+    exactly one delimiter, and the stable prefix goes into the system message, which the cloud redaction filter does not
+    section. Fails closed: a prompt with more than one delimiter, or whose prefix holds a private section's header, is
+    all dynamic (every delimiter a line break), so all of it passes through the section redaction; ``refused`` is then
+    True, and the router counts it in its session record (``prompt_guard_counts``, #1749), since such a prompt is never
+    cached."""
     global _segment_split_refused
     from maxim.agents.prompt_builder import PROMPT_SEGMENT_DELIMITER
     from maxim.utils.cloud_redaction import has_private_section
 
     count = tool_prompt.count(PROMPT_SEGMENT_DELIMITER)
     if count == 0:
-        return "", tool_prompt
+        return "", tool_prompt, False
     stable, dynamic = tool_prompt.split(PROMPT_SEGMENT_DELIMITER, 1)
     if count == 1 and not has_private_section(stable):
-        return stable, dynamic
-    _segment_split_refused += 1
-    if _segment_split_refused == 1:
+        return stable, dynamic, False
+    with _prompt_guard_lock:
+        _segment_split_refused += 1
+        first = _segment_split_refused == 1
+    if first:
         logger.warning(
             "A tool prompt carried %d segment delimiter(s) or a private section in its cacheable prefix: sent whole as "
-            "the user message. Further ones counted in maxim.models.language.router._segment_split_refused",
+            "the user message, uncached. Further ones counted in the router's prompt_guard_counts() and the sim report's "
+            "prompt_split_refused",
             count,
         )
-    return "", tool_prompt.replace(PROMPT_SEGMENT_DELIMITER, "\n")
+    return "", tool_prompt.replace(PROMPT_SEGMENT_DELIMITER, "\n"), True
 
 
 class LLMRouter:
@@ -242,6 +253,11 @@ class LLMRouter:
         self._cloud_allowed, self._cloud_block_reason = self._validate_cloud_config()
         self._session_cost: float = 0.0  # Accumulates cost for hard ceiling check
         self._session_cost_exceeded = False  # Once True, all requests rejected
+        # This session's fail-closed prompt guards (#1749), read by the sim report: a prompt the cache split refused
+        # (sent whole, never cached) and unbalanced frame markers neutralized. A router serves several threads.
+        self._prompt_guard_lock = threading.Lock()
+        self._prompt_guards: dict[str, int] = {"prompt_split_refused": 0, "stray_frame_markers": 0}
+        self._unclassified_errors = 0  # backend errors outside the typed taxonomy this router caught (#1749)
         # (provider, model) pairs whose CostTracker.record already WARNed this
         # session — repeat failures drop to DEBUG so a metered lane with a
         # broken pricing table doesn't flood the log once per call.
@@ -287,6 +303,27 @@ class LLMRouter:
         """Whether the hard session ceiling has been hit."""
         return self._session_cost_exceeded
 
+    def _count_prompt_guard(self, key: str, n: int) -> None:
+        if n:
+            with self._prompt_guard_lock:
+                self._prompt_guards[key] += n
+
+    @property
+    def session_unclassified_errors(self) -> int:
+        """Backend exceptions outside the typed ``BackendError`` taxonomy that this router's safety net caught (#1749;
+        nonzero is a taxonomy gap to file). Per router, like :meth:`prompt_guard_counts`; the process-wide total stays
+        in ``lane_metrics.metrics_snapshot``."""
+        with self._prompt_guard_lock:
+            return self._unclassified_errors
+
+    def prompt_guard_counts(self) -> dict[str, int]:
+        """This session's fail-closed prompt guards (#1749): ``prompt_split_refused``, tool prompts sent whole to the
+        user message (prompt caching off for them), and ``stray_frame_markers``, unbalanced frame markers neutralized.
+        Like :attr:`session_cost`, the counts live as long as the router (a sim builds one per run) unless
+        :meth:`reset_session_cost` clears them, so a caller reusing one router across runs sums them."""
+        with self._prompt_guard_lock:
+            return dict(self._prompt_guards)
+
     def reset_session_cost(self) -> None:
         """Reset session cost accumulator and provider backoff state.
 
@@ -299,6 +336,9 @@ class LLMRouter:
         """
         self._session_cost = 0.0
         self._session_cost_exceeded = False
+        with self._prompt_guard_lock:
+            self._prompt_guards = dict.fromkeys(self._prompt_guards, 0)
+            self._unclassified_errors = 0
         for state in self._provider_states.values():
             state.backoff_until = 0.0
             state.consecutive_errors = 0
@@ -494,7 +534,8 @@ class LLMRouter:
         elif provider_type in ("openai_compatible", "openai_compat"):
             from maxim.models.language.openai_backend import _OpenAIBackend
 
-            backend = _OpenAIBackend(self.cfg, provider_key=provider_key)
+            # the backend refuses with no base_url on THIS type, the one dispatched on (not its raw "type" field)
+            backend = _OpenAIBackend(self.cfg, provider_key=provider_key, requires_base_url=True)
         elif _maybe_dispatch_backend_class(provider_type) is not None:
             # Plan 3 R2.5 / R3 review fix: the
             # ``lane_backends.BACKEND_CLASSES`` dispatch table is now
@@ -594,7 +635,9 @@ class LLMRouter:
 
     def _budget_status(self, now: float) -> tuple[str, dict[str, float]]:
         policy = self._routing_policy
-        totals = self._cost_tracker.get_totals(now)
+        # The tracker reads the wall itself (D-WC5, #1769): ``now`` is unused here now, kept so the hot file's change
+        # stays two lines (its callers pass it).
+        totals = self._cost_tracker.get_totals()
         ratios: dict[str, float] = {}
         if policy.max_cost_per_hour > 0:
             ratios["hourly"] = totals["hourly"] / policy.max_cost_per_hour
@@ -762,7 +805,7 @@ class LLMRouter:
         if state is None:
             return
         state.consecutive_errors += 1
-        state.last_error = error[:200]
+        state.last_error = redact_urls(error)[:200]  # reduce, then cut (#1801): report.json's provider failures read it
         backoff = min(60.0, 1.0 * (2 ** max(state.consecutive_errors - 1, 0)))
         state.backoff_until = time.time() + backoff
 
@@ -873,6 +916,9 @@ class LLMRouter:
         assert self._inference_lock.locked(), (
             "_record_attempt_outcome must be called under _inference_lock — _dispatch_attempts is not thread-safe"
         )
+        if outcome == "unclassified":  # the safety net caught an untyped backend error: this run's count (#1749)
+            with self._prompt_guard_lock:
+                self._unclassified_errors += 1
         attempt: dict[str, Any] = {
             "provider": provider_key,
             "outcome": outcome,
@@ -917,6 +963,8 @@ class LLMRouter:
         data: dict[str, Any] = {
             "request_id": ctx.request_id,
             "agent_id": ctx.agent_id,
+            "role": ctx.role,
+            "component": ctx.component,
             "session_id": ctx.session_id,
             "lane": ctx.lane,
             "total_elapsed_ms": round(total_elapsed_ms, 1),
@@ -952,6 +1000,8 @@ class LLMRouter:
             data={
                 "request_id": ctx.request_id,
                 "agent_id": ctx.agent_id,
+                "role": ctx.role,
+                "component": ctx.component,
                 "session_id": ctx.session_id,
                 "lane": ctx.lane,
                 "drained_providers": sorted(drained_keys),
@@ -987,7 +1037,13 @@ class LLMRouter:
         redaction: RedactionResult,
         request_context: dict[str, Any] | None,
     ) -> None:
-        ctx = request_context or {}
+        """Append one cloud-audit record. Its identity is the normalized one (#1227): ``agent`` is the BOUND
+        agent_id (``"unattributed"`` when no boundary bound one), ``role`` the dispatch's claimed role and
+        ``component`` the request dict's legacy ``"agent"`` label. Before #1227 ``agent`` was that raw label."""
+        # Lazy import avoids a circular dependency via agents.llm_worker → router.
+        from maxim.agents.llm_worker import _normalize_request_context
+
+        ctx = _normalize_request_context(request_context)
         entry = CloudAuditEntry(
             timestamp=time.time(),
             provider=provider_key,
@@ -997,9 +1053,11 @@ class LLMRouter:
             input_tokens=int(usage.get("input_tokens", 0) or 0),
             output_tokens=int(usage.get("output_tokens", 0) or 0),
             estimated_cost_usd=float(cost_usd or 0.0),
-            request_id=str(ctx.get("request_id", "")),
-            agent=str(ctx.get("agent", "")),
+            request_id=ctx.request_id,
+            agent=ctx.agent_id or "",
             redaction_policy=redaction.policy,
+            role=ctx.role or "",
+            component=ctx.component or "",
         )
         try:
             self._audit_logger.write(entry)
@@ -1026,7 +1084,7 @@ class LLMRouter:
         (``utils.cancellation.mark_abandons_on_stop``: ``LLMWorker``, whose stop event is registered with the process
         stop request) runs inline. Anyone else's call runs on a helper thread the caller polls; an exception in that
         wait (a Ctrl+C) cancels the orphan too. The orphan keeps ``_inference_lock`` until its backend call reaches
-        its next cancel checkpoint or ends, so a blocking non-streaming read still holds it.
+        its next cancel checkpoint or ends; a read through ``utils/http`` is one (#1902), a backend outside it is not.
         """
         from maxim.utils.cancellation import abandons_on_stop, yield_requested
 
@@ -1039,14 +1097,20 @@ class LLMRouter:
             "thinking": thinking,
             "stream": stream,
         }
-        if yield_requested():
-            logger.info("LLM call refused: a process stop is requested")
-            return "", None
-        self._refuse_offline_lanes("router[dispatch]")
-        if abandons_on_stop():
-            result = self._complete_text_dispatch(system, user, **kwargs)
-        else:
-            result = self._complete_text_abandonable(system, user, kwargs)
+        # #1227: claim the caller's role_scope FIRST, in the caller's own context, so every early return below still
+        # spends the token, and bind the verdict before any context copy so the dispatch counts the same one.
+        role_reset = call_identity.set_dispatch_role(call_identity.claim_call_role())
+        try:
+            if yield_requested():
+                logger.info("LLM call refused: a process stop is requested")
+                return "", None
+            self._refuse_offline_lanes("router[dispatch]")
+            if abandons_on_stop():
+                result = self._complete_text_dispatch(system, user, **kwargs)
+            else:
+                result = self._complete_text_abandonable(system, user, kwargs)
+        finally:
+            call_identity.reset_dispatch_role(role_reset)
         if result[0]:  # #1775: every reply is logged here, by its shape only (it can quote a PRIVATE tool's output)
             logger.debug("LLM reply: %s", text_shape(result[0]))
         return result
@@ -1078,7 +1142,8 @@ class LLMRouter:
             finally:
                 done.set()
 
-        # Named after the caller, so sim_log's thread-role tag ([ORCH] / [AUT]) stays the caller's.
+        # Named after the caller, for thread dumps and logs (sim_log's [ORCH] / [AUT] tag now comes from the bound
+        # identity, #1227, which the copied context carries).
         name = f"{threading.current_thread().name}/router.call"
         threading.Thread(target=ctx.run, args=(_run,), name=name, daemon=True).start()
         try:
@@ -1113,7 +1178,11 @@ class LLMRouter:
     ) -> tuple[str, dict[str, Any] | None]:
         if not self.enabled():
             return "", None
-        system, user = _neutralize_stray_frame_markers(system), _neutralize_stray_frame_markers(user)
+        (system, n_system), (user, n_user) = (
+            _neutralize_stray_frame_markers(system),
+            _neutralize_stray_frame_markers(user),
+        )
+        self._count_prompt_guard("stray_frame_markers", n_system + n_user)
 
         # Hard session cost ceiling — once exceeded, ALL requests rejected
         policy = self._routing_policy
@@ -1202,7 +1271,8 @@ class LLMRouter:
         floors B0). The outcome is whatever :meth:`_dispatch_locked` names on its return path, or ``"raised"``;
         a path that names none leaves the router's counts unbalanced, which the report stamps as incomplete.
         """
-        call_accounting.record_start(self.call_serial)
+        identity = call_accounting.current_identity()  # (role, agent_id), read once per dispatch (#1227)
+        call_accounting.record_start(self.call_serial, identity)
         outcome: str | None = None
         served: call_accounting.ServedCall | None = None
         try:
@@ -1222,12 +1292,13 @@ class LLMRouter:
             outcome, served = "raised", None
             raise
         finally:
-            call_accounting.record_outcome(self.call_serial, outcome, served)
+            call_accounting.record_outcome(self.call_serial, outcome, served, identity)
 
     def _invoke_backend_noted(self, **kwargs: Any) -> tuple[str, dict[str, Any] | None]:
         """:meth:`_invoke_backend`, and on a non-empty answer the dispatch's served call, built from this attempt's
         own provider, model, backend and temperature (baseline floors B0), and what the attempt sent
-        (``cloud_redaction.note_dispatch``: a caller under ``record_dispatches`` learns which sections were redacted)."""
+        (``cloud_redaction.note_dispatch``: a caller under ``record_dispatches`` learns that a model answered, and
+        which sections were redacted, ``None`` for an unredacted call; #1750)."""
         text, usage = self._invoke_backend(**kwargs)
         if text:
             note_dispatch(kwargs["redaction_result"])
@@ -1381,6 +1452,13 @@ class LLMRouter:
         )
         try:
             for provider_key in providers:
+                if self._is_cancelled():
+                    # The caller abandoned this call (its timeout, a worker stop, a process stop). Since a cancelled
+                    # read ends at once (#1902), falling through would start the NEXT provider for nobody: a cloud
+                    # call that costs money, or a local model run, under the lock. Not a dispatch failure: no WARN.
+                    self._dispatch_attempts.clear()
+                    logger.info("LLM dispatch stopped: the call was abandoned by its caller")
+                    return "", None, "exhausted", None
                 outcome = self._try_provider(
                     provider_key=provider_key,
                     system=system,
@@ -1410,6 +1488,9 @@ class LLMRouter:
                     return "", None, "budget_reject", None
                 # status == "failed" → try next provider
 
+            if self._is_cancelled():  # the last provider's failure was the caller's own abandon: no WARN (#1902)
+                self._dispatch_attempts.clear()
+                return "", None, "exhausted", None
             # All providers failed — emit one aggregated WARN with the
             # full per-attempt breakdown and multi-agent context.
             total_elapsed_ms = (time.monotonic() - dispatch_t0) * 1000
@@ -1829,7 +1910,6 @@ class LLMRouter:
                         output_tokens=resp.output_tokens,
                         cached_input_tokens=resp.cached_input_tokens,
                         uncached_input_tokens=resp.uncached_input_tokens,
-                        timestamp=now,
                         # Metering is decided by treat_as_cloud (genuinely
                         # metered cloud call), NOT by the provider config's
                         # pricing_required flag — that flag opts remote lanes
@@ -2007,12 +2087,21 @@ class LLMRouter:
         import threading
 
         def _warmup_thread():
+            from maxim.exceptions import SECURITY_REFUSALS
+
             try:
                 self._warm_default_backend()
+            except SECURITY_REFUSALS as refusal:
+                # A remembered offline refusal (a model it may not fetch, #1315 item 10b): booked once, said here;
+                # the next dispatch re-raises it typed. The finally still sets the ready event.
+                self._warmup_failed = True
+                warn("LLM warmup refused: %s", refusal)
             except Exception as e:  # a raising warmup is a failed one, never "ready" (it used to kill the thread)
                 self._warmup_failed = True
                 warn("LLM warmup failed: %s", e)
-                log_agentic("llm_router", "error", {"context": "warmup", "error": str(e)[:50]}, level="WARNING")
+                log_agentic(
+                    "llm_router", "error", {"context": "warmup", "error": redact_urls(str(e))[:50]}, level="WARNING"
+                )
             finally:
                 with self._backend_lock:
                     self._warmups_running -= 1
@@ -2066,7 +2155,9 @@ class LLMRouter:
                 success = True
             except Exception as e:
                 warn("LLM warmup failed: %s", e)
-                log_agentic("llm_router", "error", {"context": "warmup", "error": str(e)[:50]}, level="WARNING")
+                log_agentic(
+                    "llm_router", "error", {"context": "warmup", "error": redact_urls(str(e))[:50]}, level="WARNING"
+                )
         self._warmup_failed = not success
         return backend
 
@@ -2479,7 +2570,8 @@ Return JSON exactly like:
         # into the user message. Payloads without the delimiter (followup
         # prompts, legacy callers) carry no stable prefix — everything stays in
         # the user message exactly as before.
-        stable_prefix, tool_prompt = _split_prompt_segments(tool_prompt)
+        stable_prefix, tool_prompt, split_refused = _split_prompt_segments(tool_prompt)
+        self._count_prompt_guard("prompt_split_refused", int(split_refused))
 
         if is_planning_mode:
             # PLANNING MODE: Allow proposal text followed by JSON

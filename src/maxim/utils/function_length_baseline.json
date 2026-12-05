@@ -6,17 +6,17 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1118
+      "lines": 1034
     },
     {
       "file": "src/maxim/cli_parser.py",
       "qualname": "_build_parser",
-      "lines": 593
+      "lines": 559
     },
     {
       "file": "src/maxim/console/server.py",
       "qualname": "build_app",
-      "lines": 245
+      "lines": 244
     },
     {
       "file": "src/maxim/decisions/nac.py",
@@ -41,7 +41,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
-      "lines": 774
+      "lines": 694
     },
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
@@ -56,7 +56,7 @@
     {
       "file": "src/maxim/embodied_runtime/selfy.py",
       "qualname": "Maxim.__init__",
-      "lines": 312
+      "lines": 203
     },
     {
       "file": "src/maxim/embodiment/body.py",
@@ -101,7 +101,7 @@
     {
       "file": "src/maxim/models/language/config.py",
       "qualname": "load_llm_config",
-      "lines": 269
+      "lines": 261
     },
     {
       "file": "src/maxim/models/language/router.py",
@@ -115,23 +115,18 @@
     },
     {
       "file": "src/maxim/runtime/agent_loop.py",
-      "qualname": "_run_deliberation_cycles",
-      "lines": 224
-    },
-    {
-      "file": "src/maxim/runtime/agent_loop.py",
       "qualname": "run_agent_loop",
       "lines": 230
     },
     {
       "file": "src/maxim/runtime/agent_loop.py",
       "qualname": "_run_agentic_loop_body",
-      "lines": 1773
+      "lines": 902
     },
     {
       "file": "src/maxim/runtime/bio_stack.py",
       "qualname": "build_bio_stack",
-      "lines": 475
+      "lines": 453
     },
     {
       "file": "src/maxim/runtime/bootstrap.py",
@@ -151,7 +146,7 @@
     {
       "file": "src/maxim/runtime/leader_proxy.py",
       "qualname": "_ProxyHandler._proxy_request",
-      "lines": 324
+      "lines": 271
     },
     {
       "file": "src/maxim/runtime/substrate_proposal.py",
@@ -161,12 +156,12 @@
     {
       "file": "src/maxim/runtime/tool_dispatch.py",
       "qualname": "execute_and_learn",
-      "lines": 311
+      "lines": 304
     },
     {
       "file": "src/maxim/runtime/tool_dispatch.py",
       "qualname": "record_outcome",
-      "lines": 385
+      "lines": 376
     },
     {
       "file": "src/maxim/similarity/encoder.py",
@@ -174,24 +169,14 @@
       "lines": 262
     },
     {
-      "file": "src/maxim/simulation/fixture_orchestrator.py",
-      "qualname": "FixtureDrivenOrchestrator.run",
-      "lines": 218
-    },
-    {
       "file": "src/maxim/simulation/generative_runner.py",
       "qualname": "run_generative_campaign",
-      "lines": 308
-    },
-    {
-      "file": "src/maxim/simulation/interactive.py",
-      "qualname": "run_interactive_sim",
-      "lines": 244
+      "lines": 275
     },
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1816
+      "lines": 1602
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -388,6 +373,8 @@
     "api.py::run tightened 208 -> 201 on 2026-11-18 (#1264 home_dir half, owner decision, rule T): the pre-startup auto-curation moved verbatim to api._auto_curate_before_run, paying for the state_home=effective_home forward and the home_dir docstring.",
     "HttpFetchTool.execute tightened 243 -> 236 on 2026-11-20 (#1715, rule T): the page fetch moved to http_fetch._fetch_page, paying for the one-budget deadline and the pool_s rename.",
     "api.py::run 201 -> 186 (entry removed: under the threshold) and _maybe_auto_spawn_server 205 -> 201 on 2026-11-20 (#1315 item 10a merged with main, rule T): run's first step, the offline engage plus the goal/robot checks moved verbatim, is api.py::_run_preflight; the auto-spawn guards that need no lane (the offline return, the env opt-out, the GPU check) are lane_backends._auto_spawn_ruled_out. build_primary_router stays under the threshold: its first step is lane_backends._router_build_preflight (the offline engage, then #1610's process services and _require_valid_user_profiles). check_resolved_config walks config_loader.SETTABLE_FIELDS and its role row is doctor/checks.py::_role_row.",
+    "_main_impl tightened 1195 -> 1193 on 2026-11-21 (#1315 item 10b merged with main, rule T): both benchmark exits are one call to simulation/benchmark.py::BenchmarkReport.exit_code (2 when a model was refused, owner decision V26).",
+    "_main_impl 1193 -> 1180, AgenticRuntimeMixin._start_agentic_runtime 796 -> 792 and start_simulation_mode 1895 -> 1889 on 2026-11-21 (#1315 item 10b, owner decision V29: every MaximAgent takes the run's router, rule T): the CLI agentic agent's build moved to cli.py::_build_cli_agentic_agent and the AUT agent's (with its event bridge) to orchestrator.py::_build_aut_agent, carrying the llm_router= edits; the robot runtime's hand-written ExecAgent share is one MaximAgent.share_run_llm call.",
     "#1519 fold (2026-11-21, rule T, no exemption): _run_agentic_loop_body 2140 -> 2128 and _run_deliberation_cycles 235 -> 227: both THOUGHT writes into working memory moved to agent_loop._add_deliberation_thought, paying for the required provenance= keyword WorkingMemorySet.add now takes; then 227 -> 224 (delta round): the thoughts reader became one WMEntry.prompt_text call. Delta 2: _run_agentic_loop_body 2128 -> 2126, the submit's triggering input and its source built by agent_loop._triggering in one splat.",
     "#1519 delta 4 (2026-11-21, rule T, no exemption): record_outcome 392 -> 385 (the recent-outcome append and trim to tool_dispatch._append_recent_outcome, paying for the untrusted_output keyword it records); execute_and_learn 342 -> 336 (the follow-up type and result text to tool_dispatch._followup_type_and_text, paying for passing untrusted_output). Delta 5: execute_and_learn 336 -> 328 (the error branch's audit entry to tool_dispatch._audit_execution_error, paying for the now-required untrusted_output on its exception booking). Suite fold (2026-11-22): the follow-up type returns to execute_and_learn (lint_loop_mode_reads rule E: its sink reads the one mode the tick read), so _followup_type_and_text becomes tool_dispatch._followup_text_for (result text only); execute_and_learn stays at 328, paid for by the think check moving into tool_dispatch._reset_deliberation.",
     "start_research_mode tightened 241 -> 233 on 2026-11-21 (#1621, rule T): an explicit campaign is loaded strictly before the session dir and the LLM build and raises instead of falling back to a free-form sim, so the fallback goal (researcher_goal) was deleted.",
@@ -412,8 +399,31 @@
     "#1519 re-merged onto slice 6 (2026-11-23): _run_agentic_loop_body 1927 -> 1913, the same 14 lines #1519 moved out on the branch (2140 -> 2126).",
     "#1519 re-merged onto #1751 (#1776) on 2026-11-23: _run_agentic_loop_body 1917 -> 1903 and execute_and_learn 325 -> 311, the same 14 lines each that #1519 moved out on the branch.",
     "#1519 re-merged onto #1185 (#1779) on 2026-11-24: _run_agentic_loop_body 1795 -> 1781, the same 14 lines #1519 moved out on the branch.",
+    "_run_agentic_loop_body tightened 1934 -> 1603 on 2026-11-21 (1.3.6 loop phase 2, slice 7a) when section 6's submit, first half (the tick's context build, the Wire-A and W1 annotations and the meaningful-input gate), moved verbatim to runtime/loop_submit.py in pieces of 200 lines or fewer (owner decision 2026-11-21): build_tick_context (173), gate_submission (100), _scan_context_inputs (135), behind prepare_submission (38); the module-level _take_deferred_inputs and _followup_synthetic_input moved with it by rule (a). Characterized first by tests/unit/test_loop_submit_gate_characterization.py, kept green unchanged.",
+    "slice 7a re-merged onto main (#1185, #1414, #1519, #1751; 2026-11-24): _run_agentic_loop_body 1781 -> 1461, slice 7a's 331 lines less the 11 that #1185 had already moved out of the same gate (the speech, maxim-keyword and hard-override checks to loop_perception.context_addresses_the_llm), so main's two edits inside the moved text (that call, and the pending_modification minimal-context trigger) land in loop_submit.py, where _scan_context_inputs measures 124 (was 135); _followup_synthetic_input carries #1519's output_is_external there.",
     "#1228 re-merged onto #1519 (#1778) and #1185 (#1779) on 2026-11-24: _main_impl 1131 -> 1118 and start_simulation_mode 1832 -> 1816 (the same 13 and 16 lines #1228 moved out); report.py::build_report stays under the threshold with both sides' extractions (_router_cost/_run_costs and _tool_usage).",
-    "#1775 (2026-11-24, rule T; Session A's grant): _run_agentic_loop_body 1781 -> 1773, section 4's goal_proposed event moved to agent_loop._log_goal_proposed, paying for its reasoning now logged by text_shape."
+    "#1315 item 10b merged with main (2026-11-25): 10b's V29 `MaximAgent(llm_router=)` was dropped for main's #1228 `shared_router=` (the same rule), so the re-measured pins are main's: AgenticRuntimeMixin._start_agentic_runtime 774 and start_simulation_mode 1816; _main_impl stays 1116.",
+    "#1775 (2026-11-24, rule T; Session A's grant): _run_agentic_loop_body 1781 -> 1773, section 4's goal_proposed event moved to agent_loop._log_goal_proposed, paying for its reasoning now logged by text_shape.",
+    "slice 7a re-merged onto #1775 (2026-11-25): _run_agentic_loop_body 1773 -> 1453. That is slice 7a's pin on the earlier main (1461) less the 8 lines #1775 moved out of section 4.",
+    "_run_agentic_loop_body tightened 1461 -> 1086 on 2026-11-24 (1.3.6 loop phase 2, slice 7b, merged onto slice 7a's re-merge with main) when the rest of section 6's submit (submit_tick and its SubmitCarry, the mode info, the tool surface and its descriptions, the request, the PFC deliberation) moved verbatim to runtime/loop_request.py in pieces of 200 lines or fewer, and _advertisable_tools to loop_state; by rule (a) _triggering (main's #1519 form of _triggering_input), _describe_tools_for_prompt, _thaw and _WIRE3_PHRASE_RE moved with it. On the branch before the re-merge it measured 1603 -> 1226 (377 lines); on main the moved text is 2 lines shorter (#1519's one-line **_triggering(..., state) splat), so 375 lines move. Characterized first by tests/unit/test_loop_submit_request_characterization.py.",
+    "slice 7b re-merged onto slice 7a's #1775 re-merge (2026-11-25): _run_agentic_loop_body 1453 -> 1078, the same 375 lines slice 7b moved out on 7a's earlier pin (1461 -> 1086).",
+    "_run_agentic_loop_body tightened 1078 -> 942 on 2026-11-27 (1.3.6 loop phase 2, slice 8) when section 4, the pending-action execution (the #1451 set-aside, the live-situation stamp, the consecutive same-tool cap, the parallel batch, the plan gate and the autonomy dispatch), moved verbatim to runtime/loop_execute.py as execute_pending_tick (173 lines) and _same_tool_cap (76); by rule (a) _log_goal_proposed and _log_autonomy_check moved with it, and the body's _MAX_CONSECUTIVE_SAME_TOOL local became the module's constant. Characterized first by tests/unit/test_loop_execute_characterization.py.",
+    "slice 8 re-merged onto #1835 (#1743, 2026-11-27): _run_agentic_loop_body 1072 -> 936, the same 136 lines slice 8 moved out on its own base (1078 -> 942).",
+    "#1801 (2026-11-25, rule T, no exemption): record_outcome 385 -> 381: its agent_id guard moved to tool_dispatch._require_agent_id, paying for the URL reduction of error at its top and before the NAc summary cut.",
+    "#1601 (2026-11-27, rule T, no exemption): _main_impl 1098 -> 1094: its profiles.yml check and the new llm.json routing check moved together to cli._require_valid_model_config, paying for the llm.json check added beside it.",
+    "2026-11-28 (rule T, no exemption): _ProxyHandler._proxy_request tightened 324 -> 271 when its body read, context-admission refusal and upstream-URL build moved to _prepare_forward and _refused_oversize and its header filter to _forwarded_headers, carrying the edit that makes the request target parse once and the upstream URL build from parts.",
+    "#1549 (2026-11-28, rule T, no exemption): record_outcome 381 -> 376: the recent-outcome stamp (untrusted_output and the new refused flag) moves into tool_dispatch._append_recent_outcome, and the learning valence's if/elif/else into tool_dispatch._learn_valence, paying for the refused stamp the refusal-chain test reads.",
+    "#1262 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1782: the /pause closure cell and its two writes are replaced by the bridge's PauseGate (the dispatch path enforces the pause), and the stall detector reads that gate.",
+    "#1262 review fold (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 281 (the mother-scaffold toggles moved to generative_runner._mother_scaffold_for, paying for the turn-top pause hold and the not-sent stop); FixtureDrivenOrchestrator.run 218 -> 186, under the threshold, so its entry is removed (its two identical text-percept branches moved to _text_turn, paying for the per-percept pause hold).",
+    "bio_stack.py::build_bio_stack tightened 475 -> 453 on 2026-11-29 (#1844 review fold, owner decision, rule T, no exemption): step 4e's ThoughtGate + BioEnrichmentPipeline build moved to bio_stack._build_pfc_pair, paying for dropping its try/except (a failed build now raises instead of a WARNING and a silent None pair).",
+    "#1845 (2026-11-29, rule T, no exemption): _run_agentic_loop_body 936 -> 902: the tick input's preemption block (the cap's note_user_input and the follow-up / pending-proposal preemption) moved to LoopController.take_tick_input with its comments, paying for the new gate there: the loop's own reply (UserInput.loop_reply) no longer starts the refusal cap's turn.",
+    "#1840 PR 7 (2026-11-30, rule T, no exemption): start_simulation_mode 1786 -> 1708: the sim AUT thread's body (nested _aut_worker: the RequestContext binding, the loop call and the dead-AUT surfacing) moved with its comments to the module-level orchestrator._run_sim_aut (its loop call rewritten onto run_loop_stack, so the move is not verbatim), keyword parameters named as the locals they were (strict rule (d)), paying for its loop call moving onto run_loop_stack; the nested _aut_worker is a one-call shim, so the AUT thread's construction and start stay inline.",
+    "#1227 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1713: the scene manifest pre-trigger and the generative campaign moved verbatim to orchestrator._scene_manifest_pre_trigger / _generative_campaign, each under the main thread's own agent_id=\"sim_orchestrator\" scope (maxim-e6 option 1a), paying for the AUT id stamp, the components' role= keywords and the DM / pre-campaign / fixture runner scopes (_as_sim_orchestrator).",
+    "#1227 merged onto #1840 PR 7 (2026-11-30): start_simulation_mode 1708 -> 1635, the two moves composed (PR 7's 78 lines and #1227's 73, both from 1786); #1227's identity= for the sim AUT lands in PR 7's _run_sim_aut, outside it.",
+    "#1227 merged onto #1262 (2026-11-30): start_simulation_mode 1704 -> 1631 and run_generative_campaign 281 -> 275, the moves composed (#1262's 4 and 18 lines on top of PR 7's and #1227's; measured on the merge).",
+    "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
+    "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
+    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=)."
   ],
   "touch_exemptions": [
     {

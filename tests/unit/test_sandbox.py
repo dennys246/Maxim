@@ -16,7 +16,7 @@ from maxim.simulation.sandbox import (
     _extract_paths_from_command,
     create_sandbox,
 )
-
+from maxim.utils.call_identity import CallRole
 
 # ── TmpdirSandbox tests ────────────────────────────────────────────────────
 
@@ -466,11 +466,12 @@ class TestSpawnSubSimulationSandboxDirs:
             llm_router=None,
             sim_tmpdir=str(tmp_path),
             sandbox_dirs=["/tmp/sandbox"],
+            role=CallRole.AUT,
         )
         assert tool._sandbox_dirs == ["/tmp/sandbox"]
 
     def test_sandbox_dirs_default_none(self, tmp_path):
         from maxim.simulation.tools import SpawnSubSimulationTool
 
-        tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path))
+        tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), role=CallRole.AUT)
         assert tool._sandbox_dirs is None

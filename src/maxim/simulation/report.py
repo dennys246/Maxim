@@ -20,7 +20,8 @@ from typing import Any
 from maxim.exceptions import StoreOverwriteRefused
 from maxim.utils import code_tree
 from maxim.utils.deadline import Deadline
-from maxim.utils.http import redact_urls, url_origin
+from maxim.utils.net import redact_urls, url_origin
+from maxim.utils.net import url_scrubbed as _url_scrubbed
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,14 @@ class SimulationReport:
     aut_cost_usd: float = 0.0
     aut_input_tokens: int = 0
     aut_output_tokens: int = 0
+    # The run's fail-closed prompt guards (#1749), summed over the same routers: tool prompts the cache split refused
+    # (sent whole to the user message, so never cached) and unbalanced frame markers neutralized. Each is a prompt a
+    # builder got wrong; nonzero means look. Additive keys.
+    prompt_split_refused: int = 0
+    stray_frame_markers: int = 0
+    # Backend exceptions outside the typed BackendError taxonomy that the routers' safety net caught this run (#1749,
+    # the same unread-counter pattern; ``LLMRouter.session_unclassified_errors``, summed like the guards above).
+    backend_unclassified_errors: int = 0
 
     # Lane / latency breakdown (from MetricsRegistry — populated when at least
     # one LLM call landed). Each lane name maps to its snapshot dict
@@ -270,6 +279,7 @@ def run_provenance(
         "end_code_tree_sha256": end["code_tree_sha256"],
         **({"resume": resume_record} if resume_record is not None else {}),
         "provenance_schema": PROVENANCE_SCHEMA,
+        **_offline_stamp(),
         **serving_provenance(
             serving_token,
             llm_worker=llm_worker,
@@ -279,6 +289,29 @@ def run_provenance(
             goal=goal,
             deadline=deadline,
         ),
+    }
+
+
+# How many refusals an offline report lists (the count is always exact): a run refused per call stays bounded.
+_OFFLINE_REFUSALS_LISTED = 50
+
+
+def _offline_stamp() -> dict[str, Any]:
+    """An offline run's report says what it could not do (#1315 item 10b, owner decision V27): the latch's refusals
+    (the first :data:`_OFFLINE_REFUSALS_LISTED`, and the exact count) and every degraded fallback, once per site and
+    reason. Empty online, so an online report is unchanged."""
+    from maxim import _offline
+
+    if not _offline.is_offline():
+        return {}
+    refusals = _offline.ledger()
+    degraded = list(dict.fromkeys((d.site, d.reason) for d in _offline.degraded()))
+    return {
+        "offline": {
+            "refusal_count": len(refusals),
+            "refusals": [{"event": r.event, "detail": r.detail} for r in refusals[:_OFFLINE_REFUSALS_LISTED]],
+            "degraded": [{"site": site, "reason": reason} for site, reason in degraded],
+        }
     }
 
 
@@ -448,7 +481,24 @@ def _run_costs(llm_router: Any | None, aut_router: Any | None) -> dict[str, Any]
         "aut_cost_usd": round(aut[0], 4),
         "aut_input_tokens": aut[1],
         "aut_output_tokens": aut[2],
+        **_prompt_guards(llm_router, aut_router if aut_router is not llm_router else None),
     }
+
+
+def _prompt_guards(*routers: Any | None) -> dict[str, int]:
+    """The run's fail-closed counts (#1749), summed over its distinct routers: the prompt guards
+    (``LLMRouter.prompt_guard_counts``) and the safety net's untyped backend errors
+    (``LLMRouter.session_unclassified_errors``). A stand-in without them counts 0."""
+    totals = {"prompt_split_refused": 0, "stray_frame_markers": 0, "backend_unclassified_errors": 0}
+    for router in routers:
+        counts = getattr(router, "prompt_guard_counts", None)
+        if not callable(counts):
+            continue
+        for key, n in counts().items():
+            if key in totals:
+                totals[key] += int(n)
+        totals["backend_unclassified_errors"] += int(getattr(router, "session_unclassified_errors", 0) or 0)
+    return totals
 
 
 def _tool_usage(all_actions: list[Any]) -> tuple[dict[str, int], dict[str, float], list[str]]:
@@ -676,7 +726,7 @@ def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
     return report_path
 
 
-_ACTIONS_JSONL_FORMAT_VERSION = "1.2"
+_ACTIONS_JSONL_FORMAT_VERSION = "1.3"
 """actions.jsonl ``_format_version``. Per release_0_9_1.md Stage 0b
 ("Cross-cutting: persistence schema"), "1.1" added the header line +
 ``agent_id`` / ``session_id`` / ``entity_class`` per-record fields, a minor
@@ -684,28 +734,12 @@ bump from the pre-0b unversioned ("0.x" per CC1) format. "1.2" adds the
 per-action credit fields ``rpe`` / ``pain`` / ``nac_failure_booked``: the
 console's run history (``console/run_store.py``) reads credit only from a 1.2+
 header, so a 1.1 file reads as "credit not recorded" rather than "no credit".
-A future change that requires readers to handle a removed field is a major
+"1.3" (#1227) changes ``agent_id``'s meaning: it is the BOUND identity, and an
+action no boundary bound reads ``"unattributed"`` instead of ``null`` (a 1.2
+file's ``null`` and a 1.3 file's ``"unattributed"`` mean the same). Readers
+comparing the version as a tuple (the console's credit check, 1.2+) are
+unaffected. A future change that requires readers to handle a removed field is a major
 bump."""
-
-
-def _url_scrubbed(value: Any, _depth: int = 0) -> Any:
-    """``value`` with every string in it passed through ``redact_urls`` (#1404 item 2): dict values, list and tuple
-    items and string keys, at any depth up to 16 (deeper structure, a cycle included, is written as its scrubbed
-    ``str``). Numbers, bools and None are kept, and text without a ``scheme://`` URL is unchanged. Any other leaf (a Path, a custom object) becomes its scrubbed
-    ``str`` here, since ``json.dumps(default=str)`` would otherwise stringify it after the scrub."""
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        return redact_urls(value)
-    if _depth >= 16:
-        return redact_urls(str(value))
-    if isinstance(value, dict):
-        # String keys too: a map keyed by URL would otherwise keep the URL whole. Keys that share an origin
-        # collapse into one, the later value winning: a URL-keyed map loses entries (rare in tool args).
-        return {(redact_urls(k) if isinstance(k, str) else k): _url_scrubbed(v, _depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_url_scrubbed(v, _depth + 1) for v in value]
-    return redact_urls(str(value))
 
 
 def save_action_log(bridge: Any, base_dir: str, session_id: str) -> Path | None:
@@ -761,9 +795,9 @@ def save_action_log(bridge: Any, base_dir: str, session_id: str) -> Path | None:
                     "error": _url_scrubbed(a.result_error),
                     "blocked": a.blocked,
                     "block_reason": _url_scrubbed(a.block_reason),
-                    # Stage 0b telemetry — None when RequestContext was unbound
-                    # (pre-0b sims, headless API) or entity_class couldn't be
-                    # derived from tool_args.
+                    # Stage 0b telemetry. agent_id is the bound identity, "unattributed"
+                    # when no boundary bound one (#1227, format 1.3; None before);
+                    # entity_class is None when it couldn't be derived from tool_args.
                     "agent_id": a.agent_id,
                     "session_id": a.session_id,
                     "entity_class": a.entity_class,
@@ -877,21 +911,27 @@ def analyze_simulation(
         logger.info("No LLM router available, skipping simulation roundup")
         return report
 
+    from maxim.utils.call_identity import CallRole, role_scope
+
     # Build analysis prompt from report data
     prompt = _build_roundup_prompt(report)
+    system = (
+        "You are a QA analyst reviewing a simulation test run of a robot assistant. "
+        "Analyze the results and provide: 1) A concise summary, 2) Any issues or bugs found, "
+        "3) Recommendations for improvement. Be specific and actionable."
+    )
+    request_context = {"agent": "sim_roundup", "lane": "large"}  # "agent" feeds only `component` (#1227)
 
     try:
-        response = llm_router.generate_json(
-            prompt,
-            system_override=(
-                "You are a QA analyst reviewing a simulation test run of a robot assistant. "
-                "Analyze the results and provide: 1) A concise summary, 2) Any issues or bugs found, "
-                "3) Recommendations for improvement. Be specific and actionable."
-            ),
-            temperature=0.2,
-            max_tokens=2048,
-            request_context={"agent": "sim_roundup", "lane": "large"},
-        )
+        # A function, so the role binds at the call: the roundup is narrator wherever it falls (#1227, I7).
+        with role_scope(CallRole.NARRATOR):
+            response = llm_router.generate_json(
+                prompt,
+                system_override=system,
+                temperature=0.2,
+                max_tokens=2048,
+                request_context=request_context,
+            )
 
         if isinstance(response, dict):
             report.llm_summary = str(response.get("summary", ""))
@@ -912,7 +952,7 @@ def analyze_simulation(
 
     except Exception as e:
         logger.warning("LLM roundup failed: %s", e)
-        report.llm_summary = f"Roundup failed: {e}"
+        report.llm_summary = redact_urls(f"Roundup failed: {e}")  # scrubbed with the report's other fields (#1801)
 
     return report
 
@@ -1065,6 +1105,15 @@ def print_report(report: SimulationReport, *, session_dir: Path | str | None = N
     if report.cost_usd > 0:
         lines.append(
             f"  Cost: ${report.cost_usd:.4f} ({report.total_input_tokens + report.total_output_tokens} tokens)"
+        )
+    if report.prompt_split_refused or report.stray_frame_markers:  # #1749: a fail-closed guard fired; say so
+        lines.append(
+            f"  Prompt guards: {report.prompt_split_refused} tool prompt(s) sent uncached (cache split refused), "
+            f"{report.stray_frame_markers} stray frame marker(s) neutralized"
+        )
+    if report.backend_unclassified_errors:  # #1749: the router's safety net caught an untyped backend error
+        lines.append(
+            f"  Backend errors outside the typed taxonomy: {report.backend_unclassified_errors} (a gap to file)"
         )
 
     # Latency summary — only show when at least one LLM call completed.

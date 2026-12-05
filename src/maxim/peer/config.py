@@ -7,7 +7,9 @@ Fields:
   url          — leader's OpenAI-compatible endpoint (e.g., tunnel URL or LAN IP)
   api_key      — Bearer token shared by the leader
   model        — optional; model name to send (defaults to whatever /v1/models returns)
-  is_cloud     — optional; forces MAXIM_MAX_CLOUD_LANES=1 for public URLs
+  is_cloud     — optional; records that the URL is public-facing. Nothing
+                 routes on it: MAXIM_MAX_CLOUD_LANES=1 is set for every
+                 peer URL, whatever this says (#1780)
 
 `build_primary_router` consults this file at startup and uses its values
 as defaults for the large-lane remote config. Env vars (MAXIM_LANE_LARGE_*)
@@ -22,16 +24,12 @@ import platform
 from dataclasses import dataclass
 from pathlib import Path
 
+from maxim.utils.paths import maxim_config_dir
+
 
 def peer_config_path() -> Path:
-    """Return the platform-appropriate peer config path."""
-    if platform.system() == "Windows":
-        appdata = os.environ.get("APPDATA")
-        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-        return base / "maxim" / "peer.yml"
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "maxim" / "peer.yml"
+    """Return the platform-appropriate peer config path (in :func:`maxim.utils.paths.maxim_config_dir`)."""
+    return maxim_config_dir() / "peer.yml"
 
 
 @dataclass(frozen=True)
@@ -205,10 +203,19 @@ def register_leader_endpoint(base_url: str) -> None:
     )
 
 
-def truncate_key(key: str, *, keep: int = 6) -> str:
-    if len(key) <= keep * 2 + 1:
-        return key
-    return f"{key[:keep]}…{key[-keep:]}"
+_MIN_KEY_LEN_FOR_TAIL = 12
+
+
+def truncate_key(key: str, *, keep: int = 4) -> str:
+    """The key as an operator may see it: ``…`` and its last ``keep`` characters, enough to tell two keys apart.
+
+    Never its head, and never the whole key: it printed the first and last 6 characters, and a key of 13 characters or
+    fewer in full. A key shorter than 12 characters shows no characters at all, since its last 4
+    would be a third of it or more.
+    """
+    if len(key) < max(_MIN_KEY_LEN_FOR_TAIL, keep * 3):
+        return "…"
+    return f"…{key[-keep:]}"
 
 
 __all__ = [

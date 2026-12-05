@@ -107,6 +107,7 @@ def _run(ctrl: LoopController, rec: MagicMock) -> Any:
             nac=None,
             memory_hub_enabled=False,
             tool_overlay={},  # a plain ToolRegistry's: no own tool descriptions (#1260)
+            aut_mode="llm-primary",
         ),
         book_refusal=_bind_book_refusal(ctrl, agent_id=_HUB, rec_outcome=rec, nac=None),
     )

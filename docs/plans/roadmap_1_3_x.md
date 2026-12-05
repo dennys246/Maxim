@@ -648,7 +648,7 @@ recorded-but-unused memory system. That is 1.4's work ([roadmap_1_4.md](roadmap_
    2026-10-15).** They do not gate the 1.3.2 cut, where the function-length ratchet records the ceiling (Sizing,
    below); 1.4.0 cannot pass CI until `start_simulation_mode` (2,889 lines) reaches 1,000 or fewer, with
    everything split out of it (the bound was 200 until #1323, owner decision 2026-10-16) (§The 1.4.0 gate, below). Order, tail first: report/result (§14) → teardown (§13) →
-   stall detector (§11) → stdin (§10) → campaign dispatch (§9) → `build_aut` → `build_orchestrator`. Each owes
+   stall detector (§11) → stdin (§10) → campaign dispatch (§9) → `build_aut` → `build_orchestrator` → `wire_aut_late` (the last slice re-scoped 2026-11-27, owner decision: the old "`build_orchestrator`" span is mostly late AUT wiring, so the narrator build and `wire_aut_late` are separate builders over frozen bundles; [orchestrator_simrun_approach.md](orchestrator_simrun_approach.md)). Each owes
    the characterization arms listed below before it moves.
 3. **`_main_impl`** (`cli.py`, 1,696) — only if 1 and 2 land; it is CLI glue, the least valuable of the three.
 
@@ -1223,6 +1223,9 @@ they are ready, and the gate takes the next free number when it is done, still o
     first; the 1.4 memory merge rides `migrate_agent_state` (whole or nothing, refuse on conflict).
 
 ### The orchestrator line (planned as 1.3.5; number at its cut)
+> **1.3.5 itself:** its plan and released block live in [release_1_3_5.md](release_1_3_5.md), and its release notes
+> in [docs/announcements/release_1_3_5.md](../announcements/release_1_3_5.md).
+>
 > **Re-scoped 2026-11-22 (owner decisions D1–D18 in [release_1_3_5.md](release_1_3_5.md)).** This heading read
 > `1.3.5, "The orchestrator"` until 2026-11-22 (no anchor links pointed at it). 1.3.5 ships its lines:
 > the gates that hold (#1185, #1519, atonia 10a/10b, #1414), Overdrive's unfenced asks, the Overdrive bridge as
@@ -1291,10 +1294,11 @@ they are ready, and the gate takes the next free number when it is done, still o
   *(2026-11-22, release_1_3_5.md D5: all three stay exit items of this line, but may start early, beside the
   orchestrator line. Session A keeps the loop line, including #1150 and the `_llm_unavailable` move; the lazy
   `__init__`s may go to whoever Session A grants)*:
-  - the `_llm_unavailable` fallback leaves `run_agentic_loop` for a module with no bio imports (moved by slice 6 into
-    `runtime/loop_intake.py`, whose own imports are bio-free; its import closure still reaches bio through
-    `loop_controller` -> `tool_dispatch`, held by the strict red gate `tests/unit/test_loop_intake_bio_free.py`, cut by the follow-up PR that moves
-    `safe_agent_name` and `tool_to_run` to a bio-free leaf);
+  - the `_llm_unavailable` fallback leaves `run_agentic_loop` for a module with no bio imports — **met**: slice 6
+    moved it into `runtime/loop_intake.py`, and the PR after it moved `safe_agent_name` and `tool_to_run` from
+    `tool_dispatch` to the bio-free `loop_state`, so the leaf's import closure loads none of B2's denied bio packages
+    (guard: `tests/unit/test_loop_intake_bio_free.py`). B2 itself takes no `runtime.*` import (baseline_floors.md
+    §B2), so its first PR still pulls a shared form of the fallback out of `loop_intake`;
   - `tool_dispatch.execute_and_learn` becomes importable without bio modules (#1150), and callable with `nac`,
     `hippocampus` and `memory_hub` set to `None`;
   - the `runtime` and `agents` package `__init__`s become lazy.

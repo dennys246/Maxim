@@ -55,7 +55,7 @@ WORKFLOW = (
     f'        if: "{L.CI_REUSE_SKIP_IF}"\n'
     "        run: |\n"
     f"{_SUITE_RUN}"
-    "      - name: Coverage ratchet\n"
+    "      - name: Coverage ratchet (roadmap 1.3.2 item 5)\n"
     f"        {L.CI_LINT_RUN}\n"
     "      - name: upload\n"
     f'        if: "{L.CI_UPLOAD_IF}"\n'
@@ -995,7 +995,7 @@ _HUB = (
     f'      - name: MemoryHub\n        if: "{L.CI_REUSE_SKIP_IF}"\n'
     "        run: python -m pytest tests/integration/test_memory_hub.py -q\n"
 )
-_GATE = f"      - name: Coverage ratchet\n        {L.CI_LINT_RUN}\n"
+_GATE = f"      - name: Coverage ratchet (roadmap 1.3.2 item 5)\n        {L.CI_LINT_RUN}\n"
 
 
 @pytest.mark.parametrize(
@@ -1004,12 +1004,12 @@ _GATE = f"      - name: Coverage ratchet\n        {L.CI_LINT_RUN}\n"
         (_GATE, "", "needs exactly one step whose run is"),
         (f"        {L.CI_LINT_RUN}\n", f"        {L.CI_LINT_RUN} || true\n", "needs exactly one step whose run is"),
         (_GATE, _GATE + "      - name: again\n" + f"        {L.CI_LINT_RUN}\n", "needs exactly one step whose run is"),
-        (_GATE, _GATE.replace("ratchet\n", "ratchet\n        if: false\n"), "may carry only `name` and `run`"),
-        (_GATE, _GATE.replace("ratchet\n", "ratchet\n        shell: bash -c 'true' {0}\n"), "may carry only"),
-        (_GATE, _GATE.replace("ratchet\n", "ratchet\n        env:\n          X: y\n"), "may carry only"),
+        (_GATE, _GATE.replace("item 5)\n", "item 5)\n        if: false\n"), "may carry only `name` and `run`"),
+        (_GATE, _GATE.replace("item 5)\n", "item 5)\n        shell: bash -c 'true' {0}\n"), "may carry only"),
+        (_GATE, _GATE.replace("item 5)\n", "item 5)\n        env:\n          X: y\n"), "may carry only"),
         (
             _GATE,
-            _GATE.replace("ratchet\n", "ratchet\n        continue-on-error: true\n"),
+            _GATE.replace("item 5)\n", "item 5)\n        continue-on-error: true\n"),
             "continue-on-error is banned",
         ),
         ("  unit-tests:\n", "  unit-tests:\n    continue-on-error: true\n", "continue-on-error is banned"),
@@ -2172,7 +2172,9 @@ def test_split_rule_reads_a_symlinked_path_as_gone_whatever_git_reports(tmp_path
     os.symlink("core.py", tmp_path / G)
     fd = L.FileDiff({}, {CORE}, lambda rel: _lines(100, "g") if rel == G else "")
     base_fl, fl = L.parse_floors(_g_floors()), L.parse_floors(_g_floors(files={}))
-    out = L.split_rule(tmp_path, base_fl, fl, {}, fd, set(), set(L._src_files(tmp_path)))
+    out = L.split_rule(
+        tmp_path, base_fl, fl, {}, fd, set(), set(L._src_files(tmp_path)), base_measured=L.BaseMeasured.pins_only("t")
+    )
     assert any(f"{CORE}: 100 statements (added) while this diff removed 100 of floored {G}'s" in o for o in out), out
 
 
@@ -2721,12 +2723,12 @@ def test_pins_are_the_ci_hint_and_falls_nulls_are_left_alone(repo):
     _cov(repo, missing={A: set(), B: set(range(2, 11))})  # alpha 100% (a rise), beta 10% (a fall beyond k)
     cov = L.load_coverage(repo)
     overall, pkgs = L.measure_scopes(cov)
-    pins, notes = L.pins_from_measurement(fl, overall, pkgs, L.file_scopes(cov))
+    pins, notes, _ = L.pins_from_measurement(fl, overall, pkgs, L.file_scopes(cov), base_fl=None)
     # round_down(measured), missing min(measured, pin): alpha 100%/0; overall (55%) is within its band, left alone
     assert pins == {"maxim/alpha": L.Floor(100.0, 0)}
     assert "maxim/beta" not in pins and any("maxim/beta" in n and "a pin cannot fix a fall" in n for n in notes)
     fl_null = L.parse_floors(_floors(alpha=None))
-    _, notes = L.pins_from_measurement(fl_null, overall, pkgs, {})
+    _, notes, _ = L.pins_from_measurement(fl_null, overall, pkgs, {}, base_fl=None)
     assert any("maxim/alpha: null floor" in n for n in notes)
 
 
@@ -2736,7 +2738,7 @@ def test_a_pinned_missing_from_the_run_never_rises(repo):
     _cov(repo, missing={A: {9, 10}, B: {6, 7, 8, 9, 10}})  # alpha 80%, missing 2 > pinned 1
     cov = L.load_coverage(repo)
     overall, pkgs = L.measure_scopes(cov)
-    pins, _ = L.pins_from_measurement(fl, overall, pkgs, {})
+    pins, _, _ = L.pins_from_measurement(fl, overall, pkgs, {}, base_fl=None)
     assert pins["maxim/alpha"] == L.Floor(80.0, 1)
 
 
@@ -2770,6 +2772,172 @@ def test_pins_from_run_main_writes_the_file_and_ci_accepts_it(repo, tmp_path, mo
     _cov(repo, missing={A: set(), B: {6, 7, 8, 9, 10}})
     rc_ci, _, err = _run(capsys)
     assert "maxim/alpha" not in err, err  # the pinned scope now passes CI's own rules
+
+
+def _stack_on_a_changed_floor(repo: Path, base: tuple, branch: tuple) -> None:
+    """main pins alpha at ``base``; this branch carries ``branch`` (a parent PR's changed pin it inherited)."""
+    _write(repo, L.FLOORS_REL, _floors(alpha=base))
+    _commit(repo)
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--ff-only", "feature")
+    _git(repo, "checkout", "-q", "feature")
+    _write(repo, L.FLOORS_REL, _floors(alpha=branch))
+    _commit(repo)
+
+
+def test_pins_from_run_pins_an_inherited_changed_floor_ci_refuses(repo, tmp_path, monkeypatch, capsys):
+    """A stacked branch inherits its parent's changed alpha pin 79.5%/9. The run measures alpha 80%/2: within the band,
+    so the band rule pins nothing, but CI's changed-floor rule refuses 9 > min(2 + K_MIN, base 20). The tool pins
+    what that rule accepts (80.0%/2), and CI's own rules then pass. Deleting the changed-floor branch of
+    pins_from_measurement leaves "nothing to pin" and fails this test."""
+    _stack_on_a_changed_floor(repo, base=(70.0, 20), branch=(79.5, 9))
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    art = _ci_artifact(repo, tmp_path / "ci")
+    monkeypatch.setattr(L.run_measurement, "__kwdefaults__", {"api": _api(head), "download": lambda *a: art})
+    _cov(repo)
+    rc_before, _, err_before = _run(capsys)
+    assert rc_before == 1 and "maxim/alpha: floor pins missing 9 above" in err_before  # the refusal being fixed
+    rc = L.main(["--pins-from-run", "123"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "pin maxim/alpha: 79.5%/9 -> 80.0%/2" in out, out
+    _commit(repo)
+    _cov(repo)
+    rc_ci, _, err = _run(capsys)
+    assert "maxim/alpha" not in err, err
+
+
+def test_an_unchanged_floor_far_above_the_run_is_not_reported_as_refused(repo):
+    """With the base known, a pin this branch did not change is not CI's changed-floor business: no "CI refuses it"
+    note (the false alarm a stacked branch saw on every scope). Without a base the old note stays."""
+    fl = L.parse_floors(_floors(alpha=(79.5, 9)))
+    _cov(repo)
+    cov = L.load_coverage(repo)
+    overall, pkgs = L.measure_scopes(cov)
+    pins, notes, _ = L.pins_from_measurement(fl, overall, pkgs, {}, base_fl=fl)
+    assert pins == {} and not any("maxim/alpha" in n for n in notes), notes
+    _, notes, _ = L.pins_from_measurement(fl, overall, pkgs, {}, base_fl=None)
+    assert any("maxim/alpha" in n and "if this branch changed that pin" in n for n in notes), notes
+
+
+def test_a_new_floor_ci_refuses_is_noted_never_pinned_from_one_run(repo):
+    """A floor absent at the base is NEW: CI verifies it exactly, and a new floor comes from two runs (--merge-floors),
+    so the tool notes the refusal and writes nothing."""
+    base = L.parse_floors(_floors(alpha="drop"))
+    fl = L.parse_floors(_floors(alpha=(79.5, 9)))
+    _cov(repo)
+    cov = L.load_coverage(repo)
+    overall, pkgs = L.measure_scopes(cov)
+    pins, notes, refused = L.pins_from_measurement(fl, overall, pkgs, {}, base_fl=base)
+    assert "maxim/alpha" not in pins and refused == []  # CI's NEW/carry rules judge it, not the tool
+    assert any("maxim/alpha" in n and "a NEW floor" in n for n in notes), notes
+
+
+def _pins_on(base: tuple, branch: tuple, statements: int, covered: int):
+    """pins_from_measurement for alpha alone: the base floors pin ``base``, the branch ``branch``, the run measured
+    ``covered`` of ``statements``. overall and beta sit on their unchanged floors (no pin, no note)."""
+    base_fl = L.parse_floors(_floors(alpha=base))
+    fl = L.parse_floors(_floors(alpha=branch))
+    pkgs = {"maxim/alpha": L.ScopeCov(statements=statements, covered=covered), "maxim/beta": L.ScopeCov(10, 5)}
+    return L.pins_from_measurement(fl, L.ScopeCov(20, 13), pkgs, {}, base_fl=base_fl)
+
+
+def test_a_band_pin_on_a_changed_floor_that_ci_refuses_is_noted_not_written():
+    """Executor round 1: base 85.0/100, the branch lowered to 80.0/100, the run measures 501/611 (82.0%, missing 110).
+    The band alone would pin 81.9/100, which CI refuses (a lowering while measured missing 110 > base 100)."""
+    pins, notes, refused = _pins_on((85.0, 100), (80.0, 100), 611, 501)
+    assert "maxim/alpha" not in pins and refused == ["maxim/alpha"]
+    assert any("maxim/alpha" in n and "measured missing 110 > the base's pinned missing 100" in n for n in notes)
+
+
+def test_a_changed_floor_may_be_lowered_toward_the_base_where_ci_allows_it():
+    """The carve-out: base 70/300, an inherited 90/100, the run 340/400 (85%, missing 60 <= base 300). CI's lowering
+    rule accepts round_down(measured), so the tool writes it."""
+    pins, _, _ = _pins_on((70.0, 300), (90.0, 100), 400, 340)
+    assert pins == {"maxim/alpha": L.Floor(85.0, 60)}
+    assert not L.changed_floor_problems("maxim/alpha", L.Floor(70.0, 300), pins["maxim/alpha"], L.ScopeCov(400, 340))
+
+
+def test_a_band_pin_on_a_changed_floor_is_capped_by_the_base_missing():
+    """The scope grew: base 60/40, the branch 65/45 (its missing already rose past the base's), the run 150/200 (75%,
+    missing 50). Only the base's 40 binds the pin (a pinned missing never rises above its base); capped by the run
+    and the branch alone it would be 45, which CI refuses."""
+    pins, _, _ = _pins_on((60.0, 40), (65.0, 45), 200, 150)
+    assert pins == {"maxim/alpha": L.Floor(75.0, 40)}
+
+
+def test_a_changed_floor_the_rule_accepts_still_gets_the_fall_note():
+    """Delta round: base 90/100, the branch lowered to 85/80, the run 320/400 (80%, missing 80). CI's changed rule
+    accepts the floor (it never refuses one above the measurement), but the scope fell: the fall note stays, as it
+    does without a base."""
+    pins, notes, refused = _pins_on((90.0, 100), (85.0, 80), 400, 320)
+    assert "maxim/alpha" not in pins and refused == []  # CI's changed rule passes it; the fall is the head rule's
+    assert any("maxim/alpha" in n and "a pin cannot fix a fall" in n for n in notes), notes
+
+
+def test_pins_from_run_behind_main_falls_back_to_band_only_pins(repo, tmp_path, monkeypatch, capsys):
+    """CI's base for a PR run is main's tip; a branch that lacks it would judge floors against an older main, so the
+    tool says so and pins by the band only (the inherited-pin case is then left for after the merge)."""
+    _stack_on_a_changed_floor(repo, base=(70.0, 20), branch=(79.5, 9))
+    _git(repo, "checkout", "-q", "main")
+    _write(repo, "README.md", "main moved\n")
+    _commit(repo)
+    _git(repo, "checkout", "-q", "feature")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    art = _ci_artifact(repo, tmp_path / "ci")
+    monkeypatch.setattr(L.run_measurement, "__kwdefaults__", {"api": _api(head), "download": lambda *a: art})
+    rc = L.main(["--pins-from-run", "123"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "HEAD lacks 1 commit(s) of main" in out and "nothing to pin" in out, out
+
+
+def test_pin_base_without_a_main_ref_falls_back_instead_of_failing(repo, monkeypatch):
+    def no_base(root):
+        raise L.GitUnavailable("no origin/main or main to diff against")
+
+    monkeypatch.setattr(L, "base_ref", no_base)
+    base_fl, why = L.pin_base(repo)
+    assert base_fl is None and why is not None and "band-only pins" in why
+
+
+def test_pin_base_reports_why_when_no_ref_answers_the_behind_check(repo, monkeypatch):
+    """Delta round: a rev-list that fails on every ref is a reason printed, not a silent pass to the next ref."""
+    monkeypatch.setattr(L, "base_ref", lambda root: "HEAD")
+
+    def git(root, *args, **kw):
+        raise L.GitUnavailable(f"git {args[0]} failed")
+
+    monkeypatch.setattr(L, "git", git)
+    base_fl, why = L.pin_base(repo)
+    assert base_fl is None and why is not None and "could not tell" in why and "origin/main" in why
+
+
+def test_pins_from_run_exits_1_when_ci_refuses_a_floor_no_pin_fixes(repo, tmp_path, monkeypatch, capsys):
+    """Delta round 2: the branch lowered alpha 90.0/1 -> 70.0/1 against base 90.0/1, and the run measures alpha
+    80%/2 (missing 2 > the base's 1), so no pin passes CI's lowering rule. The tool must not say "nothing to pin": it
+    names the floor and exits 1."""
+    _stack_on_a_changed_floor(repo, base=(90.0, 1), branch=(70.0, 1))
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    art = _ci_artifact(repo, tmp_path / "ci")
+    monkeypatch.setattr(L.run_measurement, "__kwdefaults__", {"api": _api(head), "download": lambda *a: art})
+    rc = L.main(["--pins-from-run", "123"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "CI refuses 1 floor(s)" in out and "maxim/alpha" in out, out
+    assert "nothing to pin" not in out
+
+
+def test_a_rename_target_ci_accepts_is_not_counted_as_refused():
+    """Delta round 3: base maxim/old 80.0/21; the branch renames it to maxim/new 80.0/21; the run measures 81/100
+    (missing 19). CI checks the target against the floor it carries and accepts it; the tool must not exit 1 on it."""
+    base = L.parse_floors(_floors(**{"maxim/old": (80.0, 21)}))
+    fl = L.parse_floors(_floors(**{"maxim/new": (80.0, 21)}))
+    pkgs = {
+        "maxim/alpha": L.ScopeCov(10, 8),
+        "maxim/beta": L.ScopeCov(10, 5),
+        "maxim/new": L.ScopeCov(statements=100, covered=81),
+    }
+    pins, notes, refused = L.pins_from_measurement(fl, L.ScopeCov(20, 13), pkgs, {}, base_fl=base)
+    assert refused == [] and "maxim/new" not in pins
+    assert any("maxim/new" in n and "rename target" in n for n in notes), notes
 
 
 def test_pins_from_run_main_refuses_a_non_numeric_id(capsys):
@@ -2830,7 +2998,18 @@ def test_the_pin_noise_slack_is_k_min_not_the_size_scaled_k(repo):
     def rules(pin_missing: int) -> list[str]:
         base = L.parse_floors(_floors(overall=(90.0, 2000), alpha=None, beta=None))
         head = L.parse_floors(_floors(overall=(95.0, pin_missing), alpha=None, beta=None))
-        return L.floor_diff_rules(repo, base, head, big, {}, {}, files={}, fd=L.NO_FILE_DIFF, excluded=set())
+        return L.floor_diff_rules(
+            repo,
+            base,
+            head,
+            big,
+            {},
+            {},
+            files={},
+            fd=L.NO_FILE_DIFF,
+            excluded=set(),
+            base_measured=L.BaseMeasured.pins_only("t"),
+        )
 
     assert not [r for r in rules(1000 + L.K_MIN) if r.startswith("overall")]
     assert any("overall: floor pins missing" in r for r in rules(1000 + L.K_MIN + 1))
@@ -2900,3 +3079,374 @@ def test_gh_runs_from_the_checkout_it_pins(repo, tmp_path, monkeypatch):
     with pytest.raises(L.MeasurementError):  # run_measurement's default api passes the checkout as cwd
         L.run_measurement(repo, "1", tmp=tmp_path)
     assert seen[-1] == repo
+
+
+# ── the SUM rules' measured base (owner decision 2026-11-24; docs/plans/coverage_split_measured_base_approach.md) ──
+
+
+def _fc(statements: int, missing: int) -> L.FileCov:
+    covered = statements - missing
+    return L.FileCov(
+        executed=set(range(1, covered + 1)),
+        missing=set(range(covered + 1, statements + 1)),
+        excluded=set(),
+        statements=statements,
+        covered=covered,
+        branches=0,
+        covered_branches=0,
+    )
+
+
+class _SpyBase(L.BaseMeasured):
+    """A BaseMeasured that records every key the SUM rules ask about."""
+
+    asked: list[tuple[str, str]]
+
+    def allowance(self, kind: str, key: str, pin: int) -> int:
+        self.asked.append((kind, key))
+        return super().allowance(kind, key, pin)
+
+
+def _main_measured(monkeypatch, *samples: dict, load=None) -> list[_SpyBase]:
+    """Main's measurement at the base, as the CI lookup would return it (``load`` overrides it)."""
+    made: list[_SpyBase] = []
+
+    def fake(root, base, *, local):
+        bm = _SpyBase(load or (lambda: list(samples)))
+        bm.asked = []
+        made.append(bm)
+        return bm
+
+    monkeypatch.setattr(L, "_base_measured", fake)
+    return made
+
+
+def _drifted_split(repo: Path, core_missing: int) -> None:
+    """G pinned at missing 10 on main; the PR moves 95 statements into CORE, ``core_missing`` of them uncovered."""
+    _g_base(repo, gamma=(88.0, 12), overall=(84.1, 19))
+    core_pct = L.round_down(100.0 * (95 - core_missing) / 95)
+    _split(
+        repo,
+        5,
+        set(),
+        {CORE: (95, set(range(96 - core_missing, 96)))},
+        files={G: (100.0, 0), CORE: (core_pct, core_missing)},
+    )
+
+
+def test_a_split_of_a_drifted_file_is_charged_mains_measured_missing(repo, capsys, monkeypatch):
+    """Pin 10, main measured 11: the split carrying all 11 passes (it FAILS at the pin: the test above)."""
+    made = _main_measured(monkeypatch, {G: _fc(100, 11)})
+    _drifted_split(repo, 11)
+    rc, out, err = _run(capsys)
+    assert rc == 0, err
+    assert f"{G}: the split sum charges main's measured missing 11 at the base, not its stale pin 10" in out
+    assert made[0].asked == [("file", G)]  # the source only: a successor keeps its base pin
+
+
+def test_the_measured_base_is_the_minimum_and_one_statement_over_it_fails(repo, capsys, monkeypatch):
+    _main_measured(monkeypatch, {G: _fc(100, 12)}, {G: _fc(100, 11)})  # a re-run of main fishes nothing
+    _drifted_split(repo, 12)
+    rc, _, err = _run(capsys)
+    assert rc == 1 and (
+        f"{CORE} + {G}: received {G}; together they measure missing 12 > the carried pinned missing 11" in err
+    )
+
+
+def test_a_source_measured_below_its_pin_keeps_the_pin(repo, capsys, monkeypatch):
+    _main_measured(monkeypatch, {G: _fc(100, 9)})
+    _drifted_split(repo, 11)
+    rc, _, err = _run(capsys)
+    assert rc == 1 and "together they measure missing 11 > the carried pinned missing 10" in err
+
+
+def test_a_scope_one_sample_lacks_is_charged_its_pin(repo, capsys, monkeypatch):
+    _main_measured(monkeypatch, {G: _fc(100, 11)}, {A: _fc(10, 2)})  # the second sample may have been the minimum
+    _drifted_split(repo, 11)
+    rc, out, err = _run(capsys)
+    assert rc == 1 and "together they measure missing 11 > the carried pinned missing 10" in err
+    assert f"{G}: the split sum charges its pin 10 (absent from at least one of main's samples at the base)" in out
+
+
+MOVED = "src/maxim/gamma/moved.py"
+
+
+@pytest.mark.parametrize(("moved_missing", "rc_want"), [(11, 0), (12, 1)])
+def test_a_renamed_file_is_charged_mains_measured_missing_under_its_base_path(
+    repo, capsys, monkeypatch, moved_missing, rc_want
+):
+    """git mv of G (pin 10, main measured 11): the rename's sum is charged 11 under G, the BASE path."""
+    made = _main_measured(monkeypatch, {G: _fc(100, 11)})
+    _g_base(repo)
+    _git(repo, "mv", G, MOVED)
+    _write(repo, L.FLOORS_REL, _g_floors(files={MOVED: (90.0, 10)}))
+    _commit(repo)
+    _cov(repo, missing={A: {9, 10}, B: {6, 7, 8, 9, 10}, MOVED: set(range(101 - moved_missing, 101))})
+    rc, _, err = _run(capsys)
+    assert rc == rc_want, err
+    if rc_want:
+        assert f"{MOVED}: received {G}; together they measure missing 12 > the carried pinned missing 11" in err
+    assert ("file", G) in made[0].asked
+
+
+def test_the_lookup_runs_once_for_every_source_it_is_asked_about():
+    calls: list[int] = []
+
+    def load():
+        calls.append(1)
+        return [{G: _fc(100, 11), A: _fc(10, 3)}]
+
+    bm = L.BaseMeasured(load)
+    assert bm.allowance("file", G, 10) == 11 and bm.allowance("file", A, 2) == 3 and bm.allowance("file", G, 10) == 11
+    assert len(calls) == 1
+
+    def boom():
+        calls.append(2)
+        raise L.GitUnavailable("down")
+
+    failed = L.BaseMeasured(boom)
+    assert failed.allowance("file", G, 10) == 10 and failed.allowance("file", A, 2) == 2
+    assert calls.count(2) == 1  # a failed lookup is not retried
+
+
+def test_an_unknown_kind_raises_rather_than_reading_the_other_map():
+    with pytest.raises(ValueError, match="is not 'file' or 'package'"):
+        L.BaseMeasured(lambda: [{G: _fc(100, 11)}]).allowance("files", G, 10)  # type: ignore[arg-type]
+
+
+def test_a_package_split_is_charged_mains_measured_missing_under_its_base_key(repo, capsys, monkeypatch):
+    """maxim/sp is gone at HEAD (sa + sb): it is looked up under its BASE key. Pin 2, main measured 3."""
+    made = _main_measured(monkeypatch, {"src/maxim/sp/c.py": _fc(10, 1), "src/maxim/sp/d.py": _fc(10, 2)})
+    _split_base(repo)
+    _write(repo, L.FLOORS_REL, _floors(overall=(77.5, 9), **{"maxim/sa": (90.0, 1), "maxim/sb": (80.0, 2)}))
+    _commit(repo)
+    _cov(repo, missing={A: {9, 10}, B: {6, 7, 8, 9, 10}, "src/maxim/sa/c.py": {10}, "src/maxim/sb/d.py": {9, 10}})
+    rc, out, err = _run(capsys)
+    assert rc == 0, err
+    assert "maxim/sp: the split sum charges main's measured missing 3 at the base, not its stale pin 2" in out
+    assert made[0].asked == [("package", "maxim/sp")]
+
+
+def test_lowering_still_reads_the_pin_whatever_main_measured(repo, capsys, monkeypatch):
+    made = _main_measured(monkeypatch, {A: _fc(10, 10)})
+    _cov(repo, missing={A: {7, 8, 9, 10}, B: {6, 7, 8, 9, 10}})
+    _write(repo, L.FLOORS_REL, _floors(overall=(55.0, 7), alpha=(60.0, 2)))
+    _commit(repo)
+    rc, _, err = _run(capsys)
+    assert rc == 1 and "measured missing 4 > the base's pinned missing 2 — cover 2 statement(s) first" in err
+    assert made[0].asked == []  # no sum ran, so main's measurement was never asked for
+
+
+@pytest.mark.parametrize("exc", [L.GitUnavailable("gh: HTTP 502"), L.MeasurementError("bad json"), KeyError("x")])
+def test_a_lookup_error_charges_the_pin_and_is_never_exit_2(repo, capsys, monkeypatch, exc):
+    def boom():
+        raise exc
+
+    _main_measured(monkeypatch, load=boom)
+    _drifted_split(repo, 11)
+    rc, out, err = _run(capsys)
+    assert rc == 1 and "together they measure missing 11 > the carried pinned missing 10" in err
+    assert "split base: main's measurement not used, the pin is charged" in out
+    unexpected = isinstance(exc, KeyError)  # a known lookup error is recorded; only a bug prints its traceback
+    assert ("Traceback" in err) == unexpected and (f"unexpected {type(exc).__name__}" in out) == unexpected
+
+
+def test_no_base_measurement_charges_the_pin_and_says_why(repo, capsys, monkeypatch):
+    """Also the push base accepted only by _lint_git._accepted: it has no green run, so no sample (this message)."""
+
+    def none():
+        raise L.NoBaseMeasurement("no Tests push run of main at abc has an attempt whose steps both passed")
+
+    _main_measured(monkeypatch, load=none)
+    _drifted_split(repo, 10)
+    rc, out, err = _run(capsys)
+    assert rc == 0, err
+    assert f"{G}: the split sum charges its pin 10 (no Tests push run of main" in out
+
+
+def test_outside_ci_the_sum_charges_the_pin_and_asks_no_api(repo, monkeypatch):
+    for env in ({}, {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "schedule"}):
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.setattr(L, "gh_api", lambda *a, **k: pytest.fail("the API was asked"))
+        assert L._base_measured(repo, "a" * 40, local=False).allowance("file", G, 10) == 10
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    assert L._base_measured(repo, "a" * 40, local=True).allowance("file", G, 10) == 10
+
+
+BASE40 = "b" * 40
+_BOTH = {L.RUN_SUITE_STEP: "success", L.RATCHET_STEP: "success"}
+
+
+def _push_run(rid: int, attempts: int = 1, **over) -> dict:
+    """A Tests push run of main at the base, as the workflow-runs API lists it."""
+    run = {
+        "id": rid,
+        "head_sha": BASE40,
+        "event": "push",
+        "head_branch": "main",
+        "path": ".github/workflows/test.yml",
+        "run_attempt": attempts,
+    }
+    return {**run, **over}
+
+
+def _base_api(
+    runs: list[dict] | object,
+    steps: dict[tuple[int, int], dict],
+    artifacts: dict[int, list[str]],
+    *,
+    jobs: dict[tuple[int, int], object] | None = None,
+    job_attempt: dict[tuple[int, int], int] | None = None,
+):
+    """``jobs`` replaces an attempt's whole jobs response; ``job_attempt`` sets the listed job's own run_attempt."""
+
+    def api(path: str):
+        if "/actions/workflows/test.yml/runs?" in path:
+            assert f"head_sha={BASE40}" in path and "event=push" in path and "branch=main" in path
+            return {"workflow_runs": runs}
+        if m := re.search(r"/runs/(\d+)/attempts/(\d+)/jobs", path):
+            key = (int(m[1]), int(m[2]))
+            if jobs and key in jobs:
+                return jobs[key]
+            st = steps.get(key)
+            listed = (
+                []
+                if st is None
+                else [
+                    {
+                        "name": "unit-tests",
+                        "run_attempt": (job_attempt or {}).get(key, key[1]),
+                        "steps": [{"name": n, "conclusion": c} for n, c in st.items()],
+                    }
+                ]
+            )
+            return {"jobs": listed}
+        if m := re.search(r"/runs/(\d+)/artifacts", path):
+            return {"artifacts": [{"name": n, "expired": False} for n in artifacts.get(int(m[1]), [])]}
+        raise AssertionError(path)
+
+    return api
+
+
+def _lookup(repo: Path, tmp_path: Path, api, *, clock=lambda: 0.0, deadline=1.0):
+    got: list[tuple[str, str]] = []
+
+    def download(run_id, name, dest):
+        got.append((run_id, name))
+        return _ci_artifact(repo, dest, missing={A: {10}, B: {9, 10}})
+
+    samples = L.base_measurements(
+        repo, BASE40, api=api, download=download, tmp=tmp_path / "dl", clock=clock, deadline=deadline
+    )
+    return samples, got
+
+
+def test_a_main_push_attempt_that_passed_both_steps_is_a_sample(repo, tmp_path):
+    api = _base_api([_push_run(11)], {(11, 1): _BOTH}, {11: ["coverage-json-1"]})
+    samples, got = _lookup(repo, tmp_path, api)
+    assert got == [("11", "coverage-json-1")] and len(samples) == 1 and samples[0][A].statements == 10
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"event": "pull_request"},
+        {"head_sha": "c" * 40},
+        {"head_branch": "feature"},
+        {"path": ".github/workflows/nightly.yml"},
+    ],
+)
+def test_a_run_that_is_not_mains_push_at_the_base_is_never_a_sample(repo, tmp_path, over):
+    api = _base_api([_push_run(11, **over)], {(11, 1): _BOTH}, {11: ["coverage-json-1"]})
+    with pytest.raises(L.NoBaseMeasurement, match="no Tests push run of main"):
+        _lookup(repo, tmp_path, api)
+
+
+@pytest.mark.parametrize("failed", [L.RUN_SUITE_STEP, L.RATCHET_STEP])
+def test_a_failed_attempt_is_skipped_and_its_artifact_never_read(repo, tmp_path, failed):
+    api = _base_api(
+        [_push_run(11, attempts=2)],
+        {(11, 1): {**_BOTH, failed: "failure"}, (11, 2): _BOTH},
+        {11: ["coverage-json-1", "coverage-json-2"]},
+    )
+    samples, got = _lookup(repo, tmp_path, api)
+    assert got == [("11", "coverage-json-2")] and len(samples) == 1
+
+
+@pytest.mark.parametrize("names", [["coverage-json-2"], ["coverage-json"], []])
+def test_a_passed_attempt_without_its_own_artifact_refuses(repo, tmp_path, names):
+    """Another attempt's artifact, the legacy unsuffixed name, or an expired one: the sample may have been the min."""
+    api = _base_api([_push_run(11)], {(11, 1): _BOTH}, {11: names})
+    with pytest.raises(L.NoBaseMeasurement, match="its artifact 'coverage-json-1' is gone"):
+        _lookup(repo, tmp_path, api)
+
+
+def test_every_qualifying_run_and_attempt_is_sampled(repo, tmp_path):
+    api = _base_api(
+        [_push_run(11, attempts=2), _push_run(12)],
+        {(11, 1): _BOTH, (11, 2): _BOTH, (12, 1): _BOTH},
+        {11: ["coverage-json-1", "coverage-json-2"], 12: ["coverage-json-1"]},
+    )
+    samples, got = _lookup(repo, tmp_path, api)
+    assert got == [("11", "coverage-json-1"), ("11", "coverage-json-2"), ("12", "coverage-json-1")]
+    assert len(samples) == 3
+
+
+@pytest.mark.parametrize("bad", [{"message": "rate limited"}, {"jobs": None}, ["not", "a", "dict"]])
+def test_a_malformed_jobs_listing_refuses_rather_than_skipping_the_attempt(repo, tmp_path, bad):
+    api = _base_api([_push_run(11)], {(11, 1): _BOTH}, {11: ["coverage-json-1"]}, jobs={(11, 1): bad})
+    with pytest.raises(L.NoBaseMeasurement, match="the jobs API gave an unexpected response"):
+        _lookup(repo, tmp_path, api)
+
+
+def test_a_unit_tests_job_carried_over_into_a_later_attempt_is_sampled_once(repo, tmp_path):
+    """ "Re-run failed jobs" of another job: attempt 2 lists attempt 1's unit-tests job, which uploaded only -1."""
+    api = _base_api(
+        [_push_run(11, attempts=2)],
+        {(11, 1): _BOTH, (11, 2): _BOTH},
+        {11: ["coverage-json-1"]},
+        job_attempt={(11, 2): 1},
+    )
+    samples, got = _lookup(repo, tmp_path, api)
+    assert got == [("11", "coverage-json-1")] and len(samples) == 1
+
+
+@pytest.mark.parametrize(
+    ("runs", "match"),
+    [({"workflow_runs": "x"}, "workflow-runs API gave an unexpected response"), (None, "no run_attempt")],
+)
+def test_a_malformed_runs_listing_refuses(repo, tmp_path, runs, match):
+    def api(path: str):
+        if "/actions/workflows/test.yml/runs?" in path:
+            return runs if runs is not None else {"workflow_runs": [_push_run(11, attempts=None)]}
+        raise AssertionError(path)
+
+    with pytest.raises(L.NoBaseMeasurement, match=match):
+        _lookup(repo, tmp_path, api)
+
+
+def test_the_lookup_budget_refuses_past_its_deadline(repo, tmp_path):
+    api = _base_api([_push_run(11)], {(11, 1): _BOTH}, {11: ["coverage-json-1"]})
+    with pytest.raises(L.NoBaseMeasurement, match="lookup budget passed"):
+        _lookup(repo, tmp_path, api, clock=lambda: 2.0, deadline=1.0)
+
+
+def test_min_missing_takes_the_lowest_over_scopes_every_sample_measured():
+    from types import SimpleNamespace
+
+    one = {"x": SimpleNamespace(missing=5), "y": SimpleNamespace(missing=3)}
+    two = {"x": SimpleNamespace(missing=4)}
+    assert L._min_missing([one, two]) == {"x": 4}
+    assert L._min_missing([]) == {}
+
+
+def test_the_ratchet_step_name_is_pinned(repo, capsys):
+    wf = (repo / ".github/workflows/test.yml").read_text()
+    _write(repo, ".github/workflows/test.yml", wf.replace(L.RATCHET_STEP, "Coverage ratchet"))
+    _commit(repo)
+    rc, _, err = _run(capsys)
+    assert rc == 1 and f"the coverage-ratchet step must be named exactly {L.RATCHET_STEP!r}" in err

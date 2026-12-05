@@ -250,6 +250,7 @@ def run_once(
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints, SupervisionPolicy
     from maxim.agents.llm_types import LLMProposal
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import agent_loop as AL
     from maxim.runtime import substrate_proposal, tool_dispatch
@@ -467,7 +468,7 @@ def run_once(
     hub = _Hub(obs)
     try:
         AL.run_agentic_loop(
-            MaximAgent(shared_router=None),
+            MaximAgent(shared_router=None, role=CallRole.AUT),
             env,
             state,
             build_memory(),

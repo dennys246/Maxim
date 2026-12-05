@@ -1,0 +1,18 @@
+[
+  {
+    "file": "src/maxim/simulation/orchestrator.py",
+    "qualname": "start_simulation_mode",
+    "count": 1,
+    "ref": "#1840",
+    "reason": "the orchestrator's own narrator loop: not an agent stack (no bio-stack, planning_liveness=True), so it keeps its direct call (loop_stack_builder.md, open question 2)",
+    "permanent": true
+  },
+  {
+    "file": "src/maxim/runtime/__init__.py",
+    "qualname": "<module>",
+    "count": 2,
+    "ref": "#1840",
+    "reason": "the public re-export of run_agent_loop (its _LAZY key and its __all__ entry): public API, so deleting it is a separate decision (open question 3)",
+    "permanent": true
+  }
+]

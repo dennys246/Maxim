@@ -24,7 +24,7 @@ from typing import Any
 
 from maxim.simulation.stdin_lines import OperatorLines, read_operator_lines
 from maxim.simulation.tty_stdin import read_post_sim_goal_raw, stdin_reader_raw
-from maxim.exceptions import StopStillPending
+from maxim.exceptions import SECURITY_REFUSALS, StopStillPending
 from maxim.utils.cancellation import current_stop
 
 
@@ -156,6 +156,8 @@ def _setup_sim_sandbox(
                 backend,
                 actual_backend,
             )
+    except SECURITY_REFUSALS:
+        raise  # --sandbox docker refused offline: never "no sandbox at all" (#1315 item 10b)
     except Exception as e:
         logger.warning("Sandbox creation failed: %s", e)
 
@@ -174,9 +176,8 @@ def _prepare_sim_workspace(stamp: str | None = None) -> tuple[Path, Path, str]:
     - ``log_path`` — ``<sim_workspace>/sim_agent_<stamp>.jsonl`` for
       ``enable_sim_logging``.
 
-    Resolved through :func:`maxim.utils.paths.resolve_user_state` — the same
-    precedent as ``interactive.py``'s sandbox dir — so ``MAXIM_DATA_HOME`` is
-    honoured. This used to be ``Path("data") / "sim_sandbox"`` relative to
+    Resolved through :func:`maxim.utils.paths.resolve_user_state`, so
+    ``MAXIM_DATA_HOME`` is honoured. This used to be ``Path("data") / "sim_sandbox"`` relative to
     the CWD, which a hosted sandbox with a read-only root and only the data
     home writable cannot serve. Extracted from ``start_simulation_mode`` so
     the mkdir is testable without booting a simulation.
@@ -537,9 +538,21 @@ def _register_narrator_sim_tools(
     # writes target_effect deltas through the SEM mechanics path.
     # Only registered when embodiment is active (--embodiment flag).
     if _aut_embodiment is not None:
-        orch_registry.register(OrchestratorActorTool(embodiment=_aut_embodiment, entity_map=_aut_entity_map))
-        orch_registry.register(DamageComponentTool(embodiment=_aut_embodiment, entity_map=_aut_entity_map))
-        orch_registry.register(SetEntitySensorTool(embodiment=_aut_embodiment, entity_map=_aut_entity_map))
+        orch_registry.register(
+            OrchestratorActorTool(
+                embodiment=_aut_embodiment, entity_map=_aut_entity_map, hold_dispatch=bridge.hold_dispatch
+            )
+        )
+        orch_registry.register(
+            DamageComponentTool(
+                embodiment=_aut_embodiment, entity_map=_aut_entity_map, hold_dispatch=bridge.hold_dispatch
+            )
+        )
+        orch_registry.register(
+            SetEntitySensorTool(
+                embodiment=_aut_embodiment, entity_map=_aut_entity_map, hold_dispatch=bridge.hold_dispatch
+            )
+        )
     orch_registry.register(spawn_tool)
     orch_registry.register(ExtendSimulationTool(main_bridge=bridge, spawn_tool=spawn_tool))
     orch_registry.register(
@@ -659,7 +672,7 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
     that slot held no router and built none. The scene manifest and the campaign runners (generative, DM, fixture)
     generate the world, so they stay on the narrator's ``llm_router`` (owner decision D, recorded in
     ``docs/plans/baseline_floors_b0.md``)."""
-    from maxim.exceptions import SECURITY_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS
     from maxim.models.language.types import AutRouterUnavailable, BackendError, LocalModelUnavailable
     from maxim.runtime.lane_backends import build_run_router
 
@@ -669,7 +682,7 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
         aut_router, _ = build_run_router(logger=logger, profile=aut_model)
     except LocalModelUnavailable:
         raise
-    except SECURITY_REFUSALS:  # a leader or offline refusal is itself the typed refusal; never re-wrapped (#1315)
+    except RUN_REFUSALS:  # a refusal, or an llm.json this build cannot apply (#1601), is itself typed: never re-wrapped
         raise
     except Exception as e:
         logger.error("AUT router for '%s' could not be built: %s; the run refuses (#1228)", aut_model, e)
@@ -688,8 +701,9 @@ def _aut_maxim_agent(aut_router: Any) -> Any:
     #1228), with the user's event subscriptions bridged to its bus (moved out of
     ``start_simulation_mode``, rule T)."""
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
 
-    aut_agent = MaximAgent(shared_router=aut_router)
+    aut_agent = MaximAgent(shared_router=aut_router, role=CallRole.AUT)  # the AUT's own cognition (#1227)
 
     # Bridge user event subscriptions to the AUT agent's bus
     if hasattr(aut_agent, "_bus"):
@@ -706,8 +720,10 @@ def _fear_gate_aut_executor(aut_executor: Any, aut_router: Any) -> Any:
     try:
         from maxim.agents.fear_agent import FearAgent
         from maxim.runtime.fear_gate import FearGatedExecutor
+        from maxim.utils.call_identity import CallRole
 
-        fear_agent = FearAgent(llm=aut_router)  # the AUT's safety review runs on the AUT's model
+        # the AUT's safety review runs on the AUT's model, and is the AUT's cognition (#1227)
+        fear_agent = FearAgent(llm=aut_router, role=CallRole.AUT)
         aut_executor = FearGatedExecutor(aut_executor, fear_agent)
         logger.info("AUT FearGatedExecutor active — all tool calls reviewed by FearAgent")
     except Exception as e:
@@ -762,11 +778,12 @@ def _build_run_llms(
     before it. A refusal releases the run's serving registration (``release_start_provenance``), as the stop refusal
     does: a held one would stamp every later sim ``concurrent_sims``; an AUT build that fails any other way refuses the
     same way (``AutRouterUnavailable``, #1228), and so does a leader or offline refusal from either build
-    (``SECURITY_REFUSALS``, #1315 item 10a)."""
-    from maxim.exceptions import SECURITY_REFUSALS
+    (``SECURITY_REFUSALS``, #1315 item 10a), or a model config that cannot be applied as written (``CONFIG_REFUSALS``,
+    #1601)."""
+    from maxim.exceptions import RUN_REFUSALS
     from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 
-    refusals: tuple[type[BaseException], ...] = (LocalModelUnavailable, AutRouterUnavailable, *SECURITY_REFUSALS)
+    refusals: tuple[type[BaseException], ...] = (LocalModelUnavailable, AutRouterUnavailable, *RUN_REFUSALS)
     try:
         llm_router = _build_shared_router(llm_profile, warm=False)
         aut_router = _build_aut_router(aut_model, llm_router, warm=False)
@@ -996,6 +1013,197 @@ def _register_research_tools(orch_registry: Any, experiment_log: Any, sim_tmpdir
     return experiment_log
 
 
+def _sem_trace(message: str) -> None:
+    """Emit one ``SEM_TRACE`` line. Unwrapped on purpose (#863): ``sim_log`` is contained since #868 (it never
+    raises), so a ``try`` here could only swallow a fault in the CALLER's construction of ``message``."""
+    from maxim.simulation.sim_logger import sim_log
+
+    sim_log("SEM_TRACE", message)
+
+
+def _trace_sem_tools(all_tools: list[str], active_tools: list[str], keep_active: set[str], entity_map: Any) -> None:
+    """The SEM discovery trace: the registered, active and goal-selected tools, then each entity and its
+    modulators' affordances. Every read is typed (tool-name lists, ``EntityMap.list_entities()``, ``Entity.name`` /
+    ``entity_type`` / ``modulators``, ``Modulator.affordances``), so a fault here is a defect and surfaces (#863;
+    this was a ``try: ... except Exception: pass`` in ``start_simulation_mode``)."""
+    _sem_trace(f"All registered tools ({len(all_tools)}): {', '.join(sorted(all_tools))}")
+    _sem_trace(f"Active tools ({len(active_tools)}): {', '.join(sorted(active_tools))}")
+    _sem_trace(f"Goal-selected (top-k): {', '.join(sorted(keep_active))}")
+    _sem_trace(f"Entities: {', '.join(e.name + '(' + e.entity_type + ')' for e in entity_map.list_entities())}")
+    # Log affordances per entity
+    for ent in entity_map.list_entities():
+        for mod_name, mod in ent.modulators.items():
+            aff_names = list(mod.affordances.keys())
+            if aff_names:
+                _sem_trace(f"  {ent.name}.{mod_name}: affordances={', '.join(aff_names)}")
+
+
+def _sim_orchestrator_scope(session_id: str) -> Any:
+    """The orchestrator main thread's identity scope (#1227, owner decision I9): ``agent_id="sim_orchestrator"``, no
+    role (each component binds its own). One scope per pre-loop router-calling block (maxim-e6's option 1a), never
+    one around the run's body."""
+    from maxim.utils.http import context_scope, new_request_context
+
+    return context_scope(new_request_context(agent_id="sim_orchestrator", session_id=session_id))
+
+
+def _as_sim_orchestrator(session_id: str, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """``fn(*args, **kwargs)`` under :func:`_sim_orchestrator_scope`: a pre-loop runner call on the main thread, or the
+    ``sim.dm`` thread's target, so the DM runtime's calls carry the orchestrator's id from the thread's start."""
+    with _sim_orchestrator_scope(session_id):
+        return fn(*args, **kwargs)
+
+
+def _stamp_aut_agent_id(start_provenance: dict[str, Any], aut_agent_id: str) -> None:
+    """The AUT's id, ONE source (#1227 pass 4 SF-1): the variable the AUT thread's scope binds, stamped into the run's
+    start provenance (the record B0b reads; the ADOPTED id when a template is adopted) and reserved in the call
+    accounting so it always keeps its own key."""
+    from maxim.models.language import call_accounting
+
+    start_provenance["aut_agent_id"] = aut_agent_id
+    call_accounting.reserve_agent_id(aut_agent_id)
+
+
+def _scene_manifest_pre_trigger(
+    *, aut_imagination_trigger: Any, llm_router: Any, aut_nac: Any, _aut_agent_id: str, goal: str, session_id: str
+) -> None:
+    """The generative path's scene manifest pre-trigger: the narrator's manifest call, then the AUT designer's
+    ``process_manifest(scene_id="pre_trigger")``. Moved verbatim (one level deeper) out of ``start_simulation_mode``
+    (#1227 rule T), its body under the main thread's own ``agent_id="sim_orchestrator"`` scope (maxim-e6's option 1a): each component
+    still binds its own role (the manifest ``narrator``, the designer ``aut``)."""
+    with _sim_orchestrator_scope(session_id):
+        try:
+            from maxim.simulation.narrator import generate_scene_manifest
+            from maxim.simulation.sim_logger import sim_log
+
+            # W2 Hookup 1 — surface substrate-acquired tool biases to the
+            # manifest LLM so the generated entity list can include entities
+            # that activate substrate-favored tools (closes the imagination-
+            # blindness gap surfaced by Roy-3a-retry). See
+            # docs/plans/deferred/imagination_substrate_signals.md. Env-var gate
+            # MAXIM_DISABLE_IMAGINATION_SUBSTRATE_SIGNAL preserves ablation-
+            # evidence integrity for Roy iterations (parallel to Wire-A's
+            # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION); shared truthy-parser.
+            _aut_nac_biases: list[tuple[str, float]] | None = None
+            if aut_nac is not None:
+                from maxim.prompts.cluster_bias_annotation import annotation_disabled_via_env
+
+                if not annotation_disabled_via_env(os.environ.get("MAXIM_DISABLE_IMAGINATION_SUBSTRATE_SIGNAL")):
+                    # agent_id comes from the function-level _aut_agent_id —
+                    # the single canonical binding (adopted persistent id or
+                    # "sim_aut"), validated against MemoryHub.agent_id at
+                    # adoption so this lookup can't silently mis-key.
+                    try:
+                        _aut_nac_biases = aut_nac.get_agent_tool_biases(
+                            agent_id=_aut_agent_id,
+                            top_n=5,
+                        )
+                    except ValueError as e:
+                        logger.warning(
+                            "W2 substrate-aware manifest skipped due to invalid agent_id (%s)",
+                            e,
+                        )
+                        _aut_nac_biases = None
+
+            logger.info("Generating scene manifest for SEM world enrichment...")
+            manifest_text = generate_scene_manifest(
+                llm_router,
+                goal,
+                nac_top_biases=_aut_nac_biases,
+            )
+            if manifest_text:
+                manifest_results = aut_imagination_trigger.process_manifest(
+                    manifest_text,
+                    scene_id="pre_trigger",
+                )
+                logger.info(
+                    "Scene manifest: %d entities pre-instantiated",
+                    len(manifest_results),
+                )
+                sim_log(
+                    "SEM_TRACE",
+                    f"Scene manifest pre-trigger: {len(manifest_results)} entities resolved",
+                )
+            else:
+                sim_log("SEM_TRACE", "Scene manifest: empty (goal too vague or LLM failed)")
+        except Exception as e:
+            logger.warning("Scene manifest pre-trigger failed: %s", e)
+
+
+def _generative_campaign(
+    *,
+    goal: str,
+    bridge: Any,
+    llm_router: Any,
+    arc_yaml: Any,
+    max_turns: int,
+    aut_registry: Any,
+    aut_mode: str,
+    _aut_instance: Any,
+    _aut_entity_map: Any,
+    aut_memory_hub: Any,
+    aut_nac: Any,
+    stop_event: threading.Event,
+    session_id: str,
+) -> None:
+    """Generative campaign mode: the narrator drives a multi-turn story, then the runner's finish. Moved verbatim (one
+    level deeper) out of ``start_simulation_mode`` (#1227 rule T), under the main thread's ``agent_id="sim_orchestrator"`` scope
+    (maxim-e6's option 1a)."""
+    with _sim_orchestrator_scope(session_id):
+        from maxim.simulation.campaign_runner import run_generative_campaign as _run_gen
+        from maxim.utils.paths import sim_reports as _gen_reports_dir
+
+        # Scene-embodiment wiring (substrate_primary_cradle_readiness.md Phase A/B4):
+        # thread the AUT's embodiment + entity_map into per-phase scene-entity
+        # activation so scene-affordance self_effect writes DETERMINISTICALLY to
+        # the agent's body (warmth_alpha_harm's arms.thermal breach, warmth_beta_
+        # safe's clean cold relief).
+        #
+        # Default: ON for substrate-primary only. In LLM-primary the default keeps
+        # embodiment=None because scene harm is expected via the narrator-driven
+        # Layer-2 proximity path — threading it there would DOUBLE-COUNT and change
+        # Exp 37/38 (which rely on the narrator path). Exp 37/38 do NOT set the
+        # override flag, so their behavior stays byte-identical.
+        #
+        # G1 (controlled_llm_primary_embodied_harness.md): MAXIM_DETERMINISTIC_
+        # SCENE_EMBODIMENT forces embodiment threading in LLM-primary too, so a
+        # controlled experiment (Exp 44) gets deterministic, attributable safe-vs-
+        # harm signal instead of narrator-improvised harm. KNOWN follow-up: with
+        # this ON in LLM-primary the narrator-proximity path could still add harm
+        # (double-count); validate empirically whether the narrator materially
+        # re-applies harm and, if so, suppress that channel under the same flag
+        # (tracked in the plan). CC8 caveat: a future NON-sim adapter must own its
+        # own scene-harm wiring.
+        from maxim.prompts.cluster_bias_annotation import annotation_disabled_via_env as _det_scene_flag
+
+        _deterministic_scene_embodiment = aut_mode == "substrate-primary" or _det_scene_flag(
+            os.environ.get("MAXIM_DETERMINISTIC_SCENE_EMBODIMENT")
+        )
+        _gen_embodiment = _aut_instance.embodiment if _deterministic_scene_embodiment else None
+        _gen_entity_map = _aut_entity_map if _deterministic_scene_embodiment else None
+        # cradle_mother operant credit: thread the AUT's NAc + its canonical
+        # agent_id so the reactive mother's feed reinforces the AUT's OWN orient
+        # action (credit_operant_reward). agent_id MUST match the substrate loop's
+        # ``_loop_agent_id = memory_hub.agent_id or agent_name`` or the credit
+        # lands on a different key than the pending action — smoke-verified via
+        # the ``credited=True`` mother telemetry.
+        _gen_agent_id = (getattr(aut_memory_hub, "agent_id", "") if aut_memory_hub is not None else "") or ""
+        gen_result = _run_gen(
+            goal=goal,
+            bridge=bridge,
+            llm_router=llm_router,
+            arc_yaml=arc_yaml,
+            max_turns=max_turns,
+            tool_registry=aut_registry,
+            session_dir_base=str(_gen_reports_dir() / time.strftime("%Y%m%d_%H%M%S")),
+            embodiment=_gen_embodiment,
+            entity_map=_gen_entity_map,
+            nac=aut_nac,
+            agent_id=_gen_agent_id,
+        )
+        _finish_runner(bridge, stop_event, "generative_runner", gen_result)
+
+
 def start_simulation_mode(
     goal: str,
     mode: str = "generative",
@@ -1101,6 +1309,7 @@ def start_simulation_mode(
     from maxim.simulation.conversational_source import ConversationalSource
     from maxim.simulation.introspection import Observer
     from maxim.simulation.tools import DamageComponentTool, InspectAUTTool, SetEntitySensorTool, SpawnSubSimulationTool
+    from maxim.utils.call_identity import CallRole
 
     _refuse_a_stop_then_reset_llm_cancellation()
     start_time = time.time()
@@ -1119,6 +1328,7 @@ def start_simulation_mode(
             )
         _adopted = _adopt_persistent_agent(persistent_agent)
     _aut_agent_id = _adopted.agent_id if _adopted is not None else "sim_aut"
+    _stamp_aut_agent_id(start_provenance, _aut_agent_id)
 
     # Register well-known sim agent nicknames for display logging.
     # Must happen early — before any sim_log calls that might carry agent_id.
@@ -1633,27 +1843,7 @@ def start_simulation_mode(
             _deactivated_count,
         )
         # Trace: log all registered tools for debugging SEM availability
-        try:
-            from maxim.simulation.sim_logger import sim_log
-
-            sim_log("SEM_TRACE", f"All registered tools ({len(_all_tools)}): {', '.join(sorted(_all_tools))}")
-            sim_log("SEM_TRACE", f"Active tools ({len(_active_tools)}): {', '.join(sorted(_active_tools))}")
-            sim_log("SEM_TRACE", f"Goal-selected (top-k): {', '.join(sorted(_keep_active))}")
-            sim_log(
-                "SEM_TRACE",
-                f"Entities: {', '.join(e.name + '(' + e.entity_type + ')' for e in _aut_entity_map.list_entities())}",
-            )
-            # Log affordances per entity
-            for _ent in _aut_entity_map.list_entities():
-                for _mod_name, _mod in _ent.modulators.items():
-                    _aff_names = list(_mod.affordances.keys())
-                    if _aff_names:
-                        sim_log(
-                            "SEM_TRACE",
-                            f"  {_ent.name}.{_mod_name}: affordances={', '.join(_aff_names)}",
-                        )
-        except Exception:
-            pass
+        _trace_sem_tools(_all_tools, _active_tools, _keep_active, _aut_entity_map)
 
     # AUT PainBus subscriptions are now handled by build_bio_stack above
     # (Wave 3: pre-built pain_bus= parameter subscribes standard learners).
@@ -1671,6 +1861,7 @@ def start_simulation_mode(
             n_ctx=aut_router.n_ctx,
             token_counter=aut_router.get_token_counter(),
             session_id=session_id,
+            role=CallRole.AUT,
         )
         aut_llm_worker.start()
 
@@ -1727,7 +1918,7 @@ def start_simulation_mode(
 
     # Orchestrator bio-stack + executor constructed below via AgentFactory
     # after the orch tool registry is built (the factory needs it).
-    orch_agent = MaximAgent(shared_router=llm_router)
+    orch_agent = MaximAgent(shared_router=llm_router, role=CallRole.NARRATOR)
 
     # True when a human drives the conversation (no specific goal).
     # Stall detector and probing are disabled in this mode.
@@ -1748,6 +1939,7 @@ def start_simulation_mode(
         parent_bridge=bridge,
         sim_tmpdir=str(sim_tmpdir),
         sandbox_dirs=sandbox_dirs,
+        role=CallRole.AUT,
     )
     _aut_embodiment = getattr(_aut_instance, "embodiment", None) if _aut_instance is not None else None
     _register_narrator_sim_tools(
@@ -1805,6 +1997,7 @@ def start_simulation_mode(
             n_ctx=llm_router.n_ctx,
             token_counter=llm_router.get_token_counter(),
             session_id=session_id,
+            role=CallRole.NARRATOR,
         )
         orch_llm_worker.start()
 
@@ -1934,6 +2127,7 @@ def start_simulation_mode(
             _aut_entity_designer = EntityDesigner(
                 component_registry=aut_component_registry,
                 llm_router=aut_router,  # the AUT's own imagination runs on the AUT's model (#1228)
+                role=CallRole.AUT,
             )
             _aut_imagination_designer = ImaginationDesigner(
                 _aut_entity_designer,
@@ -2056,22 +2250,12 @@ def start_simulation_mode(
 
                 for _self_entity in _aut_entity_map.list_self_entities():
                     encode_entity_affordances(_self_entity, _aut_encoder, agent_id=_aut_agent_id)
-
-            logger.info("AUT ImaginationTrigger wired (ComponentIndex + EntityDesigner + DN arousal gate)")
-            try:
-                from maxim.simulation.sim_logger import sim_log
-
-                sim_log("SEM_TRACE", f"ImaginationTrigger ACTIVE — enabled={aut_imagination_trigger._enabled}")
-            except Exception:
-                pass
         except Exception as e:
             logger.warning("ImaginationTrigger construction failed: %s", e)
-            try:
-                from maxim.simulation.sim_logger import sim_log
-
-                sim_log("SEM_TRACE", f"ImaginationTrigger FAILED: {e}")
-            except Exception:
-                pass
+            _sem_trace(f"ImaginationTrigger FAILED: {e}")
+        else:  # outside the try: a fault building the ACTIVE trace is not a construction failure (#863)
+            logger.info("AUT ImaginationTrigger wired (ComponentIndex + EntityDesigner + DN arousal gate)")
+            _sem_trace(f"ImaginationTrigger ACTIVE — enabled={aut_imagination_trigger._enabled}")
 
     # ── Scene manifest pre-trigger (Phase 1: SEM World Enrichment) ───────
     # Before the first turn, generate a scene entity inventory from the
@@ -2097,62 +2281,14 @@ def start_simulation_mode(
 
         sim_log("SEM_TRACE", "Scene manifest pre-trigger: skipped via MAXIM_DISABLE_IMAGINATION (universal gate)")
     elif fixture_path is None and aut_imagination_trigger is not None and llm_router is not None:
-        try:
-            from maxim.simulation.narrator import generate_scene_manifest
-            from maxim.simulation.sim_logger import sim_log
-
-            # W2 Hookup 1 — surface substrate-acquired tool biases to the
-            # manifest LLM so the generated entity list can include entities
-            # that activate substrate-favored tools (closes the imagination-
-            # blindness gap surfaced by Roy-3a-retry). See
-            # docs/plans/deferred/imagination_substrate_signals.md. Env-var gate
-            # MAXIM_DISABLE_IMAGINATION_SUBSTRATE_SIGNAL preserves ablation-
-            # evidence integrity for Roy iterations (parallel to Wire-A's
-            # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION); shared truthy-parser.
-            _aut_nac_biases: list[tuple[str, float]] | None = None
-            if aut_nac is not None:
-                from maxim.prompts.cluster_bias_annotation import annotation_disabled_via_env
-
-                if not annotation_disabled_via_env(os.environ.get("MAXIM_DISABLE_IMAGINATION_SUBSTRATE_SIGNAL")):
-                    # agent_id comes from the function-level _aut_agent_id —
-                    # the single canonical binding (adopted persistent id or
-                    # "sim_aut"), validated against MemoryHub.agent_id at
-                    # adoption so this lookup can't silently mis-key.
-                    try:
-                        _aut_nac_biases = aut_nac.get_agent_tool_biases(
-                            agent_id=_aut_agent_id,
-                            top_n=5,
-                        )
-                    except ValueError as e:
-                        logger.warning(
-                            "W2 substrate-aware manifest skipped due to invalid agent_id (%s)",
-                            e,
-                        )
-                        _aut_nac_biases = None
-
-            logger.info("Generating scene manifest for SEM world enrichment...")
-            manifest_text = generate_scene_manifest(
-                llm_router,
-                goal,
-                nac_top_biases=_aut_nac_biases,
-            )
-            if manifest_text:
-                manifest_results = aut_imagination_trigger.process_manifest(
-                    manifest_text,
-                    scene_id="pre_trigger",
-                )
-                logger.info(
-                    "Scene manifest: %d entities pre-instantiated",
-                    len(manifest_results),
-                )
-                sim_log(
-                    "SEM_TRACE",
-                    f"Scene manifest pre-trigger: {len(manifest_results)} entities resolved",
-                )
-            else:
-                sim_log("SEM_TRACE", "Scene manifest: empty (goal too vague or LLM failed)")
-        except Exception as e:
-            logger.warning("Scene manifest pre-trigger failed: %s", e)
+        _scene_manifest_pre_trigger(
+            aut_imagination_trigger=aut_imagination_trigger,
+            llm_router=llm_router,
+            aut_nac=aut_nac,
+            _aut_agent_id=_aut_agent_id,
+            goal=goal,
+            session_id=session_id,
+        )
 
     # ── Print simulation banner ──────────────────────────────────────────
     from maxim.simulation.sim_logger import _emit, display_status, display_summary, get_active_display
@@ -2194,169 +2330,54 @@ def start_simulation_mode(
     aut_error: list[Exception] = []
 
     def _aut_worker() -> None:
-        # Stage 0b (release_0_9_1.md): bind RequestContext on the AUT
-        # thread via context_scope() so InstrumentedExecutor.execute(),
-        # recommend_action's sim_recommend_action emitter, and any
-        # other downstream code reading utils/http.py::current_context()
-        # see the right agent_id + session_id pair. ContextVars are
-        # per-thread; the main-thread binding doesn't reach here
-        # without copy_context. context_scope is a context manager —
-        # its __exit__ resets the binding even on exception, which is
-        # what the pre-merge review (architecture lens I5) recommended
-        # over manual set_context/reset_context in try/finally so
-        # future sim entry points cannot forget the reset.
-        # Bound BEFORE sim_agent_context so the typed RequestContext
-        # and the sim_logger contextvar agree on agent identity.
-        #
-        # NOTE: this binding is correct for the current sim topology
-        # (one AUT, one orch, no AgentFactory sub-agents in the sim
-        # path). If NPCs spawned via AgentFactory start producing
-        # ActionRecords in this orchestrator session, every record
-        # will carry agent_id="sim_aut" instead of the NPC's per-agent
-        # stash id. Bio-lens nice-to-have: per-spawn context_scope
-        # inside the NPC's tool-dispatch boundary would be the fix
-        # when that surface ships.
-        from maxim.utils.http import context_scope, new_request_context
-
-        try:
-            with context_scope(new_request_context(agent_id=_aut_agent_id, session_id=session_id)):
-                with sim_agent_context(_aut_agent_id):
-                    # Thalamic-relay stage 4 (thalamus_relay_design_pass.md):
-                    # opt-in audio-orient channel. When MAXIM_SIM_AUDIO_ORIENT is
-                    # set, multiplex a synthetic-DoA AzimuthDoASource into the AUT
-                    # percept stream via the first-slice composite; the bridge
-                    # keeps injecting into (and finishing) the underlying
-                    # ConversationalSource child, so termination is unchanged.
-                    # Default OFF → byte-identical (bare bridge.percept_source).
-                    _aut_percept_source = _aut_percept_source_for(bridge, _aut_agent_id)
-                    run_agentic_loop(
-                        aut_agent,
-                        aut_env,
-                        aut_state,
-                        aut_memory,
-                        aut_decision_engine,
-                        aut_executor,
-                        autonomy_controller=aut_autonomy,
-                        llm_worker=aut_llm_worker,
-                        default_network=aut_default_network,
-                        hippocampus=aut_hippocampus,
-                        memory_hub=aut_memory_hub,
-                        max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
-                        stop_event=stop_event,
-                        target_hz=2.0,
-                        percept_source=_aut_percept_source,
-                        response_policy=bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                        state_home=sim_tmpdir,  # the AUT's state file stays in the sim sandbox (#1264)
-                        action_sink=bridge.action_sink,
-                        pain_bus=aut_pain_bus,
-                        imagination_trigger=aut_imagination_trigger,
-                        bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
-                        thought_gate=_aut_thought_gate,
-                        aut_mode=aut_mode,
-                        substrate_telemetry=aut_substrate_telemetry,
-                        # Turn-scoped action budget (S6 apparatus bound) —
-                        # only meaningful in substrate-primary; the gate is
-                        # a no-op passthrough when the env is unset because
-                        # the bridge was constructed without a budget.
-                        substrate_action_gate=(
-                            bridge.substrate_action_allowed if aut_mode == "substrate-primary" else None
-                        ),
-                        # HANDLE seam (a), branch 5: a persistent agent must
-                        # NOT get the sim default ("lightweight") — its
-                        # session-end consolidation is explicit "full" (#427).
-                        consolidation="full" if persistent_agent is not None else None,
-                    )
-        except Exception as e:
-            aut_error.append(e)
-            logger.error("AUT loop failed: %s", e)
-            # The AUT thread is DEAD from here on. Pre-2026-08-19 `aut_error`
-            # was write-only (appended, never read), so the orchestrator kept
-            # probing a corpse: `send_and_wait` increments `turn_count` BEFORE
-            # waiting, so turn progress kept resetting the hard-abort's clock
-            # and the campaign ran to full length emitting empty turns — a
-            # plausible-looking low-action RESULT rather than a failure
-            # (pre-merge review, architecture lens B1 / executor lens F4).
-            # Surface it the same way every other fatal sim condition is
-            # surfaced, so a dead AUT can never be mistaken for data.
-            try:
-                if not bridge.finish_context:
-                    bridge.finish_context.update(
-                        {
-                            "status": "aut_died",
-                            "reason": f"{type(e).__name__}: {e}",
-                            "summary": (
-                                f"The agent-under-test's loop raised {type(e).__name__} and its "
-                                f"thread exited; every later turn would be empty. Terminating "
-                                f"instead of reporting turns nothing produced."
-                            ),
-                            "initiated_by": "aut_worker",
-                        }
-                    )
-            except Exception as ctx_err:
-                logger.debug("finish_context update failed: %s", ctx_err)
-            try:
-                bridge.finish()
-            except Exception as fin_err:
-                logger.debug("bridge.finish failed: %s", fin_err)
-            stop_event.set()
+        _run_sim_aut(
+            aut_error=aut_error,
+            aut_agent=aut_agent,
+            aut_env=aut_env,
+            aut_state=aut_state,
+            aut_memory=aut_memory,
+            aut_decision_engine=aut_decision_engine,
+            aut_executor=aut_executor,
+            aut_autonomy=aut_autonomy,
+            aut_llm_worker=aut_llm_worker,
+            aut_default_network=aut_default_network,
+            aut_hippocampus=aut_hippocampus,
+            aut_memory_hub=aut_memory_hub,
+            aut_pain_bus=aut_pain_bus,
+            aut_imagination_trigger=aut_imagination_trigger,
+            aut_bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
+            _aut_thought_gate=_aut_thought_gate,
+            aut_mode=aut_mode,
+            aut_substrate_telemetry=aut_substrate_telemetry,
+            persistent_agent=persistent_agent,
+            bridge=bridge,
+            stop_event=stop_event,
+            sim_tmpdir=sim_tmpdir,
+            session_id=session_id,
+            _aut_agent_id=_aut_agent_id,
+            entity_ref=entity_ref,
+        )
 
     aut_thread = threading.Thread(target=_aut_worker, name="sim.aut", daemon=True)
     aut_thread.start()
 
     # ── Generative campaign mode — narrator drives multi-turn story ──────
     if generative:
-        from maxim.simulation.campaign_runner import run_generative_campaign as _run_gen
-        from maxim.utils.paths import sim_reports as _gen_reports_dir
-
-        # Scene-embodiment wiring (substrate_primary_cradle_readiness.md Phase A/B4):
-        # thread the AUT's embodiment + entity_map into per-phase scene-entity
-        # activation so scene-affordance self_effect writes DETERMINISTICALLY to
-        # the agent's body (warmth_alpha_harm's arms.thermal breach, warmth_beta_
-        # safe's clean cold relief).
-        #
-        # Default: ON for substrate-primary only. In LLM-primary the default keeps
-        # embodiment=None because scene harm is expected via the narrator-driven
-        # Layer-2 proximity path — threading it there would DOUBLE-COUNT and change
-        # Exp 37/38 (which rely on the narrator path). Exp 37/38 do NOT set the
-        # override flag, so their behavior stays byte-identical.
-        #
-        # G1 (controlled_llm_primary_embodied_harness.md): MAXIM_DETERMINISTIC_
-        # SCENE_EMBODIMENT forces embodiment threading in LLM-primary too, so a
-        # controlled experiment (Exp 44) gets deterministic, attributable safe-vs-
-        # harm signal instead of narrator-improvised harm. KNOWN follow-up: with
-        # this ON in LLM-primary the narrator-proximity path could still add harm
-        # (double-count); validate empirically whether the narrator materially
-        # re-applies harm and, if so, suppress that channel under the same flag
-        # (tracked in the plan). CC8 caveat: a future NON-sim adapter must own its
-        # own scene-harm wiring.
-        from maxim.prompts.cluster_bias_annotation import annotation_disabled_via_env as _det_scene_flag
-
-        _deterministic_scene_embodiment = aut_mode == "substrate-primary" or _det_scene_flag(
-            os.environ.get("MAXIM_DETERMINISTIC_SCENE_EMBODIMENT")
-        )
-        _gen_embodiment = _aut_instance.embodiment if _deterministic_scene_embodiment else None
-        _gen_entity_map = _aut_entity_map if _deterministic_scene_embodiment else None
-        # cradle_mother operant credit: thread the AUT's NAc + its canonical
-        # agent_id so the reactive mother's feed reinforces the AUT's OWN orient
-        # action (credit_operant_reward). agent_id MUST match the substrate loop's
-        # ``_loop_agent_id = memory_hub.agent_id or agent_name`` or the credit
-        # lands on a different key than the pending action — smoke-verified via
-        # the ``credited=True`` mother telemetry.
-        _gen_agent_id = (getattr(aut_memory_hub, "agent_id", "") if aut_memory_hub is not None else "") or ""
-        gen_result = _run_gen(
+        _generative_campaign(
             goal=goal,
             bridge=bridge,
             llm_router=llm_router,
             arc_yaml=arc_yaml,
             max_turns=max_turns,
-            tool_registry=aut_registry,
-            session_dir_base=str(_gen_reports_dir() / time.strftime("%Y%m%d_%H%M%S")),
-            embodiment=_gen_embodiment,
-            entity_map=_gen_entity_map,
-            nac=aut_nac,
-            agent_id=_gen_agent_id,
+            aut_registry=aut_registry,
+            aut_mode=aut_mode,
+            _aut_instance=_aut_instance,
+            _aut_entity_map=_aut_entity_map,
+            aut_memory_hub=aut_memory_hub,
+            aut_nac=aut_nac,
+            stop_event=stop_event,
+            session_id=session_id,
         )
-        _finish_runner(bridge, stop_event, "generative_runner", gen_result)
 
     # ── DM Campaign mode — DM runtime drives encounters ────────────────────
     # In interactive mode, the DM campaign runs on its own thread so the
@@ -2394,11 +2415,13 @@ def start_simulation_mode(
                 finally:
                     _finish_runner(bridge, stop_event, "dm_runner", dm_rollup, errors=_dm_error)
 
-            _dm_thread = threading.Thread(target=_dm_worker, name="sim.dm", daemon=True)
+            _dm_thread = threading.Thread(
+                target=_as_sim_orchestrator, args=(session_id, _dm_worker), name="sim.dm", daemon=True
+            )
             # Thread started AFTER stdin reader — see below
         else:
             # Non-interactive: run synchronously (original behavior)
-            dm_rollup = _run_dm(**_dm_kwargs)
+            dm_rollup = _as_sim_orchestrator(session_id, _run_dm, **_dm_kwargs)
             _finish_runner(bridge, stop_event, "dm_runner", dm_rollup)
 
     # ── Pre-campaign turn delivery ────────────────────────────────────────
@@ -2406,7 +2429,9 @@ def start_simulation_mode(
     if pre_campaign_turns:
         from maxim.simulation.campaign_runner import run_precampaign_turns as _run_pre
 
-        campaign_analysis = _run_pre(
+        campaign_analysis = _as_sim_orchestrator(
+            session_id,
+            _run_pre,
             turns=pre_campaign_turns,
             bridge=bridge,
             introspector=aut_introspector,
@@ -2423,7 +2448,9 @@ def start_simulation_mode(
     if fixture_path is not None:
         from maxim.simulation.campaign_runner import run_fixture_campaign as _run_fix
 
-        fixture_result = _run_fix(
+        fixture_result = _as_sim_orchestrator(
+            session_id,
+            _run_fix,
             fixture_path=Path(fixture_path),
             bridge=bridge,
             aut_hippocampus=aut_hippocampus,
@@ -2465,8 +2492,6 @@ def start_simulation_mode(
 
     _is_interactive = get_interactive_mode() == InteractiveMode.ON
 
-    _paused = [False]  # Mutable container for closure
-
     def _process_line(line: str) -> bool:
         """Process a completed line of user input. Returns True to break the loop."""
         line = line.strip()
@@ -2479,8 +2504,7 @@ def start_simulation_mode(
             _stop_by_operator(stop_event, operator_stop)
             return True
         elif line.lower() == "/pause":
-            if not _paused[0]:
-                _paused[0] = True
+            if bridge.pause_gate.pause():  # every dispatch to the AUT is held until /resume (#1262)
                 orchestrator_source.inject_cli(
                     "SYSTEM: User paused the simulation. STOP all probing. "
                     "Do NOT call send_message or any other tool. "
@@ -2493,8 +2517,7 @@ def start_simulation_mode(
                     display.set_status(status="PAUSED")
                 _emit("Simulation paused — type to talk to the agent, /resume to continue", "turn")
         elif line.lower() == "/resume":
-            if _paused[0]:
-                _paused[0] = False
+            if bridge.pause_gate.resume():
                 orchestrator_source.inject_cli(
                     "SYSTEM: User resumed the simulation. Continue probing.",
                     salience=1.0,
@@ -2568,39 +2591,7 @@ def start_simulation_mode(
             else:
                 _emit("Usage: /focus [<name>|all|next|prev]", "turn")
         elif line.lower() == "/help":
-            # macOS Terminal.app strips Shift+arrow modifiers before
-            # delivery, so the Shift+Left/Right keybinding silently
-            # doesn't fire there.  Detect the platform and render a
-            # platform-correct hint, but always advertise /focus as the
-            # portable fallback.
-            import sys as _sys
-
-            _shift_arrows_unreliable = _sys.platform == "darwin" and os.environ.get("TERM_PROGRAM") in (
-                "Apple_Terminal",
-                None,
-            )
-            _emit("--- Keybindings ---", "info")
-            _emit("  Up/Down         Scroll log (or thinking panel when expanded)", "info")
-            _emit("  Left            Page up in log", "info")
-            _emit("  Right           Jump to bottom / collapse thinking panel", "info")
-            if _shift_arrows_unreliable:
-                _emit(
-                    "  Shift+Left/Right  Cycle agent focus — NOT reliable in macOS Terminal.app; use /focus instead",
-                    "info",
-                )
-            else:
-                _emit("  Shift+Left/Right  Cycle agent focus (or use /focus)", "info")
-            _emit("  Option+=        Expand thinking panel (arrows switch to it)", "info")
-            _emit("  Option+-        Shrink thinking panel (arrows revert to log)", "info")
-            _emit("--- Commands ---", "info")
-            _emit("  /cancel         End simulation", "info")
-            _emit("  /new <goal>     Start new scenario", "info")
-            _emit("  /pause /resume  Pause/resume orchestrator", "info")
-            _emit("  /status         Show pipeline state", "info")
-            _emit("  /report         Request interim analysis", "info")
-            _emit("  /display <tier> Switch display (clean|bio|debug)", "info")
-            _emit("  /focus [name]   Focus agent log filter (portable; works on macOS)", "info")
-            _emit("  /help           Show this help", "info")
+            _emit_help(_emit)
         else:
             # If the agent is waiting for user input via request_interaction,
             # forward non-command text to the prompt handler.
@@ -2609,7 +2600,7 @@ def start_simulation_mode(
                 _emit(f"You: {line}", "user")
             # When interactive or paused, free text goes directly
             # to the AUT as a user percept (conversational input).
-            elif _is_interactive or _paused[0]:
+            elif _is_interactive or bridge.paused:
                 bridge.percept_source.inject_cli(
                     line,
                     salience=0.9,
@@ -2679,7 +2670,7 @@ def start_simulation_mode(
         max_turns=max_turns,
         is_interactive=_is_interactive,
         is_observe_only=_is_observe_only,
-        paused=_paused,
+        pause_gate=bridge.pause_gate,
         sim_prompt_handler=_sim_prompt_handler,
         display_status=display_status,
         emit=_emit,
@@ -2758,6 +2749,9 @@ def start_simulation_mode(
         is_interactive=_is_interactive,
         stop_event=stop_event,
         stdin_thread=stdin_thread,
+        aut_agent=aut_agent,
+        orch_agent=orch_agent,
+        spawn_tool=spawn_tool,
         bridge=bridge,
         orchestrator_source=orchestrator_source,
         aut_thread=aut_thread,
@@ -2814,6 +2808,44 @@ def start_simulation_mode(
     return finish_run(_tail, report, report_dir, duration, finish_reason, show_report=show_report)
 
 
+def _emit_help(_emit: Any) -> None:
+    """The ``/help`` command's text (moved verbatim out of ``start_simulation_mode``, rule T for #1839 PR A, paying
+    for the tail's new ``SimTail`` keywords: the two agents and the spawn tool)."""
+    # macOS Terminal.app strips Shift+arrow modifiers before
+    # delivery, so the Shift+Left/Right keybinding silently
+    # doesn't fire there.  Detect the platform and render a
+    # platform-correct hint, but always advertise /focus as the
+    # portable fallback.
+    import sys as _sys
+
+    _shift_arrows_unreliable = _sys.platform == "darwin" and os.environ.get("TERM_PROGRAM") in (
+        "Apple_Terminal",
+        None,
+    )
+    _emit("--- Keybindings ---", "info")
+    _emit("  Up/Down         Scroll log (or thinking panel when expanded)", "info")
+    _emit("  Left            Page up in log", "info")
+    _emit("  Right           Jump to bottom / collapse thinking panel", "info")
+    if _shift_arrows_unreliable:
+        _emit(
+            "  Shift+Left/Right  Cycle agent focus — NOT reliable in macOS Terminal.app; use /focus instead",
+            "info",
+        )
+    else:
+        _emit("  Shift+Left/Right  Cycle agent focus (or use /focus)", "info")
+    _emit("  Option+=        Expand thinking panel (arrows switch to it)", "info")
+    _emit("  Option+-        Shrink thinking panel (arrows revert to log)", "info")
+    _emit("--- Commands ---", "info")
+    _emit("  /cancel         End simulation", "info")
+    _emit("  /new <goal>     Start new scenario", "info")
+    _emit("  /pause /resume  Pause/resume orchestrator", "info")
+    _emit("  /status         Show pipeline state", "info")
+    _emit("  /report         Request interim analysis", "info")
+    _emit("  /display <tier> Switch display (clean|bio|debug)", "info")
+    _emit("  /focus [name]   Focus agent log filter (portable; works on macOS)", "info")
+    _emit("  /help           Show this help", "info")
+
+
 def _display_status_counts(bridge: Any, display_status: Any) -> None:
     """The ``/status`` command's counts (moved out of ``start_simulation_mode``, rule T for #1185): turns, the
     agent's actions and how many were blocked, synthetic markers left out (``ActionRecord.is_synthetic``)."""
@@ -2850,6 +2882,162 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
             _aud_nov,
         )
     return _aut_percept_source
+
+
+def _run_sim_aut(
+    *,
+    aut_error: list[Exception],
+    aut_agent: Any,
+    aut_env: Any,
+    aut_state: Any,
+    aut_memory: Any,
+    aut_decision_engine: Any,
+    aut_executor: Any,
+    aut_autonomy: Any,
+    aut_llm_worker: Any,
+    aut_default_network: Any,
+    aut_hippocampus: Any,
+    aut_memory_hub: Any,
+    aut_pain_bus: Any,
+    aut_imagination_trigger: Any,
+    aut_bio_enrichment_pipeline: Any,
+    _aut_thought_gate: Any,
+    aut_mode: Any,
+    aut_substrate_telemetry: Any,
+    persistent_agent: Any,
+    bridge: Any,
+    stop_event: Any,
+    sim_tmpdir: Any,
+    session_id: Any,
+    _aut_agent_id: Any,
+    entity_ref: str | None,
+) -> None:
+    """The sim AUT thread's body: its loop, started through ``run_loop_stack`` (#1840), and the dead-AUT surfacing
+    when the loop raises. Moved out of ``start_simulation_mode``'s nested ``_aut_worker`` (rule T); each keyword
+    carries the local name it had there (orchestrator_simrun_approach.md, strict rule (d))."""
+    from maxim.runtime.bootstrap import run_loop_stack
+    from maxim.simulation.sim_logger import sim_agent_context
+
+    # Stage 0b (release_0_9_1.md): bind RequestContext on the AUT
+    # thread via context_scope() so InstrumentedExecutor.execute(),
+    # recommend_action's sim_recommend_action emitter, and any
+    # other downstream code reading utils/http.py::current_context()
+    # see the right agent_id + session_id pair. ContextVars are
+    # per-thread; the main-thread binding doesn't reach here
+    # without copy_context. context_scope is a context manager —
+    # its __exit__ resets the binding even on exception, which is
+    # what the pre-merge review (architecture lens I5) recommended
+    # over manual set_context/reset_context in try/finally so
+    # future sim entry points cannot forget the reset.
+    # Bound BEFORE sim_agent_context so the typed RequestContext
+    # and the sim_logger contextvar agree on agent identity.
+    #
+    # NOTE: this binding is correct for the current sim topology
+    # (one AUT, one orch, no AgentFactory sub-agents in the sim
+    # path). If NPCs spawned via AgentFactory start producing
+    # ActionRecords in this orchestrator session, every record
+    # will carry agent_id="sim_aut" instead of the NPC's per-agent
+    # stash id. Bio-lens nice-to-have: per-spawn context_scope
+    # inside the NPC's tool-dispatch boundary would be the fix
+    # when that surface ships.
+    from maxim.utils.http import context_scope, new_request_context
+
+    try:
+        with context_scope(new_request_context(agent_id=_aut_agent_id, session_id=session_id)):
+            with sim_agent_context(_aut_agent_id):
+                # Thalamic-relay stage 4 (thalamus_relay_design_pass.md):
+                # opt-in audio-orient channel. When MAXIM_SIM_AUDIO_ORIENT is
+                # set, multiplex a synthetic-DoA AzimuthDoASource into the AUT
+                # percept stream via the first-slice composite; the bridge
+                # keeps injecting into (and finishing) the underlying
+                # ConversationalSource child, so termination is unchanged.
+                # Default OFF → byte-identical (bare bridge.percept_source).
+                _aut_percept_source = _aut_percept_source_for(bridge, _aut_agent_id)
+                # #1840: started through run_loop_stack with every keyword stated. The component set is the one the
+                # direct run_agentic_loop call passed (owner decision 1, 2026-11-27); a subsystem it never passed is
+                # stated as the loop's own default. start_simulation_mode's B3 block gives the worker a coach and a
+                # body exactly when the run has an entity_ref and an LLM worker: both are stated here from that same
+                # entity_ref, so a worker embodied any other way fails run_loop_stack's check. With no LLM (no model
+                # found and none named) the worker is None, and the statement is no coach and no body (as cli does).
+                run_loop_stack(
+                    identity=_aut_agent_id,  # #1227: the stamped AUT id, the same one this thread's scope binds
+                    agent=aut_agent,
+                    environment=aut_env,
+                    state=aut_state,
+                    memory=aut_memory,
+                    decision_engine=aut_decision_engine,
+                    executor=aut_executor,
+                    autonomy_controller=aut_autonomy,
+                    llm_worker=aut_llm_worker,
+                    hippocampus=aut_hippocampus,
+                    memory_hub=aut_memory_hub,
+                    pain_bus=aut_pain_bus,
+                    bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
+                    thought_gate=_aut_thought_gate,
+                    default_network=aut_default_network,
+                    imagination_trigger=aut_imagination_trigger,
+                    evaluators=None,
+                    protocol_registry=None,
+                    sim_adapter=None,
+                    aut_mode=aut_mode,
+                    substrate_telemetry=aut_substrate_telemetry,
+                    substrate_policy=None,
+                    # Turn-scoped action budget (S6 apparatus bound) —
+                    # only meaningful in substrate-primary; the gate is
+                    # a no-op passthrough when the env is unset because
+                    # the bridge was constructed without a budget.
+                    substrate_action_gate=(
+                        bridge.substrate_action_allowed if aut_mode == "substrate-primary" else None
+                    ),
+                    percept_source=_aut_percept_source,
+                    action_sink=bridge.action_sink,
+                    response_policy=bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                    state_home=sim_tmpdir,  # the AUT's state file stays in the sim sandbox (#1264)
+                    # HANDLE seam (a), branch 5: a persistent agent must
+                    # NOT get the sim default ("lightweight") — its
+                    # session-end consolidation is explicit "full" (#427).
+                    consolidation="full" if persistent_agent is not None else None,
+                    acting_coach=(
+                        aut_llm_worker.acting_coach if aut_llm_worker is not None and entity_ref is not None else None
+                    ),
+                    is_embodied=aut_llm_worker is not None and entity_ref is not None,
+                    max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
+                    stop_event=stop_event,
+                    target_hz=2.0,
+                )
+    except Exception as e:
+        aut_error.append(e)
+        logger.error("AUT loop failed: %s", e)
+        # The AUT thread is DEAD from here on. Pre-2026-08-19 `aut_error`
+        # was write-only (appended, never read), so the orchestrator kept
+        # probing a corpse: `send_and_wait` increments `turn_count` BEFORE
+        # waiting, so turn progress kept resetting the hard-abort's clock
+        # and the campaign ran to full length emitting empty turns — a
+        # plausible-looking low-action RESULT rather than a failure
+        # (pre-merge review, architecture lens B1 / executor lens F4).
+        # Surface it the same way every other fatal sim condition is
+        # surfaced, so a dead AUT can never be mistaken for data.
+        try:
+            if not bridge.finish_context:
+                bridge.finish_context.update(
+                    {
+                        "status": "aut_died",
+                        "reason": f"{type(e).__name__}: {e}",
+                        "summary": (
+                            f"The agent-under-test's loop raised {type(e).__name__} and its "
+                            f"thread exited; every later turn would be empty. Terminating "
+                            f"instead of reporting turns nothing produced."
+                        ),
+                        "initiated_by": "aut_worker",
+                    }
+                )
+        except Exception as ctx_err:
+            logger.debug("finish_context update failed: %s", ctx_err)
+        try:
+            bridge.finish()
+        except Exception as fin_err:
+            logger.debug("bridge.finish failed: %s", fin_err)
+        stop_event.set()
 
 
 def _record_liveness_abort(e: Any, bridge: Any) -> None:

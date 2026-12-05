@@ -11,18 +11,27 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from maxim.tools.base import Effect, Tool, ToolErrorKind, ToolOutput, current_policy
 from maxim.tools.registry import EffectAdmission
+from maxim.utils.call_identity import CallRole
+from maxim.utils.deadline import Deadline
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.net import redact_urls
 
 if TYPE_CHECKING:
     from maxim.simulation.introspection import Observer
 
 logger = logging.getLogger(__name__)
+
+#: The sub-simulation AUT's ``agent_id`` (#1227): bound on its ``sim.sub_aut`` thread, distinct from the parent AUT's.
+SUB_SIM_AUT_AGENT_ID = "sim_sub_aut"
+
+# A dispatch the operator's /pause held until the run ended (#1262): nothing reached the agent under test.
+_NOT_SENT_ERROR = "not sent: the run ended while the operator had it paused"
 
 
 #: The narrator's own tool descriptions, layered over ``modes.definitions.TOOL_DESCRIPTIONS`` for the narrator ONLY
@@ -34,7 +43,7 @@ logger = logging.getLogger(__name__)
 #: dict by ``start_simulation_mode``, so the AUT beside the narrator read ``respond: NOT AVAILABLE`` and had its own
 #: ``respond`` followed up. Read-only all the way down (its entries and their ``params`` too, copied from the
 #: source below): the prompt's tool section thaws each entry into a fresh dict
-#: (``agent_loop._describe_tools_for_prompt``), so no reader can write the shared constant.
+#: (``loop_request._describe_tools_for_prompt``), so no reader can write the shared constant.
 _NARRATOR_TOOL_DESCRIPTIONS_SOURCE: dict[str, dict[str, Any]] = {
     "send_message": {
         "description": "Send a message to the agent under test and wait for its response. "
@@ -328,6 +337,8 @@ class SendMessageTool(Tool):
         # Don't use LLM-requested timeout — it often guesses 30s which is
         # too short for local models. Let the bridge's default (120s) apply.
         result = self._bridge.send_and_wait(text)
+        if result.get("not_sent"):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
 
         # Format actions for LLM readability
         action_summaries = [_action_summary(a) for a in result["actions"]]
@@ -629,12 +640,15 @@ class DamageComponentTool(Tool):
         "damage_type": (str, ""),  # level 3 only: "slash", "blunt", "fire", etc.
     }
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._embodiment = embodiment
         self._entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         component_name = kwargs.get("component", "torso")
         amount, error = _unit_interval_arg(kwargs, "amount", 0.1)
         if error is not None:
@@ -705,16 +719,13 @@ class DamageComponentTool(Tool):
         failures = self._embodiment.evaluate_failures()
 
         # Log
-        try:
-            from maxim.simulation.sim_logger import sim_log
+        from maxim.simulation.sim_logger import sim_log
 
-            sim_log(
-                "SEM_DAMAGE",
-                f"component damage: {component_name}.integrity → {new_integrity:.2f} "
-                f"(source={source}, amount={amount:.2f}" + (f", type={damage_type}" if damage_type else "") + ")",
-            )
-        except Exception:
-            pass
+        sim_log(
+            "SEM_DAMAGE",
+            f"component damage: {component_name}.integrity → {new_integrity:.2f} "
+            f"(source={source}, amount={amount:.2f}" + (f", type={damage_type}" if damage_type else "") + ")",
+        )
 
         output: dict[str, Any] = {
             "component": component_name,
@@ -790,12 +801,15 @@ class OrchestratorActorTool(Tool):
 
     _TARGET_ALIASES = frozenset({"self", "aut", "player"})
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._aut_embodiment = embodiment
         self._aut_entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         from maxim.embodiment.body import Embodiment
         from maxim.embodiment.tool_bridge import ModulatorAffordanceTool
 
@@ -941,21 +955,18 @@ class OrchestratorActorTool(Tool):
         output["target"] = target_entity.name
         output["aut_failures"] = aut_failures
 
-        try:
-            from maxim.simulation.sim_logger import sim_log
+        from maxim.simulation.sim_logger import sim_log
 
-            sim_log(
-                "ACTOR",
-                f"{entity_name}.{affordance_name} → {target_entity.name} (pain_triggered={bool(aut_failures)})",
-                {
-                    "entity": entity_name,
-                    "affordance": affordance_name,
-                    "target": target_entity.name,
-                    "aut_failures": aut_failures,
-                },
-            )
-        except Exception:
-            pass
+        sim_log(
+            "ACTOR",
+            f"{entity_name}.{affordance_name} → {target_entity.name} (pain_triggered={bool(aut_failures)})",
+            {
+                "entity": entity_name,
+                "affordance": affordance_name,
+                "target": target_entity.name,
+                "aut_failures": aut_failures,
+            },
+        )
 
         return ToolOutput(
             success=True,
@@ -1008,12 +1019,15 @@ class SetEntitySensorTool(Tool):
         "source": (str, ""),  # e.g., "healing_potion", "food", "rest"
     }
 
-    def __init__(self, *, embodiment: Any, entity_map: Any) -> None:
+    def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
         super().__init__()
+        self._hold_dispatch = hold_dispatch  # the bridge's operator-pause hold (#1262); None: never held
         self._embodiment = embodiment
         self._entity_map = entity_map
 
     def execute(self, **kwargs: Any) -> ToolOutput:
+        if self._hold_dispatch is not None and not self._hold_dispatch():
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         sensor = kwargs.get("sensor", "health")
         source = kwargs.get("source", "unknown")
         delta_raw = kwargs.get("delta")
@@ -1061,17 +1075,14 @@ class SetEntitySensorTool(Tool):
         # Evaluate failure modes (recovery detection)
         self._embodiment.evaluate_failures()
 
-        try:
-            from maxim.simulation.sim_logger import sim_log
+        from maxim.simulation.sim_logger import sim_log
 
-            direction = "↑" if new_val > old_val else "↓" if new_val < old_val else "="
-            sim_log(
-                "SEM_SENSOR",
-                f"sensor set: {sensor} {old_val:.2f} → {new_val:.2f} {direction} (source={source})",
-                {"sensor": sensor, "old": old_val, "new": new_val, "source": source},
-            )
-        except Exception:
-            pass
+        direction = "↑" if new_val > old_val else "↓" if new_val < old_val else "="
+        sim_log(
+            "SEM_SENSOR",
+            f"sensor set: {sensor} {old_val:.2f} → {new_val:.2f} {direction} (source={source})",
+            {"sensor": sensor, "old": old_val, "new": new_val, "source": source},
+        )
 
         return ToolOutput(
             success=True,
@@ -1164,7 +1175,8 @@ class InjectPainTool(Tool):
         intensity, error = _unit_interval_arg(kwargs, "intensity", 0.5)
         if error is not None:
             return ToolOutput(success=False, error=error)
-        self._bridge.inject_pain(pain_type=pain_type, intensity=intensity)
+        if not self._bridge.inject_pain(pain_type=pain_type, intensity=intensity):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
         return ToolOutput(
             success=True,
             output={
@@ -1350,24 +1362,51 @@ class ExtendSimulationTool(Tool):
         if self._spawn_tool and getattr(self._spawn_tool, "active_sub_bridge", None):
             bridge = self._spawn_tool.active_sub_bridge
             is_sub = True
+            dead = self._spawn_tool.sub_aut_error()
+            if dead is not None:
+                # The sub-AUT's loop has exited (#1843 delta review): nothing will answer, so say so now rather than
+                # wait out the response timeout and report a slow agent.
+                return ToolOutput(
+                    success=True,
+                    output={
+                        "goal": goal,
+                        "extended_sub_simulation": True,
+                        "turn": None,
+                        "response": None,
+                        "actions": [],
+                        "blocked_count": 0,
+                        "timed_out": False,
+                        "duration_ms": 0,
+                        "aut_error": dead,
+                    },
+                )
 
         result = bridge.send_and_wait(f"New objective: {goal}")
+        if result.get("not_sent"):
+            return ToolOutput(success=False, error=_NOT_SENT_ERROR)
 
         action_summaries = [_action_summary(a) for a in result["actions"]]
 
-        return ToolOutput(
-            success=True,
-            output={
-                "goal": goal,
-                "extended_sub_simulation": is_sub,
-                "turn": result["turn"],
-                "response": result["response"],
-                "actions": action_summaries,
-                "blocked_count": len(result["blocked"]),
-                "timed_out": result["timed_out"],
-                "duration_ms": round(result["duration_ms"]),
-            },
-        )
+        output = {
+            "goal": goal,
+            "extended_sub_simulation": is_sub,
+            "turn": result["turn"],
+            "response": result["response"],
+            "actions": action_summaries,
+            "blocked_count": len(result["blocked"]),
+            "timed_out": result["timed_out"],
+            "duration_ms": round(result["duration_ms"]),
+        }
+        if is_sub and self._spawn_tool is not None:
+            died = self._spawn_tool.sub_aut_error()  # died while answering this objective
+            if died is not None:
+                output["aut_error"] = died
+        return ToolOutput(success=True, output=output)
+
+
+def _aut_error_text(e: Exception) -> str:
+    """A dead sub-AUT's exception as the narrator sees it: it reaches the LLM, so reduce, then cut (#1801 F3)."""
+    return redact_urls(f"{type(e).__name__}: {e}")[:300]
 
 
 class SpawnSubSimulationTool(Tool):
@@ -1380,6 +1419,8 @@ class SpawnSubSimulationTool(Tool):
 
     ``llm_router`` is the router the sub-AUT runs on, all of it (its ExecAgent, FearAgent and LLMWorker): the
     sub-AUT is an agent under test, so the orchestrator hands it the run's AUT router (owner decision A, #1228).
+    ``role`` (REQUIRED, keyword-only, #1227) is whose cognition those components' calls are, ``CallRole.AUT`` for a
+    sub-AUT: each of them binds it, independent of the router handed in.
     """
 
     name = "spawn_sub_simulation"
@@ -1404,8 +1445,12 @@ class SpawnSubSimulationTool(Tool):
         *,
         sim_tmpdir: str,  # required (#1264): the sub-AUT's workspace and state root, never a CWD-relative "."
         sandbox_dirs: list[str] | None = None,
+        role: CallRole,
     ) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"SpawnSubSimulationTool: role= must be a CallRole, got {role!r} (#1227)")
         super().__init__()
+        self._role = role
         self._llm_router = llm_router
         self._stop_event = stop_event
         self._parent_bridge = parent_bridge
@@ -1415,27 +1460,49 @@ class SpawnSubSimulationTool(Tool):
         self.active_sub_bridge: Any = None
         self._sub_worker: Any = None
         self._sub_thread: Any = None
+        self._sub_agent: Any = None  # the sub-AUT's MaximAgent, whose plan writers tear_down_sub stops (#1263)
+        # The sub-run's bridge from its construction (active_sub_bridge is set only once the sub-run answered, as
+        # extend_simulation reads it as a live sub-run): tear_down_sub finishes it either way.
+        self._sub_bridge: Any = None
+        self._sub_error: list[Exception] = []  # appended by the sub-AUT thread when its loop dies (#1843)
 
-    def _teardown_sub(self) -> None:
-        """Tear down the current sub-AUT if one exists."""
-        if self.active_sub_bridge is not None:
+    def sub_aut_error(self) -> str | None:
+        """The current sub-AUT's loop failure, as the text the narrator sees, or None while it is alive (#1843).
+        Only the sub-AUT thread appends, and only once its loop has exited, so a non-empty list means a dead loop."""
+        return _aut_error_text(self._sub_error[0]) if self._sub_error else None
+
+    def tear_down_sub(self, *, bound: Deadline | None = None) -> None:
+        """Tear down the current sub-AUT if one exists: at the next spawn, on ``finish_simulation``, and at the parent
+        run's end (``sim_teardown.TEAR_DOWN_SUB_SIMULATION``, #1839 PR A), whose ``bound`` (a stopped run's tail
+        deadline) caps the thread join and the plan writers' joins. The worker's stop is not capped: ``LLMWorker.stop``
+        takes no timeout (its pool's joins, ~6 s). Each release is tried whatever the one before did."""
+        sub_bridge = self.active_sub_bridge or self._sub_bridge
+        if sub_bridge is not None:
             try:
-                self.active_sub_bridge.finish()
-            except Exception:
-                pass
+                sub_bridge.finish()
+            except Exception as e:
+                logger.warning("Failed to finish the sub-AUT's bridge: %s", e)
         if self._sub_worker is not None:
             try:
                 self._sub_worker.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Failed to stop the sub-AUT's LLM worker: %s", e, exc_info=True)
         if self._sub_thread is not None:
             try:
-                self._sub_thread.join(timeout=5.0)
-            except Exception:
-                pass
+                self._sub_thread.join(timeout=5.0 if bound is None else bound.cap(5.0))
+            except Exception as e:
+                logger.warning("Failed to join the sub-AUT thread: %s", e)
+        if self._sub_agent is not None:
+            try:
+                self._sub_agent.stop_plan_threads(deadline=bound)
+            except Exception as e:
+                logger.warning("Failed to stop the sub-AUT's plan writers: %s", e, exc_info=True)
         self.active_sub_bridge = None
+        self._sub_bridge = None
         self._sub_worker = None
         self._sub_thread = None
+        self._sub_agent = None
+        self._sub_error = []
 
     def execute(self, **kwargs: Any) -> ToolOutput:
         import sys
@@ -1467,7 +1534,7 @@ class SpawnSubSimulationTool(Tool):
             goal = prefix + goal
 
         # Tear down previous sub-AUT if one exists
-        self._teardown_sub()
+        self.tear_down_sub()
 
         # Stop parent spinner, show sub-sim banner
         if self._parent_bridge:
@@ -1483,7 +1550,7 @@ class SpawnSubSimulationTool(Tool):
         except Exception as e:
             sub_report = {
                 "goal": goal,
-                "error": str(e),
+                "error": redact_urls(str(e)),  # returned inside a SUCCESSFUL ToolOutput, so outside D5 (#1801 F3)
                 "turns": 0,
                 "total_actions": 0,
                 "blocked_actions": 0,
@@ -1516,12 +1583,12 @@ class SpawnSubSimulationTool(Tool):
         from maxim.agents.llm_worker import LLMWorker
         from maxim.agents.maxim_agent import MaximAgent
         from maxim.environment.filesystem_env import FileSystemEnv
-        from maxim.runtime.agent_loop import run_agentic_loop
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_executor,
             build_memory,
             build_tool_registry,
+            run_loop_stack,
         )
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
@@ -1531,7 +1598,10 @@ class SpawnSubSimulationTool(Tool):
             response_timeout=120.0,
             stop_event=self._stop_event,
             spinner_prefix="│  ",
+            # One operator /pause holds the sub-simulation's dispatches too (#1262).
+            pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
         )
+        self._sub_bridge = sub_bridge
         sub_env = FileSystemEnv(self._sim_tmpdir)
         sub_state = RuntimeState()
         sub_state.data["mode"] = "active"
@@ -1551,7 +1621,10 @@ class SpawnSubSimulationTool(Tool):
             response_output=sub_response_output,
         )
         sub_engine = build_decision_engine()
-        sub_agent = MaximAgent(shared_router=self._llm_router)  # the sub-AUT's router (#1228)
+        sub_agent = MaximAgent(shared_router=self._llm_router, role=self._role)  # the sub-AUT's router (#1228)
+        # Each resource is held on self as soon as it exists, so a raise before the sub-run is up leaves nothing
+        # tear_down_sub cannot reach (#1839 PR A review): the next spawn or the parent run's end releases it.
+        self._sub_agent = sub_agent
         sub_autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(
@@ -1582,7 +1655,7 @@ class SpawnSubSimulationTool(Tool):
             from maxim.agents.fear_agent import FearAgent
             from maxim.runtime.fear_gate import FearGatedExecutor
 
-            fear_agent = FearAgent(llm=self._llm_router)
+            fear_agent = FearAgent(llm=self._llm_router, role=self._role)  # the sub-AUT's own gate (#1227)
             sub_executor = FearGatedExecutor(sub_executor, fear_agent)
         except Exception:
             pass  # Best-effort — FearAgent may not be available
@@ -1595,57 +1668,100 @@ class SpawnSubSimulationTool(Tool):
                 stale_threshold_s=30.0,
                 n_ctx=self._llm_router.n_ctx,
                 token_counter=self._llm_router.get_token_counter(),
+                role=self._role,  # the sub-AUT's planning (#1227)
             )
             sub_worker.start()
+            self._sub_worker = sub_worker
 
         # Start sub-AUT thread
         sub_error: list[Exception] = []
+        # #1227 (owner decision I9): the sub-AUT's thread binds its OWN agent_id (a Thread copies no contextvars, so
+        # it would otherwise run unbound), keeping the parent run's session_id, read here on the spawning thread.
+        from maxim.utils.http import context_scope, current_context, new_request_context
+
+        _parent_ctx = current_context()
+        sub_ctx = new_request_context(
+            agent_id=SUB_SIM_AUT_AGENT_ID, session_id=_parent_ctx.session_id if _parent_ctx is not None else None
+        )
 
         def _sub_aut():
             try:
-                run_agentic_loop(
-                    sub_agent,
-                    sub_env,
-                    sub_state,
-                    sub_memory,
-                    sub_engine,
-                    sub_executor,
-                    autonomy_controller=sub_autonomy,
-                    llm_worker=sub_worker,
-                    max_steps=0,
-                    stop_event=self._stop_event,
-                    target_hz=2.0,
-                    percept_source=sub_bridge.percept_source,
-                    response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
-                    action_sink=sub_bridge.action_sink,
-                    state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
-                )
+                with context_scope(sub_ctx):
+                    # The one sanctioned loop caller (#1840): every subsystem the sub-AUT leaves out is stated as the
+                    # loop's own default (and its worker's coach and embodiment as the worker's own), so its component
+                    # set is unchanged (docs/plans/loop_stack_builder.md).
+                    run_loop_stack(
+                        identity=SUB_SIM_AUT_AGENT_ID,  # #1227: the sub-AUT's own agent_id, under the parent's session
+                        agent=sub_agent,
+                        environment=sub_env,
+                        state=sub_state,
+                        memory=sub_memory,
+                        decision_engine=sub_engine,
+                        executor=sub_executor,
+                        autonomy_controller=sub_autonomy,
+                        llm_worker=sub_worker,  # None when the parent sim has no router
+                        # A throwaway, sandboxed AUT: no bio stack, so no memory, pain, recall or deliberation (its
+                        # executor opts out of bio-learning, docs/plans/archive/executor_bootstrap_unification.md row 6).
+                        hippocampus=None,
+                        memory_hub=None,
+                        pain_bus=None,
+                        bio_enrichment_pipeline=None,
+                        thought_gate=None,
+                        default_network=None,
+                        imagination_trigger=None,
+                        evaluators=None,
+                        protocol_registry=None,
+                        sim_adapter=None,
+                        aut_mode="llm-primary",
+                        substrate_telemetry=None,
+                        substrate_policy=None,
+                        substrate_action_gate=None,
+                        percept_source=sub_bridge.percept_source,
+                        action_sink=sub_bridge.action_sink,
+                        response_policy=sub_bridge.response_policy,  # the sim's answers to gating prompts (#1185)
+                        state_home=self._sim_tmpdir,  # the parent sim's sandbox: the state file goes with it (#1264)
+                        consolidation=None,  # the loop's default session-end
+                        acting_coach=None,  # the sub-AUT's worker is never embodied or coached
+                        is_embodied=False,
+                        max_steps=0,
+                        stop_event=self._stop_event,
+                        target_hz=2.0,
+                    )
             except Exception as e:
+                # The sub-AUT's loop died. Say so, loudly and in the sub-report: the narrator would otherwise see only
+                # a timeout from send_and_wait below (the main AUT worker's aut_died, 2026-08-19; #1843 review: a
+                # loop that fails loud, #863, must not end silently here).
+                logger.error("Sub-simulation AUT loop failed: %s", e, exc_info=True)
                 sub_error.append(e)
 
         sub_thread = threading.Thread(target=_sub_aut, name="sim.sub_aut", daemon=True)
         sub_thread.start()
+        self._sub_thread = sub_thread
 
         # Send the goal and wait for response
         result = sub_bridge.send_and_wait(goal)
 
-        # Store for extend_simulation (lazy cleanup)
+        # Store for extend_simulation (lazy cleanup); the worker, thread and agent are held since they were started
         self.active_sub_bridge = sub_bridge
-        self._sub_worker = sub_worker
-        self._sub_thread = sub_thread
+        self._sub_error = sub_error  # extend_simulation reads it: a dead sub-AUT is not a slow one there either
 
         # Build sub-report
         action_summaries = [_action_summary(a) for a in result["actions"]]
 
-        return {
+        report = {
             "goal": goal,
             "turn": result["turn"],
             "response": result["response"],
             "actions": action_summaries,
-            "total_actions": len(result["actions"]),
+            "total_actions": sum(1 for a in result["actions"] if not a.is_synthetic),  # markers aren't actions
             "blocked_actions": len(result["blocked"]),
             "timed_out": result["timed_out"],
         }
+        if sub_error:  # the sub-AUT died before (or while) answering: not a slow agent
+            report["aut_error"] = _aut_error_text(sub_error[0])
+        if result.get("not_sent"):  # the run ended during the operator's pause: the sub-AUT was never asked (#1262)
+            report["error"] = _NOT_SENT_ERROR
+        return report
 
 
 class FinishSimulationTool(Tool):
@@ -1763,7 +1879,7 @@ class FinishSimulationTool(Tool):
         try:
             # Tear down any active sub-AUT
             if self._spawn_tool:
-                self._spawn_tool._teardown_sub()
+                self._spawn_tool.tear_down_sub()
 
             # Signal AUT to stop
             self._bridge.finish()

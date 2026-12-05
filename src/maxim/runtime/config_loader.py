@@ -5,7 +5,7 @@ Reads ``~/.config/maxim/config.json`` and exposes a typed
 precedence chain that absorbs ~22 daily-use ``MAXIM_*`` env vars onto
 a single source of truth.
 
-Path convention mirrors :func:`maxim.peer.config.peer_config_path` —
+The directory comes from :func:`maxim.utils.paths.maxim_config_dir` —
 XDG on POSIX, ``%APPDATA%\\maxim\\`` on Windows. Same directory as
 ``peer.yml`` / ``mesh.yml`` / ``profiles.yml`` per CLAUDE.md's
 "declarative config layer" invariant.
@@ -44,13 +44,13 @@ import json
 import logging
 import math
 import os
-import platform
 import threading
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
 from maxim.exceptions import ConfigDirUnreadable, ConfigurationError
+from maxim.utils.paths import maxim_config_dir
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,10 @@ _VALID_REDACTION_POLICIES: frozenset[str] = frozenset({"standard", "relaxed", "s
 # with the strategy itself -- a name accepted here but unimplemented in the store would be taken
 # and then crash at the first consolidation.
 _VALID_MEMORY_STRATEGIES: frozenset[str] = frozenset({"access_based", "importance_based", "composite", "strength"})
-_VALID_TIER_NAMES: frozenset[str] = frozenset({"large", "medium", "small"})
+LANE_TIER_NAMES: tuple[str, ...] = ("large", "medium", "small")
+"""The lane tiers, largest first. FROZEN (the removed ``infer``/``review``/``record`` names stay removed). Defined in
+this leaf module, which ``runtime/lane_models.py`` (the llm.json ``tiers`` validation) imports it from (#1601)."""
+_VALID_TIER_NAMES: frozenset[str] = frozenset(LANE_TIER_NAMES)
 
 # C-2 fold: canonical truthy/falsy sets. Match the existing
 # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION parser + the leader-UX PR's
@@ -624,17 +627,11 @@ to keep the log from spamming per-lane-resolution dispatch."""
 def config_path() -> Path:
     """Return the platform-appropriate ``config.json`` path.
 
-    Mirrors :func:`maxim.peer.config.peer_config_path` so all four
-    declarative config files (``peer.yml``, ``mesh.yml``,
-    ``profiles.yml``, ``config.json``) live in the same directory.
+    Resolved through :func:`maxim.utils.paths.maxim_config_dir`, the one
+    resolver, so all four declarative config files (``peer.yml``,
+    ``mesh.yml``, ``profiles.yml``, ``config.json``) live in the same directory.
     """
-    if platform.system() == "Windows":
-        appdata = os.environ.get("APPDATA")
-        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-        return base / "maxim" / "config.json"
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "maxim" / "config.json"
+    return maxim_config_dir() / "config.json"
 
 
 def engage_offline_if_configured() -> bool:
@@ -770,13 +767,16 @@ def _validate_api_key_ref(value: str, field_path: str) -> str:
     if value.startswith("keyring:"):
         if value.count(":") < 2:
             raise ConfigurationError(
-                f"config: {field_path}: keyring URI must be 'keyring:<service>:<account>', got {value!r}"
+                # Never echo the value: a key pasted after `keyring:` is key material.
+                f"config: {field_path}: keyring URI must be 'keyring:<service>:<account>' (the value is not shown)"
             )
         return value
     raise ConfigurationError(
         f"config: {field_path}: must be a file path (starting with '/' or '~') "
         f"or a keyring URI ('keyring:<service>:<account>'). "
-        f"Inline plaintext API keys are NOT supported — got {value!r}. "
+        # Never echo the value: it is key material, and this message reaches doctor's rows, which ``GET /api/diagnose``
+        # hands to every caller, and any log of the error.
+        f"Inline plaintext API keys are NOT supported — got an inline value (not shown). "
         f"Fix: write the key to a mode-0600 file (e.g., ~/.config/maxim/api_key) "
         f"and reference it by path."
     )
@@ -1095,6 +1095,47 @@ def resolve_hippocampus_memory_kwargs(config: MaximConfig | None = None) -> dict
     return kwargs
 
 
+# A resolved value that IS a credential must never be rendered verbatim — not in a log line (the robot's journal is
+# persistent and its daemon serves it on the LAN), not in a doctor row (``GET /api/diagnose`` hands those to every
+# caller). The one rule for both; ``doctor/checks.py`` imports it. Same marker as
+# ``runtime/decision_log.py::_capture_env_snapshot``.
+SECRET_REDACTED = "<redacted>"
+_SECRET_FIELD_SUFFIXES: tuple[str, ...] = ("api_key", "api_key_ref", "token", "secret")
+
+
+def is_secret_field(field_path: str) -> bool:
+    """True when the LAST segment of a dotted field path names a credential.
+
+    A predicate, not a list, so a future ``x.y.token`` or ``x.secret`` field inherits redaction without anyone
+    remembering to list it.
+    """
+    leaf = field_path.rsplit(".", 1)[-1]
+    return any(leaf == suffix or leaf.endswith("_" + suffix) for suffix in _SECRET_FIELD_SUFFIXES)
+
+
+def is_secret_reference(value: object) -> bool:
+    """True when a secret-field value is a REFERENCE — a file path or a ``keyring:<service>:<account>`` URI — rather
+    than the credential itself.
+
+    These are exactly the two shapes :func:`_validate_api_key_ref` accepts for config.json. References are safe to
+    print; anything else in a secret field is inline key material (the loader deliberately lets
+    ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see :func:`_coerce_for_field`, and ``peer/config.py`` exports
+    ``peer.yml``'s key into it).
+    """
+    # A keyring URI only in the shape _validate_api_key_ref accepts (two colons): "keyring:<key>" is key material.
+    return isinstance(value, str) and (
+        value.startswith(("/", "~")) or (value.startswith("keyring:") and value.count(":") >= 2)
+    )
+
+
+def printable_setting(field_path: str, value: object) -> object:
+    """``value`` as it may be printed: unchanged unless ``field_path`` is a secret field holding inline key material,
+    which becomes :data:`SECRET_REDACTED`. Unset and empty values, and references, print as themselves."""
+    if not is_secret_field(field_path) or value is None or value == "" or is_secret_reference(value):
+        return value
+    return SECRET_REDACTED
+
+
 def resolve_setting(
     field_path: str,
     cli_value: Any | None = None,
@@ -1115,6 +1156,9 @@ def resolve_setting(
       (CR3 fold).
     - **Divergence** (env set AND config sets different value): WARNING
       log naming both values (CR3 fold).
+
+    Both name a value through :func:`printable_setting`, so inline key material in a secret field logs as
+    ``<redacted>`` (the raw key reached the robot's journal on every ``/api/diagnose``).
     - **Deprecation** (env set for an absorbed var): INFO log
       suggesting migration, fired exactly once per env var per startup
       via the module-level :data:`_warned_envs` set (I-4 fold).
@@ -1162,14 +1206,14 @@ def resolve_setting(
                     "config: %s has source=env AND config.json sets the same "
                     "value (%r). config.json is ignored until env var is unset.",
                     field_path,
-                    env_value,
+                    printable_setting(field_path, env_value),
                 )
             else:
                 logger.warning(
                     "config override: %s=%r (env) shadows %r (config.json)",
                     field_path,
-                    env_value,
-                    config_value,
+                    printable_setting(field_path, env_value),
+                    printable_setting(field_path, config_value),
                 )
 
         # I-4 fold: once-per-startup deprecation INFO.

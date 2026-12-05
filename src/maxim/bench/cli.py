@@ -83,6 +83,8 @@ def _result_to_jsonl(result: BenchResult) -> list[dict]:
                     "output_tokens": attempt.output_tokens,
                     "request_id": attempt.request_id,
                     "agent_id": "bench_recovery_time",
+                    "role": "unattributed",  # #1227: a direct backend call (sanctioned bypass) claims no role
+                    "component": "bench_recovery_time",
                     "session_id": session_id,
                     "lane": "large",
                     # Bench-specific timing (not in production)
@@ -104,6 +106,8 @@ def _result_to_jsonl(result: BenchResult) -> list[dict]:
                     "latency_ms": attempt.latency_ms,
                     "request_id": attempt.request_id,
                     "agent_id": "bench_recovery_time",
+                    "role": "unattributed",  # #1227: a direct backend call (sanctioned bypass) claims no role
+                    "component": "bench_recovery_time",
                     "session_id": session_id,
                     "lane": "large",
                     # Bench-specific timing (not in production)

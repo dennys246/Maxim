@@ -157,9 +157,13 @@ def test_planning_level_never_executes_a_body_affordance(tmp_path):
     bridge — a body affordance must NOT reach the executor. This is the pre-fix runner's condition
     (`run_agentic_loop` builds `AutonomyController()` = PLANNING when none is passed)."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
-    from maxim.runtime.agent_loop import run_agentic_loop
     from maxim.runtime.substrate_proposal import _encode_current_clusters
-    from maxim.simulation.minecraft_harness import FakeBridgeServer, _loop_kwargs, build_minecraft_aut
+    from maxim.simulation.minecraft_harness import (
+        FakeBridgeServer,
+        _harness_autonomy_controller,
+        _run_minecraft_loop,
+        build_minecraft_aut,
+    )
 
     srv = FakeBridgeServer(state_interval_s=0.1)
     agent_id = "planning_probe"
@@ -181,27 +185,28 @@ def test_planning_level_never_executes_a_body_affordance(tmp_path):
     orig_execute = aut.executor.execute
     aut.executor.execute = lambda action: (executed.append((action or {}).get("tool_name")), orig_execute(action))[1]
     stop = threading.Event()
-    kwargs = _loop_kwargs(aut, max_steps=100_000, stop_event=stop, target_hz=4.0)
-    assert kwargs["autonomy_controller"].current_level == AutonomyLevel.AUTONOMOUS
-    kwargs["autonomy_controller"] = AutonomyController()  # the pre-fix condition: PLANNING
+    assert _harness_autonomy_controller().current_level == AutonomyLevel.AUTONOMOUS  # what the harness passes
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
     from maxim.runtime.state import RuntimeState
 
     state = RuntimeState()
     state.data["mode"] = "active"
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
+    agent.wire_memory_hub(aut.bio.memory_hub)  # as run_minecraft_aut does (run_loop_stack checks it)
     th = threading.Thread(
-        target=run_agentic_loop,
-        args=(
-            MaximAgent(shared_router=None),
-            FileSystemEnv(str(tmp_path / "ws")),
-            state,
-            build_memory(),
-            build_decision_engine(),
-            aut.executor,
-        ),
-        kwargs=kwargs,
+        target=_run_minecraft_loop,  # the harness's own loop call, with only the controller swapped
+        args=(aut, agent, FileSystemEnv(str(tmp_path / "ws")), state, build_memory(), build_decision_engine()),
+        kwargs={
+            "autonomy_controller": AutonomyController(),  # the pre-fix condition: PLANNING
+            "max_steps": 100_000,
+            "stop_event": stop,
+            "target_hz": 4.0,
+            "substrate_telemetry": None,
+            "substrate_policy": None,
+        },
         daemon=True,
     )
     try:

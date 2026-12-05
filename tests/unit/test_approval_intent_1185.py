@@ -643,8 +643,10 @@ def test_one_follow_up_predicate() -> None:
     """Fold 5: one test for a tool's ``[ACTION_FOLLOWUP`` line, at every site this branch touches."""
     import inspect
 
-    from maxim.runtime import agent_loop, loop_controller, loop_perception
+    from maxim.runtime import loop_controller, loop_perception
     from maxim.runtime.loop_perception import is_tool_followup
+
+    from tests.unit._loop_source import loop_source
 
     assert (
         is_tool_followup("[ACTION_FOLLOWUP type=x]: y") and not is_tool_followup("yes") and not is_tool_followup(None)
@@ -652,7 +654,9 @@ def test_one_follow_up_predicate() -> None:
     for module in (loop_controller, loop_perception):
         body = inspect.getsource(module).replace('return str(text or "").startswith("[ACTION_FOLLOWUP")', "")
         assert 'startswith("[ACTION_FOLLOWUP")' not in body, module.__name__
-    assert 'startswith("[ACTION_FOLLOWUP")' not in inspect.getsource(agent_loop)
+    # The whole loop (agent_loop.py + runtime/loop_*.py), so a site a slice moves out of agent_loop stays guarded.
+    loop = loop_source().replace('return str(text or "").startswith("[ACTION_FOLLOWUP")', "")
+    assert 'startswith("[ACTION_FOLLOWUP")' not in loop
 
 
 # ── Delta 4 decision A: the sim's policy answers, passed explicitly ──────────────────────────────────
@@ -864,7 +868,9 @@ def test_each_bridge_sim_passes_its_bridges_policy(rel: str, bridge: str) -> Non
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
-            and getattr(node.func, "id", getattr(node.func, "attr", "")) == "run_agentic_loop"
+            # a migrated site calls the loop through bootstrap.run_loop_stack (docs/plans/loop_stack_builder.md;
+            # talk since its first PR), the others still call run_agentic_loop until they migrate
+            and getattr(node.func, "id", getattr(node.func, "attr", "")) in ("run_agentic_loop", "run_loop_stack")
         ):
             kw = {k.arg: k.value for k in node.keywords}
             value = kw.get("response_policy")
@@ -875,7 +881,7 @@ def test_each_bridge_sim_passes_its_bridges_policy(rel: str, bridge: str) -> Non
                 and value.value.id == bridge
             ):
                 passed.append(node.lineno)
-    assert len(passed) == 1, f"{rel}: run_agentic_loop must take response_policy={bridge}.response_policy"
+    assert len(passed) == 1, f"{rel}: its loop call must take response_policy={bridge}.response_policy"
 
 
 def test_a_sim_that_does_not_say_its_policy_is_refused() -> None:
