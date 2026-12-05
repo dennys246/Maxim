@@ -17,7 +17,7 @@ unchanged since 1.3.4; no newer pulse release is claimed. Release links:
 [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr) ·
 [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p) ·
 [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff). Site fix:
-**maxim-web `docs/1-3-5` ([#44](https://github.com/dennys246/Maxim-web/pull/44), draft)**. This section is its engine companion.
+**maxim-web `docs/1-3-5` ([#44](https://github.com/dennys246/Maxim-web/pull/44), merged 2026-12-05T05:42Z, ahead of this record by mistake)**. This section is its engine companion.
 
 **Engine truth, read from the files at `v1.3.5`, not from memory.** `docs/announcements/release_1_3_5.md`; CHANGELOG
 `[1.3.5]` (the intro bullets, including "Also breaking for some callers", `### Breaking`, `### Security`, and the
@@ -47,11 +47,19 @@ the four advisories' published records (all `<= 1.3.4`, patched `1.3.5`).
 | `/guides/simulation/interactive/` | "The engine still ships a module with … a `sim>` prompt" | `[1.3.5]` "Also breaking" (#1840); `src/maxim/simulation/interactive.py` at v1.3.4 holds the `sim>` loop, absent at v1.3.5 | The REPL's module is deleted in 1.3.5 |
 | `/reference/components/` | Generated from the 1.3.4 wheel | The 1.3.5 wheel | Regenerated: 97 components, identical content; label and source links now `v1.3.5` |
 
-**Held for the owner (not changed).** `git grep 1.3.4` also finds evidence pages: `/research/evidence/` says "1.3.2,
-1.3.3 and 1.3.4 each shipped with the row stale under a recorded owner exception (for 1.3.4,
-`release-1.3.4-T1-2`)", and `/research/experiments/cross-session-learning/` says "Current as of 2026-11-22 (pymaxim
-1.3.4)". The notes say T1-2 ships under `release-1.3.5-T1-2`, so the first line could add 1.3.5. The brief says no
-evidence wording moves because of 1.3.5, so both are left as they are until the owner decides.
+**Follow-ups, owner decision 2026-12-05.** #44 held two evidence-page lines that `git grep 1.3.4` finds. The owner
+chose to update them, in a separate site PR, [maxim-web #45](https://github.com/dennys246/Maxim-web/pull/45):
+
+| Route | Before | Truth source | Fix |
+|---|---|---|---|
+| `/research/evidence/` (T1-2 row) | "1.3.2, 1.3.3 and 1.3.4 each shipped with the row stale … (for 1.3.4, `release-1.3.4-T1-2`)" | `evidence_exceptions.json` at v1.3.5 (`release-1.3.5-T1-2`, STALE, release 1.3.5); `release_1_3_5.md` § Evidence | Adds 1.3.5, names `release-1.3.5-T1-2`. No status moves |
+| `/research/experiments/cross-session-learning/` | "Current as of 2026-11-22 (pymaxim 1.3.4)" | Ledger v1.3.4 → v1.3.5: no row changes status | "Current as of 2026-12-05 (pymaxim 1.3.5)" |
+
+The reader's pre-existing configuration finding is fixed on its own, as the owner asked, in
+[maxim-web #46](https://github.com/dennys246/Maxim-web/pull/46). `/configuration/` and `/reference/cli/` put the
+voice and keyboard response files under `~/.maxim/`. In the 1.3.5 wheel those files are read from an env var, then
+`./data/util/`, then `./`, and `whisper.json` from `$MAXIM_WHISPER_CONFIG`, then `~/.maxim/util/whisper.json`, then
+`./whisper.json` (#1825, open). The page now says so.
 
 **Not in this refresh (owed).** The grounding-claims correction (the 2026-10-16 audit) is still separate.
 
@@ -87,6 +95,8 @@ evidence wording moves because of 1.3.5, so both are left as they are until the 
   `/configuration/`'s table lists the response and whisper files under `~/.maxim/`, while #1825 says the launch
   directory is in effect where they are read.
 - [ ] **Merge order:** this companion merges first, then the site PR (the owner merges both, with a merge commit).
+  **Missed:** #44 merged at 05:42Z while this record was open, so the site went live ahead of it. #45 and #46 wait
+  for this record.
 - [ ] **After deploy:** re-crawl the live sitemap; confirm the version line via `live-site-check`; spot-check
   `/getting-started/`, `/installation/#upgrading-to-135`, `#security`, `#breaking-changes` and
   `/reference/cli/#console-server`.
