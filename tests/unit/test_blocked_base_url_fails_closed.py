@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from maxim.models.language.cloud_dispatch import OPENAI_DEFAULT_BASE_URL
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.openai_backend import _OpenAIBackend
 
@@ -82,10 +83,112 @@ def test_a_permitted_loopback_endpoint_is_used(built):
 
 
 def test_openai_with_no_base_url_configured_still_uses_the_sdk_default(built):
-    """Nothing was configured, so nothing was blocked: the real OpenAI provider keeps its default endpoint."""
+    """Nothing was configured, so nothing was blocked: the real OpenAI provider keeps its default endpoint, passed
+    explicitly so the SDK never reads OPENAI_BASE_URL (#1913)."""
     backend = _backend("openai", {"type": "openai"})
     assert backend._ensure_client() is not None
-    assert [c["base_url"] for c in built] == [None]
+    assert [c["base_url"] for c in built] == [OPENAI_DEFAULT_BASE_URL]
+
+
+def test_openai_base_url_in_the_env_is_never_dialled_and_warns_once(built, monkeypatch, caplog):
+    """#1913, owner decision (b): an OPENAI_BASE_URL left by another tool never receives the prompt or the key."""
+    import logging
+
+    from maxim.models.language import openai_backend
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://stray.example/v1")
+    monkeypatch.setattr(openai_backend, "_openai_base_url_warned", __import__("threading").Event())
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            assert _backend("openai", {"type": "openai"})._ensure_client() is not None
+    assert [c["base_url"] for c in built] == [OPENAI_DEFAULT_BASE_URL] * 2
+    warned = [r.getMessage() for r in caplog.records if "OPENAI_BASE_URL is set but not read" in r.getMessage()]
+    assert len(warned) == 1 and "stray.example" not in warned[0], warned
+
+
+def test_no_warning_when_openai_base_url_is_unset_or_a_base_url_is_configured(built, monkeypatch, caplog):
+    import logging
+
+    from maxim.models.language import openai_backend
+
+    monkeypatch.setattr(openai_backend, "_openai_base_url_warned", __import__("threading").Event())
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    with caplog.at_level(logging.WARNING):
+        _backend("openai", {"type": "openai"})._ensure_client()
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://stray.example/v1")
+        _backend("ds", {"type": "openai", "base_url": "https://api.deepseek.com/v1"})._ensure_client()
+    assert not [r for r in caplog.records if "OPENAI_BASE_URL" in r.getMessage()]
+
+
+# ── maxim doctor shows the endpoint by the backend's own rule (#1913) ───────────────────────────────────────
+
+
+def _doctor_rows(monkeypatch, cfg: LLMConfig):
+    from maxim.doctor import checks
+    from maxim.models.language import config as llm_config
+    from maxim.utils import net
+
+    # DNS-free: the suite's network guard blocks resolution; loopback stays refused unless allowed, as for real
+    monkeypatch.setattr(
+        net, "validate_base_url", lambda url, allow_local: url if allow_local or "127.0.0.1" not in url else None
+    )
+    monkeypatch.setattr(llm_config, "load_llm_config", lambda *a, **k: cfg)
+    return {r.name: r for r in checks.check_openai_endpoints()}
+
+
+def test_doctor_shows_each_openai_providers_endpoint_and_its_source(monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    cfg = LLMConfig(
+        providers={
+            "openai": {"type": "openai"},
+            "ds": {"type": "openai_compatible", "base_url": "https://api.deepseek.com/v1"},
+            "local": {"type": "openai", "base_url": LOOPBACK},
+            "bare": {"type": "openai_compatible"},
+            "llama": {"type": "llama_cpp"},
+        }
+    )
+    rows = _doctor_rows(monkeypatch, cfg)
+    assert set(rows) == {f"OpenAI endpoint ({k})" for k in ("openai", "ds", "local", "bare")}
+    assert (
+        rows["OpenAI endpoint (openai)"].status == "ok" and "api.openai.com" in rows["OpenAI endpoint (openai)"].message
+    )
+    assert rows["OpenAI endpoint (ds)"].status == "ok" and "provider's base_url" in rows["OpenAI endpoint (ds)"].message
+    assert rows["OpenAI endpoint (local)"].status == "warn" and "blocked" in rows["OpenAI endpoint (local)"].message
+    assert (
+        rows["OpenAI endpoint (bare)"].status == "warn" and "needs a base_url" in rows["OpenAI endpoint (bare)"].message
+    )
+
+
+def test_doctor_names_an_ignored_openai_base_url_without_its_value(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://user:secret@stray.example/v1")
+    rows = _doctor_rows(monkeypatch, LLMConfig(providers={"openai": {"type": "openai"}}))
+    row = rows["OpenAI endpoint (openai)"]
+    assert row.status == "warn" and "OPENAI_BASE_URL is set and ignored" in row.message
+    assert "stray.example" not in row.message + (row.fix or "")
+
+
+def test_doctor_and_backend_agree_on_every_shape(built, monkeypatch):
+    """The row and the call cannot drift: for each shape the backend builds a client exactly when doctor shows an
+    endpoint, and with that endpoint."""
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    entries = {
+        "openai": {"type": "openai"},
+        "ds": {"type": "openai_compatible", "base_url": "https://api.deepseek.com/v1"},
+        "local": {"type": "openai", "base_url": LOOPBACK},
+        "ok-local": {"type": "openai", "base_url": LOOPBACK, "allow_local_endpoints": True},
+        "bare": {"type": "openai_compatible"},
+    }
+    for key, entry in entries.items():
+        built.clear()
+        cfg = LLMConfig(
+            enabled=True, cloud_enabled=True, providers={key: {"api_key_env": "TEST_PROVIDER_KEY", **entry}}
+        )
+        row = _doctor_rows(monkeypatch, cfg)[f"OpenAI endpoint ({key})"]
+        backend = _routed(cfg, key)
+        client = backend._ensure_client()
+        assert (client is not None) == (row.status == "ok"), key
+        if client is not None:
+            assert built[0]["base_url"].startswith(row.message.split(" ")[0].rstrip("/")), (key, row.message)
 
 
 # ── the router's dispatch type decides, not the entry's raw "type" field ─────────────────────────────────────
@@ -132,7 +235,7 @@ def test_an_explicit_openai_entry_beside_a_local_profile_keeps_its_default_endpo
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
     cfg = LLMConfig(base_url=LOOPBACK, providers={"openai": {"type": "openai"}})
     assert _OpenAIBackend(cfg, provider_key="openai")._ensure_client() is not None
-    assert built == [{**built[0], "api_key": "sk-openai", "base_url": None}]
+    assert built == [{**built[0], "api_key": "sk-openai", "base_url": OPENAI_DEFAULT_BASE_URL}]
 
 
 def test_an_explicit_entry_never_sends_its_key_to_the_profiles_endpoint_or_the_profiles_key_to_its_own(
@@ -144,7 +247,7 @@ def test_an_explicit_entry_never_sends_its_key_to_the_profiles_endpoint_or_the_p
         base_url="https://api.deepseek.com/v1", api_key_env="DEEPSEEK_API_KEY", providers={"openai": {"type": "openai"}}
     )
     assert _OpenAIBackend(cfg, provider_key="openai")._ensure_client() is not None
-    assert (built[0]["api_key"], built[0]["base_url"]) == ("sk-openai", None)
+    assert (built[0]["api_key"], built[0]["base_url"]) == ("sk-openai", OPENAI_DEFAULT_BASE_URL)
 
 
 # ── the lane builders give the entries they synthesize their own endpoint ───────────────────────────────────

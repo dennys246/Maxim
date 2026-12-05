@@ -128,6 +128,32 @@ def normalize_providers(cfg: Any) -> dict[str, dict[str, Any]]:
     return {"local": entry}
 
 
+# The OpenAI SDK's own default. Passed EXPLICITLY when a provider configures no base_url, so the SDK never reads
+# OPENAI_BASE_URL: an env var left by another tool would otherwise receive the prompt and the key, unvalidated (#1913).
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+OPENAI_BASE_URL_ENV = "OPENAI_BASE_URL"
+
+
+def openai_endpoint(configured: str, *, allow_local: bool, requires_base_url: bool) -> tuple[str | None, str]:
+    """The endpoint an OpenAI-type provider dials, and where it came from; ``None`` when the backend refuses.
+
+    One rule for the backend (``openai_backend._OpenAIBackend._ensure_client``) and ``maxim doctor``: a configured
+    ``base_url`` passes ``utils.net.validate_base_url`` or is refused (never a fallback, GHSA-rjg9-f5r9-7x7p); an
+    OpenAI-compatible provider without one is refused; otherwise :data:`OPENAI_DEFAULT_BASE_URL`, never
+    ``OPENAI_BASE_URL``."""
+    from maxim.utils.net import validate_base_url
+
+    configured = configured.strip()
+    if configured:
+        validated = validate_base_url(configured, allow_local)
+        if validated:
+            return validated, "the provider's base_url"
+        return None, "its base_url is blocked (allow_local_endpoints on the provider entry admits a local one)"
+    if requires_base_url:
+        return None, "an OpenAI-compatible provider needs a base_url, and none is set"
+    return OPENAI_DEFAULT_BASE_URL, f"the OpenAI default ({OPENAI_BASE_URL_ENV} is not read)"
+
+
 def load_routing_policy(raw: dict[str, Any]) -> RoutingPolicy:
     """Parse a routing policy from raw config dict."""
     data = raw if isinstance(raw, dict) else {}

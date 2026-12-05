@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from typing import Any
 
@@ -28,6 +29,23 @@ from maxim.utils.net import redact_urls
 # Architecture review I5: silent-swallow re-introduces the bug class
 # llm_call_registry exists to close.
 _register_byte_received_warned: bool = False
+_openai_base_url_warned = threading.Event()
+
+
+def _warn_if_openai_base_url_ignored() -> None:
+    """ONE warning per process when ``OPENAI_BASE_URL`` is set but not read: a provider with no ``base_url`` dials
+    the OpenAI default (#1913, owner decision 2026-12-05: option (b)). Never the value: it may carry credentials."""
+    from maxim.models.language.cloud_dispatch import OPENAI_BASE_URL_ENV, OPENAI_DEFAULT_BASE_URL
+
+    if not (os.environ.get(OPENAI_BASE_URL_ENV) or "").strip() or _openai_base_url_warned.is_set():
+        return
+    _openai_base_url_warned.set()
+    warn(
+        "%s is set but not read: an OpenAI provider with no base_url dials %s. To use another endpoint, set base_url "
+        "on the provider entry in llm.json (#1913).",
+        OPENAI_BASE_URL_ENV,
+        OPENAI_DEFAULT_BASE_URL,
+    )
 
 
 def _register_byte_received_safe() -> None:
@@ -303,27 +321,30 @@ class _OpenAIBackend:
             warn("OpenAI API key missing. Fix: export OPENAI_API_KEY=<your-key>")
             return None
         try:
-            base_url = self._get_base_url()
-            if not base_url and self._configured_base_url():
-                # A blocked endpoint is a refusal. Passing base_url=None would let the SDK fall back to
-                # OPENAI_BASE_URL or api.openai.com and send the prompt to a cloud the operator never configured.
-                # Keyed on the configured URL, never on the provider's name (the router dispatches on its type).
-                warn(
-                    "Provider %s: its base_url was blocked (set allow_local_endpoints on its provider entry if the endpoint is intended); refusing to fall back to the SDK default",
-                    self._provider_key,
-                )
-                return None
-            if not base_url and self._requires_base_url():
-                warn("OpenAI-compatible provider requires a valid base_url")
-                return None
-            client_kwargs: dict[str, Any] = {
-                "api_key": api_key,
-                "base_url": base_url,
-                "timeout": self._get_timeout(),
-            }
+            from maxim.models.language.cloud_dispatch import openai_endpoint
             from maxim.utils import http as _http
 
             provider_cfg = self._provider_cfg()
+            allow_local = bool(provider_cfg.get("allow_local_endpoints", False))
+            configured = self._configured_base_url()
+            # The one rule doctor shows too (#1913). A refusal never builds a client: base_url=None would let the SDK
+            # fall back to OPENAI_BASE_URL or api.openai.com (GHSA-rjg9-f5r9-7x7p). Keyed on the configured URL and
+            # the router's dispatch type, never on the provider's name.
+            endpoint, why = openai_endpoint(
+                configured, allow_local=allow_local, requires_base_url=self._requires_base_url()
+            )
+            if endpoint is None:
+                warn("Provider %s: no client is built: %s", self._provider_key, why)
+                return None
+            if not configured:
+                _warn_if_openai_base_url_ignored()
+            # an explicit base_url always: the SDK never reads OPENAI_BASE_URL (#1913)
+            client_kwargs: dict[str, Any] = {
+                "api_key": api_key,
+                "base_url": endpoint,
+                "timeout": self._get_timeout(),
+            }
+            base_url = endpoint if configured else None  # the address check applies to a CONFIGURED endpoint
             # #1782: a provider entry may refuse every env proxy (NO_PROXY is honoured without it, D16), with or
             # without a base_url (none: the SDK's default host, which would read HTTPS_PROXY itself)
             strict = _http.provider_strict_address_check(provider_cfg)
@@ -331,7 +352,6 @@ class _OpenAIBackend:
                 from maxim.utils.net import base_url_address_policy
 
                 # #921: validate_base_url's rules, enforced on the address the SDK actually dials
-                allow_local = bool(provider_cfg.get("allow_local_endpoints", False))
                 checked = _http.address_checked_client(
                     base_url_address_policy(base_url, allow_local) if base_url else "any",
                     timeout=self._get_timeout(),
