@@ -1,4 +1,86 @@
-# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05)
+# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05 · grounding corrections 2026-12-05)
+
+## Grounding corrections — 2026-12-05 (not a release refresh; owner decision 2026-10-08, GL0)
+
+**Framing rule.** In this implementation, concepts are similar by **name**, not by what they do to the body. The
+EC compares within one modality (text, which today also carries `vision`-tagged percepts, or one of the sensor
+channels), and no edge joins the word world to the body world. The site may not say or imply cross-modal binding, a multimodal ATL, or affordance transfer through shared
+component nodes. Where it describes the 1.4 grounding line, it says the line is under way but **nothing acts on
+it**: GL2a shipped record-only in 1.3.2, the rest is planned, and nothing is claimed until GL5 records an outcome. Never call the forward model "JEPA" (G2). The owner decided on 2026-10-08 to correct
+pymaxim.bio in the same window as GL0. It was owed from then until this pass, and it moves no ledger row. Site fix:
+**maxim-web `docs/grounding-corrections` (draft, merges after this record)**.
+
+**Engine truth, read from the files on `main` at `bafb8e46`, not from memory.**
+- `docs/wiring/body-and-word-worlds.md` §1 (the modality table: text 768-d at 0.44 and the sensor channels 384-d at
+  0.85; affordance concepts are the embedding of the NAME), §2 (no cross-modal link is written, keyed, read and
+  acting; `Hippocampus.retrieve_cross_modal` has no `src/` caller), §4 break 3 (annotators look concepts up by exact
+  name; shared words such as `jet` link unrelated affordances) and §5 (components close to their compound, about
+  0.73, never get their own node; T1-5 DROPPED 2026-10-08; its behavioural claim was never measured).
+- `src/maxim/memory/atl.py` module docstring: "Here it is not cross-modal: concepts are keyed by name".
+- `src/maxim/similarity/ec.py` module docstring: "'Multi-modal' here never means cross-modal: substrate completion
+  is **per modality** … there is no cross-modality comparison"; `find_similar` is LSH-structured but a single-bucket
+  scan (D51).
+- `src/maxim/imagination/trigger.py::_make_aff_encoder`: affordance names are encoded by a `LinguisticEncoder` with
+  `ConceptDecomposer(strategy=AffordanceDecompositionStrategy())`, not the spaCy decomposer.
+- CHANGELOG `[1.3.2]`: "A body-consequence record for every tool the agent runs on its own body (grounding GL2a;
+  record-only, no behaviour change)"; `docs/plans/autonomic_layer.md` header "GL2a BUILT (#1194, record-only)".
+- `src/maxim/tools/introspection.py::SimilaritySearchTool`: "multi-modal" there means structural, temporal and
+  semantic situation signatures (`EntorhinalCortex.find_similar_by_memory`), not sensory modalities.
+- `docs/experiments/concept_decomposition_validation.md`: `pattern_complete_or_separate(threshold=0.70)`, with
+  vision "proxy" embeddings that are mpnet encodings of the label text.
+- `docs/experiments/README.md` row for `p4_stage1_mechanism.md`: "on synthetic embeddings; Stage 2 plug-in with real
+  CLIP deferred".
+- `docs/plans/grounding.md` header ("Every mechanism enters as `[engineering]`; nothing here claims behaviour until
+  GL5 records an outcome"), its three sub-plans (autonomic layer GL2, thalamic relay GL3, latent forward model
+  GL4–GL5), §"Open owner decisions, by stage" GL0 start (the 2026-10-08 decision to correct pymaxim.bio in the same
+  window), and DECISIONS.md 2026-10-07 (G1–G8).
+
+### Findings (route → claim before → truth source → fix)
+
+| Route | Before | Truth source | Fix |
+|---|---|---|---|
+| `/embodiment/sem-protocol/` (imagination, Register step) | "affordance names are decomposed into concepts (`fire_breath` → *fire*, *breath*)", "what a shared *fire* node across two entities would be built on" | worlds §5 items 4–5; §4 break 3 | Encoded by name. Components close to the compound form no node, so no shared *fire* node exists. Affordances relate only by compound-name similarity (*flame jet* → *fire breath*; `jet` links unrelated affordances). No behavioural transfer was measured; T1-5 dropped 2026-10-08. Link worlds §5. |
+| `/systems/concept-decomposition/` strategy table, `AffordanceDecompositionStrategy` | "so affordance names get concept nodes too" | worlds §5 item 4 | It encodes all three strings, but a component close to its compound pattern-completes into the compound's node; compound-name similarity only. |
+| `/systems/concept-decomposition/` frontmatter, intro, "The problem it solves", pipeline paragraph | "break cross-session and cross-modal recall"; "from a camera frame of a mug"; "Hebbian edge from *mug* to the vision embedding"; "bind to vision-mug"; a "Cross-modal retrieval" bullet; "cross-modal retrieval … unchanged" | worlds §1–§2; validation record | Remove the cross-modal framing. Add that decomposition works inside the text modality and nothing in the shipped runtime compares a text node with a sensor node. Add a Limitations bullet: +63.6 pp at 0.70 with text labels standing in for vision; the retrieval call has no caller and the episode binding is dormant (D6). |
+| `/systems/concept-decomposition/` modality gate | "CLIP embeddings from vision, proprioceptive readings, and SEM affordance labels bypass it" | worlds §1 (`vision` tag = `LinguisticEncoder` over the percept's text); `trigger.py::_make_aff_encoder` | Sensor readings and `vision`-tagged percepts (text today) skip it; affordance names use their own `AffordanceDecompositionStrategy` encoder. (Found by the reviewer: the old line contradicted the corrected strategy row.) |
+| `/systems/entorhinal-cortex/` intro | quotes "multi-modal similarity routing with Phase 4 neural embeddings" | worlds §1; `ec.py` docstring | Within each modality: text (and `vision`-tagged percepts) in a language embedding (768-d with sentence-transformers), each sensor channel in its own 384-d space; nothing in the shipped runtime compares a text node with a sensor node. |
+| `/systems/entorhinal-cortex/` decomposition paragraph | "a `mug` node from another session or a camera frame" | worlds §1–§2 | Drop "or a camera frame". (Found by the re-grep; same framing as the item above.) |
+| `/systems/entorhinal-cortex/` "How it connects" | "EC → ATL (grounding)"; "Without EC, ATL would have to match concepts by string" | worlds §4 break 3; `atl.py` docstring | Rename the bullet "(concept identity)". Say the ATL is keyed by name: annotators look a concept up by exact name, so a paraphrase merged under another node's name is invisible to them. |
+| `/systems/anterior-temporal-lobe/` intro | "the brain's semantic hub … Maxim's ATL plays the same role" | `atl.py` docstring | Add: in this implementation it is name-keyed, not a multimodal hub. |
+| `/memory/overview/` ATL paragraph | "the brain's semantic hub" with no qualifier for Maxim | `atl.py` docstring | Add "name-keyed rather than a multimodal hub". (Found by the re-grep.) |
+| `/reference/tools/` `similarity_search` row | "multi-modal LSH nearest-neighbor" | `SimilaritySearchTool`, `find_similar_by_memory`; `ec.py` docstring | Nearest-neighbour over situation signatures (structural, temporal, semantic features), not across sensory modalities; LSH-structured but a single-bucket scan as shipped (D51). |
+| `src/data/experiments.json` `concept-decomposition-validation` | "+63.6 pp improvement in concept-level cross-modal recall" | validation record | "+63.6 pp in concept-level cross-modal retrieval, with label-text embeddings standing in for vision, at EC threshold 0.70. Neither that call nor its episode binding is live in the shipped runtime." (The site caps a finding at 200 characters.) |
+| `src/data/experiments.json` `p4-stage1-mechanism` | "Cross-modal binding plumbing is shipped end to end." | experiments README row; worlds §2 | A mechanism PoC on synthetic embeddings; the retrieval call it added has no caller in the shipped runtime; Stage 2 with real vision embeddings was deferred. |
+| `/research/evidence/` "Where this is going" | nothing on grounding | `grounding.md` header and sub-plans | One paragraph, "Grounding is under way, but nothing acts on it yet": concepts are similar by name today, and nothing joins the word and body sides. The 1.4 line (autonomic body-consequence code; thalamic relay with receptors and afferent tracks; action-conditioned forward model). Its first piece, GL2a, shipped record-only in 1.3.2 and nothing reads it to act. Each part enters as engineering, and nothing is claimed until GL5 records an outcome. No "JEPA". |
+
+**Left as they are.** `/memory/engrams/` already states the `[DANGEROUS]` removal (#910) correctly. The Angular Gyrus
+pages are already correct. `/systems/suprachiasmatic-nucleus/` already says pre-activation has been dormant since
+2026-05-26. `/concepts/architecture/`, which §GL0 lists as likely carrying the transfer framing (UNVERIFIED), was
+read: it has no shared-node or transfer framing, which closes that item.
+
+Noticed but outside this correction, for the owner to decide:
+- `/research/experiments/roy-harness/` says the Roy plan "revives only when cross-modal alignment ships". The
+  alignment plan its trigger refers to, `deferred/jepa_cross_modal_alignment.md`, was SUBSUMED on 2026-10-07 (G5).
+- `/concepts/architecture/` says "The EC's grid cells create abstract representations…", while `ec.py`'s docstring
+  says it does not implement grid cells.
+- The site lists `concept-decomposition-validation` as `earned`; `docs/experiments/README.md` says `recorded`.
+- Engine side: `docs/experiments/README.md`'s `p4_stage1_mechanism.md` row still says "Cross-modal binding plumbing
+  shipped end-to-end", the sentence this pass removes from the site.
+
+**Merge order.** This record merges first, then the site PR. The site PR template now carries "Engine companion
+merged: #___", because the order slipped at 1.3.3 (site #39 merged before engine #1434) and at 1.3.5 (recorded
+above).
+
+### Acceptance checks — grounding corrections
+
+- A grep of `src/content` and `src/data` finds no "multi-modal" or "cross-modal" that describes Maxim's EC, ATL,
+  decomposition or affordances as joining modalities, and no "shared *fire* node". (Roy's revival trigger and the P4
+  history pages are left as described above.)
+- The forward paragraph says nothing acts on the line yet, names GL2a as record-only and GL5 as the first claim stage, and never says "JEPA".
+- `pnpm build` is clean, and internal links and fragments in `dist/` resolve.
+- A different reader checked each changed sentence against the sources above.
+- After deploy, the live `/research/evidence/`, `/systems/entorhinal-cortex/` and `/systems/concept-decomposition/`
+  carry the new text.
 
 ## 1.3.5 refresh — 2026-12-05 ("Quiet room"; PyPI `upload_time` 2026-12-05T04:45Z, tag `v1.3.5` @ `36b4fd95`)
 
