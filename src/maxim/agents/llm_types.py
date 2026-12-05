@@ -170,6 +170,11 @@ class LLMRequest:
     # Where that input came from, as the loop stored it (``pending_user_input_source``: "CLI" or "voice"), "" when
     # unknown. A "voice" request is labelled in the prompt as heard on the room mic (#1519, owner decision 2026-11-21).
     triggering_input_source: str = field(default="", compare=False)
+    # A deliberation continuation's task: cycle 1's triggering input and its source, shown as the request but never a
+    # fresh input (no conversation turn, no ``answers_a_fresh_input``). Without it a continuation under strict cloud
+    # redaction saw no task: the current percept's words are a private section, the request is not.
+    carried_request: str = field(default="", compare=False)
+    carried_request_source: str = field(default="", compare=False)
 
     # Lane hint for WorkerPool routing
     lane: str = field(default="", compare=False)
@@ -245,6 +250,11 @@ class LLMRequest:
     inbound_frame_ids: dict[str, int] = field(default_factory=dict, compare=False)
     inbound_rendered_ids: list[int] = field(default_factory=list, compare=False)
     inbound_counted: bool = field(default=False, compare=False)
+
+    # #1227: the RequestContext bound on the submitting thread (``LLMWorker.submit_context``), re-entered by the pool
+    # job (``LLMWorker._process_request``). A value, never a ``contextvars.Context``: a D13 requeue racing a hung
+    # original runs it twice at once, which a Context cannot do. None: nothing was bound (the call is unattributed).
+    identity: Any = field(default=None, compare=False)
 
     def __post_init__(self):
         # Sort by negative priority (higher priority first), then by timestamp

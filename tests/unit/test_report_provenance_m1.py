@@ -24,6 +24,7 @@ import maxim
 from maxim.agents.llm_worker import LLMWorker
 from maxim.simulation import report as report_mod
 from maxim.simulation.report import build_report, capture_start_provenance, run_provenance, save_report
+from maxim.utils.call_identity import CallRole
 
 REPO = Path(maxim.__file__).resolve().parents[2]
 
@@ -374,8 +375,8 @@ class _Router:
 
 def test_each_role_stamps_the_profile_and_the_budget_it_ran_with() -> None:
     """The budget is the worker's, after the clamp to the smallest declared provider context."""
-    language = LLMWorker(llm=_Router("qwen-32b", 32768, 16384), n_ctx=32768)
-    aut = LLMWorker(llm=_Router("mistral-7b", 8192, 8192), n_ctx=8192)
+    language = LLMWorker(llm=_Router("qwen-32b", 32768, 16384), n_ctx=32768, role=CallRole.NARRATOR)
+    aut = LLMWorker(llm=_Router("mistral-7b", 8192, 8192), n_ctx=8192, role=CallRole.AUT)
     start = capture_start_provenance()
     prov = run_provenance(start, llm_worker=language, aut_worker=aut, resume=None, adopted=False, goal="")
     assert (prov["language_profile"], prov["language_router_n_ctx"], prov["language_budget_n_ctx"]) == (

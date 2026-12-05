@@ -18,6 +18,7 @@ import pytest
 
 from maxim.utils.cancellation import clear_stop_request, request_stop
 from maxim.utils.deadline import Deadline
+from maxim.utils.call_identity import CallRole
 
 _RED = pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1438 PR 1c: flips with the sim side")
 
@@ -149,7 +150,7 @@ def test_a_direct_router_call_re_raises_its_dispatch_error_as_itself_and_keeps_t
     router._complete_text_locked = _refuse
     with pytest.raises(LeaderRefusal):
         router._complete_text("s", "u", temperature=0.0, max_tokens=8)
-    # sim_log tags [ORCH] / [AUT] by thread name: the helper carries the caller's name.
+    # The helper carries the caller's thread name (sim_log's [ORCH] / [AUT] tag comes from the bound identity, #1227).
     assert seen and seen[0].startswith(threading.current_thread().name), seen
 
 
@@ -308,7 +309,7 @@ def test_g4_the_dm_runtime_stops_at_the_encounter_a_stop_lands_in_and_reports_yi
         npc_specs={},
     )
     bridge = MagicMock()
-    runtime = DMRuntime(campaign=campaign, bridge=bridge)
+    runtime = DMRuntime(campaign=campaign, bridge=bridge, role=CallRole.NARRATOR)
     calls = [0]
 
     def _send(*_a: Any, **_k: Any) -> dict[str, Any]:
@@ -576,7 +577,7 @@ def _crossroads(bridge: Any, llm_router: Any = None) -> Any:
         pc_spec={},
         npc_specs={},
     )
-    return DMRuntime(campaign=campaign, bridge=bridge, llm_router=llm_router)
+    return DMRuntime(campaign=campaign, bridge=bridge, llm_router=llm_router, role=CallRole.NARRATOR)
 
 
 def test_a_dm_choice_classified_by_a_call_the_stop_abandoned_is_never_recorded() -> None:

@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 # Each one got a canned reply, with no model call, before #1689 (measured on a7825aa1 against
 # ``llm_fallback.generate_simple_answer``).
@@ -67,7 +68,7 @@ def _request(text: str) -> Any:
 def _worker(llm: _RecordingLLM) -> Any:
     from maxim.agents.llm_worker import LLMWorker
 
-    return LLMWorker(llm=llm, n_ctx=8192)
+    return LLMWorker(llm=llm, n_ctx=8192, role=CallRole.AUT)
 
 
 @pytest.mark.parametrize("text", SHORTCUT_INPUTS)

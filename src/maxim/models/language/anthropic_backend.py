@@ -13,7 +13,7 @@ from maxim.utils.optional_deps import require_optional_dependency
 from maxim.utils.structured_logging import log_structured
 from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
 from maxim.models.language.config import LLMConfig
-from maxim.models.language.types import LLMResponse, resolved_entry_key
+from maxim.models.language.types import LLMResponse, profile_field, resolved_entry_key
 
 logger = logging.getLogger(__name__)
 
@@ -150,17 +150,20 @@ class _AnthropicBackend:
         if resolved:
             return resolved
         # Provider entry wins; fall back to the top-level LLMConfig.api_key_env
-        # (set from the active profile) for the default cloud path where the
-        # provider entry is synthesized in the router — same shape as the
-        # OpenAI backend. Default stays ANTHROPIC_API_KEY.
-        env_key = str(cfg.get("api_key_env") or getattr(self.cfg, "api_key_env", "") or "ANTHROPIC_API_KEY")
+        # (set from the active profile) only for the profile's own provider, the
+        # one the router synthesizes (types.py::profile_field) — same rule as the
+        # OpenAI backend. An explicit entry never takes the profile's key, which
+        # belongs to another provider. Default stays ANTHROPIC_API_KEY.
+        env_key = str(
+            cfg.get("api_key_env") or profile_field(self.cfg, self._provider_key, "api_key_env") or "ANTHROPIC_API_KEY"
+        )
         env_val = str(os.getenv(env_key, "")).strip()
         if env_val:
             return env_val
         # Config-carried key (placement api_key_ref resolved at lane build) —
         # read directly so the build never mutates os.environ (Exec #3).
         # Env-first keeps the CLI > env > config precedence invariant.
-        return str(cfg.get("api_key") or getattr(self.cfg, "api_key", "") or "").strip()
+        return str(cfg.get("api_key") or profile_field(self.cfg, self._provider_key, "api_key") or "").strip()
 
     def _get_timeout(self) -> float:
         cfg = self._provider_cfg()

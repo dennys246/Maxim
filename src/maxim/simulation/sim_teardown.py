@@ -1093,7 +1093,11 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
     if llm_router is not None and not getattr(llm_router, "session_cost_exceeded", False):
         try:
             display_status("Running LLM analysis roundup...")
-            analyze_simulation(report, llm_router=llm_router)
+            from maxim.utils.http import context_scope, new_request_context
+
+            # The roundup is the world's, on the orchestrator's id (#1227): it runs after every other scope closed.
+            with context_scope(new_request_context(agent_id="sim_orchestrator")):
+                analyze_simulation(report, llm_router=llm_router)
             save_report(report, base_dir=report_dir)
         except Exception:
             display_status("LLM roundup skipped (model unavailable after shutdown)")

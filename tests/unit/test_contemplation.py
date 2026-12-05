@@ -20,7 +20,10 @@ def _make_exec_agent(**overrides: Any):
     """Create a minimal ExecAgent without full __init__."""
     from maxim.agents.exec_agent import ExecAgent
 
+    from maxim.utils.call_identity import CallRole
+
     agent = ExecAgent.__new__(ExecAgent)
+    agent.role = CallRole.AGENT  # #1227: the constructor's required role= (skipped by __new__)
     agent._system_prompt = "test"
     agent._router = overrides.get("router", None)
     agent._llm_worker = overrides.get("llm_worker", None)

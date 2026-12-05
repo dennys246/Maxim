@@ -86,7 +86,8 @@ CENSUS: dict[str, dict[str, tuple[str, str, frozenset[str]]]] = {
             "live",
             _T({"loop"}),
         ),
-        "maxim/runtime/agent_pool.py::AgentPool.run_turn": (
+        # the turn body, under the NPC's bound identity since #1227 (AgentPool.run_turn binds the scope)
+        "maxim/runtime/agent_pool.py::AgentPool._run_turn_in_scope": (
             "AgentPool turn text",
             "live",
             _T({"caller", "pool-worker"}),

@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from tests.unit._orch_harness import GOAL, HELD_GUIDANCE, RUN_SIDE, assert_this_checkout, canonical_json, run_arm
+from maxim.utils.call_identity import CallRole
 
 
 class _Warnings(logging.Handler):
@@ -343,7 +344,7 @@ def _plan_prompt(triggering_input: str, held: list[str], *, tools: bool = True) 
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())

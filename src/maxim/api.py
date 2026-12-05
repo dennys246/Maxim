@@ -300,6 +300,23 @@ def _unwind_failed_robot_acquisition(
     return slept, retained
 
 
+def _log_unpinned_connect(surface: str, robot_type: str) -> None:
+    """Say that a stable-API connect is unpinned (#1806 PR 1c; approach note §3b, PR 0 review W-4).
+
+    ``maxim.connect`` and ``maxim.run(robot=)`` read neither robots.yaml nor its ``hardware_id:`` pins: they connect
+    whatever answers at the ``config`` given, with no identity check. That is their documented contract, logged so a
+    reader of the run log is never told otherwise. A pinned connect from Python is ``maxim.devices.open_controller``
+    (PR 1d); from the CLI, ``maxim --device <name>``.
+    """
+    if robot_type == "simulated":  # no robot to identify (review W5)
+        return
+    logger.info(
+        "%s(%r): unpinned connect: robots.yaml and its hardware_id: pins are not read, so no identity check runs",
+        surface,
+        robot_type,
+    )
+
+
 def _connect_robot_for_run(robot_type: str) -> _RunRobotLease:
     """Atomically acquire and wake the selected controller for ``run()``."""
     from maxim.hardware.registry import RobotRegistry
@@ -308,6 +325,7 @@ def _connect_robot_for_run(robot_type: str) -> _RunRobotLease:
     if robot_type not in registry.get_controller_types():
         _discover_robot_plugins(registry)
 
+    _log_unpinned_connect("maxim.run(robot=)", robot_type)
     result = registry.connect_robot_with_status(
         robot_id=robot_type,
         robot_type=robot_type,
@@ -753,6 +771,7 @@ def _auto_curate_before_run(curate_genre: str) -> None:
 def _start_run_worker(router: Any) -> Any:
     """``run()``'s started LLM worker on ``router`` (moved verbatim out of ``run``, #1228 rule T)."""
     from maxim.agents.llm_worker import LLMWorker
+    from maxim.utils.call_identity import CallRole
 
     # n_ctx=router.n_ctx (review fold, 1.1 item 3): this was the ONE
     # LLMWorker construction site that resolved no n_ctx at all — the
@@ -761,7 +780,9 @@ def _start_run_worker(router: Any) -> Any:
     # With the clamp now lower-only, omitting n_ctx here would pin every
     # headless cloud run to a 4096-token prompt budget. Same pattern as
     # console/handle.py.
-    llm_worker = LLMWorker(llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter())
+    llm_worker = LLMWorker(
+        llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter(), role=CallRole.AGENT
+    )
     llm_worker.start()
     return llm_worker
 
@@ -770,12 +791,14 @@ def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
     """``run()``'s agent, its user event subscriptions bridged to its bus (moved verbatim out of ``run``, #1264
     rule T). Its ExecAgent is handed ``run()``'s own router (#1228): it used to build a second, private one."""
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
 
     agent = MaximAgent(
         llm_profile=model,
         memory_persistence_path=os.path.join(effective_home, "memory"),
         data_folder=os.path.join(effective_home, "data"),
         shared_router=router,
+        role=CallRole.AGENT,  # #1227: the run's own agent, outside any simulation
     )
     # Bridge user event subscriptions to the agent's bus
     if hasattr(agent, "_bus"):
@@ -929,6 +952,7 @@ def run(
         # The one sanctioned loop caller (#1840): every subsystem run() leaves out is stated None, each the loop's own
         # default (docs/plans/loop_stack_builder.md); #1844 added the bio stack's memory-read path when learning.
         run_loop_stack(
+            identity=_API_AGENT_ID,  # #1227: the run's agent_id, the id its learning instance persists under
             agent=agent,
             environment=env,
             state=state,
@@ -1117,6 +1141,11 @@ def connect(
     auto-discovers controllers from installed packages via the
     ``maxim.robots`` entry-point group.
 
+    The connect is **unpinned**: robots.yaml and its ``hardware_id:``
+    pins are not read, so no identity check runs, and the log says so
+    (#1806 §3b). To connect only a pinned robot from the CLI, use
+    ``maxim --device <name>``.
+
     Args:
         robot_type: Registered robot type (e.g. ``"reachy_mini"``,
             ``"simulated"``).
@@ -1144,6 +1173,7 @@ def connect(
         _discover_robot_plugins(registry)
 
     robot_id = name or robot_type
+    _log_unpinned_connect("maxim.connect", robot_type)
 
     controller = registry.connect_robot(
         robot_id=robot_id,

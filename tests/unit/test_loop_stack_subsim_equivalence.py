@@ -49,7 +49,15 @@ def test_the_sub_aut_states_its_old_arguments_and_nothing_else(
     from tests.unit.test_agent_router_slots_1228 import _Router
 
     monkeypatch.chdir(tmp_path)
-    calls, loop = _recorder()
+    calls, record = _recorder()
+    bound: list[Any] = []
+
+    def loop(*args: Any, **kwargs: Any) -> None:  # also records the identity the loop thread runs under (#1227)
+        from maxim.utils.http import current_context
+
+        bound.append(current_context())
+        record(*args, **kwargs)
+
     monkeypatch.setattr(agent_loop, "run_agentic_loop", loop)
     monkeypatch.setattr(
         "maxim.agents.maxim_agent.MaximAgent", lambda *a, **kw: MagicMock(name="sub_agent", memory_hub=None)
@@ -74,14 +82,25 @@ def test_the_sub_aut_states_its_old_arguments_and_nothing_else(
         lambda self, goal: {"turn": 0, "response": None, "actions": [], "blocked": [], "timed_out": False},
     )
     router = _Router("aut") if with_router else None
-    tool = SpawnSubSimulationTool(llm_router=router, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    from maxim.utils.call_identity import CallRole
+
+    tool = SpawnSubSimulationTool(
+        llm_router=router, sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     executor = build_executor(ToolRegistry([tool]), pain_bus=None, policy=TEST_POLICY)
-    out = executor.execute({"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}})
+    from maxim.utils.http import context_scope, new_request_context
+
+    with context_scope(new_request_context(agent_id="sim_aut", session_id="parent-session")):  # the parent AUT's
+        out = executor.execute({"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}})
     if tool._sub_thread is not None:
         tool._sub_thread.join(timeout=10)
     assert out.success, out
     assert not tool._sub_error, tool._sub_error  # run_loop_stack's checks passed
     (merged,) = calls
+    from maxim.simulation.tools import SUB_SIM_AUT_AGENT_ID
+
+    assert bound[0] is not None and bound[0].agent_id == SUB_SIM_AUT_AGENT_ID, bound  # #1227: identity=, bound
+    assert bound[0].session_id == "parent-session", bound  # carried onto the thread by context_scope(sub_ctx)
     assert _SUBSIM_STATES <= set(merged), sorted(_SUBSIM_STATES - set(merged))
     assert (merged["llm_worker"] is not None) is with_router
     assert merged["max_steps"] == 0 and merged["target_hz"] == 2.0

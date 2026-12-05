@@ -233,14 +233,29 @@ def test_a_runner_failure_is_recorded_and_a_guard_is_not_overwritten() -> None:
     assert worker.finish_context["status"] == "error"  # the worker thread's caught exception wins
 
 
+def _runs(node: ast.AST, runner: str) -> bool:
+    """``runner(...)`` called directly, or handed to ``_as_sim_orchestrator(session_id, runner, ...)``, which runs it
+    under the orchestrator's identity scope (#1227, option 1a)."""
+    if _is_call(node, runner):
+        return True
+    return (
+        _is_call(node, "_as_sim_orchestrator")
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Name)
+        and node.args[1].id == runner
+    )
+
+
 def test_every_runner_call_records_its_ending() -> None:
     """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop.
 
     Walk-only, every part (``orchestrator_tree()``): #1866 PR 1a moved the pre-campaign delivery to
-    ``orchestrator._run_pre_campaign`` (rule T)."""
+    ``orchestrator._run_pre_campaign`` and #1227 moved the generative campaign's block to ``_generative_campaign``
+    (rule T both), so both are read wherever they live."""
     from tests.unit._orchestrator_source import orchestrator_tree
 
     fn = orchestrator_tree()
+    gen = fn
     pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in _calls(fn, "_finish_runner"))
     assert pairs == [
         ("dm_runner", "dm_rollup"),
@@ -249,6 +264,10 @@ def test_every_runner_call_records_its_ending() -> None:
         ("generative_runner", "gen_result"),
         ("precampaign_runner", "campaign_analysis"),
     ]
-    for runner, var in [("_run_gen", "gen_result"), ("_run_pre", "campaign_analysis"), ("_run_fix", "fixture_result")]:
-        (assign,) = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and _is_call(n.value, runner)]
+    for scope, runner, var in [
+        (gen, "_run_gen", "gen_result"),
+        (fn, "_run_pre", "campaign_analysis"),
+        (fn, "_run_fix", "fixture_result"),
+    ]:
+        (assign,) = [n for n in ast.walk(scope) if isinstance(n, ast.Assign) and _runs(n.value, runner)]
         assert ast.unparse(assign.targets[0]) == var

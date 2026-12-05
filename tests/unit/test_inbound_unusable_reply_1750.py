@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from tests.unit.test_cloud_redaction_sections import _request, _router
+from maxim.utils.call_identity import CallRole
 
 
 def _run_one_turn(router: Any) -> tuple[Any, Any]:
@@ -24,7 +25,7 @@ def _run_one_turn(router: Any) -> tuple[Any, Any]:
 
     inbox = ExternalInbox()
     inbox.on_percept(make_text_percept("meet at noon", source="comms:api", sender="api_user"))
-    worker = LLMWorker(llm=router, n_ctx=8192)
+    worker = LLMWorker(llm=router, n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
         proposal = worker._process_request(_request(feed=inbox))

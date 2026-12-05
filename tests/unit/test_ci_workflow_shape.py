@@ -214,6 +214,14 @@ def test_the_unit_tests_timeout_is_60_through_the_post_switch_window():
     assert RF.SHARD_TIMEOUT_S < 60 * 60
 
 
+def test_the_lint_timeout_leaves_room_for_a_push_run():
+    """A push to main judges the range since the last green push (scripts/_lint_git.py::push_base), and its lints
+    read the Actions API, so it runs far longer than a pull request's lint: the last green push run took 4.5 min on a
+    one-commit range. Under the old 5-minute limit every push run from 2026-11-30 was cancelled, and each cancel kept
+    the push base, so the next run had more to judge. Lowering this needs a push run's measured time, not a PR's."""
+    assert WF["jobs"]["lint"]["timeout-minutes"] >= 15
+
+
 MYPY_SCRIPT = ROOT / "scripts/run_mypy_public.sh"
 
 

@@ -23,7 +23,7 @@ import pytest
 from maxim.utils import cancellation
 from maxim.utils.cancellation import current_stop, request_stop
 from maxim.utils.deadline import Deadline
-
+from maxim.utils.call_identity import CallRole
 
 # ── G1: the LLM worker ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -51,7 +51,7 @@ def test_g1_a_stop_request_abandons_an_in_flight_llm_call() -> None:
     from maxim.agents.llm_worker import LLMWorker
 
     llm = _BlockingLLM()
-    worker = LLMWorker(llm=llm, llm_timeout_s=6.0)
+    worker = LLMWorker(llm=llm, llm_timeout_s=6.0, role=CallRole.AUT)
     worker.start()
     try:
         result: list[Any] = []
@@ -72,7 +72,7 @@ def test_g1_a_worker_started_after_a_stop_request_is_born_stopped() -> None:
     from maxim.agents.llm_worker import LLMWorker
 
     request_stop("test", Deadline.after(5.0))
-    worker = LLMWorker(llm=_BlockingLLM(), llm_timeout_s=1.0)
+    worker = LLMWorker(llm=_BlockingLLM(), llm_timeout_s=1.0, role=CallRole.AUT)
     worker.start()
     try:
         assert worker._stop_event.is_set(), "start() cleared the stop event and nothing re-set it"

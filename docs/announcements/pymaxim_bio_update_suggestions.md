@@ -1,4 +1,106 @@
-# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22)
+# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05)
+
+## 1.3.5 refresh — 2026-12-05 ("Quiet room"; PyPI `upload_time` 2026-12-05T04:45Z, tag `v1.3.5` @ `36b4fd95`)
+
+**Framing rule.** 1.3.5 makes the agent's gates hold: plan approval, the framing of untrusted text, and an offline
+mode the process enforces. Fewer private words reach the logs and the cloud. Every LLM call is attributed to the
+agent and role that made it, or recorded as `unattributed`. **It carries no new behavioural claim, so no evidence or
+ledger wording on the site moves because of 1.3.5.** Three changes break on purpose (#1225, #1227, #1228, under
+`### Breaking`); more break some callers (the CHANGELOG's "Also breaking for some callers" bullet). The upgrade notes
+put the breaking changes first, each with its migration as the CHANGELOG states it. Security copy links the four
+advisories, all published 2026-12-05 (04:46Z to 04:47Z), and describes each with the release notes' own sentence and
+nothing more (no severity, which only the advisories give). The Console is maxim-pulse v0.4.4, contract 0.6.0,
+unchanged since 1.3.4; no newer pulse release is claimed. Release links:
+[GitHub Release](https://github.com/dennys246/Maxim/releases/tag/v1.3.5) ·
+[PyPI 1.3.5](https://pypi.org/project/pymaxim/1.3.5/) ·
+[GHSA-vqv5-8452-qvm5](https://github.com/dennys246/Maxim/security/advisories/GHSA-vqv5-8452-qvm5) ·
+[GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr) ·
+[GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p) ·
+[GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff). Site fix:
+**maxim-web `docs/1-3-5` ([#44](https://github.com/dennys246/Maxim-web/pull/44), merged 2026-12-05T05:42Z, ahead of this record by mistake)**. This section is its engine companion.
+
+**Engine truth, read from the files at `v1.3.5`, not from memory.** `docs/announcements/release_1_3_5.md`; CHANGELOG
+`[1.3.5]` (the intro bullets, including "Also breaking for some callers", `### Breaking`, `### Security`, and the
+Fixed entries for #1185 plan approval, GHSA-6q46 and the `opentelemetry-api` cap); the ledger
+`docs/plans/behavioral_graduation_candidates.md` (v1.3.4 → v1.3.5 adds walk notes only; no row changes status); and
+the four advisories' published records (all `<= 1.3.4`, patched `1.3.5`).
+
+**New behaviour the site documents, checked on the wheel.**
+
+- `maxim serve` prints the console token only to a terminal: under a pty the banner carries the `#token=` URL; with
+  stdout redirected to a file the token does not appear, and the banner says to use `maxim serve --show-token` or
+  read `~/.config/maxim/console_token`.
+- An explicit llm.json provider entry no longer inherits the active profile's `base_url`, `api_key_env` or
+  `api_key` (GHSA-rjg9-f5r9-7x7p). The site has no provider-entry page, so this is stated in the upgrade notes only.
+- The `console`, `llm-server` and `comms` extras require `opentelemetry-api!=1.46.0,>=1.44` (wheel metadata). The
+  upgrade line is the notes': `pip install -U opentelemetry-api`.
+
+### Findings (route → claim before → truth source → fix)
+
+| Route | Before | Truth source | Fix |
+|---|---|---|---|
+| `/getting-started/` | Current release 1.3.4 "Robot and recall", 2026-11-22 | `release_1_3_5.md` header; PyPI `upload_time` | 1.3.5 "Quiet room", 2026-12-05 UTC, links to the Release, CHANGELOG and PyPI 1.3.5. A caution box names the three breaks; a danger box links the four advisories with the notes' sentences and the rotation steps. The summary and the evidence line follow the notes (T1-16 stays EARNED (narrow); T1-2 STALE under `release-1.3.5-T1-2`; T1-13/14/15 PARTIAL). 1.3.4 moves to the release history, its boxes kept, its evidence line in the past tense |
+| `/installation/` | "Upgrading to 1.3.4" first | `[1.3.5]` Breaking, the "Also breaking" bullet, Security, Fixed; `release_1_3_5.md` | New **Upgrading to 1.3.5**: **Breaking first** (#1225, #1227, #1228, each with its CHANGELOG migration), then every "Also breaking for some callers" item, including provider inheritance and the serve token; Security (the four advisories, the rotation steps, the notes' eight items); other changes (the otel line first); the gates; offline; routing and identity; robots; memory; the Console; known open defects (the 11 committed exceptions). 1.3.4's `#breaking-changes` and `#security` become `-1`, and the links to them follow |
+| `/reference/cli/` | "At start the server prints a one-time sign-in URL"; "1.3.4 bundles v0.4.4" | `[1.3.5]` Security (lane-key redaction entry); the wheel | The sign-in URL prints only when stdout is a terminal; a redirected stdout gets where to read the token; through 1.3.4 the banner leaked it (GHSA-rm3x), so rotate with `--rotate-token`. 1.3.5 bundles the same v0.4.4 |
+| `/configuration/` | `llm.json` listed at `~/.maxim/llm.json`; no `llm.offline`; `MAXIM_ROBOT_NAME` "Robot identifier" | `release_1_3_5.md` Upgrading and Offline; the wheel (`user_config() / "llm.json"`) | `config/llm.json`; a note that the launch directory is no longer read (response and whisper config still are, #1825 open); `maxim config set llm.offline true` (macOS and Linux); `MAXIM_ROBOT_NAME` alone no longer enters the robot runtime |
+| `/concepts/operating-modes/` | "a non-interactive run still answers every confirmation 'yes'" | `[1.3.5]` Fixed, #1185 plan approval | A non-interactive "yes" is a machine approval: at SUPERVISED its auto-yes is refused; a headless PLANNING run runs allow-listed tools and refuses anything that needs a person. #922 still open |
+| `/guides/simulation/interactive/` | "The engine still ships a module with … a `sim>` prompt" | `[1.3.5]` "Also breaking" (#1840); `src/maxim/simulation/interactive.py` at v1.3.4 holds the `sim>` loop, absent at v1.3.5 | The REPL's module is deleted in 1.3.5 |
+| `/reference/components/` | Generated from the 1.3.4 wheel | The 1.3.5 wheel | Regenerated: 97 components, identical content; label and source links now `v1.3.5` |
+
+**Follow-ups, owner decision 2026-12-05.** #44 held two evidence-page lines that `git grep 1.3.4` finds. The owner
+chose to update them, in a separate site PR, [maxim-web #45](https://github.com/dennys246/Maxim-web/pull/45):
+
+| Route | Before | Truth source | Fix |
+|---|---|---|---|
+| `/research/evidence/` (T1-2 row) | "1.3.2, 1.3.3 and 1.3.4 each shipped with the row stale … (for 1.3.4, `release-1.3.4-T1-2`)" | `evidence_exceptions.json` at v1.3.5 (`release-1.3.5-T1-2`, STALE, release 1.3.5); `release_1_3_5.md` § Evidence | Adds 1.3.5, names `release-1.3.5-T1-2`. No status moves |
+| `/research/experiments/cross-session-learning/` | "Current as of 2026-11-22 (pymaxim 1.3.4)" | Ledger v1.3.4 → v1.3.5: no row changes status | "Current as of 2026-12-05 (pymaxim 1.3.5)" |
+
+The reader's pre-existing configuration finding is fixed on its own, as the owner asked, in
+[maxim-web #46](https://github.com/dennys246/Maxim-web/pull/46). `/configuration/` and `/reference/cli/` put the
+voice and keyboard response files under `~/.maxim/`. In the 1.3.5 wheel those files are read from an env var, then
+`./data/util/`, then `./`, and `whisper.json` from `$MAXIM_WHISPER_CONFIG`, then `~/.maxim/util/whisper.json`, then
+`./whisper.json` (#1825, open). The page now says so.
+
+**Not in this refresh (owed).** The grounding-claims correction (the 2026-10-16 audit) is still separate.
+
+### Acceptance checks — 1.3.5
+
+- [x] Version line 1.3.5 "Quiet room", 2026-12-05 (UTC upload time), in the `live-site-check` line format; links to
+  the Release, CHANGELOG and PyPI 1.3.5.
+- [x] Four advisories linked, each with the notes' sentence; scope `<= 1.3.4`, fixed in 1.3.5; the rotation steps as
+  the notes give them (remote lane key; console token where serve output went to a log file or journal; a Reachy
+  Mini's journal). No severity stated.
+- [x] Breaking changes lead the upgrade notes, each with its CHANGELOG migration; every item of the "Also breaking
+  for some callers" bullet is listed.
+- [x] No evidence or ledger wording moved; the 1.3.5 evidence line repeats the notes' Evidence section.
+- [x] Console v0.4.4, contract 0.6.0; no newer pulse release claimed.
+- [x] **On the wheel:** clean venv, `pip install 'pymaxim[console]==1.3.5'` from PyPI, run with a scratch HOME.
+  `AgentConfig(with_bio_stack=True, remembers=False)` raises `AgentConfigContradiction` (a `ValueError`);
+  `CallRole` has `AGENT`, `AUT`, `NARRATOR`; `MaximAgent`/`ExecAgent` require `shared_router` and `role`;
+  `exec_agent.BUILD_OWN` imports; `run_loop_stack` requires `identity`; `WorkingMemorySet.add` requires
+  `provenance`; `Provenance` is operator/external/internal; `maxim.runtime.loop_state.safe_agent_name` and
+  `maxim.utils.prompt_text.bounded_words` import; `maxim.simulation.interactive` and
+  `PolicyType.ASK_ORCHESTRATOR` are gone; `maxim config set llm.offline true` is accepted; `--device` and
+  `--unpinned` in `maxim --help`; the serve token check above; the site's robots.yaml example loads under the
+  strict `RobotsConfig.from_yaml`; `CONSOLE_CONTRACT_VERSION` = 0.6.0; `maxim-ui.json` `describe` v0.4.4 @
+  `9af8a57`, contract 0.6.0. Components regenerated (`--label "pymaxim 1.3.5 (PyPI wheel)"`); the 97 refs equal
+  `ComponentRegistry().list_refs()`.
+- [x] `pnpm build` clean (164 pages); every internal href and fragment in `dist/` resolves (15,260 checked, 0
+  broken).
+- [x] A different reader checked about 120 changed claims against the notes, CHANGELOG, ledger, advisories and the
+  wheel. Its 5 fixes are folded: #1228's `agent_profiles.exec_agent` bypass and own-router lines; #1685's cost
+  (pre-upgrade memories drop out of semantic search); "`--show-token` in a terminal" overstated; typed payloads
+  "did not come in 1.3.4 or 1.3.5"; the 1.3.1 limit put in the past tense. Kept by decision: "affect pymaxim 1.3.4
+  and earlier" comes from the four advisories' published ranges (the notes give no range). Noted, pre-existing:
+  `/configuration/`'s table lists the response and whisper files under `~/.maxim/`, while #1825 says the launch
+  directory is in effect where they are read.
+- [ ] **Merge order:** this companion merges first, then the site PR (the owner merges both, with a merge commit).
+  **Missed:** #44 merged at 05:42Z while this record was open, so the site went live ahead of it. #45 and #46 wait
+  for this record.
+- [ ] **After deploy:** re-crawl the live sitemap; confirm the version line via `live-site-check`; spot-check
+  `/getting-started/`, `/installation/#upgrading-to-135`, `#security`, `#breaking-changes` and
+  `/reference/cli/#console-server`.
+- [ ] **Human-only (carried):** visual, mobile and keyboard pass in a real browser, especially the new danger box.
 
 ## #1461 caveats — 2026-11-22 (the #1301 re-assessment on the site; not a release refresh)
 

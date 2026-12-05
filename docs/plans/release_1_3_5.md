@@ -5,6 +5,59 @@ day, as did M97. D14 and the third batch were decided later the same day. A thre
 ran the same day, and their findings are folded in. Numbers were read on `origin/main` b98954f7 (v1.3.4) and from `gh` on 2026-11-22. Re-check any number before
 citing it later.
 
+> **Released as v1.3.5 "Quiet room" (2026-12-05 UTC;
+> [release_1_3_5.md](../announcements/release_1_3_5.md)).** The release ships, by line:
+> - **Line 1, the gates that hold:** #1185 (with #1723 and #1736's retirement), #1519, #1549 and #1550, the advisory
+>   follow-ups #1751, #1749, #1750 and #1752, atonia 10a and 10b (`llm.offline`) with the #1783 conformance note
+>   (the AvServ hardline), #1414 and #1601.
+> - **Line 2:** the S items #1684, #1685 with #1531, #1686 and #1768, and world clock A-pre PR 1a
+>   (`maxim.time.agent_time`).
+> - **Line 6:** item 1's measurement (below), item 6 (#1782) and item 7 (#1780; its lanes half is #1781).
+> - **What had merged of the lines that do not gate:** loop slices 6, 7a, 7b and 8 (#1323, the body from 2,140 to
+>   902 lines; #1845 moved the last 34) and `bootstrap.run_loop_stack` for every agent stack (#1840); line 5's B0b
+>   fixes #1225, #1227 and #1228, plus #1680 and #1710; #1806 PR 0, 1a, 1b, 1b-ii and 1c (#1889, merged
+>   2026-12-04); and #1902's stop fix (#1905, merged 2026-12-04: maxim-pulse's release needs it; owner decision
+>   after two independent reviews).
+>   Four private security fixes (GHSA-vqv5-8452-qvm5, GHSA-6q46-55c7-j3qr, GHSA-rjg9-f5r9-7x7p, GHSA-rm3x-grr2-hfff),
+>   each reviewed and locally full-suited in private, merged together as #1909 (owner decision 2026-12-04: one public
+>   PR, because advisory forks run no CI); GHSA-rm3x was added to 1.3.5 on 2026-12-04 (owner). #1909 also excludes
+>   `opentelemetry-api` 1.46.0 (an upstream break of FastAPI 0.165, fixed by 1.46.1 the same day).
+>
+> **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729,
+> #1734, #1733 and item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802,
+> #1596 and the rest of its groups. Open items carry to 1.3.6. T1-16 stays EARNED (narrow); T1-2 ships STALE under
+> `release-1.3.5-T1-2`, re-checked by hand at the bump commit as the only STALE or BROKEN row; no new behavioural
+> claim.
+>
+> **§Exit, item by item** (a tool checks it, or it was checked by hand):
+> - **Line 1 has merged.** Checked by hand with `gh`: #1185, #1519, #1723, #1549, #1550, #1751, #1749, #1750, #1752,
+>   #1414 and #1601 are closed, and 10a (#1603) and 10b (#1735) are merged. #1734 and #1733 do not ride: they move
+>   to 1.3.6 (owner decision 2026-12-03). #1753 and 10c ride later, as §Exit allows.
+> - **AvServ hardline.** Checked by hand: #1603 and #1735 are merged. The conformance note
+>   (`docs/user/advisor.md` §Conformance) is final and was re-checked on 77880606. The owner told AvServ on
+>   2026-12-03 that 10a and 10b changed nothing in §18 (the release session drafted the note; owner decision
+>   2026-12-03).
+> - **Line 2.** Checked by hand: the S items #1684, #1685, #1686 and #1768 are closed. The world-clock A-pre plan
+>   passed its review, and its first PRs merged (#1827, #1829).
+> - **Line 6.** Checked by hand. Item 1 ran on the rig on 2026-12-02, recorded as a lower bound (owner). Item 7
+>   merged (#1821). Item 5's approach note (`docs/plans/embedder_backend_call_approach.md`) passed its review, and
+>   delta round 3's stop rule was met; its header still says DRAFT. Item 3's approach note passed review and lands
+>   after a pending change publishes.
+> - **The nightly on the merge commit.** A tool checks it: `check_nightlies.py --at` in `release.yml`.
+> - **T1-2 the only STALE row.** Checked by hand at 22195a68 with `_ledger.py`; `release-1.3.5-T1-2` is on `main`.
+> - **M97.** Checked by hand: the drift job was re-read on 2026-12-03. Overdrive's drift job was green on its
+>   2026-11-30 schedule run; the next runs 2026-12-07.
+>
+> **Owner decisions at the cut:**
+> - 11 known defects ship under committed exceptions in
+>   [silent_wrong_exceptions.json](silent_wrong_exceptions.json): silent-wrong #1788, #1866, #1811 and #1867, and
+>   security #1342, #1609, #1632, #1729, #1753, #1806 and #1825. #1788's fix rides A-post with B2; the other ten are
+>   due by the 1.3.6 cut.
+> - Line 6 item 1's rig run (2026-12-02) is recorded as a lower bound, with no second rig window.
+> - #1734 and #1733 move from line 1 to 1.3.6 (2026-12-03).
+> - The push-run lint timeout: #1896 raised the lint job's limit from 5 to 15 minutes and accepted cfd34b5d as the
+>   push base (owner, 2026-12-03). The root cause, lint cost that grows with lints × range, is #1895, still open.
+
 **What this plan replaces.** It replaces "1.3.5 = the orchestrator" in [roadmap_1_3_x.md](roadmap_1_3_x.md)
 §1.3.5. Under the 2026-10-24 rule, labels name lines and numbers are given at the cut. The orchestrator keeps its
 line, the head of the chain to 1.4.0, and takes whichever release number it is ready for. The next number, 1.3.5,
@@ -319,6 +372,40 @@ item 2 measures it):
 | 7 | `peer connect` sets all three lanes, or says which it left local; plus a "Tailscale peer" troubleshooting page (the 8099 URL, the lanes, `doctor --as peer`, the one-generation fact) | #1780, fixed by #1821 as re-scoped (the lanes half → #1781; #1765 closed as its duplicate) | S | no |
 | 8 | Typed errors instead of empty content from `openai_compatible` backends | #1766 (OD-I9) | M | no; it may slip while the mini stays on `maxim_peer` |
 | 9 | Restart hygiene | #1627, #1613, #1498 item 3 | S each | no |
+
+**Item 1's result: #1609's baseline (rig run 2026-12-02 UTC, D17).** Run with `scripts/peer_load_probe.py` from the
+laptop against the mini's LeaderProxy, nothing else on the mini (operator-attested). The leader self-reported **1.3.3
+from a git checkout at 9176025a**, not the 1.3.4 release; the model was Qwen2.5-32B-Instruct (self-reported), at about
+7–8 tok/s end to end (derived from latency: a solo 128-token reply took 16–19 s). Operator-attested: cap 4, `interrupt_requests` on (the default), no rate limit.
+The report's `complete` is false because the admission test ended early (below); the load and disconnect phases are
+complete, and the numbers here come only from them.
+
+| Mode | Concurrency | n | 429 (all concurrency) | Latency p50 / p95 of complete replies | Complete | Contested, ended early |
+|---|---|---|---|---|---|---|
+| buffered | 1 | 3 | 0% | 18.0 / 18.1 s | 3 | 0 |
+| buffered | 2 | 6 | 0% | 17.6 / 34.2 s | 6 | 0 |
+| buffered | 4 | 12 | 0% | 31.5 / 63.9 s | 12 | 0 |
+| buffered | 8 | 24 | 50% | 32.3 / 65.8 s | 12 | 0 |
+| streamed | 1 | 3 | 0% | 15.9 / 15.9 s | 3 | 0 |
+| streamed | 2 | 6 | 0% | 16.2 / 17.3 s | 3 | 3 |
+| streamed | 4 | 12 | 0% | 15.9 / 17.6 s | 3 | 9 |
+| streamed | 8 | 24 | 12.5% | 16.9 / 17.3 s | 3 | 18 |
+
+- **The #1609 shape:** none of the 33 admitted buffered requests was cut; they queue (latency grows with concurrency).
+  Streamed: at every concurrency of 2 or more, **exactly one stream per burst completes and every other admitted stream
+  (30 of 30) ends in 0.15–1.4 s with no content, no `[DONE]` and no transport error** (the other 3 at c=8 got the
+  concurrency 429). That is consistent with pre-emption by a later request under `interrupt_requests` (inferred: no
+  content was relayed, and the proxy's batching hides whether llama produced any). The harness labels these `cut` (its `interrupted` class expects the `[DONE]` that llama-cpp-python 0.3.36 sent
+  in the local dry run; this leader sends none), so the baseline names the shape rather than the label.
+- **Time to first content** through the proxy is about 7 s, roughly half a reply: the proxy relays in ~16 KiB batches
+  (#1890, 1.3.6), so it is not llama's first token.
+- **Disconnect:** a 1-token probe sent right after a dropped stream took 0.23–0.26 s (idle: 0.20 s). With
+  `interrupt_requests` on, a probe pre-empts the running generation, so this does not show whether an orphan keeps
+  generating; that question waits for #1609's fix.
+- **Admission (incomplete, not evidence):** 4 held buffered requests filled the cap (a 5th got the concurrency 429);
+  after they were dropped 59 consecutive probes got the concurrency 429 (the last sent at 30.9 s), so dropped clients
+  held the cap for at least 30.9 s; then the leader reset a probe's connection and the harness stopped (`probe_failed`). The reset is
+  #1891 (needs a repro; line 6 item 3, 1.3.6). Owner, 2026-12-02: recorded as a lower bound, no second rig window.
 
 **Overdrive's side, not Maxim's:**
 - set `max_in_flight` for `maxim_peer` from the advertised capacity (about 1 today);

@@ -44,7 +44,25 @@ maxim --robot-name my_reachy
 
 # Increase connection timeout
 maxim --timeout 60
+
+# Exactly one robots.yaml entry, or a refusal (experimental; #1806)
+maxim --device rosie
 ```
+
+### Choosing the robot
+
+- `--device <name>` (or `MAXIM_DEVICE=<name>` when no robot flag is typed) connects the robots.yaml entry named
+  exactly `<name>`. It never falls back to the primary, and it refuses (exit 2, with a fix hint) when no entry has
+  that name. An entry without `hardware_id:` also needs `--unpinned`. `--device` together with
+  `--robot`/`--robot-name` is refused.
+- `--robot-name`/`--robot`, `MAXIM_ROBOT_NAME` and no name at all work as before: an entry with that id, else the one
+  primary (or the only) entry.
+- **Once any entry is pinned** (has `hardware_id:`), a run that does not land on a pinned entry is refused unless you
+  type `--unpinned`. That covers a name matching no entry, an unpinned entry, and no name with no primary. A
+  robots.yaml with no pinned entry is unaffected.
+- Typed flags always beat environment variables, and the startup log names the source that chose the robot.
+- A robot chosen by `--device`/`MAXIM_DEVICE`, or any robot once an entry is pinned, never falls back to headless
+  mode: if it does not connect, the run ends (exit 2). Only a plain run with no pinned entry keeps running headless.
 
 ### `robots.yaml` entries
 
@@ -78,7 +96,12 @@ other key, or a mistyped value, stops the run with an error naming the entry; no
   - If the robot answers as a different one during a run, or a reconnect shows the camera no longer comes from it,
     the run stops its motion and ends (exit 2); it never reconnects to the other robot, and never continues blind.
     A dropped connection, including one at the robot's `wlan_ip`, is retried first.
-  - `hardware_id: unpinned`, or no line, connects as before.
+  - A pinned entry is looked for only at its `host:`, else its `hostname:` (a name re-resolved at each connect).
+    With neither, it is refused; its daemon name never chooses where Maxim looks for it.
+  - If a reconnect connects but comes back without the camera or microphone stream the run had, the run ends
+    (exit 2) rather than continue without it.
+  - `hardware_id: unpinned`, or no line, connects as before (but see "Choosing the robot" once another entry is
+    pinned).
 
 ## Headless Mode (No Robot)
 Maxim works without a robot connected. The agent runtime, LLM, planning, and coding tools all work headless. Robot-specific tools (MoveTool, TrackTargetTool) return stub responses.

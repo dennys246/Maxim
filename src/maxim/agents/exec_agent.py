@@ -55,6 +55,7 @@ from maxim.prompts.prompt_profiles import ExecutivePrompt, load_prompt_profile
 from maxim.agents.memory_agent import MemoryAgent
 from maxim.decisions.significance import CycleContext, SignificanceConfig, SignificanceWeightLearner
 from maxim.utils.cloud_redaction import text_shape
+from maxim.utils.call_identity import CallRole, role_scope
 from maxim.utils.logging import warn
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,25 @@ def _comms_body(messages: list[dict[str, Any]]) -> str:
     return neutralize_section_body("\n".join(comms_lines)) if comms_lines else "(none)"
 
 
+def _percept_bodies(percept: Any) -> tuple[str, str]:
+    """The exec prompt's CURRENT PERCEPT body (the percept's metadata) and its CURRENT PERCEPT TEXT body (the voice
+    command and the message, someone's words), the second neutralized (#1752, owner decision 2026-12-01): the words
+    are their own PRIVATE section, so strict redacts them while the metadata still ships. Moved out of
+    ``ExecAgent._build_llm_context``, which would pass 200 lines."""
+    if percept is None:
+        return "(none)", "(none)"
+    p = percept
+    meta = f"""
+- Source: {p.source}
+- Salience: {p.salience:.2f}
+- Novelty: {p.novelty:.2f}
+- Has "maxim" keyword: {p.has_maxim_keyword}
+- Hard override: {p.hard_override or "(none)"}"""
+    message = stored_percept_text(p.source, p.content or "", limit=2000, keep_lines=True) or "(none)"
+    words = neutralize_section_body(f"- Voice command: {_voice_command_text(p)}\n- Message: {message}")
+    return meta, words
+
+
 class ExecAgent(Agent):
     """
     Proposes goals based on structured context from MemoryAgent.
@@ -134,8 +154,14 @@ class ExecAgent(Agent):
         shared_router: LLMRouter | _BuildOwn | None,
         shared_llm_worker: LLMWorker | None = None,
         agent_id: str | None = None,
+        role: CallRole,
     ) -> None:
+        """``role`` (REQUIRED, keyword-only, #1227) is whose cognition this agent's LLM calls are: bound around each of
+        its own router calls and given to the ``LLMWorker`` it builds itself, independent of which router it holds."""
+        if not isinstance(role, CallRole):
+            raise TypeError(f"ExecAgent: role= must be a CallRole, got {role!r} (#1227)")
         super().__init__(name=name, enabled=enabled)
+        self.role = role
         self._bus = bus
         self._memory = memory_agent
 
@@ -306,6 +332,7 @@ class ExecAgent(Agent):
                 router,
                 n_ctx=getattr(router, "n_ctx", 4096),
                 token_counter=token_counter,
+                role=self.role,
             )
             llm_worker.start()
             self._llm_worker = llm_worker
@@ -543,13 +570,16 @@ class ExecAgent(Agent):
                 agent_name=self.agent_name,
             )
         elif router is not None:
-            return router.generate_json(
-                user,
-                temperature=0.2,
-                max_tokens=max_tokens,
-                system_override=system,
-                request_context={"agent": self.agent_name, "lane": "large"},
-            )
+            request_context = {"agent": self.agent_name, "lane": "large"}  # "agent" feeds only `component` (#1227)
+            with role_scope(self.role):
+                result: dict[str, Any] | None = router.generate_json(
+                    user,
+                    temperature=0.2,
+                    max_tokens=max_tokens,
+                    system_override=system,
+                    request_context=request_context,
+                )
+            return result
         else:
             llm = self._ensure_llm()
             if llm is not None:
@@ -1161,18 +1191,7 @@ class ExecAgent(Agent):
         """Build prompt from structured context. Dormant with ExecAgent's own LLM path (``_invoke_llm_for_goal``).
         A percept's or message's text from outside the agent is framed by its provenance, and no sender is shown
         (#1519; #1481's code review E2: a phone number never reaches a prompt)."""
-        # Current percept summary
-        percept_str = "(none)"
-        if ctx.current_percept:
-            p = ctx.current_percept
-            percept_str = f"""
-- Source: {p.source}
-- Salience: {p.salience:.2f}
-- Novelty: {p.novelty:.2f}
-- Voice command: {_voice_command_text(p)}
-- Message: {stored_percept_text(p.source, p.content or "", limit=2000, keep_lines=True) or "(none)"}
-- Has "maxim" keyword: {p.has_maxim_keyword}
-- Hard override: {p.hard_override or "(none)"}"""
+        percept_str, percept_text_str = _percept_bodies(ctx.current_percept)
 
         # Detected objects
         obj_lines = []
@@ -1315,6 +1334,8 @@ WHAT YOUR EXPERIENCE TELLS YOU (pause and consider before acting):
 Use these associations to inform your reasoning. Think about what went well
 or poorly in similar past situations before choosing an action."""
 
+        # CURRENT PERCEPT TEXT is a plain marker: its redaction runs to the next known boundary, so it stays directly
+        # before RECENT SPEECH, or DETECTED OBJECTS and PEOPLE would be redacted with it (fail-closed, but lost).
         # #1752: RELEVANT MEMORIES and everything after it are ONE redacted section (a plain marker runs to the end of
         # the text), so the whole tail is neutralized at once: a boundary line in any later body (working notes, the
         # bio enrichment, the workspace listing...) cannot end the redaction early, and a section added later is
@@ -1334,6 +1355,9 @@ DETECTED OBJECTS:
 {obj_str}
 
 PEOPLE: {people_str}
+
+CURRENT PERCEPT TEXT:
+{percept_text_str}
 
 RECENT SPEECH:
   {speech_str}
@@ -1627,14 +1651,16 @@ Based on this context, what goal should be proposed?"""
                 thinking=thinking_cfg,
             )
         elif router is not None:
-            response = router.generate_json(
-                injected.user,
-                temperature=0.2,
-                system_override=injected.system,
-                request_context={"agent": self.agent_name, "request_id": request_id, "lane": "large"},
-                tools=tool_use_tools,
-                thinking=thinking_cfg,
-            )
+            request_context = {"agent": self.agent_name, "request_id": request_id, "lane": "large"}
+            with role_scope(self.role):
+                response = router.generate_json(
+                    injected.user,
+                    temperature=0.2,
+                    system_override=injected.system,
+                    request_context=request_context,
+                    tools=tool_use_tools,
+                    thinking=thinking_cfg,
+                )
         else:
             llm = self._ensure_llm()
             if llm is None:
@@ -1828,7 +1854,7 @@ Based on this context, what goal should be proposed?"""
             # Build context and propose
             ctx = self._memory.build_context()
             try:
-                proposal = self._propose_goal(ctx)
+                proposal = self._propose_goal_as_owner(ctx)
             except SECURITY_REFUSALS as refusal:
                 # The run's router was refused (#1315 item 10b): said once, by name, and the worker ends, rather than
                 # a dead thread or a "language model error" every turn. No caller starts this worker today
@@ -1840,6 +1866,14 @@ Based on this context, what goal should be proposed?"""
                 with self._proposal_lock:
                     self._latest_proposal = proposal
                 self._bus.publish(proposal)
+
+    def _propose_goal_as_owner(self, ctx: Any) -> Any:
+        """One worker task under the owning agent's id (#1227, note §3.5): this thread is long-lived and copies no
+        context, so each task binds ``agent_id`` itself, never from a start-time snapshot."""
+        from maxim.utils.http import context_scope, new_request_context
+
+        with context_scope(new_request_context(agent_id=self._agent_id)):
+            return self._propose_goal(ctx)
 
     def get_latest_proposal(self) -> ProposedGoal | None:
         """Get and clear the latest proposal."""
