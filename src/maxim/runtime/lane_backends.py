@@ -279,12 +279,12 @@ def _undo_lane_env_projection() -> None:
 
     with _lane_env_lock:
         for name, (prior, written) in list(_lane_env_written.items()):
-            forget_derived_env(name)
             if os.environ.get(name) == written:
                 if prior is None:
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = prior
+            forget_derived_env(name)  # after the restore: no reader sees our value unmarked
         _lane_env_written.clear()
 
 
@@ -331,7 +331,7 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
             resolved_key = resolve_api_key_ref(key_ref)
             if resolved_key:
                 # config.json's key, not an operator export: resolve_setting keeps reporting the ref (the self-shadow)
-                _project_env(env_key, resolved_key, derived=key_ref != resolved_key)
+                _project_env(env_key, resolved_key, derived=True)
         has_remote = True
 
         # Self-hosted classification (IM5 audit note)

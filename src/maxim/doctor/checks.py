@@ -854,6 +854,7 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     from pathlib import Path
 
     from maxim.runtime.config_loader import printable_setting, resolve_setting
+    from maxim.utils.paths import maxim_config_dir
 
     out: list[CheckResult] = []
     for tier in ("large", "medium", "small"):
@@ -867,6 +868,7 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
         if ref.startswith("/") or ref.startswith("~"):
             path = Path(os.path.expanduser(ref))  # Path.expanduser raises for an unknown ~user (#1912)
             if not path.is_file():
+                key_file = maxim_config_dir() / "api_key"  # XDG_CONFIG_HOME / APPDATA apply, as everywhere
                 # Never the path: a key pasted where a path belongs is exactly a missing file (#1912 A).
                 out.append(
                     CheckResult(
@@ -879,9 +881,9 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
                             "  echo $LEADER_API_KEY > <that path>\n"
                             "  chmod 0600 <that path>\n"
                             "Or, if the value is a key and not a path, move it to a file and reference that:\n"
-                            "  echo $LEADER_API_KEY > ~/.config/maxim/api_key\n"
-                            "  chmod 0600 ~/.config/maxim/api_key\n"
-                            f"  maxim config set lanes.{tier}.remote_api_key_ref ~/.config/maxim/api_key"
+                            f"  echo $LEADER_API_KEY > {key_file}\n"
+                            f"  chmod 0600 {key_file}\n"
+                            f"  maxim config set lanes.{tier}.remote_api_key_ref {key_file}"
                         ),
                     )
                 )
@@ -992,11 +994,13 @@ def _check_legacy_env_migration(cfg: object) -> list["CheckResult"]:
     from maxim.runtime.config_loader import (
         _ABSORBED_ENV_VARS,
         _FIELD_TO_ENV,
+        _env_is_derived,
         _env_is_set,
         resolve_setting,
     )
 
-    set_envs = sorted(name for name in _ABSORBED_ENV_VARS if _env_is_set(name))
+    # the router build's own copy of a key ref is not an operator export: no "persist" or "unset" advice for it
+    set_envs = sorted(name for name in _ABSORBED_ENV_VARS if _env_is_set(name) and not _env_is_derived(name))
     if len(set_envs) < 2:
         return []
 

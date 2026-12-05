@@ -505,6 +505,12 @@ class TestOverrideLogging:
         assert caplog.records, "the divergence warning must still fire — redacted, not silenced"
         assert all(key not in r.getMessage() for r in caplog.records)
 
+    def test_a_non_string_secret_value_is_redacted(self):
+        from maxim.runtime.config_loader import SECRET_REDACTED, is_secret_reference, printable_setting
+
+        assert not is_secret_reference(12345)
+        assert printable_setting("lanes.large.remote_api_key_ref", 12345) == SECRET_REDACTED
+
     def test_one_redaction_marker_in_src(self):
         """Every redacting site uses ``config_loader.SECRET_REDACTED``: a second spelled-out copy could drift, and a
         test or a log scan that greps for the marker would miss what the copy prints."""
@@ -543,7 +549,7 @@ class TestOverrideLogging:
         key_file.write_text("k", encoding="utf-8")
         key = "mxkQ7rT2vW9yZ4bN6dF8hJ1lP3sX5"
         field = "lanes.large.remote_api_key_ref"
-        for value in (str(key_file), "keyring:maxim:leader", "keyring:maxim:ops@example.com", "keyring:maxim:a:b"):
+        for value in (str(key_file), "keyring:maxim:leader", "keyring:maxim:ops@example.com"):
             assert printable_setting(field, value) == value, value
         for value in (
             f"/{key}",
@@ -555,6 +561,11 @@ class TestOverrideLogging:
             "keyring::leader",
             "keyring:maxim:",
             f"keyring:{key}",
+            "keyring:maxim:sk-ant-api 03-Abc123def456",  # a space splits no run past the allow-list
+            "keyring:maxim:sk-ant-api~03-Abc123def456",
+            "keyring:sk-ant-api03-Abc1:23DEF456ghi789JKL",  # colon-split chunks, each under 20
+            "keyring:maxim:abcdefghijklmnopqrstuvwxyz",  # all letters
+            "keyring:maxim:a:b",  # an account with a colon: fail closed (the allow-list)
         ):
             assert printable_setting(field, value) == SECRET_REDACTED, value
 

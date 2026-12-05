@@ -1141,23 +1141,29 @@ def is_secret_reference(value: object) -> bool:
     if value.startswith("keyring:"):
         # `keyring:<service>:<account>` with both parts non-empty and no key-shaped segment (#1912 B): a key pasted
         # into either slot, or after an extra colon, still has two colons. Same split as resolve_api_key_ref.
-        parts = value.split(":", 2)
-        return len(parts) == 3 and all(parts[1:]) and not any(_looks_key_shaped(s) for s in value.split(":")[1:])
+        # An allow-list, like the path half: exactly two parts, each a conservative name (#1912 executor review: a
+        # deny-list alone printed keys with a space, a `~` or extra colons in them)
+        parts = value.split(":")
+        return (
+            len(parts) == 3
+            and all(_KEYRING_PART.fullmatch(p) for p in parts[1:])
+            and not any(_looks_key_shaped(p) for p in parts[1:])
+        )
     return False
 
 
-# A run of 20+ token characters holding both a letter and a digit: the shape of every provider key (and of the
-# canary in test_config_cli). Fail-closed by design: a long id-like keyring service or account (a UUID) is redacted
-# too, which costs only its display.
-_KEY_SHAPED_SEGMENT = re.compile(r"[A-Za-z0-9_\-+/=.]{20,}")
+_KEYRING_PART = re.compile(r"[A-Za-z0-9._@-]{1,64}")
+
+
+# A run of 16+ token characters. A URI has exactly two parts, so any key of 32+ characters (every provider key)
+# leaves a key-shaped part even when split across the two by a colon. Fail-closed by design: a long keyring service
+# or account name (a UUID, a long hostname) is redacted too, which costs only its display. The residual: a key
+# shorter than 16 characters per part inside a well-formed URI still prints.
+_KEY_SHAPED_SEGMENT = re.compile(r"[A-Za-z0-9_\-+/=.]{16,}")
 
 
 def _looks_key_shaped(segment: str) -> bool:
-    return (
-        _KEY_SHAPED_SEGMENT.fullmatch(segment) is not None
-        and any(c.isdigit() for c in segment)
-        and any(c.isalpha() for c in segment)
-    )
+    return _KEY_SHAPED_SEGMENT.fullmatch(segment) is not None
 
 
 # Env values a component DERIVED from config.json and wrote back: ``lane_backends`` projects
@@ -1165,7 +1171,8 @@ def _looks_key_shaped(segment: str) -> bool:
 # :func:`resolve_setting` skips such a value while it is still the one written: it is config.json's own setting, so
 # it must not read as ``source=env``, shadow the ref it came from, or be reported as a legacy inline key. The mark is
 # PROCESS-LOCAL: a child process inherits the env value but not the mark, so there it reads as an inline env key
-# (still redacted). ``lane_backends._project_env(derived=True)`` is the one writer today.
+# (still redacted). ``lane_backends._project_env(derived=True)`` is the one writer today. An operator who exports the
+# SAME value while the mark is live is read as the derived copy (same key, reported as the ref): benign.
 _derived_env: dict[str, str] = {}
 _derived_env_lock = threading.Lock()
 

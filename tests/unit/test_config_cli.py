@@ -551,6 +551,32 @@ def test_the_projected_key_reads_as_config_not_env(isolated_config_dir, monkeypa
     assert resolve_setting("lanes.large.remote_api_key_ref") == ("mxk_operator-export-0123456789", "env")
 
 
+def test_the_derived_mark_ends_with_the_projection(isolated_config_dir, monkeypatch):
+    """Undoing the projection (a config write) drops the mark too, so an operator who later exports the SAME key reads
+    as env, not as a stale derived copy (#1912 executor review)."""
+    from maxim.runtime import config_loader, lane_backends
+    from maxim.runtime.config_loader import resolve_setting
+
+    for var in ("MAXIM_LANE_LARGE_REMOTE_API_KEY", "MAXIM_LANE_LARGE_REMOTE_URL", "MAXIM_MAX_CLOUD_LANES"):
+        monkeypatch.setenv(var, "__placeholder__")
+        monkeypatch.delenv(var)
+    monkeypatch.setattr(lane_backends, "_lane_env_written", dict(lane_backends._lane_env_written))
+    key_file = isolated_config_dir / "leader_key"
+    key_file.write_text(_CANARY + "\n", encoding="utf-8")
+    _write_config(
+        isolated_config_dir, {"large": {"remote_url": "http://127.0.0.1:9/v1", "remote_api_key_ref": str(key_file)}}
+    )
+    reset_config_cache()
+    lane_backends._project_lane_env_for_build(None)
+    assert "MAXIM_LANE_LARGE_REMOTE_API_KEY" in config_loader._derived_env
+
+    lane_backends._undo_lane_env_projection()
+    assert "MAXIM_LANE_LARGE_REMOTE_API_KEY" not in config_loader._derived_env
+    assert "MAXIM_LANE_LARGE_REMOTE_API_KEY" not in os.environ
+    monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", _CANARY)
+    assert resolve_setting("lanes.large.remote_api_key_ref")[1] == "env"
+
+
 @pytest.mark.parametrize("value", [f"~{_CANARY}", f"/{_CANARY}", f"keyring:{_CANARY}:x", f"keyring:maxim:{_CANARY}"])
 def test_config_set_never_echoes_a_misplaced_key(value, isolated_config_dir, capsys):
     """`config set` stores both #1912 shapes (they pass `_validate_api_key_ref`) and used to echo them raw, while
