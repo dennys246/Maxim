@@ -17,7 +17,7 @@ unchanged since 1.3.4; no newer pulse release is claimed. Release links:
 [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr) ·
 [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p) ·
 [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff). Site fix:
-**maxim-web `docs/1-3-5` (SITE_PR)**. This section is its engine companion.
+**maxim-web `docs/1-3-5` ([#44](https://github.com/dennys246/Maxim-web/pull/44), draft)**. This section is its engine companion.
 
 **Engine truth, read from the files at `v1.3.5`, not from memory.** `docs/announcements/release_1_3_5.md`; CHANGELOG
 `[1.3.5]` (the intro bullets, including "Also breaking for some callers", `### Breaking`, `### Security`, and the
