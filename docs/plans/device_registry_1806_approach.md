@@ -27,7 +27,7 @@ This is a **gate**: discovery and identity pinning form a security and safety bo
 | | **Node** | **Device** | **Client** |
 |---|---|---|---|
 | What | A process running Maxim (leader, peer, solo) | An endpoint Maxim senses and acts through, opened by a driver | Something that dials *in* to a node |
-| Examples | big-mac-mini, the RTX leader, a Pi on the robot | the Reachy daemon, the simulated robot; later camera, mic, speaker | Console browser, Pulse, the planned phone |
+| Examples | a Mac mini on the LAN, the RTX leader, a Pi on the robot | the Reachy daemon, the simulated robot; later camera, mic, speaker | Console browser, Pulse, the planned phone |
 | Store today | `~/.config/maxim/mesh.yml` (SHAPE-FROZEN), `peer.yml`/`config.json` lanes | `<data_home>/robots.yaml` (hand-edited, no writer) | `console_token`, spoken-code pairing |
 | Trust | Mesh key (bearer) | Per driver; Reachy has **no auth** (the LAN is the boundary) | Console token / pairing; per-device tokens planned |
 | Direction | Dial out | Dial out | Dial in |
@@ -166,11 +166,11 @@ The CLI is a thin shell. Each verb is a function in the **`maxim.devices`** pack
 import maxim
 
 found = maxim.devices.discover(timeout=5.0)       # tuple[DiscoveredDevice, ...]: sanitised hints, never trusted
-entry = maxim.devices.add("reachy", host="10.6.0.63")   # pin read from REST at that literal; a null id → refused unless unpinned=True
+entry = maxim.devices.add("reachy", host="192.0.2.63")   # pin read from REST at that literal; a null id → refused unless unpinned=True
 maxim.devices.entries(); maxim.devices.get("reachy")
 maxim.devices.rename("reachy", "rosie"); maxim.devices.forget("rosie")
 maxim.devices.relocate("rosie", confirm=lambda cand: ...)   # operator callback required; there is no silent path
-maxim.devices.repin("rosie", host="10.6.0.71", confirm=lambda old, new: ...)
+maxim.devices.repin("rosie", host="192.0.2.71", confirm=lambda old, new: ...)
 report = maxim.devices.check("rosie")             # DiagnosticReport of CheckResult (the existing maxim.diagnose() types)
 dev = maxim.devices.resolve("rosie")              # ResolvedDevice: verified IPv4 + identity; changes nothing
 maxim.devices.use("rosie")                        # what `maxim connect` calls: resolve + make primary
@@ -541,6 +541,10 @@ Docs updated in the same PRs: `robot-setup.md`, `getting_started.md`, `cli-refer
 - **D18 (owner, 2026-11-30; 1b-i review D3-1).** Built-in controller types always win over a plugin registered under the same name, everywhere: `RobotRegistry.register_builtin_types` overwrites and `selfy` registers through it, so a plugin can never silently replace the Reachy controller and its motion-safety clamps. Lands in 1d.
 - **D19 (owner, 2026-11-30; 1b-ii review DAW5).** D16 extends past the pre-connect check: a pinned reconnect that connects but comes back without the camera or microphone stream the run had raises `DeviceMediaUnavailable` and the run ends. Lands in 1c.
 - **D20 (owner, 2026-12-04; PR 1c review E9/A11).** The PR 0 delta-2 A3 deny-list completeness guard moves from 1c to 1d, which adds `device_state.json` to the same list (#1825 adds three more files to it).
+- **D21 (owner, 2026-12-05).** The `reachy` extra resolved reachy-mini 1.15 while the tested daemon runs 1.8.3, so a fresh install failed the pinned path's SDK/daemon minor-drift refusal. The extra is pinned to the daemon's minor line (`reachy-mini>=1.8.3,<1.9`), and the strict check stays. One constant, `probe.SDK_REQUIREMENT`, feeds the extra's guard test and every fix hint. It ships as its own small PR, ahead of 1d.
+- **D22 (owner, 2026-12-05).** The D20 guard adds `util/active_llm_model.txt`, `util/active_llm_model.<role>.txt` and `util/drained_nodes.<role>.txt` to the agent file-tool deny list: the first chooses which LLM the next start loads, the second which peers serve its calls. `util/last_probe_status.json` stays writable (TTL health data, re-probed on expiry). Every other data-home file is recorded as not control plane with a reason; `whisper.json` and #1825's response files are recorded as pending #1825.
+- **D23 (owner, 2026-12-05).** The D20 guard also follows `name = data_home()` (and `resolve_user_state`) held in a local variable within one function and checks `name / "<literal>"`, so the nine variable-held sites are covered. Computed names stay a stated residual.
+- **D24 (owner, 2026-12-05).** PR 1d splits like 1b. **1d-i (≈220):** the sanitiser, `device_state.json`, D18, the D20 guard with D22/D23, and the `LAYER_RULES`/audit entries for `devices`. **1d-ii (≈260):** the `maxim.devices` read verbs, `open_controller`, `maxim device list|show|check`, and their docs.
 
 ## 10. Disposition of round-1 findings (DRAFT v1)
 

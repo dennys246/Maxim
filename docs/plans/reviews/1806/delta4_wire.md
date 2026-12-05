@@ -28,7 +28,7 @@ The relevant code at b7380ee7:
 | `primary: {type: reachy_mini, primary: true, config: {}}` (no `host:`, no `robot_name`) | bare `maxim --mode live` | `reachy-mini.local` (default name) | `primary.local`: the connect fails and the run falls back to headless. A working setup breaks |
 | same | `MAXIM_ROBOT_NAME=reachy_mini_2 maxim ...` | `reachy-mini-2.local` | `primary.local` |
 | `reachy_mini: {type: reachy_mini, config: {}}` (key = another robot's daemon name), single entry | `maxim --robot-name reachy_mini_2` (docs/user/robot-setup.md:43 pattern) | `reachy-mini-2.local` (the typed name, falling back to the single entry) | `reachy-mini.local`: a **different physical robot**, unpinned, which then moves |
-| `my_desk_robot: {primary: true, config: {host: 10.6.0.63}}` (the `test_robots_yaml_connect_config::test_primary_fallback_when_id_differs` shape) | bare | `10.6.0.63` | `10.6.0.63` (unchanged, because `host:` wins) |
+| `my_desk_robot: {primary: true, config: {host: 192.0.2.63}}` (the `test_robots_yaml_connect_config::test_primary_fallback_when_id_differs` shape) | bare | `192.0.2.63` | `192.0.2.63` (unchanged, because `host:` wins) |
 | shipped template `data/util/robots.yaml` (`primary:` with `config.robot_name: reachy_mini`) | bare | `reachy-mini.local` | `reachy-mini.local` (unchanged) |
 
 Answer to the brief's question: **yes.** An entry keyed `primary` with daemon `reachy_mini`, no `config.robot_name` and no `host:` dials `primary.local` under v5. Today it dials `reachy-mini.local`. The test comment at `tests/unit/test_robots_yaml_connect_config.py` ("The runtime name ("reachy_mini") routinely differs from the yaml key ("primary")") documents that this shape is expected.

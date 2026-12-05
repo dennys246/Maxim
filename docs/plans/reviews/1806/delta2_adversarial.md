@@ -66,11 +66,11 @@ The second also covers future selection paths.
 ### E4b. N4/NF2: the consumers disagree
 Probe: `env -i HOME=<mktemp>`, `python -I`, no network.
 
-| Environment | websockets `get_proxy(ws://10.6.0.63:8000/ws/sdk)` | requests `get_environ_proxies(http://10.6.0.63:8000/…)` |
+| Environment | websockets `get_proxy(ws://192.0.2.63:8000/ws/sdk)` | requests `get_environ_proxies(http://192.0.2.63:8000/…)` |
 |---|---|---|
-| `http_proxy=…`, `no_proxy=10.6.0.0/24` | **proxied** (urllib has no CIDR) | `{}`, direct |
+| `http_proxy=…`, `no_proxy=192.0.2.0/24` | **proxied** (urllib has no CIDR) | `{}`, direct |
 | `ws_proxy=…` only (not in v3's list) | **proxied** | `{'ws': …}` (the http POST is direct) |
-| `http_proxy=…`, `no_proxy=10.6.0.63:8000` | direct | **proxied** (the IP branch compares without the port) |
+| `http_proxy=…`, `no_proxy=192.0.2.63:8000` | direct | **proxied** (the IP branch compares without the port) |
 
 On macOS with no proxy env vars set, `urllib.request.getproxies()` and `proxy_bypass()` fall through to the System Configuration proxies, which both libraries then use. v3's env-name rule does not see them.
 

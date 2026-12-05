@@ -133,7 +133,7 @@ Put the session check on the line right after `ReachyMini(` returns in `controll
 
 ### N9. Canonical IPv4 and `hostname:` (NIT, fail-closed)
 
-- Hygiene checks and the dial both use `str(ipaddress.IPv4Address(raw))`. An inet_aton-only form (`010.6.0.63`, `0x0a.6.0.63`, `167772223`) is refused rather than passed to getaddrinfo.
+- Hygiene checks and the dial both use `str(ipaddress.IPv4Address(raw))`. An inet_aton-only form (`0300.0.2.63`, `0xc0.0.2.63`, `3221226047`) is refused rather than passed to getaddrinfo.
 - Define `hostname:`. Either it is display or relocate metadata only, or it is a resolution source, in which case it is listed in §4.2's order and under the 4-candidate cap.
 
 ### N10. `relocate` details (NIT, fail-closed)
