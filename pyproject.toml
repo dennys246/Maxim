@@ -85,6 +85,8 @@ audio = [
 # PyGObject (`gstreamer-bundle` is gated `sys_platform != "linux"`).
 # The range tracks the tested daemon's minor line: a pinned robot refuses SDK/daemon minor drift. It must equal
 # maxim.hardware.reachy.probe.SDK_REQUIREMENT (tests/unit/test_reachy_sdk_pin.py).
+# reachy-mini 1.8.x caps starlette<1.0, so `pi`/`all` installs resolve starlette 0.x, while the console-only
+# extras-matrix "latest" cell may resolve starlette 1.x.
 reachy = [
     "reachy-mini>=1.8.3,<1.9",
 ]
