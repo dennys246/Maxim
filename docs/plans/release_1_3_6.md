@@ -1,7 +1,7 @@
 # 1.3.6: the owed fixes, the last T1-2 clause, and the lines that carry
 
 **Status:** proposed 2026-12-05, the day 1.3.5 shipped, by the 1.3.6 merge-train session. The owner answered Q1 and
-Q6 the same day (relayed by the line 5 session; Q6 re-decided the same day), and Q5 and Q7 directly; the rest are listed together under §Owner decisions owed. Numbers were read on `origin/main`
+Q6 the same day (relayed by the line 5 session; Q6 re-decided the same day), and Q3, Q4, Q5 and Q7 directly; the rest are listed together under §Owner decisions owed. Numbers were read on `origin/main`
 bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later.
 
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
@@ -70,16 +70,16 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 | security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it) | unowned | its design pass |
 | security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)) | unowned | its approach note's review; >80 `src/` lines |
 | security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5) | 5 | #1886 to the owner |
-| security-1806 | #1806 | the device-registry ladder from PR 1d (1d, 2, 2b, 3) | 2 | none for 1d; the robot check after repair is not on this path |
+| security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features | 2 | none for 1d; the robot check after repair is not on this path |
 | security-1825 | #1825 | response and whisper config move to the data home | unowned | none (the decision it waited on is taken) |
 
 Four rows have no session: #1867, #1342, #1632 and #1729. §Owner decisions owed asks who takes them. #1342 and #1825
 are known-cause fixes and could go to line 1 after #1912; #1632 sits next to line 5's proxy work.
 
 **security-1806 is a feature line under a security label.** Its five PRs (1d, 2, 2b, 3, and the robot check after
-repair) are about 1,000 `src/` lines. If PR 3 is not merged by the cut, the row needs a renewal; the owner should
-decide early whether 1.3.6 waits for PR 3 or whether 1d and 2 (the parts that decide which device the agent attaches
-to) are enough to close the security half.
+repair) are about 1,000 `src/` lines. The owner decided (2026-12-05, Q3) that the row closes when PR 2 merges: 1d
+and 2 are the parts that decide which device the agent attaches to. PR 2b and PR 3 ride 1.3.6 if ready and do not
+gate the cut.
 
 ## The lines
 
@@ -105,8 +105,8 @@ Sessions are the ones running on 2026-12-05; the kickoff prompts are in the owne
 #1815 (the approach note, D1–D20) goes ready first. Then PR 1d (the library: read verbs, `open_controller`,
 `device_state.json`, the sanitiser, `maxim device list|show|check`, D18, the A3 deny-list guard per D20), PR 2 (the
 writer and `maxim connect`), PR 2b (embody) and PR 3 (discovery). The `[reachy]` extra resolves reachy-mini 1.15
-while the robot's daemon runs 1.8.3, so a fresh install fails the pinned identity check; it is under 50 lines either
-way and is fixed in this line once the owner picks.
+while the robot's daemon runs 1.8.3, so a fresh install fails the pinned identity check. The owner decided
+(2026-12-05, Q4) to pin `[reachy]` to the daemon's minor version; it is under 50 lines and is fixed in this line.
 
 ### Line 3: the orchestrator and loop phase 2
 
@@ -205,8 +205,8 @@ names it.
   declared strict in advance: NOT_ISOLATED drops the claim; NO_HEADROOM or INCOMPLETE means 1.4.0 waits for a
   re-run. The path goes in [baseline_floors.md](baseline_floors.md) §Stages (line 5's PR).
 - **Q2. Owners for the four unowned exception rows:** #1867 (and its option), #1342, #1632, #1729.
-- **Q3. security-1806:** does the row close when 1d and 2 merge, or only when PR 3 does?
-- **Q4. The reachy-mini extra:** pin `[reachy]` to the daemon's minor version, or relax the identity check.
+- **Q3. security-1806. Answered 2026-12-05:** the row closes when PR 2 merges.
+- **Q4. The reachy-mini extra. Answered 2026-12-05:** pin `[reachy]` to the daemon's minor version.
 - **Q5. #1913. Answered 2026-12-05:** option (b), an explicit `base_url`.
 - **Q6. #1762 decision 14. Answered 2026-12-05:** (a), keep `http.server` with a bounded RFC 9112 parsing
   checklist as a test table (re-decided the same day; h11 was dropped, line 5 above).
