@@ -1,4 +1,5 @@
 import os
+import dataclasses
 import threading
 
 # NOTE: Import-time side effects (mp.set_start_method, GPU detection,
@@ -11,6 +12,7 @@ from maxim.utils.response_config import (
     load_key_responses,
     load_phrase_responses,
 )
+from maxim.modes.definitions import RUN_MODES
 from maxim.modes.state_manager import StateManager
 from maxim.runtime.capabilities import (
     RuntimeCapabilities,
@@ -38,7 +40,17 @@ from maxim.models.vision.registry import build_segmentation_model
 
 # Hardware abstraction layer for multi-robot support
 from maxim.hardware import RobotRegistry
-from maxim.hardware.config import resolve_daemon_name, resolve_robot_connection, robot_connect_timeout
+from maxim.hardware.controller import RobotController
+from maxim.exceptions import DeviceSelectionRefused
+from maxim.hardware.config import (
+    DEFAULT_ROBOT_NAME,
+    RobotRequest,
+    RobotSelection,
+    resolve_daemon_name,
+    resolve_robot_connection,
+    robot_connect_timeout,
+    robot_request as build_robot_request,
+)
 from maxim.hardware.devices_types import DevicePin
 from maxim.hardware.reachy import ReachyMiniController
 from maxim.hardware.simulation import SimulatedController
@@ -97,14 +109,37 @@ _robot_registry.register_controller_type("reachy_mini", ReachyMiniController)
 _robot_registry.register_controller_type("simulated", SimulatedController)
 
 
+class _LibraryDefaultName:
+    """The type of :data:`LIBRARY_DEFAULT_ROBOT_NAME`: ``Maxim(robot_name=...)`` left at its default (#1806 PR 1c)."""
+
+    def __repr__(self) -> str:
+        return "LIBRARY_DEFAULT_ROBOT_NAME"
+
+
+# ``Maxim``'s ``robot_name`` default: ``reachy_mini``, as before, but told apart from a name the caller passed, so the
+# default is labelled "default argument" (PR 0 review A12) and a ``robot_request=`` caller who also passes a name is
+# refused instead of having it silently ignored (review A5).
+LIBRARY_DEFAULT_ROBOT_NAME = _LibraryDefaultName()
+
+
+# The requested modes that keep the head where it is at shutdown: every run mode but ``sleep`` (derived from
+# ``modes/definitions.py::RUN_MODES``, so a new run mode cannot drift from a hand list; #1806 PR 0 review A5/W-8), plus
+# the capability-only operational requests ``passive``/``active`` (#829). ``singularity`` still parks, as before.
+_NO_PARK_MODES: frozenset[str] = frozenset(set(RUN_MODES) - {"sleep"}) | {"passive", "active"}
+
+
 class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin, AgenticRuntimeMixin, MediaLoopMixin):
     """
     A class for orchestracting models and agents with Reachy-Mini's.
     """
 
+    # #1806 PR 1c: the resolved selection (D13′ reads its ``strict``); a class default so a runtime built with
+    # ``__new__`` (test fakes) reads as no selection, i.e. the legacy headless fallback.
+    _robot_selection: "RobotSelection | None" = None
+
     def __init__(
         self,
-        robot_name: str | None = "reachy_mini",
+        robot_name: "str | None | _LibraryDefaultName" = LIBRARY_DEFAULT_ROBOT_NAME,
         timeout: float = 30.0,
         media_backend: str = "default",  # avoid WebRTC/GStreamer if signalling is down
         home_dir: str = "",
@@ -120,6 +155,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         novelty_tracker: "NoveltyTracker | None" = None,
         simulation: bool = False,
         robot_id: str | None = None,
+        robot_request: RobotRequest | None = None,
         operational_mode: str | None = None,
         tts: bool = False,
         tts_model: str | None = None,
@@ -146,15 +182,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         # All threads created by Maxim should be registered here
         self._thread_registry = ThreadRegistry()
 
-        # Hardware abstraction layer
-        self._simulation = bool(simulation)
-        self._robot_id = robot_id
-        self._robot: ReachyMiniController | SimulatedController | None = None
-
-        self.name, _ = resolve_daemon_name(robot_name)  # the one legacy chain (#1806 PR 0)
-        if _blackwell_detected:
-            self.log.info("Blackwell GPU detected - GStreamer hardware acceleration disabled")
-        self.log.info("Connecting to Reachy Mini '%s'...", self.name)
+        self._init_robot_request(robot_name, robot_request, simulation=simulation, robot_id=robot_id)
         self._media_lock: threading.Lock | None = None
         self._reconnect_lock = threading.Lock()
         self._last_reconnect_ts = 0.0
@@ -313,12 +341,55 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
 
         atexit.register(self.shutdown)
 
+    def _init_robot_request(
+        self,
+        robot_name: "str | None | _LibraryDefaultName",
+        robot_request: RobotRequest | None,
+        *,
+        simulation: bool,
+        robot_id: str | None,
+    ) -> None:
+        """The hardware abstraction layer's start, and the robot this run asks for, before robots.yaml is read.
+
+        Moved out of ``__init__`` (#1806 PR 1c, the touch rule) when the run gained a request. The CLI passes its
+        :class:`~maxim.hardware.config.RobotRequest` (``--device``, ``$MAXIM_DEVICE``, a typed name, ``--unpinned``);
+        a library caller's ``robot_name=`` is a typed legacy name labelled ``"argument"`` (``"default argument"`` when
+        left at its default), never ``--robot-name`` (PR 0 review A12); passing both is a ``TypeError`` (review A5).
+        ``robot_id=`` stays the registry id override. ``self.name`` is the requested name, an entry name for a
+        ``--device`` run, until :meth:`_resolve_robot_connection` sets the resolved daemon name.
+        """
+        self._simulation = bool(simulation)
+        self._robot_id = robot_id
+        # what the registry returns: any RobotController (a plugin may be neither Reachy nor simulated)
+        self._robot: RobotController | None = None
+        self._robot_selection = None
+        if robot_request is not None and not isinstance(robot_name, _LibraryDefaultName):
+            raise TypeError("Maxim: pass robot_name= or robot_request=, not both (the request carries the name)")
+        if robot_request is None:
+            if isinstance(robot_name, _LibraryDefaultName):
+                typed_name, source = DEFAULT_ROBOT_NAME, "default argument"
+            else:
+                typed_name, source = robot_name, "argument"
+            robot_request = build_robot_request(typed_name=typed_name, typed_source=source, log=self.log)
+        if robot_id is not None:
+            robot_request = dataclasses.replace(robot_request, robot_id=robot_id)
+        self._robot_request = robot_request
+        self.name = (
+            robot_request.device
+            or resolve_daemon_name(robot_request.typed_name, typed_source=robot_request.typed_source)[0]
+        )
+        if _blackwell_detected:
+            self.log.info("Blackwell GPU detected - GStreamer hardware acceleration disabled")
+        self.log.info("Robot requested: %s", robot_request.describe())
+
     def _connect_robot(self, media_backend: str, timeout: float) -> None:
         """Resolve this run's robot ONCE and connect it through the registry, then derive the capabilities.
 
-        Moved out of ``__init__`` (#1806 PR 1b, the touch rule) when the connect gained the entry's pin. An unpinned
-        connect that fails runs headless as before; a PINNED one raises a typed
-        :class:`~maxim.exceptions.DeviceConnectRefused` out of ``Maxim(...)``, which the robot run exits 2 on (D13').
+        Moved out of ``__init__`` (#1806 PR 1b, the touch rule) when the connect gained the entry's pin. A PINNED
+        connect that fails raises a typed :class:`~maxim.exceptions.DeviceConnectRefused` out of ``Maxim(...)``,
+        which the robot run exits 2 on (D13'). An unpinned connect that fails runs headless only for a legacy launch
+        in a registry with no pin; a strict selection (``--device``/``$MAXIM_DEVICE``, or any robot in a registry that
+        pins one) raises :class:`~maxim.exceptions.DeviceSelectionRefused` instead (D13′; #1806 PR 1c review W1).
         """
         effective_robot_id, robot_type, _connect_config = self._resolve_robot_connection(media_backend)
         effective_timeout = robot_connect_timeout(timeout)
@@ -336,6 +407,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         )
 
         if self._robot is None:
+            self._refuse_headless_for_a_strict_selection()
             self.log.warning("No robot connected — running in headless mode")
         else:
             self._capabilities.has_robot = True
@@ -358,6 +430,15 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
                 )
             self._capabilities.robot_type = robot_type
 
+    def _refuse_headless_for_a_strict_selection(self) -> None:
+        """D13′ (#1806 PR 1c review W1): a failed connect of a strictly selected robot ends the run, never headless."""
+        selection = self._robot_selection
+        if selection is not None and selection.strict:
+            raise DeviceSelectionRefused(
+                f"robot {selection.robot_id!r} (chosen by {selection.source}) did not connect; a robot chosen by "
+                "--device/$MAXIM_DEVICE, or in a robots.yaml that pins robots, never falls back to headless mode"
+            )
+
     def _resolve_robot_connection(self, media_backend: str) -> "tuple[str, str, dict[str, Any]]":
         """Resolve this run's robot id, controller type and connect config, ONCE (#1806 PR 0).
 
@@ -368,14 +449,19 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         file is excluded from coverage). A broken robots.yaml raises :class:`~maxim.exceptions.RobotsConfigError` out
         of here. Residual (wire W2-6): ``simulation=True`` (no ``src/`` caller passes it) resolves no entry.
         """
-        robot_id = self._robot_id or self.name
         self._resolved_robot_config = None
+        self._robot_selection = None
         if self._simulation:
+            robot_id = self._robot_id or self.name
             self.log.info("Connecting to Reachy Mini '%s'...", robot_id)
             return robot_id, "simulated", {"video_resolution": (640, 480), "simulate_delays": False}
-        robot_type, connect_config, entry = resolve_robot_connection(robot_id, self.name, media_backend, log=self.log)
-        self._resolved_robot_config = entry
-        return robot_id, robot_type, connect_config
+        selection, robot_type, connect_config = resolve_robot_connection(
+            self._robot_request, media_backend, log=self.log
+        )
+        self._resolved_robot_config = selection.entry
+        self._robot_selection = selection
+        self.name = selection.daemon_name
+        return selection.robot_id, robot_type, connect_config
 
     # ─────────────────────────────────────────────────────────────────────────
     # Protocol dispatch (called by phrase_responses)
@@ -413,7 +499,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         return getattr(self._robot, "mini", None)
 
     @property
-    def robot(self) -> "ReachyMiniController | SimulatedController | None":
+    def robot(self) -> "RobotController | None":
         """Get the robot controller (new abstraction layer).
 
         Use this for new code that should work with any robot type.
@@ -870,7 +956,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         if getattr(self, "_woke_up", False):
             requested = str(getattr(self, "requested_mode", "") or "").strip().lower()
             # a capability-only request (passive / active, #829) keeps the run mode: do not park the head
-            if requested not in ("reflection", "exploration", "live", "train", "agentic", "passive", "active"):
+            if requested not in _NO_PARK_MODES:
                 try:
                     if self._robot is not None:
                         self._robot.goto_sleep()
