@@ -70,7 +70,7 @@ _DORMANT: dict[str, str] = {
 # it to `_DYNAMIC_ALLOW` with a reason.
 _GRANDFATHERED: set[str] = set()
 
-_DORMANT_MARKER = re.compile(r"^Dormant since \d{4}-\d{2}-\d{2}(?: \([^)]*\))?: \S", re.MULTILINE)
+_DORMANT_MARKER = re.compile(r"^Dormant since \d{4}-\d{2}-\d{2}(?: \([^)\n]+\))?: \S", re.MULTILINE)
 
 
 def _dotted(path: Path) -> str:

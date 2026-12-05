@@ -176,6 +176,21 @@ def test_relative_imports_resolve_in_a_module_and_in_a_package_init(monkeypatch,
     assert _LINT._orphans() == [_n("pkg.lonely")]
 
 
+def test_a_relative_import_above_the_top_package_names_nothing_real(monkeypatch, tmp_path):
+    """``from .... import foo`` in ``{R}/a/x.py`` climbs past the top package: it must not count as importing
+    ``{R}.foo`` (unclamped slicing kept the parts and revived it)."""
+    _fake_repo(
+        monkeypatch,
+        tmp_path,
+        {
+            "src/{R}/a/__init__.py": "from . import x\n",
+            "src/{R}/a/x.py": "from .... import foo\n",
+            "src/{R}/foo.py": "",
+        },
+    )
+    assert _LINT._orphans() == [_n("foo")]
+
+
 def test_pyproject_counts(monkeypatch, tmp_path):
     _fake_repo(monkeypatch, tmp_path, {"src/{R}/rt/cli_entry.py": "x = 1\n"})
     (tmp_path / "pyproject.toml").write_text(f'[project.scripts]\nm = "{_n("rt.cli_entry")}:main"\n')
