@@ -279,10 +279,7 @@ def build_bio_stack(
             ``build_pain_bus``.  Use for the sim AUT pattern where the
             sandbox needs a PainBus before the rest of the bio-stack.
         with_default_network: Whether to construct a DefaultNetwork.
-            No production caller passes ``True`` today: the sim AUT and
-            the Reachy robot build theirs beside the stack with
-            ``bootstrap.build_default_network`` (moving those builds in
-            here is a mechanization-backlog row, #1858).
+            No caller passes True: the sim AUT and the robot use build_default_network.
         dn_maxim: ``Maxim`` instance for motor control (Reachy only).
             ``None`` = headless/sim.
         dn_bus: ``AgentBus`` for DN message publishing.
@@ -298,23 +295,19 @@ def build_bio_stack(
     Examples:
         CLI non-sim agent (the most common shape)::
 
-            bio = build_bio_stack(persistence_dir=memory_path, agent_id="cli_agent")
+            bio = build_bio_stack(persistence_dir=memory_path)
             agent.wire_memory_hub(bio.memory_hub)
             executor = build_executor(registry, pain_bus=bio.pain_bus, ...)
 
-        Sim AUT with early PainBus for sandbox (its DefaultNetwork is built
-        beside the stack, on the stack's bus)::
+        Sim AUT with early PainBus for sandbox::
 
             early_bus = build_pain_bus(hippocampus=None, nac=None)  # given to sandbox at sim start
-            bio = build_bio_stack(pain_bus=early_bus, agent_id="sim_aut")
+            bio = build_bio_stack(pain_bus=early_bus, agent_id="sim_aut")  # DN: build_default_network
             aut_agent.wire_memory_hub(bio.memory_hub)
-            dn = build_default_network(nac=bio.nac, maxim=None, pain_bus=bio.pain_bus, config=...)
 
-        Reachy robot (its DefaultNetwork is built later, once the FearAgent
-        exists, on the stack's bus)::
+        Reachy robot with DefaultNetwork::
 
-            bio = build_bio_stack(persistence_dir=user_memory(), agent_id="reachy")
-            dn = build_default_network(nac=bio.nac, maxim=self, bus=agent_bus, pain_bus=bio.pain_bus, fear_agent=fear_agent)
+            bio = build_bio_stack(persistence_dir=user_memory(), agent_id="reachy")  # DN: build_default_network
     """
     # -- Step 1: Core bio-systems ------------------------------------------
     from maxim.decisions.nac import NAc, NACConfig, require_agent_id

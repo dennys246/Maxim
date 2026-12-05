@@ -708,6 +708,13 @@ def _build_run_executor(
     return _api_instance.executor, _api_instance
 
 
+# What :func:`run` never wires, stated for ``run_loop_stack`` (#1858's gate: every absent world component has a reason).
+_RUN_OMITTED = {
+    "default_network": "maxim.run is headless: no reactive behaviours are built (#1844)",
+    "imagination_trigger": "maxim.run builds no component registry or imagination designer (#1844)",
+}
+
+
 class _RunBioParts(NamedTuple):
     """The learning instance's subsystems :func:`run` hands the loop; all None when ``learning=False``."""
 
@@ -988,10 +995,7 @@ def run(
             is_embodied=False,
             # learning=False builds no instance, so no stack: run_loop_stack states the five stack components absent
             bio=_api_instance.bio_stack if _api_instance is not None else None,
-            omitted={
-                "default_network": "maxim.run is headless: no reactive behaviours are built (#1844)",
-                "imagination_trigger": "maxim.run builds no component registry or imagination designer (#1844)",
-            },
+            omitted=_RUN_OMITTED,
             optional={},
             stop_event=stop_event,
         )

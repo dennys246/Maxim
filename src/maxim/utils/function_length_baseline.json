@@ -6,7 +6,7 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1034
+      "lines": 1028
     },
     {
       "file": "src/maxim/cli_parser.py",
@@ -41,7 +41,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
-      "lines": 694
+      "lines": 666
     },
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
@@ -126,7 +126,7 @@
     {
       "file": "src/maxim/runtime/bio_stack.py",
       "qualname": "build_bio_stack",
-      "lines": 453
+      "lines": 447
     },
     {
       "file": "src/maxim/runtime/bootstrap.py",
@@ -176,7 +176,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1602
+      "lines": 1577
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -423,7 +423,8 @@
     "#1227 merged onto #1262 (2026-11-30): start_simulation_mode 1704 -> 1631 and run_generative_campaign 281 -> 275, the moves composed (#1262's 4 and 18 lines on top of PR 7's and #1227's; measured on the merge).",
     "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
     "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
-    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=)."
+    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=).",
+    "#1858 PR A (2026-12-05, rule T, no exemption): the world-integration gate's bio=/omitted=/optional= at each run_loop_stack site. start_simulation_mode 1602 -> 1577: the AUT's DefaultNetwork build moved to orchestrator._build_aut_default_network (its failure now WARNs), paying for the AUT loop's bio= and the tail's aut_state=; _start_agentic_runtime 694 -> 666: the robot's DefaultNetwork build moved to AgenticRuntimeMixin._build_robot_default_network, paying for the loop thread's bio; _main_impl 1034 -> 1028: _run_cli_agentic_loop reads the deliberation pair from bio itself, paying for its bio=; build_bio_stack 453 -> 447: its stale with_default_network=True docstring examples corrected (no caller passes True), the Reachy example collapsed to the call it makes."
   ],
   "touch_exemptions": [
     {
