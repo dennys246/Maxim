@@ -198,6 +198,7 @@ Environment variables not on this list are **debug / experimental** — see the 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `MAXIM_ROBOT_NAME` | The robot's daemon name (`<name>.local`) when `--robot`/`--robot-name` is not typed. Read when the robot is resolved, so setting it alone no longer makes a bare `maxim` start the robot runtime. | reachy_mini |
+| `MAXIM_DEVICE` | A robots.yaml entry name, as `--device` (#1806, experimental). Read only when no robot flag is typed; empty counts as unset. It does not start the robot runtime by itself. | unset |
 | `MAXIM_COMMS_ENABLED` | Enable SMS/Voice (1/true). | 0 |
 | `MAXIM_WHISPER_COMPUTE_TYPE` | Whisper compute type (int8/float16/float32). | int8 |
 | `MAXIM_DISABLE_IMSHOW` | Disable OpenCV window display. | 0 |

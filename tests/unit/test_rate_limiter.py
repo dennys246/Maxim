@@ -130,12 +130,13 @@ class TestLeaderProxyAdmission:
 
     def test_queue_depth_header_present(self) -> None:
         """Proxied responses should include X-Maxim-Queue-Depth."""
-        from maxim.runtime.leader_proxy import _ProxyHandler
+        from maxim.runtime.leader_proxy import _parse_request_target, _ProxyHandler
 
         handler = object.__new__(_ProxyHandler)
         handler.headers = {}
         handler.client_address = ("127.0.0.1", 12345)
         handler.path = "/v1/chat/completions"
+        handler._request_target = _parse_request_target(handler.path)
         handler.upstream_url = "http://127.0.0.1:19998"
         handler.rfile = BytesIO()
         handler.wfile = BytesIO()

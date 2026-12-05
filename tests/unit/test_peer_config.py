@@ -304,3 +304,29 @@ class TestUrlClassification:
 
         assert _is_public_url("http://192.168.1.10:8100/v1") is False
         assert _is_public_url("http://10.0.0.5:8100/v1") is False
+
+
+class TestTruncateKey:
+    """`peer connect` and `peer key set` print the key masked to its last 4 characters."""
+
+    def test_a_long_key_shows_only_its_last_four(self):
+        from maxim.peer.config import truncate_key
+
+        key = "mxk_abcdef0123456789wxyz"
+        shown = truncate_key(key)
+        assert shown == "…wxyz"
+        assert key[:6] not in shown
+
+    def test_a_short_key_shows_nothing(self):
+        from maxim.peer.config import truncate_key
+
+        for key in ("abc", "mxk_0123456", "mxk_01234567"[:11]):
+            assert truncate_key(key) == "…", key
+
+    def test_a_thirteen_character_key_is_never_printed_whole(self):
+        """The old rule printed any key of 13 characters or fewer in full."""
+        from maxim.peer.config import truncate_key
+
+        key = "mxk_012345678"
+        assert len(key) == 13
+        assert truncate_key(key) == "…5678"

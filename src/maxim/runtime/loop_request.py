@@ -743,6 +743,7 @@ def _deliberate(
                     **_shared_submit,
                     autonomy_level=autonomy_controller.current_level,
                     triggering_input="",
+                    **_carried(_first),
                     pending_modification=None,
                     prefetch_context="",
                     skip_exploration=False,
@@ -815,6 +816,17 @@ def _deliberate(
             except Exception:
                 log_swallowed_exception(site="on_event:inference_end")
     return _outcome
+
+
+def _carried(first: Any) -> dict:
+    """A deliberation continuation's task: cycle 1's triggering input and its source, from the request cycle 1
+    answered (strict cloud redaction keeps the current percept's words private, so a continuation shows its task
+    through this, never as a fresh input)."""
+    request = getattr(first, "original_request", None)
+    return {
+        "carried_request": str(getattr(request, "triggering_input", "") or ""),
+        "carried_request_source": str(getattr(request, "triggering_input_source", "") or ""),
+    }
 
 
 def _triggering(new_cli_input: Any, followup_original_query: str, pending_modification: Any, state: Any) -> dict:

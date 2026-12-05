@@ -411,9 +411,7 @@ class TestLLMWorkerPriority:
         )
 
         worker = LLMWorker(llm=OrderTrackingLLM(), stale_threshold_s=30.0, pool=pool, role=CallRole.AUT)
-        worker._llm_executor = __import__("concurrent.futures", fromlist=["ThreadPoolExecutor"]).ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="LLMCall"
-        )
+        worker._calls_open = True  # calls run before pool.start(), as start() would allow (#1902)
 
         # Submit low priority first, then high priority (before pool starts)
         # Lane.submit works even before pool.start (it registers jobs and queues them)

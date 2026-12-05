@@ -1283,17 +1283,18 @@ class LaneBackendManager:
         # Build providers dict — ensure local provider exists first
         providers = dict(llm_config.providers or {})
         if not providers:
-            providers["local"] = {
-                "type": llm_config.backend,
-                "model": llm_config.model,
-                "n_ctx": llm_config.n_ctx,
-            }
+            providers["local"] = _profile_provider_entry(
+                llm_config, {"type": llm_config.backend, "model": llm_config.model, "n_ctx": llm_config.n_ctx}
+            )
         providers["cloud-fallback"] = {
             "type": backend_type,
             "model": fallback_model,
             "api_key_env": api_key_env,
             "n_ctx": n_ctx,
         }
+        # an OpenAI-compatible cloud profile names its endpoint; without it the SDK default
+        if profile_data.get("base_url"):
+            providers["cloud-fallback"]["base_url"] = profile_data["base_url"]
 
         # Append cloud-fallback to priority (after primary)
         routing = dict(llm_config.routing or {})
@@ -1612,6 +1613,18 @@ def _warn_cloud_flag_deprecated(flag: str, logger: Any | None) -> None:
     )
 
 
+def _profile_provider_entry(llm_config: Any, entry: dict[str, Any]) -> dict[str, Any]:
+    """``entry`` (the profile's own provider, made explicit so a fallback can be added after it) plus the profile's
+    endpoint and key fields. An explicit provider entry never inherits the top-level LLMConfig's base_url or key
+    (``models/language/types.py::profile_field``), so the entry that stands for the profile must carry them."""
+    out = dict(entry)
+    for field_name in ("base_url", "api_key_env", "api_key"):
+        value = getattr(llm_config, field_name, "") or ""
+        if value:
+            out[field_name] = value
+    return out
+
+
 def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[dict[str, Any] | None, bool]:
     """Compile one (non-primary) placement entry into an LLMRouter provider dict.
 
@@ -1688,6 +1701,8 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
             "api_key_env": api_key_env,
             "n_ctx": profile.get("n_ctx", 200000),
         }
+        if profile.get("base_url"):  # an OpenAI-compatible cloud profile names its endpoint; without it the SDK default
+            prov["base_url"] = profile["base_url"]
         if entry.api_key:
             prov["api_key"] = entry.api_key
         if entry.timeout_s is not None:
@@ -1734,12 +1749,15 @@ def _inject_placement_tail(
         return llm_config
     providers = dict(getattr(llm_config, "providers", None) or {})
     if not providers:
-        providers["primary"] = {
-            "type": llm_config.backend,
-            "model": llm_config.model,
-            "model_path": getattr(llm_config, "model_path", ""),
-            "n_ctx": llm_config.n_ctx,
-        }
+        providers["primary"] = _profile_provider_entry(
+            llm_config,
+            {
+                "type": llm_config.backend,
+                "model": llm_config.model,
+                "model_path": getattr(llm_config, "model_path", ""),
+                "n_ctx": llm_config.n_ctx,
+            },
+        )
     routing = dict(getattr(llm_config, "routing", None) or {})
     priority = list(routing.get("provider_priority", list(providers.keys())))
     any_cloud = False

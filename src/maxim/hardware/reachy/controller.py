@@ -253,8 +253,21 @@ class ReachyMiniController(RobotController):
     # D16 (#1806 PR 1b-ii): the last connection of THIS controller had a camera or microphone stream; reconnect()
     # carries it into its connects as _media_required_on_reconnect, so only a RECONNECT that would lose it stops
     # the run, never a deliberate connect() after a disconnect().
-    _connected_with_media: bool = False
-    _media_required_on_reconnect: bool = False
+    # D19 (#1806 PR 1c): the ONE record of which streams (camera, microphone) the last connection had, and, during
+    # reconnect(), which the reconnect must bring back. D16's booleans are derived from it (properties below), so the
+    # two rules can never disagree (review A4/W10).
+    _connected_streams: tuple[bool, bool] = (False, False)
+    _streams_required_on_reconnect: tuple[bool, bool] = (False, False)
+
+    @property
+    def _connected_with_media(self) -> bool:
+        """D16: the last connection had a camera or microphone stream (``any`` of :attr:`_connected_streams`)."""
+        return any(self._connected_streams)
+
+    @property
+    def _media_required_on_reconnect(self) -> bool:
+        """D16: inside ``reconnect()``, the run had media, so a reconnect that would lose it stops the run."""
+        return any(self._streams_required_on_reconnect)
 
     def __init__(
         self,
@@ -264,6 +277,7 @@ class ReachyMiniController(RobotController):
         media_backend: str = "default",
         connection_mode: str = "network",
         host: str | None = None,
+        hostname: str | None = None,
         tunnel: bool = False,
         ssh_user: str = "pollen",
         ssh_port: int = 22,
@@ -291,6 +305,11 @@ class ReachyMiniController(RobotController):
                 ``socket.gethostbyname`` — which sidesteps the IPv6-first
                 flake — and passes the RESOLVED IP to the SDK. (TCC-blocked
                 mDNS still requires an explicit ``host:``.)
+            hostname: The entry-level ``hostname:`` (not under ``config:``),
+                the name re-resolved when ``host`` is unset (#1806 §4.2).
+                The address rule is ``probe.dial_target``: ``host``, else
+                ``hostname``, else (unpinned only) ``<robot-name>.local``; a
+                pinned entry with neither is refused.
             tunnel: DEPRECATED for wireless robots — the ``--wireless-version``
                 daemon binds 0.0.0.0:8000, no tunnel needed. Still useful for
                 loopback-bound daemons (Lite / non-wireless, Pollen PR #1205):
@@ -345,6 +364,7 @@ class ReachyMiniController(RobotController):
         self._expected_identity = expected_identity
         # "" is unset, as doctor (`bool(host)`) and the tunnel check (`not self._host`) already read it (#1806 PR 0 N2)
         self._host = host or None
+        self._hostname = hostname or None
         self._tunnel = tunnel
         self._ssh_user = ssh_user
         self._ssh_port = ssh_port
@@ -427,19 +447,26 @@ class ReachyMiniController(RobotController):
         it). A resolvable name / alive host is NOT enough -- the daemon can be down. When ``host`` is unset,
         ``<robot-name>.local`` is resolved via the OS FIRST and the RESOLVED IP goes to the SDK (python's own
         ``.local`` resolution is flaky on macOS even when the OS resolver works); an explicit ``host`` is handed to
-        the SDK verbatim, as before. ``None`` as the host: unreachable, already logged. The status read is
+        the SDK verbatim, as before; a ``hostname:`` is re-resolved like the derived name, its IP to the SDK (#1806
+        PR 1c review E2). ``None`` as the host: unreachable, already logged. The status read is
         best-effort: an unreadable one only leaves ``media_released`` unknown (``None``), which the #1704
         ownership rule reports rather than guesses.
         """
-        mdns = effective_mode != "localhost_only" and self._host is None
         if effective_mode == "localhost_only":
-            target = "127.0.0.1"
-        elif self._host is not None:
-            target = self._host
-        else:
-            target = self._robot_name.replace("_", "-") + ".local"
+            dial: reachy_probe.DialTarget | None = reachy_probe.DialTarget("127.0.0.1", False)
+        else:  # host:, else hostname:, else <daemon name>.local: the one rule doctor shares (#1806 PR 1c)
+            dial = reachy_probe.dial_target(
+                host=self._host, hostname=self._hostname, daemon_name=self._robot_name, pinned=False
+            )
+        if dial is None:
+            logger.warning(
+                "Reachy %s has no address (no host:, hostname: or robot_name) — skipping SDK connection", self._robot_id
+            )
+            return None, None
+        mdns = effective_mode != "localhost_only" and not dial.explicit_host
+        target = dial.target
         stage_s = min(timeout, 5.0)
-        outcome = reachy_probe.probe_daemon(target, deadline_s=stage_s, explicit_host=self._host is not None)
+        outcome = reachy_probe.probe_daemon(target, deadline_s=stage_s, explicit_host=dial.explicit_host)
         if reachy_probe.connects_as_given(outcome):
             # An explicit IPv6 host: the pre-check cannot probe it, so keep main's behaviour and let the SDK dial
             # it as given (review E1); the IPv4-only rule for pinned entries is #1806 PR 1's.
@@ -448,15 +475,15 @@ class ReachyMiniController(RobotController):
         if outcome.failure == "resolve":
             if mdns:
                 logger.warning(
-                    "Could not resolve %s via mDNS — robot not reachable, skipping SDK connection "
+                    "Could not resolve %s — robot not reachable, skipping SDK connection "
                     "(set host: <ip> in robots.yaml; on macOS grant Local Network permission)",
-                    self._robot_name,
+                    target,
                 )
             else:
                 logger.warning("%s — skipping SDK connection", outcome.error)
             return None, None
         if mdns:
-            logger.info("mDNS resolved %s -> %s", target, outcome.address)
+            logger.info("Resolved %s -> %s", target, outcome.address)
         if outcome.failure == "tcp":
             logger.warning(
                 "daemon :8000 unreachable at %s — skipping SDK connection (daemon down, "
@@ -724,9 +751,7 @@ class ReachyMiniController(RobotController):
         Mirror its semantics: downgrade only on positive evidence; an un-introspectable media shape keeps the
         wrapper. ``media_backend`` is what THIS connect used (a pinned connect may force ``no_media``).
         """
-        _media = getattr(self._mini, "media", None)
-        _has_cam = not (hasattr(_media, "camera") and _media.camera is None) if _media is not None else True
-        _has_aud = not (hasattr(_media, "audio") and _media.audio is None) if _media is not None else True
+        _has_cam, _has_aud = self._media_devices()
         self._video_stream = (
             ReachyVideoStream(
                 self._mini,
@@ -737,7 +762,7 @@ class ReachyMiniController(RobotController):
         )
         self._audio_stream = ReachyAudioStream(self._mini) if _has_aud else None
         # what the run actually has (review E3/W6): a run already blind is not "losing" anything on a reconnect
-        self._connected_with_media = media_backend != "no_media" and (_has_cam or _has_aud)
+        self._connected_streams = (_has_cam, _has_aud) if media_backend != "no_media" else (False, False)
         if not _has_cam or not _has_aud:
             logger.info(
                 "Media streams gated by backend '%s': video=%s audio=%s",
@@ -769,6 +794,34 @@ class ReachyMiniController(RobotController):
         by an earlier connection.
         """
         return self._verified_identity
+
+    def _media_devices(self) -> tuple[bool, bool]:
+        """``(camera, microphone)`` present on the SDK handle; downgraded only on positive evidence (an introspectable
+        media manager reporting ``None``), as the stream-surface contract requires."""
+        _media = getattr(self._mini, "media", None)
+        _has_cam = not (hasattr(_media, "camera") and _media.camera is None) if _media is not None else True
+        _has_aud = not (hasattr(_media, "audio") and _media.audio is None) if _media is not None else True
+        return _has_cam, _has_aud
+
+    def _refuse_lost_streams(self, media: str) -> None:
+        """D19 (#1806 PR 1c): a pinned RECONNECT that connected but came back without a camera or microphone stream
+        the run had raises :class:`~maxim.exceptions.DeviceMediaUnavailable`, and the run ends (D16 extended past
+        the pre-connect check). Runs after the session's identity check and before the motion latch clears; the
+        raise goes through :meth:`_connect_pinned`'s cleanup. A first connect, or a ``connect()`` after a
+        deliberate ``disconnect()``, is not held to it.
+        """
+        had_cam, had_aud = self._streams_required_on_reconnect
+        if not (had_cam or had_aud):
+            return
+        has_cam, has_aud = self._media_devices() if media != "no_media" else (False, False)
+        lost = [
+            n for n, had, has in (("camera", had_cam, has_cam), ("microphone", had_aud, has_aud)) if had and not has
+        ]
+        if lost:
+            raise DeviceMediaUnavailable(
+                f"pinned robot {self._robot_id!r}: the reconnect came back without its {' and '.join(lost)} "
+                f"(media_backend {media!r}); the run stops rather than continue without it (D19)"
+            )
 
     def _connect_pinned(self, timeout: float) -> bool:
         """The §4.3 sequence for an entry that pins ``hardware_id:``; ``True`` or a typed raise, never ``False``.
@@ -807,8 +860,8 @@ class ReachyMiniController(RobotController):
         era = self._sdk_era_refusal()
         if era is not None:
             raise DeviceConfigRefused(era)
-        target, local_link, dial_mode = self._pinned_link(pin, timeout)
-        outcome = self._pinned_probe(pin, target, local_link=local_link, timeout=timeout)
+        dial, local_link, dial_mode = self._pinned_link(pin, timeout)
+        outcome = self._pinned_probe(pin, dial, local_link=local_link, timeout=timeout)
         proxy = reachy_identity.proxy_refusal(str(outcome.address))
         if proxy is not None:
             raise proxy
@@ -837,18 +890,21 @@ class ReachyMiniController(RobotController):
         self._media_released_by_connect = self._connect_released_media(outcome.media_released)
         self._verify_session(pin, outcome, snapshot=snapshot, timeout=timeout, local_link=local_link)  # step 3
         self._verified_identity = pin
+        self._refuse_lost_streams(media)  # D19: before the latch clears, so nothing moves on a blind reconnect
         self._assert_auto_yaw_off()
         self._probe_state_shape()
         self._clear_latch_after_connect()
         self._finish_connect(media)
 
-    def _pinned_link(self, pin: DevicePin, timeout: float) -> tuple[str, bool, str]:
+    def _pinned_link(self, pin: DevicePin, timeout: float) -> tuple[reachy_probe.DialTarget, bool, str]:
         """``(probe target, local link, SDK connection_mode)`` for a pinned entry; starts the SSH tunnel if it has one.
 
         A tunnel entry and an UNPROVEN ``localhost_only`` entry (a manual SSH tunnel) dial ``127.0.0.1`` in
         ``network`` mode; only an entry that passes the onboard proof (:func:`~maxim.hardware.reachy.identity.
         onboard_proven`) dials ``localhost_only`` and may use LOCAL media (§4.3 step 1, G2). A networked entry
-        dials the probe's verified IPv4 literal in ``network`` mode; ``auto`` is forced to ``network``.
+        dials the probe's verified IPv4 literal in ``network`` mode; ``auto`` is forced to ``network``. Its address
+        is ``host:``, else ``hostname:`` (``probe.dial_target``); with neither the connect is refused, since the daemon
+        name never chooses where a pinned robot is looked for (§4.2; #1806 PR 1c).
         """
         if self._tunnel:
             if not self._host:
@@ -857,7 +913,7 @@ class ReachyMiniController(RobotController):
                 raise DeviceConfigRefused(_TUNNEL_PORT_TAKEN)
             if not self._start_ssh_tunnel(timeout=min(timeout, 10.0)):
                 raise DeviceUnreachable(f"the SSH tunnel to {self._host} did not open localhost:8000")
-            return reachy_identity.LOOPBACK, True, "network"
+            return reachy_probe.DialTarget(reachy_identity.LOOPBACK, False), True, "network"
         if self._connection_mode == "localhost_only":
             self._proven_onboard = reachy_identity.onboard_proven(pin)
             if not self._proven_onboard and self._media_backend in _LOCAL_MEDIA:
@@ -866,20 +922,26 @@ class ReachyMiniController(RobotController):
                     f"the robot pinned {pin} (its local hardware_id differs): a localhost_only entry without that "
                     "proof is a tunnel. Use media_backend: default or no_media"
                 )
-            return reachy_identity.LOOPBACK, True, ("localhost_only" if self._proven_onboard else "network")
-        target = self._host or self._robot_name.replace("_", "-") + ".local"
-        return target, False, "network"
+            loopback = reachy_probe.DialTarget(reachy_identity.LOOPBACK, False)
+            return loopback, True, ("localhost_only" if self._proven_onboard else "network")
+        dial = reachy_probe.dial_target(host=self._host, hostname=self._hostname, daemon_name=None, pinned=True)
+        if dial is None:
+            raise DeviceConfigRefused(
+                f"pinned robot {self._robot_id!r} has no address: add host: <robot-ip> (or hostname:) to its "
+                "robots.yaml entry. A pinned entry is never looked for at a <name>.local derived from its daemon name."
+            )
+        return dial, False, "network"
 
     def _pinned_probe(
-        self, pin: DevicePin, target: str, *, local_link: bool, timeout: float
+        self, pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, timeout: float
     ) -> reachy_probe.ProbeOutcome:
-        """§4.3 step 1: the REST pre-filter at ``target``, before any ``ReachyMini(``. Raises; nothing is touched.
+        """§4.3 step 1: the REST pre-filter at ``dial``, before any ``ReachyMini(``. Raises; nothing is touched.
 
-        The probe resolves ``target`` once to an IPv4 literal, and ``identity.pinned_refusal`` (transport, identity,
+        The probe resolves the target once to an IPv4 literal, and ``identity.pinned_refusal`` (transport, identity,
         dial hygiene; the reading doctor shares) must return ``None``.
         """
         outcome = reachy_probe.probe_daemon(
-            target, deadline_s=min(timeout, 5.0), explicit_host=bool(self._host) and not local_link
+            dial.target, deadline_s=min(timeout, 5.0), explicit_host=dial.explicit_host and not local_link
         )
         refused = reachy_identity.pinned_refusal(outcome, pin, local_link=local_link, robot_id=self._robot_id)
         if refused is not None:
@@ -948,8 +1010,8 @@ class ReachyMiniController(RobotController):
         """``no_media`` for this connect, with the E5 WARNING; ``DeviceMediaUnavailable`` on a reconnect (D16)."""
         if self._media_required_on_reconnect:
             raise DeviceMediaUnavailable(
-                f"pinned robot {self._robot_id!r}: the reconnect would lose the camera ({reason}); the run stops "
-                "rather than continue without it (D16)"
+                f"pinned robot {self._robot_id!r}: the reconnect would lose its media, the camera or microphone the run "
+                f"had ({reason}); the run stops rather than continue without it (D16)"
             )
         logger.warning(
             "Pinned robot %s: media_backend %r forced to no_media for this connect (%s). no_media releases the "
@@ -1095,11 +1157,11 @@ class ReachyMiniController(RobotController):
         network failure at ``wlan_ip``, retried; D16′). A deliberate ``connect()`` after ``disconnect()`` is a new
         connection and is not held to it.
         """
-        self._media_required_on_reconnect = self._connected_with_media
+        self._streams_required_on_reconnect = self._connected_streams  # D16 and D19 both read it
         try:
             return super().reconnect(timeout=timeout, max_attempts=max_attempts)
         finally:
-            self._media_required_on_reconnect = False
+            self._streams_required_on_reconnect = (False, False)
 
     def stop_motion(self) -> None:
         """Latch and end any move at its next chunk, without disconnecting (#1499).
