@@ -197,6 +197,9 @@ class MinecraftAut:
     # Declared for the type checker: ``_run_minecraft_loop`` (#1264 ``state_home``) and the workspace/EC readers use it.
     persistence_dir: str
     agent_id: str  # #1227: the loop seam's identity= reads it
+    # #1858 R4: the world components the last run's loop lacked (``run_loop_stack`` writes them to the run state before
+    # the loop starts; ``run_minecraft_aut`` copies them here). None: unknown (no run, or it died before the write).
+    loop_components_absent: list[str] | None = None
 
     def __init__(self, **parts: Any) -> None:
         self.__dict__.update(parts)
@@ -397,8 +400,9 @@ def _run_minecraft_loop(
         hippocampus=aut.bio.hippocampus,
         memory_hub=aut.bio.memory_hub,
         pain_bus=aut.bio.pain_bus,
-        # Stated, not changed (owner Q1, 2026-11-27): the bio stack builds a default network, an enrichment
-        # pipeline and a thought gate that this loop has never been given: #1858.
+        # Stated, not changed (owner Q1, 2026-11-27): the bio stack builds an enrichment pipeline and a thought gate
+        # that this loop has never been given, and no default network (build_minecraft_aut does not ask for one):
+        # #1858 PR B wires them. Each absence is stated in omitted= below.
         bio_enrichment_pipeline=None,
         thought_gate=None,
         default_network=None,
@@ -420,6 +424,14 @@ def _run_minecraft_loop(
         consolidation="full",
         acting_coach=None,
         is_embodied=False,
+        bio=aut.bio,
+        omitted={
+            "bio_enrichment_pipeline": "the bio stack builds it; never handed to this loop: wired in #1858 PR B",
+            "thought_gate": "the bio stack builds it; never handed to this loop: wired in #1858 PR B",
+            "default_network": "build_minecraft_aut builds no default network: wired in #1858 PR B",
+            "imagination_trigger": "no component registry or imagination designer in the harness: #1858",
+        },
+        optional={},
         max_steps=max_steps,
         stop_event=stop_event,
         target_hz=target_hz,
@@ -439,7 +451,7 @@ def run_minecraft_aut(
     from maxim.agents.maxim_agent import MaximAgent
     from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
-    from maxim.runtime.bootstrap import build_decision_engine, build_memory
+    from maxim.runtime.bootstrap import build_decision_engine, build_memory, loop_components_absent
     from maxim.runtime.state import RuntimeState
 
     workspace = Path(aut.persistence_dir) / "workspace"
@@ -467,6 +479,7 @@ def run_minecraft_aut(
             substrate_policy=substrate_policy,
         )
     finally:
+        aut.loop_components_absent = loop_components_absent(state)
         # The bio-stack's OWN session end (cerebellum save + distributor
         # cleanup) — the loop's close covers hub + hippocampus only, and
         # the brief's invariant says save_cerebellum() must run at session
@@ -514,6 +527,8 @@ def smoke_verdict(aut: MinecraftAut, pump: "MinecraftSyncPump | None" = None) ->
         "ec_json_exists": ec_path.exists(),
         "state_age_s": aut.client.state_age_s(),
         "world_feed_writes": pump.writes if pump is not None else None,
+        # #1858 R4: what the loop ran without (None: unknown, the loop never reached its check)
+        "loop_components_absent": aut.loop_components_absent,
     }
 
 

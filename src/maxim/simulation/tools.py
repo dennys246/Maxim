@@ -30,6 +30,19 @@ logger = logging.getLogger(__name__)
 #: The sub-simulation AUT's ``agent_id`` (#1227): bound on its ``sim.sub_aut`` thread, distinct from the parent AUT's.
 SUB_SIM_AUT_AGENT_ID = "sim_sub_aut"
 
+# The sub-AUT's world components, every one never wired (#1858's gate: run_loop_stack(omitted=) names each absence).
+# A throwaway, sandboxed AUT: no bio stack, so no memory, pain, recall, deliberation or reactive behaviour; its
+# executor opts out of bio-learning (docs/plans/archive/executor_bootstrap_unification.md row 6).
+_SUB_AUT_OMITTED = {
+    "hippocampus": "a throwaway sandboxed sub-AUT builds no bio stack (#1840)",
+    "memory_hub": "a throwaway sandboxed sub-AUT builds no bio stack (#1840)",
+    "pain_bus": "a throwaway sandboxed sub-AUT builds no bio stack; its executor opts out of pain (#1840)",
+    "bio_enrichment_pipeline": "a throwaway sandboxed sub-AUT builds no bio stack (#1840)",
+    "thought_gate": "a throwaway sandboxed sub-AUT builds no bio stack (#1840)",
+    "default_network": "a throwaway sandboxed sub-AUT has no reactive behaviours (#1840)",
+    "imagination_trigger": "a throwaway sandboxed sub-AUT has no component registry (#1840)",
+}
+
 # A dispatch the operator's /pause held until the run ended (#1262): nothing reached the agent under test.
 _NOT_SENT_ERROR = "not sent: the run ended while the operator had it paused"
 
@@ -1723,6 +1736,9 @@ class SpawnSubSimulationTool(Tool):
                         consolidation=None,  # the loop's default session-end
                         acting_coach=None,  # the sub-AUT's worker is never embodied or coached
                         is_embodied=False,
+                        bio=None,
+                        omitted=_SUB_AUT_OMITTED,
+                        optional={},
                         max_steps=0,
                         stop_event=self._stop_event,
                         target_hz=2.0,

@@ -124,12 +124,19 @@ def test_api_run_hands_the_loop_the_instances_subsystems_and_the_hub_the_agent_h
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    hub = MagicMock(name="hub")
+    pain = MagicMock(name="pain")
     inst = SimpleNamespace(
-        hippocampus=MagicMock(name="hippocampus"),
-        memory_hub=MagicMock(name="hub"),
-        pain_bus=MagicMock(name="pain"),
+        hippocampus=hub.hippocampus,
+        memory_hub=hub,
+        pain_bus=pain,
         bio_stack=SimpleNamespace(
-            bio_enrichment_pipeline=MagicMock(name="enrich"), thought_gate=MagicMock(name="gate")
+            hippocampus=hub.hippocampus,
+            memory_hub=hub,
+            pain_bus=pain,
+            bio_enrichment_pipeline=MagicMock(name="enrich"),
+            thought_gate=MagicMock(name="gate"),
+            default_network=None,
         ),
         shutdown=lambda: None,
     )
@@ -179,14 +186,46 @@ def _worker(*, coach: Any = None, embodied: bool = False) -> Any:
     return w
 
 
-def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: Any = None, agent: Any = None) -> int:
+class _State:
+    """The run state ``run_loop_stack`` records its absent world components in (#1858 R4); compares equal to the
+    string the pre-#1858 fixture passed, so the value pins below stay as they were."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+
+    def __eq__(self, other: object) -> bool:
+        return other == "state" or other is self
+
+    __hash__ = object.__hash__
+
+
+def _cli_hub() -> Any:
+    hub = MagicMock(name="hub")
+    hub.hippocampus = "hippo"
+    return hub
+
+
+def _cli_bio(hub: Any) -> Any:
+    """The CLI's BioStack (``with_bio_stack=True`` always builds one): the helper reads the deliberation pair from it."""
+    return SimpleNamespace(
+        hippocampus="hippo",
+        memory_hub=hub,
+        pain_bus="pain",
+        bio_enrichment_pipeline="enrich",
+        thought_gate="gate",
+        default_network=None,
+    )
+
+
+def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: Any = _MISSING, agent: Any = None) -> int:
     from maxim import cli
 
+    hub = _cli_hub() if hub is _MISSING else hub
     return cli._run_cli_agentic_loop(
         args,
         agent=agent if agent is not None else _Agent(hub),
         environment="env",
-        state="state",
+        state=_State(),
         memory="memory",
         decision_engine="de",
         executor="executor",
@@ -196,8 +235,7 @@ def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: An
         memory_hub=hub,
         pain_bus="pain",
         nac="nac",
-        bio_enrichment_pipeline="enrich",
-        thought_gate="gate",
+        bio=_cli_bio(hub),
         evaluators=["ev"],
         max_steps=7,
         run_id="run-1",
@@ -209,7 +247,7 @@ def test_cli_states_its_old_arguments_and_nothing_else(monkeypatch: pytest.Monke
     calls, loop = _recorder()
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
     worker = _worker()
-    hub = MagicMock(name="hub")
+    hub = _cli_hub()
     rc = _cli_call(SimpleNamespace(), llm_worker=worker, hub=hub)
     assert rc == 0
     [merged] = calls
@@ -275,7 +313,7 @@ def test_cli_hub_mismatch_is_refused_before_the_loop(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
     worker = _worker()
     with pytest.raises(ValueError, match="memory hub"):
-        _cli_call(SimpleNamespace(), llm_worker=worker, hub=MagicMock(name="hub"), agent=_Agent(None))
+        _cli_call(SimpleNamespace(), llm_worker=worker, hub=_cli_hub(), agent=_Agent(None))
     assert calls == []
     worker.stop.assert_called_once_with()  # the finally still stops the worker
 
@@ -317,19 +355,30 @@ def test_cli_sim_run_wires_the_scenario_reuses_the_pain_bus_and_returns_the_verd
     assert merged["state_home"] == "/tmp/sbx"
     assert merged["pain_bus"] == "pain" and args._sim_pain_bus == "pain"  # the bio-stack's bus, reused (F2)
     assert args._sim_hippo == "hippo"
-    assert reports == [{"src": "SRC", "sink": "SINK", "nac": "nac", "memory_hub": None, "executor": "executor"}]
+    [report] = reports
+    assert report == {
+        "src": "SRC",
+        "sink": "SINK",
+        "nac": "nac",
+        "memory_hub": report["memory_hub"],
+        "executor": "executor",
+    }
+    assert report["memory_hub"] is merged["memory_hub"]
     assert order == ["log", "cleanup"]
     worker.stop.assert_called_once_with()
 
 
-def test_cli_sim_pain_bus_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``getattr(args, "_sim_pain_bus", None) or pain_bus``: a bus set on args before the call is the one the loop
-    gets (the reuse step only runs with a sim source)."""
+def test_cli_sim_pain_bus_override_that_is_not_the_stacks_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``getattr(args, "_sim_pain_bus", None) or pain_bus``: only ``_reuse_bio_pain_bus_for_sim`` sets it, to the
+    stack's own bus. A different bus on args would hand the loop a bus the stack's learners never subscribed to, so
+    since #1858 ``run_loop_stack`` refuses it (R1) before the loop; the worker is still stopped."""
     calls, loop = _recorder()
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
-    _cli_call(SimpleNamespace(_sim_pain_bus="override"), llm_worker=_worker())
-    [merged] = calls
-    assert merged["pain_bus"] == "override"
+    worker = _worker()
+    with pytest.raises(ValueError, match="pain_bus= is not the bio stack's own"):
+        _cli_call(SimpleNamespace(_sim_pain_bus="override"), llm_worker=worker)
+    assert calls == []
+    worker.stop.assert_called_once_with()
 
 
 def test_main_impl_hands_the_helper_its_own_components() -> None:
@@ -365,8 +414,7 @@ def test_main_impl_hands_the_helper_its_own_components() -> None:
         "memory_hub": "_cli_memory_hub",
         "pain_bus": "_cli_pain_bus",
         "nac": "_cli_nac",
-        "bio_enrichment_pipeline": "_cli_bio_enrichment",
-        "thought_gate": "_cli_thought_gate",
+        "bio": "_cli_bio",
         "evaluators": "evaluators",
         "max_steps": "epochs_value",
         "run_id": "run_id",

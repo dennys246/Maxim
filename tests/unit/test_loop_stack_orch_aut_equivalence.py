@@ -136,6 +136,45 @@ def test_the_orchestrator_aut_states_its_old_arguments_and_nothing_else(
     assert merged["consolidation"] == ("full" if persistent else None)
     assert merged["aut_mode"] in ("llm-primary", "substrate-primary")
     assert merged["substrate_action_gate"] is None  # llm-primary in every arm here
+    # #1858 R4: the trigger (no entity, no component registry) is the one optional component absent outside the
+    # imagination arm; the DN built in every arm
+    absent = merged["state"].data["maxim_runtime"]["loop_components_absent"]
+    assert absent == ([] if embodied else ["imagination_trigger"])
+
+
+def _wired_aut(**over: Any) -> dict[str, Any]:
+    """``_run_sim_aut``'s stack keywords on a fake but CONSISTENT stack (#1858: run_loop_stack checks each component is
+    the stack's own), with every non-stack keyword None. The default network and the trigger arrive None, as on a
+    sim whose DN build failed and that has no entity: both are stated ``optional``."""
+    from types import SimpleNamespace
+
+    hub = SimpleNamespace(hippocampus=object())
+    bio = SimpleNamespace(
+        hippocampus=hub.hippocampus,
+        memory_hub=hub,
+        pain_bus=object(),
+        bio_enrichment_pipeline=object(),
+        thought_gate=object(),
+        default_network=None,
+    )
+    kw: dict[str, Any] = dict.fromkeys(
+        (
+            "aut_env aut_memory aut_decision_engine aut_executor aut_autonomy aut_default_network "
+            "aut_imagination_trigger aut_substrate_telemetry persistent_agent"
+        ).split()
+    )
+    kw.update(
+        aut_agent=SimpleNamespace(memory_hub=hub),
+        aut_state=SimpleNamespace(data={}),
+        aut_memory_hub=hub,
+        aut_hippocampus=hub.hippocampus,
+        aut_pain_bus=bio.pain_bus,
+        aut_bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
+        _aut_thought_gate=bio.thought_gate,
+        _aut_bio_stack=bio,
+    )
+    kw.update(over)
+    return kw
 
 
 def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,7 +195,6 @@ def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPat
         agent_loop, "run_agentic_loop", lambda *a, **kw: (calls.append(kw), bound.append(current_context()))
     )
     monkeypatch.setattr(orch, "_aut_percept_source_for", lambda bridge, agent_id: None)
-    hub = object()
     bridge = SimpleNamespace(
         finish_context={},
         finish=lambda: None,
@@ -166,18 +204,12 @@ def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPat
         substrate_action_allowed=None,
     )
     errors: list[Exception] = []
-    none = dict.fromkeys(
-        (
-            "aut_env aut_state aut_memory aut_decision_engine aut_executor aut_autonomy aut_default_network "
-            "aut_hippocampus aut_pain_bus aut_imagination_trigger aut_bio_enrichment_pipeline _aut_thought_gate "
-            "aut_substrate_telemetry persistent_agent"
-        ).split()
-    )
+    states: list[Any] = []
     for entity_ref in (None, "bodies/base_humanoid"):
+        wired = _wired_aut()
+        states.append(wired["aut_state"])
         orch._run_sim_aut(
             aut_error=errors,
-            aut_agent=SimpleNamespace(memory_hub=hub),
-            aut_memory_hub=hub,
             aut_llm_worker=None,
             aut_mode="llm-primary",
             bridge=bridge,
@@ -186,9 +218,13 @@ def test_an_aut_with_no_llm_still_reaches_its_loop(monkeypatch: pytest.MonkeyPat
             session_id="s",
             _aut_agent_id="sim_aut",
             entity_ref=entity_ref,
-            **none,
+            **wired,
         )
     assert not errors, errors
+    # #1858 R4: the DN and trigger the sim states optional arrived None, recorded in the AUT's state
+    assert [st.data["maxim_runtime"]["loop_components_absent"] for st in states] == [
+        ["default_network", "imagination_trigger"]
+    ] * 2
     assert bridge.finish_context.get("status") is None
     assert [c["llm_worker"] for c in calls] == [None, None]
     # #1227: run_loop_stack(identity=_aut_agent_id) binds the stamped AUT id and keeps the thread's session.
@@ -231,7 +267,6 @@ def test_a_loop_that_raises_ends_the_run_aut_died(
     failure in either of those two steps is logged and the rest still runs."""
     import logging
     import threading
-    from types import SimpleNamespace
 
     from maxim.runtime import agent_loop
     from maxim.simulation import orchestrator as orch
@@ -243,29 +278,20 @@ def test_a_loop_that_raises_ends_the_run_aut_died(
 
     monkeypatch.setattr(agent_loop, "run_agentic_loop", _raise)
     monkeypatch.setattr(orch, "_aut_percept_source_for", lambda bridge, agent_id: None)
-    hub = object()
     bridge = _dead_aut_bridge(update_raises=update_raises, finish_raises=finish_raises)
     stop_event = threading.Event()
     errors: list[Exception] = []
-    none = dict.fromkeys(
-        (
-            "aut_env aut_state aut_memory aut_decision_engine aut_executor aut_autonomy aut_default_network "
-            "aut_hippocampus aut_pain_bus aut_imagination_trigger aut_bio_enrichment_pipeline _aut_thought_gate "
-            "aut_substrate_telemetry persistent_agent aut_llm_worker entity_ref"
-        ).split()
-    )
+    wired = _wired_aut(aut_llm_worker=None, entity_ref=None)
     with caplog.at_level(logging.DEBUG, logger=orch.logger.name):
         orch._run_sim_aut(
             aut_error=errors,
-            aut_agent=SimpleNamespace(memory_hub=hub),
-            aut_memory_hub=hub,
             aut_mode="llm-primary",
             bridge=bridge,
             stop_event=stop_event,
             sim_tmpdir="/nonexistent",
             session_id="s",
             _aut_agent_id="sim_aut",
-            **none,
+            **wired,
         )
     assert errors == [boom]
     assert bridge.finished == [True] and stop_event.is_set()
@@ -278,3 +304,23 @@ def test_a_loop_that_raises_ends_the_run_aut_died(
         ctx = bridge.finish_context
         assert ctx["status"] == "aut_died" and ctx["initiated_by"] == "aut_worker"
         assert ctx["reason"] == "ValueError: loop boom"
+
+
+def test_a_dn_build_failure_warns_at_the_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1858 R4: the loop states the AUT's DN ``optional`` and records its absence without warning, so the build
+    failure itself WARNS (it was a DEBUG line, invisible in a normal run)."""
+    import logging
+
+    from maxim.runtime import bootstrap
+    from maxim.simulation import orchestrator as orch
+
+    def _boom(**_kw: Any) -> None:
+        raise RuntimeError("dn exploded")
+
+    monkeypatch.setattr(bootstrap, "build_default_network", _boom)
+    with caplog.at_level(logging.WARNING, logger=orch.logger.name):
+        assert orch._build_aut_default_network(aut_nac=None, aut_pain_bus=None) is None
+    [rec] = [r for r in caplog.records if "AUT DefaultNetwork creation failed" in r.getMessage()]
+    assert rec.levelno == logging.WARNING and "dn exploded" in rec.getMessage()
