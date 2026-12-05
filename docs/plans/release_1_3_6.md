@@ -1,7 +1,7 @@
 # 1.3.6: the owed fixes, the last T1-2 clause, and the lines that carry
 
 **Status:** proposed 2026-12-05, the day 1.3.5 shipped, by the 1.3.6 merge-train session. The owner answered Q1 and
-Q6 the same day (relayed by the line 5 session); the rest are listed together under §Owner decisions owed. Numbers were read on `origin/main`
+Q6 the same day (relayed by the line 5 session; Q6 re-decided the same day), and Q5 and Q7 directly; the rest are listed together under §Owner decisions owed. Numbers were read on `origin/main`
 bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later.
 
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
@@ -96,8 +96,8 @@ Sessions are the ones running on 2026-12-05; the kickoff prompts are in the owne
   `credential` suffixes; `repr=False` on `LLMConfig.api_key`/`providers` and `PeerConfig.api_key`.
 - **#1908** (docs): the two OpenAI-SDK transports #1902's cancel stream does not cover.
 - **The #1902 deadline backend** for the strict "any" `_proxyless_client` and `_proxy_mounts` transports.
-- **#1913** (`OPENAI_BASE_URL` used unvalidated): option (b), an explicit `base_url`, as relayed by the line 1 session
-  on 2026-12-05. The issue does not record the decision yet.
+- **#1913** (`OPENAI_BASE_URL` used unvalidated): option (b), an explicit `base_url` (owner decision
+  2026-12-05, Q5).
 - **The peer.yml-export warning:** an approach note first, because `_leader_auth` reads the env var.
 
 ### Line 2: the device registry (#1806)
@@ -172,8 +172,8 @@ says: 1.3.6 ships T1-2 STALE under the last per-patch clause.
 ## Release notes: name every new warning (Overdrive's ask)
 
 A fix that ships as a `DeprecationWarning` (or any new warning) is a break for a downstream that runs with warnings as
-errors: its strict xfail goes red instead of XPASS, and its suite fails on an import or call that worked before. For
-1.3.6 and after:
+errors: its strict xfail goes red instead of XPASS, and its suite fails on an import or call that worked before.
+The owner adopted this rule and backlog row M104 on 2026-12-05 (Q7). For 1.3.6 and after:
 
 - A `src/` change that adds a warning (`warnings.warn`, a new `DeprecationWarning`, `FutureWarning` or
   `UserWarning` category at a public surface) carries a `changelog.d/<slug>.deprecated.md` fragment, or a
@@ -207,10 +207,10 @@ names it.
 - **Q2. Owners for the four unowned exception rows:** #1867 (and its option), #1342, #1632, #1729.
 - **Q3. security-1806:** does the row close when 1d and 2 merge, or only when PR 3 does?
 - **Q4. The reachy-mini extra:** pin `[reachy]` to the daemon's minor version, or relax the identity check.
-- **Q5. #1913:** confirm option (b) on the issue.
+- **Q5. #1913. Answered 2026-12-05:** option (b), an explicit `base_url`.
 - **Q6. #1762 decision 14. Answered 2026-12-05:** (a), keep `http.server` with a bounded RFC 9112 parsing
   checklist as a test table (re-decided the same day; h11 was dropped, line 5 above).
-- **Q7. M104:** adopt the warning rule above for the release notes and the backlog row.
+- **Q7. M104. Answered 2026-12-05:** adopted, the warning rule for the release notes and the backlog row.
 - Also owed outside this repo: O141 (Overdrive OD-I1) and the pulse v0.4.5 tag.
 
 ## Housekeeping with the release
