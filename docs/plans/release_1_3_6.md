@@ -124,8 +124,14 @@ signed merge and prepr PASS before its push. PR 5 waits for #1200. Does not gate
 
 - T1-2's evidence path (exit item 4), and the `release-1.3.6-T1-2` clause (exit item 3).
 - #1609 with its probe tolerance; #1753 from #1886; #1811's approach note and wiring (exception rows).
-- #1762, the proxy admission note (draft #1911): docs only, so it goes ready. PR 1 parses with h11 (decision 14,
-  owner 2026-12-05).
+- #1762, the proxy admission note (draft #1911): docs only, so it goes ready after its v10 fold. Owner decisions
+  2026-12-05:
+  - decision 14 is (a): keep `http.server` and the 1.3.5 rules, plus a bounded RFC 9112 request-parsing checklist as
+    a test table. An h11 option was first chosen and then dropped: h11 0.16, tested, accepts absolute-form targets,
+    chunked transfer-encoding and TE+CL together, so the option's description was false;
+  - decision 6: `max_concurrent: 0` is refused loudly (a format bump, for 0 only), and `max_inflight` is the cap key;
+  - PR 1's connection cap, read timeout and n_ctx bound stay under 12(a): a local full suite, and no early public
+    draft.
 - #1781 (decided) and the filed #1879 and #1880.
 - After #1901 merges: re-measure streaming time to first token through the tunnel. Earlier proxied numbers came in
   16 KB bursts and are not comparable.
@@ -195,12 +201,15 @@ names it.
 
 - **Q1. T1-2 at 1.3.6. Answered 2026-12-05 ("record as written"):** 1.3.6 takes `release-1.3.6-T1-2`, the last
   clause the 2026-10-18 amendment allows. Line 5 writes T1-2's evidence plan to B4 (B2, B3, B4, stamped under M1),
-  so neither a 1.3.7 nor 1.4.0 has an exception route. No T1-2 rig run is planned before 1.3.6.
+  so neither a 1.3.7 nor 1.4.0 has an exception route. No T1-2 rig run is planned before 1.3.6. B4's outcomes are
+  declared strict in advance: NOT_ISOLATED drops the claim; NO_HEADROOM or INCOMPLETE means 1.4.0 waits for a
+  re-run. The path goes in [baseline_floors.md](baseline_floors.md) §Stages (line 5's PR).
 - **Q2. Owners for the four unowned exception rows:** #1867 (and its option), #1342, #1632, #1729.
 - **Q3. security-1806:** does the row close when 1d and 2 merge, or only when PR 3 does?
 - **Q4. The reachy-mini extra:** pin `[reachy]` to the daemon's minor version, or relax the identity check.
 - **Q5. #1913:** confirm option (b) on the issue.
-- **Q6. #1762 decision 14. Answered 2026-12-05:** parse with h11.
+- **Q6. #1762 decision 14. Answered 2026-12-05:** (a), keep `http.server` with a bounded RFC 9112 parsing
+  checklist as a test table (re-decided the same day; h11 was dropped, line 5 above).
 - **Q7. M104:** adopt the warning rule above for the release notes and the backlog row.
 - Also owed outside this repo: O141 (Overdrive OD-I1) and the pulse v0.4.5 tag.
 
