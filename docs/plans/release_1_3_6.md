@@ -1,7 +1,7 @@
 # 1.3.6: the owed fixes, the last T1-2 clause, and the lines that carry
 
-**Status:** proposed 2026-12-05, the day 1.3.5 shipped, by the 1.3.6 merge-train session. No owner decision in this
-plan is taken yet; the open ones are listed together under §Owner decisions owed. Numbers were read on `origin/main`
+**Status:** proposed 2026-12-05, the day 1.3.5 shipped, by the 1.3.6 merge-train session. The owner answered Q1 and
+Q6 the same day (relayed by the line 5 session); the rest are listed together under §Owner decisions owed. Numbers were read on `origin/main`
 bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later.
 
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
@@ -124,13 +124,16 @@ signed merge and prepr PASS before its push. PR 5 waits for #1200. Does not gate
 
 - T1-2's evidence path (exit item 4), and the `release-1.3.6-T1-2` clause (exit item 3).
 - #1609 with its probe tolerance; #1753 from #1886; #1811's approach note and wiring (exception rows).
-- #1762, the proxy admission note (draft #1911): docs only, so it goes ready; PR 1 waits for decision 14.
+- #1762, the proxy admission note (draft #1911): docs only, so it goes ready. PR 1 parses with h11 (decision 14,
+  owner 2026-12-05).
 - #1781 (decided) and the filed #1879 and #1880.
 - After #1901 merges: re-measure streaming time to first token through the tunnel. Earlier proxied numbers came in
   16 KB bursts and are not comparable.
 - After #1904 merges and deploys: the operator runs `maxim peer update && maxim peer restart` on the leader and
   confirms the tunnel auto-spawn starts the tunnel.
-- B0b and the T1-16 63d re-run have no owner; nothing runs on the rig without the owner.
+- B0b and the T1-16 63d re-run belong to this line (owner, 2026-12-05): B0b is built now, and 63d runs in a rig window
+  the owner grants soon after B0b merges. Nothing runs on the rig without the owner.
+- The leader's untracked 63c data: this line writes a verify-then-remove command, and the owner runs it on the leader.
 
 ### Line 6: Maxim-web
 
@@ -190,13 +193,14 @@ names it.
 
 ## Owner decisions owed (asked together)
 
-- **Q1. T1-2 at 1.3.6.** Take `release-1.3.6-T1-2`, the last clause the 2026-10-18 amendment allows (recommended;
-  the alternative, no clause, needs B4's re-fire before 1.3.6, which waits on B2 and B3).
+- **Q1. T1-2 at 1.3.6. Answered 2026-12-05 ("record as written"):** 1.3.6 takes `release-1.3.6-T1-2`, the last
+  clause the 2026-10-18 amendment allows. Line 5 writes T1-2's evidence plan to B4 (B2, B3, B4, stamped under M1),
+  so neither a 1.3.7 nor 1.4.0 has an exception route. No T1-2 rig run is planned before 1.3.6.
 - **Q2. Owners for the four unowned exception rows:** #1867 (and its option), #1342, #1632, #1729.
 - **Q3. security-1806:** does the row close when 1d and 2 merge, or only when PR 3 does?
 - **Q4. The reachy-mini extra:** pin `[reachy]` to the daemon's minor version, or relax the identity check.
 - **Q5. #1913:** confirm option (b) on the issue.
-- **Q6. #1762 decision 14:** keep hardening `http.server`, parse with h11, or move to uvicorn/ASGI.
+- **Q6. #1762 decision 14. Answered 2026-12-05:** parse with h11.
 - **Q7. M104:** adopt the warning rule above for the release notes and the backlog row.
 - Also owed outside this repo: O141 (Overdrive OD-I1) and the pulse v0.4.5 tag.
 
