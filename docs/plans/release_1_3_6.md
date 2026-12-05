@@ -98,11 +98,13 @@ Sessions are the ones running on 2026-12-05; the kickoff prompts are in the owne
   `key_file_path(CONSOLE_KEY_NAME)`; the `truncate_key` docstring; the projection-derived
   `MAXIM_LANE_<TIER>_REMOTE_API_KEY` marked derived; one `<redacted>` constant; the `_key`, `password` and
   `credential` suffixes; `repr=False` on `LLMConfig.api_key`/`providers` and `PeerConfig.api_key`.
-- **#1908** (docs): the two OpenAI-SDK transports #1902's cancel stream does not cover.
-- **The #1902 deadline backend** for the strict "any" `_proxyless_client` and `_proxy_mounts` transports.
+- **#1729, the voice-turn gate** (an exception row, Q2): after #1912 and the polish, ahead of the items below,
+  which do not gate the cut.
 - **#1913** (`OPENAI_BASE_URL` used unvalidated): option (b), an explicit `base_url` (owner decision
-  2026-12-05, Q5).
-- **The peer.yml-export warning:** an approach note first, because `_leader_auth` reads the env var.
+  2026-12-05, Q5). The owner extended the same fix to `ANTHROPIC_BASE_URL` the same day.
+- **The #1902 deadline backend** for the strict "any" `_proxyless_client` and `_proxy_mounts` transports. #1908's
+  docs fold into this PR and #1908 is closed (owner, 2026-12-05).
+- **The peer.yml-export warning:** its approach note is written; the owner chose option A now and B later.
 
 ### Line 2: the device registry (#1806)
 
@@ -202,7 +204,7 @@ names it.
 
 1. **Behaviour and security fixes first**, ordered by `scripts/pr_overlap.py` and each passing `pr_merge_readiness`.
    PRs that edit the same file merge back to back, so a second rebase is not paid twice.
-2. **Docs PRs** (#1815, #1908, #1911 and this plan) whenever they are green; they touch no `src/`.
+2. **Docs PRs** (#1815, #1911, line 5's T1-2 evidence path and this plan) whenever they are green; they touch no `src/`.
 3. **The stacked lines** (world clock #1872→#1873→#1874; orchestrator #1883→#1885): one at a time, each re-synced
    after the one below it merges.
 4. **Shared pins.** When two PRs change the same `function_length_baseline.json` entry or coverage floor, the one
