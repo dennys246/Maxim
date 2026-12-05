@@ -7,6 +7,11 @@ post-publication is then a 3-line change to ``Perception.to_dict()`` and
 
 Current status: Type-only. No integration with Perception yet (that ships
 when the Embodiment Hardware Adapter or SEM location sensing is wired).
+
+Dormant since 2026-12-05: no module imports it (found when the orphan-module lint moved to dotted paths, #1856).
+Resurrection trigger: the landmark-anchored symbolic location of the 1.2 spatial scoping (D45), which names this type
+as its carrier. No new features build on it until that consumer lands; it is listed in
+``scripts/lint_orphan_modules.py``'s ``_DORMANT``.
 """
 
 from __future__ import annotations
