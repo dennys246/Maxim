@@ -18,6 +18,10 @@ citing it later.
 >   fixes #1225, #1227 and #1228, plus #1680 and #1710; #1806 PR 0, 1a, 1b, 1b-ii and 1c (#1889, merged
 >   2026-12-04); and #1902's stop fix (#1905, merged 2026-12-04: maxim-pulse's release needs it; owner decision
 >   after two independent reviews).
+>   Four private security fixes (GHSA-vqv5-8452-qvm5, GHSA-6q46-55c7-j3qr, GHSA-rjg9-f5r9-7x7p, GHSA-rm3x-grr2-hfff),
+>   each reviewed and locally full-suited in private, merged together as #1909 (owner decision 2026-12-04: one public
+>   PR, because advisory forks run no CI); GHSA-rm3x was added to 1.3.5 on 2026-12-04 (owner). #1909 also excludes
+>   `opentelemetry-api` 1.46.0 (an upstream break of FastAPI 0.165, fixed by 1.46.1 the same day).
 >
 > **Not in it:** line 3 (the Overdrive bridge) and line 4's orchestrator slices, which do not gate; #1753, #1729,
 > #1734, #1733 and item 10c from line 1; #1305 from line 2; line 6 items 2 (D20), 3, 4, 5, 8 and 9; line 5's #1802,

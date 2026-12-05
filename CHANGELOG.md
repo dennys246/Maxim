@@ -29,7 +29,11 @@ The gates release: plan approval, the framing of untrusted text and an offline m
 fewer private words reach the logs and the cloud, and every LLM call is now attributed to the agent and role that made
 it, or recorded as `unattributed` when none is bound. It carries no new behavioural claim. Breaking in three places,
 each marked below with its migration, and more changes break some callers (the last bullet before the sections).
-- **Read the Security section first** (#1185, #1519, #1685, #1751, #1752, #1775, #1801, #1806 PR 0).
+- **Read the Security section first** (#1185, #1519, #1685, #1751, #1752, #1775, #1801, #1806 PR 0). It includes
+  four advisories: [GHSA-vqv5-8452-qvm5](https://github.com/dennys246/Maxim/security/advisories/GHSA-vqv5-8452-qvm5) (strict redaction and the current percept), [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr) (the
+  leader proxy's request target), [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p) (a provider's endpoint and key are its own) and
+  [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff) (lane API keys and the console token in logs). **Rotate your leader key** if a peer ran
+  1.3.4 or earlier with a remote lane, and the console token if `maxim serve` ran with its output going to a log.
 - **Breaking:** `AgentConfig(with_bio_stack=True)` refuses `remembers=False` or `learns=False` (#1225); LLM-calling
   components need `role=`, and `run_loop_stack` needs `identity=` (#1227); `MaximAgent(shared_router=)` and
   `ExecAgent(shared_router=)` are required, and `None` now means no LLM (#1228).
@@ -350,7 +354,8 @@ each marked below with its migration, and more changes break some callers (the l
 - Cloud redaction no longer rewrites a frame marker. A tool output whose last line ended with a secret key (`token:`, `API_KEY=`) lost its frame's real closer to `[REDACTED_SECRET]`, so the cloud model read the rest of the prompt as framed data; and the frame rule's literal closer was redacted as a path, so every framed cloud dispatch stated a rule naming a marker no frame carries and reported `file_paths` redacted. A secret on the line after its key is still redacted.
 
 <!-- changelog.d/blocked-base-url-fails-closed.security.md -->
-- An OpenAI-protocol provider now sends its prompts only to the endpoint its own configuration names, with its own key.
+- An OpenAI-protocol provider now sends its prompts only to the endpoint its own configuration names, with its own key
+  ([GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p)).
   - A configured `base_url` that the endpoint check blocks (for example a loopback server without `allow_local_endpoints`) now builds no client, whatever the provider is called. Only providers keyed `openai_compatible` or `openai_compat` used to refuse; any other provider of an OpenAI type built a client with no base URL, and the OpenAI SDK fell back to `OPENAI_BASE_URL` or api.openai.com with the provider's configured API key.
   - A provider the router dispatches as `openai_compatible` (by its `type`, its `backend`, or the profile's backend, in any spelling) with no base URL is refused the same way.
   - An explicit provider entry no longer inherits the active profile's top-level `base_url`, `api_key_env` or `api_key`. An entry with none of its own used to take the profile's, so, for example, a separate `openai` entry beside a DeepSeek profile sent its prompts to DeepSeek. The Anthropic backend follows the same rule for its key, so a Claude fallback behind a DeepSeek primary no longer sends the DeepSeek key to Anthropic. The profile's own provider keeps its endpoint and key. A separate llm.json provider entry that relied on inheriting the profile's key (including a cloud placement's resolved `api_key_ref`) now needs its own `api_key_env` or `api_key`; without one it is refused with a missing-key warning.
@@ -358,7 +363,7 @@ each marked below with its migration, and more changes break some callers (the l
   - With no base URL configured, a provider of type `openai` still uses the SDK's default, which honours `OPENAI_BASE_URL` from the environment.
 
 <!-- changelog.d/lane-key-redaction.security.md -->
-- **A lane API key is no longer written to the log or printed**: `resolve_setting`'s "config
+- **A lane API key is no longer written to the log or printed** ([GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff)): `resolve_setting`'s "config
   override" warning printed a secret setting's value whenever its env layer held the key and config.json held a
   reference. pymaxim creates that shape itself on every host that uses a key reference:
   - the router build reads the key file (or keyring entry) named by `lanes.<tier>.remote_api_key_ref` into
@@ -384,7 +389,7 @@ each marked below with its migration, and more changes break some callers (the l
   where `maxim serve` ran with stdout redirected to a log.
 
 <!-- changelog.d/observation-words-redaction.security.md -->
-- Strict cloud redaction now covers the current percept's words. The latest heard speech (up to 200 characters, a bystander's when no wake word was said) and the typed input were shown in `=== Current Observation ===`, which no redaction rule matched, so under `strict` and `standard` they reached a cloud provider while the same classes were redacted from Recent Speech and the exec prompt's RECENT CLI INPUTS. They now render as their own private sections (`=== What you heard just now ===`, `=== The input you just received ===`); the observation keeps what is seen. An input the loop answers still reaches the model as its request, and a deliberation's cycles 2+ now show cycle 1's input as their request (they submit no triggering input, and used to see their task only through the observation).
+- Strict cloud redaction now covers the current percept's words ([GHSA-vqv5-8452-qvm5](https://github.com/dennys246/Maxim/security/advisories/GHSA-vqv5-8452-qvm5)). The latest heard speech (up to 200 characters, a bystander's when no wake word was said) and the typed input were shown in `=== Current Observation ===`, which no redaction rule matched, so under `strict` and `standard` they reached a cloud provider while the same classes were redacted from Recent Speech and the exec prompt's RECENT CLI INPUTS. They now render as their own private sections (`=== What you heard just now ===`, `=== The input you just received ===`); the observation keeps what is seen. An input the loop answers still reaches the model as its request, and a deliberation's cycles 2+ now show cycle 1's input as their request (they submit no triggering input, and used to see their task only through the observation).
 - The `predict_outcome` tool's result (the agent's learned predictions of what an action leads to) is now classified private, like the other memory tools' results, so `strict` and `standard` redact it from the follow-up prompt instead of sending it to a cloud provider. So is the simulation orchestrator's `inspect_aut` tool, which answers the same queries about the agent under test (its memories, causal links, concepts and predicted outcomes) and was classified internal, so `strict` sent those answers to a cloud narrator; under `strict` and `standard` a cloud narrator now sees none of that tool's answers (its energy, pain and statistics queries included), and its results are no longer written to logs, only their size. The other prompt sections built from the same learned experience (Active Concepts, Semantic Knowledge, Causal Predictions, Learned Associations, Available Motor Programs, and the Acting Coach's Learned Experience and Predicted Outcomes notes) are classified private too. The loop does not fill them today; they stay redacted if a caller fills them.
 
 ### Added
@@ -1117,7 +1122,7 @@ each marked below with its migration, and more changes break some callers (the l
   responses now raises Maxim's typed `HTTPError` subclasses instead of a raw `httpx.HTTPError`.
 
 <!-- changelog.d/leader-proxy-request-target.fixed.md -->
-- Hardened the leader proxy's request parsing and body framing.
+- Hardened the leader proxy's request parsing and body framing ([GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr)).
   - Malformed, encoded or `;` paths, Transfer-Encoding bodies and oversized bodies are now refused.
   - Upstreams receive the normalized path.
   - The proxy's request log and `/v1/debug/last-requests` now record the path without its query string.

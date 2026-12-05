@@ -9,6 +9,21 @@ break on purpose; each is marked in the [CHANGELOG](https://github.com/dennys246
 
 ## Security
 
+**Four security advisories are fixed in 1.3.5.** Upgrade, then read each advisory for what to do:
+
+- [GHSA-vqv5-8452-qvm5](https://github.com/dennys246/Maxim/security/advisories/GHSA-vqv5-8452-qvm5): under `strict` (the default) and `standard` redaction, the current percept's heard speech and typed
+  input, and some learned-experience tool results, still reached a cloud provider.
+- [GHSA-6q46-55c7-j3qr](https://github.com/dennys246/Maxim/security/advisories/GHSA-6q46-55c7-j3qr): the leader proxy's handling of the request target and body framing let a client steer the upstream
+  request.
+- [GHSA-rjg9-f5r9-7x7p](https://github.com/dennys246/Maxim/security/advisories/GHSA-rjg9-f5r9-7x7p): a provider whose configured `base_url` was blocked fell back to the OpenAI default endpoint, and an
+  explicit provider entry could inherit another provider's endpoint or key.
+- [GHSA-rm3x-grr2-hfff](https://github.com/dennys246/Maxim/security/advisories/GHSA-rm3x-grr2-hfff): the leader API key could be written to logs, a doctor row and `maxim config` output, and the console
+  token to a log through the `maxim serve` startup banner.
+
+**Rotate your leader key** (on the leader, then `maxim peer key set` on each peer) if a peer ran 1.3.4 or earlier
+with a remote lane. **Rotate the console token** if `maxim serve` ran with its output going to a log file or a system
+journal. On a Reachy Mini, also clear the robot's journal after upgrading.
+
 Read the Security section of the
 [CHANGELOG](https://github.com/dennys246/Maxim/blob/v1.3.5/CHANGELOG.md) first. In short:
 
@@ -199,6 +214,8 @@ Security:
     instead of a raw `httpx.HTTPError` ([#1902](https://github.com/dennys246/Maxim/issues/1902)).
   - `safe_agent_name` moved to `maxim.runtime.loop_state`, and `bounded_words` and `RECALLED_WORDS_MAX_CHARS` to
     `maxim.utils.prompt_text` ([#1352](https://github.com/dennys246/Maxim/issues/1352)).
+- **If FastAPI requests answer 500 after a fresh install:** `opentelemetry-api` 1.46.0 breaks FastAPI 0.165's
+  telemetry; 1.3.5's extras exclude it. An existing install holding it can run `pip install -U opentelemetry-api`.
 - **Other changes you may notice:**
   - Plan and confirmation prompts take only a whole yes-or-no word (`yes`, `y`, `approve`; `no`, `n`, `reject`,
     `cancel`, `stop`). "ok", "sure" and "go ahead" ask again.
