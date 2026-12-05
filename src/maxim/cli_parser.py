@@ -216,7 +216,8 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs=2,
         default=None,
         metavar=("LANE", "MODEL"),
-        help="Assign a cloud model to a specific lane (e.g., --cloud-lane review claude-haiku).",
+        help="Serve the large lane from a cloud model (e.g., --cloud-lane large claude-haiku). Only 'large' is "
+        "accepted: the medium and small lanes serve no model call, so naming them is refused (#1781).",
     )
     cloud.add_argument(
         "--cloud-budget",

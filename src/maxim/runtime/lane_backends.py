@@ -33,6 +33,7 @@ from maxim.models.language.types import RESOLVED_KEY_MARKER
 logger = logging.getLogger(__name__)
 
 from maxim import _offline
+from maxim.runtime.config_loader import PRIMARY_LANE_TIER, SERVED_LANE_TIERS
 from maxim.runtime.worker_pool import LaneConfig, Origin, ProviderPlacement
 
 # ─── Plan 3 R2.5: backend-class dispatch table ─────────────────────────
@@ -1789,6 +1790,22 @@ def _inject_placement_tail(
     )
 
 
+def _refuse_unserved_cloud_lane_env() -> None:
+    """Raise ``CloudLaneUnserved`` for a set ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` whose tier no consumer resolves (#1781).
+
+    Any ``<TIER>`` outside ``SERVED_LANE_TIERS`` counts (medium, small, or a removed name): none of them is applied to
+    a lane a call uses, so honouring the variable silently would be the bug the flag's refusal closes."""
+    from maxim.exceptions import CloudLaneUnserved
+
+    prefix, suffix = "MAXIM_CLOUD_LANE_", "_MODEL"
+    for name in sorted(os.environ):
+        if not (name.startswith(prefix) and name.endswith(suffix)) or not os.environ[name].strip():
+            continue
+        tier = name[len(prefix) : -len(suffix)].lower()
+        if tier and tier not in SERVED_LANE_TIERS:
+            raise CloudLaneUnserved(tier, source=name)
+
+
 def _apply_cloud_cli_overrides(
     lane_configs: dict[str, Any],
     logger: Any | None,
@@ -1804,7 +1821,11 @@ def _apply_cloud_cli_overrides(
     fields are cleared so the placement is unambiguous. ``MAXIM_CLOUD_LANE_*``
     stays a deprecated-but-working alias through 1.x. The model name is already
     normalized to its canonical cloud-profile key by ``cli_utils``.
+
+    The env alias for a tier outside ``SERVED_LANE_TIERS`` raises ``CloudLaneUnserved`` (#1781): that lane serves no
+    model call, so the cloud model would never be called. ``cli_utils`` refuses the flag itself at parse time.
     """
+    _refuse_unserved_cloud_lane_env()
     out = dict(lane_configs)
     for lane_name, cfg in list(out.items()):
         cloud_model = os.environ.get(f"MAXIM_CLOUD_LANE_{lane_name.upper()}_MODEL", "").strip()
@@ -1897,10 +1918,11 @@ def _ensure_lane_profiles_available(
     interactive: Literal[False] | None = None,
     large_declined_out: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Make sure each local lane's GGUF is on disk; auto-download if missing.
+    """Make sure each served local lane's GGUF is on disk; auto-download if missing.
 
-    For each lane that runs locally (no ``remote_url``, profile is a
-    llama_cpp profile), call :func:`maxim.models.download.ensure_available`.
+    For each lane a consumer resolves (``config_loader.SERVED_LANE_TIERS``, the large lane today, #1781) that runs
+    locally (no ``remote_url``, profile is a llama_cpp profile), call :func:`maxim.models.download.ensure_available`.
+    Every other lane is left as it is: nothing loads its model, so it is never checked, asked about or downloaded.
     On failure, re-walk the tier table with the missing profile filtered
     out so we land on the next-smaller model the user already has, rather
     than failing startup with a cryptic load error.
@@ -1940,7 +1962,8 @@ def _ensure_lane_profiles_available(
     excluded: set[str] = set()
 
     for lane_name, cfg in list(out.items()):
-        if cfg.remote_url:
+        # A lane no consumer builds has nothing to ready (#1781); a remote lane has no file here.
+        if lane_name not in SERVED_LANE_TIERS or cfg.remote_url:
             continue
         # Its own name: ``profile`` is the build's, which the re-walk below is handed (#1396 bullet 2; the loop used
         # to reassign it, so the re-walk was handed the very lane profile just declined).
@@ -2678,8 +2701,8 @@ def _primary_router_and_manager(
 
     _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
 
-    # Primary inference backend: "large" tier.
-    router = manager.get_backend("large")
+    # Primary inference backend: the primary tier, the one lane a consumer resolves (#1781).
+    router = manager.get_backend(PRIMARY_LANE_TIER)
     if router is not None and hasattr(router, "update_provider_n_ctx"):
         register_router(router)
     return router, manager
@@ -2737,7 +2760,7 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
     real request.
 
     Behavior:
-      * Empty remote_url → skip.
+      * Empty remote_url, or a lane no consumer resolves (``SERVED_LANE_TIERS``, #1781) → skip.
       * ``MAXIM_SKIP_REMOTE_PROBE=1`` → skip entirely (CI escape hatch).
       * Cache hit fresher than ``MAXIM_REMOTE_PROBE_CACHE_TTL_S`` (default
         60 s) → use cached outcome.
@@ -2785,7 +2808,7 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
 
     for name, cfg in lane_configs.items():
         url = getattr(cfg, "remote_url", None)
-        if not url:
+        if not url or name not in SERVED_LANE_TIERS:  # an unserved lane's URL is never dialled (#1781)
             continue
 
         cached = cache.get(url)
@@ -3640,6 +3663,8 @@ def _print_lane_banner(manager: "LaneBackendManager") -> None:
             url = data["remote_url"] or "?"
             profile = data["profile"] or data.get("remote_url", "")
             descr = f"{kind:<7} {url}"
+        if lane not in SERVED_LANE_TIERS:  # configured, but no call uses it, so its model is never readied (#1781)
+            descr += "  [unused: no consumer]"
         lines.append(f"  {lane:<7} {descr}")
     # Owner-requested startup truth (2026-08-03): when NOTHING in the config
     # can bill a cloud call, say once that cost tracking is inert — instead

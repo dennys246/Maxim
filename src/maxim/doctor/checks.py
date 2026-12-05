@@ -148,18 +148,21 @@ def _configured_remote_lane() -> str | None:
     """A lane pointed at a remote/leader URL, or None.
 
     A leader/solo box whose large lane is remote does not need to spawn
-    anything locally.
+    anything locally. Only a lane a consumer resolves counts (``SERVED_LANE_TIERS``, #1781): a medium or small
+    remote URL serves no model call, so it is no route to inference.
     """
     import os as _os
 
-    for tier in ("large", "medium", "small"):
+    from maxim.runtime.config_loader import SERVED_LANE_TIERS
+
+    for tier in sorted(SERVED_LANE_TIERS):
         if _os.environ.get(f"MAXIM_LANE_{tier.upper()}_REMOTE_URL", "").strip():
             return f"lanes.{tier}.remote_url (env)"
     try:
         from maxim.runtime.config_loader import load_config
 
         cfg = load_config()
-        for tier in ("large", "medium", "small"):
+        for tier in sorted(SERVED_LANE_TIERS):
             tier_cfg = getattr(getattr(cfg, "lanes", None), tier, None)
             if tier_cfg is not None and str(getattr(tier_cfg, "remote_url", "") or "").strip():
                 return f"lanes.{tier}.remote_url"
@@ -2161,7 +2164,8 @@ def check_loopback_lane_auth() -> CheckResult:
 
     Every spawned server holds a key; a lane pointed at it by hand gets none attached automatically (owner decision
     2026-10-20), so the operator sets ``MAXIM_LANE_<TIER>_REMOTE_API_KEY``. A 401 here prints that fix with the key
-    FILE to read it from, never the key itself (doctor output is pasted into issues).
+    FILE to read it from, never the key itself (doctor output is pasted into issues). Only a lane a consumer
+    resolves is checked (``SERVED_LANE_TIERS``, the large lane today, #1781).
     """
     import os
     from urllib.parse import urlsplit
@@ -2179,7 +2183,9 @@ def check_loopback_lane_auth() -> CheckResult:
         cfg_lanes = getattr(load_config(), "lanes", None)
     except Exception as e:  # noqa: BLE001 -- config is optional here; the env still decides
         logger.debug("loopback lane auth: config unreadable (%s)", type(e).__name__)
-    for tier in ("large", "medium", "small"):
+    from maxim.runtime.config_loader import SERVED_LANE_TIERS
+
+    for tier in sorted(SERVED_LANE_TIERS):  # a lane no call uses cannot fail a run by its key (#1781)
         tier_cfg = getattr(cfg_lanes, tier, None)
         url = os.environ.get(f"MAXIM_LANE_{tier.upper()}_REMOTE_URL", "").strip()
         url = url or str(getattr(tier_cfg, "remote_url", "") or "").strip()

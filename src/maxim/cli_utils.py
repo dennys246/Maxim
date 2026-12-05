@@ -178,6 +178,13 @@ def normalize_args(args: argparse.Namespace) -> None:
     cloud_lane = getattr(args, "cloud_lane", None)
     cloud_budget = getattr(args, "cloud_budget", None)
 
+    if cloud_lane:
+        from maxim.exceptions import CloudLaneUnserved
+        from maxim.runtime.config_loader import SERVED_LANE_TIERS
+
+        if cloud_lane[0].strip().lower() not in SERVED_LANE_TIERS:  # a lane no call uses: refused, not dropped (#1781)
+            raise CloudLaneUnserved(cloud_lane[0], source="--cloud-lane")
+
     if cloud_fallback or cloud_lane:
         from maxim.models.language.config import get_profile, normalize_llm_profile
 
@@ -220,7 +227,7 @@ def normalize_args(args: argparse.Namespace) -> None:
         if cloud_lane:
             lane_name, model_name = cloud_lane
             resolved = normalize_llm_profile(model_name)
-            os.environ[f"MAXIM_CLOUD_LANE_{lane_name.upper()}_MODEL"] = resolved
+            os.environ[f"MAXIM_CLOUD_LANE_{lane_name.strip().upper()}_MODEL"] = resolved
         if cloud_budget is not None:
             os.environ["MAXIM_CLOUD_SESSION_BUDGET"] = str(cloud_budget)
 

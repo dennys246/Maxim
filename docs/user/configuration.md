@@ -421,11 +421,13 @@ Cloud providers can also be used as fallback or dedicated lane backends:
 
 ```bash
 maxim --cloud-fallback claude-sonnet         # Fallback when self-hosted fails
-maxim --cloud-lane small gemini-2.5-flash    # Dedicated cloud model for small tier
+maxim --cloud-lane large gemini-2.5-flash    # Serve the large lane from a cloud model
 maxim --cloud-budget 2.00                    # Max session cost for cloud providers
 ```
 
 Cloud dispatch requires `MAXIM_LLM_CLOUD_ENABLED=1`. See the environment variables table for related settings.
+
+`--cloud-lane` accepts only `large`: it is the one lane a model call uses, so `--cloud-lane medium` or `small` is refused before the run starts (#1781). The `lanes.medium` and `lanes.small` config entries stay valid, but no call uses them yet, and the router build neither downloads their models nor probes their URLs.
 
 ## Auto-Generated Files (Do Not Edit)
 

@@ -817,6 +817,34 @@ class LLMRoutingConfigInvalid(InvalidConfigError):
     fix_hint = "Fix llm.json (or move it aside), then run `maxim doctor` to check it."
 
 
+class CloudLaneUnserved(InvalidConfigError):
+    """``--cloud-lane <tier> <model>`` (or ``MAXIM_CLOUD_LANE_<TIER>_MODEL``) names a tier no model call uses (#1781).
+
+    Only the tiers in ``runtime/config_loader.py::SERVED_LANE_TIERS`` (the large tier today) have a consumer, so a cloud
+    model put on another tier would be accepted and never called. Raised by ``cli_utils.normalize_args`` for the flag
+    (the CLI exits 2) and by ``runtime/lane_backends.py::_apply_cloud_cli_overrides`` for the env alias. In
+    :data:`CONFIG_REFUSALS`, so no broad handler turns it into a run without the LLM.
+    """
+
+    fix_hint = (
+        "Use `--cloud-lane large <model>` (or `--llm <cloud-model>`), or `--cloud-fallback <model>` for a cloud "
+        "fallback; the medium and small lanes serve no model call yet (#1781)."
+    )
+
+    def __init__(self, tier: str, *, source: str) -> None:
+        # ``tier`` is operator text: shown repr-quoted in the message, never in fix_hint (which stays static).
+        super().__init__(
+            f"{source} names the {tier!r} lane, which no model call uses: only the large lane serves model calls, "
+            "so a cloud model there would never be called"
+        )
+        self.tier = tier
+        self.source = source
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Keyword-only source: rebuilt from state, so pickle and copy round-trip (the CliOptionsRefused pattern).
+        return (_rebuild_with_state, (type(self), self.args, dict(self.__dict__)))
+
+
 class InvalidAgentIdError(InvalidConfigError, ValueError):
     """An agent id that the memory keys cannot hold.
 
@@ -954,8 +982,8 @@ class AgentLoopError(MaximRuntimeError):
     pass
 
 
-CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid)
-"""A model config that cannot be applied as written (#1601). It is not an outage, so it never degrades to "run
+CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid, CloudLaneUnserved)
+"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
 RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REFUSALS)
@@ -1040,6 +1068,7 @@ __all__ = [
     "MissingConfigError",
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
+    "CloudLaneUnserved",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
     "InvalidAgentIdError",
