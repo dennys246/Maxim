@@ -1163,7 +1163,9 @@ def _looks_key_shaped(segment: str) -> bool:
 # Env values a component DERIVED from config.json and wrote back: ``lane_backends`` projects
 # ``lanes.<tier>.remote_api_key_ref``'s resolved key into ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` for its backends.
 # :func:`resolve_setting` skips such a value while it is still the one written: it is config.json's own setting, so
-# it must not read as ``source=env``, shadow the ref it came from, or be reported as a legacy inline key.
+# it must not read as ``source=env``, shadow the ref it came from, or be reported as a legacy inline key. The mark is
+# PROCESS-LOCAL: a child process inherits the env value but not the mark, so there it reads as an inline env key
+# (still redacted). ``lane_backends._project_env(derived=True)`` is the one writer today.
 _derived_env: dict[str, str] = {}
 _derived_env_lock = threading.Lock()
 
@@ -1174,13 +1176,10 @@ def mark_env_derived(name: str, value: str) -> None:
         _derived_env[name] = value
 
 
-def forget_derived_env(name: str | None = None) -> None:
-    """Drop one derived mark (``name``), or every mark (``None``): the writer undid its write."""
+def forget_derived_env(name: str) -> None:
+    """Drop ``name``'s derived mark: its writer undid the write."""
     with _derived_env_lock:
-        if name is None:
-            _derived_env.clear()
-        else:
-            _derived_env.pop(name, None)
+        _derived_env.pop(name, None)
 
 
 def _env_is_derived(name: str) -> bool:

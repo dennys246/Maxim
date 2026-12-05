@@ -551,6 +551,15 @@ def test_the_projected_key_reads_as_config_not_env(isolated_config_dir, monkeypa
     assert resolve_setting("lanes.large.remote_api_key_ref") == ("mxk_operator-export-0123456789", "env")
 
 
+@pytest.mark.parametrize("value", [f"~{_CANARY}", f"/{_CANARY}", f"keyring:{_CANARY}:x", f"keyring:maxim:{_CANARY}"])
+def test_config_set_never_echoes_a_misplaced_key(value, isolated_config_dir, capsys):
+    """`config set` stores both #1912 shapes (they pass `_validate_api_key_ref`) and used to echo them raw, while
+    `get` redacted them (#1912 review)."""
+    assert run_config_subcommand(["set", "lanes.large.remote_api_key_ref", value]) == 0
+    out = capsys.readouterr()
+    assert _CANARY not in out.out + out.err and "<redacted>" in out.out
+
+
 @pytest.mark.parametrize(
     "field_path", ["x.api_key", "x.remote_api_key_ref", "x.key", "x.signing_key", "x.password", "x.db_credential"]
 )

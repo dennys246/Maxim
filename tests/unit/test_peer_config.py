@@ -35,6 +35,9 @@ def test_no_config_repr_carries_its_key():
     key = "mxk_repr-canary-0123456789"
     assert key not in repr(PeerConfig(url="https://host/v1", api_key=key))
     assert key not in repr(LLMConfig(api_key=key, providers={"p": {"api_key": key}}))
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    assert key not in repr(ProviderPlacement(origin=next(iter(Origin)), api_key=key))
 
 
 class TestPeerConfigSerialization:

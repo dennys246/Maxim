@@ -513,7 +513,7 @@ class TestOverrideLogging:
         import maxim
 
         root = Path(maxim.__file__).parent
-        hits = [str(p.relative_to(root)) for p in root.rglob("*.py") if '"<redacted>"' in p.read_text(encoding="utf-8")]
+        hits = [str(p.relative_to(root)) for p in root.rglob("*.py") if '<redacted>"' in p.read_text(encoding="utf-8")]
         assert hits == ["runtime/config_loader.py"], hits
 
     def test_doctor_and_loader_share_one_redaction_rule(self):

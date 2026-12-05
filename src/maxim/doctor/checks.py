@@ -874,10 +874,13 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
                         status="warn",
                         message=f"file missing (the value is not shown: {SECRET_REDACTED}, in case it is a key)",
                         fix=(
-                            "Write the leader's API key to the file this setting names (mode 0600):\n"
+                            "Write the leader's API key to the file this setting names (mode 0600); the path is in\n"
+                            "the env var or in config.json (`maxim config path` prints where that is):\n"
                             "  echo $LEADER_API_KEY > <that path>\n"
                             "  chmod 0600 <that path>\n"
-                            f"Or, if the value is a key and not a path, move it to a file and run:\n"
+                            "Or, if the value is a key and not a path, move it to a file and reference that:\n"
+                            "  echo $LEADER_API_KEY > ~/.config/maxim/api_key\n"
+                            "  chmod 0600 ~/.config/maxim/api_key\n"
                             f"  maxim config set lanes.{tier}.remote_api_key_ref ~/.config/maxim/api_key"
                         ),
                     )
