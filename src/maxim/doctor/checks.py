@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from maxim.doctor.platform_detect import PlatformInfo, detect_wsl_ip
+from maxim.runtime.config_loader import SECRET_REDACTED
 
 logger = logging.getLogger(__name__)
 
@@ -792,7 +793,6 @@ def _format_doctor_value(value: object) -> str:
 # never be rendered verbatim. The rule lives in ``config_loader`` (its own
 # resolve_setting log lines apply it too); these names
 # delegate so doctor and the loader can never disagree about what is secret.
-_REDACTED = "<redacted>"  # == config_loader.SECRET_REDACTED (pinned by a test)
 
 
 def _is_secret_field(field_path: str) -> bool:
@@ -816,7 +816,7 @@ def _render_resolved_value(field_path: str, value: object) -> str:
     For secret fields the value prints only when it is a path / keyring
     reference (or unset / empty); an inline key renders as ``<redacted>``.
     """
-    from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+    from maxim.runtime.config_loader import printable_setting
 
     printable = printable_setting(field_path, value)
     return SECRET_REDACTED if printable is SECRET_REDACTED else _format_doctor_value(printable)
@@ -850,6 +850,7 @@ def _read_config_for_doctor(cfg, field_path: str):
 def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     """Eager probe on every lane's api_key_ref — file missing /
     mode != 0600 / keyring not installed / inline pre-migration."""
+    import os
     from pathlib import Path
 
     from maxim.runtime.config_loader import printable_setting, resolve_setting
@@ -864,17 +865,20 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
             continue
         # Path-mode ref: check file existence + mode
         if ref.startswith("/") or ref.startswith("~"):
-            path = Path(ref).expanduser()
+            path = Path(os.path.expanduser(ref))  # Path.expanduser raises for an unknown ~user (#1912)
             if not path.is_file():
+                # Never the path: a key pasted where a path belongs is exactly a missing file (#1912 A).
                 out.append(
                     CheckResult(
                         name=f"lanes.{tier}.remote_api_key_ref",
                         status="warn",
-                        message=f"file missing: {path}",
+                        message=f"file missing (the value is not shown: {SECRET_REDACTED}, in case it is a key)",
                         fix=(
-                            f"Write the leader's API key to the referenced file (mode 0600):\n"
-                            f"  echo $LEADER_API_KEY > {path}\n"
-                            f"  chmod 0600 {path}"
+                            "Write the leader's API key to the file this setting names (mode 0600):\n"
+                            "  echo $LEADER_API_KEY > <that path>\n"
+                            "  chmod 0600 <that path>\n"
+                            f"Or, if the value is a key and not a path, move it to a file and run:\n"
+                            f"  maxim config set lanes.{tier}.remote_api_key_ref ~/.config/maxim/api_key"
                         ),
                     )
                 )
@@ -1980,7 +1984,7 @@ def check_api_key() -> CheckResult:
     return CheckResult(
         name="API key",
         status="ok",
-        message=f"{_REDACTED} at {key_file_path()}",
+        message=f"{SECRET_REDACTED} at {key_file_path()}",
     )
 
 
@@ -2714,7 +2718,7 @@ def check_peer_key_set() -> CheckResult:
         name="Peer API key",
         status="ok",
         # Existence only — never key material, not even truncated (D71).
-        message=f"key set ({_REDACTED})",
+        message=f"key set ({SECRET_REDACTED})",
     )
 
 

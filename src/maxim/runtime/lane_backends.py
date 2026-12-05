@@ -223,26 +223,30 @@ def _reset_lane_env_applied() -> None:
     Pairs with :func:`maxim.runtime.config_loader.reset_config_cache`
     in the ``_isolate_config_json_env`` autouse fixture.
     """
+    from maxim.runtime.config_loader import forget_derived_env
+
     global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
     _lane_env_written.clear()
+    forget_derived_env()
 
 
-def _project_env(name: str, value: str, *, unset_only: bool = False, overwrite: bool = False) -> None:
+def _project_env(name: str, value: str, *, unset_only: bool = False, overwrite: bool = False) -> bool:
     """Write ``value`` to env var ``name`` as state derived from config.json, unless a value is already there (env
     wins), and record it so a later config write can undo exactly this write (#1411). ``unset_only`` keeps
     ``setdefault``'s meaning (an empty value counts as set); otherwise an empty value counts as unset, as the
     projection always did. ``overwrite`` writes regardless (a cap raised to admit config.json's CLOUD placements); the
-    undo then restores the value it replaced."""
+    undo then restores the value it replaced. True when it wrote."""
     with _lane_env_lock:
         current = os.environ.get(name)
         if not overwrite and ((current is not None) if unset_only else bool((current or "").strip())):
-            return
+            return False
         prior = _lane_env_written[name][0] if name in _lane_env_written else current
         os.environ[name] = value
         _lane_env_written[name] = (prior, value)
+        return True
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
@@ -263,8 +267,11 @@ def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **
 def _undo_lane_env_projection() -> None:
     """Restore every env var the projection wrote whose value is still the one it wrote; one changed since (an
     operator export, another component) is left alone and forgotten (#1411)."""
+    from maxim.runtime.config_loader import forget_derived_env
+
     with _lane_env_lock:
         for name, (prior, written) in list(_lane_env_written.items()):
+            forget_derived_env(name)
             if os.environ.get(name) == written:
                 if prior is None:
                     os.environ.pop(name, None)
@@ -276,7 +283,7 @@ def _undo_lane_env_projection() -> None:
 def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
     """Project one tier's ``lanes.<tier>.*`` settings into ``MAXIM_LANE_<TIER>_*`` (env wins); True when the tier
     resolved a remote URL. Part of :func:`_apply_lane_config_to_env`; every write is recorded (#1411)."""
-    from maxim.runtime.config_loader import resolve_api_key_ref, resolve_setting
+    from maxim.runtime.config_loader import mark_env_derived, resolve_api_key_ref, resolve_setting
 
     has_remote = False
     env_url = f"MAXIM_LANE_{tier.upper()}_REMOTE_URL"
@@ -314,8 +321,9 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
             # env var unset — downstream lane construction will
             # surface BackendAuthFailed if the lane is actually used.
             resolved_key = resolve_api_key_ref(key_ref)
-            if resolved_key:
-                _project_env(env_key, resolved_key)
+            if resolved_key and key_ref != resolved_key and _project_env(env_key, resolved_key):
+                # config.json's key, not an operator export: resolve_setting keeps reporting the ref (the self-shadow)
+                mark_env_derived(env_key, resolved_key)
         has_remote = True
 
         # Self-hosted classification (IM5 audit note)
