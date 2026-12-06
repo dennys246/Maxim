@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from maxim.runtime.bio_stack import BioStack
     from maxim.runtime.substrate_proposal import SubstratePolicy
 
 logger = logging.getLogger(__name__)
@@ -197,6 +198,7 @@ class MinecraftAut:
     # Declared for the type checker: ``_run_minecraft_loop`` (#1264 ``state_home``) and the workspace/EC readers use it.
     persistence_dir: str
     agent_id: str  # #1227: the loop seam's identity= reads it
+    bio: BioStack  # #1858: run_loop_stack(bio=...) names the stack the loop's components come from
     # #1858 R4: the world components the last run's loop lacked (``run_loop_stack`` writes them to the run state before
     # the loop starts; ``run_minecraft_aut`` copies them here). None: unknown (no run, or it died before the write).
     loop_components_absent: list[str] | None = None
