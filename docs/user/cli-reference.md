@@ -101,6 +101,16 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 | `--tts-model` | str | `$MAXIM_TTS_MODEL`, else `en_US-lessac-medium` | TTS voice model |
 | `--comms` | flag | | Enable Twilio SMS/Voice |
 
+### `maxim device` (experimental, #1806)
+
+| Command | Description |
+|---|---|
+| `maxim device list [--json]` | Every robots.yaml entry: name, type, identity pin (or `UNPINNED`), address, link (`network`, `localhost_only`, `tunnel`). `*` marks the primary. |
+| `maxim device show <name> [--json]` | One entry, matched by its exact name (no primary fallback). |
+| `maxim device check [<name>] [--json]` | Layered REST/TCP diagnosis, the same rows as `maxim doctor`'s robot section (a pinned robot is also tried at its last verified address, as a connect does). Never moves the robot and never opens an SSH tunnel. Exit 1 when a row fails, 0 otherwise. |
+
+An unknown name or a broken robots.yaml exits 2. Output is plain text: daemon-reported strings are sanitised when they are read (§6), and no Rich markup is rendered. These commands manage robots (devices). They are not `maxim peer connect`, which manages leader and peer nodes. The library behind them is `maxim.devices` ([stable_api.md](stable_api.md)).
+
 ## Agentic Mode
 
 | Flag | Type | Default | Description |

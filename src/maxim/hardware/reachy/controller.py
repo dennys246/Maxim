@@ -44,7 +44,6 @@ from maxim.hardware.controller import (
     require_finite,
 )
 from maxim.hardware.reachy import motion_path as mp
-from maxim.hardware.config import REACHY_LOCAL_MEDIA as _LOCAL_MEDIA
 from maxim.hardware.config import check_reachy_media
 from maxim.hardware import device_state
 from maxim.hardware.devices_types import DevicePin
@@ -453,12 +452,13 @@ class ReachyMiniController(RobotController):
         best-effort: an unreadable one only leaves ``media_released`` unknown (``None``), which the #1704
         ownership rule reports rather than guesses.
         """
-        if effective_mode == "localhost_only":
-            dial: reachy_probe.DialTarget | None = reachy_probe.DialTarget("127.0.0.1", False)
-        else:  # host:, else hostname:, else <daemon name>.local: the one rule doctor shares (#1806 PR 1c)
-            dial = reachy_probe.dial_target(
-                host=self._host, hostname=self._hostname, daemon_name=self._robot_name, pinned=False
-            )
+        # 127.0.0.1, else host:, else hostname:, else <daemon name>.local: the one rule doctor shares (#1806 PR 1c)
+        dial = reachy_identity.unpinned_first_candidate(
+            host=self._host,
+            hostname=self._hostname,
+            daemon_name=self._robot_name,
+            local_link=effective_mode == "localhost_only",
+        )
         if dial is None:
             logger.warning(
                 "Reachy %s has no address (no host:, hostname: or robot_name) — skipping SDK connection", self._robot_id
@@ -862,7 +862,9 @@ class ReachyMiniController(RobotController):
         if era is not None:
             raise DeviceConfigRefused(era)
         dial, local_link, dial_mode = self._pinned_link(pin, timeout)
-        outcome = self._probe_candidates(pin, dial, local_link=local_link, timeout=timeout)
+        outcome = reachy_identity.probe_candidates(
+            pin, dial, local_link=local_link, robot_id=self._robot_id, timeout=timeout
+        )
         proxy = reachy_identity.proxy_refusal(str(outcome.address))
         if proxy is not None:
             raise proxy
@@ -916,84 +918,22 @@ class ReachyMiniController(RobotController):
                 raise DeviceConfigRefused(_TUNNEL_PORT_TAKEN)
             if not self._start_ssh_tunnel(timeout=min(timeout, 10.0)):
                 raise DeviceUnreachable(f"the SSH tunnel to {self._host} did not open localhost:8000")
-            return reachy_probe.DialTarget(reachy_identity.LOOPBACK, False), True, "network"
+            loopback = reachy_identity.first_candidate(
+                host=None, hostname=None, local_link=True, robot_id=self._robot_id
+            )
+            return loopback, True, "network"
         if self._connection_mode == "localhost_only":
-            self._proven_onboard = reachy_identity.onboard_proven(pin)
-            if not self._proven_onboard and self._media_backend in _LOCAL_MEDIA:
-                raise DeviceConfigRefused(
-                    f"media_backend {self._media_backend!r} reads THIS host's camera, and this host is not provably "
-                    f"the robot pinned {pin} (its local hardware_id differs): a localhost_only entry without that "
-                    "proof is a tunnel. Use media_backend: default or no_media"
-                )
-            loopback = reachy_probe.DialTarget(reachy_identity.LOOPBACK, False)
+            self._proven_onboard, refused = reachy_identity.onboard_media(pin, self._media_backend)
+            if refused is not None:
+                raise refused
+            loopback = reachy_identity.first_candidate(
+                host=None, hostname=None, local_link=True, robot_id=self._robot_id
+            )
             return loopback, True, ("localhost_only" if self._proven_onboard else "network")
-        dial = reachy_probe.dial_target(host=self._host, hostname=self._hostname, daemon_name=None, pinned=True)
-        if dial is None:
-            raise DeviceConfigRefused(
-                f"pinned robot {self._robot_id!r} has no address: add host: <robot-ip> (or hostname:) to its "
-                "robots.yaml entry. A pinned entry is never looked for at a <name>.local derived from its daemon name."
-            )
-        return dial, False, "network"
-
-    def _probe_candidates(
-        self, pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, timeout: float
-    ) -> reachy_probe.ProbeOutcome:
-        """§4.2's candidates in order: ``host:``/``hostname:``, then the identity's last verified address.
-
-        The second candidate (``device_state.json``) is tried only when the first is UNREACHABLE; an identity,
-        sim-flag or config refusal at the first is final (D6), so a robot that answers as someone else is never
-        routed around. A tunnel or ``localhost_only`` link has no second candidate. A cached address passes the
-        same REST pre-filter, and later the same session re-check, as any other. When both fail, the error names
-        each candidate and why it failed.
-        """
-        try:
-            return self._pinned_probe(pin, dial, local_link=local_link, timeout=timeout)
-        except DeviceUnreachable as first:
-            cached = None if local_link else device_state.last_good_address(pin)
-            if cached is None or cached == dial.target:
-                raise
-            logger.warning(
-                "Pinned robot %s unreachable at %s (%s); trying its last verified address %s",
-                self._robot_id,
-                dial.target,
-                first,
-                cached,
-            )
-            try:
-                return self._pinned_probe(
-                    pin, reachy_probe.DialTarget(cached, False), local_link=False, timeout=timeout
-                )
-            except DeviceUnreachable as second:
-                raise DeviceUnreachable(
-                    f"pinned robot {self._robot_id!r}: {dial.target}: {first}; last verified address {cached}: {second}"
-                ) from second
-            except DeviceConnectRefused:
-                # An identity, sim-flag or config refusal at the cached address stays typed: §4.5 never retries an
-                # identity failure, and a config refusal keeps its exit code and fix hint (review 1d-i E1).
-                logger.error(
-                    "Pinned robot %s: %s was unreachable (%s), and its last verified address %s refused",
-                    self._robot_id,
-                    dial.target,
-                    first,
-                    cached,
-                )
-                raise
-
-    def _pinned_probe(
-        self, pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, timeout: float
-    ) -> reachy_probe.ProbeOutcome:
-        """§4.3 step 1: the REST pre-filter at ``dial``, before any ``ReachyMini(``. Raises; nothing is touched.
-
-        The probe resolves the target once to an IPv4 literal, and ``identity.pinned_refusal`` (transport, identity,
-        dial hygiene; the reading doctor shares) must return ``None``.
-        """
-        outcome = reachy_probe.probe_daemon(
-            dial.target, deadline_s=min(timeout, 5.0), explicit_host=dial.explicit_host and not local_link
+        dial = reachy_identity.first_candidate(
+            host=self._host, hostname=self._hostname, local_link=False, robot_id=self._robot_id
         )
-        refused = reachy_identity.pinned_refusal(outcome, pin, local_link=local_link, robot_id=self._robot_id)
-        if refused is not None:
-            raise refused
-        return outcome
+        return dial, False, "network"
 
     def _pinned_media(
         self, pin: DevicePin, outcome: reachy_probe.ProbeOutcome, *, local_link: bool, timeout: float

@@ -38,8 +38,21 @@ def test_the_library_bans_the_cli_console_and_agent_layers() -> None:
         "cli",
         "cli_parser",
         "cli_utils",
+        "cli_device",
+        "cli_signals",
     }
     assert "embodied_runtime" not in LAYER_RULES["devices"]["must_not_import"]  # #1808 needs it
+
+
+def test_every_cli_module_is_banned() -> None:
+    """Rules match the first segment exactly, so a new top-level cli* module must join the ban (review 1d-ii A1)."""
+    from pathlib import Path
+
+    import maxim
+
+    root = Path(maxim.__file__).parent
+    cli_modules = {p.stem for p in root.glob("cli*.py")} | {p.name for p in root.glob("cli*") if p.is_dir()}
+    assert cli_modules - {"__pycache__"} <= set(LAYER_RULES["devices"]["must_not_import"])
 
 
 # the static spellings (b): one violation each, in every banning layer
