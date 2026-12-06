@@ -114,6 +114,9 @@ Let `dir` = +1 (`fire_pit`) or −1 (`deceptive_fire`).
   LLM and beyond notes' carry"; no wire is named; `ISOLATED_FLOOR_MATCHED` (G1 passes, G2 or
   G3 not) → `PARTIAL (narrow: floor matched)`; `NOT_ISOLATED` (G1 fails with headroom) → recorded as a negative;
   `NO_HEADROOM`; `INCOMPLETE`.
+- **Row changes for the other verdicts (owner, 2026-12-05, pre-declared before the pilot; D14 leaves 1.4.0 no
+  exception):** `NOT_ISOLATED` → T1-2 `DROPPED`, recorded as a negative; `NO_HEADROOM` (pilot or confirmatory) and
+  `INCOMPLETE` → T1-2 stays STALE and 1.4.0 waits for a re-run, which may use a new model.
 
 ## Model, pilot, n, cost
 
