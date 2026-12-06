@@ -9,6 +9,8 @@ import json
 import logging
 import os
 
+from maxim.models.language.cloud_dispatch import ANTHROPIC_TYPES, OPENAI_TYPES
+
 logger = logging.getLogger(__name__)
 
 
@@ -42,13 +44,8 @@ def _load_cost_bridge_config(path: str = "") -> dict[str, float]:
     return cfg
 
 
-_CLOUD_PROVIDER_TYPES = {
-    "anthropic",
-    "claude",
-    "openai",
-    "openai_compatible",
-    "openai_compat",
-}
+# The cloud SDK types, from the one copy in ``cloud_dispatch`` (a parallel set here once missed ``gpt``, #1913).
+_CLOUD_PROVIDER_TYPES: frozenset[str] = ANTHROPIC_TYPES | OPENAI_TYPES
 
 
 def _is_cloud_provider_type(provider_type: str) -> bool:
