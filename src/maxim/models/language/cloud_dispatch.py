@@ -7,6 +7,7 @@ These are module-level constants and static config loaders used by LLMRouter.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any
 
 from maxim.models.language.cost_tracker import CostTrackerConfig, ModelPricing
@@ -175,6 +176,7 @@ def sdk_endpoint(
 
 
 _env_base_url_warned: set[str] = set()
+_env_base_url_warned_lock = threading.Lock()
 
 
 def warn_if_env_base_url_ignored(env_name: str, default: str) -> None:
@@ -182,9 +184,12 @@ def warn_if_env_base_url_ignored(env_name: str, default: str) -> None:
     ``env_name`` is set (#1913). Never the value: it may carry credentials."""
     from maxim.utils.logging import warn
 
-    if not (os.environ.get(env_name) or "").strip() or env_name in _env_base_url_warned:
+    if not (os.environ.get(env_name) or "").strip():
         return
-    _env_base_url_warned.add(env_name)
+    with _env_base_url_warned_lock:
+        if env_name in _env_base_url_warned:
+            return
+        _env_base_url_warned.add(env_name)
     warn(
         "%s is set but not read: a provider with no base_url dials %s. To use another endpoint, set base_url on the "
         "provider entry in llm.json (#1913).",
