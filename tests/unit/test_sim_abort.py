@@ -784,14 +784,22 @@ def test_each_abort_only_steps_counterpart_still_releases_on_the_normal_path() -
     finals = [n for n in ast.walk(run) if isinstance(n, ast.Try) and n.finalbody]
     assert any("bridge._spinner.stop" in _called(ast.Module(body=t.finalbody, type_ignores=[])) for t in finals)
 
-    # SHUT_DOWN_AUT_INSTANCE: the AUT loop gets the instance's hub, and the loop's bio_session ends that session.
-    aut_worker = next(n for n in ast.walk(run) if isinstance(n, ast.FunctionDef) and n.name == "_aut_worker")
+    # SHUT_DOWN_AUT_INSTANCE: the AUT loop gets the instance's hub, and the loop's bio_session ends that session. The
+    # sim AUT's loop runs through orchestrator._run_sim_aut's run_loop_stack call (#1840), which forwards memory_hub to
+    # run_agentic_loop.
+    sim_aut = _function(_SRC / "simulation" / "orchestrator.py", "_run_sim_aut")
     loop_call = next(
         n
-        for n in ast.walk(aut_worker)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "run_agentic_loop"
+        for n in ast.walk(sim_aut)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "run_loop_stack"
     )
     assert any(k.arg == "memory_hub" and ast.unparse(k.value) == "aut_memory_hub" for k in loop_call.keywords)
+    forward = next(
+        n
+        for n in ast.walk(_function(_SRC / "runtime" / "bootstrap.py", "run_loop_stack"))
+        if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("run_agentic_loop")
+    )
+    assert any(k.arg == "memory_hub" and ast.unparse(k.value) == "memory_hub" for k in forward.keywords)
     assert "bio_session" in _called(_function(_SRC / "runtime" / "agent_loop.py", "run_agentic_loop"))
     assert "end_bio_session" in _called(_function(_SRC / "runtime" / "bio_integration.py", "_close_session"))
 
