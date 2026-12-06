@@ -1,11 +1,11 @@
 # Baseline floors B0b: attributing calls to the agent under test (approach note)
 
 > **Approach note v2, 2026-12-05 (gates lane). Status: owner decisions AT1–AT6 TAKEN 2026-12-05 (all (a), the strict
-> options; §8); design-pass round 2 (the delta round on v2) folded; a delta round on the round-2 folds is owed.** For [baseline_floors_b0.md](baseline_floors_b0.md)
+> options; §8); design-pass rounds 2 and 3 (delta rounds) folded; a delta round on the round-3 folds is owed.** For [baseline_floors_b0.md](baseline_floors_b0.md)
 > §B0b, after [#1227](https://github.com/dennys246/Maxim/issues/1227) (PR #1878, merged 9735e098) and #1228 (fixed by
 > #1777). B0b writes into an evidence gate's inputs, so it gets an adversarial design pass on this note before any
-> code (CLAUDE.md "Faster without lowering the bar" (1)). Rounds 1 and 2 are folded (§Review record). No code until
-> the delta round on the round-2 folds comes back. Every code claim was checked against `origin/main` (bafb8e46, re-checked at
+> code (CLAUDE.md "Faster without lowering the bar" (1)). Rounds 1–3 are folded (§Review record). No code until
+> the delta round on the round-3 folds comes back. Every code claim was checked against `origin/main` (bafb8e46, re-checked at
 > 2f0eeca4). It does not change any #1227 decision: the attribution rule is decision **I7**
 > ([request_identity_1227_approach.md](request_identity_1227_approach.md) §3.7), restated in §4, not re-decided. The
 > owner decisions here are named **AT1–AT6** so they do not collide with B0's A–D, #1227's I1–I10 or B4's OB1–OB7.
@@ -62,7 +62,7 @@ file (AT1).
 | **Which serials are persisted** | The writer drops an active serial (today it keeps role serials and serials with window activity), so an `aut` call on a dropped serial never reaches the gate | A writer guard test: every serial with any activity in the window delta is persisted (G9) [R1-SF7]. Optionally the record also carries the window-wide `started` total over ALL serials, and the gate checks the persisted serials sum to it |
 | **The identity counts** (`identities`, per serial) | Fewer identity counts than router counts (a dispatch counted with `identity=None`, a future path that skips it), so a hole hides a call | `router._complete_text_locked` always passes `current_identity()` today; the verdict AND the gate also require, per serial and per outcome, that the identities sum to the serial's `counts` (`identity_counts_unbalanced`) |
 | **Role tags** (`utils/call_identity.py::claim_call_role` → `dispatch_role`) | A missed site, a broad scope, a wrapped helper calling twice, a wrong literal, an inherited token | #1227's own guards (one router call per `role_scope`, the by-reference token, `scripts/lint_request_identity.py`, the composed gate). Every miss counts `unattributed`, which refuses on any serial (I7) |
-| **A router and role mis-wired together** | A narrator-side component pasted into the AUT path with the narrator's router AND `role=NARRATOR` (or an AUT component with the narrator's router and a narrator literal). Its calls are `narrator` on the narrator's serial; when it runs under `orchestrator._sim_orchestrator_scope` (the designer's pre-trigger does), its `agent_id` is `sim_orchestrator`, so clause 4 never fires and the record stamps `established` [R1-SF1] | G8, a CLOSED SITE TABLE [R2-DSF1], a static AST test over `simulation/orchestrator.py` and `simulation/tools.py` (read-only, no edit to either, so it stays outside the orchestrator line's fence). The listed classes are the LLM-cognition constructors (`MaximAgent`, `FearAgent`, `EntityDesigner`, `LLMWorker`, `SpawnSubSimulationTool`, plus `CheckCompletionTool` / `AnalyzeResultsTool` and any other `llm=`-taking class the table's build enumerates). Every construction of a listed class in the two files is a row keyed by site (enclosing function, plus the assignment target or the registry call it feeds), marked AUT or NARRATOR with the exact router name (`aut_router`, `llm_router`, `self._llm_router`) and role literal (`CallRole.AUT`, `CallRole.NARRATOR`, or `self._role` in a class whose own site row is AUT) expected. The test fails on: an unlisted construction of a listed class; a listed site whose router argument or role differs from its row; an unlisted class receiving `aut_router` as a DIRECT call argument, except a named allowlist of non-cognition calls (`SimTail(aut_router=...)`, `_aut_maxim_agent`, `_fear_gate_aut_executor`, `_warm_aut_router`, `_build_aut_router`; attribute reads such as `aut_router.n_ctx` are not arguments). So the consistent narrator swap at the AUT site, `_aut_entity_designer = EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR)`, fails its row, and a new AUT-cognition class fails until listed. The composed gate's oracle (1227 §3.9) covers the arms it drives |
+| **A router and role mis-wired together** | A narrator-side component pasted into the AUT path with the narrator's router AND `role=NARRATOR` (or an AUT component with the narrator's router and a narrator literal). Its calls are `narrator` on the narrator's serial; when it runs under `orchestrator._sim_orchestrator_scope` (the designer's pre-trigger does), its `agent_id` is `sim_orchestrator`, so clause 4 never fires and the record stamps `established` [R1-SF1] | G8, a CLOSED SITE TABLE [R2-DSF1], a static AST test over `simulation/orchestrator.py` and `simulation/tools.py` (read-only, no edit to either, so it stays outside the orchestrator line's fence). Which calls the table covers is MECHANICAL, not a hand-kept class list [R3-SF1]: in the two files, every `ast.Call` that passes `llm_router`, `aut_router` or `self._llm_router` as a direct argument (positional or keyword) must be a table row or on a named non-cognition allowlist. Each row is keyed by site (enclosing function, plus the assignment target or the registry call it feeds) and gives the exact router name expected and one of three role values: AUT (`role=CallRole.AUT`, or `role=self._role` in a class whose own site row is AUT), NARRATOR (`role=CallRole.NARRATOR`), or NO ROLE, "LLM held, not called", for a class that stores the router but never dispatches on it (`CheckCompletionTool`, `AnalyzeResultsTool`: neither reads `self._llm`), which is fail-closed because a later unscoped call through it would count `unattributed` [R3-N-f]. The test fails on: a matching call that is neither a row nor allowlisted; a row whose router argument or role differs. The allowlist names the non-cognition calls: `SimTail(aut_router=..., llm_router=...)`, `_aut_maxim_agent`, `_fear_gate_aut_executor`, `_warm_aut_router(aut_router, llm_router, ...)`, `_build_aut_router(aut_model, llm_router, ...)` and any other narrator-side helper that forwards `llm_router` without dispatching; attribute reads such as `aut_router.n_ctx` are not arguments. So the consistent narrator swap at the AUT site, `_aut_entity_designer = EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR)`, fails its row, and a new AUT-cognition class fails until listed. The composed gate's oracle (1227 §3.9) covers the arms it drives |
 | **`agent_id`** (`utils/call_identity.py::bound_agent_id`) | A swapped LLMWorker flips role and serial together; an unbound hop | I7's cross-check, which covers only calls **on a thread that binds the AUT's id** [R1-SF1]: there, the AUT's id with any non-`aut` role refuses. Main-thread work (`sim_orchestrator`) and unbound hops are outside it, which is what G8 is for |
 | **The `<other>` bucket** (`call_accounting.OTHER_AGENT_ID`, past `MAX_AGENT_IDS_PER_SERIAL`) | Capped ids are merged, so the cross-check cannot see them. The cap is per serial for the router's LIFETIME, not per window [R1-N7] | A sim builds fresh routers (`orchestrator._build_run_llms`), so a sim router starts empty; a reused long-lived router that filled its cap earlier sends new ids to `<other>`, and any `<other>` delta in the window refuses (`capped_agent_ids`; 1227 §7 pass 4/5 NITs), so a full cap fails closed. The AUT id and the reserved ids never cap (`reserve_agent_id`) |
 | **The AUT's id** (`provenance.aut_agent_id`) | Missing (a path that never stamps it); colliding with `sim_orchestrator`, `unattributed`, `<other>`, `sim_sub_aut` or an NPC id; a second source | One source (the variable bound at the loop seam, 1227 pass 4 SF-1). Missing → `no_aut_agent_id`; a reserved id → `colliding_aut_agent_id`; an NPC id collision makes NPC calls carry the AUT id with role `npc`, which the cross-check refuses. The non-vacuous key (§4) proves the loop carried this id |
@@ -123,14 +123,15 @@ additive per `public_format_freeze.md`):
 - `llm_calls[<serial>].identities`: `[{"role", "agent_id", "counts": {started, success, exhausted, budget_reject,
   raised}}]`, sorted by (role, agent_id), from the window delta. Under AT4 (a) the AUT's id and the code-constant
   reserved ids (`sim_orchestrator`, `unattributed`, `<other>`, `sim_sub_aut`) appear verbatim; every other id appears
-  as `utils/seeding.py::stable_hash_64_signed` of a per-record nonce plus the id, the nonce stored in the record
-  (`identity_hash_nonce`). The gate needs equality only within one record, so this stays two-process safe, and the
+  as `utils/seeding.py::stable_hash_64_signed` of a per-record nonce plus the id, the nonce drawn from `secrets` (never
+  the seeded RNG, so `--seed` cannot reproduce it) and stored in the record (`identity_hash_nonce`) [R3-N-g]. The gate needs equality only within one record, so this stays two-process safe, and the
   same NPC cannot be linked across committed records. Honestly stated: the AUT's own id, which can be a user-chosen
   adopted-agent name, is already in evidence as `aut_agent_id`, and stays there [R1-N3, R2-N-c];
 - `aut_router_serial` / `language_router_serial`: now from the routers themselves (§3), same keys;
 - `aut_model_attribution` and `aut_model_attribution_reasons` (§4);
 - `aut_agent_id`: unchanged (written by #1227), now projected;
-- `identity_hash_nonce` (AT4);
+- `identity_hash_nonce` (AT4). It and the hashed ids differ on every run by design, so they are excluded from
+  `tests/fixtures/orchestrator_characterization_golden_v1.json` and from any byte-identical rerun comparison [R3-N-g];
 - optionally `window_started_total` (§3, the persisted-serials check).
 
 No duplicate "served model of the AUT" field: readers take `llm_calls[str(aut_router_serial)].entries`, so two
@@ -193,7 +194,7 @@ cannot be `established`, and the record says so instead of over-claiming.
 | G5 composed (extends `test_request_identity_composed_1227.py`): the dual arms' reports stamp `established`; an arm that hands the AUT's `EntityDesigner` `llm_router` stamps `aut_role_off_aut_router`; a single-model arm stamps `shared_router` | hand the designer `llm_router` with the reason check removed |
 | G6 the AUT serial comes from `aut_router`: a run whose AUT worker holds another router stamps `aut_worker_router_mismatch`; the stamped serial is `aut_router.call_serial` | read the serial from `aut_worker.router` again |
 | G7 bypass reachability: no class reaching `LLMAgent` / `ChatLLMAgent` is instantiated on the sim path; `GenerateScenarioTool` takes a router and role | in a scratch copy, instantiate a bypassing tool in the narrator's or the AUT's registry |
-| G8 closed site table (static AST, read-only over `orchestrator.py`, `tools.py`; §3) [R2-DSF1] | in a scratch copy, the consistent swap at `_aut_entity_designer`: `EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR)`; separately, add an unlisted class receiving `aut_router` |
+| G8 closed site table, mechanical coverage (static AST, read-only over `orchestrator.py`, `tools.py`; §3) [R2-DSF1, R3-SF1] | in a scratch copy: (1) the consistent swap at `_aut_entity_designer`, `EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR)`; (2) an unlisted class receiving `llm_router` with `role=CallRole.NARRATOR`; (3) an unlisted class receiving `aut_router` |
 | G9 persisted serials: every serial with window activity is in `llm_calls` (and, if adopted, the persisted serials sum to `window_started_total`) | filter `llm_calls` to role serials only |
 | G10 `local_file` holes: a llama file changed between load and report → `local_file_unhashed`; an owned-server entry whose `served_id` does not match the spawner → not `local_file`; a digest started after spawn (`set_active_spawner`'s flag false) → `local_file_late`, B0-valid, attribution `aut_identity_late`; a server spawned by an earlier sim in the same process → `local_file`; two differing load digests for one path → refused | remove each check in turn |
 
@@ -246,7 +247,8 @@ listed below for the record.
   - (a) Every (role, agent_id) key in the window, so the gate can recompute every clause, with the AUT's id and the
     code-constant reserved ids verbatim and every other id as `stable_hash_64_signed` salted with a per-record nonce
     stored in the record (refined by R2-N-c within (a)). *Recommended (strict).* Cost:
-    a hashed id is not readable when debugging a refusal (the sim JSONL still has the names).
+    a hashed id is not readable when debugging a refusal (the sim JSONL still has the names), and with a per-record
+    salt the same NPC cannot be linked across committed records (nothing reads NPC ids across records today).
   - (b) Writer-aggregated (AUT id vs other, per role). Cost: the gate must trust the aggregation, which AT3 (a)
     rules out.
 - **AT5, a run whose `finish_reason` is not citable** (stopped, yielded, failed; the gate's `FINISH_OK` set).
@@ -305,3 +307,13 @@ it), as v2's fold note said; the routing fix stays in PR 1.
   backend instance; differing digests for one path refuse. [R2-N-c] AT4's hash salted with a per-record nonce, and
   the evidence wording made honest. [R2-N-d] mechanization-backlog row M104 added in `outstanding.md`, and B4's prereg
   amendment made part of PR 1b. [R2-N-e] `cli.py`'s `generate_scenario` caller added to §5 (`CallRole.AGENT`).
+
+**Round 3 (delta round on the round-2 folds, 2026-12-05): converging; 1 SHOULD-FIX, 2 NIT, 1 cost line. All folded.**
+- [R3-SF1] G8's coverage made mechanical: every call passing `llm_router`, `aut_router` or `self._llm_router` as a
+  direct argument is a row or allowlisted (allowlist extended with the narrator-side forwarding helpers); a new
+  deletion probe, an unlisted class receiving `llm_router` with `role=CallRole.NARRATOR` (§3, G8).
+- [R3-N-f] the row schema's third value, NO ROLE ("LLM held, not called"), for `CheckCompletionTool` and
+  `AnalyzeResultsTool` (checked: neither reads `self._llm`); fail-closed.
+- [R3-N-g] the nonce comes from `secrets`; it and the hashed ids are excluded from the orchestrator golden and any
+  byte-identical rerun comparison (§5).
+- AT4 (a)'s cost line: the same NPC cannot be linked across committed records.
