@@ -413,6 +413,7 @@ class _RunWait:
         self.stop: StopRequest | None = None
         self.ceiling_hit = False
         self.interrupted = False
+        self._adopted = adopted  # recorded by each join_wait record (an adopted join is a full consolidation)
         self._stop_event = stop_event
         self._operator_stop = operator_stop
         # The unattended ceiling, read once, on the run thread (where the caller's unattended_run() scope is).
@@ -442,7 +443,45 @@ class _RunWait:
             share = stop.deadline.share(_SIM_TAIL_SHARE)
             self.bound = None if math.isinf(share.at) else share
 
-    def join(self, thread: Any, what: str) -> None:
+    def join(self, thread: Any, what: str, *, key: str) -> None:
+        """Join ``thread`` until it exits (:meth:`_join`), then log how long the tail waited for it: one INFO record,
+        event ``join_wait`` with data ``{what, seconds, alive, adopted, cut_by, ceiling_hit, interrupted}`` (``what``
+        is the stable ``key``, ``aut`` or ``dm``; ``cut_by`` is how THIS join ended) (in the MAXIM_LOG_FILE
+        JSONL), the instrument the #1866 approach note's §3 (iv) pass line reads (the p50/p95 of the added wait over
+        CLI throwaway runs)."""
+        started = time.monotonic()
+        bounded_before = self.bound is not None
+        interrupted_before = self.interrupted
+        try:
+            self._join(thread, what)
+        finally:
+            # How THIS join ended, not the run's flags: an earlier ceiling hit skips a later join ("ceiling", ~0 s).
+            if self.interrupted and not interrupted_before:
+                cut_by = "interrupt"
+            elif self.ceiling_hit:
+                cut_by = "ceiling"
+            elif bounded_before or self.bound is not None:
+                cut_by = "stop"
+            else:
+                cut_by = "none"
+            fields = {
+                "what": key,
+                "seconds": round(time.monotonic() - started, 3),
+                "alive": bool(getattr(thread, "is_alive", lambda: False)()),
+                "adopted": self._adopted,
+                "cut_by": cut_by,
+                "ceiling_hit": self.ceiling_hit,
+                "interrupted": self.interrupted,
+            }
+            # The MAXIM_LOG_FILE JSONL keeps only ``event`` and ``data`` (utils/structured_logging.py), so the fields
+            # ride there; the message repeats them for the console.
+            logger.info(
+                "join_wait what=%(what)s seconds=%(seconds).3f alive=%(alive)s adopted=%(adopted)s cut_by=%(cut_by)s",
+                fields,
+                extra={"event": "join_wait", "data": fields},
+            )
+
+    def _join(self, thread: Any, what: str) -> None:
         """Join ``thread`` until it exits: under a bound, once, up to it; otherwise in ``_JOIN_SLICE_S`` slices up to
         the ceiling, re-reading the stop in each, with a WARNING every ``_JOIN_WARN_EVERY_S``. After a ceiling hit, a
         later join (the DM thread's) does not wait again."""
@@ -546,7 +585,7 @@ def join_aut_thread(aut_thread: Any, run_wait: _RunWait, *, bound: Deadline | No
     try:
         # The old fixed join (5 s, 300 s for an adopted agent) returned under a live loop, and the release then
         # restored the lease and decayed imagination beside it (#1866 §2).
-        wait.join(aut_thread, "AUT thread")
+        wait.join(aut_thread, "AUT thread", key="aut")
         if aut_thread.is_alive():
             display_status("AUT thread did not stop in time (continuing anyway)")
     except Exception as e:
@@ -565,7 +604,7 @@ def join_dm_thread(
     # Wait for DM campaign thread if it was started
     if _dm_thread is not None and _dm_thread.is_alive():
         try:
-            wait.join(_dm_thread, "DM campaign thread")
+            wait.join(_dm_thread, "DM campaign thread", key="dm")
         except Exception as e:
             logger.debug("Failed to join the DM campaign thread: %s", e)
     if _dm_error:
@@ -1116,7 +1155,11 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
     if llm_router is not None and not getattr(llm_router, "session_cost_exceeded", False):
         try:
             display_status("Running LLM analysis roundup...")
-            analyze_simulation(report, llm_router=llm_router)
+            from maxim.utils.http import context_scope, new_request_context
+
+            # The roundup is the world's, on the orchestrator's id (#1227): it runs after every other scope closed.
+            with context_scope(new_request_context(agent_id="sim_orchestrator")):
+                analyze_simulation(report, llm_router=llm_router)
             save_report(report, base_dir=report_dir)
         except Exception:
             display_status("LLM roundup skipped (model unavailable after shutdown)")
@@ -1181,18 +1224,19 @@ def _end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     wait = shut_down_run(tail)
     release_run_resources(tail)
     # A stop that arrived during the release still bounds the save's provenance (SF-2).
-    if _reread_stop(tail) is not None and wait.stop is None:
-        wait.adopt_stop(tail.stop)
+    late = _reread_stop(tail)
+    if late is not None and wait.stop is None:
+        wait.adopt_stop(late)
     if tail.stop is not None or wait.interrupted:
         return _end_late_stopped_run(tail, wait.bound if wait.bound is not None else Deadline.none())
     report, report_dir, duration, finish_reason = save_run_report(tail)
     # Re-read before the roundup's LLM call and again before the post-sim /new prompt, which reads tail.stop (X1).
     if tail.join_ceiling_hit:
         logger.warning("LLM roundup skipped: the unattended join ceiling ended the run (aut_join_ceiling)")
-    elif _reread_stop(tail) is None:
+    elif (stop := _reread_stop(tail)) is None:
         run_roundup(tail, report, report_dir)
     else:
-        logger.warning("LLM roundup skipped: a process stop is requested (%s)", tail.stop.reason)
+        logger.warning("LLM roundup skipped: a process stop is requested (%s)", stop.reason)
     _reread_stop(tail)
     return report, report_dir, duration, finish_reason
 

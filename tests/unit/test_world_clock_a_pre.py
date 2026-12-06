@@ -35,6 +35,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "world_clock_wc5"
 T0 = 1_764_000_000.25  # 2025-11-24 UTC, with unusual sub-seconds
@@ -542,7 +543,7 @@ def _calendar_prompts(monkeypatch: Any, port: Any, *, plant: bool = True) -> lis
         monkeypatch.setattr(time, "time", _AdvancingWall(SENTINEL.timestamp(), step=0.0))
     # spec=[]: a backend with no cost tracker or cloud policy, so the budget section renders nothing (a bare MagicMock
     # answers every probe and breaks build_budget_context).
-    worker = LLMWorker(MagicMock(spec=[]), n_ctx=32000, **_with_port(port))
+    worker = LLMWorker(MagicMock(spec=[]), n_ctx=32000, **_with_port(port), role=CallRole.AUT)
     prompts = _prompts(monkeypatch, SENTINEL if plant else None, builder=worker._prompt_builder)
     pool = ContextPool(**_with_port(port))
     pool.add_raw("observation", "the red mug moved to the shelf")

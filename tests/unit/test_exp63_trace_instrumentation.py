@@ -175,13 +175,16 @@ def test_an_empty_store_traces_no_ids(caplog) -> None:
 def test_the_bio_stack_labels_its_pipeline_with_its_agent() -> None:
     from maxim.runtime import bio_stack
 
-    tree = ast.parse(inspect.getsource(bio_stack.build_bio_stack).lstrip())
-    calls = [
-        n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "BioEnrichmentPipeline"
-    ]
-    assert len(calls) == 1
-    kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+    def _calls(fn, name):
+        tree = ast.parse(inspect.getsource(fn).lstrip())
+        return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name]
+
+    # The build lives in step 4e's helper (#1844 review fold); build_bio_stack hands it its own agent_id
+    (call,) = _calls(bio_stack._build_pfc_pair, "BioEnrichmentPipeline")
+    kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
     assert kw.get("trace_agent_id") == "agent_id" and "agent_id" not in kw
+    (helper,) = _calls(bio_stack.build_bio_stack, "_build_pfc_pair")
+    assert {k.arg: ast.unparse(k.value) for k in helper.keywords}.get("agent_id") == "agent_id"
 
 
 def test_a_failed_horizon_read_loses_only_the_horizon_never_recall(caplog) -> None:

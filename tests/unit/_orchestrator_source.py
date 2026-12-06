@@ -91,6 +91,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_warm_aut_router"),
+    # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
+    ("orchestrator.py", "_run_sim_aut"),
     # the §11 slice (2026-10-30): the stall detector, from a nested closure to stall_detector.py::StallDetector (its
     # methods, by BARE name: ``_function`` requires exactly one def of that name in the file, so a second ``run`` or
     # ``__init__`` there fails loudly, never silently picks one) and the nudge-example builder nested beside it
@@ -177,6 +179,10 @@ PARTS: tuple[tuple[str, str], ...] = (
     # with build_aut / wire_aut_late to sim_aut_build.py, docs/plans/orchestrator_simrun_approach.md §5)
     ("orchestrator.py", "_trace_sem_tools"),
     ("orchestrator.py", "_sem_trace"),
+    # #1227 (rule T): the scene manifest pre-trigger and the generative campaign, moved verbatim, each under the main
+    # thread's own agent_id="sim_orchestrator" scope (maxim-e6's option 1a)
+    ("orchestrator.py", "_scene_manifest_pre_trigger"),
+    ("orchestrator.py", "_generative_campaign"),
     # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
     # operator command parser and the line reader stay nested in it)
     ("operator_input.py", "start_operator_input"),
@@ -252,12 +258,26 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.models.language.types": "#1396 bullet 2: _build_aut_router lets LocalModelUnavailable (a declined "
     "--aut-model) past its broad except, so the run refuses instead of measuring the shared model; a new "
     "dependency, not run code moved out",
+    "maxim.models.language.call_accounting": "#1227: _stamp_aut_agent_id reserves the stamped AUT id "
+    "(call_accounting.reserve_agent_id) so the per-identity counts B0b reads always keep its own key; a new "
+    "dependency, not run code moved out",
+    "maxim.utils.call_identity": "#1227: the components the orchestrator builds bind their required CallRole (the AUT's and the narrator's, "
+    "CallRole.AUT / NARRATOR) from the dependency-free identity primitives; a new dependency, not run "
+    "code moved out",
 }
 
 # A new top-level function in a pre-slice ``maxim.simulation`` module that is NOT code moved out of the run
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("sim_logger.py", "current_agent_id"): (
+        "#1227 (owner decision I4): the sim log's agent_id read from the raw bound RequestContext, one carrier; "
+        "log identity, not orchestrator run code"
+    ),
+    ("sim_logger.py", "_identity_tag"): (
+        "#1227 (owner decision I4): sim_log's [AUT]/[ORCH] tag derived from the raw bound RequestContext, not the "
+        "thread name; log identity, not orchestrator run code"
+    ),
     ("sim_logger.py", "_bridge_to_log_file"): (
         "#1775: sim_log's MAXIM_LOG_FILE mirror moved out so a reply subsystem's text is logged by shape only; "
         "log redaction, not orchestrator run code"

@@ -791,6 +791,21 @@ class TestPromptCacheConfigWiring:
         status, _ = router._budget_status(1000.0)
         assert status == "normal"
 
+    def test_spend_at_the_daily_cap_blocks(self, monkeypatch):
+        """The other end of the gate: spend at or over a cap is ``blocked`` (the router then offers no cloud
+        provider). Recorded on the router's own tracker, so the test does not lean on another test's spend."""
+        import dataclasses
+        from maxim.models.language.config import LLMConfig
+        from maxim.models.language.cost_tracker import ModelPricing
+        from maxim.models.language.router import LLMRouter
+
+        monkeypatch.setenv("MAXIM_LLM_MAX_COST_PER_DAY", "1")
+        router = LLMRouter(dataclasses.replace(LLMConfig(), enabled=True))
+        router._cost_tracker._pricing["m"] = ModelPricing(3.0, 15.0, 0.3)
+        router._cost_tracker.record(provider="anthropic", model="m", input_tokens=1_000_000, output_tokens=0)
+        status, totals = router._budget_status(0.0)
+        assert status == "blocked" and totals["daily"] >= 1.0
+
     def test_all_zero_caps_disable_cloud_dispatch(self, monkeypatch):
         """SAFETY GUARD: all-zero cost caps make _validate_cloud_config refuse
         cloud (cost limits missing). This is why the harness sets HIGH finite

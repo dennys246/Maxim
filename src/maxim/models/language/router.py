@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from maxim import _offline
+from maxim.utils import call_identity
 from maxim.utils.logging import info, log_swallowed_exception, warn
 from maxim.utils.net import redact_urls
 from maxim.utils.optional_deps import OptionalDependencyError
@@ -533,7 +534,8 @@ class LLMRouter:
         elif provider_type in ("openai_compatible", "openai_compat"):
             from maxim.models.language.openai_backend import _OpenAIBackend
 
-            backend = _OpenAIBackend(self.cfg, provider_key=provider_key)
+            # the backend refuses with no base_url on THIS type, the one dispatched on (not its raw "type" field)
+            backend = _OpenAIBackend(self.cfg, provider_key=provider_key, requires_base_url=True)
         elif _maybe_dispatch_backend_class(provider_type) is not None:
             # Plan 3 R2.5 / R3 review fix: the
             # ``lane_backends.BACKEND_CLASSES`` dispatch table is now
@@ -961,6 +963,8 @@ class LLMRouter:
         data: dict[str, Any] = {
             "request_id": ctx.request_id,
             "agent_id": ctx.agent_id,
+            "role": ctx.role,
+            "component": ctx.component,
             "session_id": ctx.session_id,
             "lane": ctx.lane,
             "total_elapsed_ms": round(total_elapsed_ms, 1),
@@ -996,6 +1000,8 @@ class LLMRouter:
             data={
                 "request_id": ctx.request_id,
                 "agent_id": ctx.agent_id,
+                "role": ctx.role,
+                "component": ctx.component,
                 "session_id": ctx.session_id,
                 "lane": ctx.lane,
                 "drained_providers": sorted(drained_keys),
@@ -1031,7 +1037,13 @@ class LLMRouter:
         redaction: RedactionResult,
         request_context: dict[str, Any] | None,
     ) -> None:
-        ctx = request_context or {}
+        """Append one cloud-audit record. Its identity is the normalized one (#1227): ``agent`` is the BOUND
+        agent_id (``"unattributed"`` when no boundary bound one), ``role`` the dispatch's claimed role and
+        ``component`` the request dict's legacy ``"agent"`` label. Before #1227 ``agent`` was that raw label."""
+        # Lazy import avoids a circular dependency via agents.llm_worker → router.
+        from maxim.agents.llm_worker import _normalize_request_context
+
+        ctx = _normalize_request_context(request_context)
         entry = CloudAuditEntry(
             timestamp=time.time(),
             provider=provider_key,
@@ -1041,9 +1053,11 @@ class LLMRouter:
             input_tokens=int(usage.get("input_tokens", 0) or 0),
             output_tokens=int(usage.get("output_tokens", 0) or 0),
             estimated_cost_usd=float(cost_usd or 0.0),
-            request_id=str(ctx.get("request_id", "")),
-            agent=str(ctx.get("agent", "")),
+            request_id=ctx.request_id,
+            agent=ctx.agent_id or "",
             redaction_policy=redaction.policy,
+            role=ctx.role or "",
+            component=ctx.component or "",
         )
         try:
             self._audit_logger.write(entry)
@@ -1070,7 +1084,7 @@ class LLMRouter:
         (``utils.cancellation.mark_abandons_on_stop``: ``LLMWorker``, whose stop event is registered with the process
         stop request) runs inline. Anyone else's call runs on a helper thread the caller polls; an exception in that
         wait (a Ctrl+C) cancels the orphan too. The orphan keeps ``_inference_lock`` until its backend call reaches
-        its next cancel checkpoint or ends, so a blocking non-streaming read still holds it.
+        its next cancel checkpoint or ends; a read through ``utils/http`` is one (#1902), a backend outside it is not.
         """
         from maxim.utils.cancellation import abandons_on_stop, yield_requested
 
@@ -1083,14 +1097,20 @@ class LLMRouter:
             "thinking": thinking,
             "stream": stream,
         }
-        if yield_requested():
-            logger.info("LLM call refused: a process stop is requested")
-            return "", None
-        self._refuse_offline_lanes("router[dispatch]")
-        if abandons_on_stop():
-            result = self._complete_text_dispatch(system, user, **kwargs)
-        else:
-            result = self._complete_text_abandonable(system, user, kwargs)
+        # #1227: claim the caller's role_scope FIRST, in the caller's own context, so every early return below still
+        # spends the token, and bind the verdict before any context copy so the dispatch counts the same one.
+        role_reset = call_identity.set_dispatch_role(call_identity.claim_call_role())
+        try:
+            if yield_requested():
+                logger.info("LLM call refused: a process stop is requested")
+                return "", None
+            self._refuse_offline_lanes("router[dispatch]")
+            if abandons_on_stop():
+                result = self._complete_text_dispatch(system, user, **kwargs)
+            else:
+                result = self._complete_text_abandonable(system, user, kwargs)
+        finally:
+            call_identity.reset_dispatch_role(role_reset)
         if result[0]:  # #1775: every reply is logged here, by its shape only (it can quote a PRIVATE tool's output)
             logger.debug("LLM reply: %s", text_shape(result[0]))
         return result
@@ -1122,7 +1142,8 @@ class LLMRouter:
             finally:
                 done.set()
 
-        # Named after the caller, so sim_log's thread-role tag ([ORCH] / [AUT]) stays the caller's.
+        # Named after the caller, for thread dumps and logs (sim_log's [ORCH] / [AUT] tag now comes from the bound
+        # identity, #1227, which the copied context carries).
         name = f"{threading.current_thread().name}/router.call"
         threading.Thread(target=ctx.run, args=(_run,), name=name, daemon=True).start()
         try:
@@ -1250,7 +1271,8 @@ class LLMRouter:
         floors B0). The outcome is whatever :meth:`_dispatch_locked` names on its return path, or ``"raised"``;
         a path that names none leaves the router's counts unbalanced, which the report stamps as incomplete.
         """
-        call_accounting.record_start(self.call_serial)
+        identity = call_accounting.current_identity()  # (role, agent_id), read once per dispatch (#1227)
+        call_accounting.record_start(self.call_serial, identity)
         outcome: str | None = None
         served: call_accounting.ServedCall | None = None
         try:
@@ -1270,7 +1292,7 @@ class LLMRouter:
             outcome, served = "raised", None
             raise
         finally:
-            call_accounting.record_outcome(self.call_serial, outcome, served)
+            call_accounting.record_outcome(self.call_serial, outcome, served, identity)
 
     def _invoke_backend_noted(self, **kwargs: Any) -> tuple[str, dict[str, Any] | None]:
         """:meth:`_invoke_backend`, and on a non-empty answer the dispatch's served call, built from this attempt's
@@ -1430,6 +1452,13 @@ class LLMRouter:
         )
         try:
             for provider_key in providers:
+                if self._is_cancelled():
+                    # The caller abandoned this call (its timeout, a worker stop, a process stop). Since a cancelled
+                    # read ends at once (#1902), falling through would start the NEXT provider for nobody: a cloud
+                    # call that costs money, or a local model run, under the lock. Not a dispatch failure: no WARN.
+                    self._dispatch_attempts.clear()
+                    logger.info("LLM dispatch stopped: the call was abandoned by its caller")
+                    return "", None, "exhausted", None
                 outcome = self._try_provider(
                     provider_key=provider_key,
                     system=system,
@@ -1459,6 +1488,9 @@ class LLMRouter:
                     return "", None, "budget_reject", None
                 # status == "failed" → try next provider
 
+            if self._is_cancelled():  # the last provider's failure was the caller's own abandon: no WARN (#1902)
+                self._dispatch_attempts.clear()
+                return "", None, "exhausted", None
             # All providers failed — emit one aggregated WARN with the
             # full per-attempt breakdown and multi-agent context.
             total_elapsed_ms = (time.monotonic() - dispatch_t0) * 1000

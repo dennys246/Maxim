@@ -16,7 +16,8 @@ import pytest
 from maxim.runtime import agent_loop, bootstrap
 from maxim.runtime.bootstrap import LOOP_PARAMETERS, run_loop_stack
 
-_EXTRA = ("acting_coach", "is_embodied")  # the two worker statements: run_loop_stack keywords, not loop parameters
+# the two worker statements and the run's agent_id (#1227): run_loop_stack keywords, not loop parameters
+_EXTRA = ("acting_coach", "is_embodied", "identity")
 
 
 def _stack_kwargs(**over: Any) -> dict[str, Any]:
@@ -31,6 +32,7 @@ def _stack_kwargs(**over: Any) -> dict[str, Any]:
         consolidation="full",
         acting_coach=None,
         is_embodied=False,
+        identity="test_agent",
     )
     kw.update(over)
     return kw
@@ -219,3 +221,37 @@ def test_the_agents_memory_hub_property_reads_the_wired_hub_and_is_read_only() -
     hub = object()
     fake.memory._memory_hub = hub
     assert prop.fget(fake) is hub
+
+
+# ── #1227: the loop seam binds the run's agent_id (owner decision I9) ────────────────────────────────────────────────
+
+
+def test_the_loop_runs_inside_a_scope_bound_to_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.utils import http
+
+    seen: list[Any] = []
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda **k: seen.append(http.current_context()))
+    run_loop_stack(**_stack_kwargs(identity="console_agent"))
+    [ctx] = seen
+    assert ctx is not None and ctx.agent_id == "console_agent"
+    assert ctx.role is None  # identity is an agent_id, never a role (pass 2 DNB-A)
+    assert http.current_context() is None  # the scope is restored when the loop returns
+
+
+def test_the_scope_keeps_an_outer_session_id_and_replaces_its_agent_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.utils import http
+
+    seen: list[Any] = []
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda **k: seen.append(http.current_context()))
+    with http.context_scope(http.new_request_context(agent_id="sim_orchestrator", session_id="sess-1")):
+        run_loop_stack(**_stack_kwargs(identity="sim_aut"))
+        assert http.current_context().agent_id == "sim_orchestrator"
+    [ctx] = seen
+    assert (ctx.agent_id, ctx.session_id) == ("sim_aut", "sess-1")
+
+
+@pytest.mark.parametrize("bad", ["", "   ", None, 7])
+def test_a_blank_or_non_string_identity_raises_before_the_loop(bad: Any, recorded: list[Any]) -> None:
+    with pytest.raises(ValueError, match="identity"):
+        run_loop_stack(**_stack_kwargs(identity=bad))
+    assert recorded == []

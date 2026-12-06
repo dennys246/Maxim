@@ -308,7 +308,9 @@ def test_a_worker_whose_start_raises_halfway_is_still_stopped(tmp_path: Path) ->
 
     from unittest.mock import MagicMock
 
-    LLMWorker(llm=MagicMock()).stop()  # never started: harmless
+    from maxim.utils.call_identity import CallRole
+
+    LLMWorker(llm=MagicMock(), role=CallRole.NARRATOR).stop()  # never started: harmless (role= required since #1227)
 
 
 @pytest.mark.timeout(300)

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 
 class _Router:
@@ -34,6 +35,8 @@ _FAULT = f"perception trace fault at https://user:{_SECRET}@10.0.0.5:8100/v1"
 
 
 class _Worker:
+    acting_coach, is_embodied = None, False  # LLMWorker's defaults: run_loop_stack reads both (#1840)
+
     def __init__(self, *a: Any, **kw: Any) -> None:
         pass
 
@@ -70,7 +73,9 @@ def _spawn_a_dying_sub_aut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> t
     from maxim.tools.base import Effect
     from maxim.tools.registry import ToolRegistry
 
-    tool = SpawnSubSimulationTool(llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    tool = SpawnSubSimulationTool(
+        llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     policy = ToolPolicy.only(["spawn_sub_simulation"], ceiling=Effect.ALL, reason="#1843 sub-AUT failure probe")
     out = Executor(ToolRegistry([tool]), policy=policy).execute(
         {"tool_name": "spawn_sub_simulation", "params": {"goal": "hello"}}
@@ -110,7 +115,7 @@ def test_extending_a_dead_sub_aut_says_so_without_waiting(tmp_path: Path, monkey
 def test_a_sub_aut_dying_during_an_extension_is_named(tmp_path: Path) -> None:
     from maxim.simulation.tools import ExtendSimulationTool, SpawnSubSimulationTool
 
-    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path))
+    tool = SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), role=CallRole.AUT)
 
     class _Bridge:
         def send_and_wait(self, goal: str) -> dict[str, Any]:
@@ -147,7 +152,11 @@ def test_a_sub_run_that_raises_before_it_answers_is_still_torn_down(
     monkeypatch.setattr(agent_loop, "run_agentic_loop", _waits)
     monkeypatch.setattr(bridge_mod.SimulationBridge, "send_and_wait", _raises)
     before = set(threading.enumerate())
-    tool = SpawnSubSimulationTool(llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)])
+    from maxim.utils.call_identity import CallRole
+
+    tool = SpawnSubSimulationTool(
+        llm_router=_Router(), sim_tmpdir=str(tmp_path), sandbox_dirs=[str(tmp_path)], role=CallRole.AUT
+    )
     from maxim.runtime.executor import Executor
     from maxim.runtime.tool_policy import ToolPolicy
     from maxim.tools.base import Effect

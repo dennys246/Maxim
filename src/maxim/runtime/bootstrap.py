@@ -35,6 +35,7 @@ from maxim.utils.filesystem_policy import (
 )
 
 if TYPE_CHECKING:
+    from maxim.default_network.config import DNConfig
     from maxim.agents.autonomy import AutonomyController
     from maxim.agents.bus import AgentBus
     from maxim.agents.fear_agent import FearAgent
@@ -817,6 +818,7 @@ def build_default_network(
         return None
 
     # Build config — explicit config takes precedence over config_path.
+    dn_config: DNConfig | None
     if config is None:
         dn_config = load_dn_config(config_path)
         network_config = DefaultNetworkConfig(
@@ -930,8 +932,20 @@ LOOP_PARAMETERS: dict[str, Literal["stack", "run"]] = {
 }
 
 
+def _loop_identity_scope(identity: str) -> Any:
+    """The loop seam's identity binding (#1227, note §3.5): ``agent_id=identity`` for the loop's thread, keeping the
+    outer bound session. No role: components bind their own."""
+    from maxim.utils.http import context_scope, current_context, new_request_context
+
+    outer = current_context()
+    return context_scope(
+        new_request_context(agent_id=identity, session_id=outer.session_id if outer is not None else None)
+    )
+
+
 def run_loop_stack(
     *,
+    identity: str,
     agent: Any,
     environment: Any,
     state: Any,
@@ -995,7 +1009,14 @@ def run_loop_stack(
     ``run_agentic_loop`` is looked up on its module when called (imported here for import cost; there is no cycle),
     so a test that patches ``agent_loop.run_agentic_loop`` still reaches its stub. Every argument is passed through
     unchanged, BY KEYWORD (the six positionals too), so a ``def run_agentic_loop(**kwargs)`` stub works. Design and owner decisions: ``docs/plans/loop_stack_builder.md``.
+
+    ``identity`` (#1227, owner decision I9) is the run's ``agent_id``, never a role: the loop runs inside
+    ``context_scope(new_request_context(agent_id=identity, ...))`` on this thread, so every call it makes, and every
+    job its worker captures at enqueue, carries the id. It keeps an outer bound context's ``session_id`` (the run's,
+    when a boundary above bound one). It is a statement, not forwarded to the loop. A blank identity raises.
     """
+    if not isinstance(identity, str) or not identity.strip():
+        raise ValueError(f"run_loop_stack: identity must be a non-empty agent_id string, got {identity!r}")
     if agent.memory_hub is not memory_hub:
         raise ValueError(
             "run_loop_stack: the agent's memory hub is not the hub handed to the loop "
@@ -1020,44 +1041,45 @@ def run_loop_stack(
 
     from maxim.runtime import agent_loop
 
-    agent_loop.run_agentic_loop(  # every argument by keyword, the positionals too: a keyword-only stub still works
-        agent=agent,
-        environment=environment,
-        state=state,
-        memory=memory,
-        decision_engine=decision_engine,
-        executor=executor,
-        autonomy_controller=autonomy_controller,
-        llm_worker=llm_worker,
-        default_network=default_network,
-        hippocampus=hippocampus,
-        memory_hub=memory_hub,
-        evaluators=evaluators,
-        max_steps=max_steps,
-        run_id=run_id,
-        stop_event=stop_event,
-        on_step=on_step,
-        on_event=on_event,
-        idle_sleep_s=idle_sleep_s,
-        persist_every_n_steps=persist_every_n_steps,
-        target_hz=target_hz,
-        context_pool_config=context_pool_config,
-        use_tool_prompting=use_tool_prompting,
-        protocol_registry=protocol_registry,
-        percept_source=percept_source,
-        response_policy=response_policy,
-        action_sink=action_sink,
-        pain_bus=pain_bus,
-        imagination_trigger=imagination_trigger,
-        bio_enrichment_pipeline=bio_enrichment_pipeline,
-        thought_gate=thought_gate,
-        aut_mode=aut_mode,
-        substrate_telemetry=substrate_telemetry,
-        substrate_policy=substrate_policy,
-        substrate_action_gate=substrate_action_gate,
-        consolidation=consolidation,
-        planning_liveness=planning_liveness,
-        sim_adapter=sim_adapter,
-        end_bound=end_bound,
-        state_home=state_home,
-    )
+    with _loop_identity_scope(identity):
+        agent_loop.run_agentic_loop(  # every argument by keyword, the positionals too: a keyword-only stub still works
+            agent=agent,
+            environment=environment,
+            state=state,
+            memory=memory,
+            decision_engine=decision_engine,
+            executor=executor,
+            autonomy_controller=autonomy_controller,
+            llm_worker=llm_worker,
+            default_network=default_network,
+            hippocampus=hippocampus,
+            memory_hub=memory_hub,
+            evaluators=evaluators,
+            max_steps=max_steps,
+            run_id=run_id,
+            stop_event=stop_event,
+            on_step=on_step,
+            on_event=on_event,
+            idle_sleep_s=idle_sleep_s,
+            persist_every_n_steps=persist_every_n_steps,
+            target_hz=target_hz,
+            context_pool_config=context_pool_config,
+            use_tool_prompting=use_tool_prompting,
+            protocol_registry=protocol_registry,
+            percept_source=percept_source,
+            response_policy=response_policy,
+            action_sink=action_sink,
+            pain_bus=pain_bus,
+            imagination_trigger=imagination_trigger,
+            bio_enrichment_pipeline=bio_enrichment_pipeline,
+            thought_gate=thought_gate,
+            aut_mode=aut_mode,
+            substrate_telemetry=substrate_telemetry,
+            substrate_policy=substrate_policy,
+            substrate_action_gate=substrate_action_gate,
+            consolidation=consolidation,
+            planning_liveness=planning_liveness,
+            sim_adapter=sim_adapter,
+            end_bound=end_bound,
+            state_home=state_home,
+        )

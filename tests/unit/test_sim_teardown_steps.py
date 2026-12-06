@@ -486,3 +486,25 @@ def test_an_event_applied_before_the_stop_is_written_even_if_its_wake_comes_afte
     gate.set()
     handler.join(5.0)
     assert "walk north" in (tmp_path / "plans" / PlanDashboard.FILENAME).read_text()
+
+
+def test_the_plan_writers_share_one_event_table_and_one_stop(caplog: pytest.LogCaptureFixture) -> None:
+    """``planning/plan_events.py``: both writers subscribe and unsubscribe through one table, a repeated unsubscribe
+    is harmless, and a writer thread that outlives its join is reported."""
+    from maxim.planning import plan_events
+
+    bus = AgentBus()
+    holder = SimpleNamespace(**{name: (lambda event: None) for _type, name in plan_events.PLAN_EVENT_HANDLERS})
+    plan_events.subscribe_plan_events(holder, bus)
+    assert _subscriber_count(bus) == len(plan_events.PLAN_EVENT_HANDLERS)
+    plan_events.unsubscribe_plan_events(holder, bus)
+    plan_events.unsubscribe_plan_events(holder, bus)  # already gone: skipped
+    assert _subscriber_count(bus) == 0
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    with caplog.at_level("WARNING", logger="maxim.planning.plan_events"):
+        assert plan_events.join_writer(thread, 0.05, "writer did not end within %ss") is False
+    assert "writer did not end within 0.05s" in caplog.text
+    release.set()
+    assert plan_events.join_writer(thread, 5.0, "unused %s") is True

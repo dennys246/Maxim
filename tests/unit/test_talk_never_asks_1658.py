@@ -549,7 +549,8 @@ _MAY_ASK = {
     ("src/maxim/simulation/orchestrator.py", "_build_shared_router"),
     ("src/maxim/simulation/orchestrator.py", "_build_aut_router"),
     ("src/maxim/simulation/research_orchestrator.py", "_build_research_llm"),
-    ("src/maxim/embodied_runtime/agentic_runtime.py", "AgenticRuntimeMixin._start_agentic_runtime"),
+    # the robot's worker build, moved out of _start_agentic_runtime (#1227 rule T)
+    ("src/maxim/embodied_runtime/agentic_runtime.py", "AgenticRuntimeMixin._build_agentic_llm_worker"),
     ("scripts/smoke_test_remote_lane.py", "<module>"),  # an operator's script, run from a terminal
 }
 
