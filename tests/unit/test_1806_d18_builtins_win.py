@@ -99,15 +99,24 @@ def test_api_discovery_goes_through_the_registry(registry, monkeypatch) -> None:
 
 
 def test_selfy_import_registers_the_built_ins() -> None:
-    import importlib
+    """Importing selfy registers the built-ins. Run in a fresh interpreter: a reload would mutate shared modules (#1350)."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
 
-    import maxim.embodied_runtime.selfy as selfy
+    import maxim
 
-    RobotRegistry.reset_instance()
-    try:
-        importlib.reload(selfy)
-        reg = RobotRegistry()
-        assert reg._controller_types["reachy_mini"] is ReachyMiniController
-        assert reg._controller_types["simulated"] is SimulatedController
-    finally:
-        RobotRegistry.reset_instance()
+    code = (
+        "import maxim.embodied_runtime.selfy\n"
+        "from maxim.hardware.registry import RobotRegistry\n"
+        "from maxim.hardware.reachy import ReachyMiniController\n"
+        "from maxim.hardware.simulation import SimulatedController\n"
+        "t = RobotRegistry()._controller_types\n"
+        "assert t['reachy_mini'] is ReachyMiniController, t\n"
+        "assert t['simulated'] is SimulatedController, t\n"
+    )
+    src = str(Path(maxim.__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")]))}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
+    assert out.returncode == 0, out.stderr[-2000:]
