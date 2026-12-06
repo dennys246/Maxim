@@ -105,7 +105,13 @@ SERVED_LANE_TIERS: frozenset[str] = frozenset({PRIMARY_LANE_TIER})
 probes only these tiers (``lane_backends._ensure_lane_profiles_available``, ``_validate_remote_urls``), ``--cloud-lane``
 and ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` are refused for any other tier (``exceptions.CloudLaneUnserved``), and
 ``maxim doctor`` judges readiness by them. The medium and small config entries stay valid; giving those tiers a real
-consumer is a later design question, and wiring one means adding its tier here."""
+consumer is a later design question, and wiring one means adding its tier here.
+
+The asymmetry, named on purpose: ``config.json`` ``lanes.medium|small`` with a CLOUD ``placement`` or a
+``remote_url`` is still accepted (the entries stay valid) and never called, while ``--cloud-lane medium|small`` is
+refused. Such a placement takes no ``MAXIM_MAX_CLOUD_LANES`` slot (``lane_backends._apply_config_placements``), counts
+for no billing (``LaneBackendManager.has_cloud_billing_surface``), and ``maxim doctor`` shows a WARN row for it
+("configured with no consumer", ``doctor/checks.py::_unserved_cloud_lane_rows``)."""
 
 # C-2 fold: canonical truthy/falsy sets. Match the existing
 # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION parser + the leader-UX PR's

@@ -949,13 +949,17 @@ class LaneBackendManager:
            MAXIM_LLM_CLOUD_ENABLED / llm.json) — a user llm.json
            ``providers`` table can carry cloud entries in
            ``provider_priority`` that the lane placement view can't see.
+
+        Surfaces 1 and 2 read only the lanes a consumer resolves (``SERVED_LANE_TIERS``, #1781): a medium or small
+        cloud placement is never built, so it bills nothing.
         """
-        if self.has_cloud_placement():
+        served = [cfg for lane, cfg in self._configs.items() if lane in SERVED_LANE_TIERS]
+        if any(e.origin is Origin.CLOUD for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)):
             return True
         try:
             from maxim.models.language.config import get_profile, normalize_llm_profile
 
-            for cfg in self._configs.values():
+            for cfg in served:
                 for entry in derive_placement(cfg, peer_owned=self._peer_owned):
                     # Normalize first: the lane may carry an alias
                     # ("claude-sonnet") rather than the canonical profile
@@ -1534,8 +1538,8 @@ def _apply_config_placements(
             existing = LaneConfig(name=tier, max_workers=1, requires_gpu=False)
         out[tier] = dataclasses.replace(existing, placement=placement)
         # A CLOUD *primary* consumes a MAX_CLOUD_LANES slot (placement_kind keys
-        # off placement[0]); a cloud *fallback* does not.
-        if placement[0].origin is Origin.CLOUD:
+        # off placement[0]); a cloud *fallback* does not, nor does a tier no consumer builds (#1781).
+        if placement[0].origin is Origin.CLOUD and tier in SERVED_LANE_TIERS:
             cloud_primary_count += 1
         if logger is not None:
             origins = ", ".join(p.origin.value for p in placement)
@@ -1794,7 +1798,8 @@ def _refuse_unserved_cloud_lane_env() -> None:
     """Raise ``CloudLaneUnserved`` for a set ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` whose tier no consumer resolves (#1781).
 
     Any ``<TIER>`` outside ``SERVED_LANE_TIERS`` counts (medium, small, or a removed name): none of them is applied to
-    a lane a call uses, so honouring the variable silently would be the bug the flag's refusal closes."""
+    a lane a call uses, so honouring the variable silently would be the bug the flag's refusal closes. It is
+    ``build_primary_router``'s first statement, before anything spawns, writes a pin marker or projects env."""
     from maxim.exceptions import CloudLaneUnserved
 
     prefix, suffix = "MAXIM_CLOUD_LANE_", "_MODEL"
@@ -1822,10 +1827,9 @@ def _apply_cloud_cli_overrides(
     stays a deprecated-but-working alias through 1.x. The model name is already
     normalized to its canonical cloud-profile key by ``cli_utils``.
 
-    The env alias for a tier outside ``SERVED_LANE_TIERS`` raises ``CloudLaneUnserved`` (#1781): that lane serves no
-    model call, so the cloud model would never be called. ``cli_utils`` refuses the flag itself at parse time.
+    The env alias for a tier outside ``SERVED_LANE_TIERS`` was refused already, as the build's first statement
+    (:func:`_refuse_unserved_cloud_lane_env`, #1781); ``cli_utils`` refuses the flag itself at parse time.
     """
-    _refuse_unserved_cloud_lane_env()
     out = dict(lane_configs)
     for lane_name, cfg in list(out.items()):
         cloud_model = os.environ.get(f"MAXIM_CLOUD_LANE_{lane_name.upper()}_MODEL", "").strip()
@@ -2437,6 +2441,7 @@ def build_primary_router(
         detect_tiers,
     )
 
+    _refuse_unserved_cloud_lane_env()  # before anything spawns, pins or projects env (#1781)
     _router_build_preflight(logger)  # offline engage, then the leader owner's tunnel + heartbeat (#1610), profiles
     profile = _normalized_build_profile(profile)
 
@@ -3643,6 +3648,21 @@ def _server_key_for_role() -> str:
     return require_leader_key()
 
 
+def _fallback_banner_line(manager: "LaneBackendManager") -> str:
+    """What serves model calls when the primary lane has no model (a GPU-less box, #1781): the run sites' fallback
+    router (``build_run_router`` through ``consented_router``), whose model ``load_llm_config`` names. Reads config
+    only; ``api``/``create``/server mode build no fallback and refuse instead."""
+    try:
+        from maxim.models.language.config import load_llm_config
+
+        cfg = load_llm_config(profile_override=manager.profile_override)
+        model = str(getattr(cfg, "profile", "") or getattr(cfg, "model_base", "") or "").strip()
+    except Exception as e:  # noqa: BLE001 -- a banner line must not fail the build; the router build reports it
+        logger.debug("fallback model unresolved for the lane banner: %s", e)
+        model = ""
+    return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router ({model or 'model unresolved'})"
+
+
 def _print_lane_banner(manager: "LaneBackendManager") -> None:
     """Emit a compact banner showing per-lane backend assignments.
 
@@ -3666,6 +3686,9 @@ def _print_lane_banner(manager: "LaneBackendManager") -> None:
         if lane not in SERVED_LANE_TIERS:  # configured, but no call uses it, so its model is never readied (#1781)
             descr += "  [unused: no consumer]"
         lines.append(f"  {lane:<7} {descr}")
+    primary = info.get(PRIMARY_LANE_TIER)
+    if primary is None or (primary["kind"] == "local" and not primary["profile"]):
+        lines.append(f"  {_fallback_banner_line(manager)}")
     # Owner-requested startup truth (2026-08-03): when NOTHING in the config
     # can bill a cloud call, say once that cost tracking is inert — instead
     # of a "Missing pricing" WARNING on every local call. MUST use the

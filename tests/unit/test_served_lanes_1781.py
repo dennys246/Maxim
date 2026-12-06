@@ -203,9 +203,22 @@ def test_cloud_lane_large_is_still_applied(cloud_env) -> None:
     assert os.environ["MAXIM_CLOUD_LANE_LARGE_MODEL"] == normalize_llm_profile("claude-haiku")
 
 
-def test_the_refusal_is_a_config_refusal_the_cli_exits_2_on() -> None:
-    """``cli._main_guarded`` exits 2 on ``CONFIG_REFUSALS``; build-wrapping handlers re-raise them (RUN_REFUSALS)."""
+def test_the_refusal_is_a_config_refusal_the_cli_exits_2_on(monkeypatch) -> None:
+    """``cli._main_guarded`` exits 2 on ``CONFIG_REFUSALS`` under the class's own event; build-wrapping handlers
+    re-raise them (RUN_REFUSALS)."""
+    from maxim import cli
+
     assert CloudLaneUnserved in CONFIG_REFUSALS
+    assert all(isinstance(getattr(c, "event", None), str) for c in CONFIG_REFUSALS)
+    seen: dict[str, Any] = {}
+
+    def _raise(_argv: Any) -> int:
+        raise CloudLaneUnserved("medium", source="--cloud-lane")
+
+    monkeypatch.setattr(cli, "_main_impl", _raise)
+    monkeypatch.setattr("maxim.utils.logging.user_warn", lambda message, **kw: seen.update(message=message, **kw))
+    assert cli.main(["--cloud-lane", "medium", "claude-haiku"]) == 2
+    assert seen["event"] == "cloud_lane_unserved" and "--cloud-lane large" in seen["message"]
     import pickle
 
     err = pickle.loads(pickle.dumps(CloudLaneUnserved("medium", source="--cloud-lane")))
@@ -213,15 +226,25 @@ def test_the_refusal_is_a_config_refusal_the_cli_exits_2_on() -> None:
 
 
 @pytest.mark.parametrize("tier", ["MEDIUM", "SMALL"])
-def test_the_env_alias_for_an_unserved_tier_refuses_the_build(build, monkeypatch, tier) -> None:
+def test_the_env_alias_for_an_unserved_tier_refuses_the_build_first(build, monkeypatch, tier) -> None:
+    """The refusal is the build's first statement: no process services, pin marker, env projection or download."""
+    import os
+
     monkeypatch.setenv(f"MAXIM_CLOUD_LANE_{tier}_MODEL", "claude-haiku")
+    reached: list[str] = []
+    LB = build.LB
+    monkeypatch.setattr(LB, "_router_build_preflight", lambda logger: reached.append("preflight"))
+    monkeypatch.setattr(LB, "_project_lane_env_for_build", lambda logger, **kw: reached.append("env") or (False, None))
+    monkeypatch.setattr(LB, "_maybe_pin_pre_upgrade_profile", lambda *a, **kw: reached.append("pin"))
     monkeypatch.setattr(
         "maxim.models.download.ensure_available",
         lambda *a, **kw: pytest.fail("the refusal comes before any download check"),
     )
+    before = dict(os.environ)
     with pytest.raises(CloudLaneUnserved) as err:
-        build.LB.build_primary_router(_caps())
+        LB.build_primary_router(_caps())
     assert err.value.source == f"MAXIM_CLOUD_LANE_{tier}_MODEL"
+    assert reached == [] and dict(os.environ) == before
 
 
 def test_the_env_alias_for_the_large_tier_still_applies(monkeypatch) -> None:
@@ -289,3 +312,143 @@ def test_the_startup_banner_marks_the_lanes_no_call_uses(caplog) -> None:
 
 
 LANE_PREFIXES = ("large", "medium", "small")
+
+
+# ── the single source holds: no consumer resolves any lane but the primary one ───────────────────────────────────
+
+_FUNCTION_ROUTER_ENTRIES = {"get_backend_for_function", "submit_function", "set_function_router"}
+_ADD_THE_TIER = "add the tier to SERVED_LANE_TIERS (runtime/config_loader.py) so the build prepares it (#1781)"
+
+
+def _scanned_calls():
+    """Every call in ``src/`` and ``scripts/``, with its file and the def that encloses it."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    for base in (root / "src", root / "scripts"):
+        for path in sorted(base.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            stack: list[tuple[ast.AST, str]] = [(tree, "")]
+            while stack:
+                node, owner = stack.pop()
+                for child in ast.iter_child_nodes(node):
+                    name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else owner
+                    if isinstance(child, ast.Call):
+                        yield path.relative_to(root), name, child
+                    stack.append((child, name))
+
+
+def _called_name(call) -> str:
+    import ast
+
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+
+
+def test_nothing_calls_the_function_router_entry_points() -> None:
+    """A caller of these would resolve medium or small, which the build never prepares."""
+    callers = [f"{p}:{c.lineno}" for p, _o, c in _scanned_calls() if _called_name(c) in _FUNCTION_ROUTER_ENTRIES]
+    assert not callers, f"{callers}: a consumer now resolves a lane by function; {_ADD_THE_TIER}"
+
+
+def test_every_get_backend_call_names_the_primary_tier() -> None:
+    import ast
+
+    stray = []
+    for path, owner, call in _scanned_calls():
+        if _called_name(call) != "get_backend" or owner == "get_backend_for_function":  # that method has no callers
+            continue
+        arg = call.args[0] if call.args else None
+        if not (isinstance(arg, ast.Name) and arg.id == "PRIMARY_LANE_TIER"):
+            stray.append(f"{path}:{call.lineno}")
+    assert not stray, f"{stray}: get_backend() for a lane other than PRIMARY_LANE_TIER; {_ADD_THE_TIER}"
+
+
+# ── fold round: doctor's tier rows, billing, the cloud-lane cap, the GPU-less banner ─────────────────────────────
+
+
+@pytest.fixture
+def fallback_model(monkeypatch):
+    monkeypatch.setattr(
+        "maxim.models.language.config.load_llm_config",
+        lambda profile_override=None: SimpleNamespace(
+            enabled=True, profile="fb-model", model_base="", cloud_enabled=False
+        ),
+    )
+    return "fb-model"
+
+
+def _gpu_less_tiers():
+    return {"medium": LaneConfig(name="medium", max_workers=1, model_profile=MEDIUM), "small": _three_lanes()["small"]}
+
+
+def test_doctor_tiers_on_a_gpu_less_box_name_the_fallback_not_the_medium_lane(fallback_model, monkeypatch) -> None:
+    from maxim.doctor import checks
+    from maxim.runtime.capabilities import RuntimeCapabilities
+
+    monkeypatch.setattr("maxim.runtime.lane_models.detect_tiers", lambda caps, **kw: _gpu_less_tiers())
+    result = checks.check_tier_detection(RuntimeCapabilities(has_gpu=False, gpu_type=None, vram_gb=0.0, ram_gb=16.0))
+    assert result.status == "ok"
+    assert "fallback router's model (fb-model)" in result.message and "unused" in result.message
+
+
+def test_doctor_headroom_never_offers_a_medium_model_nothing_loads(fallback_model, monkeypatch) -> None:
+    from maxim.doctor import checks
+    from maxim.runtime.capabilities import RuntimeCapabilities
+
+    walks = iter([_gpu_less_tiers(), {"medium": LaneConfig(name="medium", max_workers=1, model_profile="ideal-med")}])
+    monkeypatch.setattr("maxim.runtime.lane_models.detect_tiers", lambda caps, **kw: next(walks))
+    result = checks.check_tier_effectiveness(RuntimeCapabilities(has_gpu=False, gpu_type=None, vram_gb=0, ram_gb=16))
+    assert result.status == "info" and not result.fix
+    assert "fb-model" in result.message and "ideal-med" not in result.message
+
+
+def test_an_unserved_cloud_placement_bills_nothing_and_a_served_one_does(fallback_model) -> None:
+    from maxim.runtime import lane_backends as LB
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    cloud = (ProviderPlacement(origin=Origin.CLOUD, model="some-cloud-model"),)
+    lanes = _three_lanes()
+    lanes["large"] = LaneConfig(name="large", max_workers=1, model_profile=None)  # local, nothing billable
+    lanes["medium"] = LaneConfig(name="medium", max_workers=1, placement=cloud)
+    assert LB.LaneBackendManager(lanes).has_cloud_billing_surface() is False
+    lanes["large"] = LaneConfig(name="large", max_workers=1, placement=cloud)
+    assert LB.LaneBackendManager(lanes).has_cloud_billing_surface() is True
+
+
+def test_an_unserved_cloud_placement_takes_no_cloud_lane_slot(monkeypatch) -> None:
+    import os
+
+    from maxim.runtime import lane_backends as LB
+
+    monkeypatch.setenv("MAXIM_MAX_CLOUD_LANES", "0")
+    placement = [SimpleNamespace(origin="cloud", model="m", url=None, api_key_ref=None, timeout_s=None, extra={})]
+    lanes = SimpleNamespace(large=None, medium=SimpleNamespace(placement=placement), small=None)
+    monkeypatch.setattr("maxim.runtime.config_loader.get_config", lambda: SimpleNamespace(lanes=lanes))
+    out = LB._apply_config_placements(_three_lanes(), None)
+    assert out["medium"].placement  # still applied: the config entry stays valid
+    assert os.environ["MAXIM_MAX_CLOUD_LANES"] == "0"
+
+
+def test_doctor_warns_on_a_cloud_model_configured_on_an_unserved_lane() -> None:
+    from maxim.doctor import checks
+
+    lanes = SimpleNamespace(
+        large=SimpleNamespace(placement=[SimpleNamespace(origin="cloud")], remote_url=None),
+        medium=SimpleNamespace(placement=[SimpleNamespace(origin="cloud")], remote_url=None),
+        small=SimpleNamespace(placement=(), remote_url="https://api.example.com/v1"),
+    )
+    rows = checks._unserved_cloud_lane_rows(SimpleNamespace(lanes=lanes))
+    assert [r.name for r in rows] == ["lanes.medium", "lanes.small"]
+    assert all(r.status == "warn" and "no consumer" in r.message for r in rows)
+
+
+def test_the_banner_on_a_gpu_less_box_names_the_fallback(fallback_model, caplog) -> None:
+    import logging
+
+    from maxim.runtime import lane_backends as LB
+
+    with caplog.at_level(logging.INFO, logger=LB.logger.name):
+        LB._print_lane_banner(LB.LaneBackendManager(_gpu_less_tiers()))
+    assert "fallback router (fb-model)" in caplog.text

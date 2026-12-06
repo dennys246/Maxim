@@ -712,6 +712,7 @@ class UserProfilesInvalid(ConfigurationError):
     """
 
     fix_hint = "Fix the file, or move it aside, then run `maxim doctor` to check it."
+    event = "user_profiles_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
 class RobotsConfigError(ConfigurationError):
@@ -815,6 +816,7 @@ class LLMRoutingConfigInvalid(InvalidConfigError):
     """
 
     fix_hint = "Fix llm.json (or move it aside), then run `maxim doctor` to check it."
+    event = "llm_routing_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
 class CloudLaneUnserved(InvalidConfigError):
@@ -830,6 +832,7 @@ class CloudLaneUnserved(InvalidConfigError):
         "Use `--cloud-lane large <model>` (or `--llm <cloud-model>`), or `--cloud-fallback <model>` for a cloud "
         "fallback; the medium and small lanes serve no model call yet (#1781)."
     )
+    event = "cloud_lane_unserved"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
     def __init__(self, tier: str, *, source: str) -> None:
         # ``tier`` is operator text: shown repr-quoted in the message, never in fix_hint (which stays static).
@@ -983,7 +986,8 @@ class AgentLoopError(MaximRuntimeError):
 
 
 CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid, CloudLaneUnserved)
-"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781). It is not an outage, so it never degrades to "run
+"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781). Each class carries a
+static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
 RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REFUSALS)
