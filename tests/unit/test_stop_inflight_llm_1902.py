@@ -288,28 +288,27 @@ def test_the_sdk_clients_carry_the_deadline_stream_on_every_transport(monkeypatc
     """The two OpenAI-SDK transports #1902 first missed: the strict "any" client (``_proxyless_client``) and the
     proxy mounts of a checked client (``_proxy_mounts``)."""
     strict_any = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=True)
+    plain_any = mhttp.address_checked_client("any", timeout=30.0, base_url=None)  # the default endpoint's
     _proxy_env(monkeypatch, 9)
     proxied = mhttp.address_checked_client("private", timeout=30.0, base_url=None)
     try:
-        assert strict_any is not None and proxied is not None
         assert proxied._mounts, "no proxy mount was built: the test checks nothing"  # noqa: SLF001
-        for client in (strict_any, proxied):
+        for client in (strict_any, plain_any, proxied):
             for transport in _sdk_transports(client):
                 assert isinstance(transport._pool._network_backend, mhttp._DeadlineBackend)  # noqa: SLF001
     finally:
-        for client in (strict_any, proxied):
-            if client is not None:
-                client.close()
+        for client in (strict_any, plain_any, proxied):
+            client.close()
 
 
-@pytest.mark.parametrize("route", ["strict-any", "env-proxy"])
+@pytest.mark.parametrize("route", ["strict-any", "plain-any", "env-proxy"])
 def test_an_abandoned_sdk_call_ends_its_read_on_every_transport(route: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The behaviour, not just the wiring: an abandoned OpenAI-SDK call on either transport drops its blocked read
     within a slice. Before #1902's follow-up both read to the SDK's own timeout (30 s here)."""
     openai = pytest.importorskip("openai")
     server = _ScriptedServer(lambda conn, stop: stop.wait(10.0))
-    if route == "strict-any":
-        http_client = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=True)
+    if route in ("strict-any", "plain-any"):
+        http_client = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=route == "strict-any")
         base_url = f"http://127.0.0.1:{server.port}/v1"
     else:  # the server is the proxy: it receives the request for an upstream it never forwards to
         _proxy_env(monkeypatch, server.port)
@@ -334,6 +333,43 @@ def test_an_abandoned_sdk_call_ends_its_read_on_every_transport(route: str, monk
         event.set()
         http_client.close()
         server.close()
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_both_backends_hand_their_sdk_a_deadline_client_on_the_default_endpoint(provider, monkeypatch) -> None:
+    """The default endpoint (no base_url) was the SDK's own client, which no cancel reaches (#1902 review): both
+    backends now hand theirs a client carrying the deadline backend."""
+    import types
+
+    from maxim.models.language.config import LLMConfig
+
+    seen: list[dict[str, Any]] = []
+
+    class _FakeSDK:
+        def __init__(self, **kwargs: Any) -> None:
+            seen.append(kwargs)
+
+    monkeypatch.setenv("TEST_PROVIDER_KEY", "k")
+    entry = {"type": provider, "api_key_env": "TEST_PROVIDER_KEY"}
+    if provider == "openai":
+        from maxim.models.language import openai_backend as mod
+
+        monkeypatch.setattr(mod, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(OpenAI=_FakeSDK))
+        backend = mod._OpenAIBackend(LLMConfig(providers={"p": entry}), provider_key="p")
+    else:
+        from maxim.models.language import anthropic_backend as mod
+
+        monkeypatch.setattr(
+            mod, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(Anthropic=_FakeSDK)
+        )
+        backend = mod._AnthropicBackend(LLMConfig(providers={"p": entry}), provider_key="p")
+    try:
+        assert backend._ensure_client() is not None
+        client = seen[0]["http_client"]
+        for transport in _sdk_transports(client):
+            assert isinstance(transport._pool._network_backend, mhttp._DeadlineBackend)  # noqa: SLF001
+    finally:
+        backend.unload()
 
 
 def test_a_cancel_mid_stream_raises_a_typed_error() -> None:

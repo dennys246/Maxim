@@ -273,20 +273,20 @@ class _AnthropicBackend:
         if endpoint is None:
             warn("Provider %s: no client is built: %s", self._provider_key, why)
             return None
-        kwargs: dict[str, Any] = {"base_url": endpoint}
         if not configured:
             warn_if_env_base_url_ignored(ANTHROPIC_BASE_URL_ENV, ANTHROPIC_DEFAULT_BASE_URL)
-            return kwargs
         if self._http_client is None:
             from maxim.utils import http as _http
             from maxim.utils.net import base_url_address_policy
 
+            # ours, never the SDK's own (#1902): a configured endpoint's is address-checked (#921), the default's reads
+            # the env as the SDK would; both carry the deadline backend, so an abandoned call drops its read
             self._http_client = _http.address_checked_client(
-                base_url_address_policy(endpoint, allow_local), timeout=self._get_timeout(), base_url=endpoint
+                base_url_address_policy(endpoint, allow_local) if configured else "any",
+                timeout=self._get_timeout(),
+                base_url=endpoint if configured else None,
             )
-        if self._http_client is not None:
-            kwargs["http_client"] = self._http_client
-        return kwargs
+        return {"base_url": endpoint, "http_client": self._http_client}
 
     def warmup(self) -> bool:
         """Validate API key presence (no billable call)."""

@@ -1112,6 +1112,20 @@ def _policy_backend(policy: AddressPolicy) -> _AddressCheckingBackend | None:
     raise ValueError(f"unknown address policy {policy!r}")
 
 
+def _sdk_default_client(*, timeout: float) -> httpx.Client:
+    """What an SDK would build for itself (env proxies and CA honoured, redirects followed, its connection limits),
+    with the deadline backend on its default transport and every proxy mount (#1902)."""
+    return _install_deadline_backend(
+        httpx.Client(
+            timeout=timeout,
+            follow_redirects=True,
+            limits=_SDK_CONNECTION_LIMITS,
+            trust_env=True,
+            event_hooks=_OFFLINE_EVENT_HOOKS,
+        )
+    )
+
+
 # The OpenAI SDK's own defaults (openai.DEFAULT_CONNECTION_LIMITS), so a checked client does not
 # narrow the pool parallel lanes rely on.
 _SDK_CONNECTION_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connections=100)
@@ -1119,18 +1133,20 @@ _SDK_CONNECTION_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connec
 
 def address_checked_client(
     policy: AddressPolicy, *, timeout: float, base_url: str | None, strict: bool = False
-) -> httpx.Client | None:
+) -> httpx.Client:
     """An ``httpx.Client`` enforcing ``policy`` on every address it dials directly, for a third-party SDK
-    that owns its transport (the OpenAI backend, #921); None for "any" unless ``strict``. It matches the SDK's
-    defaults (redirects followed -- every hop is a checked connection -- and its connection limits), and a
-    configured proxy carries the URLs it covers (``_proxy_mounts``), NO_PROXY honoured. ``strict``
-    (``HTTPEndpoint.strict_address_check``'s meaning, #1782) mounts no proxy at all, and for "any" returns a
-    client that reads no env proxy, since the SDK's own client would (``_proxyless_client``). The caller closes
-    it."""
+    that owns its transport (the OpenAI and Anthropic backends, #921). It matches the SDK's defaults (redirects
+    followed -- every hop is a checked connection -- and its connection limits), and a configured proxy carries the
+    URLs it covers (``_proxy_mounts``), NO_PROXY honoured. ``strict`` (``HTTPEndpoint.strict_address_check``'s
+    meaning, #1782) mounts no proxy at all, and for "any" returns a client that reads no env proxy
+    (``_proxyless_client``). For "any" without ``strict``, a client that reads the env as the SDK's own would
+    (``trust_env``: proxies, NO_PROXY, the env CA). Every client carries the deadline backend, so an abandoned call
+    drops its blocked read within a slice on every SDK transport (#1902): the SDKs are never left to build their own.
+    The caller closes it."""
     backend = _policy_backend(policy)
     if backend is None:
         if not strict:
-            return None
+            return _sdk_default_client(timeout=timeout)
         return _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
     return _checked_client(
         backend, limits=_SDK_CONNECTION_LIMITS, timeout=timeout, base_url="", follow_redirects=True, strict=strict
