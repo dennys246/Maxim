@@ -2730,6 +2730,10 @@ def _primary_router_and_manager(
 
     manager.unusable_models = dict.fromkeys(sorted(large_declined), LocalModelUnavailable.NOT_DOWNLOADED)
 
+    # The decision record first: it reads only lane_configs, and a build that raises below (BackendGateError, an
+    # OfflineRefusal) must still leave this run's record for `maxim doctor --last-decision` (#1781 review).
+    _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
+
     # Primary inference backend: the primary tier, the one lane a consumer resolves (#1781). Built before the banner, so
     # the banner and its billing line know whether model calls go to the fallback router (serves_through_fallback).
     router = manager.get_backend(PRIMARY_LANE_TIER)
@@ -2740,8 +2744,6 @@ def _primary_router_and_manager(
         logger.info("Lane assignments: %s", manager.describe())
 
     _print_lane_banner(manager)
-
-    _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
     return router, manager
 
 

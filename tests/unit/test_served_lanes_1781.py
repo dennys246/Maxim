@@ -564,3 +564,54 @@ def test_the_build_prints_the_banner_after_the_large_backend_is_built(monkeypatc
             large_declined=set(),
         )
     assert router is not None and "Maxim LLM lanes" in caplog.text and "fallback router" not in caplog.text
+
+
+def _manager_step(lanes: dict) -> Any:
+    from maxim.runtime import lane_backends as LB
+
+    return LB._primary_router_and_manager(
+        _caps(),
+        lanes,
+        None,
+        profile=None,
+        _has_peer_config=False,
+        _auto_spawn_sources={},
+        _llm_json_func_config={},
+        declined=set(),
+        large_declined=set(),
+    )
+
+
+@pytest.fixture
+def records(monkeypatch):
+    """Every decision record the build appends (the real ``build_record``; only the file write is captured)."""
+    seen: list[Any] = []
+    monkeypatch.setattr("maxim.runtime.decision_log.append_record", seen.append)
+    return seen
+
+
+def test_a_gated_build_still_appends_its_decision_record(records, monkeypatch) -> None:
+    """``--cloud-lane large`` with ``MAXIM_MAX_CLOUD_LANES=0``: the large backend is refused (BackendGateError) after
+    the record is written, so ``maxim doctor --last-decision`` shows this run, not the previous one."""
+    from maxim.models.language.config import normalize_llm_profile
+    from maxim.runtime import lane_backends as LB
+
+    monkeypatch.setenv("MAXIM_CLOUD_LANE_LARGE_MODEL", normalize_llm_profile("claude-haiku"))
+    monkeypatch.setenv("MAXIM_MAX_CLOUD_LANES", "0")
+    lanes = LB._apply_cloud_cli_overrides({"large": LaneConfig(name="large", max_workers=1, model_profile=LARGE)}, None)
+    with pytest.raises(LB.BackendGateError):
+        _manager_step(lanes)
+    assert len(records) == 1
+
+
+def test_an_offline_refused_build_still_appends_its_decision_record(records, monkeypatch) -> None:
+    """Offline with a remote large lane (``MAXIM_LANE_LARGE_REMOTE_URL``): the router build refuses it by name
+    (OfflineRefusal) after the record, which carries the offline fields (V27), is written."""
+    from maxim import _offline
+
+    monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", "http://10.0.0.5:8100/v1")
+    _offline.engage("test")
+    lanes = {"large": LaneConfig(name="large", max_workers=1, remote_url="http://10.0.0.5:8100/v1")}
+    with pytest.raises(_offline.OfflineRefusal):
+        _manager_step(lanes)
+    assert len(records) == 1
