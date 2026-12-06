@@ -512,3 +512,55 @@ def test_doctor_tiers_with_the_llm_disabled_on_a_gpu_less_box_do_not_claim_only_
     monkeypatch.setattr("maxim.runtime.lane_models.detect_tiers", lambda caps, **kw: _gpu_less_tiers())
     result = checks.check_tier_detection(RuntimeCapabilities(has_gpu=False, gpu_type=None, vram_gb=0.0, ram_gb=16.0))
     assert result.status == "info" and "only a 'small'" not in result.message and "disabled" in result.message
+
+
+def test_a_large_lane_whose_build_returns_none_is_billed_through_the_fallback(monkeypatch, caplog) -> None:
+    """``build_run_router`` builds the fallback router when the large lane's backend build returns None too, so a
+    cloud profile there (llm.json) is a billing surface; once the large backend is built, the fallback is not read."""
+    import logging
+
+    from maxim.models.language.config import normalize_llm_profile
+    from maxim.runtime import lane_backends as LB
+
+    sonnet = normalize_llm_profile("claude-sonnet")
+    _llm_config(monkeypatch, enabled=True, profile=sonnet)
+    lanes = {"large": LaneConfig(name="large", max_workers=1, model_profile=LARGE)}
+    built: list[Any] = [None]
+    monkeypatch.setattr(LB.LaneBackendManager, "_build_backend", lambda self, cfg, placement=None: built[0])
+
+    manager = LB.LaneBackendManager(lanes)
+    assert manager.get_backend("large") is None and manager.serves_through_fallback()
+    assert manager.has_cloud_billing_surface() is True
+    with caplog.at_level(logging.INFO, logger=LB.logger.name):
+        LB._print_lane_banner(manager)
+    assert "Cost tracking disabled" not in caplog.text and f"fallback router ({sonnet})" in caplog.text
+
+    built[0] = object()  # the large backend builds: its local model serves, the fallback's cloud profile does not
+    manager = LB.LaneBackendManager(lanes)
+    assert manager.get_backend("large") is not None and not manager.serves_through_fallback()
+    assert manager.has_cloud_billing_surface() is False
+
+
+def test_the_build_prints_the_banner_after_the_large_backend_is_built(monkeypatch, caplog) -> None:
+    """The banner reads ``serves_through_fallback``, so the manager step builds the large backend first: a working
+    large lane never gets the fallback line."""
+    import logging
+
+    from maxim.runtime import lane_backends as LB
+
+    _llm_config(monkeypatch, enabled=True, profile="fb-model")
+    monkeypatch.setattr(LB.LaneBackendManager, "_build_backend", lambda self, cfg, placement=None: object())
+    monkeypatch.setattr(LB, "_append_decision_record", lambda *a, **kw: None)
+    with caplog.at_level(logging.INFO, logger=LB.logger.name):
+        router, _manager = LB._primary_router_and_manager(
+            _caps(),
+            {"large": LaneConfig(name="large", max_workers=1, model_profile=LARGE)},
+            None,
+            profile=None,
+            _has_peer_config=False,
+            _auto_spawn_sources={},
+            _llm_json_func_config={},
+            declined=set(),
+            large_declined=set(),
+        )
+    assert router is not None and "Maxim LLM lanes" in caplog.text and "fallback router" not in caplog.text

@@ -927,6 +927,15 @@ class LaneBackendManager:
             for entry in derive_placement(cfg, peer_owned=self._peer_owned)
         )
 
+    def serves_through_fallback(self) -> bool:
+        """Whether the run's model calls go to the fallback router rather than the primary lane (#1781).
+
+        True when no primary-lane backend was built: no primary lane, one with no model, or one whose backend build
+        returned None. ``build_run_router`` builds the fallback (``fallback_router_profile``'s model) in every such
+        case. Meaningful only after ``get_backend(PRIMARY_LANE_TIER)`` ran: before it, nothing is built and this says
+        True, which errs toward checking the fallback (the fail-closed direction for billing)."""
+        return PRIMARY_LANE_TIER not in self._backends
+
     def has_cloud_billing_surface(self) -> bool:
         """True if ANYTHING in this manager's config could bill a cloud call.
 
@@ -960,10 +969,10 @@ class LaneBackendManager:
             from maxim.models.language.config import get_profile, normalize_llm_profile
 
             models = [e.model or "" for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)]
-            primary = self._configs.get(PRIMARY_LANE_TIER)
-            if primary is None or not derive_placement(primary, peer_owned=self._peer_owned):
-                # No primary model: the run's fallback router serves, and it may be a metered cloud profile (a GPU-less
-                # box with --llm claude-sonnet, whose tier table put the profile on the unserved medium lane, #1781).
+            if self.serves_through_fallback():
+                # The run's model calls go to the fallback router, which may serve a metered cloud profile: a GPU-less
+                # box with --llm claude-sonnet (the tier table put it on the unserved medium lane), or a large lane
+                # whose backend build returned None (#1781).
                 models.append(fallback_router_profile(self.profile_override) or "")
             for model in models:
                 # Normalize first: the lane may carry an alias
@@ -2721,17 +2730,18 @@ def _primary_router_and_manager(
 
     manager.unusable_models = dict.fromkeys(sorted(large_declined), LocalModelUnavailable.NOT_DOWNLOADED)
 
+    # Primary inference backend: the primary tier, the one lane a consumer resolves (#1781). Built before the banner, so
+    # the banner and its billing line know whether model calls go to the fallback router (serves_through_fallback).
+    router = manager.get_backend(PRIMARY_LANE_TIER)
+    if router is not None and hasattr(router, "update_provider_n_ctx"):
+        register_router(router)
+
     if logger is not None:
         logger.info("Lane assignments: %s", manager.describe())
 
     _print_lane_banner(manager)
 
     _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
-
-    # Primary inference backend: the primary tier, the one lane a consumer resolves (#1781).
-    router = manager.get_backend(PRIMARY_LANE_TIER)
-    if router is not None and hasattr(router, "update_provider_n_ctx"):
-        register_router(router)
     return router, manager
 
 
@@ -3707,8 +3717,7 @@ def _print_lane_banner(manager: "LaneBackendManager") -> None:
         if lane not in SERVED_LANE_TIERS:  # configured, but no call uses it, so its model is never readied (#1781)
             descr += "  [unused: no consumer]"
         lines.append(f"  {lane:<7} {descr}")
-    primary = info.get(PRIMARY_LANE_TIER)
-    if primary is None or (primary["kind"] == "local" and not primary["profile"]):
+    if manager.serves_through_fallback():  # no primary backend was built: the run's fallback router serves (#1781)
         lines.append(f"  {_fallback_banner_line(manager)}")
     # Owner-requested startup truth (2026-08-03): when NOTHING in the config
     # can bill a cloud call, say once that cost tracking is inert — instead
