@@ -216,6 +216,11 @@ ProbeOutcome = Literal[
     "loading",
 ]
 
+# #1609: the ``type`` of the leader proxy's 503 for a ``/v1/models`` it has not read yet (its upstream is up but the
+# generation lock is held and no list was ever cached). A peer's stage 1 classifies it as ``loading`` (``busy`` when
+# the ping shows progressing in-flight work), never ``http_5xx``.
+MODELS_UNREAD_TYPE: Final = "models_unread"
+
 
 @dataclass(frozen=True)
 class ProbeResult:
@@ -413,8 +418,9 @@ def check_existing_llm_server(
     if not result.is_reachable:
         # connection_refused / timeout / dns_fail / http_5xx / other / loading →
         # no server we can reuse. Spawn as today; ``preflight_spawn`` then decides without killing (a busy keyed
-        # server is waited for). ``busy`` is reachable and goes on to the served-model check below, though with
-        # ``enable_stage2=False`` the probe never returns it (#1609: busy and loading come only from stage 2's gate).
+        # server is waited for). ``busy`` is reachable and goes on to the served-model check below. With
+        # ``enable_stage2=False`` they come only from stage 1's typed ``models_unread`` 503, which only a LeaderProxy
+        # sends; this check probes llama's own port, so in practice neither occurs here (#1609).
         if logger is not None:
             logger.debug(
                 "Singleton check: no reusable server at %s (probe=%s: %s) — will spawn",

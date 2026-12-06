@@ -2731,6 +2731,16 @@ def _log_probe_failure(
     )
 
 
+def _probe_freshness_s(outcome: str, ttl_s: float) -> float:
+    """How long a cached probe outcome is trusted (#1609): the operator's ``ttl_s`` for ``ok`` and ``auth_rejected``,
+    else ``min(ttl_s, probe_cache.ttl_for_outcome(outcome))``."""
+    from maxim.runtime import probe_cache
+
+    if outcome in ("ok", "auth_rejected"):
+        return ttl_s
+    return min(ttl_s, probe_cache.ttl_for_outcome(outcome))
+
+
 def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> dict[str, Any]:
     """Probe each lane's remote_url and drop unreachable ones.
 
@@ -2745,8 +2755,8 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
       * Empty remote_url → skip.
       * ``MAXIM_SKIP_REMOTE_PROBE=1`` → skip entirely (CI escape hatch).
       * Cache hit fresher than ``MAXIM_REMOTE_PROBE_CACHE_TTL_S`` (default
-        60 s), capped by its outcome's own window
-        (``probe_cache.ttl_for_outcome``, #1609) → use cached outcome.
+        60 s; ``_probe_freshness_s``: a failure or transient outcome is
+        capped by its own shorter window, #1609) → use cached outcome.
       * Otherwise probe with two-attempt retry, persist the result.
       * ``ok`` / ``auth_rejected`` / ``busy`` → keep the lane wired. ``auth_rejected``
         emits a warning so the user knows to rotate the key, but the
@@ -2797,9 +2807,10 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
             continue
 
         cached = cache.get(url)
-        # #1609: each outcome's own window caps the configured TTL (15 s for inference_broken, busy and loading),
-        # so a transient state is re-probed soon; the table had no production caller before.
-        fresh_s = min(ttl_s, probe_cache.ttl_for_outcome(str(cached.get("outcome", "other")))) if cached else 0.0
+        # #1609: the per-outcome table only SHORTENS the operator's window, and never for the lane-keeping steady
+        # outcomes: ``ok`` and ``auth_rejected`` keep MAXIM_REMOTE_PROBE_CACHE_TTL_S (0-600 s); every other outcome
+        # is re-probed after min(ttl_s, its own window), 15 s for inference_broken, busy and loading.
+        fresh_s = _probe_freshness_s(str(cached.get("outcome", "other")), ttl_s) if cached else 0.0
         if cached and probe_cache.is_fresh(cached, fresh_s):
             result = ProbeResult(
                 url=url,

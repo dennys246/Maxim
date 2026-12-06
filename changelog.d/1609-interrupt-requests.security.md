@@ -6,21 +6,27 @@
   restarted (add `--interrupt_requests false` to a manual start command).
   - Health probes tolerate the queue. The leader proxy checks its upstream with a keyless request (a 401, or a read
     timeout from an unkeyed server, means up and loaded; it never waits on the generation lock of a keyed server),
-    and answers `GET /v1/models` itself from the list it cached at its first keyed read (re-read only after a model
-    swap or an outage; when it has none yet and the server is busy, a 503 of type `models_unread` that peers read as
-    `loading`). `/v1/debug/ping` reports `in_flight`, the requests it has forwarded and not yet finished, and
-    `in_flight_idle_s`, the seconds since the server last made progress on them.
+    and answers `GET /v1/models` itself from a cached list: read keyed when it has none, re-read at most every 30 s
+    while nothing is in flight, and cleared by a model swap or an outage; when it has none and the server is busy it
+    answers a 503 of type `models_unread`, which peers read as `loading` (or `busy`). `/v1/debug/ping` reports
+    `in_flight`, the requests it has forwarded and not yet finished, and `in_flight_idle_s`, the seconds since the
+    server last made progress on them (a body byte or a clean end; a stream's headers do not count, since llama sends
+    them before it starts generating; a start from idle restarts the clock, a start behind running work does not).
   - A peer sends no readiness completion while requests are in flight: the new probe outcome `busy` keeps the
     leader's lane, as long as the server made progress within the last 120 s. With no progress for longer the leader
     is treated as wedged (`inference_broken`, the lane is dropped). With nothing in flight a readiness timeout still
-    drops the lane. A ping reporting `llm_ready: false` is the new outcome `loading`, never `ok`.
+    drops the lane. A ping reporting `llm_ready: false` is the new outcome `loading`, never `ok`. A non-streamed
+    generation longer than 120 s therefore reads as wedged to a peer probing meanwhile (Maxim's own peers always
+    stream).
   - The proxy's in-flight numbers are real now: `X-Maxim-Queue-Depth` (also on its 429s), `/v1/debug/metrics`, the
-    heartbeat and a report's lane breakdown all read 0 before. An admin model swap now waits (up to 5 s) for
-    in-flight requests to finish before stopping the server, which it never did.
+    heartbeat and a report's lane breakdown all read 0 before. That lane latency now covers the whole forward, the
+    stream included, so the heartbeat's and a report's lane p50/p99 in a leader process will rise. An admin model swap
+    now waits (up to 5 s) for in-flight requests to finish before stopping the server, which it never did.
   - Behaviour changes: a sub-sim that finds the leader's server mid-generation for longer than the spawn budget now
     exits 2 (`LLMServerPortBusy`) where the stream used to be truncated; an older peer's readiness completion still
-    queues behind a generation. Cached probe results now expire per outcome (15 s for `busy`, `loading` and
-    `inference_broken`); an older Maxim sharing `~/.maxim` reads a cached `busy` or `loading` as a failed probe for
-    its own 60 s.
+    queues behind a generation. A cached probe result is trusted for `MAXIM_REMOTE_PROBE_CACHE_TTL_S` (0-600 s) when it
+    is `ok` or `auth_rejected`; any other outcome for that or its own shorter window, whichever is less (15 s for
+    `busy`, `loading` and `inference_broken`). An older Maxim sharing `~/.maxim` reads a cached `busy` or `loading` as
+    a failed probe for its own 60 s.
   - Known gap: the leader's own direct calls to its server bypass the proxy's count, so while one runs a peer's
     readiness probe is still sent, times out, and drops the lane.

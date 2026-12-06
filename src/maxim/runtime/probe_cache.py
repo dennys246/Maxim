@@ -64,9 +64,10 @@ def _default_ttl_table() -> dict[str, float]:
         "other": 60.0,
         "inference_broken": INFERENCE_BROKEN_BACKOFF_S,
         # #1609: transient states of a live leader, so re-probe as soon as a failed one would (``busy`` keeps the
-        # lane; ``loading`` drops it until the model is up). ``lane_backends._validate_remote_urls`` caps its TTL
-        # with this table. An OLDER maxim sharing ~/.maxim knows neither outcome and uses its own flat 60 s, so it
-        # reads a cached ``busy`` or ``loading`` as a failure for up to 60 s.
+        # lane; ``loading`` drops it until the model is up). ``lane_backends._probe_freshness_s`` caps the
+        # operator's TTL with this table for every outcome but ``ok`` and ``auth_rejected``. An OLDER maxim sharing
+        # ~/.maxim knows neither outcome and uses its own flat 60 s, so it reads a cached ``busy`` or ``loading``
+        # as a failure for up to 60 s.
         "busy": INFERENCE_BROKEN_BACKOFF_S,
         "loading": INFERENCE_BROKEN_BACKOFF_S,
     }

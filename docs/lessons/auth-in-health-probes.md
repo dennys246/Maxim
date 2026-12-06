@@ -45,3 +45,13 @@ completion; a request start does not count, or new requests would keep a wedge a
 traps from the same round: an UNKEYED upstream has no auth step, so even the keyless probe takes the lock (a read
 timeout after connect is therefore "up"), and the per-outcome probe-cache TTLs had no production caller until this
 fold wired them into `_validate_remote_urls`.
+
+**Second delta round (2026-12-05).** Two refinements. (1) llama_cpp 0.3.36's `EventSourceResponse` sends a stream's
+200 headers BEFORE `get_event_publisher` takes the generation lock, so for `text/event-stream` responses headers are
+not progress: only body bytes and a clean stream end are (a buffered reply's headers still are, since llama sends them
+at completion); a failed or timed-out stream is not progress either. (2) The owner's "a start is not progress" is
+refined to: **a start from idle (0→1) restarts the clock; starts behind in-flight work never do.** Without it, a leader
+idle for longer than the bound read as wedged the moment its next request started. The bounded worst case: a wedged
+upstream whose requests all end at the proxy's 300 s timeout buys at most 120 s of `busy` per new start from idle.
+The cached `/v1/models` regained a bounded refresh (once per 30 s, only with nothing in flight), with a cache
+generation so a read racing a swap's clear cannot store the old model's list.

@@ -84,7 +84,6 @@ from maxim.models.language.types import (
     BackendTimeout,
     BUSY_MAX_PROGRESS_IDLE_S,
     LLMResponse,
-    MODELS_UNREAD_TYPE,
 )
 from maxim.utils import http as _http
 from maxim.utils.net import base_url_address_policy
@@ -256,7 +255,7 @@ def _probe_once(url: str, api_key: str | None, timeout_s: float, *, strict: bool
     before ``HTTPError`` — guarantees auth rejection is classified as
     ``auth_rejected`` rather than ``other``.
     """
-    from maxim.runtime.llm_server import ProbeResult
+    from maxim.runtime.llm_server import MODELS_UNREAD_TYPE, ProbeResult
 
     probe_url = _build_probe_url(url)
     headers: dict[str, str] = {}
@@ -286,8 +285,8 @@ def _probe_once(url: str, api_key: str | None, timeout_s: float, *, strict: bool
         body = _json_body(e.response)
         if e.status == 503 and isinstance(body, dict) and body.get("type") == MODELS_UNREAD_TYPE:
             # #1609: the leader proxy is up and its LLM server answers, but its model list was never read (the
-            # generation lock is held): not a server error.
-            return ProbeResult(url, "loading", "leader proxy has not read its model list yet", round(latency_ms, 1))
+            # generation lock is held): not a server error. Busy with progressing work, else loading.
+            return _models_unread_outcome(url, api_key, strict, round(latency_ms, 1))
         return ProbeResult(url, "http_5xx", f"HTTP {e.status}", round(latency_ms, 1))
     except _http.HTTPClientError as e:
         latency_ms = (time.monotonic() - start) * 1000
@@ -440,6 +439,31 @@ def _probe_leader_ping(url: str, api_key: str | None, timeout_s: float, *, stric
     )
 
 
+def _busy_by_ping(ping: _PingEvidence) -> bool | None:
+    """The wedge rule on a ping (owner decision 2026-12-05): True = in flight with upstream progress within
+    ``BUSY_MAX_PROGRESS_IDLE_S`` (busy); False = in flight with no progress for longer (wedged); None = no evidence
+    (nothing in flight, or a field missing or malformed)."""
+    if not ping.in_flight or ping.in_flight_idle_s is None:
+        return None
+    return ping.in_flight_idle_s <= BUSY_MAX_PROGRESS_IDLE_S
+
+
+def _models_unread_outcome(url: str, api_key: str | None, strict: bool, latency_ms: float | None):
+    """Stage 1 got the proxy's typed ``models_unread`` 503 (#1609): ``busy`` when the ping shows progressing
+    in-flight work, else ``loading``."""
+    from maxim.runtime.llm_server import ProbeResult
+
+    ping = _probe_leader_ping(url, api_key, _PING_TIMEOUT_S, strict=strict)
+    if _busy_by_ping(ping):
+        return ProbeResult(
+            url,
+            "busy",
+            f"leader proxy reports {ping.in_flight} request(s) in flight; model list not read yet",
+            latency_ms,
+        )
+    return ProbeResult(url, "loading", "leader proxy has not read its model list yet", latency_ms)
+
+
 def _probe_readiness(url: str, api_key: str | None, model_name: str, *, strict: bool = False):
     """Stage 2 behind the leader proxy's ping (#1609, owner decision 3, design-review conditions 2 and 5, and the
     wedge rule of 2026-12-05).
@@ -459,8 +483,9 @@ def _probe_readiness(url: str, api_key: str | None, model_name: str, *, strict: 
     ping = _probe_leader_ping(url, api_key, _PING_TIMEOUT_S, strict=strict)
     if ping.llm_ready is False:
         return ProbeResult(url, "loading", "leader proxy reports its LLM server is not ready (llm_ready=false)", None)
-    if ping.in_flight and ping.in_flight_idle_s is not None:
-        if ping.in_flight_idle_s <= BUSY_MAX_PROGRESS_IDLE_S:
+    busy = _busy_by_ping(ping)
+    if busy is not None:
+        if busy:
             return ProbeResult(
                 url,
                 "busy",

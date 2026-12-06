@@ -49,13 +49,15 @@ class _FakeLlama:
     keyed ``/v1/models`` or completion waits while a long completion (``max_tokens`` > 1) holds it, until
     ``release`` is set. ``unkeyed=True`` models a server started without a key (``oasis serve --insecure``): no auth
     step, so EVERY request takes the lock. ``wedged`` holds even a 1-token completion. A ``"stream": true``
-    completion sends its headers at once and then a 16 KiB SSE chunk every ``drip_s`` until ``release``.
+    completion sends its 200 headers at once, BEFORE taking the lock (as llama_cpp 0.3.36's EventSourceResponse
+    does), then one small SSE event every ``drip_s`` until ``release``.
     """
 
     def __init__(self, *, unkeyed: bool = False, drip_s: float = 0.3) -> None:
         self.unkeyed = unkeyed
         self.wedged = False
         self.drip_s = drip_s
+        self.models = dict(MODELS)
         self.lock = threading.Lock()
         self.release = threading.Event()
         self.generating = threading.Event()
@@ -86,30 +88,33 @@ class _FakeLlama:
                 if not keyed and not fake.unkeyed:
                     self._reply(401, {"detail": "Invalid API key"})
                     return
+                body = json.loads(raw or b"{}") if self.command == "POST" else {}
+                if body.get("stream"):
+                    self._stream()
+                    return
                 with fake.lock:
                     if self.path == "/v1/models":
-                        self._reply(200, MODELS)
-                        return
-                    body = json.loads(raw or b"{}")
-                    if body.get("stream"):
-                        self._drip()
+                        self._reply(200, fake.models)
                         return
                     if int(body.get("max_tokens") or 0) > 1 or fake.wedged:
                         fake.generating.set()
                         fake.release.wait(30)
                     self._reply(200, {"choices": [{"message": {"content": "."}}], "usage": {}})
 
-            def _drip(self) -> None:
+            def _stream(self) -> None:
+                # Like llama_cpp's EventSourceResponse: the 200 headers go out BEFORE the generation lock is taken.
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                fake.generating.set()
-                chunk = b"data: " + b"x" * 16384 + b"\n\n"
-                while not fake.release.wait(fake.drip_s):
-                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                    self.wfile.flush()
-                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+                with fake.lock:
+                    fake.generating.set()
+                    event = b'data: {"choices": [{"delta": {"content": "tok"}}]}\n\n'
+                    while not fake.release.wait(fake.drip_s):
+                        self.wfile.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
 
             do_GET = do_POST = _handle  # noqa: N815
 
@@ -253,8 +258,10 @@ def test_in_flight_does_not_leak_when_the_upstream_is_down(monkeypatch):
         server.server_close()
 
 
-def test_models_is_served_from_the_cache_while_a_generation_runs(stack):
-    """Owner decision 4: the proxy answers ``/v1/models`` itself; no keyed upstream read while a request is in flight."""
+def test_models_is_served_from_the_cache_while_a_generation_runs(stack, monkeypatch):
+    """Owner decision 4: the proxy answers ``/v1/models`` itself; no keyed upstream read while a request is in flight
+    (a refresh is due here, so only the in-flight gate holds it back)."""
+    monkeypatch.setattr(lp, "_MODELS_REFRESH_MIN_S", 0.0)
     status, body, _ = _get(stack.port, "/v1/models")
     assert status == 200 and body == MODELS
     keyed_before = len(stack.llama.keyed("/v1/models"))
@@ -556,13 +563,115 @@ def test_a_slow_but_progressing_stream_is_busy(stack, monkeypatch):
     assert _get(stack.port, "/v1/debug/ping")[1]["in_flight_idle_s"] is None
 
 
-def test_a_request_start_is_not_progress():
+def test_a_start_behind_in_flight_work_is_not_progress_but_a_start_from_idle_is():
     counter = lp.UpstreamInFlight()
     counter._last_progress -= 500
-    counter.enter()
+    counter.enter()  # 0 -> 1: restarts the clock
+    assert counter.idle_s() < 1
+    counter._last_progress -= 500
+    counter.enter()  # 1 -> 2: piled on, never progress
     assert counter.idle_s() >= 500
     counter.progress()
     assert counter.idle_s() < 1
+
+
+def test_a_held_request_started_from_long_idle_reads_busy(stack):
+    """Executor SF1: idle past the bound, then one held request: the start from idle restarts the clock."""
+    counter = stack.server.RequestHandlerClass.upstream_in_flight_counter
+    assert _health(stack).outcome == "ok"  # warms the models cache; leaves nothing in flight
+    counter._last_progress -= 500
+    t = _start_generation(stack)
+    assert _health(stack).outcome == "busy"
+    stack.llama.release.set()
+    t.join(5)
+
+
+def _start_stream_no_wait(stack) -> threading.Thread:
+    def _run() -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", stack.port, timeout=30)
+        try:
+            body = json.dumps({"model": "m", "messages": [], "max_tokens": 64, "stream": True})
+            conn.request(
+                "POST",
+                "/v1/chat/completions",
+                body=body,
+                headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+            )
+            conn.getresponse().read()
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t
+
+
+def test_streamed_requests_piling_onto_a_wedge_do_not_keep_it_busy(stack, monkeypatch):
+    """Wire D1: a stream's 200 headers precede llama's lock, so new streams arriving at a wedged upstream must not
+    read as progress; the second probe still ends ``inference_broken``."""
+    monkeypatch.setattr(mpb, "BUSY_MAX_PROGRESS_IDLE_S", 1.0)
+    assert _health(stack).outcome == "ok"
+    stack.llama.lock.acquire()  # a stuck generation the proxy does not count
+    streams: list[threading.Thread] = []
+    try:
+        first = _health(stack)
+        assert first.outcome == "inference_broken"
+        streams = [_start_stream_no_wait(stack) for _ in range(2)]
+        time.sleep(0.5)  # their 200 headers have arrived; no body ever will
+        assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 3
+        second = _health(stack)
+        assert second.outcome == "inference_broken", second
+        assert "no progress" in second.detail
+    finally:
+        stack.llama.release.set()
+        stack.llama.lock.release()
+    for t in streams:
+        t.join(5)
+
+
+def test_models_refreshes_when_idle_and_the_interval_passed(stack, monkeypatch):
+    """Wire D2: a model swapped by another process shows after an idle refresh, so serving provenance's
+    ``model_changed_during_run`` (cached vs fresh served id) can see it."""
+    assert _get(stack.port, "/v1/models")[1]["data"][0]["id"] == "/models/fake.gguf"
+    stack.llama.models = {"object": "list", "data": [{"id": "/models/other.gguf", "object": "model"}]}
+    assert _get(stack.port, "/v1/models")[1]["data"][0]["id"] == "/models/fake.gguf"  # within the interval
+    monkeypatch.setattr(lp, "_MODELS_REFRESH_MIN_S", 0.0)
+    assert _get(stack.port, "/v1/models")[1]["data"][0]["id"] == "/models/other.gguf"
+
+
+def test_a_failed_refresh_keeps_serving_the_cache(stack, monkeypatch):
+    assert _get(stack.port, "/v1/models")[0] == 200
+    monkeypatch.setattr(lp, "_MODELS_REFRESH_MIN_S", 0.0)
+    with stack.llama.lock:  # an uncounted holder: in_flight 0, so the refresh is tried and times out
+        status, body, _ = _get(stack.port, "/v1/models")
+    assert status == 200 and body == MODELS
+
+
+def test_a_read_racing_a_clear_does_not_store(stack, monkeypatch):
+    """A swap (or an outage) that clears the cache while a read is in flight wins: the read must not store."""
+    handler = stack.server.RequestHandlerClass
+    orig = handler._read_upstream_models
+
+    def _racing(self):
+        out = orig(self)
+        handler.models_cache.clear()  # the swap lands while the read was in flight
+        return out
+
+    monkeypatch.setattr(handler, "_read_upstream_models", _racing)
+    assert _get(stack.port, "/v1/models")[0] == 200
+    assert handler.models_cache.get() is None
+
+
+def test_a_models_unread_503_with_progressing_work_is_busy(stack):
+    """Executor NIT3: a cold cache behind a progressing stream: the typed 503 plus the ping read ``busy``."""
+    t = _start_generation(stack, stream=True)
+    time.sleep(0.5)
+    assert _get(stack.port, "/v1/models")[1].get("type") == "models_unread"
+    assert _health(stack).outcome == "busy"
+    stack.llama.release.set()
+    t.join(5)
 
 
 @pytest.mark.parametrize(
@@ -611,6 +720,7 @@ def test_validate_remote_urls_reprobes_a_20_second_old_loading_entry(monkeypatch
 
     _reset_caches()
     monkeypatch.delenv("MAXIM_SKIP_REMOTE_PROBE", raising=False)
+    monkeypatch.setenv("MAXIM_REMOTE_PROBE_CACHE_TTL_S", "600")  # the operator's window
 
     @dataclasses.dataclass(frozen=True)
     class _Lane:
@@ -618,11 +728,11 @@ def test_validate_remote_urls_reprobes_a_20_second_old_loading_entry(monkeypatch
         remote_model: str | None = "m"
         remote_api_key: str | None = KEY
 
-    old = time.time() - 20
     probe_cache.save_cache(
         {
-            "http://a/v1": {"outcome": "loading", "detail": "d", "probed_at": old, "latency_ms": None},
-            "http://b/v1": {"outcome": "ok", "detail": "d", "probed_at": old, "latency_ms": None},
+            "http://a/v1": {"outcome": "loading", "detail": "d", "probed_at": time.time() - 20, "latency_ms": None},
+            # ``ok`` keeps the operator's 600 s, not the table's 60 s (review fold 2)
+            "http://b/v1": {"outcome": "ok", "detail": "d", "probed_at": time.time() - 100, "latency_ms": None},
         }
     )
     probed: list[str] = []
@@ -633,7 +743,7 @@ def test_validate_remote_urls_reprobes_a_20_second_old_loading_entry(monkeypatch
 
     with patch.object(_MaximPeerBackend, "health_check", _hc):
         lane_backends._validate_remote_urls({"large": _Lane("http://a/v1"), "small": _Lane("http://b/v1")}, None)
-    assert probed == ["http://a/v1"]  # the 15 s loading window expired; the 60 s ok one did not
+    assert probed == ["http://a/v1"]  # the 15 s loading window expired; ok's 600 s did not
     _reset_caches()
 
 

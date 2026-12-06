@@ -35,7 +35,6 @@ from typing import Literal, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 from maxim.exceptions import LeaderRefusal
-from maxim.models.language.types import MODELS_UNREAD_TYPE
 from maxim.utils.child_env import child_env
 from maxim.utils.logging import ensure_redacting_record_factory
 from maxim.utils.net import redact_urls, url_scrubbed
@@ -301,6 +300,10 @@ DEFAULT_PROXY_PORT = 8099
 DEFAULT_UPSTREAM_PORT = 8100
 _MAX_RECENT_REQUESTS = 100
 _INFERENCE_PROXY_TIMEOUT_S = 300.0
+
+# #1609 (review fold): the proxy re-reads its cached ``/v1/models`` keyed at most this often, and only with nothing
+# in flight, so a model swapped by another process shows within this window of an idle moment.
+_MODELS_REFRESH_MIN_S = 30.0
 """Timeout for leader-proxy → llama-cpp-server inference calls.
 
 60s (the former value) is too short for Qwen-14B on long-context prompts —
@@ -968,15 +971,20 @@ class UpstreamInFlight:
     is still waiting: a peer's readiness probe that timed out at the peer but still waits in llama's queue is
     counted. It does not count the leader's own direct calls to the llama-cpp-server port, which bypass the proxy.
 
-    **Progress** (owner decision 2026-12-05, the wedge rule): a response header or body byte received for any
-    in-flight request, or an in-flight request completing (:meth:`progress`). A request START is not progress, so
-    new requests piling onto a wedged upstream cannot make it look alive. :meth:`idle_s` is the time since the last
+    **Progress** (owner decision 2026-12-05, the wedge rule): an upstream body byte received for any in-flight
+    request, a clean stream end, or the headers of a buffered (non-stream) reply, which llama sends only at
+    completion (:meth:`progress`). A stream's headers are NOT progress: llama's EventSourceResponse sends them before
+    the generation lock is taken. A failed or timed-out stream is not progress. A start from idle (0 -> 1) restarts
+    the clock; starts behind in-flight work never do, so requests piling onto a wedged upstream cannot make it look
+    alive (worst case: a wedged upstream whose requests all hit the proxy's 300 s timeout buys at most the peer's
+    120 s bound of ``busy`` per start from idle). :meth:`idle_s` is the time since the last
     progress while anything is in flight; a peer reads ``busy`` only while that stays within its bound, so an
     abandoned probe held by a wedged upstream cannot hide the wedge.
 
     Read the count only through :meth:`_ProxyHandler.upstream_in_flight`: ``/v1/debug/ping`` reports it with
     ``in_flight_idle_s``, ``X-Maxim-Queue-Depth`` (and the 429 body) carry it, and the admin llm-swap drain waits on
-    it. #1762 (proxy admission) builds on this accessor rather than a second counter.
+    it. #1762 (proxy admission) builds on this accessor rather than a second counter. ``LaneMetrics.current_in_flight``
+    (fed by :class:`_UpstreamCall`) counts chat completions only.
     """
 
     def __init__(self) -> None:
@@ -986,6 +994,10 @@ class UpstreamInFlight:
 
     def enter(self) -> None:
         with self._lock:
+            if self._count == 0:
+                # A start from idle (0 -> 1) restarts the clock: nothing was waiting, so there was nothing to be
+                # wedged on. A start behind in-flight work never does (review fold 2026-12-05).
+                self._last_progress = time.monotonic()
             self._count += 1
 
     def exit(self) -> None:
@@ -1018,9 +1030,10 @@ class _UpstreamCall:
     def __init__(self, in_flight: UpstreamInFlight | None, lane_metrics: Any, path: str) -> None:
         self._in_flight = in_flight
         self._metrics = lane_metrics if "/chat/completions" in path else None
+        # Before ``enter``: if ``record_start`` raised, no count would be left behind for ``end`` to release.
+        self._start = self._metrics.record_start() if self._metrics is not None else 0.0
         if in_flight is not None:
             in_flight.enter()
-        self._start = self._metrics.record_start() if self._metrics is not None else 0.0
 
     def progress(self) -> None:
         if self._in_flight is not None:
@@ -1042,28 +1055,49 @@ class _UpstreamModelsCache:
 
     The proxy answers ``/v1/models`` itself from this, so a peer's liveness probe never waits behind a generation
     (with ``--interrupt_requests False`` a keyed upstream request queues until the running stream ends). It is read
-    keyed only while empty, and cleared when the upstream stops answering and around every in-process model swap
-    (success or failure), so a list from an earlier server is not served once the proxy has seen that server go.
-    It can still be stale: a server swapped by another process while the proxy never saw it down keeps the old list,
-    and so does every reader of the proxy's ``/v1/models`` (a peer's served-model discovery, and
-    ``LLMRouter.serving_probes``' ``fresh_served_id``, which is "fresh" from this cache, not from llama).
+    keyed while empty, re-read at most once per ``_MODELS_REFRESH_MIN_S`` while nothing is in flight, and cleared
+    when the upstream stops answering and around every in-process model swap (success or failure); a read stores
+    only if no clear came while it was in flight (the generation). It can still be stale while the leader is busy:
+    a server swapped by another process keeps the old list until an idle refresh, and so does every reader of the
+    proxy's ``/v1/models`` (a peer's served-model discovery, and ``LLMRouter.serving_probes``' ``fresh_served_id``,
+    which is "fresh" from this cache, not from llama).
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._body: bytes | None = None
+        self._generation = 0
+        self._last_read = float("-inf")  # monotonic time of the last keyed read attempt
 
     def get(self) -> bytes | None:
         with self._lock:
             return self._body
 
-    def store(self, body: bytes) -> None:
+    def begin_read(self) -> int:
+        """A keyed read starts: stamp its time (for :meth:`refresh_due`) and return the generation it must store
+        under. Every :meth:`clear` bumps the generation, so a read taken before a clear cannot store."""
         with self._lock:
+            self._last_read = time.monotonic()
+            return self._generation
+
+    def store(self, body: bytes, *, generation: int) -> bool:
+        """Store ``body`` read under ``generation`` (from :meth:`begin_read`); refused (False) when a :meth:`clear`
+        came in between (a swap or an outage while the read was in flight: the body may name the old model)."""
+        with self._lock:
+            if generation != self._generation:
+                return False
             self._body = body
+            return True
 
     def clear(self) -> None:
         with self._lock:
             self._body = None
+            self._generation += 1
+
+    def refresh_due(self, min_interval_s: float) -> bool:
+        """True when no keyed read began in the last ``min_interval_s``."""
+        with self._lock:
+            return time.monotonic() - self._last_read >= min_interval_s
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
@@ -1146,7 +1180,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     def _queue_depth(self) -> int:
         """The in-flight count for the X-Maxim-Queue-Depth header and the 429 body: :meth:`upstream_in_flight`
-        (#1609: it read ``LaneMetrics.current_in_flight``, which nothing maintains, so it was always 0)."""
+        (#1609: it read ``LaneMetrics.current_in_flight``, which nothing fed before #1609 and which counts chat
+        completions only, so it was always 0)."""
         return self.upstream_in_flight()
 
     def upstream_in_flight_idle_s(self) -> float | None:
@@ -1305,6 +1340,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # ─── debug endpoints (served directly, not proxied) ───────────────
 
     def _handle_debug_status(self) -> None:
+        """GET /v1/debug/status. Its ``infer_lane`` (read by ``maxim peer status``): ``in_flight`` is the proxy's
+        own count of EVERY forwarded request, whatever its path (:meth:`upstream_in_flight`), while
+        ``total_requests`` and ``avg_latency_ms`` come from the large lane's ``LaneMetrics``, which the proxy feeds
+        for chat completions only (whole-forward latency, #1609)."""
         gpu = _query_nvidia_smi()
         # Include active LLM model info from lane_backends
         active_model = None
@@ -1325,8 +1364,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
             m = get_metrics_registry().get("large")
             lane_metrics = {
-                "total_requests": m.total_requests,
-                "in_flight": self.upstream_in_flight(),  # #1609: the proxy's own count (LaneMetrics' is never kept)
+                # #1609: LaneMetrics has no ``total_requests``; reading it raised into the ``except`` below, so
+                # ``infer_lane`` was always None.
+                "total_requests": m.jobs_submitted,
+                "in_flight": self.upstream_in_flight(),  # every forwarded path; the two others: completions only
                 "avg_latency_ms": round(m.avg_latency_ms, 1) if m.avg_latency_ms else None,
             }
         except Exception:
@@ -1468,11 +1509,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         (:meth:`_probe_upstream_ready`) decides up or down, and:
 
         - down: 502 (the forward path's own body), and the cache is cleared;
-        - up with a cached list: that list, never a fresh read (it may be stale, see :class:`_UpstreamModelsCache`);
-        - up with an empty cache (first read, or after a swap or an outage): one keyed read, cached on success. If
-          it times out (llama's lock is held, by the leader's own direct calls or a stream) and this process knows
-          the model its own server serves, a minimal list naming that model; otherwise 503 with
-          ``"type": "models_unread"``, which a peer reads as ``loading``.
+        - empty cache (first read, or after a swap or an outage): one keyed read, cached on success. If it times out
+          (llama's lock is held) and this process runs its own server there, a minimal list naming that model;
+          otherwise 503 with ``"type": "models_unread"``, which a peer reads as ``loading`` (or ``busy``);
+        - cached list: served; it is re-read keyed at most once per ``_MODELS_REFRESH_MIN_S`` and only with nothing
+          in flight (so it cannot queue behind this proxy's own traffic), and kept on a failed re-read. Between
+          refreshes it can be stale (see :class:`_UpstreamModelsCache`).
+
+        A read stores only if no clear (a swap, an outage) came while it was in flight.
         """
         cache = self.models_cache
         if not self._probe_upstream_ready():
@@ -1483,18 +1527,25 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             )
             return
         body = cache.get() if cache is not None else None
-        if body is None:
-            body, timed_out = self._read_upstream_models()
-            if body is not None and cache is not None:
-                cache.store(body)
-            elif timed_out:
+        if body is None or (
+            cache is not None and self.upstream_in_flight() == 0 and cache.refresh_due(_MODELS_REFRESH_MIN_S)
+        ):
+            generation = cache.begin_read() if cache is not None else 0
+            fresh, timed_out = self._read_upstream_models()
+            if fresh is not None:
+                if cache is not None:
+                    cache.store(fresh, generation=generation)
+                body = fresh
+            elif body is None and timed_out:
                 body = self._own_served_models()
         if body is None:
+            from maxim.runtime.llm_server import MODELS_UNREAD_TYPE
+
             self._send_json(
                 503,
                 {
                     "error": "The LLM server is up but its model list has not been read yet",
-                    "type": MODELS_UNREAD_TYPE,  # a peer reads it as ``loading``, not ``http_5xx``
+                    "type": MODELS_UNREAD_TYPE,  # a peer reads it as ``loading`` (``busy`` when in flight)
                     "retry_after_s": 5,
                 },
             )
@@ -2878,7 +2929,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         try:
             from maxim.runtime.lane_backends import swap_llm_server
 
-            # #1609: the drain waits on this proxy's own in-flight count (LaneMetrics' is not the proxy's).
+            # #1609: the drain waits on this proxy's own in-flight count, every forwarded path (LaneMetrics' counts
+            # chat completions only).
             result = swap_llm_server(model, logger=logger, in_flight=self.upstream_in_flight)
             self._send_json(200, result)
         except ValueError as e:
