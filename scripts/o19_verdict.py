@@ -2131,8 +2131,6 @@ def _b0b_problems(sim: dict, label: str) -> list[str]:
         total = sim.get("window_started_total")
         if type(total) is not int or any(type(n) is not int for n in starts) or sum(starts) != total:  # type: ignore[arg-type]
             p.append(f"{label}: persisted starts {starts!r} do not sum to window_started_total {total!r}")
-    if "aut_agent_id" not in sim:
-        p.append(f"{label}: no aut_agent_id (schema >= 3)")
     value, reasons = sim.get("aut_model_attribution"), sim.get("aut_model_attribution_reasons")
     if value not in B0B_VALUES:
         return [*p, f"{label}: aut_model_attribution {value!r}"]

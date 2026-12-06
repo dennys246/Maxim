@@ -23,10 +23,11 @@ except the reserved ids (``reserve_agent_id``: the stamped AUT id, ``sim_orchest
 sub-sim AUT's ``sim_sub_aut``, B0b), which always keep their own key. Calls that bypass the router (``agents/llm_agent.py``'s
 ``backend.complete``) are not counted; no sim-path class reaches them (B0b G7, ``tests/unit/test_b0b_site_table.py``).
 
-Load digests (B0b, docs/plans/baseline_floors_b0b_approach.md §3 ``local_file`` (i)): the in-process llama backend
-records its model file's stat and a background SHA-256 at LOAD (:func:`record_load_digest`), keyed per backend
-instance under the served-call endpoint it reports, so a report reads the file the backend loaded, never the bytes on
-disk at report time (:func:`load_digests`).
+Load digests (B0b, docs/plans/baseline_floors_b0b_approach.md §3 ``local_file`` (i)): in a process that runs sims
+(:func:`request_load_digests`) the in-process llama backend records its model file's stat and a background SHA-256
+at each LOAD (:func:`record_load_digest`), under the served-call endpoint it reports, so a report reads the file the
+backend loaded, never the bytes on disk at report time (:func:`load_digests`); a backend's digests are dropped when
+it is collected (:func:`drop_load_digests`).
 """
 
 from __future__ import annotations
@@ -91,25 +92,52 @@ OTHER_AGENT_ID = "<other>"  # not an identifier, so no real agent id can collide
 # (``simulation/tools.py::SUB_SIM_AUT_AGENT_ID``, B0b): each keeps its own key and is persisted verbatim.
 CODE_RESERVED_AGENT_IDS = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut"})
 _RESERVED_AGENT_IDS: set[str] = set(CODE_RESERVED_AGENT_IDS)
-# endpoint (the llama backend's model path, as its ServedCall reports it) -> {backend load serial: BackgroundDigest}
-_LOAD_DIGESTS: dict[str, dict[int, Any]] = {}
+# endpoint (the llama backend's model path, as its ServedCall reports it) -> {(backend load serial, load n): digest}
+_LOAD_DIGESTS: dict[str, dict[tuple[int, int], Any]] = {}
 _LOAD_SERIALS = itertools.count(1)
+_LOAD_COUNTS = itertools.count(1)
+# Set once this process starts a sim (``runtime/llm_server.py::request_spawn_digests``): only then does a llama load
+# re-read its model file (B0's rule: a process that never runs a sim never hashes its GGUF). A load before it records
+# no digest, so its entries join as ``local_file_unhashed`` (fail-closed).
+_load_digests_requested = False
+
+
+def request_load_digests() -> None:
+    """Record llama load digests from now on (a process that runs sims)."""
+    global _load_digests_requested  # noqa: PLW0603
+    _load_digests_requested = True
+
+
+def load_digests_requested() -> bool:
+    return _load_digests_requested
 
 
 def new_load_serial() -> int:
-    """A process-unique key for one backend instance's load digest."""
+    """A process-unique key for one backend instance's load digests."""
     return next(_LOAD_SERIALS)
 
 
 def record_load_digest(endpoint: str, load_serial: int, digest: Any) -> None:
-    """The model file a backend instance loaded: its digest, started at load (it holds the file's stat from then).
-    A reload by the same instance replaces its own entry."""
+    """One load's digest, started at that load (it holds the file's stat from then). Every load is kept, so two loads
+    of one path that read different bytes disagree at report time (and refuse)."""
     with _LOCK:
-        _LOAD_DIGESTS.setdefault(endpoint, {})[load_serial] = digest
+        _LOAD_DIGESTS.setdefault(endpoint, {})[(load_serial, next(_LOAD_COUNTS))] = digest
+
+
+def drop_load_digests(load_serial: int) -> None:
+    """A backend instance is gone (its weakref finalizer): its loads' digests go with it, so the store does not grow
+    for the process's life. A backend a report needs is held by its router."""
+    with _LOCK:
+        for endpoint in list(_LOAD_DIGESTS):
+            loads = _LOAD_DIGESTS[endpoint]
+            for key in [k for k in loads if k[0] == load_serial]:
+                del loads[key]
+            if not loads:
+                del _LOAD_DIGESTS[endpoint]
 
 
 def load_digests(endpoint: str) -> list[Any]:
-    """Every backend instance's load digest for ``endpoint`` in this process (empty: no load was recorded)."""
+    """Every live load's digest for ``endpoint`` in this process (empty: no load was recorded)."""
     with _LOCK:
         return list(_LOAD_DIGESTS.get(endpoint, {}).values())
 

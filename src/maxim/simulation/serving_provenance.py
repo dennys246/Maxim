@@ -27,7 +27,9 @@ this process has started a sim; a server spawned before the process's first sim 
 start, so a file swapped before then is not seen, and its entries stamp ``local_file_late`` (B0-valid; the
 attribution refuses it as ``aut_identity_late``). A peer entry joins the owned server's identity only when its root
 matches AND its served id is the spawner's model file (``llm_server._served_model_matches`` returning ``True``, the
-profile-alias branch excluded); otherwise it stays ``server_reported``. The in-process llama backend's file is hashed
+profile-alias branch excluded); otherwise it stays ``server_reported`` and the window is stamped incomplete (a
+``sampling_problems`` line naming the unverified join), so the record is not B0-valid either. A digest counts as
+started at spawn only when its stat equals the spawner's pre-launch stat (``LocalServerSpawner.prelaunch_stat``). The in-process llama backend's file is hashed
 from its LOAD (``call_accounting.record_load_digest``), never at report time; two loads of one path that disagree,
 or none recorded, stamp ``local_file_unhashed``. The digest is collected here with a bounded wait; an unfinished or
 failed hash, or a file that changed, stamps ``local_file_unhashed``, which the evidence gate refuses.
@@ -190,17 +192,18 @@ def _owned_identity(start_spawner: Any | None, deadline: Deadline | None = None)
     }, changed
 
 
-def _joins_owned(entry: dict[str, Any], owned: dict[str, Any] | None) -> bool:
-    """A peer entry is the owned server's only when its root matches AND its served id is the spawner's model file
-    (B0b (ii)): ``_served_model_matches`` must return ``True`` (``None``, unknown, does not join), called with no
-    profile so its alias branch cannot match."""
+def _owned_join(entry: dict[str, Any], owned: dict[str, Any] | None) -> str | None:
+    """Whether a peer entry is the owned server's (B0b (ii)): ``"join"`` when its root matches AND its served id is
+    the spawner's model file (``_served_model_matches`` must return ``True``; ``None``, unknown, does not join; called
+    with no profile so its alias branch cannot match); ``"unverified"`` when the root matches but the served id does
+    not prove the file; ``None`` for any other server."""
     from maxim.runtime.llm_server import _served_model_matches
 
-    return (
-        owned is not None
-        and _root(entry["endpoint"]) == owned["root"]
-        and _served_model_matches(entry["served_id"] or None, owned["model_path"], None) is True
-    )
+    if owned is None or _root(entry["endpoint"]) != owned["root"]:
+        return None
+    if _served_model_matches(entry["served_id"] or None, owned["model_path"], None) is True:
+        return "join"
+    return "unverified"
 
 
 def _llama_identity(endpoint: str, deadline: Deadline | None) -> dict[str, Any]:
@@ -222,10 +225,21 @@ def _join_identity(
     owned: dict[str, Any] | None,
     llama_cache: dict[str, Any],
     deadline: Deadline | None = None,
-) -> None:
+) -> str | None:
+    """Fill ``entry``'s identity fields. Returns a problem string when an entry at the owned server's root does not
+    prove it served the spawner's file (B0b (ii)): the entry stays ``server_reported`` and the window counts as
+    incomplete, so the record loses B0 validity too, never a silent fall back to the alias."""
     kind = entry["backend_kind"]
-    if kind == "peer" and _joins_owned(entry, owned):
+    join = _owned_join(entry, owned) if kind == "peer" else None
+    if join == "join":
         entry.update({k: owned[k] for k in ("identity", "identity_source", "kv_quant")})  # type: ignore[index]
+        return None
+    if join == "unverified":
+        entry.update({"identity": entry["served_id"] or None, "identity_source": "server_reported", "kv_quant": None})
+        return (
+            f"an entry at the owned server {owned['root']} serves {entry['served_id']!r}, not the spawner's file "  # type: ignore[index]
+            f"{owned['model_path']!r}: its identity join is unverified"  # type: ignore[index]
+        )
     elif kind == "llama":
         if entry["endpoint"] not in llama_cache:
             llama_cache[entry["endpoint"]] = _llama_identity(entry["endpoint"], deadline)
@@ -234,6 +248,7 @@ def _join_identity(
         entry.update({"identity": entry["served_id"] or None, "identity_source": "server_reported", "kv_quant": None})
     else:
         entry.update({"identity": entry["model"] or None, "identity_source": "provider_name", "kv_quant": None})
+    return None
 
 
 def _session_index(resume: dict[str, Any] | None, *, adopted: bool) -> int | None:
@@ -368,6 +383,8 @@ def _call_refusals(calls: dict[str, Any], aut_serial: Any, aut_id: Any) -> set[A
         if on_aut:
             entries = router.get("entries") if isinstance(router.get("entries"), list) else []
             sources = {e.get("identity_source") for e in entries}
+            # Deliberately one reason for every non-hashed source, ``local_file_unhashed`` included (AT1's "any other
+            # identity"): B0 refuses an unhashed record on its own anyway.
             if sources - {"local_file", "local_file_late"}:
                 out.add(R.AUT_IDENTITY_ATTESTED)
             if "local_file_late" in sources:
@@ -487,7 +504,9 @@ def serving_provenance(
         entries = []
         for key, n in r["entries"].items():
             entry = call_accounting.entry_dict(key, n)
-            _join_identity(entry, owned, llama_cache, deadline)
+            unverified = _join_identity(entry, owned, llama_cache, deadline)
+            if unverified:
+                problems.append(f"router {serial}: {unverified}")
             if entry["backend_kind"] != "llama":  # a llama endpoint is its model file path, not a URL
                 entry["endpoint"] = url_origin(entry["endpoint"])  # after the join, which matches the full URL (#997)
             entries.append(entry)

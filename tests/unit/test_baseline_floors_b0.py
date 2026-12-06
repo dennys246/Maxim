@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from maxim.models.language import call_accounting as CA
+from maxim.utils.file_digest import file_stat
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.router import LLMRouter
 from maxim.simulation import serving_provenance as SP
@@ -425,6 +426,8 @@ class _FakeSpawner:
         self.is_running = True
         self.base_url = "http://127.0.0.1:8100/v1"
         self.kv_cache_type = "q8_0"
+        # What LocalServerSpawner.start records just before Popen (B0b fold): the file the process was launched on.
+        self.prelaunch_stat = file_stat(os.path.realpath(path))
 
 
 def test_a_server_spawned_inside_the_window_is_a_fresh_spawn_hashed_from_its_file(tmp_path) -> None:

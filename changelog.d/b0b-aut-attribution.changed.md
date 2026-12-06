@@ -8,9 +8,8 @@
   The AUT's and narrator's router serials are read from the routers the run handed out, not from their workers. The
   evidence gate recomputes the verdict and refuses an `established` it cannot reproduce; schema-2 records judge as
   before. All new keys are additive (`_format_version` unchanged).
-- The in-process llama model file is now hashed from when it is loaded, not at report time; a local server's calls
-  take its file hash only when the server reports serving that file; and a server hashed only after it began serving
-  is stamped `local_file_late` (still valid for B0, refused for the AUT claim).
-- `simulation_generator.generate_scenario` and `GenerateScenarioTool` now take the router to use and a required
-  `role=` (`generate_scenario(description, llm=router, role=CallRole.AGENT)`), instead of building a private model
-  whose calls bypassed the router's accounting; `maxim --generate-simulation` builds that router itself.
+- The in-process llama model file is now hashed from when it is loaded (in a process that runs sims), not at report
+  time; a local server's calls take its file hash only when the server reports serving that file (otherwise the
+  window is stamped incomplete, naming the unverified join); and a server hashed only after it began serving, or
+  whose model file changed between its launch and its hash, is stamped `local_file_late` (still valid for B0,
+  refused for the AUT claim).

@@ -3337,7 +3337,9 @@ def test_exp63b_c4_double_prime_is_the_gates_b0(mock_attempt, monkeypatch) -> No
         assert bool(v.b0_problems(s, "sim")) == gate_fails(s), case
     assert v.b0_problems(sim, "sim") == []
     without_id = {k: x for k, x in sim.items() if k != "aut_agent_id"}
-    assert bool(v.b0_problems(without_id, "sim")) == gate_fails(without_id) is True
+    assert bool(v.b0_problems(without_id, "sim")) == gate_fails(without_id)
+    established = {**without_id, "aut_model_attribution": "established", "aut_model_attribution_reasons": []}
+    assert bool(v.b0_problems(established, "sim")) == gate_fails(established) is True
     row, rep = _phase(rows, 1)
     row["sims"] = [{**sim, "concurrent_sims": True}]
     assert any(p.startswith("C4''") for p in v.complete_problems("63b", 1, row, rep, _p1(rows), set(v.RESUME_STORES)))
@@ -3776,7 +3778,7 @@ def test_c4_double_prime_restates_the_gate_functions_it_was_pinned_against() -> 
         inspect.getsource(f) for f in (R.judge_b0_fields, R.judge_b0_router, R.judge_b0b_attribution, R.b0b_refusals)
     )
     assert (
-        hashlib.sha256(src.encode()).hexdigest() == "bd356be17254e49cf284e3bcd7914b9bfef8a8050788e76e617b9ddc9d9099ab"
+        hashlib.sha256(src.encode()).hexdigest() == "7648204c14fba220739a76a04603c99bce2c715010c38cf80a39142b2b31ea39"
     )
     assert v.B0_OUTCOMES == R.B0_OUTCOMES and v.B0_IDENTITY_SOURCES == R.B0_IDENTITY_SOURCES
     assert v.B0_SHA_SOURCES == R.B0_SHA_SOURCES and v.B0B_VALUES == R.B0B_VALUES

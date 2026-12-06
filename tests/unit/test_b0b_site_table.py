@@ -85,18 +85,45 @@ ROWS: dict[tuple[str, str, str, str], tuple[str, str]] = {
 # The class whose own site row makes ``role=self._role`` an AUT binding (the SELF_ROLE rows' class).
 SELF_ROLE_CLASSES = {"SpawnSubSimulationTool": ("orchestrator.py", "start_simulation_mode", "SpawnSubSimulationTool")}
 
-# (file, enclosing qualname, callee) -> reason. Only callees DEFINED in the two scanned files: their bodies are scanned
+# (file, enclosing qualname, callee) -> (the router expressions it is handed, in order; reason). Only callees DEFINED in the two scanned files: their bodies are scanned
 # too, so wherever the forwarded router reaches a construction, that construction is a row.
-ALLOWLIST: dict[tuple[str, str, str], str] = {
-    ("orchestrator.py", "start_simulation_mode", "_await_llm_ready_or_refuse"): "readiness wait, attribute reads only",
-    ("orchestrator.py", "start_simulation_mode", "_aut_maxim_agent"): "builds the AUT's MaximAgent (its row)",
-    ("orchestrator.py", "start_simulation_mode", "_warm_aut_router"): "warmup of the AUT's own build, no dispatch",
-    ("orchestrator.py", "_build_aut_router", "_warm_aut_router"): "warmup of the AUT's own build, no dispatch",
-    ("orchestrator.py", "_build_run_llms", "_build_aut_router"): "builds the AUT's router (or shares the narrator's)",
-    ("orchestrator.py", "start_simulation_mode", "_fear_gate_aut_executor"): "builds the AUT's FearAgent (its row)",
-    ("orchestrator.py", "start_simulation_mode", "_register_narrator_sim_tools"): "the narrator's tools (their rows)",
-    ("orchestrator.py", "start_simulation_mode", "_generative_campaign"): "runs the generative campaign (its row)",
-    ("orchestrator.py", "start_simulation_mode", "_scene_manifest_pre_trigger"): "the manifest call (its row)",
+ALLOWLIST: dict[tuple[str, str, str], tuple[tuple[str, ...], str]] = {
+    ("orchestrator.py", "start_simulation_mode", "_await_llm_ready_or_refuse"): (
+        ("llm_router",),
+        "readiness wait, attribute reads only",
+    ),
+    ("orchestrator.py", "start_simulation_mode", "_aut_maxim_agent"): (
+        ("aut_router",),
+        "builds the AUT's MaximAgent (its row)",
+    ),
+    ("orchestrator.py", "start_simulation_mode", "_warm_aut_router"): (
+        ("aut_router", "llm_router"),
+        "warmup of the AUT's own build, no dispatch",
+    ),
+    ("orchestrator.py", "_build_aut_router", "_warm_aut_router"): (
+        ("aut_router", "llm_router"),
+        "warmup of the AUT's own build, no dispatch",
+    ),
+    ("orchestrator.py", "_build_run_llms", "_build_aut_router"): (
+        ("llm_router",),
+        "builds the AUT's router (or shares the narrator's)",
+    ),
+    ("orchestrator.py", "start_simulation_mode", "_fear_gate_aut_executor"): (
+        ("aut_router",),
+        "builds the AUT's FearAgent (its row)",
+    ),
+    ("orchestrator.py", "start_simulation_mode", "_register_narrator_sim_tools"): (
+        ("llm_router",),
+        "the narrator's tools (their rows)",
+    ),
+    ("orchestrator.py", "start_simulation_mode", "_generative_campaign"): (
+        ("llm_router",),
+        "runs the generative campaign (its row)",
+    ),
+    ("orchestrator.py", "start_simulation_mode", "_scene_manifest_pre_trigger"): (
+        ("llm_router",),
+        "the manifest call (its row)",
+    ),
 }
 
 # Every rebinding of a router name outside a call's argument list: (file, qualname, unparsed statement head).
@@ -144,15 +171,15 @@ def _parse(name: str, base: Path = SIM) -> ast.Module:
     return ast.parse((base / name).read_text(encoding="utf-8"))
 
 
+ROUTER_ATTRS = frozenset({"router", "llm_router", "aut_router", "_llm_router"})
+
+
 def _is_router(node: ast.AST) -> bool:
+    """A router name (``llm_router`` / ``aut_router``) or any attribute that holds one (``x.router``,
+    ``self._llm_router``, ``tail.aut_router``, ...): a router reached through an object is still a router."""
     if isinstance(node, ast.Name):
         return node.id in ROUTER_NAMES
-    return (
-        isinstance(node, ast.Attribute)
-        and node.attr == "_llm_router"
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "self"
-    )
+    return isinstance(node, ast.Attribute) and node.attr in ROUTER_ATTRS
 
 
 def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
@@ -258,6 +285,9 @@ def g8_problems(trees: dict[str, ast.Module] | None = None) -> list[str]:
         for c in router_calls(name, tree=trees.get(name)):
             key3 = (c["file"], c["qualname"], c["callee"])
             if key3 in ALLOWLIST:
+                handed = tuple(expr for _kw, expr in c["hits"])
+                if handed != ALLOWLIST[key3][0]:
+                    problems.append(f"{key3}: handed {handed}, the allowlist pins {ALLOWLIST[key3][0]}")
                 continue
             for kw, expr in c["hits"]:
                 site = kw if c["callee"] == "SimTail" else c["site"]
@@ -545,20 +575,63 @@ def test_g7_no_simulation_module_reaches_a_router_bypass() -> None:
     assert g7_problems() == []
 
 
-def test_g7_exec_agent_builds_its_own_chat_agent_only_when_handed_build_own() -> None:
-    """The one ``ChatLLMAgent`` construction outside ``llm_agent.py`` is ExecAgent's ``_ensure_llm``, behind
-    ``_builds_own`` (set only by ``BUILD_OWN``, which no ``simulation/`` module names: the test above)."""
-    tree = ast.parse((REPO / "src/maxim/agents/exec_agent.py").read_text(encoding="utf-8"))
-    parents = _parents(tree)
-    sites = [
-        _qualname(n, parents)
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and ast.unparse(n.func) in ("ChatLLMAgent", "LLMAgent", "TaskLLMAgent")
-    ]
-    assert sites == ["ExecAgent._ensure_llm"]
+SRC = REPO / "src/maxim"
+# Where a router-bypass agent may be constructed: its own module and the backends' package.
+BYPASS_HOMES = ("agents/llm_agent.py", "models/language/")
+BYPASS_CTORS = frozenset({"LLMAgent", "ChatLLMAgent", "TaskLLMAgent"})
+
+
+def bypass_construction_sites(files: dict[str, str] | None = None) -> list[str]:
+    """Every ``LLMAgent(`` / ``ChatLLMAgent(`` / ``TaskLLMAgent(`` call across ``src/maxim/`` outside its homes, as
+    ``<path>::<qualname>`` (``files``: path -> source overrides or additions, for the deletion probe)."""
+    files = files or {}
+    sources = {str(p.relative_to(SRC)): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
+    sources.update(files)
+    sites = []
+    for rel, text in sorted(sources.items()):
+        if rel.startswith(BYPASS_HOMES):
+            continue
+        tree = ast.parse(text)
+        parents = _parents(tree)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call):
+                name = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+                if name in BYPASS_CTORS:
+                    sites.append(f"{rel}::{_qualname(n, parents)}")
+    return sites
+
+
+def test_g7_the_only_bypass_construction_in_src_is_exec_agents_build_own_path() -> None:
+    """Reachability across ALL of ``src/maxim/`` (architecture fold): the one bypassing agent built outside its
+    homes is ExecAgent's ``_ensure_llm``, behind ``_builds_own`` (set only by ``BUILD_OWN``, which no ``simulation/``
+    module names: the test above)."""
+    assert bypass_construction_sites() == ["agents/exec_agent.py::ExecAgent._ensure_llm"]
+    tree = ast.parse((SRC / "agents/exec_agent.py").read_text(encoding="utf-8"))
     fn = _function(tree, "ExecAgent._ensure_llm")
     first = fn.body[1] if isinstance(fn.body[0], ast.Expr) else fn.body[0]  # after the docstring
     assert ast.unparse(first).startswith("if not self._builds_own:")
+
+
+_BYPASS_TOOL = (
+    "from maxim.agents.llm_agent import LLMAgent\n"
+    "from maxim.tools.base import Tool\n\n\n"
+    "class SceneWriterTool(Tool):\n"
+    "    name = 'scene_writer'\n\n"
+    "    def execute(self, **kwargs):\n"
+    "        return LLMAgent(profile=None).generate(kwargs['text'])\n"
+)
+
+
+def test_g7_deletion_probe_a_bypassing_tool_outside_simulation_turns_it_red() -> None:
+    """The note's probe: a tool defined OUTSIDE ``simulation/`` that builds its own model, registered in a sim
+    registry. The registration is in ``simulation/`` (caught by the import scan) and the class anywhere in src
+    (caught here); each half alone is red."""
+    assert "tools/scene_writer.py::SceneWriterTool.execute" in bypass_construction_sites(
+        {"tools/scene_writer.py": _BYPASS_TOOL}
+    )
+    tools_src = (SIM / "tools.py").read_text(encoding="utf-8")
+    registered = tools_src + "\n\nfrom maxim.agents.llm_agent import LLMAgent as _Probe  # noqa\n"
+    assert g7_problems({"tools.py": registered})
 
 
 def test_g7_generate_scenario_takes_a_router_and_a_required_role() -> None:

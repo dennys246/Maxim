@@ -36,22 +36,32 @@ _digests_requested = False
 
 
 def request_spawn_digests() -> None:
-    """Hash owned servers' model files from their spawn from now on (and the running one now, late)."""
+    """Hash owned servers' model files from their spawn from now on (and the running one now, late), and in-process
+    llama model files from their load (``call_accounting.request_load_digests``): only a process that runs sims reads
+    its model files a second time."""
     global _digests_requested  # noqa: PLW0603
+    from maxim.models.language import call_accounting
+
     _digests_requested = True
+    call_accounting.request_load_digests()
     active_spawner_digest()
 
 
 def set_active_spawner(spawner: Any | None) -> None:
     """Make ``spawner`` the process's owned server; in a process that runs sims, start hashing its model file in
-    the background (a digest started at spawn: not late)."""
+    the background (not late only when it reads the file the process was launched on)."""
     global _active_spawner, _spawn_digest  # noqa: PLW0603
     from maxim.utils.file_digest import BackgroundDigest
 
     _active_spawner = spawner
     path = getattr(spawner, "model_path", None)
     if _digests_requested and isinstance(path, str) and path:
-        _spawn_digest = (spawner, BackgroundDigest(path), True)
+        digest = BackgroundDigest(path)
+        # Hashed from spawn only if the digest reads the file the process was launched on: the spawner's pre-launch
+        # stat (taken before Popen, ``LocalServerSpawner.start``). A swap during startup, or a spawner that took no
+        # stat, makes the digest late (B0b fold, executor SF-1).
+        prelaunch = getattr(spawner, "prelaunch_stat", None)
+        _spawn_digest = (spawner, digest, prelaunch is not None and digest.stat == prelaunch)
     else:
         _spawn_digest = None
 

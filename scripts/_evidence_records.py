@@ -638,10 +638,12 @@ def b0b_refusals(sim: dict) -> set[str]:
 
 
 def judge_b0b_attribution(sim: dict, j: Judgement, label: str) -> None:
-    """A schema >= 3 record's AUT-model fields (B0b): every serial carries ``identities``, the record carries
-    ``aut_agent_id`` and ``window_started_total`` (the persisted serials' starts sum to it), the value and reasons are
-    from the closed sets, the reasons are empty exactly when the value is ``established``, and ``established`` holds
-    only when :func:`b0b_refusals` finds nothing (the gate never takes the writer's word for it)."""
+    """A schema >= 3 record's AUT-model fields (B0b): every serial carries ``identities``, the persisted serials'
+    starts sum to ``window_started_total``, the value and reasons are from the closed sets, the reasons are empty
+    exactly when the value is ``established``, and ``established`` holds only when :func:`b0b_refusals` finds nothing
+    (the gate never takes the writer's word for it). A missing ``aut_agent_id`` is refused through the recomputation
+    (``no_aut_agent_id``), not as a key check (a harness row's projection always carries the key). A
+    ``not_established`` record's reasons are not checked for completeness: it claims nothing."""
     calls = sim.get("llm_calls")
     if isinstance(calls, dict):
         for serial, r in calls.items():
@@ -651,8 +653,6 @@ def judge_b0b_attribution(sim: dict, j: Judgement, label: str) -> None:
         started = [as_dict(as_dict(r).get("counts")).get("started") for r in calls.values()]
         if type(total) is not int or not all(type(n) is int for n in started) or sum(started) != total:
             j.fail(f"{label}: persisted serials' starts {started!r} do not sum to window_started_total {total!r}")
-    if "aut_agent_id" not in sim:
-        j.fail(f"{label}: no aut_agent_id (schema >= 3)")
     value, reasons = sim.get("aut_model_attribution"), sim.get("aut_model_attribution_reasons")
     if value not in B0B_VALUES:
         j.fail(f"{label}: aut_model_attribution {value!r}")

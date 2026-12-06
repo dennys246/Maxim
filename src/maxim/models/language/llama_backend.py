@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import weakref
 from typing import Any
 
 from maxim.utils.logging import warn
@@ -52,9 +53,11 @@ class _LlamaCppBackend:
         # A missing model this backend may not download (#1343): asked once, then every later call fails fast.
         self._download_refused = False
         self._security_refusal: BaseException | None = None  # a remembered SECURITY_REFUSALS refusal (#1315 item 10b)
-        from maxim.models.language import call_accounting  # lazy: closed_local imports this module (advisor closure)
+        # Lazy (a choice, not a need: keeps closed_local's import of this module unchanged for the advisor closure).
+        from maxim.models.language import call_accounting
 
         self._load_serial = call_accounting.new_load_serial()  # this instance's load-digest key (B0b)
+        weakref.finalize(self, call_accounting.drop_load_digests, self._load_serial)
 
     def _fetch_missing_model(self, model_path: str) -> bool:
         """Put the profile's GGUF on disk through the consent gate, or refuse (#1343).
@@ -147,7 +150,8 @@ class _LlamaCppBackend:
                 from maxim.models.language import call_accounting
                 from maxim.utils.file_digest import BackgroundDigest
 
-                digest = BackgroundDigest(model_path)
+                # Only a process that runs sims re-reads its model file (B0's rule; ``request_load_digests``).
+                digest = BackgroundDigest(model_path) if call_accounting.load_digests_requested() else None
                 self._llm = Llama(
                     **llama_kwargs(
                         model_path,
@@ -157,7 +161,8 @@ class _LlamaCppBackend:
                         seed=getattr(self.cfg, "seed", -1),
                     )
                 )
-                call_accounting.record_load_digest(str(self.cfg.model_path or ""), self._load_serial, digest)
+                if digest is not None:
+                    call_accounting.record_load_digest(str(self.cfg.model_path or ""), self._load_serial, digest)
                 return True
             except Exception as e:
                 warn("Failed to load LLM model (%s): %s", model_path, e)

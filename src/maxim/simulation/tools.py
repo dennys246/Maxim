@@ -544,6 +544,10 @@ class GenerateScenarioTool(Tool):
 
     Reuses the existing SimulationGenerator to create replayable test
     artifacts from the orchestrator's probes.
+
+    Defined, not registered (dormant): no sim registry instantiates it today (its name is in
+    ``modes/definitions.py::REGISTERED_TOOL_NAMES``, the universe of names, not a roster). Registering it means handing
+    it a router and a role and adding the site to B0b's table (``tests/unit/test_b0b_site_table.py``).
     """
 
     name = "generate_scenario"

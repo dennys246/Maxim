@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from maxim.models.language import call_accounting as CA
+from maxim.utils.file_digest import file_stat
 from maxim.simulation import serving_provenance as SP
 
 REPO = Path(__file__).resolve().parents[2]
@@ -302,7 +303,7 @@ def test_g2_a_schema_3_record_without_identities_fails(history) -> None:
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda s: s.pop("aut_agent_id"),
+        lambda s: s.pop("aut_agent_id"),  # refused through the recomputation (no_aut_agent_id), established kept
         lambda s: s.update(window_started_total=4),
         lambda s: s.update(aut_model_attribution="aut"),
         lambda s: s.update(aut_model_attribution_reasons=["made_up"]),
@@ -503,6 +504,7 @@ def test_g10_the_llama_backend_records_its_digest_at_load(tmp_path, monkeypatch)
     gguf.write_bytes(b"loaded bytes")
     fake = SimpleNamespace(Llama=lambda **_k: object())
     monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
+    monkeypatch.setattr(CA, "_load_digests_requested", True)  # a process that runs sims
     cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
     backend = _LlamaCppBackend(cfg)
     assert backend._ensure()
@@ -517,6 +519,8 @@ class _FakeSpawner:
         self.is_running = True
         self.base_url = "http://127.0.0.1:8100/v1"
         self.kv_cache_type = "q8_0"
+        # What LocalServerSpawner.start records just before Popen (B0b fold): the file the process was launched on.
+        self.prelaunch_stat = file_stat(os.path.realpath(path))
 
 
 def test_g10_an_owned_server_entry_must_serve_the_spawners_file() -> None:
@@ -525,10 +529,127 @@ def test_g10_an_owned_server_entry_must_serve_the_spawners_file() -> None:
     for served_id, joins in (("/models/m.gguf", True), ("/other/m.gguf", True), ("other.gguf", False), ("", False),
                              ("m-profile", False)):  # fmt: skip
         entry = {"backend_kind": "peer", "endpoint": "http://127.0.0.1:8100/v1", "served_id": served_id, "model": "x"}
-        SP._join_identity(entry, owned, {})
+        problem = SP._join_identity(entry, owned, {})
         assert (entry["identity_source"] == "local_file") is joins, served_id
-        if not joins:
+        if not joins:  # stays the alias AND is named as an unverified join (the window loses B0 validity)
             assert entry["identity_source"] == "server_reported"
+            assert problem and "unverified" in problem and "/models/m.gguf" in problem
+        else:
+            assert problem is None
+    other = {"backend_kind": "peer", "endpoint": "http://10.0.0.9:8100/v1", "served_id": "x.gguf", "model": "x"}
+    assert SP._join_identity(other, owned, {}) is None  # another server: no claim on the owned file
+
+
+def test_g10_an_unverified_owned_join_makes_the_window_incomplete(tmp_path) -> None:
+    from maxim.runtime import llm_server
+
+    aut, narr = _router(), _router()
+    gguf = tmp_path / "m.gguf"
+    gguf.write_bytes(b"owned")
+    served = _served("http://127.0.0.1:8100/v1", kind="peer", served_id="someone-else.gguf")
+    try:
+        llm_server.set_active_spawner(_FakeSpawner(gguf))
+        prov = _run(aut, narr, extra=lambda: _call(aut, served, ("aut", AUT_ID)))
+    finally:
+        llm_server.set_active_spawner(None)
+    assert prov["sampling_complete"] is False
+    assert any("unverified" in p for p in prov["sampling_problems"])
+    assert "window_incomplete" in prov["aut_model_attribution_reasons"]
+
+
+def test_g10_a_model_swapped_during_server_startup_is_late(tmp_path, monkeypatch) -> None:
+    """Executor fold SF-1: the digest starts after the server is up; if the file (or its symlink) changed between the
+    pre-launch stat and then, the digest reads a file the process may not have loaded: late, never local_file."""
+    from maxim.runtime import llm_server
+
+    monkeypatch.setattr(llm_server, "_digests_requested", True)
+    a, b = tmp_path / "a.gguf", tmp_path / "b.gguf"
+    a.write_bytes(b"launched on")
+    b.write_bytes(b"swapped in during startup")
+    link = tmp_path / "model.gguf"
+    link.symlink_to(a)
+    spawner = _FakeSpawner(link)  # pre-launch stat: a
+    link.unlink()
+    link.symlink_to(b)  # the swap, while the server loads
+    try:
+        llm_server.set_active_spawner(spawner)
+        token = SP.capture_serving_start()
+        owned, _ = SP._owned_identity(SP._STARTS[token]["spawner"])
+    finally:
+        llm_server.set_active_spawner(None)
+    assert owned["identity_source"] == "local_file_late"
+    spawner = _FakeSpawner(a)
+    spawner.prelaunch_stat = None  # a spawner that took no pre-launch stat cannot claim at-spawn either
+    try:
+        llm_server.set_active_spawner(spawner)
+        assert llm_server.active_spawner_digest_info()[1] is False
+    finally:
+        llm_server.set_active_spawner(None)
+
+
+def test_g10_the_spawner_stats_its_model_before_it_launches(tmp_path, monkeypatch) -> None:
+    from maxim.runtime import local_server_spawner as LSS
+
+    gguf = tmp_path / "m.gguf"
+    gguf.write_bytes(b"weights")
+    seen = {}
+
+    def launch(_factory, **_k):
+        seen["stat"] = spawner.prelaunch_stat  # what start() recorded before handing over the Popen
+        return None  # "registry closed": start() returns without a process
+
+    monkeypatch.setattr(LSS, "spawn_registered", launch)
+    spawner = LSS.LocalServerSpawner(model_path=str(gguf), port=1)
+    assert spawner.start(timeout_s=1) is None
+    assert seen["stat"] == file_stat(str(gguf)) is not None
+
+
+def test_g10_a_process_that_never_ran_a_sim_records_no_load_digest(tmp_path, monkeypatch) -> None:
+    """Architecture fold SF-2: B0's rule, a process that never runs a sim never re-reads its GGUF (robot, console,
+    the advisor). Its llama entries then join as local_file_unhashed (fail-closed)."""
+    from maxim.models.language.llama_backend import _LlamaCppBackend
+
+    gguf = tmp_path / "pre.gguf"
+    gguf.write_bytes(b"pre-sim load")
+    fake = SimpleNamespace(Llama=lambda **_k: object())
+    monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
+    monkeypatch.setattr(CA, "_load_digests_requested", False)
+    cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
+    assert _LlamaCppBackend(cfg)._ensure()
+    assert CA.load_digests(str(gguf)) == []
+    assert SP._llama_identity(str(gguf), None)["identity_source"] == "local_file_unhashed"
+
+
+def test_starting_a_sim_requests_load_digests(monkeypatch) -> None:
+    from maxim.runtime import llm_server
+
+    monkeypatch.setattr(CA, "_load_digests_requested", False)
+    monkeypatch.setattr(llm_server, "_digests_requested", False)
+    SP.release_serving_start(SP.capture_serving_start())
+    assert CA.load_digests_requested() is True
+
+
+def test_every_load_is_kept_and_a_collected_backend_drops_its_digests(tmp_path) -> None:
+    serial = CA.new_load_serial()
+    first, second = SimpleNamespace(result=lambda _t: "a" * 64), SimpleNamespace(result=lambda _t: "b" * 64)
+    CA.record_load_digest("/reloaded.gguf", serial, first)
+    CA.record_load_digest("/reloaded.gguf", serial, second)  # the same instance reloads: both kept, they disagree
+    assert CA.load_digests("/reloaded.gguf") == [first, second]
+    assert SP._llama_identity("/reloaded.gguf", None)["identity_source"] == "local_file_unhashed"
+    CA.drop_load_digests(serial)
+    assert CA.load_digests("/reloaded.gguf") == []
+
+
+def test_a_collected_llama_backend_finalizer_drops_its_digests(tmp_path) -> None:
+    import gc
+
+    from maxim.models.language.llama_backend import _LlamaCppBackend
+
+    backend = _LlamaCppBackend(SimpleNamespace(model_path="/gc.gguf"))
+    CA.record_load_digest("/gc.gguf", backend._load_serial, SimpleNamespace(result=lambda _t: "c" * 64))
+    del backend
+    gc.collect()
+    assert CA.load_digests("/gc.gguf") == []
 
 
 def test_g10_a_digest_started_after_spawn_is_late_b0_valid_and_refused(tmp_path, monkeypatch) -> None:
@@ -644,6 +765,12 @@ def test_the_projection_carries_what_the_gate_recomputes_from() -> None:
     report = {"finish_reason": "completed", "provenance": copy.deepcopy(_clean())}
     row = P.sim_evidence("/tmp/s", report)
     assert R.b0b_refusals(row) == set()
+
+
+def test_the_sub_aut_id_constant_is_the_reserved_one() -> None:
+    from maxim.simulation.tools import SUB_SIM_AUT_AGENT_ID
+
+    assert SUB_SIM_AUT_AGENT_ID in CA.CODE_RESERVED_AGENT_IDS
 
 
 def test_the_sub_aut_id_is_reserved_so_it_never_caps() -> None:
