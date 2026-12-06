@@ -59,6 +59,37 @@ def _add_turn_cap_arguments(sim: argparse._ArgumentGroup) -> None:
     )
 
 
+def _add_cloud_args(parser: argparse.ArgumentParser) -> None:
+    """``_build_parser``'s cloud LLM provider options (moved verbatim for rule T when ``--cloud-lane`` became large-only,
+    #1781)."""
+    # ── Cloud LLM ──────────────────────────────────────────────────────
+    cloud = parser.add_argument_group("cloud", "Cloud LLM provider options")
+    cloud.add_argument(
+        "--cloud-fallback",
+        type=str,
+        default=None,
+        metavar="MODEL",
+        help="Add a cloud model as fallback on the infer lane (e.g., claude-sonnet, gpt-4o-mini). "
+        "Used when the primary (local/self-hosted) provider fails or is rate-limited.",
+    )
+    cloud.add_argument(
+        "--cloud-lane",
+        type=str,
+        nargs=2,
+        default=None,
+        metavar=("LANE", "MODEL"),
+        help="Serve the large lane from a cloud model (e.g., --cloud-lane large claude-haiku). Only 'large' is "
+        "accepted: the medium and small lanes serve no model call, so naming them is refused (#1781).",
+    )
+    cloud.add_argument(
+        "--cloud-budget",
+        type=float,
+        default=None,
+        metavar="DOLLARS",
+        help="Max session cost in USD for cloud providers (default: $5.00).",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="maxim",
@@ -200,32 +231,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Delete a downloaded local LLM model to free disk space.",
     )
 
-    # ── Cloud LLM ──────────────────────────────────────────────────────
-    cloud = parser.add_argument_group("cloud", "Cloud LLM provider options")
-    cloud.add_argument(
-        "--cloud-fallback",
-        type=str,
-        default=None,
-        metavar="MODEL",
-        help="Add a cloud model as fallback on the infer lane (e.g., claude-sonnet, gpt-4o-mini). "
-        "Used when the primary (local/self-hosted) provider fails or is rate-limited.",
-    )
-    cloud.add_argument(
-        "--cloud-lane",
-        type=str,
-        nargs=2,
-        default=None,
-        metavar=("LANE", "MODEL"),
-        help="Serve the large lane from a cloud model (e.g., --cloud-lane large claude-haiku). Only 'large' is "
-        "accepted: the medium and small lanes serve no model call, so naming them is refused (#1781).",
-    )
-    cloud.add_argument(
-        "--cloud-budget",
-        type=float,
-        default=None,
-        metavar="DOLLARS",
-        help="Max session cost in USD for cloud providers (default: $5.00).",
-    )
+    _add_cloud_args(parser)  # moved out for rule T (#1781)
 
     # ── Autonomy ───────────────────────────────────────────────────────
     autonomy = parser.add_argument_group("autonomy", "Agent autonomy and permissions")

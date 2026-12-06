@@ -579,12 +579,19 @@ def check_resolved_config() -> list["CheckResult"]:
     # Answers "will this config fit?" rather than "is VRAM full now?".
     results.extend(_check_vram_context_pressure())
 
+    results.extend(_unserved_cloud_lane_rows(cfg))  # a cloud model on a lane no call uses (#1781)
+    results.extend(_lane_placement_rows(cfg))
+    return results
+
+
+def _lane_placement_rows(cfg) -> list["CheckResult"]:
+    """``check_resolved_config``'s per-tier placement rows (moved verbatim for rule T, #1781)."""
+    results: list[CheckResult] = []
     # lane_capability_placement_split.md Phase 3c: surface the per-tier
     # capability × placement axis. For each tier with an explicit config.json
     # placement, show the ordered origins; WARN on legacy remote_* + placement
     # coexistence (placement wins via derive_placement's short-circuit, so the
     # remote_* fields are silently ignored — an easy operator foot-gun).
-    results.extend(_unserved_cloud_lane_rows(cfg))
     for tier in ("large", "medium", "small"):
         tier_cfg = getattr(getattr(cfg, "lanes", None), tier, None)
         placement = getattr(tier_cfg, "placement", ()) if tier_cfg is not None else ()
