@@ -28,6 +28,18 @@ def isolated_peer_config(tmp_path, monkeypatch):
 # ─── PeerConfig serialization ──────────────────────────────────────────────
 
 
+def test_no_config_repr_carries_its_key():
+    """A dataclass repr reaches logs and tracebacks: the key fields are repr=False."""
+    from maxim.models.language.config import LLMConfig
+
+    key = "mxk_repr-canary-0123456789"
+    assert key not in repr(PeerConfig(url="https://host/v1", api_key=key))
+    assert key not in repr(LLMConfig(api_key=key, providers={"p": {"api_key": key}}))
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    assert key not in repr(ProviderPlacement(origin=next(iter(Origin)), api_key=key))
+
+
 class TestPeerConfigSerialization:
     def test_minimal_yaml(self):
         cfg = PeerConfig(url="https://host/v1", api_key="k")
