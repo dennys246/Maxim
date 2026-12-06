@@ -702,6 +702,12 @@ _G8_PROBES = {
         _AFTER_DESIGNER,
         "            r = aut_router\n            _z = Foo(llm=r)\n" + _AFTER_DESIGNER,
     ),
+    # (7, fold) an allowlisted helper handed the other router: its pinned router expression catches it
+    "allowlist_router_swap": (
+        "orchestrator.py",
+        "    _await_llm_ready_or_refuse(llm_router, start_provenance)",
+        "    _await_llm_ready_or_refuse(aut_router, start_provenance)",
+    ),
     # (6) a NO ROLE class starts calling its router
     "no_role_calls": (
         "tools.py",

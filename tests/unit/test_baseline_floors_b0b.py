@@ -615,9 +615,13 @@ def test_g10_a_process_that_never_ran_a_sim_records_no_load_digest(tmp_path, mon
     monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
     monkeypatch.setattr(CA, "_load_digests_requested", False)
     cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
-    assert _LlamaCppBackend(cfg)._ensure()
+    backend = _LlamaCppBackend(cfg)  # held: a collected backend's finalizer would drop a digest and pass vacuously
+    assert backend._ensure()
     assert CA.load_digests(str(gguf)) == []
     assert SP._llama_identity(str(gguf), None)["identity_source"] == "local_file_unhashed"
+    monkeypatch.setattr(CA, "_load_digests_requested", True)  # control: once a sim has started, a load records one
+    again = _LlamaCppBackend(cfg)
+    assert again._ensure() and len(CA.load_digests(str(gguf))) == 1
 
 
 def test_starting_a_sim_requests_load_digests(monkeypatch) -> None:
