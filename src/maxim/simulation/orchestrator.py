@@ -97,7 +97,8 @@ def _setup_sim_sandbox(
 
             aut_pain_bus = build_pain_bus(hippocampus=None, nac=None)
         except Exception as e:
-            logger.debug("AUT PainBus creation deferred: %s", e)
+            # WARNING (#1858): the sandbox runs without a bus; the AUT takes the bus its stack builds instead
+            logger.warning("AUT PainBus early build failed; the sandbox gets none, the AUT the stack's own: %s", e)
 
     sim_sandbox = None
     sandbox_root: str | None = None
@@ -1594,6 +1595,8 @@ def start_simulation_mode(
     # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
     # (constructed in build_bio_stack, no longer sim-only).
     _aut_bio_stack = _aut_instance.bio_stack
+    # #1858: every consumer below, the loop included, takes the bus the stack built (the early bus when it was built)
+    aut_pain_bus = _aut_instance.pain_bus
     aut_bio_enrichment_pipeline = (
         getattr(_aut_bio_stack, "bio_enrichment_pipeline", None) if _aut_bio_stack is not None else None
     )

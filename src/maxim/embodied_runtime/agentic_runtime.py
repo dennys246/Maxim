@@ -369,8 +369,6 @@ class AgenticRuntimeMixin:
         """The robot's DefaultNetwork, or None when its build fails (warned). Moved out of ``_start_agentic_runtime``
         (rule T for #1858, paying for the loop thread's ``bio``); its body is unchanged. ``run_loop_stack`` states it
         ``optional`` and records a failed build's absence in the run state (R4)."""
-        from maxim.runtime.bootstrap import build_default_network
-
         # Build Default Network for reactive behaviors.
         # PainBus is already constructed inside build_bio_stack (Wave 3) —
         # use bio.pain_bus directly. This replaces the separate build_pain_bus
@@ -380,6 +378,8 @@ class AgenticRuntimeMixin:
         if not has_robot:
             self.log.info("Headless mode: DefaultNetwork builds without motor control")
         try:
+            from maxim.runtime.bootstrap import build_default_network
+
             default_network = build_default_network(
                 nac=nac,
                 maxim=self if has_robot else None,
@@ -480,14 +480,14 @@ class AgenticRuntimeMixin:
                 is_embodied=llm_worker is not None and getattr(executor, "embodiment", None) is not None,
                 bio=bio,
                 omitted={
-                    "pain_bus": "stack-built, never handed to this loop: wired in #1858 PR B (#1851)",
-                    "bio_enrichment_pipeline": "stack-built, never handed to this loop: wired in #1858 PR B (#1851)",
-                    "thought_gate": "stack-built, never handed to this loop: wired in #1858 PR B (#1851)",
-                    "imagination_trigger": "the robot builds no component registry or imagination designer (#1851)",
+                    "pain_bus": "stack-built, never handed to this loop: wired in #1858 PR B",
+                    "bio_enrichment_pipeline": "stack-built, never handed to this loop: wired in #1858 PR B",
+                    "thought_gate": "stack-built, never handed to this loop: wired in #1858 PR B",
+                    "imagination_trigger": "the robot builds no component registry or imagination designer (#1858)",
                 },
                 optional={
-                    "hippocampus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1851",
-                    "memory_hub": "None when the robot's build_bio_stack fails (warned at bootstrap): #1851",
+                    "hippocampus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "memory_hub": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
                     "default_network": "built beside the stack; None when its build fails (warned): #1858",
                 },
                 max_steps=0,  # Unlimited
@@ -605,6 +605,7 @@ class AgenticRuntimeMixin:
                 build_tool_registry,
             )
             from maxim.runtime import agent_loop  # noqa: F401  (a loop that cannot import refuses here, before startup)
+            from maxim.runtime.bootstrap import build_default_network  # noqa: F401  (so does the DN builder)
         except Exception as e:
             warn("Agentic runtime unavailable: %s", e, logger=self.log)
             return

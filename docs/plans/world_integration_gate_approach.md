@@ -66,6 +66,10 @@ stack to source them).
   SW-1: no-entity sims and learning-off runs are absent by design every run, and a WARNING on each would bury a real
   failure): the orchestrator's `build_default_network` catch rises from `logger.debug` to a WARNING in the same PR,
   and the robot's `warn("Failed to create BioStack")` already is one.
+  **Owner decision 2026-12-05 (PR A review): `loop_components_omitted` rides beside it.** `run_loop_stack` also
+  writes the sorted keys of the call's `omitted=` to `state.data["maxim_runtime"]["loop_components_omitted"]`, and
+  the same two readers carry it: both `_sim_provenance` sites (missing key → `null`) and `MinecraftAut` /
+  `smoke_verdict`. A report then shows what the run lacked by design as well as what it lacked at run time.
 - R5. Every key is in `WORLD_COMPONENTS`, the two mappings are disjoint, and every reason is non-blank.
 
 R4 is the answer to F2: on the robot, a raise would land in `_run_embodied_agentic_loop`'s own catch-all and the
@@ -93,7 +97,7 @@ call.
 |---|---|---|
 | `WORLD_COMPONENTS` | shrunk in the PR that drops a component | the set and its exclusions are pinned in a test; the lint's named residual (review) |
 | The keyword values | a run-time `None` (F2); a look-alike object (F3) | R2/R3/R4 and R1, at run time |
-| `bio=` | a different stack, or `None` while one exists | R1 ties every passed component to it, and the hub check ties the agent to it. R6: with `bio=None`, the five stack-sourced components (all but `default_network` and `imagination_trigger`) must arrive `None`, so a site cannot hide a hand-built bus or gate behind `bio=None`. The robot, whose `bio` is `None` only when its build failed, lists those five in `optional` and so reports the failure (R4) |
+| `bio=` | a different stack, or `None` while one exists | R1 ties every passed component to it, and the hub check ties the agent to it. R6: with `bio=None`, the five stack-sourced components (all but `default_network` and `imagination_trigger`) must arrive `None`, so a site cannot hide a hand-built bus or gate behind `bio=None`. The robot, whose `bio` is `None` only when its build failed, lists `hippocampus` and `memory_hub` in `optional` and so reports the failure (R4); in PR A its `pain_bus`, `bio_enrichment_pipeline` and `thought_gate` are literal `None`s keyed in `omitted` (S2), until #1858 PR B wires them |
 | A wrapper one call up | a literal `None` passed into `_run_minecraft_loop`/`_run_embodied_agentic_loop`, invisible to S2 | R2/R3 at run time; named as a blind spot in the lint docstring, beside the existing ones |
 | A local bound to `None` | `dn = None; run_loop_stack(default_network=dn)` parked in `optional` forever | recorded every run by R4, so the report shows it; named in the lint docstring with the existing local-reassignment blind spot |
 | The reasons | vacuous ("n/a") | S1 requires an issue ref |
@@ -130,3 +134,6 @@ renamed to stop the clash.
 4. The #1858 fix changes the composition Exp 58/60/61/62 were measured on. No ablation keyword (a flag that restores
    the old composition is the band-aid pattern). A re-run checks out the pre-merge commit; those ledger rows stay
    claims about the pre-#1858 composition, and the PR says so. **Confirmed** (owner, 2026-12-05).
+5. Record the stated omissions too: `loop_components_omitted` (the sorted `omitted=` keys) is written beside
+   `loop_components_absent` and carried by the sim report's provenance and the Minecraft verdict, `null` when
+   unknown (owner, 2026-12-05, PR A review). Neither key bumps `provenance_schema` (additive, absence = unknown).

@@ -140,6 +140,7 @@ def test_the_orchestrator_aut_states_its_old_arguments_and_nothing_else(
     # imagination arm; the DN built in every arm
     absent = merged["state"].data["maxim_runtime"]["loop_components_absent"]
     assert absent == ([] if embodied else ["imagination_trigger"])
+    assert merged["state"].data["maxim_runtime"]["loop_components_omitted"] == []  # the sim AUT omits nothing
 
 
 def _wired_aut(**over: Any) -> dict[str, Any]:
@@ -324,3 +325,42 @@ def test_a_dn_build_failure_warns_at_the_failure(
         assert orch._build_aut_default_network(aut_nac=None, aut_pain_bus=None) is None
     [rec] = [r for r in caplog.records if "AUT DefaultNetwork creation failed" in r.getMessage()]
     assert rec.levelno == logging.WARNING and "dn exploded" in rec.getMessage()
+
+
+def test_an_early_pain_bus_failure_hands_the_aut_the_stacks_own_bus(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1858 review (wire): ``_setup_sim_sandbox``'s early, learner-less bus can fail to build. The AUT then takes the
+    bus its stack built (``_aut_instance.pain_bus``) instead of ``None``, which ``run_loop_stack`` would refuse (R2) and
+    end the run ``aut_died``; the early failure WARNS (it was a DEBUG line)."""
+    import logging
+
+    import maxim.proprioception.pain_bus as pb
+    from maxim.runtime import agent_loop
+    from tests.unit._orch_harness import run_arm
+
+    real_build = pb.build_pain_bus
+
+    def _early_fails(*a: Any, **kw: Any) -> Any:
+        if "bus" not in kw and kw.get("hippocampus") is None and kw.get("nac") is None and not a:
+            raise RuntimeError("early bus refused")
+        return real_build(*a, **kw)
+
+    monkeypatch.setattr(pb, "build_pain_bus", _early_fails)
+    real_loop = agent_loop.run_agentic_loop
+    calls: list[dict[str, Any]] = []
+
+    def _spy(*args: Any, **kwargs: Any) -> Any:
+        merged = {**dict(zip(_POSITIONAL, args, strict=False)), **kwargs}
+        if merged.get("max_steps") == 0 and merged.get("target_hz") == 2.0:  # the AUT's call, not the narrator's
+            calls.append(merged)
+        return real_loop(*args, **kwargs)
+
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", _spy)
+    with caplog.at_level(logging.WARNING, logger="maxim.simulation.orchestrator"):
+        run_arm("precampaign", tmp_path)
+    assert any("AUT PainBus early build failed" in r.getMessage() for r in caplog.records)
+    assert calls, "the AUT's loop was refused: run_loop_stack got no bus beside the stack's"
+    merged = calls[0]
+    assert merged["pain_bus"] is not None
+    assert merged["state"].data["maxim_runtime"]["loop_components_absent"] == ["imagination_trigger"]

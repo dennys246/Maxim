@@ -128,7 +128,9 @@ def _sim_provenance(
     """The report's provenance (M1 + baseline floors B0): extracted so ``start_simulation_mode`` does not grow.
     ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits).
     ``aut_state``: the AUT's run state, whose ``run_loop_stack`` R4 record becomes ``loop_components_absent`` (#1858):
-    the world components the AUT's loop ran without, or null when unknown (no state, or the loop never wrote it)."""
+    the world components the AUT's loop ran without, or null when unknown (no state, or the loop never wrote it);
+    and ``loop_components_omitted``, the components its call stated never wired (owner decision 2026-12-05), null
+    the same way."""
     provenance = run_provenance(
         start,
         llm_worker=orch_worker,
@@ -138,9 +140,10 @@ def _sim_provenance(
         goal=goal,
         deadline=deadline,
     )
-    from maxim.runtime.bootstrap import loop_components_absent
+    from maxim.runtime.bootstrap import loop_components_absent, loop_components_omitted
 
     provenance["loop_components_absent"] = loop_components_absent(aut_state) if aut_state is not None else None
+    provenance["loop_components_omitted"] = loop_components_omitted(aut_state) if aut_state is not None else None
     return provenance
 
 

@@ -200,6 +200,8 @@ class MinecraftAut:
     # #1858 R4: the world components the last run's loop lacked (``run_loop_stack`` writes them to the run state before
     # the loop starts; ``run_minecraft_aut`` copies them here). None: unknown (no run, or it died before the write).
     loop_components_absent: list[str] | None = None
+    # ... and the components its call stated never wired (``omitted=`` keys; owner decision 2026-12-05). None: unknown.
+    loop_components_omitted: list[str] | None = None
 
     def __init__(self, **parts: Any) -> None:
         self.__dict__.update(parts)
@@ -451,7 +453,12 @@ def run_minecraft_aut(
     from maxim.agents.maxim_agent import MaximAgent
     from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
-    from maxim.runtime.bootstrap import build_decision_engine, build_memory, loop_components_absent
+    from maxim.runtime.bootstrap import (
+        build_decision_engine,
+        build_memory,
+        loop_components_absent,
+        loop_components_omitted,
+    )
     from maxim.runtime.state import RuntimeState
 
     workspace = Path(aut.persistence_dir) / "workspace"
@@ -480,6 +487,7 @@ def run_minecraft_aut(
         )
     finally:
         aut.loop_components_absent = loop_components_absent(state)
+        aut.loop_components_omitted = loop_components_omitted(state)
         # The bio-stack's OWN session end (cerebellum save + distributor
         # cleanup) — the loop's close covers hub + hippocampus only, and
         # the brief's invariant says save_cerebellum() must run at session
@@ -529,6 +537,7 @@ def smoke_verdict(aut: MinecraftAut, pump: "MinecraftSyncPump | None" = None) ->
         "world_feed_writes": pump.writes if pump is not None else None,
         # #1858 R4: what the loop ran without (None: unknown, the loop never reached its check)
         "loop_components_absent": aut.loop_components_absent,
+        "loop_components_omitted": aut.loop_components_omitted,
     }
 
 

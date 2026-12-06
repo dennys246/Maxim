@@ -543,10 +543,10 @@ def test_the_sim_passes_its_start_and_its_workers_to_the_report() -> None:
 @pytest.mark.parametrize(
     ("aut_state", "expected"),
     [
-        (None, None),  # no AUT state: unknown
-        ("no-key", None),  # the loop refused (R1-R3) or died before run_loop_stack wrote it: unknown, never []
-        ("empty", []),
-        ("absent", ["default_network", "imagination_trigger"]),
+        (None, (None, None)),  # no AUT state: unknown
+        ("no-key", (None, None)),  # the loop refused (R1-R3) or died before run_loop_stack wrote it: unknown, never []
+        ("empty", ([], [])),
+        ("absent", (["default_network", "imagination_trigger"], ["thought_gate"])),
     ],
 )
 def test_the_sim_provenance_carries_the_aut_loops_absent_components(
@@ -561,12 +561,19 @@ def test_the_sim_provenance_carries_the_aut_loops_absent_components(
     monkeypatch.setattr(sim_teardown, "run_provenance", lambda start, **kw: {"start": start})
     states = {
         "no-key": SimpleNamespace(data={"maxim_runtime": {"mode": "active"}}),
-        "empty": SimpleNamespace(data={"maxim_runtime": {"loop_components_absent": []}}),
+        "empty": SimpleNamespace(data={"maxim_runtime": {"loop_components_absent": [], "loop_components_omitted": []}}),
         "absent": SimpleNamespace(
-            data={"maxim_runtime": {"loop_components_absent": ["default_network", "imagination_trigger"]}}
+            data={
+                "maxim_runtime": {
+                    "loop_components_absent": ["default_network", "imagination_trigger"],
+                    "loop_components_omitted": ["thought_gate"],
+                }
+            }
         ),
     }
     state = states.get(aut_state) if aut_state is not None else None
     got = sim_teardown._sim_provenance({}, None, None, None, None, "g", aut_state=state)
-    assert "loop_components_absent" in got and got["loop_components_absent"] == expected
+    # both keys always present (owner decision 2026-12-05 added the omitted one); null means unknown
+    assert "loop_components_absent" in got and "loop_components_omitted" in got
+    assert (got["loop_components_absent"], got["loop_components_omitted"]) == expected
     assert got["start"] == {}

@@ -30,8 +30,11 @@ half is ``bootstrap.check_world_components``). Per ``run_loop_stack`` call, with
 
 - S1. ``omitted=`` and ``optional=`` are each a dict display, or a Name bound exactly once, by assignment at module
   level in the same file, to a dict display. Keys are string literals in ``WORLD_COMPONENTS`` (no duplicates);
-  values are string literals containing an issue ref (``_lint_allowance.REF_RE.search``). Named residual: a reason
-  such as "n/a #1" passes; review is the guard.
+  values are string literals containing an issue ref (``_lint_allowance.REF_RE.search``). A table's name may appear
+  nowhere else in its file (no ``_T.update(...)``, ``_T[k] = ...``, ``del``, alias or ``global``), so the table the
+  reader sees is the table the call passes. Named residuals: a reason such as "n/a #1" passes; another module that
+  imports the table and mutates it (``tools._SUB_AUT_OMITTED.clear()``), or reaches it through ``globals()`` or
+  ``vars()``, is invisible to this per-file read; review is the guard for both.
 - S2. A world-component keyword whose value is the literal ``None`` must be keyed in ``omitted``; a key in
   ``omitted`` must have a literal ``None`` value; a key in ``optional`` must have a non-literal value. A literal
   ``bio=None`` must key every ``STACK_SOURCED`` component in ``omitted``.
@@ -380,6 +383,7 @@ def scan_module(rel: str, m: Module, stack: frozenset[str], world: World) -> tup
     builder_aliases = _aliases(m.tree, (BUILDER_NAME,))
     exempt_consts = _self_constant_nodes(m.tree) if rel == SELF else set()
     tables = _module_dicts(m.tree)
+    table_uses: list[ast.Name] = []
     sites: list[Site] = []
     builder: list[Site] = []
     for node in ast.walk(m.tree):
@@ -420,7 +424,38 @@ def scan_module(rel: str, m: Module, stack: frozenset[str], world: World) -> tup
                 )
             for finding in statement_findings(call, tables, world):
                 builder.append(Site(rel, qual, line, finding))
+            table_uses += [k.value for k in call.keywords if k.arg in _ABSENCE_TABLES and isinstance(k.value, ast.Name)]
+    for node, what in _table_reference_findings(m, table_uses):
+        builder.append(Site(rel, m.quals.get(node, "<module>"), getattr(node, "lineno", 0), what))
     return sites, builder
+
+
+def _table_reference_findings(m: Module, uses: list[ast.Name]) -> list[tuple[ast.AST, str]]:
+    """S1, the table half (#1858 review): a module-level ``omitted=``/``optional=`` table is referenced only by its
+    one module-level assignment and by those keyword values. Any other reference in the file (``_T.update(...)``,
+    ``_T[k] = ...``, ``del _T[k]``, an alias, a ``global _T``) is a finding: the call site must show every absence."""
+    names = {u.id for u in uses}
+    if not names:
+        return []
+    allowed = {id(u) for u in uses}
+    for stmt in m.tree.body:
+        targets = (
+            stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+        )
+        allowed |= {id(t) for t in targets if isinstance(t, ast.Name) and t.id in names}
+    out: list[tuple[ast.AST, str]] = []
+    for node in ast.walk(m.tree):
+        if isinstance(node, ast.Name) and node.id in names and id(node) not in allowed:
+            out.append(
+                (
+                    node,
+                    f"the absence table {node.id} is referenced other than at its module-level "
+                    f"assignment and as an omitted=/optional= value (S1: a table may not be mutated or aliased)",
+                )
+            )
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and names & set(node.names):
+            out.append((node, f"{sorted(names & set(node.names))}: an absence table declared global (S1)"))
+    return out
 
 
 def measure(root: Path) -> tuple[list[Site], list[Site]]:

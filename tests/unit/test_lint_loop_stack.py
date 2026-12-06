@@ -360,6 +360,40 @@ def test_s1_each_unreadable_or_uncited_table_is_a_finding(tmp_path: Path, label:
     assert any(needle in f and "(S1)" in f for f in found), (label, found)
 
 
+_TABLE = 'OMIT = {"default_network": "headless (#1844)"}\n'
+
+
+@pytest.mark.parametrize(
+    ("label", "extra"),
+    [
+        ("an .update() call", "def g():\n    OMIT.update({'imagination_trigger': 'x (#1)'})\n"),
+        ("an item assignment", "def g():\n    OMIT['imagination_trigger'] = 'x (#1)'\n"),
+        ("a module-level item assignment", "OMIT['imagination_trigger'] = 'x (#1)'\n"),
+        ("a del", "def g():\n    del OMIT['default_network']\n"),
+        ("an alias", "ALIAS = OMIT\n"),
+        ("a .pop() call", "def g():\n    OMIT.pop('default_network')\n"),
+        ("a global declaration", "def g():\n    global OMIT\n"),
+    ],
+)
+def test_s1_a_table_referenced_anywhere_else_in_its_file_is_a_finding(tmp_path: Path, label: str, extra: str) -> None:
+    """#1858 review (executor): the table the reader sees at the call is the table it passes, so a mutation or an
+    alias anywhere in the file is refused."""
+    src = _HEAD + _TABLE + extra + _call(default_network="None", omitted="OMIT")
+    found = _findings(tmp_path, src)
+    assert any("absence table OMIT" in f or "declared global" in f for f in found), (label, found)
+
+
+def test_s1_a_table_used_by_two_calls_and_assigned_once_passes(tmp_path: Path) -> None:
+    src = _HEAD + _TABLE + _call(default_network="None", omitted="OMIT")
+    src += _call(default_network="None", omitted="OMIT").replace("def f(", "def f2(")
+    assert _findings(tmp_path, src) == []
+
+
+def test_s1_an_unrelated_name_is_not_policed(tmp_path: Path) -> None:
+    src = _HEAD + _TABLE + "OTHER = {}\nOTHER['x'] = 1\n" + _call(default_network="None", omitted="OMIT")
+    assert _findings(tmp_path, src) == []
+
+
 def test_s1_a_ref_anywhere_in_the_reason_passes_the_named_residual(tmp_path: Path) -> None:
     """``REF_RE.search``, not ``fullmatch``: prose around the ref passes, and so does "n/a #1" (review is the guard)."""
     for reason in ("built beside the stack: #1858", "n/a #1", "see https://github.com/o/r/issues/2"):

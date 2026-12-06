@@ -368,17 +368,15 @@ def test_cli_sim_run_wires_the_scenario_reuses_the_pain_bus_and_returns_the_verd
     worker.stop.assert_called_once_with()
 
 
-def test_cli_sim_pain_bus_override_that_is_not_the_stacks_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``getattr(args, "_sim_pain_bus", None) or pain_bus``: only ``_reuse_bio_pain_bus_for_sim`` sets it, to the
-    stack's own bus. A different bus on args would hand the loop a bus the stack's learners never subscribed to, so
-    since #1858 ``run_loop_stack`` refuses it (R1) before the loop; the worker is still stopped."""
+def test_cli_the_loop_always_gets_the_stacks_bus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old ``getattr(args, "_sim_pain_bus", None) or pain_bus`` indirection is gone (#1858 review): only
+    ``_reuse_bio_pain_bus_for_sim`` set that attribute, to the stack's own bus, so the loop takes the bus it is
+    handed and a stray bus on args never reaches it."""
     calls, loop = _recorder()
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
-    worker = _worker()
-    with pytest.raises(ValueError, match="pain_bus= is not the bio stack's own"):
-        _cli_call(SimpleNamespace(_sim_pain_bus="override"), llm_worker=worker)
-    assert calls == []
-    worker.stop.assert_called_once_with()
+    _cli_call(SimpleNamespace(_sim_pain_bus="stray"), llm_worker=_worker())
+    [merged] = calls
+    assert merged["pain_bus"] == "pain"
 
 
 def test_main_impl_hands_the_helper_its_own_components() -> None:

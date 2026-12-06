@@ -2114,7 +2114,7 @@ def _run_cli_agentic_loop(
             llm_worker=llm_worker,
             hippocampus=hippocampus,
             memory_hub=memory_hub,
-            pain_bus=getattr(args, "_sim_pain_bus", None) or pain_bus,
+            pain_bus=pain_bus,  # the stack's own: a --sim run reuses it (args._sim_pain_bus is this same bus)
             # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
             bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
             thought_gate=bio.thought_gate,

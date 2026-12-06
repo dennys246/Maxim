@@ -76,6 +76,10 @@ class TestLoopKwargsPins:
         aut, kwargs = self._recorded(tmp_path, monkeypatch)
         assert aut.loop_components_absent == []
         assert kwargs["state"].data["maxim_runtime"]["loop_components_absent"] == []
+        # owner decision 2026-12-05: the stated omissions ride beside it (PR A: the four #1858 PR B wires or keeps)
+        omitted = ["bio_enrichment_pipeline", "default_network", "imagination_trigger", "thought_gate"]
+        assert aut.loop_components_omitted == omitted
+        assert kwargs["state"].data["maxim_runtime"]["loop_components_omitted"] == omitted
 
     def test_consolidation_full_and_substrate_primary_are_pinned(self, tmp_path, monkeypatch):
         """The ship gate's second half: the HARNESS passes consolidation=full
@@ -541,10 +545,11 @@ def test_smoke_verdict_reports_the_loops_absent_components_and_null_when_unknown
             **extra,
         )
 
-    assert smoke_verdict(_aut())["loop_components_absent"] is None
-    assert smoke_verdict(_aut(loop_components_absent=["default_network"]))["loop_components_absent"] == [
-        "default_network"
-    ]
+    unknown = smoke_verdict(_aut())
+    assert unknown["loop_components_absent"] is None and unknown["loop_components_omitted"] is None
+    known = smoke_verdict(_aut(loop_components_absent=["default_network"], loop_components_omitted=["thought_gate"]))
+    assert known["loop_components_absent"] == ["default_network"]
+    assert known["loop_components_omitted"] == ["thought_gate"]
 
 
 def test_run_minecraft_aut_records_unknown_when_the_loop_refuses_before_the_write(tmp_path, monkeypatch):
@@ -565,8 +570,9 @@ def test_run_minecraft_aut_records_unknown_when_the_loop_refuses_before_the_writ
     )
     aut.bio.on_session_end = lambda: None
     aut.loop_components_absent = ["stale"]
+    aut.loop_components_omitted = ["stale"]
     import pytest
 
     with pytest.raises(ValueError, match="refused"):
         MH.run_minecraft_aut(aut, max_steps=1)
-    assert aut.loop_components_absent is None
+    assert aut.loop_components_absent is None and aut.loop_components_omitted is None

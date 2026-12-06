@@ -992,7 +992,7 @@ def _check_stack_identity(components: dict[str, Any], bio: Any) -> None:
                 "pass the stack they came from"
             )
     else:
-        for name in ("pain_bus", "thought_gate", "bio_enrichment_pipeline", "memory_hub"):
+        for name in ("pain_bus", "thought_gate", "bio_enrichment_pipeline", "memory_hub", "hippocampus"):
             if components[name] is not None and components[name] is not getattr(bio, name):
                 raise ValueError(f"run_loop_stack: {name}= is not the bio stack's own (bio.{name}): R1")
         dn = components["default_network"]
@@ -1019,9 +1019,9 @@ def check_world_components(
 
     - R5: ``omitted``/``optional`` are mappings keyed by ``WORLD_COMPONENTS``, disjoint, every reason non-blank.
     - R6: with ``bio=None`` the five ``STACK_SOURCED`` components must arrive ``None``.
-    - R1: with ``bio`` given, each set component IS the stack's (the default network only when the stack built one;
-      its pain bus, when it has one, is the stack's); ``hippocampus is memory_hub.hippocampus`` and
-      ``imagination_trigger.default_network is default_network`` whenever both are set.
+    - R1: with ``bio`` given, each set component IS the stack's, the hippocampus included (the default network only
+      when the stack built one; its pain bus, when it has one, is the stack's); ``hippocampus is
+      memory_hub.hippocampus`` and ``imagination_trigger.default_network is default_network`` whenever both are set.
     - R2: a component the stack holds may not arrive ``None`` unless a table states it.
     - R3: any ``None`` component needs a table entry, except the five ``STACK_SOURCED`` when ``bio`` is ``None``
       (``lint_loop_stack.py`` S2 makes a LITERAL ``bio=None`` key them in ``omitted``)."""
@@ -1045,28 +1045,41 @@ def check_world_components(
     return sorted(name for name in WORLD_COMPONENTS if components[name] is None and name not in omitted)
 
 
-def _record_absent_components(state: Any, absent: list[str], *, identity: str) -> None:
-    """R4: the run's absent components, into its state (the state file snapshots it; the sim report and the Minecraft
-    verdict read it back) and one INFO structured event. ``setdefault`` keeps ``maxim_runtime``'s other keys."""
+def _record_absent_components(state: Any, absent: list[str], omitted: list[str], *, identity: str) -> None:
+    """R4: the run's absent components and the call's stated omissions (``omitted=`` keys, owner decision
+    2026-12-05), into its state (the state file snapshots it; the sim report and the Minecraft verdict read both back)
+    and one INFO structured event. ``setdefault`` keeps ``maxim_runtime``'s other keys."""
     from maxim.utils.structured_logging import log_structured
 
-    state.data.setdefault("maxim_runtime", {})["loop_components_absent"] = list(absent)
+    runtime = state.data.setdefault("maxim_runtime", {})
+    runtime["loop_components_absent"] = list(absent)
+    runtime["loop_components_omitted"] = list(omitted)
     log_structured(
         logger,
         logging.INFO,
         "loop_components_absent",
-        {"identity": identity, "absent": list(absent)},
-        msg=f"loop {identity}: world components absent at run time: {absent or 'none'}",
+        {"identity": identity, "absent": list(absent), "omitted": list(omitted)},
+        msg=f"loop {identity}: world components absent at run time: {absent or 'none'}; omitted: {omitted or 'none'}",
     )
+
+
+def _runtime_record(state: Any, key: str) -> list[str] | None:
+    runtime = state.data.get("maxim_runtime")
+    if not isinstance(runtime, dict) or key not in runtime:
+        return None
+    return list(runtime[key])
 
 
 def loop_components_absent(state: Any) -> list[str] | None:
     """R4's reader (#1858): the world components a run's loop lacked, from its state; ``None`` ("unknown": R1-R3
     raised, or the run died before ``run_loop_stack`` wrote it), never ``[]``, when the key is missing."""
-    runtime = state.data.get("maxim_runtime")
-    if not isinstance(runtime, dict) or "loop_components_absent" not in runtime:
-        return None
-    return list(runtime["loop_components_absent"])
+    return _runtime_record(state, "loop_components_absent")
+
+
+def loop_components_omitted(state: Any) -> list[str] | None:
+    """R4's second reader (#1858, owner decision 2026-12-05): the world components the run's call stated never wired
+    (its ``omitted=`` keys), from its state; ``None`` when the key is missing, never ``[]``."""
+    return _runtime_record(state, "loop_components_omitted")
 
 
 def run_loop_stack(
@@ -1149,7 +1162,8 @@ def run_loop_stack(
     never wires (a literal ``None``) to a reason, and ``optional`` each one it wires from an expression that can be
     ``None`` at run time. ``check_world_components`` enforces rules R1-R6 (identity to the stack, no unstated drop);
     the components absent at run time are written to ``state.data["maxim_runtime"]["loop_components_absent"]`` before
-    the loop starts (R4), so the run's state file, the sim report and the Minecraft verdict carry them.
+    the loop starts (R4), beside the call's ``omitted=`` keys (``loop_components_omitted``), so the run's state file,
+    the sim report and the Minecraft verdict carry both.
     """
     if not isinstance(identity, str) or not identity.strip():
         raise ValueError(f"run_loop_stack: identity must be a non-empty agent_id string, got {identity!r}")
@@ -1189,7 +1203,7 @@ def run_loop_stack(
         omitted=omitted,
         optional=optional,
     )
-    _record_absent_components(state, absent, identity=identity)
+    _record_absent_components(state, absent, sorted(omitted), identity=identity)
 
     from maxim.runtime import agent_loop
 

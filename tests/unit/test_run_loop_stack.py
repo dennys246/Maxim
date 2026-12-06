@@ -306,13 +306,31 @@ def test_world_components_are_stack_keywords_and_the_exclusions_are_deliberate()
         "imagination_trigger",
     )
     assert set(bootstrap.WORLD_COMPONENTS) <= stack
-    # per-world instruments with no stack to source them, and consolidation (None: the loop's default session end)
-    excluded = {"consolidation", "evaluators", "protocol_registry", "sim_adapter"} | {
-        n for n in stack if n.startswith("substrate_")
-    }
-    assert not excluded & set(bootstrap.WORLD_COMPONENTS)
-    assert bootstrap.STACK_SOURCED == tuple(n for n in bootstrap.WORLD_COMPONENTS if n not in excluded)[:5]
+    assert not _NOT_WORLD & set(bootstrap.WORLD_COMPONENTS)
+    assert bootstrap.STACK_SOURCED == bootstrap.WORLD_COMPONENTS[:5]
     assert set(bootstrap.WORLD_COMPONENTS) - set(bootstrap.STACK_SOURCED) == {"default_network", "imagination_trigger"}
+
+
+# Every STACK keyword that is deliberately NOT a world component, each named: the loop's identity and its per-run
+# objects (built by every site, never sourced from a bio stack), the per-world instruments with no stack to source
+# them, and consolidation (None: the loop's default session end). A new stack keyword fails the partition below until
+# it is classified as a world component or added here with its reason (#1858 review NIT).
+_NOT_WORLD = {
+    "agent", "environment", "state", "memory", "decision_engine", "executor", "autonomy_controller", "llm_worker",
+    "aut_mode", "state_home", "percept_source", "response_policy", "action_sink",  # the site's own per-run objects
+    "evaluators", "protocol_registry", "sim_adapter",  # per-world instruments
+    "substrate_telemetry", "substrate_policy", "substrate_action_gate",  # per-world substrate hooks
+    "consolidation",  # None is the loop's default session end
+}  # fmt: skip
+
+
+def test_the_stack_keywords_partition_into_world_components_and_named_exclusions() -> None:
+    stack = {n for n, k in LOOP_PARAMETERS.items() if k == "stack"}
+    world = set(bootstrap.WORLD_COMPONENTS)
+    assert not world & _NOT_WORLD
+    assert world | _NOT_WORLD == stack, (
+        f"unclassified stack keywords: {sorted(stack - world - _NOT_WORLD)}; stale: {sorted((world | _NOT_WORLD) - stack)}"
+    )
 
 
 def test_the_stacks_component_fields_exist_on_the_real_bio_stack() -> None:
@@ -332,8 +350,10 @@ def test_the_absent_list_is_written_to_the_run_state_keeping_its_other_runtime_k
         "mode": "active",
         "interests": ["x"],
         "loop_components_absent": ["memory_hub"],
+        "loop_components_omitted": [],
     }
     assert bootstrap.loop_components_absent(kw["state"]) == ["memory_hub"]
+    assert bootstrap.loop_components_omitted(kw["state"]) == []
 
 
 def test_a_fully_wired_call_records_an_empty_list_not_a_missing_key(recorded: list[Any]) -> None:
@@ -341,12 +361,26 @@ def test_a_fully_wired_call_records_an_empty_list_not_a_missing_key(recorded: li
     run_loop_stack(**kw)
     assert kw["state"].data["maxim_runtime"]["loop_components_absent"] == []
     assert bootstrap.loop_components_absent(SimpleNamespace(data={})) is None  # missing key: unknown, never []
+    assert bootstrap.loop_components_omitted(SimpleNamespace(data={})) is None
 
 
 def test_an_omitted_component_is_not_recorded_absent(recorded: list[Any]) -> None:
     kw = _stack_kwargs(_hub=_Hub(), imagination_trigger=None, omitted={"imagination_trigger": "never wired (#1)"})
     run_loop_stack(**kw)
     assert kw["state"].data["maxim_runtime"]["loop_components_absent"] == []
+    # owner decision 2026-12-05: the call's stated omissions are recorded beside it, sorted
+    assert kw["state"].data["maxim_runtime"]["loop_components_omitted"] == ["imagination_trigger"]
+
+
+def test_the_omitted_record_is_the_calls_keys_sorted(recorded: list[Any]) -> None:
+    kw = _stack_kwargs(
+        _hub=_Hub(),
+        imagination_trigger=None,
+        default_network=None,
+        omitted={"imagination_trigger": "never wired (#1)", "default_network": "never wired (#1)"},
+    )
+    run_loop_stack(**kw)
+    assert bootstrap.loop_components_omitted(kw["state"]) == ["default_network", "imagination_trigger"]
 
 
 def test_the_record_is_one_info_structured_event(recorded: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,7 +393,9 @@ def test_the_record_is_one_info_structured_event(recorded: list[Any], monkeypatc
         structured_logging, "log_structured", lambda lg, lvl, ev, data=None, msg="": events.append((lvl, ev, data))
     )
     run_loop_stack(**_stack_kwargs())
-    assert events == [(logging.INFO, "loop_components_absent", {"identity": "test_agent", "absent": ["memory_hub"]})]
+    assert events == [
+        (logging.INFO, "loop_components_absent", {"identity": "test_agent", "absent": ["memory_hub"], "omitted": []})
+    ]
 
 
 def test_a_breach_raises_before_the_state_is_written(recorded: list[Any]) -> None:
@@ -385,10 +421,22 @@ def test_r1_a_hub_not_the_stacks_raises(recorded: list[Any]) -> None:
         run_loop_stack(**kw)
 
 
+def test_r1_the_hippocampus_must_be_the_stacks(recorded: list[Any]) -> None:
+    """#1858 review: with no hub to compare against, the hippocampus is still checked against the stack's own."""
+    kw = _stack_kwargs(hippocampus=object())  # no hub (stated optional): only bio.hippocampus can catch it
+    with pytest.raises(ValueError, match="hippocampus= is not the bio stack's own"):
+        run_loop_stack(**kw)
+    run_loop_stack(**_stack_kwargs())
+    assert len(recorded) == 1
+
+
 def test_r1_the_hippocampus_must_be_the_hubs(recorded: list[Any]) -> None:
     hub = _Hub()
+    stray = object()
+    kw = _stack_kwargs(_hub=hub, hippocampus=stray)
+    kw["bio"].hippocampus = stray  # the stack agrees, the hub does not: only the hub check can catch it
     with pytest.raises(ValueError, match="hippocampus= is not the memory hub's"):
-        run_loop_stack(**_stack_kwargs(_hub=hub, hippocampus=object()))
+        run_loop_stack(**kw)
     run_loop_stack(**_stack_kwargs(_hub=hub))
     assert len(recorded) == 1
 
