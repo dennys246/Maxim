@@ -24,7 +24,7 @@ Reviewer: adversarial lens, round 6 check, read-only, 2026-11-25, v7 @ 352ea398.
 
 ### E1. Probe
 
-Script: `/private/tmp/claude-501/-Users-dennyschaedig-Scripts-Maxim/fc699e42-5cb0-4089-8c73-d65cffebfe42/scratchpad/r6/probe_r6.py`, adapted from `probe_r5.py`. It runs three tests, each as v7 specifies:
+Script: `<scratchpad>/r6/probe_r6.py`, adapted from `probe_r5.py`. It runs three tests, each as v7 specifies:
 
 - **walk:** every existing ancestor including `real`, `samefile` against each denied entry, and each absent entry anchored at its deepest existing ancestor plus a tail; the tail is compared NFC + casefold and component-wise;
 - **string:** realpath + NFC + casefold, a prefix compare on component boundaries;

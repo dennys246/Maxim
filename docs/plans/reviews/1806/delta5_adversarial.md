@@ -47,7 +47,7 @@ So the pwd entry closes the re-home case, but it follows uid, not the operator.
 
 ### E3. Matching probe
 
-The probe is at `/private/tmp/claude-501/-Users-dennyschaedig-Scripts-Maxim/fc699e42-5cb0-4089-8c73-d65cffebfe42/scratchpad/probe_r5.py`. It ran in a scratch tmpdir with roots `<h>/.maxim` (with `util/` present) and `<h>/.config/maxim` (absent at first).
+The probe is at `<scratchpad>/probe_r5.py`. It ran in a scratch tmpdir with roots `<h>/.maxim` (with `util/` present) and `<h>/.config/maxim` (absent at first).
 
 **First block: v6's text, built literally** (deepest existing ancestor, stat-compared to each root, then an NFC+casefold tail):
 
