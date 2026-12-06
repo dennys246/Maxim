@@ -343,7 +343,9 @@ I5(a) (one PR, with `fenced:` asks to maxim-e6 and maxim-3b before any code).
   (`create_full_agent`'s `fear_role`), is watched; a `role=CallRole.<M>` literal is pinned in `ROLE_CTOR_SITES`,
   `(file, qualname, callee)` → `{member: count}`, and any other role expression (a forwarded role) fails closed
   unless `ROLE_CTOR_PASSTHROUGH` lists it with a count and a reason. A role passed positionally or hidden in a
-  splat is refused.
+  splat is refused. Watched constructors also include a CallRole dataclass field, a subclass of a watched class
+  and a module-level alias (`AgenticMaximAgent = MaximAgent`); a constructor used as a value
+  (`ROLE_CTOR_VALUES`) and a `.role` write outside its `__init__` (`ROLE_ATTR_WRITES`) need a reviewed entry.
 - **`sim_agent_context`** is a no-op that ignores its argument, the shape CLAUDE.md warns about. It is kept only
   to avoid de-indenting inside pinned `start_simulation_mode`, and it is removed by the SimRun line
   (`orchestrator_simrun_approach.md` P0), not here.

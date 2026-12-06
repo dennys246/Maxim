@@ -104,7 +104,7 @@ Regression guard: [tests/unit/test_http_public_only.py](../../tests/unit/test_ht
 - **Counts:** `call_accounting` counts each router's dispatches per (role, agent_id) (`identities`, distinct ids capped, reserved ids exact). That is the record B0b's claim reads; B0b's verdict itself is not built here.
 
 Regression guard:
-- [scripts/lint_request_identity.py](../../scripts/lint_request_identity.py) in CI's lint job: an AST allowlist of every identity write, and the two accepted `role_scope` body shapes;
+- [scripts/lint_request_identity.py](../../scripts/lint_request_identity.py) in CI's lint job: an AST allowlist of every identity write, the two accepted `role_scope` body shapes, every literal `role_scope` pinned per def with a count (`ROLE_SITES`), and every role-constructor `role=` pinned (`ROLE_CTOR_SITES`) or a reviewed forward (`ROLE_CTOR_PASSTHROUGH`), with a constructor used as a value and a `.role` write outside its `__init__` refused (#1879);
 - [tests/unit/test_request_identity_1227.py](../../tests/unit/test_request_identity_1227.py): the token red tests with their deletion controls, the normalize property test, the enqueue capture and requeue, the cap, and the worker swap;
 - [tests/unit/test_lint_request_identity.py](../../tests/unit/test_lint_request_identity.py);
 - [tests/unit/test_agent_pool_identity_1227.py](../../tests/unit/test_agent_pool_identity_1227.py);
