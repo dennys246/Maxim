@@ -1,11 +1,11 @@
 # Baseline floors B0b: attributing calls to the agent under test (approach note)
 
 > **Approach note v2, 2026-12-05 (gates lane). Status: owner decisions AT1–AT6 TAKEN 2026-12-05 (all (a), the strict
-> options; §8); the design-pass delta round on v2 is pending.** For [baseline_floors_b0.md](baseline_floors_b0.md)
+> options; §8); design-pass round 2 (the delta round on v2) folded; a delta round on the round-2 folds is owed.** For [baseline_floors_b0.md](baseline_floors_b0.md)
 > §B0b, after [#1227](https://github.com/dennys246/Maxim/issues/1227) (PR #1878, merged 9735e098) and #1228 (fixed by
 > #1777). B0b writes into an evidence gate's inputs, so it gets an adversarial design pass on this note before any
-> code (CLAUDE.md "Faster without lowering the bar" (1)). Round 1 is folded (§Review record). No code until the
-> delta round on v2 comes back. Every code claim was checked against `origin/main` (bafb8e46, re-checked at
+> code (CLAUDE.md "Faster without lowering the bar" (1)). Rounds 1 and 2 are folded (§Review record). No code until
+> the delta round on the round-2 folds comes back. Every code claim was checked against `origin/main` (bafb8e46, re-checked at
 > 2f0eeca4). It does not change any #1227 decision: the attribution rule is decision **I7**
 > ([request_identity_1227_approach.md](request_identity_1227_approach.md) §3.7), restated in §4, not re-decided. The
 > owner decisions here are named **AT1–AT6** so they do not collide with B0's A–D, #1227's I1–I10 or B4's OB1–OB7.
@@ -62,7 +62,7 @@ file (AT1).
 | **Which serials are persisted** | The writer drops an active serial (today it keeps role serials and serials with window activity), so an `aut` call on a dropped serial never reaches the gate | A writer guard test: every serial with any activity in the window delta is persisted (G9) [R1-SF7]. Optionally the record also carries the window-wide `started` total over ALL serials, and the gate checks the persisted serials sum to it |
 | **The identity counts** (`identities`, per serial) | Fewer identity counts than router counts (a dispatch counted with `identity=None`, a future path that skips it), so a hole hides a call | `router._complete_text_locked` always passes `current_identity()` today; the verdict AND the gate also require, per serial and per outcome, that the identities sum to the serial's `counts` (`identity_counts_unbalanced`) |
 | **Role tags** (`utils/call_identity.py::claim_call_role` → `dispatch_role`) | A missed site, a broad scope, a wrapped helper calling twice, a wrong literal, an inherited token | #1227's own guards (one router call per `role_scope`, the by-reference token, `scripts/lint_request_identity.py`, the composed gate). Every miss counts `unattributed`, which refuses on any serial (I7) |
-| **A router and role mis-wired together** | A narrator-side component pasted into the AUT path with the narrator's router AND `role=NARRATOR` (or an AUT component with the narrator's router and a narrator literal). Its calls are `narrator` on the narrator's serial; when it runs under `orchestrator._sim_orchestrator_scope` (the designer's pre-trigger does), its `agent_id` is `sim_orchestrator`, so clause 4 never fires and the record stamps `established` [R1-SF1] | G8: a static AST test over `simulation/orchestrator.py` and `simulation/tools.py` (read-only, no edit to either, so it stays outside the orchestrator line's fence). Every constructor call receiving `aut_router` (or, in `tools.py`, a sub-AUT's `self._llm_router`) also receives `role=CallRole.AUT` (or `role=self._role` inside a class whose own construction receives `CallRole.AUT`), and vice versa; the set of AUT-side constructions is pinned by name (`MaximAgent`, `FearAgent`, `EntityDesigner`, `LLMWorker`, `SpawnSubSimulationTool`), so a new AUT-cognition class fails until it is listed. The composed gate's oracle (1227 §3.9) covers the arms it drives |
+| **A router and role mis-wired together** | A narrator-side component pasted into the AUT path with the narrator's router AND `role=NARRATOR` (or an AUT component with the narrator's router and a narrator literal). Its calls are `narrator` on the narrator's serial; when it runs under `orchestrator._sim_orchestrator_scope` (the designer's pre-trigger does), its `agent_id` is `sim_orchestrator`, so clause 4 never fires and the record stamps `established` [R1-SF1] | G8, a CLOSED SITE TABLE [R2-DSF1], a static AST test over `simulation/orchestrator.py` and `simulation/tools.py` (read-only, no edit to either, so it stays outside the orchestrator line's fence). The listed classes are the LLM-cognition constructors (`MaximAgent`, `FearAgent`, `EntityDesigner`, `LLMWorker`, `SpawnSubSimulationTool`, plus `CheckCompletionTool` / `AnalyzeResultsTool` and any other `llm=`-taking class the table's build enumerates). Every construction of a listed class in the two files is a row keyed by site (enclosing function, plus the assignment target or the registry call it feeds), marked AUT or NARRATOR with the exact router name (`aut_router`, `llm_router`, `self._llm_router`) and role literal (`CallRole.AUT`, `CallRole.NARRATOR`, or `self._role` in a class whose own site row is AUT) expected. The test fails on: an unlisted construction of a listed class; a listed site whose router argument or role differs from its row; an unlisted class receiving `aut_router` as a DIRECT call argument, except a named allowlist of non-cognition calls (`SimTail(aut_router=...)`, `_aut_maxim_agent`, `_fear_gate_aut_executor`, `_warm_aut_router`, `_build_aut_router`; attribute reads such as `aut_router.n_ctx` are not arguments). So the consistent narrator swap at the AUT site, `_aut_entity_designer = EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR)`, fails its row, and a new AUT-cognition class fails until listed. The composed gate's oracle (1227 §3.9) covers the arms it drives |
 | **`agent_id`** (`utils/call_identity.py::bound_agent_id`) | A swapped LLMWorker flips role and serial together; an unbound hop | I7's cross-check, which covers only calls **on a thread that binds the AUT's id** [R1-SF1]: there, the AUT's id with any non-`aut` role refuses. Main-thread work (`sim_orchestrator`) and unbound hops are outside it, which is what G8 is for |
 | **The `<other>` bucket** (`call_accounting.OTHER_AGENT_ID`, past `MAX_AGENT_IDS_PER_SERIAL`) | Capped ids are merged, so the cross-check cannot see them. The cap is per serial for the router's LIFETIME, not per window [R1-N7] | A sim builds fresh routers (`orchestrator._build_run_llms`), so a sim router starts empty; a reused long-lived router that filled its cap earlier sends new ids to `<other>`, and any `<other>` delta in the window refuses (`capped_agent_ids`; 1227 §7 pass 4/5 NITs), so a full cap fails closed. The AUT id and the reserved ids never cap (`reserve_agent_id`) |
 | **The AUT's id** (`provenance.aut_agent_id`) | Missing (a path that never stamps it); colliding with `sim_orchestrator`, `unattributed`, `<other>`, `sim_sub_aut` or an NPC id; a second source | One source (the variable bound at the loop seam, 1227 pass 4 SF-1). Missing → `no_aut_agent_id`; a reserved id → `colliding_aut_agent_id`; an NPC id collision makes NPC calls carry the AUT id with role `npc`, which the cross-check refuses. The non-vacuous key (§4) proves the loop carried this id |
@@ -71,7 +71,7 @@ file (AT1).
 | **The narrator router's identity** (`language_router_serial`) | Read from `llm_worker.router` today, the same worker-not-router gap [R1-N1] | Read from `llm_router` itself (`SimTail.llm_router`), passed the same way. The serving probes still run on the workers' routers (`serving_provenance`'s `routers` list); B0b states that, and the worker/router match makes them the same objects on any run that can claim [R1-N2] |
 | **Router serials** (`call_serial`) | Two roles on one object; a serial reused | Serials are process-unique (`register_router`), so serial inequality is object inequality. `aut_router_serial == language_router_serial` refuses (`shared_router`; a run without `--aut-model` shares, `orchestrator._build_aut_router`). `aut_router_serial` `None` refuses (`no_aut_router`) |
 | **Served-call entries** on the AUT serial | Fallback providers, tier downgrades or placement tails on one router put more than one model there | Every entry is listed with its identity. Distinct models are counted on (identity, identity_source, model, served_id), never on temperature or seed, which split entries without changing the model; more than one is AT2 |
-| **Identity strength: `local_file`** | (i) The in-process llama file is hashed at REPORT time (`serving_provenance._join_identity`'s `BackgroundDigest`), so a file swapped after load and before report hashes the new bytes. (ii) The owned-server join matches the URL root only, so a different server on the same host and port takes the spawner's hash. (iii) A spawner that predates the window is hashed from the window's start, not its spawn (the module docstring says so) [R1-SF2] | AT1 (a) holds only with all three closed in PR 1: (i) the llama backend records its file's stat and digest at load, and the join refuses (`local_file_unhashed`) on a mismatch at report; (ii) the owned-server join also requires the entry's `served_id` to match the spawner's model path, through `runtime/llm_server.py::_served_model_matches` (the comparator the reuse check already uses); (iii) a spawner whose digest was not taken from its spawn stamps the identity `local_file_late` (not `local_file`), which cannot be `established` |
+| **Identity strength: `local_file`** | (i) The in-process llama file is hashed at REPORT time (`serving_provenance._join_identity`'s `BackgroundDigest`), so a file swapped after load and before report hashes the new bytes. (ii) The owned-server join matches the URL root only, so a different server on the same host and port takes the spawner's hash. (iii) An owned server's digest can start late: `runtime/llm_server.py::set_active_spawner` starts it at spawn only once the process has asked for digests (`request_spawn_digests`, at its first sim's start); otherwise `active_spawner_digest` starts it on first use, after the server has run unhashed [R1-SF2] | AT1 (a) holds only with all three closed in PR 1: (i) the llama backend records its file's stat and digest at load, keyed per backend instance (two load digests for one path in one process with different results refuse), and the join refuses (`local_file_unhashed`) on a mismatch at report [R2-N-b]; (ii) the owned-server join also requires the entry's `served_id` to match the spawner's model path through `runtime/llm_server.py::_served_model_matches`, joining as `local_file` only on `True` (`None`, unknown, does not join) and with its profile-name/alias branch excluded for the join (it is called with `expected_profile=None`) [R2-N-a]; (iii) **one definition of late** [R2-DSF2]: `set_active_spawner` records a "digest started at spawn" flag with the digest; a digest `active_spawner_digest` starts later carries the flag false, and its entries stamp `local_file_late`. A server spawned by an earlier sim in the same process is hashed from its spawn (digests were already requested), so it is NOT late. `local_file_late` is B0-valid (the gate's `B0_IDENTITY_SOURCES` and `o19_verdict.py::b0_problems` accept it, with the same SHA-256 check), so the record stays citable for B0's claims and only the attribution refuses, with its own reason `aut_identity_late` |
 | **Identity strength: attested** (`server_reported`, `provider_name`) | `server_reported` is an operator alias; `provider_name` a model string | The weak-evidence rule: attested identity is never the sole evidence for a status change. AT1 decides how the record says so (under AT1 (a) a cloud AUT, always `provider_name`, can never be `established` [R1-N6]) |
 | **Leader-reported data** (`leader_disk_heads`, `/v1/models` served id) | Proxy HEAD, not code identity; an alias | Not consulted by the attribution. The served id feeds only `server_reported` identity, the (ii) join check and `model_changed_during_run` |
 | **Env and config** (`MAXIM_LLM_PROFILE`, `llm.json` tiers, `--aut-model`) | The profile name says one model, the server serves another (#1538) | The attribution reads no profile name, env var or config value: serials, roles, ids and served entries only. Tier downgrades show up as entries (AT2). No new env var, so no conftest scrub |
@@ -80,7 +80,7 @@ file (AT1).
 | **Prior state** (`session_index`, `resume`, an adopted agent, `aut_component_registry` reuse) | A resumed or adopted AUT brings memory, NAc biases or imagined components from an earlier run, so the "AUT" is not the configured model alone [R1-SF6] | AT6 |
 | **The report schema** (`provenance_schema`) | A record or projection claims 3 but drops `identities`; an old writer stamps a new value | The gate takes the schema from the executed commit (`provenance_schema_in`), never the record; at 3 it requires `identities` on every serial and `aut_agent_id` (§5). When OB4 bumps it to 4, the gate dispatches 2 / 3 / ≥ 4 explicitly, with a G4-style test that a schema-3 record still judges as 3 [R1-N5] |
 | **The gate's anchor logic** (`provenance_schema_anchor`) | A later commit sets `PROVENANCE_SCHEMA = 2` again | The anchor (value 2) permits it, but a schema-2 record must carry the literal `not_established`, so a downgrade can only lose the claim (fail-closed). No second anchor is needed |
-| **The stamped verdict** itself | A writer bug stamps `established` | The gate recomputes I7 from the persisted identities with its own code and fails a record whose `established` it cannot reproduce. It still trusts the writer for which serials are persisted, `aut_router_serial`, the worker/router match and the counts themselves (AT3 [R1-SF7]); G6 and G9 guard those on the writer's side |
+| **The stamped verdict** itself | A writer bug stamps `established` | `scripts/_evidence_records.py::judge_b0b_attribution` recomputes EVERY refusal computable from the record with its own code [R2-DSF3]: I7's clauses, the identity-sum balance, AT1 (every AUT-serial entry `local_file`), AT2 (one distinct (identity, identity_source, model, served_id)), AT6 (`session_index == 0`), plus the window flags; `finish_ok` is already judged by `judge_sim_fields`. It fails a record whose `established` it cannot reproduce. It still trusts the writer for which serials are persisted, `aut_router_serial`, the worker/router match and the counts themselves (AT3 [R1-SF7]); G6 and G9 guard those on the writer's side |
 | **Router bypasses** (`agents/llm_agent.py`'s two `backend.complete` calls) | AUT cognition through a bypass has no serial, so it is invisible to every check above, the composed gate's recording backends included | G7 asserts REACHABILITY, not a site count [R1-SF5]: no class whose call path reaches `LLMAgent` / `ChatLLMAgent` is instantiated on the sim path. Today: `simulation_generator.generate_scenario` (reached only through `simulation/tools.py::GenerateScenarioTool`, whose name is in `modes/definitions.py::REGISTERED_TOOL_NAMES`; that set is the universe of tool names, and no `src/` site instantiates the tool on 2f0eeca4, so it is dormant, not live); ExecAgent's `BUILD_OWN` `ChatLLMAgent` (the sim AUT's ExecAgent is handed `aut_router` by `orchestrator._aut_maxim_agent`). PR 1 routes `GenerateScenarioTool` / `generate_scenario` through a handed-in router with a required `role=` (under 50 lines, Filing is not fixing), so registering it later cannot reopen the hole. `router.py::_warm_default_backend` calls a backend directly too; it is warmup, never counted and harmless (1227 §3.5) |
 
 ## 4. The attribution rule (decision I7, pinned; restated, not changed)
@@ -108,7 +108,7 @@ and `aut_model_attribution_reasons` lists EVERY refusal found, from a closed enu
 `model_changed`, `not_citable_finish`, `no_aut_router`, `shared_router`, `aut_worker_router_mismatch`,
 `no_aut_agent_id`, `colliding_aut_agent_id`, `unattributed_call`, `non_aut_role_on_aut_router`,
 `aut_role_off_aut_router`, `aut_agent_id_non_aut_role`, `capped_agent_ids`, `identity_counts_unbalanced`,
-`no_completed_aut_dispatch`, `multiple_aut_identities` (AT2), `aut_identity_attested` (AT1), `prior_state` (AT6).
+`no_completed_aut_dispatch`, `multiple_aut_identities` (AT2), `aut_identity_attested` (AT1), `aut_identity_late` (AT1, R2-DSF2), `prior_state` (AT6).
 The list is empty exactly when the value is `established`. The verdict function is pure (snapshot data in, verdict
 out), so every reason is unit-testable without a sim. `not_established` keeps its old spelling, so a pre-B0b reader
 still reads "no claim".
@@ -123,11 +123,14 @@ additive per `public_format_freeze.md`):
 - `llm_calls[<serial>].identities`: `[{"role", "agent_id", "counts": {started, success, exhausted, budget_reject,
   raised}}]`, sorted by (role, agent_id), from the window delta. Under AT4 (a) the AUT's id and the code-constant
   reserved ids (`sim_orchestrator`, `unattributed`, `<other>`, `sim_sub_aut`) appear verbatim; every other id appears
-  as `utils/seeding.py::stable_hash_64_signed` of it (stable across processes), so no user-chosen agent name enters
-  committed evidence beyond the already-stamped `aut_agent_id` [R1-N3];
+  as `utils/seeding.py::stable_hash_64_signed` of a per-record nonce plus the id, the nonce stored in the record
+  (`identity_hash_nonce`). The gate needs equality only within one record, so this stays two-process safe, and the
+  same NPC cannot be linked across committed records. Honestly stated: the AUT's own id, which can be a user-chosen
+  adopted-agent name, is already in evidence as `aut_agent_id`, and stays there [R1-N3, R2-N-c];
 - `aut_router_serial` / `language_router_serial`: now from the routers themselves (§3), same keys;
 - `aut_model_attribution` and `aut_model_attribution_reasons` (§4);
 - `aut_agent_id`: unchanged (written by #1227), now projected;
+- `identity_hash_nonce` (AT4);
 - optionally `window_started_total` (§3, the persisted-serials check).
 
 No duplicate "served model of the AUT" field: readers take `llm_calls[str(aut_router_serial)].entries`, so two
@@ -144,8 +147,10 @@ fields can never disagree.
 | the in-process llama backend (`models/language/`) | record the model file's stat and digest at load (SF-2 (i)) |
 | `src/maxim/models/language/call_accounting.py` | reserve `sim_sub_aut` with the other code-constant ids |
 | `src/maxim/simulation/tools.py::GenerateScenarioTool`, `simulation/simulation_generator.py::generate_scenario` | a handed-in router and required `role=` instead of a private `LLMAgent` (G7) |
-| `scripts/_evidence_records.py::judge_b0_fields` | schema 2: the literal, as today; schema ≥ 3: the gate's own I7 recomputation (`judge_b0b_attribution`) over `llm_calls[*].identities`, `aut_agent_id`, the two serials; closed value and reason sets; `established` only when its recomputation agrees |
-| `scripts/o19_verdict.py::b0_problems` | the same schema-keyed restatement (C4''); committed 63b/63c records are schema 2, so their re-judged verdicts are unchanged (`o19_difference` None) |
+| `src/maxim/cli.py`'s `generate_scenario(..., llm_profile=...)` caller | builds a router and passes it with `role=CallRole.AGENT` (outside a sim) [R2-N-e] |
+| `src/maxim/runtime/llm_server.py` (`set_active_spawner`, `active_spawner_digest`) | the "digest started at spawn" flag (R2-DSF2) |
+| `scripts/_evidence_records.py::judge_b0_fields` | schema 2: the literal, as today; schema ≥ 3: `judge_b0b_attribution`, which recomputes every refusal computable from the record (§3) over `llm_calls[*]`, `aut_agent_id`, `session_index`, the two serials; closed value and reason sets; `established` only when its recomputation agrees. `B0_IDENTITY_SOURCES` gains `local_file_late` (SHA-256 checked like `local_file`) |
+| `scripts/o19_verdict.py::b0_problems` | the same schema-keyed restatement (C4''), `B0_IDENTITY_SOURCES` with `local_file_late`; committed 63b/63c records are schema 2, so their re-judged verdicts are unchanged (`o19_difference` None) |
 | `scripts/_provenance.py::_EVIDENCE_PROVENANCE` | add `aut_agent_id`, `aut_model_attribution_reasons` (`llm_calls` already carries `identities`) |
 | `scripts/o19_rerun.py::_mock_b0_fields` | schema 3 with matching `identities`, so the mock's shape matches the writer (B0's rule for mocks) |
 | `tests/unit/test_o19_rerun.py::test_c4_double_prime_restates_the_gate_functions_it_was_pinned_against` | new source hash, re-read against the new gate |
@@ -157,7 +162,9 @@ fields can never disagree.
 adds a verdict / prereg field `requires_aut_attribution: {"identity": <sha256 or attested id>, "identity_source":
 ...}`, judged in `scripts/_evidence_records.py::judge_verdict`: every sim the verdict cites must stamp `established`
 (recomputed, §3), and the AUT serial's single distinct model (AT2) must equal the claimed one. B4's prereg uses it
-(OB4). It is its own PR because it touches the pass-table and prereg formats; it lands before any run that cites
+(OB4): PR 1b carries B4's prereg amendment adding the field, and mechanization-backlog row
+[M104](outstanding.md) (refuse an AUT-model claim that does not set the field) makes it enforced rather than
+attended [R2-N-d]. It is its own PR because it touches the pass-table and prereg formats; it lands before any run that cites
 B0b.
 
 ## 6. OB4, the leader's report of the served model: inside B0b or after (AT1)
@@ -181,20 +188,21 @@ cannot be `established`, and the record says so instead of over-claiming.
 |---|---|
 | G1 `test_baseline_floors_b0b.py`: one test per refusal reason on hand-built snapshots, plus a clean `established` case | delete each clause of the verdict function in turn |
 | G2 gate: a schema-3 record stamped `established` with an `unattributed` call on the narrator's serial fails `judge_b0_fields`; one with no `identities` fails; a schema-2 record with anything but the literal fails | make `judge_b0b_attribution` accept the stamped value |
-| G3 parity: writer verdict, `judge_b0_fields` and `b0_problems` agree on a perturbation corpus (the C4'' pattern); the writer's finish set agrees with `FINISH_OK` / `finish_ok` | drop one clause from `b0_problems` only; add a value to one finish set only |
+| G3 parity: writer verdict, `judge_b0b_attribution` and `b0_problems` agree on a perturbation corpus (the C4'' pattern) that varies each recomputed refusal in turn (each I7 clause, the sum balance, an attested / late / unhashed AUT entry, two distinct models, `session_index` 1 and `None`) [R2-DSF3]; the writer's finish set agrees with `FINISH_OK` / `finish_ok` | drop one clause from `b0_problems` only; drop the AT1, AT2 or AT6 check from `judge_b0b_attribution` only; add a value to one finish set only |
 | G4 committed evidence: 63b/63c records re-judge identically with the new `o19_verdict.py`; at OB4's bump, a schema-3 record still judges as 3 | key the literal check on "any schema" instead of schema 2 |
 | G5 composed (extends `test_request_identity_composed_1227.py`): the dual arms' reports stamp `established`; an arm that hands the AUT's `EntityDesigner` `llm_router` stamps `aut_role_off_aut_router`; a single-model arm stamps `shared_router` | hand the designer `llm_router` with the reason check removed |
 | G6 the AUT serial comes from `aut_router`: a run whose AUT worker holds another router stamps `aut_worker_router_mismatch`; the stamped serial is `aut_router.call_serial` | read the serial from `aut_worker.router` again |
 | G7 bypass reachability: no class reaching `LLMAgent` / `ChatLLMAgent` is instantiated on the sim path; `GenerateScenarioTool` takes a router and role | in a scratch copy, instantiate a bypassing tool in the narrator's or the AUT's registry |
-| G8 router/role pairing (static AST, read-only over `orchestrator.py`, `tools.py`): every `aut_router` / sub-AUT `self._llm_router` constructor argument pairs with `role=CallRole.AUT` (or the class's pinned `self._role`) and vice versa; the AUT construction set is pinned by name | in a scratch copy, construct an `EntityDesigner(llm_router=aut_router, role=CallRole.NARRATOR)`; add an unlisted class receiving `aut_router` |
+| G8 closed site table (static AST, read-only over `orchestrator.py`, `tools.py`; §3) [R2-DSF1] | in a scratch copy, the consistent swap at `_aut_entity_designer`: `EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR)`; separately, add an unlisted class receiving `aut_router` |
 | G9 persisted serials: every serial with window activity is in `llm_calls` (and, if adopted, the persisted serials sum to `window_started_total`) | filter `llm_calls` to role serials only |
-| G10 `local_file` holes: a llama file changed between load and report → `local_file_unhashed`; an owned-server entry whose `served_id` does not match the spawner → not `local_file`; a spawner older than the window → `local_file_late` | remove each check in turn |
+| G10 `local_file` holes: a llama file changed between load and report → `local_file_unhashed`; an owned-server entry whose `served_id` does not match the spawner → not `local_file`; a digest started after spawn (`set_active_spawner`'s flag false) → `local_file_late`, B0-valid, attribution `aut_identity_late`; a server spawned by an earlier sim in the same process → `local_file`; two differing load digests for one path → refused | remove each check in turn |
 
 **Slicing.**
 - **PR 1, B0b (this note):** writer, verdict, the `local_file` checks, gate, restatement, projection, mock,
   `GenerateScenarioTool` routing, golden regen, docs, G1–G10. About 260–340 `src/` lines, 150–220 `scripts/`
   lines, 450–600 test lines. One PR because the defect lives in the composition of writer and gate (D43/#590).
-- **PR 1b, the consumer** (`requires_aut_attribution` in `judge_verdict` and the prereg format, §5). About 80–150
+- **PR 1b, the consumer** (`requires_aut_attribution` in `judge_verdict` and the prereg format, plus B4's prereg
+  amendment, §5; M104 tracks refusing its absence). About 80–150
   `scripts/` lines. Lands before any run cites B0b.
 - **PR 2, OB4 (under AT1 (a)):** its own approach note and adversarial pass, then the leader endpoint, probe and
   `leader_attested` source, schema 3 → 4 with the gate's explicit dispatch. About 300–450 `src/` lines. Starts after
@@ -211,7 +219,7 @@ listed below for the record.
   - **OWNER DECISION 2026-12-05: (a).**
   - (a) A following PR. Until it lands, B0b stamps `established` only when every entry on the AUT serial is
     `local_file`, and only with the three `local_file` holes closed in PR 1 (digest at load, `served_id` matched to
-    the spawner, a pre-window spawner stamped `local_file_late`); any other identity stamps `not_established` with
+    the spawner, a late-started digest stamped `local_file_late`, refused as `aut_identity_late`); any other identity stamps `not_established` with
     `aut_identity_attested`. A cloud AUT (`provider_name`) can therefore never be `established`. *Recommended
     (strict).* Cost: peer-path and cloud runs claim nothing until OB4 lands, and PR 1 grows by the three checks.
   - (b) Inside B0b. Cost: about double the diff, a `leader_proxy.py` edit colliding with #1762's fence, and every
@@ -226,8 +234,9 @@ listed below for the record.
   - (b) `established`, listing every model. Cost: every consumer must check for one model itself.
 - **AT3, who decides the verdict.**
   - **OWNER DECISION 2026-12-05: (a).**
-  - (a) The writer stamps it AND the gate recomputes I7 independently from the persisted identities, failing any
-    `established` it cannot reproduce. The gate still trusts the writer for which serials are persisted,
+  - (a) The writer stamps it AND the gate (`judge_b0b_attribution`) recomputes every refusal computable from the
+    record (I7, AT1, AT2, AT6, the balance) independently, failing any `established` it cannot reproduce (refined by
+    R2-DSF3 within (a)). The gate still trusts the writer for which serials are persisted,
     `aut_router_serial`, the worker/router match and the counts; G6 and G9 (and optionally `window_started_total`)
     guard those. *Recommended (strict).* Cost: two restatements of the rule to keep in parity (G3).
   - (b) The gate only (the record carries identities, no verdict). Cost: readers outside the gate get no verdict.
@@ -235,7 +244,8 @@ listed below for the record.
 - **AT4, how much of `identities` is persisted.**
   - **OWNER DECISION 2026-12-05: (a).**
   - (a) Every (role, agent_id) key in the window, so the gate can recompute every clause, with the AUT's id and the
-    code-constant reserved ids verbatim and every other id as `stable_hash_64_signed`. *Recommended (strict).* Cost:
+    code-constant reserved ids verbatim and every other id as `stable_hash_64_signed` salted with a per-record nonce
+    stored in the record (refined by R2-N-c within (a)). *Recommended (strict).* Cost:
     a hashed id is not readable when debugging a refusal (the sim JSONL still has the names).
   - (b) Writer-aggregated (AUT id vs other, per role). Cost: the gate must trust the aggregation, which AT3 (a)
     rules out.
@@ -279,3 +289,19 @@ listed below for the record.
   `established` under AT1 (a), said in AT1. [R1-N7] the cap is lifetime-per-serial; fresh sim routers and the
   `<other>` refusal make it fail closed. [R1-N8] `sim_sub_aut`'s legitimate (aut, other id) calls stated; the id is
   reserved.
+
+**Round 2 (delta round on v2, 2026-12-05): converging, nothing DO-NOT-BUILD; 3 SHOULD-FIX, 5 NIT. All folded.** The
+reviewer withdrew round 1's SF-5 "reachable" premise: `GenerateScenarioTool` is dormant (no `src/` site instantiates
+it), as v2's fold note said; the routing fix stays in PR 1.
+- [R2-DSF1] v2's G8 missed the consistent narrator pair at the AUT site and failed legitimate code (`SimTail`, the
+  `_warm`/`_build`/`_aut_maxim_agent`/`_fear_gate` helpers, attribute reads): replaced by a closed site table (§3, G8),
+  whose deletion probe is the consistent swap at `_aut_entity_designer`.
+- [R2-DSF2] `local_file_late`: one definition (the "digest started at spawn" flag in `set_active_spawner`; a server
+  spawned by an earlier sim in the same process is not late), B0-valid in `B0_IDENTITY_SOURCES` and `b0_problems`,
+  its own attribution reason `aut_identity_late` (§3, §4, §5, G10, AT1).
+- [R2-DSF3] the gate recomputes every record-computable refusal, not only I7: `judge_b0b_attribution` covers AT1,
+  AT2, AT6 and the balance; `finish_ok` is already in `judge_sim_fields`; G3's corpus varies each (§3, §5, G3, AT3).
+- [R2-N-a] only `True` from `_served_model_matches` joins, its alias branch excluded. [R2-N-b] load digests per
+  backend instance; differing digests for one path refuse. [R2-N-c] AT4's hash salted with a per-record nonce, and
+  the evidence wording made honest. [R2-N-d] mechanization-backlog row M104 added in `outstanding.md`, and B4's prereg
+  amendment made part of PR 1b. [R2-N-e] `cli.py`'s `generate_scenario` caller added to §5 (`CallRole.AGENT`).
