@@ -143,6 +143,22 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "emit_requested_report"),
     ("sim_teardown.py", "_end_stopped_run"),
     ("sim_teardown.py", "print_run_report"),
+    # #1866 PR 1a (2026-11-30): join to exit. The unattended ceiling's scope, the wait steps' bound provider (its join
+    # slice catches the run-local KeyboardInterrupt, which sets the operator stop through _stop_by_operator), the
+    # writers' liveness the release reads, and end_run's split: the late-stop branch and the stop re-read.
+    ("sim_teardown.py", "unattended_run"),
+    ("sim_teardown.py", "unattended_ceiling"),
+    ("sim_teardown.py", "attended_run"),  # delta round 1: the handle's run is attended whatever it inherited
+    ("sim_teardown.py", "_join_once"),
+    ("sim_teardown.py", "_writers_alive"),
+    ("sim_teardown.py", "_checked_run_wait"),
+    # #1866 PR 1a round 1 (rule T): pre-campaign turn delivery, moved verbatim to pay for the post-sim prompt's guard,
+    # which moved with it into _prompt_unless_stopped (no prompt after a stop or an unattended-ceiling hit)
+    ("orchestrator.py", "_run_pre_campaign"),
+    ("orchestrator.py", "_prompt_unless_stopped"),
+    ("sim_teardown.py", "_end_run"),
+    ("sim_teardown.py", "_reread_stop"),
+    ("sim_teardown.py", "_end_late_stopped_run"),
     # #1259 (2026-10-30, rule T): the narrator's simulation-tool registrations, the finish tool's stop_event with them
     ("orchestrator.py", "_register_narrator_sim_tools"),
     # #1541 in #1259 (2026-10-30, rule T): the line reader's loop, from the nested _stdin_reader_line to
@@ -191,6 +207,8 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
     "priority, #1002), moved with the tail, its only caller",
     ("sim_teardown.py", "_sim_provenance"): "module level in orchestrator.py (the report's M1 provenance), moved with "
     "the tail, its only caller",
+    ("sim_teardown.py", "_stop_by_operator"): "module level in orchestrator.py (the only setter of operator_stop, "
+    "#1002), moved below it for the tail's join slice (#1866 PR 1a); the orchestrator imports it back",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``

@@ -1100,19 +1100,21 @@ def imagine(
             ) from exc
 
     from maxim.simulation.orchestrator import start_simulation_mode
+    from maxim.simulation.sim_teardown import unattended_run
 
     _saved_env = _enable_llm_for_run()
     try:
-        sim_result = start_simulation_mode(
-            goal=goal,
-            mode=mode,
-            max_turns=max_turns,
-            debug=verbosity >= 3,
-            sandbox_backend=sandbox,
-            llm_profile=model,
-            pre_campaign_turns=pre_campaign_turns,
-            resume_session=resume,
-        )
+        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+            sim_result = start_simulation_mode(
+                goal=goal,
+                mode=mode,
+                max_turns=max_turns,
+                debug=verbosity >= 3,
+                sandbox_backend=sandbox,
+                llm_profile=model,
+                pre_campaign_turns=pre_campaign_turns,
+                resume_session=resume,
+            )
 
         return Session.from_result(sim_result, model=model)
     finally:
@@ -1658,15 +1660,18 @@ def campaign(
             )
         set_interactive_mode(InteractiveMode.ON if interactive else InteractiveMode.OFF)
 
+    from maxim.simulation.sim_teardown import unattended_run
+
     _saved_env = _enable_llm_for_run()
     try:
-        sim_result = start_simulation_mode(
-            goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
-            mode="dm",
-            llm_profile=model,
-            dm_campaign=campaign_def,
-            prompt_handler=prompt_handler,
-        )
+        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+            sim_result = start_simulation_mode(
+                goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
+                mode="dm",
+                llm_profile=model,
+                dm_campaign=campaign_def,
+                prompt_handler=prompt_handler,
+            )
 
         # Extract structured results from the sim
         rollup = sim_result.campaign_analysis or {}
