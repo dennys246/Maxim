@@ -449,7 +449,7 @@ Deletion probes (each must fail a test above):
 ## Residuals (recorded, not fixed by PR 1)
 
 - **A None `cli_input` erases an input waiting under #1414** (the sim adapter's non-text percepts and live
-  `ReachyEnv.observe` both send `cli_input: None`): a pre-existing, separate root cause, filed separately (#TBD). Two
+  `ReachyEnv.observe` both send `cli_input: None`): a pre-existing, separate root cause, filed separately as #1928. Two
   attempted side fixes here (a falsy-key drop) regressed the robot path's memory and `run_agent_loop` embedders.
 - Conversation history does not taint origin (decision 2).
 - The rate cap resets on restart.
@@ -500,6 +500,6 @@ Ledger: none (no experiment row reads confirmation).
 - **v10 → v11:** the overwrite pop sat at one of five `state.update` merges and live mode still erased a waiting input,
   so both rules move into `RuntimeState.update` (the adapter filter is dropped); the public `run_agent_loop` binds and
   writes `cli_input_origin` itself.
-- **v11 → v12:** divergence: the falsy drop (a #1414 side fix) produced new regressions twice; scoped out to its own
-  issue. `RuntimeState.update` keeps only the coherence rule (a `cli_input` key of any value moves the field and origin
+- **v11 → v12:** divergence: the falsy drop (a #1414 side fix) produced new regressions twice; scoped out to its own issue,
+  #1928. `RuntimeState.update` keeps only the coherence rule (a `cli_input` key of any value moves the field and origin
   with it); `run_agent_loop` binds only a truthy `cli_input`; follow-up texts are origin-less → UNKNOWN.
