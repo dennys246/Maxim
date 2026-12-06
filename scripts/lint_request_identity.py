@@ -77,12 +77,14 @@ judged on its role keyword:
 
 A watched callee loaded as a VALUE (``functools.partial(LLMWorker, role=…)``, a registry entry, an argument) is a
 finding unless ``ROLE_CTOR_VALUES`` lists it (its call is invisible here); a class base, ``<Class>.<attr>`` and the
-module-level alias statement are not value uses. Writing ``.role``/``._role`` (assignment, or ``setattr`` with the
-literal name) outside a watched class's own ``__init__`` setting ``self``'s is a finding unless ``ROLE_ATTR_WRITES``
-lists it. Both lists are exact-count with a reason, and a count below 1 is refused, as in ``ROLE_CTOR_PASSTHROUGH``.
+module-level alias statement are not value uses. Writing ``.role``/``._role`` (assignment, or ``setattr`` /
+``<x>.__setattr__`` with the literal name) outside a watched class's own ``__init__`` setting ``self``'s is a finding
+unless ``ROLE_ATTR_WRITES`` lists it; the match is by attribute name, so a string-constant value (``cfg.role =
+"companion"``, a chat or mesh role) is skipped. Both lists are exact-count with a reason, and a count below 1 is refused, as in ``ROLE_CTOR_PASSTHROUGH``.
 
 **Accepted blind spots:** ``exec``/``eval`` and computed strings (``setattr(x, name, …)`` with a computed name,
-``getattr``/``importlib.import_module`` reaching a constructor); a ``RequestContext`` replaced with only a ``**``
+``getattr``/``importlib.import_module`` reaching a constructor); a role written as ``obj.__dict__["role"] = …`` or
+``vars(obj).update(role=…)``; a ``RequestContext`` replaced with only a ``**``
 splat through a name not bound from ``current_context()``; ``context=`` passed inside a ``**`` splat; a receiver name
 in shape 1 that is not a router (matched by method name only: the router's own token claim is the runtime backstop,
 note §3.2, so a scope around a helper still refuses); a local shadowing an imported name (fails closed: more hits);
@@ -727,7 +729,7 @@ class Visitor(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if isinstance(node.target, ast.Attribute) and node.value is not None:
-            self._role_attr_write(node.target, node.target.value, node.target.attr)
+            self._role_attr_write(node.target, node.target.value, node.target.attr, node.value)
         self.visit(node.target)
         if node.value is not None:
             self.visit(node.value)
@@ -867,10 +869,7 @@ class Visitor(ast.NodeVisitor):
             self._hit(node, "replace")
         self._check_dynamic_call(node, dotted)
         self._check_role_ctor(node, dotted)
-        if isinstance(node.func, ast.Name) and node.func.id == "setattr" and len(node.args) >= 2:
-            a1 = node.args[1]
-            if isinstance(a1, ast.Constant) and isinstance(a1.value, str):  # a computed name: an accepted blind spot
-                self._role_attr_write(node, node.args[0], a1.value)
+        self._check_setattr(node)
         self.generic_visit(node)
 
     def _check_role_ctor(self, node: ast.Call, dotted: str | None) -> None:
@@ -896,6 +895,21 @@ class Visitor(ast.NodeVisitor):
                     node, "role constructor", f"{callee}(): a * / ** splat could carry {kw_name}=; name it {why}"
                 )
 
+    def _check_setattr(self, node: ast.Call) -> None:
+        """``setattr(obj, "role", v)``, ``<x>.__setattr__(obj, "role", v)`` (``object.__setattr__``, the frozen
+        dataclass idiom) and ``obj.__setattr__("role", v)`` with a literal name; a computed name is a blind spot."""
+        func = node.func
+        bare = isinstance(func, ast.Name) and func.id == "setattr"
+        dunder = isinstance(func, ast.Attribute) and func.attr == "__setattr__"
+        if dunder and len(node.args) == 2:  # the bound form: ``obj.__setattr__("role", v)``
+            target, name, value = func.value, node.args[0], node.args[1]  # type: ignore[union-attr]
+        elif (bare or dunder) and len(node.args) >= 3:
+            target, name, value = node.args[0], node.args[1], node.args[2]
+        else:
+            return
+        if isinstance(name, ast.Constant) and isinstance(name.value, str):
+            self._role_attr_write(node, target, name.value, value)
+
     def _check_ctor_value(self, node: ast.Name | ast.Attribute) -> None:
         """A watched callee loaded as a VALUE (``partial(LLMWorker, role=…)``, a registry entry, an argument): its
         eventual call is invisible here, so it is a finding unless ROLE_CTOR_VALUES lists it (#1879 fold)."""
@@ -913,10 +927,14 @@ class Visitor(ast.NodeVisitor):
             and self.stack[-2][0] in self.role_ctors
         )
 
-    def _role_attr_write(self, node: ast.AST, target: ast.AST | None, attr: str) -> None:
+    def _role_attr_write(self, node: ast.AST, target: ast.AST | None, attr: str, value: ast.AST | None) -> None:
         """``x.role = …`` / ``x._role = …`` / ``setattr(x, "role", …)`` outside a watched class's own ``__init__``
-        setting ``self``'s: a role changed after construction, which the constructor pins never see (#1879 fold)."""
+        setting ``self``'s: a role changed after construction, which the constructor pins never see (#1879 fold).
+        Matched by attribute NAME: a string constant (``cfg.role = "companion"``, a chat or mesh role) is never a
+        CallRole, so it is skipped."""
         if attr not in ROLE_ATTRS or self.rel == IDENT_FILE:
+            return
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
             return
         if self._in_watched_init() and isinstance(target, ast.Name) and target.id == "self":
             return
@@ -928,12 +946,12 @@ class Visitor(ast.NodeVisitor):
         for t in node.targets:
             for n in ast.walk(t):
                 if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store):
-                    self._role_attr_write(n, n.value, n.attr)
+                    self._role_attr_write(n, n.value, n.attr, node.value)
         self.generic_visit(node)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         if isinstance(node.target, ast.Attribute):
-            self._role_attr_write(node.target, node.target.value, node.target.attr)
+            self._role_attr_write(node.target, node.target.value, node.target.attr, node.value)
         self.generic_visit(node)
 
     def _is_replace(self, node: ast.Call, dotted: str | None) -> bool:
@@ -1213,7 +1231,9 @@ def judge(
         by_callee,
         lambda h, key, n, count: (
             f"`{h.detail}` writes a role attribute outside a role constructor's own __init__ (x{n}, allowed "
-            f"x{count}): pass the role at construction instead, or add {key!r}: ({n}, '<why>') to ROLE_ATTR_WRITES"
+            f"x{count}). The match is by attribute name: if the object is a role constructor's instance, pass the "
+            f"role at construction instead; if it is not, add {key!r}: ({n}, '<what the object is>') to "
+            "ROLE_ATTR_WRITES with that reason"
         ),
     )
     measured: Counter[tuple[str, str, str]] = Counter((h.file, h.qualname, h.kind) for h in report.hits)

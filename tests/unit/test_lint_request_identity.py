@@ -908,14 +908,37 @@ def test_reading_a_constructor_is_not_a_value_use(tmp_path):
         ("r.role: CallRole = role\n", "role"),
         ("setattr(r, 'role', CallRole.AUT)\n", "role"),
         ("setattr(r, '_role', role)\n", "_role"),
+        ("object.__setattr__(r, 'role', CallRole.AUT)\n", "role"),  # the frozen-dataclass idiom (delta NIT)
+        ("r.__setattr__('_role', role)\n", "_role"),  # the bound form
+        ("r.role = f'{x}'\n", "role"),  # an f-string is not a plain string constant
     ],
 )
 def test_a_role_attribute_write_outside_its_init_fails_closed(tmp_path, body, attr):
     report, findings = _more(body, tmp_path=tmp_path)
     assert [h.kind for h in report.role_attr_writes] == [attr] and len(findings) == 1
     assert "writes a role attribute outside a role constructor's own __init__ (x1, allowed x0)" in findings[0]
+    assert (
+        "The match is by attribute name: if the object is a role constructor's instance, pass the role" in (findings[0])
+    )
+    assert "if it is not, add ('src/maxim/mod.py', 'f', " in findings[0]
+    assert "'<what the object is>') to ROLE_ATTR_WRITES with that reason" in findings[0]
     _r, findings = _more(body, tmp_path=tmp_path, attr_writes={("src/maxim/mod.py", "f", attr): (1, "why")})
     assert findings == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "cfg.role = 'companion'\n",  # AgentConfig.role, a mesh identity's role: str, a chat role (delta SHOULD-FIX)
+        "cfg._role: str = 'leader'\n",
+        "setattr(cfg, 'role', 'user')\n",
+        "object.__setattr__(cfg, 'role', 'assistant')\n",
+        "setattr(cfg, name, value)\n",  # a computed name: an accepted blind spot
+    ],
+)
+def test_a_string_role_or_a_computed_name_is_not_a_role_attribute_write(tmp_path, body):
+    report, findings = _more(body, tmp_path=tmp_path)
+    assert report.role_attr_writes == [] and findings == []
 
 
 def test_role_attribute_writes_in_a_watched_init_only_are_exempt(tmp_path):
