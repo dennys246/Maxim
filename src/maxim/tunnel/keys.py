@@ -484,11 +484,12 @@ def rotate_console_token() -> str:
     return token
 
 
-def truncate_for_display(key: str, *, keep: int = 6) -> str:
-    """Return 'abcdef…XYZ123' for safer logging (first + last `keep` chars)."""
-    if len(key) <= keep * 2 + 1:
-        return key
-    return f"{key[:keep]}…{key[-keep:]}"
+def truncate_for_display(key: str, *, keep: int = 4) -> str:
+    """The key as ``maxim tunnel key rotate`` shows it: ``peer.config.truncate_key``'s one rule, ``…`` and the last
+    ``keep`` characters. It printed the first and last 6, and a key of 13 characters or fewer whole (GHSA-rm3x)."""
+    from maxim.peer.config import truncate_key
+
+    return truncate_key(key, keep=keep)
 
 
 # ─── shell snippet rendering ───────────────────────────────────────────────
