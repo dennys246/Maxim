@@ -11,8 +11,10 @@ These tests build the real backend against a stub SDK and assert whether a clien
 
 from __future__ import annotations
 
+import re
 import types
 from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 
@@ -41,6 +43,12 @@ def built(monkeypatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(http, "address_checked_client", lambda *a, **k: None)
     monkeypatch.setenv("TEST_PROVIDER_KEY", "sk-test")
     return calls
+
+
+def _hosts(text: str) -> list[str]:
+    """The hostnames of the URLs in a doctor row, in order: a host is compared parsed and whole, never as a
+    substring (CodeQL py/incomplete-url-substring-sanitization)."""
+    return [urlparse(url).hostname or "" for url in re.findall(r"https?://[^\s,;)]+", text)]
 
 
 def _backend(provider_key: str, entry: dict[str, Any], **top: Any) -> _OpenAIBackend:
@@ -154,9 +162,8 @@ def test_doctor_shows_each_openai_providers_endpoint_and_its_source(monkeypatch)
     )
     rows = _doctor_rows(monkeypatch, cfg)
     assert set(rows) == {f"OpenAI endpoint ({k})" for k in ("openai", "ds", "local", "bare")}
-    assert (
-        rows["OpenAI endpoint (openai)"].status == "ok" and "api.openai.com" in rows["OpenAI endpoint (openai)"].message
-    )
+    assert rows["OpenAI endpoint (openai)"].status == "ok"
+    assert _hosts(rows["OpenAI endpoint (openai)"].message) == ["api.openai.com"]
     assert rows["OpenAI endpoint (ds)"].status == "ok" and "provider's base_url" in rows["OpenAI endpoint (ds)"].message
     assert (
         rows["OpenAI endpoint (local)"].status == "warn"
@@ -291,7 +298,7 @@ def test_doctor_shows_the_anthropic_endpoint(monkeypatch):
     row = rows["Anthropic endpoint (claude)"]
     assert (
         row.status == "warn"
-        and "api.anthropic.com" in row.message
+        and _hosts(row.message) == ["api.anthropic.com"]
         and "ANTHROPIC_BASE_URL is set and ignored" in row.message
     )
 
