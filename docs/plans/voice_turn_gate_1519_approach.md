@@ -2,7 +2,7 @@
 
 > Gate approach note, written before any code (CLAUDE.md "Faster without lowering the bar" (1)).
 >
-> - **Status: v9 (2026-12-06). Not built. A delta design pass on v9 is owed before code.** Round history: "Design
+> - **Status: v10 (2026-12-06). Not built. A delta design pass on v10 is owed before code.** Round history: "Design
 >   rounds" at the end.
 >   - v1's pass: D1–D3 and S1–S7, folded into v2. The delta pass on v2 against main 650a4bc1 (after #1185) found
 >     D-A, D-B, D-C and S-A–S-F, folded into v3. The delta pass on v3 (cc162208) found two fail-open holes, the SIM
@@ -13,7 +13,8 @@
 >     (303f3eb1) found the arrival percept's origin (D-G) and the missing `cli_input` clear, folded into v7. The delta
 >     pass on v7 (be9d4680) found that a blanket pop regresses #1414, and embedder compatibility, folded into v8. The
 >     delta pass on v8 (a4a3c56a) found the public `process_observation` re-derivation and the sim's None `cli_input`,
->     folded below.
+>     folded into v9. The delta pass on v9 (8c88292a) found that §3 cannot compute the binding (no `sim` handle) and
+>     two stale table rows, folded below.
 >   - Where v2 assumed an API that #1185 did not ship, its text is gone or marked **superseded by #1185**.
 > - **Scope:** this note is **PR 1, the gate**. **PR 2, the five unlabelled voice renders** (#1729's delta-3 list:
 >   held inputs, deliberation re-prompts, follow-up prompts, `=== New Instructions ===` deferred inputs, conversation
@@ -109,7 +110,8 @@ pair bound instead, with no blanket clear:
   proprioception percepts, so `RuntimeState.update` erases a `cli_input` waiting under #1414 on any non-text tick (an
   existing hole). PR 1 fixes it: `next_observation` drops falsy `cli_input` and `cli_input_field` keys, so a non-text
   percept leaves the waiting pair alone;
-- `cli_input_field` is popped **alongside `cli_input`** at the two existing consume sites:
+- `cli_input_field` (and `cli_input_origin`, below) is popped **alongside `cli_input`** at the two existing consume
+  sites:
   `loop_perception._publish_arrival` (the addressed-text match) and `PerceptionAgent.propose_intent` (the §3 publish).
 A stale `cli_input` therefore keeps its own field, and never re-reads as "content" (in a clean sim, that would turn a
 transcript's VOICE into SIM). A missing field reads as `"content"` (not a transcript, so not VOICE; in a sim it then
@@ -138,8 +140,14 @@ binds SIM only if clean, else UNKNOWN).
   `cli_input` and `latest_transcript_record`, and sets `has_maxim = True` for any `cli_input`. It takes `origin` as a
   **required keyword**, never re-deriving it (the D-G hole, reachable by any embedder calling this public method). Its
   two callers pass one: `publish_arrival` the entry's bound origin, and §3's `PerceptionAgent.propose_intent` the
-  binding-table origin it computes itself (sim mode, `sim.clean_sim`, `cli_input_field`; a transcript record is
-  VOICE). Leaving it out is a `TypeError`, the same pattern as `make_text_percept`.
+  origin stored with the waiting text. Leaving it out is a `TypeError`, the same pattern as `make_text_percept`.
+- **§3 never binds (the sim exemption stays in ONE place).** `PerceptionAgent.propose_intent` has no handle on `sim`:
+  its caller in `_run_agentic_loop_body` passes `(state, memory)`, and `MaximAgent.propose_intent` forwards only
+  `**kwargs`. So `take_user_input`, which already binds the observation's `cli_input` by the table above, writes that
+  origin into `state.data["cli_input_origin"]` (as `source.value`). `propose_intent` reads it; a missing value is
+  UNKNOWN. `cli_input_origin` travels as one set with `cli_input` and `cli_input_field`: popped together when an
+  observation's `cli_input` key overwrites them, and together at both consume sites. A vision or idle percept at §3
+  passes UNKNOWN and, having no instruction text, adds nothing to `instruction_origins`.
 - **The arrival percept (D-G).** The chain `loop_perception.take_user_input` → `_publish_arrival(entry, ...)` →
   `agents/maxim_agent.py::MaximAgent.publish_arrival` → `PerceptionAgent.publish_arrival(state, text, *, source)`
   copies `state.data`, sets `obs["cli_input"] = text` and calls `process_observation(obs)`. Re-deriving there is wrong:
@@ -173,8 +181,11 @@ binds SIM only if clean, else UNKNOWN).
   - `runtime/agent_pool.py` (`npc_turn`): UNKNOWN (another agent's narrative).
   - `scripts/e4_text_widening_drift.py` (an experiment script, encoder drift only): passes `origin=InputSource.UNKNOWN`
     (the required keyword makes a missing one a `TypeError`).
-- Test fakes and callers that change with `publish_arrival`: `tests/unit/test_recall_memory_seams_1444.py` (its two
-  fake agents accept `origin`; its direct `PerceptionAgent(bus).publish_arrival(...)` call passes one).
+- Test fakes, callers and assertions that change: `tests/unit/test_recall_memory_seams_1444.py` (its two fake agents
+  accept `origin`; its direct `PerceptionAgent(bus).publish_arrival(...)` call passes one);
+  `tests/unit/test_compressed_recall_1137.py` (its `process_observation({})` passes `origin=InputSource.UNKNOWN`);
+  `tests/unit/test_sim_adapter_unflatten.py` (the non-text test asserts `"cli_input" not in obs` instead of
+  `obs["cli_input"] is None`; the exact-key-set test adds `cli_input_field`, present when `cli_input` is).
 - **Direct `Percept(` construction that bypasses the factory** gets `origin` too, defaulting to UNKNOWN on the
   dataclass: `simulation/scenario_source.py::_percept_from_dict` (which takes `hard_override` and `has_maxim_keyword`
   straight from YAML) → UNKNOWN; in `perception_agent.py`, `process_observation`'s own `Percept(` (text and
@@ -334,8 +345,8 @@ The sentinel is used by `talk_autonomy(None)`, the `loop_setup` default with no 
 | `LLMProposal.origin` / follow-up / pending / `Proposal` | Not copied, or recomputed from a stale slot | Copied at construction; required keyword at each verdict; the dataclasses default to UNKNOWN |
 | The confirmer (`answer_source`, `approver`) | A room-mic "yes", the loop's yes (D1) | `VOICE_CEILING_APPROVERS = {OPERATOR}`; LOOP and VOICE are in no approver set for it |
 | The sim exemption | `sim_mode` set with a live mic or robot (D-C); an `isinstance` that never matches (D-E) | `clean_sim` stamped only by `SimulationBridge.__init__` on its source, AND no embodiment, read once at setup; a mic binds VOICE by slot; granted only in the binding |
-| `cli_input_field` | Stale in `state.data` after an idle tick | Read from the current observation only; popped every tick |
-| A percept's origin | `make_text_percept` defaulting to trusted; `comms:voice` driving a goal | Required keyword, no default; comms → UNKNOWN; `process_observation` applies the binding table |
+| `cli_input_field` / `cli_input_origin` | Stale after an idle tick; a new text inheriting an old field; a non-text sim tick erasing a waiting input | One set with `cli_input`: popped when an observation's `cli_input` key overwrites and at both consume sites, never per tick (#1414); the sim adapter drops falsy keys |
+| A percept's origin | `make_text_percept` defaulting to trusted; `comms:voice` driving a goal; §3 re-binding without `sim` | Required keyword, no default; comms → UNKNOWN; `process_observation` takes a required origin and never binds; §3 reads `cli_input_origin` (missing → UNKNOWN) |
 | A sim observation's field | A transcript merged into `cli_input` (D-E c) | `cli_input_field` carried from `next_observation`; `transcript_chunk` → VOICE |
 | A non-clean sim's `cli_input` | Narrator, `--sim` scenario or game chat read as SIM or OPERATOR (D-E b) | UNKNOWN |
 | The fallback intent's origin | No request on that path; several percepts fold into one context (D-F) | Least-trusted rendered instruction in `StructuredContext`; override → `current_percept.origin`; absent → UNKNOWN |
@@ -402,6 +413,8 @@ Deletion probes (each must fail a test above):
   latest percept's origin);
 - `make_text_percept`'s required origin (give it a trusted default → the comms test fails);
 - the arrival origin (drop `origin=` from `publish_arrival`, re-deriving it → the voice-arrival test fails);
+- `cli_input_origin` (have §3 re-derive instead of reading it → a waiting voice-transcript input in a non-clean sim
+  binds SIM/OPERATOR and its goal runs: the test that it parks fails);
 - `process_observation`'s required origin (restore an `origin=None` re-derivation → an embedder-call test with a
   fieldless `cli_input` outside a sim binds OPERATOR and fails);
 - `next_observation`'s falsy-key drop (remove it → the non-text-tick survival test fails);
@@ -458,3 +471,6 @@ Ledger: none (no experiment row reads confirmation).
 - **v8 → v9:** `process_observation` takes a required origin (the public method re-derived, the D-G hole); the sim
   adapter's None `cli_input` erased a #1414-waiting input (fixed here, falsy keys dropped); key-presence field pop,
   `__func__`-cached signature check, the subclass `TypeError` in the fragment, a stale probe line removed.
+- **v9 → v10:** §3 had no `sim` handle to bind with, so `take_user_input` stores the bound origin as
+  `cli_input_origin`, travelling with `cli_input`/`cli_input_field` (missing → UNKNOWN); two stale table rows fixed;
+  three test files' fakes and assertions listed.
