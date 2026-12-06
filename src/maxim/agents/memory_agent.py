@@ -1318,9 +1318,10 @@ class MemoryAgent(Agent, AgentOutputMixin):
         try:
             embodiment = getattr(self._memory_hub, "embodiment", None) if self._memory_hub else None
             if embodiment is not None:
-                body_str = embodiment.format_body_state_for_prompt()
+                header, body_str = embodiment.body_state_prompt_parts()  # the header passed apart (#1753)
                 if body_str:
                     sync_fields["body_state"] = body_str
+                    sync_fields["body_state_header"] = header
                     # Exp 44 smoke observability: with MAXIM_LOG_FILE (root
                     # at DEBUG) this line proves body_state was enriched and
                     # — via the content hash — that values CHANGE between

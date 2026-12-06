@@ -36,6 +36,7 @@ from maxim.utils.content_safety import (
     frame_spans,
     frame_tool_output,
     framed_section,
+    neutralize_section_body,
     render_headed_section,
     safe_tool_name,
 )
@@ -96,6 +97,7 @@ ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
 OBSERVATION_HEADER = "=== Current Observation ==="
 AGENT_STATES_HEADER = "=== Agent States ==="
 AUTO_SENSE_HEADER = "=== What you perceive right now ==="
+BODY_STATE_HEADER = "=== Body State ==="  # the default; the producer names the pain-relevant one
 
 
 # Static block injected when sim mode is active. Extracted to a module
@@ -187,7 +189,8 @@ def build_modification_section(mod: dict[str, Any]) -> str:
         "ORIGINAL ACTION:",
         f"  Tool: {mod.get('original_tool_name', 'unknown')}",
         f"  Parameters: {_json.dumps(mod.get('original_action', {}).get('params', {}), indent=4)}",
-        f"  Original reasoning: {mod.get('original_reasoning', 'not provided')}",
+        # The model's own earlier reasoning may quote what it read: neutralized, so it cannot forge a line (#1753).
+        f"  Original reasoning: {neutralize_section_body(str(mod.get('original_reasoning', 'not provided')))}",
         "",
         "USER'S MODIFICATION REQUEST:",
         f'  "{mod.get("user_modification", "")}"',
@@ -853,8 +856,9 @@ def build_tool_guidance_extended(
     return gate_on_roster("\n".join(lines), tools)
 
 
-def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
-    """Build a strategy summary from an SEM entity spec.
+def build_entity_context_section(entity_spec: dict[str, Any]) -> tuple[str, str]:
+    """Build a strategy summary from an SEM entity spec, as ``(header, body)``: the header is passed apart
+    (``PromptBudgeter.add(header=...)``, #1753), so a spec's text cannot forge a section line.
 
     Auto-composes sensor names, affordance descriptions, and failure
     trigger conditions into a compact reference block the AUT can use
@@ -865,7 +869,7 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
             failure_modes).
 
     Returns:
-        Formatted string or empty string if the spec is too sparse to
+        ``(header, body)``, or ``("", "")`` if the spec is too sparse to
         be useful.
     """
     name = entity_spec.get("name", "entity")
@@ -875,9 +879,10 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
     failure_modes = entity_spec.get("failure_modes", [])
 
     if not sensors and not modulators:
-        return ""
+        return "", ""
 
-    lines = [f"=== Entity: {name} ({etype}) ===" if etype else f"=== Entity: {name} ==="]
+    header = _header_safe(f"=== Entity: {name} ({etype}) ===" if etype else f"=== Entity: {name} ===")
+    lines: list[str] = []
 
     # Affordance summary — grouped by modulator
     for _mod_name, mod_spec in modulators.items():
@@ -910,7 +915,7 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
         if risk_parts:
             lines.append("Failure risk: " + "; ".join(risk_parts) + ".")
 
-    return "\n".join(lines) if len(lines) > 1 else ""
+    return (header, "\n".join(lines)) if lines else ("", "")
 
 
 def build_observation_section(percept: Any) -> str:
@@ -1761,7 +1766,7 @@ class PromptBuilder:
         if entity_spec is None:
             return
 
-        text = build_entity_context_section(entity_spec)
+        header, text = build_entity_context_section(entity_spec)
         if text:
             # Composed from the session-fixed entity_spec → stable prefix.
             budgeter.add(
@@ -1770,7 +1775,7 @@ class PromptBuilder:
                 SectionPriority.IMPORTANT,
                 cacheable=True,
                 source="data",
-                header=None,
+                header=header,
             )
 
     @staticmethod
@@ -2082,7 +2087,14 @@ class PromptBuilder:
 
         # Body state (interoception — always present when embodied)
         if context.body_state:
-            budgeter.add("body_state", context.body_state, SectionPriority.CRITICAL, source="data", header=None)
+            header = getattr(context, "body_state_header", "")  # the producer's, passed apart (#1753)
+            budgeter.add(
+                "body_state",
+                context.body_state,
+                SectionPriority.CRITICAL,
+                source="data",
+                header=header if isinstance(header, str) and header else BODY_STATE_HEADER,
+            )
 
         # Bio-enrichment (L1): focused bio-system associations for current percept.
         # Suppressed when a deliberation transcript is present — the current
@@ -2629,7 +2641,7 @@ def _truncate_whole_entries(content: str, max_tok: int, counter: Any) -> str:
     ``- `` is not an entry start. Returns ``""`` when no entry fits, so the budgeter drops the section rather than
     rendering its header over nothing."""
     lines = content.split("\n")
-    spans = frame_spans(content)[0]
+    spans = frame_spans(content).spans
     starts, offset = [], 0
     for i, line in enumerate(lines):
         if line.startswith("- ") and not any(a < offset < b for a, b in spans):

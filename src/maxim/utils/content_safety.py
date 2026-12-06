@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -546,7 +547,7 @@ def frame_tool_output(tool_name: str, text: str, *, external: bool, nonce: str |
 def frame_is_whole(text: str, frame_id: str) -> bool:
     """Whether ``text`` holds the frame ``frame_id`` whole, by the one pairing rule: a complete frame of that id
     that ``frame_spans`` pairs (#1481: only a message shown whole is acknowledged; #1519: one pairing function)."""
-    spans = frame_spans(text)[0]
+    spans = frame_spans(text).spans
     return any(text.startswith(f"<<TOOL_OUTPUT id={frame_id} ", start) for start, _ in spans)
 
 
@@ -558,7 +559,7 @@ def outside_tool_output(text: str) -> str:
     For code that decides something by looking at prompt text (e.g. the router's planning-mode
     check): a page inside a frame must not be able to flip that decision (#823 round 2).
     """
-    spans = frame_spans(text)[0]
+    spans = frame_spans(text).spans
     if not spans:
         return text
     out: list[str] = []
@@ -611,7 +612,10 @@ def _defanged_marker(m: re.Match[str]) -> str:
 # section renderer (``neutralize_section_body``), frame quoting (``frame_tool_output``), frame pairing
 # (``frame_spans``) and cloud redaction (``utils/cloud_redaction.py``). A line is a prompt boundary
 # (``is_prompt_boundary_line``) when, after ``str.strip``, it is a ``=== Name ===`` header, an all-caps ``NAME:``
-# line, or one of ``PLAIN_BOUNDARY_LINES``.
+# line, or one of ``PLAIN_BOUNDARY_LINES``. The two shapes below are read only by ``is_prompt_boundary_line`` and
+# ``check_section_header``, and ``PLAIN_BOUNDARY_LINES`` only here and by cloud redaction's ``_ends_at_blank`` /
+# ``_ends_section`` (pinned by ``tests/unit/test_line_grammar_1753.py``). The one known builder-only exception is
+# ``agents/prompt_builder.py::gate_on_roster``, which reads ``line.startswith("===")`` over builder text only.
 _EQUALS_HEADER = re.compile(r"^=== .* ===$")
 _COLON_HEADER = re.compile(r"^[A-Z][A-Z0-9 &/()'_-]*:$")
 # Every separator ``str.splitlines`` splits on besides ``\n`` (CRLF first, so it becomes ONE break): with ``\n``,
@@ -637,9 +641,16 @@ def split_lines(text: str, *, keepends: bool = False) -> list[str]:
     return text.splitlines(keepends=keepends)
 
 
-def frame_spans(
-    text: str,
-) -> tuple[list[tuple[int, int]], list[re.Match[str]], list[re.Match[str]], list[tuple[int, int]]]:
+class FrameScan(NamedTuple):
+    """What ``frame_spans`` reads in a text (#1753): the complete frames, the orphan markers, and the frame regions."""
+
+    spans: list[tuple[int, int]]
+    orphan_openers: list[re.Match[str]]
+    orphan_closers: list[re.Match[str]]
+    regions: list[tuple[int, int]]
+
+
+def frame_spans(text: str) -> FrameScan:
     """THE frame-pairing rule (#1519): every consumer that decides what is inside a frame asks this one function
     (``outside_tool_output``, ``drop_unbalanced_frames``, the router's stray-marker pass, cloud redaction).
 
@@ -689,7 +700,7 @@ def frame_spans(
         else:
             spans.append((opener.start(), m.end()))
     openers = sorted([*orphan_openers, *open_by_id.values()], key=lambda m: m.start())
-    return sorted(spans), openers, sorted(orphan_closers, key=lambda m: m.start()), sorted(regions)
+    return FrameScan(sorted(spans), openers, sorted(orphan_closers, key=lambda m: m.start()), sorted(regions))
 
 
 def _crosses_boundary(between: str) -> bool:
@@ -700,8 +711,8 @@ def _crosses_boundary(between: str) -> bool:
 
 def _unbalanced_markers(text: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
     """The orphan openers and orphan closers of ``text``, by the one pairing rule (``frame_spans``)."""
-    _, openers, closers, _ = frame_spans(text)
-    return openers, closers
+    scan = frame_spans(text)
+    return scan.orphan_openers, scan.orphan_closers
 
 
 def _partial_marker_start(text: str) -> int | None:

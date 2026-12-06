@@ -163,6 +163,14 @@ def _constant_header(node: ast.expr | None) -> str | None:
     return None
 
 
+def _fstring_value(node: ast.expr | None) -> str | None:
+    """A ``header=`` f-string's value with each field as ``1`` (``=== Statistical Patterns (1 active) ===``), so a
+    parameterized header is checked against the boundary patterns; None for anything else."""
+    if not isinstance(node, ast.JoinedStr):
+        return None
+    return "".join(str(v.value) if isinstance(v, ast.Constant) else "1" for v in node.values)
+
+
 def _string_lines(source: str) -> set[str]:
     """Every line of every string literal in ``source``. An f-string's value fields become ``1`` and a conditional
     one (a plural ``s``) becomes empty."""
@@ -232,8 +240,9 @@ class TestSectionRulesPinnedToPromptBuilder:
             header = kws.get("header")
             given = header is not None and not (isinstance(header, ast.Constant) and header.value is None)
             value = _constant_header(header) if given else None
-            if value is not None:
-                assert _ends_section(value), f"{name!r}: its header {value!r} is no known boundary"
+            shown = value if value is not None else _fstring_value(header)
+            if shown is not None:
+                assert _ends_section(shown), f"{name!r}: its header {shown!r} is no known boundary"
             if name not in _SENSITIVE_SECTION_NAMES:
                 continue
             seen.add(name)

@@ -785,6 +785,7 @@ SKIPPED = {
     "plan_progress": "a typed record the planner writes from the agent's own plan",
     "mode": "the operating mode name",
     "autonomy_level": "an enum",
+    "body_state_header": "a fixed header literal (Embodiment.body_state_prompt_parts); check_section_header refuses others",
 }
 
 

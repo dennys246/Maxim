@@ -475,7 +475,8 @@ def _section_openings(text: str) -> tuple[list[str], list[tuple[str, DataSensiti
     (``has_private_section``) and the sent-categories report all use (#1519). Openings read the strict spans; the
     end test reads every frame region, refused pairs included (#1753)."""
     lines = text.split("\n")
-    spans, _, _, regions = frame_spans(text)
+    scan = frame_spans(text)
+    spans, regions = scan.spans, scan.regions
     openings: list[tuple[str, DataSensitivity, str] | None] = []
     inside: list[bool] = []
     offset = 0
@@ -528,11 +529,11 @@ def _in_frame(spans: list[tuple[int, int]], start: int, end: int) -> bool:
 def _touches_frame(regions: list[tuple[int, int]], start: int, end: int) -> bool:
     """Whether the ``\n``-line at ``[start, end)`` overlaps a frame REGION (``content_safety.frame_spans``: an opener
     to the next closer of its id, refused pairs included), so it is framed body and never ENDS a section (#1753). A
-    line that starts inside a frame and runs past its closer overlaps it, and a blank line exactly at a region edge
-    counts as inside. Fail-closed: a forged marker can only lengthen a redaction, never cut one short."""
-    if start == end:
-        return any(r_start <= start <= r_end for r_start, r_end in regions)
-    return any(start < r_end and end > r_start for r_start, r_end in regions)
+    line that starts inside a frame and runs past its closer overlaps it. A blank line (``start == end``) overlaps a
+    region when it lies strictly inside it; it can never sit exactly at an edge, because a region starts at an opener
+    and ends at a closer, and a blank line touches neither. Fail-closed: a forged marker can only lengthen a redaction,
+    never cut one short."""
+    return any(r_start < end and start < r_end for r_start, r_end in regions)
 
 
 def _section_end(lines: list[str], i: int, *, at_blank: bool, inside: list[bool]) -> int:

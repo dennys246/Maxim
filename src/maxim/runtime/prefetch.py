@@ -1125,11 +1125,11 @@ class SpeculativePrefetcher:
                         last_newline = truncated.rfind("\n")
                         if last_newline > max_per_file // 2:
                             truncated = truncated[:last_newline]
-                        parts.append(truncated)
+                        parts.append(_framed_file_text(truncated))
                         parts.append(f"\n... (truncated, {len(content) - len(truncated)} more chars)")
                         remaining_chars -= len(truncated) + 50
                     else:
-                        parts.append(content)
+                        parts.append(_framed_file_text(content))
                         remaining_chars -= len(content)
 
         if result.related_files:
@@ -1188,13 +1188,13 @@ class SpeculativePrefetcher:
                         if available > 200:
                             truncated = content[:available]
                             parts.append(f"  [READ] {fname}:")
-                            parts.append(truncated)
+                            parts.append(_framed_file_text(truncated))
                             chars_used += len(truncated) + len(fname) + 20
                         else:
                             parts.append(f"  [READ] {fname}: (budget exceeded)")
                     elif tag == "SUMMARY" and full_path in plan.summary_files:
                         summary = plan.summary_files[full_path]
-                        parts.append(f"  [SUMMARY] {summary}")
+                        parts.append(f"  [SUMMARY] {_framed_file_text(summary)}")
                         chars_used += len(summary) + 15
                     else:
                         parts.append(f"  [LIST] {fname}")
@@ -1217,11 +1217,11 @@ class SpeculativePrefetcher:
                 if available > 200:
                     truncated = content[:available]
                     parts.append(f"\n[FULL] {path}:")
-                    parts.append(truncated)
+                    parts.append(_framed_file_text(truncated))
                     chars_used += len(truncated) + len(path) + 20
 
             for path, summary in plan.summary_files.items():
-                parts.append(f"\n[SUMMARY] {summary}")
+                parts.append(f"\n[SUMMARY] {_framed_file_text(summary)}")
                 chars_used += len(summary) + 15
 
             if plan.listed_files:
@@ -1229,6 +1229,16 @@ class SpeculativePrefetcher:
                 parts.append(f"\nAlso relevant: {listed}")
 
         return "\n".join(parts)
+
+
+def _framed_file_text(text: str) -> str:
+    """A workspace file's content (or a summary read from it) as prompt text: framed as untrusted data, as a
+    ``read_file`` result is (#1753). A file in a cloned repository is outside text, so it must not be able to forge a
+    section line (``=== New Instructions ===``) or a frame pair; the frame's ``<U+XXXX>`` escapes are the ones
+    ``edit_file`` maps back."""
+    from maxim.utils.prompt_text import frame_external
+
+    return frame_external("read_file", text)
 
 
 # Global prefetcher instance
