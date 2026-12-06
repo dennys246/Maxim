@@ -939,9 +939,14 @@ def run(
 
         evaluators = build_evaluators()
 
+        from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+        from maxim.tools.registry import ToolResolver
+
         autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(),
+            tool_resolver=ToolResolver(tool_registry),  # the voice ceiling reads the run's registry (#1729)
+            voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
         )
 
         # Seed the same mailbox used by the interactive CLI. The loop owns

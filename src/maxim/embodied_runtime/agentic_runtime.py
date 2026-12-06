@@ -54,6 +54,27 @@ def seed_run_mode(state: Any, mode: Any) -> None:
         state.data["mode"] = mode.strip()
 
 
+def _robot_autonomy_controller(allowed_tools: set[str], registry: Any) -> Any:
+    """The live robot's AutonomyController (moved out of ``_start_agentic_runtime`` for #1729, rule T): SUPERVISED with
+    sensible live-mode defaults, and the voice ceiling's tool resolver built from the robot's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.tools.registry import ToolResolver
+
+    supervision_policy = SupervisionPolicy(
+        allowed_tools=allowed_tools,
+        forbidden_tools={"execute_file", "delete_file"},
+        min_confidence_autonomous=0.7,
+        requires_confirmation={"write_file"},
+    )
+    return AutonomyController(
+        initial_level=AutonomyLevel.SUPERVISED,
+        supervision_policy=supervision_policy,
+        tool_resolver=ToolResolver(registry),  # the voice ceiling reads the robot's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 class AgenticRuntimeMixin:
     """Mixin providing agentic runtime lifecycle management for the Maxim class."""
 
@@ -536,7 +557,6 @@ class AgenticRuntimeMixin:
 
         try:
             from maxim.agents import MaximAgent
-            from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
             from maxim.environment import ReachyEnv
             from maxim.utils.call_identity import CallRole
             from maxim.runtime import (
@@ -1043,17 +1063,7 @@ class AgenticRuntimeMixin:
         except Exception as e:
             self.log.warning("SEM allowed-tools union failed: %s", e)
 
-        # Set up autonomy controller with sensible defaults for live mode
-        supervision_policy = SupervisionPolicy(
-            allowed_tools=allowed_tools,
-            forbidden_tools={"execute_file", "delete_file"},
-            min_confidence_autonomous=0.7,
-            requires_confirmation={"write_file"},
-        )
-        autonomy_controller = AutonomyController(
-            initial_level=AutonomyLevel.SUPERVISED,
-            supervision_policy=supervision_policy,
-        )
+        autonomy_controller = _robot_autonomy_controller(allowed_tools, registry)  # SUPERVISED (#1729)
 
         llm_router, llm_worker = self._build_agentic_llm_worker(executor, tool_index)
 

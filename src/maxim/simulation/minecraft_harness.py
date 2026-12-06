@@ -340,7 +340,7 @@ class MinecraftSyncPump:
                 logger.warning("minecraft sync pump (%s): tick raised", self._aut.agent_id, exc_info=True)
 
 
-def _harness_autonomy_controller() -> Any:
+def _harness_autonomy_controller(registry: Any) -> Any:
     """The harness's permission posture: a fresh AUTONOMOUS controller (one per run).
 
     AUTONOMOUS, as the orchestrator hands its sim AUTs (orchestrator.py `aut_autonomy`):
@@ -354,10 +354,18 @@ def _harness_autonomy_controller() -> Any:
     call record makes visible; follow-up in the simulation brief).
     Guard: tests/unit/test_substrate_primary_wake.py
     ::test_substrate_proposal_is_executed_on_the_harness_loop (RED on the pre-fix runner).
+
+    ``registry`` is the AUT executor's (``aut.executor.registry``): the voice ceiling reads it (#1729).
     """
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.tools.registry import ToolResolver
 
-    return AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        tool_resolver=ToolResolver(registry),
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
 
 
 def _run_minecraft_loop(
@@ -459,7 +467,7 @@ def run_minecraft_aut(
             state,
             build_memory(),
             build_decision_engine(),
-            autonomy_controller=_harness_autonomy_controller(),
+            autonomy_controller=_harness_autonomy_controller(aut.executor.registry),
             max_steps=max_steps,
             stop_event=stop_event or threading.Event(),
             target_hz=target_hz,

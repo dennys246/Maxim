@@ -12,9 +12,16 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
-from maxim.utils.input_source import HUMAN_APPROVERS, PLANNING_GATE_APPROVERS, InputSource, needs_person_detail
+from maxim.utils.input_source import (
+    HUMAN_APPROVERS,
+    PLANNING_GATE_APPROVERS,
+    VOICE_CEILING_APPROVERS,
+    VOICE_GATED_ORIGINS,
+    InputSource,
+    needs_person_detail,
+)
 
 if TYPE_CHECKING:  # llm_types imports this module at runtime: a runtime import here would be circular
     from maxim.agents.llm_types import LLMProposal
@@ -104,12 +111,28 @@ APPROVAL_BLOCKED = "blocked"
 APPROVAL_NOT_PERMITTED = "not_permitted"
 APPROVAL_NEEDS_PERSON = "needs_person"
 
+# The voice-turn gate (#1729): the rate cap's refusal reason, and its default (owner-decided, open to objection):
+# six voice-origin actions per minute, follow-ups included. Production builders pass the configured value
+# (``config_loader.resolve_voice_max_actions_per_minute``).
+VOICE_RATE_CAP_REASON = "voice rate cap"
+DEFAULT_VOICE_MAX_ACTIONS_PER_MINUTE = 6
+_VOICE_RATE_WINDOW_S = 60.0
+
+
+class ToolResolverLike(Protocol):
+    """What the controller asks about a call's tool (#1729): ``tools/registry.py::ToolResolver`` (built from the run's
+    registry) or its fail-closed ``UNBOUND_TOOL_RESOLVER``. ``agents/`` may not import ``tools/`` (LAYER_RULES), so
+    the effect check itself (``exceeds(call_effect, VOICE_CEILING)`` and ``bounded_actuation``) lives in the
+    resolver and the controller reads only its answer."""
+
+    def within_voice_ceiling(self, tool_name: str, params: Any) -> bool: ...
+
 
 @dataclass(frozen=True)
 class ActionVerdict:
     """One autonomy check's outcome: ``kind`` (``VERDICT_*``), the reason (``None`` when allowed) and, for a
-    ``confirm``, who may satisfy it (``satisfied_by``: the approver sources whose "yes" lifts it; today every
-    confirmable reason is ``HUMAN_APPROVERS``, and a reason only a person may lift would be ``{OPERATOR}``).
+    ``confirm``, who may satisfy it (``satisfied_by``: the approver sources whose "yes" lifts it; the level's
+    confirmable reasons are ``HUMAN_APPROVERS``, and the voice ceiling's is ``VOICE_CEILING_APPROVERS``, #1729).
 
     Runtime-ephemeral (returned and read in one call), so CC3 does not apply."""
 
@@ -118,6 +141,9 @@ class ActionVerdict:
     satisfied_by: frozenset[InputSource] = frozenset()
     # For a ``confirm``: what needs the approval, in plain words for the person ("a tool outside the allow-list").
     cause: str = ""
+    # The voice ceiling's confirm (#1729): only a typed operator satisfies it, and with no typed channel it is
+    # refused at once instead of parked (``loop_execute.gate_voice_confirm``).
+    voice_ceiling: bool = False
 
     def __post_init__(self) -> None:
         """A ``confirm`` names who may satisfy it; ``allow`` and ``refuse`` name no one (#1185)."""
@@ -156,6 +182,10 @@ class Proposal:
     # Who approved it (#1185): an embedder's ``approve`` is a person's; the non-interactive auto-approve is the
     # loop's own, which lifts only the PLANNING gate (``approved_action_denial(approver=)``).
     approver: InputSource = InputSource.OPERATOR
+    # Where the action came from (#1729): copied from ``source.origin`` (the ``LLMProposal`` it was queued from),
+    # never recomputed; the drain's ``approved_action_denial(origin=)`` reads it. UNKNOWN (gated like voice) when built
+    # outside the loop.
+    origin: InputSource = InputSource.UNKNOWN
 
 
 @dataclass
@@ -546,7 +576,25 @@ class AutonomyController:
         safety_constraints: SafetyConstraints | None = None,
         supervision_policy: SupervisionPolicy | None = None,
         on_level_change: Callable[[AutonomyLevel, AutonomyLevel, str], None] | None = None,
+        *,
+        tool_resolver: ToolResolverLike,
+        voice_max_actions_per_minute: int = DEFAULT_VOICE_MAX_ACTIONS_PER_MINUTE,
     ):
+        """``tool_resolver`` is REQUIRED (#1729): the voice ceiling asks it what each call can cause. Build it from the
+        run's ``ToolRegistry`` (``tools/registry.py::ToolResolver``), or pass ``UNBOUND_TOOL_RESOLVER`` where no
+        registry exists, which answers ``Effect.ALL`` for every tool (fail-closed). There is no later setter.
+        ``voice_max_actions_per_minute`` is the voice rate cap (at least 1; ``voice.max_actions_per_minute``)."""
+        if not callable(getattr(tool_resolver, "within_voice_ceiling", None)):
+            raise TypeError(
+                "AutonomyController(tool_resolver=) needs a ToolResolver (tools/registry.py), or UNBOUND_TOOL_RESOLVER "
+                f"where no registry exists; got {tool_resolver!r}"
+            )
+        if isinstance(voice_max_actions_per_minute, bool) or int(voice_max_actions_per_minute) < 1:
+            raise ValueError(f"voice_max_actions_per_minute must be at least 1, got {voice_max_actions_per_minute!r}")
+        self._tool_resolver = tool_resolver
+        self._voice_max_per_minute = int(voice_max_actions_per_minute)
+        # Monotonic dispatch times of voice-origin actions, newest last (the rate cap's window, #1729).
+        self._voice_dispatches: deque[float] = deque()
         self._current_level = initial_level
         self._level_history: list[tuple[float, AutonomyLevel, str]] = [(time.time(), initial_level, "initialization")]
         self._autonomous_until: float | None = None
@@ -774,7 +822,7 @@ class AutonomyController:
         return self.approval_blocker(action) or self.supervision_policy.hard_deny(action)
 
     def approved_action_denial(
-        self, action: dict[str, Any], *, confidence: float | None, approver: InputSource
+        self, action: dict[str, Any], *, confidence: float | None, approver: InputSource, origin: InputSource
     ) -> tuple[str, str] | None:
         """Why an APPROVED action may still not run, as ``(reason, detail)``, or ``None`` (#1185, corrected owner
         decision A, 2026-11-21). The one check every approval takes: a drained PLANNING entry, a plan approved at
@@ -787,10 +835,19 @@ class AutonomyController:
           its ``satisfied_by`` (a person or the sim's policy, as a SUPERVISED confirm-yes is), and otherwise (the
           loop's own reply, the non-interactive auto-approve: it lifts the PLANNING gate only) is
           ``APPROVAL_NEEDS_PERSON``.
+        - Between the two, the voice ceiling (#1729, ``origin``: where the action came from): the rate cap is
+          ``APPROVAL_NOT_PERMITTED``, and its confirm is satisfied only by ``VOICE_CEILING_APPROVERS`` (a typed
+          operator): a voice "yes", the loop's, and a sim's are ``APPROVAL_NEEDS_PERSON``.
         """
         blocker = self.approved_action_blocker(action)
         if blocker is not None:
             return APPROVAL_BLOCKED, blocker
+        ceiling = self._voice_ceiling_verdict(action, origin)
+        if ceiling is not None:
+            if ceiling.kind == VERDICT_REFUSE:
+                return APPROVAL_NOT_PERMITTED, str(ceiling.reason)
+            if approver not in ceiling.satisfied_by:
+                return APPROVAL_NEEDS_PERSON, needs_person_detail(ceiling.cause, approver)
         verdict = self._level_verdict(action, confidence=confidence, approved=True)
         if verdict.kind == VERDICT_REFUSE:
             return APPROVAL_NOT_PERMITTED, str(verdict.reason)
@@ -817,20 +874,72 @@ class AutonomyController:
             return self.supervision_policy.verdict(action, confidence=confidence)
         return ActionVerdict(VERDICT_ALLOW)
 
-    def action_verdict(self, action: dict[str, Any], confidence: float | None = None) -> ActionVerdict:
+    def action_verdict(
+        self, action: dict[str, Any], confidence: float | None = None, *, origin: InputSource
+    ) -> ActionVerdict:
         """The typed autonomy check at the current level (#1185): ``approval_blocker`` (pause, critical safety
-        constraints) refuses first, then ``_level_verdict``. ``can_execute_action`` is its ``(allowed, reason)``."""
+        constraints) refuses first, then the voice ceiling (#1729: ``_voice_ceiling_verdict``, before
+        ``ALWAYS_ALLOWED_TOOLS`` and the level, so neither bypasses it), then ``_level_verdict``.
+        ``can_execute_action`` is its ``(allowed, reason)``. ``origin`` (required) is where the action came from: the
+        least-trusted human input rendered as an instruction in the request that proposed it."""
         blocker = self.approval_blocker(action, level=self.current_level)
         if blocker is not None:
             return ActionVerdict(VERDICT_REFUSE, blocker)
+        ceiling = self._voice_ceiling_verdict(action, origin)
+        if ceiling is not None:
+            return ceiling
         return self._level_verdict(action, confidence=confidence, approved=False)
 
-    def can_execute_action(self, action: dict[str, Any], confidence: float | None = None) -> tuple[bool, str | None]:
+    def can_execute_action(
+        self, action: dict[str, Any], confidence: float | None = None, *, origin: InputSource
+    ) -> tuple[bool, str | None]:
         """Check if an action can be executed at current autonomy level: ``action_verdict`` as
         ``(allowed, reason)``. The non-level checks are ``approval_blocker``'s (pause, critical safety
-        constraints); the level checks follow it."""
-        v = self.action_verdict(action, confidence=confidence)
+        constraints) and the voice ceiling's (``origin``, required, #1729); the level checks follow them."""
+        v = self.action_verdict(action, confidence=confidence, origin=origin)
         return v.allowed, v.reason
+
+    # ── The voice-turn gate (#1729) ─────────────────────────────────────
+
+    def _voice_ceiling_verdict(self, action: dict[str, Any], origin: InputSource) -> ActionVerdict | None:
+        """The voice ceiling (#1729, owner decisions O1-O4 and 2026-12-06): ``None`` (no opinion) unless ``origin``
+        is VOICE or UNKNOWN; then the rate cap refuses ("voice rate cap"), a call within the ceiling (the resolver's
+        ``within_voice_ceiling``: READ / SELF_SCOPE / bounded ACTUATE) has no opinion, and anything else is a confirm
+        only ``VOICE_CEILING_APPROVERS`` (a typed operator) satisfies. It reads only the origin: the sim exemption is
+        granted where the input is bound (``loop_perception.take_user_input``), never here."""
+        if origin not in VOICE_GATED_ORIGINS:
+            return None
+        if self._voice_rate_capped():
+            return ActionVerdict(VERDICT_REFUSE, VOICE_RATE_CAP_REASON)
+        tool_name = str(action.get("tool_name", "") or "")
+        params = action.get("params")
+        if self._tool_resolver.within_voice_ceiling(tool_name, params if isinstance(params, dict) else {}):
+            return None
+        return ActionVerdict(
+            VERDICT_CONFIRM,
+            f"voice turn: {tool_name or 'unknown'} above the voice ceiling",
+            VOICE_CEILING_APPROVERS,
+            f"Running {tool_name or 'this action'} from a voice turn",
+            voice_ceiling=True,
+        )
+
+    def _voice_rate_capped(self) -> bool:
+        """Whether this controller dispatched ``voice_max_actions_per_minute`` voice-origin actions in the last 60 s
+        (monotonic clock; booked only at dispatch, ``book_voice_dispatch``)."""
+        now = time.monotonic()
+        with self._lock:
+            while self._voice_dispatches and now - self._voice_dispatches[0] >= _VOICE_RATE_WINDOW_S:
+                self._voice_dispatches.popleft()
+            return len(self._voice_dispatches) >= self._voice_max_per_minute
+
+    def book_voice_dispatch(self, origin: InputSource) -> None:
+        """Count one DISPATCHED action toward the voice rate cap when its origin is VOICE or UNKNOWN (#1729). Called
+        where an action runs (the run's ``execute_and_learn``, the parallel batch, the agent fallback), never at
+        verdict time: a confirm that parks and is later refused never dispatched, so it is never counted."""
+        if origin not in VOICE_GATED_ORIGINS:
+            return
+        with self._lock:
+            self._voice_dispatches.append(time.monotonic())
 
     def log_action(
         self,
@@ -946,13 +1055,18 @@ class AutonomyController:
         data: dict[str, Any],
         safety_constraints: SafetyConstraints | None = None,
         supervision_policy: SupervisionPolicy | None = None,
+        *,
+        tool_resolver: ToolResolverLike,
+        voice_max_actions_per_minute: int = DEFAULT_VOICE_MAX_ACTIONS_PER_MINUTE,
     ) -> AutonomyController:
-        """Restore from persisted state."""
+        """Restore from persisted state. ``tool_resolver`` is required, as for the constructor (#1729)."""
         level = AutonomyLevel(data.get("current_level", "planning"))
         controller = cls(
             initial_level=level,
             safety_constraints=safety_constraints,
             supervision_policy=supervision_policy,
+            tool_resolver=tool_resolver,
+            voice_max_actions_per_minute=voice_max_actions_per_minute,
         )
         with controller._lock:
             controller._set_paused(bool(data.get("paused", False)))

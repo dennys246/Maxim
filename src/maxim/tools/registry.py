@@ -11,15 +11,155 @@ from typing import Any, Iterable
 
 from maxim.exceptions import ToolEffectRefused
 
-from .base import Effect, Tool, effect_mismatch, effect_names, effect_of, exceeds, warn_invalid_effect_once
+from .base import (
+    Effect,
+    Tool,
+    bounded_actuation_of,
+    call_effect_of,
+    effect_mismatch,
+    effect_names,
+    effect_of,
+    exceeds,
+    warn_invalid_effect_once,
+)
 
 logger = logging.getLogger(__name__)
+
+# ── Tool alias map ────────────────────────────────────────────────────────
+# LLMs (especially small ones) hallucinate tool names from their training
+# data rather than using the registered tool list.  This map silently
+# redirects common hallucinations to the correct registered tool.
+#
+# How to expand: add entries mapping the hallucinated name (lowercase) to
+# the registered tool name.  The executor normalises the incoming name to
+# lowercase before lookup, so casing variations are handled automatically.
+#
+# See also: docs/troubleshooting/tool_aliases.md
+TOOL_ALIASES: dict[str, str] = {
+    # Memory / recall → memory_recall
+    "remember": "memory_recall",
+    "recall": "memory_recall",
+    "recall_memory": "memory_recall",
+    "search_memory": "memory_recall",
+    # Speech / dialogue → say
+    "speech_recognition": "say",
+    "speechrecognition": "say",
+    "speech": "say",
+    "dialogue": "say",
+    "talk": "say",
+    # NLP / analysis → think
+    "natural_language_processing": "think",
+    "nlp": "think",
+    "nlp_extractor": "think",
+    "nlp_understanding": "think",
+    "reflection": "think",
+    "analyze_text": "think",
+    "research": "think",
+    # Dialogue parsing → think
+    "dialogue_parser": "think",
+    "dialogueparser": "think",
+    "parse_dialogue": "think",
+    # Internet search → memory_recall (in sim, there's no internet)
+    "internet_search": "memory_recall",
+    "web_search": "memory_recall",
+    # Choice / decision → choose (DM campaigns)
+    "pick": "choose",
+    "select": "choose",
+    "decide": "choose",
+    "choose_option": "choose",
+    "make_choice": "choose",
+    "reflect": "think",
+    # Inspection / observation → examine
+    "inspect": "examine",
+    "look": "examine",
+    "observe": "examine",
+    "look_at": "examine",
+    "investigate": "examine",
+}
+
+# Guard mutations of TOOL_ALIASES for thread safety. Single-key reads
+# (dict.get) are atomic under CPython's GIL, but multi-key mutations
+# (update, pop in a loop) need serialization against concurrent readers.
+_TOOL_ALIASES_LOCK = threading.RLock()
+
+
+def resolve_tool_alias(registry: Any, tool_name: str) -> str:
+    """The tool a call named *tool_name* runs: itself when *registry* holds it, else its ``TOOL_ALIASES`` target when
+    the registry holds that, else itself (unresolved). The ONE alias resolver (#1729): ``Executor.resolve_tool_name``
+    and the autonomy controller's :class:`ToolResolver` both call it, so there is no second copy of the alias rule.
+    Reads the registry as it is NOW, through ``find`` (``None`` for an unknown name; never ``get``, whose sim form
+    answers an unknown name with a decoy)."""
+    if registry.find(tool_name) is not None:
+        return tool_name
+    alias_target = TOOL_ALIASES.get(str(tool_name).lower())
+    if alias_target and registry.find(alias_target) is not None:
+        return alias_target
+    return tool_name
+
 
 # Default cap on simultaneously active *scene* tools to prevent prompt overflow.
 # Core tools (registered via register()) are excluded from this count.
 DEFAULT_ACTIVE_TOOL_CAP = 20
 
 _NO_TOOL_DESCRIPTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
+
+
+# What a voice-origin call may cause without a typed confirmation (#1729, owner decision O1): reads, Maxim's own
+# state, and actuation, where an ACTUATE call passes only if its tool declares ``bounded_actuation``.
+VOICE_CEILING: Effect = Effect.READ | Effect.SELF_SCOPE | Effect.ACTUATE
+
+
+class ToolResolver:
+    """What the autonomy controller asks about a call's tool (#1729): its effect for these params and whether it is
+    a bounded actuation, and so whether a voice turn may run it unconfirmed.
+
+    Built from the run's ``ToolRegistry`` (never an executor: several controllers are built before theirs) and read
+    LIVE at each verdict, since sim tools are leased onto the registry after the controller is built. A name goes
+    through :func:`resolve_tool_alias` first (the executor's own rule), then ``find`` (``None`` for an unknown name;
+    never ``get``, whose sim form answers with a decoy). An unresolved name is ``Effect.ALL`` and unbounded."""
+
+    def __init__(self, registry: Any) -> None:
+        if registry is None:
+            raise TypeError("ToolResolver needs a registry; pass UNBOUND_TOOL_RESOLVER where there is none")
+        self._registry = registry
+
+    def _tool(self, tool_name: str) -> Any:
+        return self._registry.find(resolve_tool_alias(self._registry, str(tool_name or "")))
+
+    def call_effect(self, tool_name: str, params: Any) -> Effect:
+        """The call's effect (``call_effect_of``: the record, narrowed by ``effect_for``); ``ALL`` when unresolved."""
+        tool = self._tool(tool_name)
+        return Effect.ALL if tool is None else call_effect_of(tool, params)
+
+    def bounded_actuation(self, tool_name: str) -> bool:
+        """Whether the call's tool declared ``bounded_actuation``; False when unresolved."""
+        tool = self._tool(tool_name)
+        return tool is not None and bounded_actuation_of(tool)
+
+    def within_voice_ceiling(self, tool_name: str, params: Any) -> bool:
+        """Whether a voice-origin call may run without a typed confirmation: its effect within :data:`VOICE_CEILING`,
+        and an ACTUATE call only on a ``bounded_actuation`` tool."""
+        effect = self.call_effect(tool_name, params)
+        if exceeds(effect, VOICE_CEILING):
+            return False
+        return not (effect & Effect.ACTUATE) or self.bounded_actuation(tool_name)
+
+
+class _UnboundToolResolver(ToolResolver):
+    """The resolver for a controller built where no registry exists (#1729): every tool is ``Effect.ALL`` and
+    unbounded, so every voice-origin call needs a typed confirmation (fail-closed). There is no later setter."""
+
+    def __init__(self) -> None:  # noqa: D107 - no registry by design
+        self._registry = None
+
+    def call_effect(self, tool_name: str, params: Any) -> Effect:
+        return Effect.ALL
+
+    def bounded_actuation(self, tool_name: str) -> bool:
+        return False
+
+
+UNBOUND_TOOL_RESOLVER: ToolResolver = _UnboundToolResolver()
 
 
 def _token_overlap(a: str, b: str) -> float:

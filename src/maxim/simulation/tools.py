@@ -1625,8 +1625,13 @@ class SpawnSubSimulationTool(Tool):
         # Each resource is held on self as soon as it exists, so a raise before the sub-run is up leaves nothing
         # tear_down_sub cannot reach (#1839 PR A review): the next spawn or the parent run's end releases it.
         self._sub_agent = sub_agent
+        from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+        from maxim.tools.registry import ToolResolver
+
         sub_autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,
+            tool_resolver=ToolResolver(sub_registry),  # the voice ceiling reads the sub-AUT's registry (#1729)
+            voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
             supervision_policy=SupervisionPolicy(
                 allowed_tools={
                     "respond",

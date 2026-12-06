@@ -327,6 +327,7 @@ class TrackTargetTool(Tool):
 
     name = "track_target"
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = "Move head to center on a detected object. Use target_class to specify what to track (e.g., 'person', 'backpack', 'cup'). Optionally specify robot_id to target a specific robot."
 
     input_schema = {
@@ -787,6 +788,7 @@ class MoveTool(Tool):
 
     name = "move"
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = (
         "Turn Maxim's head to look in a direction. Preferred: target_x (-1 = look full LEFT, "
         "+1 = look full RIGHT — same sign as a heard sound's azimuth, so to face a sound pass "
@@ -1044,6 +1046,7 @@ class FocusOnSoundTool(Tool):
 
     name = "focus_on_sound"
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = (
         "Turn Maxim's head to face the sound it is currently hearing. No direction or angle "
         "parameters — reads the live sound direction at execution time and turns the right "
@@ -1713,6 +1716,7 @@ class NoveltyTrackTool(Tool):
 
     name = "novelty_track"
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = "Center vision on the most novel detected object, or query novelty info."
 
     input_schema = {

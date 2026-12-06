@@ -696,6 +696,73 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
     return aut_router
 
 
+def _aut_autonomy(aut_registry: Any) -> Any:
+    """The sim AUT's AutonomyController (moved out of ``start_simulation_mode`` for #1729, rule T): AUTONOMOUS, its
+    tool resolver built from the AUT's registry so the voice ceiling reads it (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.tools.registry import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        tool_resolver=ToolResolver(aut_registry),  # the voice ceiling reads the AUT's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+        supervision_policy=SupervisionPolicy(
+            allowed_tools={
+                "respond",
+                "speak",
+                "read_file",
+                "list_directory",
+                "write_file",
+                "edit_file",
+                "glob",
+                "code_search",
+                "bash",
+                "execute_file",
+                "run_tests",
+                # Narrative tools (sim-only)
+                "say",
+                "think",
+                # Introspection tools
+                "memory_recall",
+                "predict_outcome",
+                "causal_links",
+                "pain_history",
+                "temporal_patterns",
+                "energy_status",
+                "concept_query",
+                "similarity_search",
+                "system_stats",
+                # Interactive tools (gated by should_prompt())
+                "request_interaction",
+                "display_mode",
+                "set_scene",
+            },
+            forbidden_tools=set(),
+            min_confidence_autonomous=0.3,
+        ),
+    )
+
+
+def _orch_autonomy(orch_registry: Any) -> Any:
+    """The narrator's AutonomyController (moved out of ``start_simulation_mode`` for #1729, rule T): every tool
+    passes (``SimToolRegistry`` redirects unknowns), its voice ceiling over the narrator's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.tools.registry import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        tool_resolver=ToolResolver(orch_registry),  # the voice ceiling reads the narrator's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+        supervision_policy=SupervisionPolicy(
+            allowed_tools=set(),  # Empty = allow all (SimToolRegistry redirects unknowns)
+            forbidden_tools=set(),
+            min_confidence_autonomous=0.3,
+        ),
+    )
+
+
 def _aut_maxim_agent(aut_router: Any) -> Any:
     """The AUT's ``MaximAgent``, its ExecAgent on the AUT's router (None when the run has no LLM: it then builds none;
     #1228), with the user's event subscriptions bridged to its bus (moved out of
@@ -1296,7 +1363,6 @@ def start_simulation_mode(
         debug = bool(sim_debug)
     _new_run_settings = _carried_settings(locals())  # taken before any local joins them; none of them is reassigned
 
-    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
     from maxim.agents.llm_worker import LLMWorker
     from maxim.agents.maxim_agent import MaximAgent
     from maxim.runtime.agent_loop import run_agentic_loop
@@ -1489,43 +1555,7 @@ def start_simulation_mode(
     # AUT runs AUTONOMOUS — no human confirmation prompts (SUPERVISED would
     # deadlock because stdin is captured by the orchestrator's reader thread).
     # FearGatedExecutor is wired below to gate all tool calls through FearAgent.
-    aut_autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS,
-        supervision_policy=SupervisionPolicy(
-            allowed_tools={
-                "respond",
-                "speak",
-                "read_file",
-                "list_directory",
-                "write_file",
-                "edit_file",
-                "glob",
-                "code_search",
-                "bash",
-                "execute_file",
-                "run_tests",
-                # Narrative tools (sim-only)
-                "say",
-                "think",
-                # Introspection tools
-                "memory_recall",
-                "predict_outcome",
-                "causal_links",
-                "pain_history",
-                "temporal_patterns",
-                "energy_status",
-                "concept_query",
-                "similarity_search",
-                "system_stats",
-                # Interactive tools (gated by should_prompt())
-                "request_interaction",
-                "display_mode",
-                "set_scene",
-            },
-            forbidden_tools=set(),
-            min_confidence_autonomous=0.3,
-        ),
-    )
+    aut_autonomy = _aut_autonomy(aut_registry)  # AUTONOMOUS, its voice ceiling over the AUT's registry (#1729)
 
     # Build AUT's energy tracking (wired to LLMWorker for real token data)
     aut_energy_registry = None
@@ -1979,14 +2009,7 @@ def start_simulation_mode(
     # SimToolRegistry handles unknown tools by returning an error+redirect,
     # which triggers a followup LLM call. If we filter at the autonomy level,
     # unknown tools get silently dropped and the orchestrator stalls.
-    orch_autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS,
-        supervision_policy=SupervisionPolicy(
-            allowed_tools=set(),  # Empty = allow all (SimToolRegistry redirects unknowns)
-            forbidden_tools=set(),
-            min_confidence_autonomous=0.3,
-        ),
-    )
+    orch_autonomy = _orch_autonomy(orch_registry)  # allow all; voice ceiling over the narrator's registry (#1729)
 
     # Build orchestrator's LLM worker (shares the same router)
     orch_llm_worker: LLMWorker | None = None

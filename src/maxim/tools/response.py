@@ -42,6 +42,15 @@ class RespondTool(Tool):
     }
     # The words are ``message`` (#1261); the output is a delivery receipt, not the words.
     speech_params = ("message",)
+    # One spoken or printed reply: voice-runnable (#1729, O1), its file write narrowed out by ``effect_for``.
+    bounded_actuation = True
+
+    def effect_for(self, params: dict[str, Any]) -> Effect:
+        """What THIS call can cause (#1729): a reply is ``READ | ACTUATE`` (shown or spoken); only
+        ``output_type="file"`` keeps the declared ``WRITE_LOCAL``. Only ever narrows (``call_effect_of``)."""
+        if str(params.get("output_type", "auto")).strip().lower() == "file":
+            return self.effect
+        return Effect.READ | Effect.ACTUATE
 
     def __init__(self, response_output: ResponseOutput) -> None:
         """Initialize with a ResponseOutput instance.
@@ -117,6 +126,7 @@ class SpeakTool(Tool):
     }
     # ``execute`` reads ``text``, then the ``message``/``phrase`` aliases (#1261).
     speech_params = ("text", "message", "phrase")
+    bounded_actuation = True  # one utterance: voice-runnable (#1729, O1)
 
     def __init__(self, response_output: ResponseOutput) -> None:
         """Initialize with a ResponseOutput instance.

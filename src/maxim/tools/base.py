@@ -203,6 +203,40 @@ def effect_of(obj: object) -> Effect:
     return recorded
 
 
+# Whether each Tool subclass declared ``bounded_actuation = True`` in its OWN class body, recorded at class creation
+# like ``effect`` (#1729). Read only through :func:`bounded_actuation_of`.
+_BOUNDED_ACTUATION_RECORD: weakref.WeakKeyDictionary[type, bool] = weakref.WeakKeyDictionary()
+
+
+def bounded_actuation_of(obj: object) -> bool:
+    """Whether ``type(obj)`` declared ``bounded_actuation = True`` in its own class body when it was created (#1729):
+    a single bounded motion or utterance a voice turn may run. False for an undeclared class, an inherited value, a
+    duck-typed tool, and a class whose own value was reassigned or deleted after creation (never widened late)."""
+    cls = type(obj)
+    if not _BOUNDED_ACTUATION_RECORD.get(cls, False):
+        return False
+    return cls.__dict__.get("bounded_actuation") is True
+
+
+def call_effect_of(tool: object, params: Any) -> Effect:
+    """What one CALL of ``tool`` with ``params`` can cause (#1729): the tool's recorded effect, narrowed by its
+    ``effect_for(params)`` when its class defines one (``respond``: no file unless ``output_type="file"``). The
+    narrowing is an intersection, so it can never widen the record, and an empty or non-``Effect`` answer keeps the
+    record."""
+    declared = effect_of(tool)
+    narrower = getattr(type(tool), "effect_for", None)
+    if not callable(narrower):
+        return declared
+    try:
+        narrowed = narrower(tool, params if isinstance(params, dict) else {})
+    except (TypeError, ValueError) as exc:  # a malformed call: judged by the record, and said once in the log
+        _logger.warning("%s.effect_for failed (%s): judged by its declared effect", type(tool).__qualname__, exc)
+        return declared
+    if not isinstance(narrowed, Effect) or not (narrowed & declared):
+        return declared
+    return narrowed & declared
+
+
 def effect_mismatch(obj: object) -> str | None:
     """Why ``type(obj)``'s own ``effect`` no longer matches its record, or ``None``.
 
@@ -614,6 +648,11 @@ class Tool(ABC):
     # OWN body: an inherited value does not count, because a subclass overriding ``execute`` must not inherit READ.
     # Undeclared means ``ALL``. Read it with :func:`effect_of`, never ``tool.effect``.
     effect: ClassVar[Effect]
+    # ``bounded_actuation`` (#1729, owner decision O1) — one call is a single bounded motion or utterance (``move``,
+    # ``track_target``, ``focus_on_sound``, a spoken reply), which a voice turn may run without typed confirmation.
+    # Declared in the class's OWN body and recorded at class creation like ``effect``; read it with
+    # :func:`bounded_actuation_of`. Undeclared is False: a multi-step motion (``use``, ``maxim_command``) never is.
+    bounded_actuation: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Record the class's own ``effect``, or ``ALL`` when it declares none. ``Effect(0)`` is refused here
@@ -621,6 +660,7 @@ class Tool(ABC):
         ``Effect`` (a third-party tool's own ``effect`` attribute, a property) records ``ALL`` with one WARNING
         (owner decision V15), so such a tool keeps working under ceiling ``ALL`` and is refused below it."""
         super().__init_subclass__(**kwargs)
+        _BOUNDED_ACTUATION_RECORD[cls] = cls.__dict__.get("bounded_actuation") is True
         if "effect" not in cls.__dict__:
             _EFFECT_RECORD[cls] = Effect.ALL
             return
