@@ -231,14 +231,14 @@ def _join_identity(
     incomplete, so the record loses B0 validity too, never a silent fall back to the alias."""
     kind = entry["backend_kind"]
     join = _owned_join(entry, owned) if kind == "peer" else None
-    if join == "join":
-        entry.update({k: owned[k] for k in ("identity", "identity_source", "kv_quant")})  # type: ignore[index]
+    if join == "join" and owned is not None:  # a join implies an owned server; the check narrows the type
+        entry.update({k: owned[k] for k in ("identity", "identity_source", "kv_quant")})
         return None
-    if join == "unverified":
+    if join == "unverified" and owned is not None:
         entry.update({"identity": entry["served_id"] or None, "identity_source": "server_reported", "kv_quant": None})
         return (
-            f"an entry at the owned server {owned['root']} serves {entry['served_id']!r}, not the spawner's file "  # type: ignore[index]
-            f"{owned['model_path']!r}: its identity join is unverified"  # type: ignore[index]
+            f"an entry at the owned server {owned['root']} serves {entry['served_id']!r}, not the spawner's file "
+            f"{owned['model_path']!r}: its identity join is unverified"
         )
     elif kind == "llama":
         if entry["endpoint"] not in llama_cache:
