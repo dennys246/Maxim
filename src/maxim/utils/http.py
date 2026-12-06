@@ -37,6 +37,7 @@ import json as _json
 import logging
 import math
 import socket
+import sys
 import os
 import threading
 import time
@@ -1131,12 +1132,38 @@ def _sdk_default_client(*, timeout: float) -> httpx.Client:
 _SDK_CONNECTION_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connections=100)
 
 
+def _sdk_keepalive_socket_options() -> list[tuple[int, int, int | bool]]:
+    """The TCP keepalive the Anthropic SDK's own client sets (``anthropic._base_client._DefaultHttpxClient``): probe
+    an idle connection after 60 s, every 60 s, 5 times, so a long call behind a NAT or firewall idle cutoff fails when
+    the OS notices instead of hanging until the SDK timeout. Platform constants as the SDK reads them."""
+    options: list[tuple[int, int, int | bool]] = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, True)]
+    keepintvl = getattr(socket, "TCP_KEEPINTVL", None)
+    if keepintvl is not None:
+        options.append((socket.IPPROTO_TCP, keepintvl, 60))
+    elif sys.platform == "darwin":
+        options.append((socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPALIVE", 0x10), 60))
+    keepcnt = getattr(socket, "TCP_KEEPCNT", None)
+    if keepcnt is not None:
+        options.append((socket.IPPROTO_TCP, keepcnt, 5))
+    keepidle = getattr(socket, "TCP_KEEPIDLE", None)
+    if keepidle is not None:
+        options.append((socket.IPPROTO_TCP, keepidle, 60))
+    return options
+
+
+def _install_sdk_keepalive(client: httpx.Client) -> httpx.Client:
+    """Give ``client``'s default transport the SDK keepalive options. Proxy mounts are left as they are: httpcore's
+    proxy pools do not pass socket options to their connections, so the SDK's own proxied client has none either."""
+    client._transport._pool._socket_options = _sdk_keepalive_socket_options()  # type: ignore[attr-defined]  # noqa: SLF001 - as _checked_transport
+    return client
+
+
 def address_checked_client(
     policy: AddressPolicy, *, timeout: float, base_url: str | None, strict: bool = False
 ) -> httpx.Client:
     """An ``httpx.Client`` enforcing ``policy`` on every address it dials directly, for a third-party SDK
     that owns its transport (the OpenAI and Anthropic backends, #921). It matches the SDK's defaults (redirects
-    followed -- every hop is a checked connection -- and its connection limits), and a configured proxy carries the
+    followed -- every hop is a checked connection -- its connection limits, and the Anthropic SDK's TCP keepalive), and a configured proxy carries the
     URLs it covers (``_proxy_mounts``), NO_PROXY honoured. ``strict`` (``HTTPEndpoint.strict_address_check``'s
     meaning, #1782) mounts no proxy at all, and for "any" returns a client that reads no env proxy
     (``_proxyless_client``). For "any" without ``strict``, a client that reads the env as the SDK's own would
@@ -1146,10 +1173,14 @@ def address_checked_client(
     backend = _policy_backend(policy)
     if backend is None:
         if not strict:
-            return _sdk_default_client(timeout=timeout)
-        return _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
-    return _checked_client(
-        backend, limits=_SDK_CONNECTION_LIMITS, timeout=timeout, base_url="", follow_redirects=True, strict=strict
+            return _install_sdk_keepalive(_sdk_default_client(timeout=timeout))
+        return _install_sdk_keepalive(
+            _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
+        )
+    return _install_sdk_keepalive(
+        _checked_client(
+            backend, limits=_SDK_CONNECTION_LIMITS, timeout=timeout, base_url="", follow_redirects=True, strict=strict
+        )
     )
 
 

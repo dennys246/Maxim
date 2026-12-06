@@ -372,6 +372,68 @@ def test_both_backends_hand_their_sdk_a_deadline_client_on_the_default_endpoint(
         backend.unload()
 
 
+@pytest.mark.parametrize(("policy", "strict"), [("any", False), ("any", True), ("private", False)])
+def test_every_sdk_client_sets_the_sdk_tcp_keepalive(policy: str, strict: bool, monkeypatch) -> None:
+    """Delta review: the Anthropic SDK's own client sets TCP keepalive, so an idle long call behind a NAT cutoff fails
+    when the OS notices; the client we hand it instead must too. Read off the real connected socket."""
+    import http.server
+
+    for var in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    class _Ok(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:  # noqa: N802 - the stdlib's name
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = mhttp.address_checked_client(policy, timeout=5.0, base_url=None, strict=strict)
+    try:
+        client.get(f"http://127.0.0.1:{server.server_address[1]}/").read()
+        connection = client._transport._pool.connections[0]._connection  # noqa: SLF001
+        sock = connection._network_stream.get_extra_info("socket")  # noqa: SLF001
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_anthropic_client_is_rebuilt_when_its_endpoint_policy_moves(monkeypatch) -> None:
+    """Delta review: the Anthropic transport was built once, so a backend whose endpoint or address policy changed
+    handed the SDK the new base_url over the old transport (an unchecked "any" client for a new private endpoint).
+    It is rebuilt per (endpoint, policy); the old one is retired, never reused, and closed at unload."""
+    import types
+
+    from maxim.models.language import anthropic_backend as mod
+    from maxim.models.language.config import LLMConfig
+
+    monkeypatch.setattr(mod, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(Anthropic=object))
+    monkeypatch.setattr("maxim.utils.net.validate_base_url", lambda url, *a, **k: url)
+    monkeypatch.setenv("TEST_PROVIDER_KEY", "k")
+    entry: dict[str, Any] = {"type": "anthropic", "api_key_env": "TEST_PROVIDER_KEY"}
+    backend = mod._AnthropicBackend(LLMConfig(providers={"p": entry}), provider_key="p")
+    try:
+        first = backend._client_endpoint_kwargs()["http_client"]
+        assert backend._client_endpoint_kwargs()["http_client"] is first  # unchanged policy: reused
+        entry.update(base_url="http://10.0.0.5:8080", allow_local_endpoints=True)
+        second = backend._client_endpoint_kwargs()["http_client"]
+        assert second is not first
+        assert isinstance(second._transport._pool._network_backend, mhttp._PrivateOnlyBackend)  # noqa: SLF001
+        assert backend._retired_http_clients == [first]
+    finally:
+        backend.unload()
+    assert first.is_closed and second.is_closed
+
+
 def test_a_cancel_mid_stream_raises_a_typed_error() -> None:
     """Review W2: a read error while iterating a stream escaped as a raw httpx error (counted as a backend error
     outside the typed taxonomy); it is classified like every other failure."""
