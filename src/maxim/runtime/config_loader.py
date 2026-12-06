@@ -1951,7 +1951,9 @@ _loaded_config: MaximConfig | None = None
 # Bumped by every invalidate_config_cache(): a consumer that derived state from config.json (the lane env
 # projection, lane_backends._apply_lane_config_to_env) re-derives it when the generation it used has moved (#1411).
 _config_generation: int = 0
-_loaded_config_lock = threading.Lock()
+# Re-entrant: get_config's first load can run the peer.yml migration, whose write_config calls
+# invalidate_config_cache on this same thread; a plain Lock hung that process forever.
+_loaded_config_lock = threading.RLock()
 _loaded_config_path: Path | None = None
 
 # IM5 fold: track whether the peer.yml → config.json migration has been

@@ -218,17 +218,18 @@ _lane_env_lock = threading.RLock()
 
 
 def _reset_lane_env_applied() -> None:
-    """Test-only helper: clear the lane-env once-per-startup flag.
+    """Test-only helper: clear the lane-env once-per-startup flag and the peer.yml key-export warn-once flag.
 
     Pairs with :func:`maxim.runtime.config_loader.reset_config_cache`
     in the ``_isolate_config_json_env`` autouse fixture.
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
+    _peer_yml_key_warned = False
     for name in _lane_env_written:  # only this module's marks: it is their one writer
         forget_derived_env(name)
     _lane_env_written.clear()
@@ -361,6 +362,29 @@ def _project_lane_env_for_build(logger_obj: Any | None, *, restore_persisted: bo
         return _apply_lane_config_to_env(logger_obj, restore_persisted=restore_persisted), _lane_env_generation
 
 
+def _load_config_at_a_generation(load_config: Any, logger_obj: Any | None) -> tuple[Any, int]:
+    """``load_config()`` and the config generation it really reflects. The peer.yml migration inside it writes
+    config.json, which moves the generation, and a writer on ANOTHER thread can move it too (``config_writer``
+    invalidates outside ``_lane_env_lock``). So: read the generation, load, and repeat while it moved; the stamp is
+    the generation read before the last load, never a newer one, so a concurrent write always forces the next
+    re-projection (#1411). Bounded: after three moves the stamp stays the older generation, which re-projects."""
+    from maxim.runtime.config_loader import config_generation
+
+    cfg: Any = None
+    generation = config_generation()
+    for _ in range(3):
+        generation = config_generation()
+        try:
+            cfg = load_config()
+        except Exception as e:
+            if logger_obj is not None:
+                logger_obj.warning("Failed to load config.json: %s", e)
+            cfg = None
+        if config_generation() == generation:
+            break
+    return cfg, generation
+
+
 def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     """Populate ``MAXIM_LANE_<TIER>_REMOTE_*`` env vars from the unified
     config_loader precedence chain.
@@ -439,12 +463,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # auto-migration shim fires inside load_config() if peer.yml →
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
-    try:
-        cfg = load_config()
-    except Exception as e:
-        if logger_obj is not None:
-            logger_obj.warning("Failed to load config.json: %s", e)
-        cfg = None
+    cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -495,52 +514,86 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     for tier in ("large", "medium", "small"):
         has_remote = _project_lane_tier(tier, cfg, logger_obj) or has_remote
 
-    # peer.yml fallback (deprecated compat-read): if no lane resolved
-    # a URL via env or config.json, AND peer.yml is still present on
-    # disk (e.g., cloudflared-present case where IM5 auto-migration
-    # didn't fire), populate from peer.yml with a once-per-startup
-    # INFO deprecation log. Keeps the leader-with-stale-peer.yml case
-    # working while the operator migrates.
-    #
-    # Post-implementation Executor C2 fold: replicate the controlled
-    # in-function env-population pattern instead of calling the legacy
-    # ``apply_peer_config_to_env`` shim. The shim writes env vars +
-    # ``MAXIM_MAX_CLOUD_LANES=1`` via ``_setdefault_nonempty`` (which
-    # is functionally equivalent), but routing through it makes the
-    # idempotency contract harder to reason about and re-creates the
-    # source-attribution corruption pattern this function's own gate
-    # guards against. Doing the work inline keeps the contract local.
+    # peer.yml fallback (deprecated compat-read): only when no lane resolved a URL via env or config.json.
     if not has_remote:
-        try:
-            from maxim.peer.config import read_peer_config, register_leader_endpoint
-
-            peer_cfg = read_peer_config()
-            if peer_cfg is not None:
-                if peer_cfg.url:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_URL", peer_cfg.url)
-                if peer_cfg.api_key:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_API_KEY", peer_cfg.api_key)
-                if peer_cfg.model:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_MODEL", peer_cfg.model)
-                # peer.yml URL is self-hosted infrastructure by definition
-                _project_env("MAXIM_MAX_CLOUD_LANES", "1", unset_only=True)
-                # Preserve the legacy register_leader_endpoint side
-                # effect so downstream http callers can resolve the
-                # "leader" named endpoint.
-                register_leader_endpoint(peer_cfg.url)
-                if logger_obj is not None:
-                    logger_obj.info(
-                        "config: lanes.large.* resolved from peer.yml "
-                        "(deprecated — run `maxim peer connect <url>` to "
-                        "migrate to config.json)."
-                    )
-                has_remote = True
-        except Exception as e:
-            if logger_obj is not None:
-                logger_obj.warning("Failed to load peer.yml fallback: %s", e)
+        has_remote = _project_peer_yml_fallback(logger_obj)
 
     _lane_env_has_remote = has_remote
     return has_remote
+
+
+_peer_yml_key_warned = False
+
+
+def _peer_yml_key_export_fix() -> str:
+    """The remedy for the peer.yml key export, by case. ``maxim peer connect`` sets ``role=peer`` in config.json,
+    which outranks cloudflared in role detection, so on a box with a cloudflared config (the leader-with-stale-peer.yml
+    case the migration skips) it would turn a leader into a peer: there the stale peer.yml is the thing to remove."""
+    from maxim.peer.config import peer_config_path
+    from maxim.runtime.role import _cloudflared_config_exists
+
+    peer_connect = "`maxim peer connect <url>` moves the URL and key into config.json and a mode-0600 key file."
+    if _cloudflared_config_exists() is not None:
+        return (
+            f"This machine has a cloudflared config, so it may be a leader: if it is, delete the stale "
+            f"{peer_config_path()}. If it is a peer, {peer_connect}"
+        )
+    return peer_connect
+
+
+def _project_peer_yml_fallback(logger_obj: Any | None) -> bool:
+    """Project ``lanes.large.*`` from a still-present ``peer.yml`` (deprecated compat-read; the IM5 auto-migration
+    did not fire, e.g. cloudflared present), with a deprecation log. Keeps the leader-with-stale-peer.yml case working
+    while the operator migrates. True when peer.yml supplied the lane.
+
+    Post-implementation Executor C2 fold: this replicates the controlled env-population pattern instead of calling
+    the legacy ``apply_peer_config_to_env`` shim, so the #1411 undo records every write.
+
+    The first key export per process WARNS with the migration command (1.3.6 redaction item 6, option A;
+    ``docs/plans/peer_yml_key_export_approach.md``). No write here is marked derived (``mark_env_derived`` means "a
+    copy of config.json's own setting", and peer.yml is not config.json): marking the key alone split the URL from
+    its key in ``resolve_setting`` and dropped the key from doctor's migration script (owner, 2026-12-06, after
+    review). The key still reaches ``os.environ``, so child processes inherit it: option B is its own PR."""
+    global _peer_yml_key_warned
+    try:
+        from maxim.peer.config import read_peer_config, register_leader_endpoint
+
+        peer_cfg = read_peer_config()
+        if peer_cfg is None:
+            return False
+        if peer_cfg.url:
+            _project_env("MAXIM_LANE_LARGE_REMOTE_URL", peer_cfg.url)
+        if peer_cfg.api_key and _project_env("MAXIM_LANE_LARGE_REMOTE_API_KEY", peer_cfg.api_key):
+            with _lane_env_lock:
+                first = not _peer_yml_key_warned
+                _peer_yml_key_warned = True
+            if first:  # _lane_env_lock is an RLock: the build already holds it here
+                from maxim.utils.logging import user_warn
+
+                user_warn(
+                    "The leader key comes from the deprecated peer.yml and is exported to "
+                    "MAXIM_LANE_LARGE_REMOTE_API_KEY, which child processes inherit.",
+                    fix=_peer_yml_key_export_fix(),
+                    source="config",
+                    event="peer_yml_key_export",
+                )
+        if peer_cfg.model:
+            _project_env("MAXIM_LANE_LARGE_REMOTE_MODEL", peer_cfg.model)
+        # peer.yml URL is self-hosted infrastructure by definition
+        _project_env("MAXIM_MAX_CLOUD_LANES", "1", unset_only=True)
+        # Preserve the legacy register_leader_endpoint side effect so downstream http callers can resolve the
+        # "leader" named endpoint.
+        register_leader_endpoint(peer_cfg.url)
+        if logger_obj is not None:
+            logger_obj.info(
+                "config: lanes.large.* resolved from peer.yml (deprecated — run `maxim peer connect <url>` to "
+                "migrate to config.json)."
+            )
+        return True
+    except Exception as e:
+        if logger_obj is not None:
+            logger_obj.warning("Failed to load peer.yml fallback: %s", e)
+        return False
 
 
 def _maybe_pin_pre_upgrade_profile(

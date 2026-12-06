@@ -467,6 +467,7 @@ def _write_config(root, tier_section: dict) -> None:
         "config-path-shaped",
         "config-keyring-uri-shaped",
         "projected-from-key-file",
+        "projected-from-peer-yml",
     ],
 )
 def test_a_planted_key_reaches_no_surface(field_path, planting, isolated_config_dir, monkeypatch, capsys, caplog):
@@ -474,7 +475,8 @@ def test_a_planted_key_reaches_no_surface(field_path, planting, isolated_config_
     export), `keyring:<key>` (one colon is key material, not a URI), a key starting with `/` or `~` (it looks like a
     missing file, #1912 A), `keyring:<key>:x` (two colons, a key inside, #1912 B), inline in config.json, and a key
     FILE the router build's projection reads into the env (`lane_backends._project_lane_env_for_build`: the self-shadow every
-    file-ref host had on <= 1.3.4). The canary appears on no surface."""
+    file-ref host had on <= 1.3.4), and the deprecated peer.yml fallback's export (with its one warning). The canary
+    appears on no surface."""
     from maxim.runtime import lane_backends
     from maxim.runtime.config_loader import _FIELD_TO_ENV
 
@@ -505,6 +507,16 @@ def test_a_planted_key_reaches_no_surface(field_path, planting, isolated_config_
         _write_config(isolated_config_dir, {tier: {"remote_api_key_ref": _CANARY}})
     elif planting == "config-keyring-shaped":
         _write_config(isolated_config_dir, {tier: {"remote_api_key_ref": f"keyring:{_CANARY}"}})
+    elif planting == "projected-from-peer-yml":  # the deprecated fallback's export (item 6 option A): large only
+        if tier != "large":
+            pytest.skip("peer.yml supplies the large tier only")
+        (isolated_config_dir / "maxim").mkdir(parents=True, exist_ok=True)
+        (isolated_config_dir / "maxim" / "peer.yml").write_text(
+            f"url: http://127.0.0.1:9/v1\napi_key: {_CANARY}\n", encoding="utf-8"
+        )
+        reset_config_cache()
+        assert lane_backends._project_peer_yml_fallback(None) is True
+        assert os.environ.get(env_name) == _CANARY, "the fallback did not export the key: the canary tests nothing"
     else:
         key_file = isolated_config_dir / "leader_key"
         key_file.write_text(_CANARY + "\n", encoding="utf-8")
