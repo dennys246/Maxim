@@ -136,11 +136,16 @@ def save_cache(cache: dict[str, dict[str, Any]]) -> None:
 
 
 def is_fresh(entry: dict[str, Any], ttl_s: float) -> bool:
-    """True iff ``entry`` was recorded within the last ``ttl_s`` seconds."""
+    """True iff ``entry`` was recorded within the last ``ttl_s`` seconds.
+
+    A ``probed_at`` in the future is never fresh: otherwise one planted entry (``probed_at: 9e12``) would stay
+    fresh forever and strip a remote route on every start (#1806 PR 1d-i review A1; D22 keeps this file writable on
+    the premise that every entry expires within its TTL).
+    """
     probed_at = entry.get("probed_at")
-    if not isinstance(probed_at, (int, float)):
+    if isinstance(probed_at, bool) or not isinstance(probed_at, (int, float)):
         return False
-    return (time.time() - float(probed_at)) < ttl_s
+    return 0.0 <= (time.time() - float(probed_at)) < ttl_s
 
 
 def clear_cache() -> None:
