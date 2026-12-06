@@ -59,6 +59,7 @@ class _FakeLlama:
         self.wedged = False
         self.drip_s = drip_s
         self.ping_s = 0.1
+        self.after_first: str | None = None  # "pings" | "drop" | "end_no_done" | "finish_no_done": after one data event
         self.models = dict(MODELS)
         self.lock = threading.Lock()
         self.release = threading.Event()
@@ -122,6 +123,22 @@ class _FakeLlama:
                         self._send_chunk(ping)
                     try:
                         fake.generating.set()
+                        if fake.after_first is not None:
+                            self._send_chunk(event)
+                            if fake.after_first == "drop":  # the upstream dies mid-stream
+                                self.close_connection = True
+                                self.connection.shutdown(socket.SHUT_RDWR)
+                                return
+                            if fake.after_first == "end_no_done":  # a clean end with no [DONE]
+                                self.wfile.write(b"0\r\n\r\n")
+                                return
+                            if fake.after_first == "finish_no_done":  # a finish_reason chunk, then no [DONE]
+                                self._send_chunk(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\r\n\r\n')
+                                self.wfile.write(b"0\r\n\r\n")
+                                return
+                            while not fake.release.wait(fake.ping_s):  # "pings": stalls, pinging
+                                self._send_chunk(ping)
+                            return
                         next_data = time.monotonic() + fake.drip_s
                         while not fake.release.wait(fake.ping_s):
                             if time.monotonic() >= next_data:
@@ -129,6 +146,8 @@ class _FakeLlama:
                                 next_data += fake.drip_s
                             else:
                                 self._send_chunk(ping)
+                        self._send_chunk(event)
+                        self._send_chunk(b"data: [DONE]\r\n\r\n")  # llama's normal end
                         self.wfile.write(b"0\r\n\r\n")
                     finally:
                         fake.lock.release()
@@ -606,6 +625,9 @@ def test_a_held_request_started_from_long_idle_reads_busy(stack):
 
 
 def _start_stream_no_wait(stack) -> threading.Thread:
+    """A streamed request through the proxy; the thread's ``errors`` lists how the client's read ended badly."""
+    errors: list[BaseException] = []
+
     def _run() -> None:
         conn = http.client.HTTPConnection("127.0.0.1", stack.port, timeout=30)
         try:
@@ -617,12 +639,13 @@ def _start_stream_no_wait(stack) -> threading.Thread:
                 headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
             )
             conn.getresponse().read()
-        except OSError:
-            pass
+        except (OSError, http.client.HTTPException) as e:
+            errors.append(e)
         finally:
             conn.close()
 
     t = threading.Thread(target=_run, daemon=True)
+    t.errors = errors  # type: ignore[attr-defined]
     t.start()
     return t
 
@@ -917,13 +940,13 @@ def _relay(stream, **kw):
         sse=True,
         **kw,
     )
-    return body, len(calls)
+    return body.body, len(calls), body.complete
 
 
 def test_a_data_field_split_across_chunks_still_counts():
-    _, n = _relay(_ChunkStream([b": ping - x\r\n\r\nda", b"ta: {}\r\n\r\n"]))
-    assert n == 2  # the data event + the clean end
-    _, n = _relay(_ChunkStream([b": ping - x\r\n\r\n", b": ping - y\r\n\r\n"]))
+    _, n, complete = _relay(_ChunkStream([b": ping - x\r\n\r\nda", b"ta: {}\r\n\r\n"]))
+    assert n == 2 and complete  # the data event + the clean end
+    _, n, _ = _relay(_ChunkStream([b": ping - x\r\n\r\n", b": ping - y\r\n\r\n"]))
     assert n == 1  # pings only: just the clean end
     detector = lp._SseDataDetector()
     assert detector.feed(b"d") is False and detector.feed(b"a") is False and detector.feed(b"ta") is True
@@ -931,9 +954,9 @@ def test_a_data_field_split_across_chunks_still_counts():
 
 def test_the_data_idle_cutoff_ends_a_ping_only_stream():
     t0 = time.monotonic()
-    body, n = _relay(_ChunkStream([], gap_s=0.05, forever=b": ping\r\n\r\n"), data_idle_s=0.3)
+    body, n, complete = _relay(_ChunkStream([], gap_s=0.05, forever=b": ping\r\n\r\n"), data_idle_s=0.3)
     assert time.monotonic() - t0 < 2.0
-    assert n == 0  # cut, not a clean end
+    assert n == 0 and not complete  # cut, not a clean end
     assert body.startswith(b": ping")
 
 
@@ -945,5 +968,95 @@ def test_the_proxy_cuts_a_ping_only_stream_and_releases_its_count(stack, monkeyp
         t.join(5)
         assert not t.is_alive(), "the ping-only stream was never cut"
         assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+        # Fold 4: no chunked terminator, so the client's decoder sees a cut, never a normal end.
+        assert any(isinstance(e, http.client.IncompleteRead) for e in t.errors), t.errors
     finally:
         stack.llama.lock.release()
+
+
+# ── fold round 4: a cut or failed stream must not read as a normal reply ──────
+
+
+def _peer_complete(url: str):
+    return _MaximPeerBackend.for_url(url, api_key=KEY, model="m").complete_with_usage(
+        system="s", user="u", max_tokens=64, temperature=0.0, stream=True
+    )
+
+
+def _failure_outcomes() -> list[str]:
+    from maxim.utils.structured_logging import get_abstraction_buffer
+
+    out = []
+    for r in get_abstraction_buffer().get_by_event("peer_backend_failed", n=50):
+        data = r.get("data") if isinstance(r.get("data"), dict) else r
+        out.append(data.get("outcome"))
+    return out
+
+
+def test_a_normal_stream_with_done_still_succeeds_through_the_proxy(stack):
+    stack.llama.drip_s = 0.1
+    threading.Timer(0.5, stack.llama.release.set).start()
+    reply = _peer_complete(f"http://127.0.0.1:{stack.port}/v1")
+    assert reply.content.startswith("tok")
+
+
+def test_a_cut_stream_raises_backend_down_at_the_peer_through_the_proxy(stack, monkeypatch):
+    """One data event, then only pings past the (shortened) data-idle bound: the proxy cuts with no terminator, so
+    the real peer backend raises instead of returning the partial "tok" as a reply."""
+    from maxim.models.language.types import BackendDown
+
+    monkeypatch.setattr(lp, "_INFERENCE_PROXY_TIMEOUT_S", 1.0)
+    stack.llama.after_first = "pings"
+    with pytest.raises(BackendDown):
+        _peer_complete(f"http://127.0.0.1:{stack.port}/v1")
+    assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+
+
+def test_an_interrupted_stream_raises_backend_down_at_the_peer_through_the_proxy(stack):
+    """The pre-existing ``chunk_err`` path: the upstream dies after one data event."""
+    from maxim.models.language.types import BackendDown
+
+    stack.llama.after_first = "drop"
+    with pytest.raises(BackendDown):
+        _peer_complete(f"http://127.0.0.1:{stack.port}/v1")
+
+
+def test_a_stream_ending_cleanly_without_done_is_truncation_at_the_peer(monkeypatch):
+    """Defence in depth (an older leader, or anything else that ends a stream cleanly but early): no [DONE] after a
+    data event is ``stream_truncated``, distinct from ``empty_stream``. Straight at the fake llama, no proxy."""
+    from maxim.models.language.types import BackendDown
+    from maxim.utils.structured_logging import get_abstraction_buffer
+
+    llama = _FakeLlama()
+    llama.after_first = "end_no_done"
+    get_abstraction_buffer().clear()
+    try:
+        with pytest.raises(BackendDown) as exc:
+            _peer_complete(f"http://127.0.0.1:{llama.port}/v1")
+        assert "without [DONE]" in exc.value.fix_hint
+        assert "stream_truncated" in _failure_outcomes()
+    finally:
+        llama.close()
+
+
+def test_a_stream_with_a_finish_reason_but_no_done_is_a_complete_reply():
+    """A server that ends with a ``finish_reason`` chunk and no [DONE] (older native llama-server builds) finished
+    its reply: the peer accepts it. A cut mid-generation carries no finish_reason, so truncation is still caught
+    (the test above)."""
+    llama = _FakeLlama()
+    llama.after_first = "finish_no_done"
+    try:
+        resp = _peer_complete(f"http://127.0.0.1:{llama.port}/v1")
+        assert resp.content.startswith("tok")
+        assert resp.stop_reason == "stop"
+    finally:
+        llama.close()
+
+
+def test_an_interrupted_stream_reaches_the_client_as_a_cut_not_a_normal_end(stack):
+    """The proxy half of the ``chunk_err`` path, without the peer's own [DONE] check in the way."""
+    stack.llama.after_first = "drop"
+    t = _start_stream_no_wait(stack)
+    t.join(5)
+    assert any(isinstance(e, http.client.IncompleteRead) for e in t.errors), t.errors
+    assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0

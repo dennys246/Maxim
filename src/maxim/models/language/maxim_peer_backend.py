@@ -1167,6 +1167,7 @@ class _MaximPeerBackend:
         cached = 0
         stop_reason = ""
         chunks_seen = 0
+        saw_done = False
 
         log_structured(
             logger,
@@ -1217,6 +1218,7 @@ class _MaximPeerBackend:
                     else:
                         continue
                     if data.strip() == "[DONE]":
+                        saw_done = True
                         break
                     chunk = self._stream_chunk(data, model=model, context=context, start=start)
                     chunks_seen += 1
@@ -1258,6 +1260,20 @@ class _MaximPeerBackend:
             # the matching HTTPError subclass. A BackendError raised in the loop is already typed and passes through.
             raise self._typed_http_failure(e, model=model, context=context, start=start) from e
 
+        if not saw_done and not stop_reason and chunks_seen:
+            # #1609 fold 4: a stream that ends without ``[DONE]`` and without a ``finish_reason`` was cut short (a
+            # proxy cut, an upstream failure, a network drop), so its partial content is not a reply. A
+            # ``finish_reason`` chunk means the server finished the reply even if it sends no ``[DONE]`` (older native
+            # llama.cpp ``llama-server`` builds); a cut mid-generation carries none. llama-cpp-python sends ``[DONE]`` at every normal
+            # end (llama_cpp/server/app.py::get_event_publisher, 0.3.36: ``await inner_send_chan.send(dict(data=
+            # "[DONE]"))`` after the chunk loop); OpenAI-compatible servers (vLLM, OpenAI) do too. A stream with no
+            # data line at all stays ``empty_stream`` below.
+            err = BackendDown(
+                self._provider_key,
+                fix_hint=f"Peer stream ended without [DONE] or a finish_reason after {chunks_seen} chunk(s): truncated (model={model})",
+            )
+            self._log_failure("stream_truncated", err, context, start)
+            raise err
         content = "".join(text_parts).strip()
         if not content:
             # Empty stream with no error is still a failure for this

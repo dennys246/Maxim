@@ -776,6 +776,13 @@ class _SseDataDetector:
         return found
 
 
+class _Relayed(NamedTuple):
+    """What :func:`_relay_stream_body` relayed: the whole body, and whether it ended cleanly (terminator sent)."""
+
+    body: bytes
+    complete: bool
+
+
 def _relay_stream_body(
     stream: Any,
     wfile: Any,
@@ -789,8 +796,13 @@ def _relay_stream_body(
     on_progress: Callable[[], None] | None = None,
     sse: bool = False,
     data_idle_s: float | None = None,
-) -> bytes:
-    """Relay the upstream body to ``wfile`` as HTTP/1.1 chunks, each as it arrives; return the whole body.
+) -> _Relayed:
+    """Relay the upstream body to ``wfile`` as HTTP/1.1 chunks, each as it arrives; return the whole body and whether
+    it completed.
+
+    Only a clean upstream end gets the chunked terminator. A stream cut by ``data_idle_s`` or interrupted mid-way
+    (#1609 fold 4) gets NONE, and the caller closes the connection, so the client's chunked decoder raises instead of
+    reading a partial completion as a normal reply.
 
     ``on_progress`` (#1609, the wedge rule) is called once a stream ends cleanly and, while it runs, for every chunk
     of a buffered reply, or, when ``sse``, only for a chunk carrying an SSE ``data`` line (:class:`_SseDataDetector`):
@@ -812,6 +824,7 @@ def _relay_stream_body(
     detector = _SseDataDetector() if sse else None
     last_data = time.monotonic()
     cut = False
+    failed = False
     try:
         for chunk in stream.iter_bytes(chunk_size=None):
             if chunk:
@@ -846,6 +859,7 @@ def _relay_stream_body(
         if on_progress is not None and not cut:
             on_progress()  # a clean end: the request completed
     except Exception as chunk_err:
+        failed = True
         # Mid-stream failure: log with request context so operators
         # can correlate with the peer-side dispatch_exhausted and
         # distinguish upstream crashes from client disconnects.
@@ -858,10 +872,13 @@ def _relay_stream_body(
             (time.time() - t0) * 1000,
             chunk_err,
         )
+    body = b"".join(body_chunks)
+    if cut or failed:
+        return _Relayed(body, complete=False)  # no terminator: the client must see the cut, not a normal end
     # HTTP/1.1 chunked terminator
     wfile.write(b"0\r\n\r\n")
     wfile.flush()
-    return b"".join(body_chunks)
+    return _Relayed(body, complete=True)
 
 
 # ─── GPU metrics ──────────────────────────────────────────────────────────
@@ -2001,7 +2018,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 )
                 keepalive_thread.start()
 
-            resp_body = _relay_stream_body(
+            relayed = _relay_stream_body(
                 stream,
                 self.wfile,
                 write_lock,
@@ -2014,6 +2031,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 sse=_is_event_stream_response(resp_headers),
                 data_idle_s=_INFERENCE_PROXY_TIMEOUT_S,  # pings defeat httpx's read timeout; restore its intent
             )
+            resp_body = relayed.body
+            if not relayed.complete:
+                # #1609 fold 4: no terminator was sent; closing makes the client's chunked decoder raise. The client
+                # already has 200 headers, so record the forward as failed here.
+                self.close_connection = True
+                resp_code = 502
 
         except _http.HTTPError as e:
             # Typed HTTP failure from httpx (connection error, timeout, etc.)

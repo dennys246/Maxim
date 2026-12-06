@@ -15,7 +15,13 @@
     behind running work does not).
   - A streamed request that sends no data event for 300 s is now cut by the proxy. llama's keep-alive pings reset the
     proxy's 300 s read timeout, so a wedged stream used to hold its proxy slot and the in-flight count forever; this
-    restores the behaviour that read timeout was meant to have.
+    restores the behaviour that read timeout was meant to have. That includes a stream queued behind other
+    generations for more than 300 s with only pings: it is now cut, and the peer gets `BackendDown` and fails over.
+  - A partial completion is never delivered as a normal reply. When the proxy cuts a stream, or the upstream fails
+    mid-stream, it now ends the response without the chunked terminator and closes the connection (it used to end it
+    cleanly, so a peer read the partial text as a success). A peer also refuses a stream that ends with neither `[DONE]`
+    nor a `finish_reason` as truncated (`BackendDown`, logged as `stream_truncated`), which covers older leaders and
+    network cuts; a `finish_reason` without `[DONE]` (older native `llama-server` builds) is still a complete reply.
   - A peer sends no readiness completion while requests are in flight: the new probe outcome `busy` keeps the
     leader's lane, as long as the server made progress within the last 120 s. With no progress for longer the leader
     is treated as wedged (`inference_broken`, the lane is dropped). With nothing in flight a readiness timeout still
