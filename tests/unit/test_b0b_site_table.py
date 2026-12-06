@@ -624,8 +624,9 @@ _BYPASS_TOOL = (
 
 def test_g7_deletion_probe_a_bypassing_tool_outside_simulation_turns_it_red() -> None:
     """The note's probe: a tool defined OUTSIDE ``simulation/`` that builds its own model, registered in a sim
-    registry. The registration is in ``simulation/`` (caught by the import scan) and the class anywhere in src
-    (caught here); each half alone is red."""
+    registry. The src-wide construction scan is what catches the outside tool: registering it needs no bypass name in
+    ``simulation/``, so the import scan alone would miss it. (A ``simulation/`` module that does import a bypass is
+    red in the import scan too, the second assert.)"""
     assert "tools/scene_writer.py::SceneWriterTool.execute" in bypass_construction_sites(
         {"tools/scene_writer.py": _BYPASS_TOOL}
     )

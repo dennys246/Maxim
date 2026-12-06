@@ -116,7 +116,10 @@ What the passes established, so B0b does not relearn it:
 restate it, pinned by a parity corpus (`tests/unit/test_baseline_floors_b0b.py`). The serials come from the routers
 `SimTail` holds, not the workers. The three `local_file` holes are closed: the in-process llama file is hashed from
 its LOAD (`call_accounting.record_load_digest`), an owned-server entry joins only when its served id is the spawner's
-file, and a digest started after spawn stamps `local_file_late`. `GenerateScenarioTool` / `generate_scenario` take a
+file, and a digest started after spawn stamps `local_file_late`. One deviation from B0 as it shipped: a llama file
+is digested only at a load after the process's first sim start (B0's "a process that never runs a sim never hashes
+its model"), so a llama load before that first sim now joins as `local_file_unhashed` and loses B0 validity, where
+a report-time hash used to give `local_file`. `GenerateScenarioTool` / `generate_scenario` take a
 router and a required `role=` (G7), and the sim's router wiring is pinned by a closed site table
 (`tests/unit/test_b0b_site_table.py`, G8). The consumer that requires `established` (`requires_aut_attribution`) is
 PR 1b; OB4's leader report is PR 2.

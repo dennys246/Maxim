@@ -1091,3 +1091,66 @@ def test_every_join_logs_how_long_the_tail_waited(caplog: pytest.LogCaptureFixtu
     m = re.fullmatch(r"join_wait what=aut seconds=(\d+\.\d{3}) alive=False adopted=False cut_by=none", lines[0])
     assert m is not None, lines[0]
     assert 0.2 <= float(m.group(1)) < 5.0
+
+
+# ── B0b: the provenance's finish reason is the report's, at every tail ──────
+
+
+def test_b0b_an_interrupted_tail_keys_the_aut_verdict_on_cancel_not_the_narrators_status(run: Any) -> None:
+    """A Ctrl+C in a join slice after the narrator finished ``max_turns``: the report says ``cancel`` (D22), so the
+    AUT-model verdict must too; it once got ``max_turns`` (citable), which could stamp ``established`` on an abort."""
+    from maxim.simulation.serving_provenance import aut_attribution
+
+    def _interrupt(i: int) -> None:
+        if i == 2:
+            raise KeyboardInterrupt
+
+    tail = run.make(aut_thread=_FakeThread(life=5.0, on_join=_interrupt), finish_context={"status": "max_turns"})
+    with pytest.raises(KeyboardInterrupt):
+        run.end_run(tail)
+    [prov] = [k for name, k in run.events if name == "provenance"]
+    assert prov["finish_reason"] == "cancel" and _finish_reasons(run.events) == ["cancel"]
+    assert "not_citable_finish" in aut_attribution({}, finish_reason=prov["finish_reason"], worker_router_match=True)[1]
+
+
+def test_b0b_a_normal_tail_hands_the_provenance_the_reports_finish_reason(run: Any) -> None:
+    tail = run.make(aut_thread=_FakeThread(life=0.0), finish_context={"status": "max_turns"})
+    run.end_run(tail)
+    [prov] = [k for name, k in run.events if name == "provenance"]
+    assert prov["finish_reason"] == "max_turns" and _finish_reasons(run.events) == ["max_turns"]
+
+
+def test_b0b_every_tail_resolves_its_finish_reason_through_one_helper() -> None:
+    """Static pin over sim_teardown: every function that hands ``_sim_provenance`` a finish reason, and the one that
+    hands ``build_report`` one, binds it from ``_tail_finish_reason(tail)`` (which passes both join flags), and
+    nothing outside that helper calls ``_resolve_finish_reason``."""
+    import ast
+    import inspect
+
+    import maxim.simulation.sim_teardown as teardown
+
+    tree = ast.parse(inspect.getsource(teardown))
+    fns = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    resolvers = [
+        f.name
+        for f in fns
+        for c in ast.walk(f)
+        if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "_resolve_finish_reason"
+    ]
+    assert resolvers == ["_tail_finish_reason"]
+    users = [
+        f
+        for f in fns
+        if any(
+            isinstance(c, ast.Call) and getattr(c.func, "id", None) in ("_sim_provenance", "build_report")
+            for c in ast.walk(f)
+        )
+    ]
+    assert {f.name for f in users} >= {"save_run_report", "_end_stopped_run", "_end_late_stopped_run"}
+    for f in users:
+        binds = [
+            ast.unparse(a.value)
+            for a in ast.walk(f)
+            if isinstance(a, ast.Assign) and [ast.unparse(t) for t in a.targets] == ["finish_reason"]
+        ]
+        assert binds == ["_tail_finish_reason(tail)"], (f.name, binds)

@@ -223,6 +223,19 @@ def _sim_provenance(tail: SimTail, finish_reason: str, deadline: Deadline | None
     )
 
 
+def _tail_finish_reason(tail: SimTail) -> str:
+    """How the tail's run ended: ONE resolution for every place that needs it (the report's ``finish_reason``, and the
+    finish reason the AUT-model verdict is keyed on, B0b AT5), so a join interrupt or the join ceiling can never give
+    the provenance a citable reason while the report says ``cancel`` (B0b review, cross-confirmed)."""
+    return _resolve_finish_reason(
+        tail.orch_error,
+        tail.bridge.finish_context or None,
+        tail.operator_stop,
+        join_ceiling_hit=tail.join_ceiling_hit,
+        join_interrupted=tail.join_interrupted,
+    )
+
+
 def _resolve_finish_reason(
     orch_error: Any,
     finish_context: dict | None,
@@ -892,8 +905,6 @@ def save_run_report(
     _adopted = tail.adopted
     aut_nac = tail.aut_nac
     start_time = tail.start_time
-    orch_error = tail.orch_error
-    operator_stop = tail.operator_stop
     goal = tail.goal
     mode = tail.mode
     aut_hippocampus = tail.aut_hippocampus
@@ -914,13 +925,7 @@ def save_run_report(
 
     duration = time.time() - start_time
     llm_finish = bridge.finish_context if bridge.finish_context else None
-    finish_reason = _resolve_finish_reason(
-        orch_error,
-        llm_finish,
-        operator_stop,
-        join_ceiling_hit=tail.join_ceiling_hit,
-        join_interrupted=tail.join_interrupted,
-    )
+    finish_reason = _tail_finish_reason(tail)
 
     if llm_finish:
         logger.info(
@@ -1184,7 +1189,7 @@ def _end_late_stopped_run(tail: SimTail, bound: Deadline) -> tuple[Any, str, flo
     with provenance bounded by ``bound``. It runs even when the bound is spent: no early report exists, as in
     :func:`_end_stopped_run` when its early save failed. No roundup, no second ``_signal_shutdown`` and no second walk
     of the waits (a second orchestrator ``shutdown()`` would redo its saves)."""
-    finish_reason = _resolve_finish_reason(tail.orch_error, tail.bridge.finish_context or None, tail.operator_stop)
+    finish_reason = _tail_finish_reason(tail)
     provenance = _sim_provenance(tail, finish_reason, deadline=bound)
     stage = "late" if tail.stop is not None else "interrupted"
     saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage})
@@ -1207,7 +1212,7 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
     time); a failed late save keeps the early report; only both failing raises, after the release."""
     bound = stop.deadline.share(_SIM_TAIL_SHARE)
     _signal_shutdown(tail)
-    finish_reason = _resolve_finish_reason(tail.orch_error, tail.bridge.finish_context or None, tail.operator_stop)
+    finish_reason = _tail_finish_reason(tail)
     provenance = _sim_provenance(tail, finish_reason, deadline=bound)
     started = time.monotonic()
     saved: tuple[Any, str, float, str] | None = None

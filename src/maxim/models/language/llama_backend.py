@@ -57,7 +57,7 @@ class _LlamaCppBackend:
         from maxim.models.language import call_accounting
 
         self._load_serial = call_accounting.new_load_serial()  # this instance's load-digest key (B0b)
-        weakref.finalize(self, call_accounting.drop_load_digests, self._load_serial)
+        weakref.finalize(self, call_accounting.mark_load_dead, self._load_serial)
 
     def _fetch_missing_model(self, model_path: str) -> bool:
         """Put the profile's GGUF on disk through the consent gate, or refuse (#1343).

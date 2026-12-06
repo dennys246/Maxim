@@ -118,6 +118,9 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "shut_down_run"),
     ("sim_teardown.py", "release_run_resources"),
     ("sim_teardown.py", "save_run_report"),
+    # B0b review fold: the ONE finish-reason resolution for the report and the AUT-model verdict (both join flags),
+    # called by save_run_report and both stopped tails; the finish-reason pins follow it here.
+    ("sim_teardown.py", "_tail_finish_reason"),
     ("sim_teardown.py", "run_roundup"),
     ("sim_teardown.py", "end_run"),
     ("sim_teardown.py", "build_simulation_result"),

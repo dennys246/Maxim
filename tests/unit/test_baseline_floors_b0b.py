@@ -640,19 +640,26 @@ def test_every_load_is_kept_and_a_collected_backend_drops_its_digests(tmp_path) 
     CA.record_load_digest("/reloaded.gguf", serial, second)  # the same instance reloads: both kept, they disagree
     assert CA.load_digests("/reloaded.gguf") == [first, second]
     assert SP._llama_identity("/reloaded.gguf", None)["identity_source"] == "local_file_unhashed"
-    CA.drop_load_digests(serial)
+    CA.mark_load_dead(serial)
+    assert CA.load_digests("/reloaded.gguf") == [first, second]  # still readable until the next sim starts
+    CA.prune_dead_load_digests()
     assert CA.load_digests("/reloaded.gguf") == []
 
 
-def test_a_collected_llama_backend_finalizer_drops_its_digests(tmp_path) -> None:
+def test_a_collected_llama_backend_keeps_its_digests_until_the_next_sim_starts(tmp_path) -> None:
+    """A router (and its backend) collected mid-window must not take a digest its report reads (B0b review NIT): the
+    finalizer only marks the backend dead, and the next sim's start capture prunes it."""
     import gc
 
     from maxim.models.language.llama_backend import _LlamaCppBackend
 
     backend = _LlamaCppBackend(SimpleNamespace(model_path="/gc.gguf"))
-    CA.record_load_digest("/gc.gguf", backend._load_serial, SimpleNamespace(result=lambda _t: "c" * 64))
+    digest = SimpleNamespace(result=lambda _t: "c" * 64)
+    CA.record_load_digest("/gc.gguf", backend._load_serial, digest)
     del backend
     gc.collect()
+    assert CA.load_digests("/gc.gguf") == [digest]  # mid-window: still there
+    SP.release_serving_start(SP.capture_serving_start())  # the next sim starts
     assert CA.load_digests("/gc.gguf") == []
 
 

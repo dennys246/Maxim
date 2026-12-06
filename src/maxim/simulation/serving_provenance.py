@@ -117,6 +117,7 @@ def capture_serving_start(*, scenario_objects: Iterable[Any] = ()) -> int:
     from maxim.runtime import llm_server
 
     token = _register_sim()
+    call_accounting.prune_dead_load_digests()  # between sims only: a backend collected mid-window keeps its digest
     mark = scenario_inputs.mark()
     content = []
     for obj in scenario_objects:
