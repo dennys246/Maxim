@@ -346,6 +346,13 @@ class DeviceUnpinned(DeviceSelectionRefused):
     )
 
 
+class DeviceNameClaimed(DeviceSelectionRefused):
+    """An explicit device name is also a mesh node's name (``~/.config/maxim/mesh.yml``): one namespace, so the name
+    is refused rather than meaning a robot here and a machine there (#1806 §1)."""
+
+    fix_hint = "Rename the robots.yaml entry (`maxim device rename <old> <new>`) or the mesh node, so the names differ."
+
+
 class DeviceAddressless(DeviceSelectionRefused):
     """An unpinned Reachy entry chosen by a non-legacy surface has no address (no ``host:``, ``hostname:`` or
     ``config.robot_name``): it would be dialled at a guessed ``<name>.local`` that could be another robot.
@@ -736,6 +743,13 @@ class RobotsConfigError(ConfigurationError):
     fix_hint = "Fix robots.yaml (or move it aside), then run `maxim doctor` to check it."
 
 
+class DeviceNameRefused(RobotsConfigError):
+    """A name ``maxim device rename``/``add`` would write is not a valid device name (``[a-z0-9][a-z0-9_-]{0,62}``,
+    lowercase), is already an entry, or is a mesh node's name (#1806 §1, PR 2-i). Nothing is written."""
+
+    fix_hint = "Pick a lowercase name of letters, digits, '-' and '_' (at most 63) that no entry or mesh node uses."
+
+
 class CampaignUnloadable(MaximError, ValueError):
     """Research mode's explicit campaign cannot be run as scripted turns: it is missing, malformed, or holds a
     percept that is not a ``cli_input`` line (#1621). Raised by ``research_orchestrator._load_campaign_turns`` before
@@ -1011,6 +1025,8 @@ __all__ = [
     "DeviceNotFound",
     "DeviceUnpinned",
     "DeviceAddressless",
+    "DeviceNameClaimed",
+    "DeviceNameRefused",
     "DeviceIdentityError",
     "DeviceIdentityMismatch",
     "DeviceIdentityUnreported",

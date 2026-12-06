@@ -112,7 +112,7 @@ maxim --mode agentic --language-model mistral-7b
 
 ## Running Diagnostics
 
-`maxim device list` shows the robots.yaml entries and which ones are pinned. `maxim device check [<name>]` diagnoses one entry, or all of them, with the same rows as `maxim doctor` (name resolution, TCP :8000, daemon status, identity, era, state, proxy; a pinned robot is also tried at its last verified address) without moving the robot. A `tunnel:` or `localhost_only` entry is reported as checked at connect. Both are experimental ([cli-reference.md](cli-reference.md)).
+`maxim device list` shows the robots.yaml entries and which ones are pinned. `maxim device check [<name>]` diagnoses one entry, or all of them, with the same rows as `maxim doctor` (name resolution, TCP :8000, daemon status, identity, era, state, proxy; a pinned robot is also tried at its last verified address) without moving the robot. A `tunnel:` or `localhost_only` entry is reported as checked at connect. `maxim connect <name>` makes an entry the primary robot after checking it over REST, and `maxim device rename`/`forget` edit the registry. All of these are experimental ([cli-reference.md](cli-reference.md)).
 
 ```bash
 # Built-in diagnostic tool

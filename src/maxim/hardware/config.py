@@ -10,10 +10,10 @@ import logging
 import math
 import os
 import re
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 # fallback (#1806 owner decision D11): a file planted in the working
 # directory must never pick the robot a run connects to.
 ROBOTS_YAML_NAME = "robots.yaml"
+ROBOTS_YAML_BAK = "robots.yaml.bak"  # the one-time copy of a hand-written file, before its first rewrite (§7, D5)
+_WRITE_LOCK_TIMEOUT_S = 5.0
+_T = TypeVar("_T")
 
 DEFAULT_ROBOT_NAME = "reachy_mini"
 
@@ -531,6 +534,102 @@ def find_config_file(search_paths: list[str] | None = None) -> Path | None:
     return None
 
 
+def write_robots_config(edit: Callable[[dict[str, Any]], _T]) -> _T:
+    """THE robots.yaml writer (#1806 PR 2-i, approach note §7): apply ``edit`` to the raw mapping under a lock.
+
+    Always ``<data_home>/robots.yaml``. Under a ``FileLock`` beside it: the file is read as a raw mapping (not through
+    the lossy dataclasses, so every key the dataclasses do not model survives) and must load as a valid registry,
+    which also refuses a file written by a newer Maxim; ``edit`` mutates that mapping and returns a value for the
+    caller; the result must load as a valid registry too, so the writer never leaves a file that no run can read.
+    The output carries root ``_format_version: "1.0"`` and an explicit ``hardware_id:`` on every entry (``unpinned``
+    when it has none: a writer-managed file requires the key, §4.1). Before the FIRST rewrite of a hand-written file
+    (no ``_format_version``), its bytes are copied once to ``robots.yaml.bak`` (D5); comments do not survive a
+    rewrite, and the backup is where they are kept. Written through ``atomic_write_text``, keeping the file's mode.
+
+    The only callers are ``maxim/devices/_write.py`` (the operator verbs, D10) and the writer's own tests, enforced
+    by the "robots.yaml writer callers" step in ``.github/workflows/test.yml``. Raises
+    :class:`~maxim.exceptions.RobotsConfigError` (a broken or newer file, an edit that would break it, a relative data
+    home, a lock held past its timeout) and whatever ``edit`` raises; nothing is written then.
+    """
+    import copy
+
+    from filelock import FileLock, Timeout
+
+    from maxim.utils.atomic_io import atomic_write_text
+
+    target = robots_yaml_data_home() / ROBOTS_YAML_NAME
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with FileLock(str(target) + ".lock", timeout=_WRITE_LOCK_TIMEOUT_S):
+            original = target.read_text(encoding="utf-8") if target.exists() else None
+            data = _load_raw(original, target)
+            RobotsConfig.from_dict(data)  # a broken or newer file is refused before any edit
+            managed = "_format_version" in data
+            edited = copy.deepcopy(data)
+            result = edit(edited)
+            _normalise_for_write(edited)
+            try:
+                RobotsConfig.from_dict(edited)
+            except RobotsConfigError as e:
+                raise RobotsConfigError(f"refusing to write robots.yaml: the edit would leave it invalid ({e})") from e
+            if original is not None and not managed:
+                _back_up_once(original)
+            atomic_write_text(str(target), _dump(edited), preserve_mode=True)
+    except Timeout as e:
+        raise RobotsConfigError(f"robots.yaml is locked by another writer ({target}.lock); try again") from e
+    except OSError as e:
+        raise RobotsConfigError(f"cannot write {target}: {e}") from e
+    logger.info("robots.yaml written: %s", target)
+    return result
+
+
+def _load_raw(text: str | None, target: Path) -> dict[str, Any]:
+    """The file's raw mapping (``{}`` for a missing or empty file); a parse error is a ``RobotsConfigError``."""
+    if text is None:
+        return {}
+    try:
+        data = yaml.load(text, Loader=_NoDuplicateKeysLoader)  # noqa: S506 - a SafeLoader subclass
+    except (yaml.YAMLError, ValueError) as e:
+        raise RobotsConfigError(f"cannot read robot config {target}: {e}") from e
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise RobotsConfigError(f"{target}: robots.yaml must be a mapping with a 'robots:' key")
+    return data
+
+
+def _normalise_for_write(data: dict[str, Any]) -> None:
+    """Root ``_format_version`` and an explicit ``hardware_id:`` on every entry, in place (§4.1, §7)."""
+    robots = data.get("robots")
+    if robots is None:
+        robots = data["robots"] = {}
+    if isinstance(robots, dict):
+        for entry in robots.values():
+            if isinstance(entry, dict) and "hardware_id" not in entry:
+                entry["hardware_id"] = UNPINNED_LITERAL
+    data.pop("_format_version", None)
+    data["_format_version"] = ROBOTS_FORMAT_VERSION
+
+
+def _back_up_once(original: str) -> None:
+    """Copy a hand-written file's bytes to ``robots.yaml.bak`` once; an existing backup is never overwritten."""
+    from maxim.utils.atomic_io import atomic_write_text
+
+    backup = robots_yaml_data_home() / ROBOTS_YAML_BAK  # beside target; spelled so the D20 guard sees it
+    if backup.exists():
+        return
+    atomic_write_text(str(backup), original, initial_mode=0o600)
+    logger.warning("robots.yaml was hand-written: kept a copy, comments included, at %s", backup)
+
+
+def _dump(data: dict[str, Any]) -> str:
+    header = (
+        "# Maxim robot registry, written by `maxim device ...` / `maxim connect` (#1806).\n"
+        "# Hand edits are kept, but comments are not: the first rewrite saved the original as robots.yaml.bak.\n"
+    )
+    return header + yaml.safe_dump(data, sort_keys=False, default_flow_style=False, allow_unicode=True)
+
+
 def resolve_robot_entry(
     robots_config: RobotsConfig,
     robot_id: str | None,
@@ -719,10 +818,35 @@ def select_robot(robots_config: RobotsConfig, request: RobotRequest) -> RobotSel
     return _select_legacy(robots_config, request)
 
 
+def mesh_name_claim(name: str) -> str | None:
+    """The mesh node name (``~/.config/maxim/mesh.yml``) that claims ``name``, compared casefolded, else ``None``.
+
+    One name namespace (#1806 §1): a device name may not also be a node's. No mesh.yml (a solo box) claims nothing;
+    a malformed or unreadable one is a WARNING and claims nothing, so a broken mesh file never blocks a robot.
+    """
+    from maxim.exceptions import ConfigDirUnreadable
+    from maxim.peer.mesh_config import MeshConfigError, read_mesh_config
+
+    try:
+        mesh = read_mesh_config()
+    except (MeshConfigError, ConfigDirUnreadable, OSError) as e:
+        logger.warning("mesh.yml could not be read (%s); not checking %r against mesh node names", e, name)
+        return None
+    if mesh is None:
+        return None
+    folded = name.casefold()
+    return next((node.name for node in mesh.nodes if node.name.casefold() == folded), None)
+
+
 def _select_explicit(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:
-    from maxim.exceptions import DeviceAddressless, DeviceNotFound, DeviceUnpinned
+    from maxim.exceptions import DeviceAddressless, DeviceNameClaimed, DeviceNotFound, DeviceUnpinned
 
     name, source = str(request.device), request.device_source
+    claimed = mesh_name_claim(name)
+    if claimed is not None:
+        raise DeviceNameClaimed(
+            f"{source} {name!r} is also the mesh node {claimed!r}; one name cannot mean a robot and a machine"
+        )
     entry = robots_config.get(name)
     if entry is None:
         known = ", ".join(sorted(r.robot_id for r in robots_config.robots)) or "none"

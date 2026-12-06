@@ -107,9 +107,12 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 |---|---|
 | `maxim device list [--json]` | Every robots.yaml entry: name, type, identity pin (or `UNPINNED`), address, link (`network`, `localhost_only`, `tunnel`). `*` marks the primary. |
 | `maxim device show <name> [--json]` | One entry, matched by its exact name (no primary fallback). |
+| `maxim device rename <old> <new>` | Rename an entry. A new name is lowercase letters, digits, `-` and `_` (at most 63), starting with a letter or digit, and may not be another entry's or a mesh node's name. The `primary:` marker moves with the entry. |
+| `maxim device forget <name>` | Remove an entry, and its cached address unless another entry pins the same robot. Removing the primary leaves no primary; nothing is chosen for you. |
+| `maxim connect <name> [--unpinned]` | Verify the entry over REST (the daemon reports its `hardware_id`, simulation off, a clean address, no proxy in the way) and make it the only primary. Opens no robot session and moves nothing (the next run refreshes the cached address). An unpinned entry needs `--unpinned`. Not `maxim peer connect`. |
 | `maxim device check [<name>] [--json]` | Layered REST/TCP diagnosis, the same rows as `maxim doctor`'s robot section (a pinned robot is also tried at its last verified address, as a connect does). Never moves the robot and never opens an SSH tunnel. Exit 1 when a row fails, 0 otherwise. |
 
-An unknown name or a broken robots.yaml exits 2. Output is plain text: daemon-reported strings are sanitised when they are read (§6), and no Rich markup is rendered. These commands manage robots (devices). They are not `maxim peer connect`, which manages leader and peer nodes. The library behind them is `maxim.devices` ([stable_api.md](stable_api.md)).
+An unknown or refused name, a refused `connect` or a broken robots.yaml exits 2. The first write to a hand-written robots.yaml saves the original, comments included, as `robots.yaml.bak`. A device name may not also be a mesh node's name: `--device`, `$MAXIM_DEVICE` and `maxim.devices` refuse such an entry until one of them is renamed. Output is plain text: daemon-reported strings are sanitised when they are read (§6), and no Rich markup is rendered. These commands manage robots (devices). They are not `maxim peer connect`, which manages leader and peer nodes. The library behind them is `maxim.devices` ([stable_api.md](stable_api.md)).
 
 ## Agentic Mode
 

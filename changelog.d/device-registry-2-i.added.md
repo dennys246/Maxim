@@ -1,0 +1,6 @@
+- **`maxim connect <name>` and `maxim device rename | forget`** (experimental, #1806 PR 2-i), with `maxim.devices.use`, `rename`, `forget` and `validate_name`.
+  - `connect` checks the entry over REST, as `resolve` does, and makes it the only primary robot. It opens no robot session and does not write the cached address (owner D25).
+  - `rename` keeps the entry's position and its `primary:` marker.
+  - `forget` on the primary entry leaves no primary, and it drops the identity's cached address unless another entry still pins the robot.
+- **robots.yaml has a writer**, `hardware/config.py::write_robots_config`. It edits the raw mapping under a lock and refuses a broken or newer file, or any edit that would leave one. It writes root `_format_version` and an explicit `hardware_id:` on every entry, and saves a hand-written file once as `robots.yaml.bak` before its first rewrite, because comments do not survive a rewrite. A CI step keeps `maxim/devices/_write.py` its only caller.
+- **One name namespace:** a device name that is also a mesh node's name is refused when an entry is renamed, and when it is selected by `--device`, `$MAXIM_DEVICE` or a `maxim.devices` verb (#1806 §1). A malformed mesh.yml only warns.

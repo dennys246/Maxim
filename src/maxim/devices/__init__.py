@@ -14,7 +14,13 @@ Read verbs, which change nothing:
 The session verb :func:`open_controller` opens a live controller through ``RobotRegistry`` and the entry's pin; it
 has daemon side effects.
 
-The write verbs (``add``, ``rename``, ``forget``, ``repin``, ``use``) arrive in PR 2. The architecture audit keeps
+Write verbs (PR 2-i), each one call to the only robots.yaml writer (``hardware/config.py::write_robots_config``):
+
+- :func:`rename` / :func:`forget`: an entry's name, or the entry; ``forget`` on the primary clears the marker.
+- :func:`use`: what ``maxim connect`` does, ``resolve`` then make the entry the only primary (REST-verified; no
+  cache write, owner D25).
+
+``add`` and ``repin`` arrive in PR 2-ii. The architecture audit keeps
 this package out of the agent-reachable layers and keeps the CLI and console out of it (``utils/audit.py``
 ``LAYER_RULES``; ``tests/unit/test_1806_devices_import_closure.py``).
 """
@@ -22,5 +28,6 @@ this package out of the agent-reachable layers and keeps the CLI and console out
 from __future__ import annotations
 
 from maxim.devices._read import check, entries, get, open_controller, resolve
+from maxim.devices._write import forget, rename, use, validate_name
 
-__all__ = ["check", "entries", "get", "open_controller", "resolve"]
+__all__ = ["check", "entries", "forget", "get", "open_controller", "rename", "resolve", "use", "validate_name"]
