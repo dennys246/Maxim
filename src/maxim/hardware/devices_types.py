@@ -86,8 +86,8 @@ class DevicePin:
 DevicePin.UNPINNED = DevicePin()
 
 
-def _check_extra(owner: object, extra: Mapping[str, Any]) -> None:
-    clash = set(extra) & {f.name for f in fields(owner)}  # type: ignore[arg-type]
+def _check_extra(owner: Any, extra: Mapping[str, Any]) -> None:
+    clash = set(extra) & {f.name for f in fields(owner)}
     if clash:
         raise ValueError(f"{type(owner).__name__}.extra keys collide with declared fields: {sorted(clash)}")
 
