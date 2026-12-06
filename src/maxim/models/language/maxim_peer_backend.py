@@ -67,7 +67,7 @@ import socket
 import ssl
 import time
 from collections.abc import Callable
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 from maxim.utils.logging import log_swallowed_exception
 from maxim.models.language.cancellation import is_shutdown_requested
@@ -82,7 +82,9 @@ from maxim.models.language.types import (
     BackendModelMissing,
     BackendOverloaded,
     BackendTimeout,
+    BUSY_MAX_PROGRESS_IDLE_S,
     LLMResponse,
+    MODELS_UNREAD_TYPE,
 )
 from maxim.utils import http as _http
 from maxim.utils.net import base_url_address_policy
@@ -281,6 +283,11 @@ def _probe_once(url: str, api_key: str | None, timeout_s: float, *, strict: bool
         return ProbeResult(url, "auth_rejected", f"HTTP {e.status}", round(latency_ms, 1))
     except _http.HTTPServerError as e:
         latency_ms = (time.monotonic() - start) * 1000
+        body = _json_body(e.response)
+        if e.status == 503 and isinstance(body, dict) and body.get("type") == MODELS_UNREAD_TYPE:
+            # #1609: the leader proxy is up and its LLM server answers, but its model list was never read (the
+            # generation lock is held): not a server error.
+            return ProbeResult(url, "loading", "leader proxy has not read its model list yet", round(latency_ms, 1))
         return ProbeResult(url, "http_5xx", f"HTTP {e.status}", round(latency_ms, 1))
     except _http.HTTPClientError as e:
         latency_ms = (time.monotonic() - start) * 1000
@@ -345,11 +352,23 @@ def _probe_stage2_readiness(
     except _http.HTTPRateLimited as e:
         latency_ms = (time.monotonic() - start) * 1000
         return ProbeResult(url, "other", f"stage2 HTTP {e.status} (rate limited)", round(latency_ms, 1))
-    except (_http.HTTPServerError, _http.HTTPClientError, _http.HTTPTimeout) as e:
+    except (_http.HTTPServerError, _http.HTTPClientError) as e:
         latency_ms = (time.monotonic() - start) * 1000
         return ProbeResult(
             url, "inference_broken", f"stage2: {type(e).__name__} {getattr(e, 'status', '')}", round(latency_ms, 1)
         )
+    except _http.HTTPTimeout:
+        # Not a 4xx/5xx: the leader said nothing (#1609). ``health_check`` sends stage 2 only when the leader proxy
+        # reported nothing in flight (or gave no evidence: an older leader, or a bare llama-cpp-server), so the 1-token
+        # completion had no queue to wait in. A timeout then means a wedged leader, and it is still dropped
+        # (``inference_broken``, owner decision 3). With requests in flight stage 2 is never sent (``busy``).
+        log_structured(
+            logger,
+            logging.INFO,
+            event="probe_stage2_timeout",
+            data={"endpoint": url, "timeout_s": timeout_s},
+        )
+        return ProbeResult(url, "inference_broken", f"stage2: no answer within {timeout_s}s, nothing in flight", None)
     except _http.HTTPConnectionError as e:
         return ProbeResult(url, "inference_broken", f"stage2: {e.fix_hint or str(e)}", None)
     except _http.HTTPError as e:
@@ -367,6 +386,96 @@ def _probe_stage2_readiness(
     if resp.status == 200:
         return ProbeResult(url, "ok", "stage2 HTTP 200", round(latency_ms, 1))
     return ProbeResult(url, "inference_broken", f"stage2 HTTP {resp.status}", round(latency_ms, 1))
+
+
+class _PingEvidence(NamedTuple):
+    """What a leader proxy's ``/v1/debug/ping`` said, for the readiness gate (#1609). ``None`` = not reported."""
+
+    llm_ready: bool | None
+    in_flight: int | None
+    in_flight_idle_s: float | None = None
+
+
+_NO_PING_EVIDENCE = _PingEvidence(None, None, None)
+
+# #1609 (fold): the ping is served by the proxy itself, so it needs no longer than this, whatever the caller's
+# stage-1 second-attempt budget.
+_PING_TIMEOUT_S = 3.0
+
+
+def _probe_leader_ping(url: str, api_key: str | None, timeout_s: float, *, strict: bool = False) -> _PingEvidence:
+    """Read the leader proxy's ``/v1/debug/ping`` (#1609): its ``llm_ready`` and ``in_flight`` (the proxy's
+    ``_ProxyHandler.upstream_in_flight``), each only when well formed and only from a reply that names itself
+    ``LeaderProxy``.
+
+    Served by the proxy itself (keyed, like every proxy route; its upstream check is keyless), so it never queues
+    behind a generation. Best effort: an older leader, a bare llama-cpp-server (404), a timeout or a malformed body is
+    "no evidence", and the caller falls back to sending stage 2 as before.
+    """
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        resp = _http.fetch_url(
+            _leader_root(url) + "/v1/debug/ping",
+            method="GET",
+            headers=headers,
+            address_policy=base_url_address_policy(url, allow_local=True),  # #921: it carries the key
+            strict=strict,  # #1782
+            timeout=_http.TimeoutPolicy(connect_s=min(timeout_s, 2.0), read_s=timeout_s, pool_s=timeout_s + 1.0),
+        )
+        body = json.loads(resp.content or b"{}")
+    except Exception as e:  # noqa: BLE001 — no evidence is the documented fallback, never a probe failure
+        log_swallowed_exception(e, site="peer_backend.leader_ping", logger=logger, level=logging.DEBUG)
+        return _NO_PING_EVIDENCE
+    if not isinstance(body, dict) or body.get("service") != "LeaderProxy":
+        return _NO_PING_EVIDENCE
+    ready = body.get("llm_ready")
+    in_flight = body.get("in_flight")
+    idle = body.get("in_flight_idle_s")
+    return _PingEvidence(
+        ready if isinstance(ready, bool) else None,
+        in_flight if type(in_flight) is int and in_flight >= 0 else None,
+        float(idle) if type(idle) in (int, float) and idle >= 0 else None,
+    )
+
+
+def _probe_readiness(url: str, api_key: str | None, model_name: str, *, strict: bool = False):
+    """Stage 2 behind the leader proxy's ping (#1609, owner decision 3, design-review conditions 2 and 5, and the
+    wedge rule of 2026-12-05).
+
+    - ``llm_ready`` false: ``loading``, never ``ok``; no completion is sent.
+    - requests in flight at the proxy, its upstream progressing within ``BUSY_MAX_PROGRESS_IDLE_S``: ``busy``, and
+      NO stage-2 completion is sent. With ``--interrupt_requests False`` it would only queue behind them, and if it
+      timed out here it would still wait upstream, holding one of the proxy's concurrency slots ahead of real work.
+    - requests in flight but no upstream progress for longer: ``inference_broken``, still without a completion. An
+      earlier probe abandoned on a wedged upstream holds the count, so the count alone would read ``busy`` forever.
+    - otherwise (0 in flight, or no evidence: an older leader reports no ``in_flight_idle_s``, a bare
+      llama-cpp-server no ping at all): the 1-token completion, as before; a timeout there stays
+      ``inference_broken``, so a wedged leader is still dropped.
+    """
+    from maxim.runtime.llm_server import ProbeResult
+
+    ping = _probe_leader_ping(url, api_key, _PING_TIMEOUT_S, strict=strict)
+    if ping.llm_ready is False:
+        return ProbeResult(url, "loading", "leader proxy reports its LLM server is not ready (llm_ready=false)", None)
+    if ping.in_flight and ping.in_flight_idle_s is not None:
+        if ping.in_flight_idle_s <= BUSY_MAX_PROGRESS_IDLE_S:
+            return ProbeResult(
+                url,
+                "busy",
+                f"leader proxy reports {ping.in_flight} request(s) in flight, progress {ping.in_flight_idle_s:.0f}s "
+                "ago; readiness probe not sent",
+                None,
+            )
+        return ProbeResult(
+            url,
+            "inference_broken",
+            f"leader proxy reports {ping.in_flight} request(s) in flight with no progress for "
+            f"{ping.in_flight_idle_s:.0f}s (wedged); readiness probe not sent",
+            None,
+        )
+    return _probe_stage2_readiness(url, api_key, model_name, strict=strict)
 
 
 def _backend_trace_enabled() -> bool:
@@ -662,7 +771,10 @@ class _MaximPeerBackend:
         Stage 2 (readiness): a 1-token ``POST /v1/chat/completions`` to
         confirm the model is actually loaded and the chat endpoint is
         wired. Opt-out via ``enable_stage2=False`` for callers that only
-        need liveness.
+        need liveness. It is gated on the leader proxy's ``/v1/debug/ping``
+        (#1609, :func:`_probe_readiness`): ``loading`` when it reports its
+        LLM not ready, ``busy`` (no completion sent) when it reports
+        requests in flight.
 
         **Canonical probe entry point** for all Maxim peer URLs. Probe
         primitives (``_probe_once``, ``_probe_stage2_readiness``) live in
@@ -713,7 +825,8 @@ class _MaximPeerBackend:
         stage1_ms = round((time.monotonic() - stage1_start) * 1000, 1)
 
         if enable_stage2 and result.outcome == "ok":
-            stage2 = _probe_stage2_readiness(base_url, api_key, model_name, strict=strict)
+            # #1609: gated on the leader proxy's ping, so stage 2 is never sent into a queue (``busy``)
+            stage2 = _probe_readiness(base_url, api_key, model_name, strict=strict)
             log_structured(
                 logger,
                 logging.INFO,

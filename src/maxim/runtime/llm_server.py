@@ -210,6 +210,10 @@ ProbeOutcome = Literal[
     "http_5xx",
     "other",
     "inference_broken",
+    # #1609: stage 2 was not sent because the leader proxy reported requests in flight; the leader keeps its lane.
+    "busy",
+    # #1609: the leader proxy reported its LLM server not ready (``llm_ready`` false); never ``ok``.
+    "loading",
 ]
 
 
@@ -234,8 +238,9 @@ class ProbeResult:
 
     @property
     def is_reachable(self) -> bool:
-        """True iff the leader is alive and listening (auth-gated counts)."""
-        return self.outcome in ("ok", "auth_rejected")
+        """True iff the leader is alive and listening (auth-gated counts, and so does ``busy``, #1609: it answered
+        and is generating). ``loading`` does not: its LLM server is not up."""
+        return self.outcome in ("ok", "auth_rejected", "busy")
 
 
 # ─── Singleton spawn guard (harness-on-leader cascade fix) ───────────────────
@@ -406,8 +411,10 @@ def check_existing_llm_server(
         raise LLMServerKeyRejected(urlsplit(url).port or 8100)
 
     if not result.is_reachable:
-        # connection_refused / timeout / dns_fail / http_5xx / other →
-        # no server we can reuse. Spawn as today.
+        # connection_refused / timeout / dns_fail / http_5xx / other / loading →
+        # no server we can reuse. Spawn as today; ``preflight_spawn`` then decides without killing (a busy keyed
+        # server is waited for). ``busy`` is reachable and goes on to the served-model check below, though with
+        # ``enable_stage2=False`` the probe never returns it (#1609: busy and loading come only from stage 2's gate).
         if logger is not None:
             logger.debug(
                 "Singleton check: no reusable server at %s (probe=%s: %s) — will spawn",
@@ -417,7 +424,7 @@ def check_existing_llm_server(
             )
         return SPAWN_NEW
 
-    # outcome == "ok": listener answered /v1/models without auth rejection.
+    # outcome "ok" (or "busy"): listener answered /v1/models without auth rejection.
     # Verify the served model before reusing.
     served = _read_served_model_id(url, api_key)
     match = _served_model_matches(served, expected_model_path, expected_profile)

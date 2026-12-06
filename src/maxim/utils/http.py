@@ -116,7 +116,24 @@ class HTTPError(Exception):
 
 
 class HTTPTimeout(HTTPError):
-    """Connect or read timeout exceeded the configured TimeoutPolicy."""
+    """Connect or read timeout exceeded the configured TimeoutPolicy.
+
+    ``phase`` (#1609, an additive keyword-only field): ``"connect"`` or ``"read"`` when httpx said which phase's
+    timeout fired, else ``None`` (a write, the pool, the whole-request deadline or a cancel). A read timeout means the
+    server accepted the connection: the leader proxy's keyless readiness probe counts that as up.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        status: int | None = None,
+        fix_hint: str = "",
+        message: str = "",
+        phase: str | None = None,
+    ) -> None:
+        super().__init__(endpoint, status=status, fix_hint=fix_hint, message=message)
+        self.phase = phase
 
 
 class HTTPConnectionError(HTTPError):
@@ -1391,9 +1408,17 @@ def _classify_httpx_error(endpoint: str, exc: BaseException) -> HTTPError:
             fix_hint=_DEADLINE_FIX_HINT,
         )
     if isinstance(exc, httpx.TimeoutException):
+        phase = (
+            "connect"
+            if isinstance(exc, httpx.ConnectTimeout)
+            else "read"
+            if isinstance(exc, httpx.ReadTimeout)
+            else None
+        )
         return HTTPTimeout(
             endpoint,
             fix_hint="Request exceeded TimeoutPolicy — widen timeouts or check network",
+            phase=phase,
         )
     if isinstance(exc, httpx.PoolTimeout):
         _metrics.record_pool_exhausted(endpoint)

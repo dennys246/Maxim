@@ -1352,7 +1352,7 @@ def check_context_window(port: int = 8100) -> CheckResult:
 
         _key = _accepted_server_key(port)[1]  # keyed since #1314; None when no key on this host works
         backend = _MaximPeerBackend.for_url(url, api_key=_key)
-        healthy = backend.health_check(enable_stage2=False)
+        healthy = backend.health_check(enable_stage2=False).is_reachable  # a ProbeResult is always truthy
         if not healthy:
             return CheckResult(
                 name="Context window (n_ctx)",
@@ -3132,6 +3132,19 @@ def check_remote_reachability(url: str | None = None, api_key: str | None = None
             name="Remote leader probe",
             status="ok",
             message=f"{url} responding ({result.latency_ms:.0f} ms)",
+        )
+    if result.outcome in ("busy", "loading"):
+        # #1609: a live leader that answered; the classifier owns the message and the status (warn: readiness
+        # unverified), never this caller.
+        from maxim.peer.probe_classify import classify_probe_outcome
+
+        classification = classify_probe_outcome(result.outcome, result.detail, result.latency_ms, url)
+        return CheckResult(
+            name="Remote leader probe",
+            status=classification.status,
+            message=classification.message,
+            fix=classification.fix,
+            retry_id="remote_probe",
         )
     if result.outcome == "auth_rejected":
         # Key-drift detection (post-config-unification UX fold,

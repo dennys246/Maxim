@@ -513,7 +513,9 @@ python -m llama_cpp.server \
 ```
 
 `--interrupt_requests false` stops any second request, a `/v1/models` health check included, from cutting a
-running stream short (#1609). The server Maxim spawns itself always passes it.
+running stream short (#1609): the second request waits for the first instead. The server Maxim spawns itself always
+passes it. A server started without it (by hand, or left running by an older Maxim) keeps truncating until you
+restart it.
 
 Keep that terminal running. The server exposes an OpenAI-compatible API at
 `http://<host>:8000/v1`.

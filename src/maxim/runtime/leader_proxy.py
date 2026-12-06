@@ -34,6 +34,7 @@ from typing import Literal, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 from maxim.exceptions import LeaderRefusal
+from maxim.models.language.types import MODELS_UNREAD_TYPE
 from maxim.utils.child_env import child_env
 from maxim.utils.logging import ensure_redacting_record_factory
 from maxim.utils.net import redact_urls, url_scrubbed
@@ -890,6 +891,114 @@ class _RequestLog:
 # ─── proxy handler ────────────────────────────────────────────────────────
 
 
+class UpstreamInFlight:
+    """How many requests this LeaderProxy has forwarded to its upstream LLM server and not yet finished, and how long
+    since the upstream last made progress on any of them (#1609).
+
+    The proxy's one honest in-flight count. ``_ProxyHandler._proxy_request`` enters it just before a request is
+    forwarded upstream and leaves it once that upstream stream is closed, on every exit path. It counts every
+    forwarded request, whatever its method or path, for as long as the upstream holds it, whether or not its client
+    is still waiting: a peer's readiness probe that timed out at the peer but still waits in llama's queue is
+    counted. It does not count the leader's own direct calls to the llama-cpp-server port, which bypass the proxy.
+
+    **Progress** (owner decision 2026-12-05, the wedge rule): a response header or body byte received for any
+    in-flight request, or an in-flight request completing (:meth:`progress`). A request START is not progress, so
+    new requests piling onto a wedged upstream cannot make it look alive. :meth:`idle_s` is the time since the last
+    progress while anything is in flight; a peer reads ``busy`` only while that stays within its bound, so an
+    abandoned probe held by a wedged upstream cannot hide the wedge.
+
+    Read the count only through :meth:`_ProxyHandler.upstream_in_flight`: ``/v1/debug/ping`` reports it with
+    ``in_flight_idle_s``, ``X-Maxim-Queue-Depth`` (and the 429 body) carry it, and the admin llm-swap drain waits on
+    it. #1762 (proxy admission) builds on this accessor rather than a second counter.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = 0
+        self._last_progress = time.monotonic()
+
+    def enter(self) -> None:
+        with self._lock:
+            self._count += 1
+
+    def exit(self) -> None:
+        with self._lock:
+            self._count = max(0, self._count - 1)
+
+    def progress(self) -> None:
+        """The upstream sent a header or body byte for an in-flight request, or one completed."""
+        with self._lock:
+            self._last_progress = time.monotonic()
+
+    @property
+    def count(self) -> int:
+        with self._lock:
+            return self._count
+
+    def idle_s(self) -> float | None:
+        """Seconds since the upstream's last progress, or ``None`` when nothing is in flight."""
+        with self._lock:
+            if self._count == 0:
+                return None
+            return round(time.monotonic() - self._last_progress, 1)
+
+
+class _UpstreamCall:
+    """One forwarded request's accounting (#1609): :class:`UpstreamInFlight` for the ping, and the large lane's
+    ``LaneMetrics`` start/end pair for a completion, so ``current_in_flight`` (``/v1/debug/metrics``, the heartbeat,
+    a report's lane breakdown) counts it while it runs. :meth:`end` runs from ``_proxy_request``'s ``finally``."""
+
+    def __init__(self, in_flight: UpstreamInFlight | None, lane_metrics: Any, path: str) -> None:
+        self._in_flight = in_flight
+        self._metrics = lane_metrics if "/chat/completions" in path else None
+        if in_flight is not None:
+            in_flight.enter()
+        self._start = self._metrics.record_start() if self._metrics is not None else 0.0
+
+    def progress(self) -> None:
+        if self._in_flight is not None:
+            self._in_flight.progress()
+
+    def end(self, resp_code: int) -> None:
+        try:
+            if self._metrics is not None:
+                # Tokens are added after the body is parsed (``LaneMetrics.add_tokens``); latency here is the whole
+                # forward, the stream included.
+                self._metrics.record_end(self._start, success=(resp_code == 200), kind="remote")
+        finally:  # a leaked count would read "busy" forever and hide a wedged leader from every peer
+            if self._in_flight is not None:
+                self._in_flight.exit()
+
+
+class _UpstreamModelsCache:
+    """The upstream's ``GET /v1/models`` body at its last good keyed read (#1609, owner decision 4).
+
+    The proxy answers ``/v1/models`` itself from this, so a peer's liveness probe never waits behind a generation
+    (with ``--interrupt_requests False`` a keyed upstream request queues until the running stream ends). It is read
+    keyed only while empty, and cleared when the upstream stops answering and around every in-process model swap
+    (success or failure), so a list from an earlier server is not served once the proxy has seen that server go.
+    It can still be stale: a server swapped by another process while the proxy never saw it down keeps the old list,
+    and so does every reader of the proxy's ``/v1/models`` (a peer's served-model discovery, and
+    ``LLMRouter.serving_probes``' ``fresh_served_id``, which is "fresh" from this cache, not from llama).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._body: bytes | None = None
+
+    def get(self) -> bytes | None:
+        with self._lock:
+            return self._body
+
+    def store(self, body: bytes) -> None:
+        with self._lock:
+            self._body = body
+
+    def clear(self) -> None:
+        with self._lock:
+            self._body = None
+
+
 class _ProxyHandler(BaseHTTPRequestHandler):
     """Reverse-proxy handler with auth, logging, and debug endpoints."""
 
@@ -907,6 +1016,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     upstream_url: str = "http://127.0.0.1:8100"
     request_log: _RequestLog | None = None
     lane_metrics: Any = None  # LaneMetrics instance for the large tier
+    # #1609: set per server by the factory. ``None`` (a handler built without it) reads as 0 in flight and no cache.
+    upstream_in_flight_counter: UpstreamInFlight | None = None
+    models_cache: _UpstreamModelsCache | None = None
     concurrency_semaphore: threading.Semaphore | None = None  # Phase 7b
     rate_limiter: Any = None  # PeerRateLimiter instance (Phase 7b)
     start_time: float = 0.0
@@ -933,6 +1045,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                         "error": "Rate limit exceeded",
                         "retry_after_s": 1,
                     },
+                    headers={"X-Maxim-Queue-Depth": str(self._queue_depth())},
                 )
                 logger.info(
                     "proxy: rate-limited peer=%s",
@@ -949,6 +1062,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                         "error": "Too many concurrent requests",
                         "queue_depth": queue_depth,
                     },
+                    headers={"X-Maxim-Queue-Depth": str(queue_depth)},  # the peer reads the header (#1609)
                 )
                 logger.info(
                     "proxy: concurrency-limited peer=%s depth=%d",
@@ -964,10 +1078,25 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.concurrency_semaphore.release()
 
     def _queue_depth(self) -> int:
-        """Approximate in-flight request count for X-Maxim-Queue-Depth header."""
-        if self.lane_metrics is not None:
-            return self.lane_metrics.current_in_flight
-        return 0
+        """The in-flight count for the X-Maxim-Queue-Depth header and the 429 body: :meth:`upstream_in_flight`
+        (#1609: it read ``LaneMetrics.current_in_flight``, which nothing maintains, so it was always 0)."""
+        return self.upstream_in_flight()
+
+    def upstream_in_flight_idle_s(self) -> float | None:
+        """Seconds since the upstream's last progress on an in-flight request (:meth:`UpstreamInFlight.idle_s`);
+        ``None`` when nothing is in flight or the handler was built without a counter."""
+        counter = self.upstream_in_flight_counter
+        return counter.idle_s() if counter is not None else None
+
+    def upstream_in_flight(self) -> int:
+        """Requests this proxy has forwarded upstream and not yet finished: the ONE accessor for that number.
+
+        See :class:`UpstreamInFlight` for what it counts and what it does not (the leader's own direct calls).
+        ``/v1/debug/ping`` reports it as ``in_flight``; #1762's admission reads it here too. 0 when the handler was
+        built without a counter.
+        """
+        counter = self.upstream_in_flight_counter
+        return counter.count if counter is not None else 0
 
     # Maximum request body size (1 MB). Prevents memory exhaustion from oversized payloads.
     MAX_BODY_SIZE = 1_048_576
@@ -1130,7 +1259,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             m = get_metrics_registry().get("large")
             lane_metrics = {
                 "total_requests": m.total_requests,
-                "in_flight": m.current_in_flight,
+                "in_flight": self.upstream_in_flight(),  # #1609: the proxy's own count (LaneMetrics' is never kept)
                 "avg_latency_ms": round(m.avg_latency_ms, 1) if m.avg_latency_ms else None,
             }
         except Exception:
@@ -1223,40 +1352,131 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 "auth_enabled": self.auth is not None and self.auth.is_bearer,
                 "uptime_s": round(time.time() - self.start_time, 1),
                 "llm_ready": llm_ready,
+                # #1609: requests forwarded upstream and not yet finished. A peer sends no readiness probe while
+                # this is above 0 (its outcome is ``busy``), so an abandoned probe cannot pile up in llama's queue.
+                "in_flight": self.upstream_in_flight(),
+                # Owner decision 2026-12-05: seconds since the upstream last made progress (null when idle). A peer
+                # reads ``busy`` only while this is within its bound; past it the leader is treated as wedged.
+                "in_flight_idle_s": self.upstream_in_flight_idle_s(),
                 "server_llm": server_llm_status(),
             },
         )
 
     def _probe_upstream_ready(self) -> bool:
-        """Check if the upstream LLM server is responding to /v1/models.
+        """Is the upstream LLM server up with its model loaded? A KEYLESS ``GET /v1/models`` (#1609).
 
-        A fast probe (1.5s timeout) — returns True only if the upstream
-        returns HTTP 200 or 401 (auth-gated but alive). Returns False on
-        connection refused, timeout, or any error (model still loading).
-
-        Sends the same API key the proxy uses — the upstream llama-cpp-server
-        may have been started with --api_key, in which case unauthenticated
-        probes get 401 and would never report ready.
+        Keyless on purpose: llama-cpp-server authenticates every route before it takes its generation lock, so a
+        keyless request gets its 401 at once even while a stream runs, where a keyed one would queue behind the
+        stream (``--interrupt_requests False``). A cold server refuses connections (it loads the model before it
+        listens), so a 401 means loaded. True on 200 (an unkeyed server) or 401/403, and on a READ timeout after the
+        connection was accepted: an unkeyed upstream (``maxim oasis serve --insecure``, a hand-started server) has
+        no auth step, so even this probe waits on the generation lock mid-stream, and a listener means loaded. False
+        on a refused connection, a connect timeout or any other error. The "Auth in health probes" invariant in
+        docs/agents/llm-routing.md owns this rule.
         """
         from maxim.utils import http as _http
 
         probe = f"{self.upstream_url}/v1/models"
+        try:
+            resp = _http.fetch_url(
+                probe,
+                method="GET",
+                timeout=_http.TimeoutPolicy(connect_s=0.8, read_s=1.5, pool_s=2.0),
+            )
+            return resp.status == 200
+        except _http.HTTPAuthError:
+            # 401: the server is up and loaded, and refused a request that carries no key — "ready"
+            return True
+        except _http.HTTPTimeout as e:
+            # Connected, then no answer: an unkeyed server busy generating (it listens only once loaded).
+            return e.phase == "read"
+        except Exception:
+            return False
+
+    def _handle_models(self) -> None:
+        """GET /v1/models, answered by the proxy itself (#1609, owner decision 4), never forwarded.
+
+        With ``--interrupt_requests False`` a keyed upstream ``/v1/models`` waits until a running stream ends, so a
+        peer's liveness probe (stage 1) would time out on a busy leader. Instead the keyless liveness check
+        (:meth:`_probe_upstream_ready`) decides up or down, and:
+
+        - down: 502 (the forward path's own body), and the cache is cleared;
+        - up with a cached list: that list, never a fresh read (it may be stale, see :class:`_UpstreamModelsCache`);
+        - up with an empty cache (first read, or after a swap or an outage): one keyed read, cached on success. If
+          it times out (llama's lock is held, by the leader's own direct calls or a stream) and this process knows
+          the model its own server serves, a minimal list naming that model; otherwise 503 with
+          ``"type": "models_unread"``, which a peer reads as ``loading``.
+        """
+        cache = self.models_cache
+        if not self._probe_upstream_ready():
+            if cache is not None:
+                cache.clear()
+            self._send_json(
+                502, {"error": "Upstream connection failed — LLM server may be restarting", "retry_after_s": 5}
+            )
+            return
+        body = cache.get() if cache is not None else None
+        if body is None:
+            body, timed_out = self._read_upstream_models()
+            if body is not None and cache is not None:
+                cache.store(body)
+            elif timed_out:
+                body = self._own_served_models()
+        if body is None:
+            self._send_json(
+                503,
+                {
+                    "error": "The LLM server is up but its model list has not been read yet",
+                    "type": MODELS_UNREAD_TYPE,  # a peer reads it as ``loading``, not ``http_5xx``
+                    "retry_after_s": 5,
+                },
+            )
+            return
+        self._send_bytes(200, body, "application/json")
+
+    def _read_upstream_models(self) -> tuple[bytes | None, bool]:
+        """A keyed ``GET /v1/models`` from the upstream: ``(body, timed_out)``, the body only when it is a 200
+        OpenAI model list (else logged). Short timeouts: the generation lock may be held."""
+        from maxim.utils import http as _http
+
         headers: dict[str, str] = {}
         if self.auth is not None and self.auth.is_bearer:
             headers["Authorization"] = f"Bearer {self.auth.key}"
         try:
             resp = _http.fetch_url(
-                probe,
+                f"{self.upstream_url}/v1/models",
                 method="GET",
                 headers=headers,
-                timeout=_http.TimeoutPolicy(connect_s=0.8, read_s=1.5, pool_s=2.0),
+                timeout=_http.TimeoutPolicy(connect_s=0.8, read_s=2.0, pool_s=3.0),
             )
-            return resp.status == 200
-        except _http.HTTPAuthError:
-            # 401 means the server is up but auth failed — still "ready"
-            return True
-        except Exception:
-            return False
+        except _http.HTTPTimeout:
+            logger.info("proxy: keyed upstream /v1/models read timed out (the generation lock is held)")
+            return None, True
+        except _http.HTTPError as e:
+            logger.info("proxy: keyed upstream /v1/models read failed (%s)", type(e).__name__)
+            return None, False
+        body = resp.content or b""
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        if resp.status != 200 or not isinstance(parsed, dict) or not isinstance(parsed.get("data"), list):
+            logger.info("proxy: upstream /v1/models answered %d without a model list", resp.status)
+            return None, False
+        return body, False
+
+    def _own_served_models(self) -> bytes | None:
+        """A minimal model list naming the model this process's own server serves on the upstream port (llama
+        reports its ``--model`` value as the id), or ``None`` when this process runs no server there. Not cached:
+        the next request with the lock free reads the real list."""
+        from maxim.runtime.llm_server import active_spawner
+
+        own = active_spawner()
+        if own is None or own.base_url.rstrip("/").removesuffix("/v1") != self.upstream_url.rstrip("/"):
+            return None
+        return json.dumps(
+            {"object": "list", "data": [{"id": own.model_path, "object": "model", "owned_by": "me"}]}
+        ).encode()
 
     def _handle_debug_last_requests(self) -> None:
         if self.request_log is None:
@@ -1543,6 +1763,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         keepalive_thread: threading.Thread | None = None
         keepalive_stop = threading.Event()
         write_lock = threading.Lock()
+        # #1609: counted from here until its upstream stream is closed, on every exit path (``finally`` below).
+        call = _UpstreamCall(self.upstream_in_flight_counter, self.lane_metrics, target.path)
         try:
             stream = _http.raw_proxy_forward_streaming(
                 upstream,
@@ -1552,6 +1774,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 timeout=_INFERENCE_PROXY_TIMEOUT_S,
             )
             resp_code = stream.status
+            call.progress()  # headers received
             resp_headers = dict(stream.headers)
             server_ms_raw = resp_headers.get("openai-processing-ms") or resp_headers.get("Openai-Processing-Ms")
             if server_ms_raw:
@@ -1624,6 +1847,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                         # ``with write_lock`` and would emit one more
                         # keepalive after our first real chunk.
                         keepalive_stop.set()
+                        call.progress()
                         with write_lock:
                             body_chunks.append(chunk)
                             self.wfile.write(f"{len(chunk):x}\r\n".encode())
@@ -1643,6 +1867,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     (time.time() - t0) * 1000,
                     chunk_err,
                 )
+            call.progress()  # the upstream stream completed
             # HTTP/1.1 chunked terminator
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
@@ -1688,8 +1913,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             keepalive_stop.set()
             if keepalive_thread is not None:
                 keepalive_thread.join(timeout=1.0)
-            if stream is not None:
-                stream.close()
+            try:
+                if stream is not None:
+                    stream.close()
+            finally:
+                call.end(resp_code)
 
         # Error paths: stream never opened — send buffered 502 response.
         if stream is None:
@@ -1705,6 +1933,24 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(resp_body)
 
+        self._log_proxied_request(method, target, request_id, peer_ip, resp_code, resp_body, elapsed_ms, server_ms, gpu)
+
+    def _log_proxied_request(
+        self,
+        method: str,
+        target: _RequestTarget,
+        request_id: str,
+        peer_ip: str,
+        resp_code: int,
+        resp_body: bytes,
+        elapsed_ms: float,
+        server_ms: float | None,
+        gpu: dict | None,
+    ) -> None:
+        """Record one forwarded request: its token counts, the request log, ``LaneMetrics`` and the structured line.
+
+        Moved verbatim out of ``_proxy_request`` (#1609, touch-it-shrink-it), which calls it after every forward.
+        """
         # Extract token counts from response body
         input_tokens = 0
         output_tokens = 0
@@ -1749,15 +1995,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         if self.request_log is not None:
             self.request_log.record(log_entry)
 
-        # Phase 8: record into LaneMetrics for doctor / admission control
+        # Phase 8: the forward was timed and counted by ``_UpstreamCall`` (#1609); add its tokens here.
         if self.lane_metrics is not None and "/chat/completions" in target.path:
-            self.lane_metrics.record_call(
-                elapsed_ms,
-                success=(resp_code == 200),
-                kind="remote",
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-            )
+            self.lane_metrics.add_tokens(input_tokens=input_tokens, output_tokens=output_tokens)
 
         # Structured log line
         parts = [
@@ -2598,7 +2838,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         try:
             from maxim.runtime.lane_backends import swap_llm_server
 
-            result = swap_llm_server(model, logger=logger)
+            # #1609: the drain waits on this proxy's own in-flight count (LaneMetrics' is not the proxy's).
+            result = swap_llm_server(model, logger=logger, in_flight=self.upstream_in_flight)
             self._send_json(200, result)
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
@@ -2618,6 +2859,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         except RuntimeError as e:
             logger.error("LLM swap failed: %s", e)
             self._send_json(500, {"error": "LLM swap failed. Check server logs."})
+        finally:
+            # #1609: the cached list named the old model; a failed swap may have stopped it too.
+            if self.models_cache is not None:
+                self.models_cache.clear()
 
     # ─── HTTP method dispatchers ──────────────────────────────────────
 
@@ -2635,6 +2880,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self._handle_substrate_get(stripped)
             return
         if not self._check_auth():
+            return
+        if stripped == "/v1/models":
+            self._handle_models()  # #1609: answered here, never queued behind a generation
             return
         self._proxy_request("GET")
 
@@ -2684,7 +2932,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     # ─── helpers ──────────────────────────────────────────────────────
 
-    def _send_json(self, code: int, body: dict) -> None:
+    def _send_json(self, code: int, body: dict, *, headers: dict[str, str] | None = None) -> None:
         if code >= 400:
             # #1801 (S2, G2, H5): every string leaf of an error body is URL-reduced (the 500 reply's ``"stderr"`` too,
             # not only ``"error"``), keeping a dict-shaped OpenAI error's structure and its int ``code``, which
@@ -2705,6 +2953,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         cors_origin = os.environ.get("MAXIM_CORS_ORIGIN", "")
         if cors_origin:
             self.send_header("Access-Control-Allow-Origin", cors_origin)
@@ -2915,6 +3165,8 @@ def start_leader_proxy(
             "upstream_url": upstream_url,
             "request_log": request_log,
             "lane_metrics": infer_metrics,
+            "upstream_in_flight_counter": UpstreamInFlight(),
+            "models_cache": _UpstreamModelsCache(),
             "concurrency_semaphore": semaphore,
             "rate_limiter": peer_rate_limiter,
             "start_time": time.time(),

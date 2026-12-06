@@ -9,6 +9,8 @@ from __future__ import annotations
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from maxim.runtime.local_server_spawner import LocalServerSpawner
 
@@ -72,9 +74,13 @@ class TestCommandBuild:
         """#1609: with llama-cpp-server's default, any request that takes its lock (a keyed /v1/models probe
         included) ends a running stream early. The value must be one the server's own bool parser reads as False."""
         cmd = LocalServerSpawner(model_path=str(tmp_path / "fake.gguf"))._build_cmd()
-        i = cmd.index("--interrupt_requests")
-        assert cmd[i + 1] == "false"
         assert cmd.count("--interrupt_requests") == 1
+        value = cmd[cmd.index("--interrupt_requests") + 1]
+        assert value == "false"
+        # The server's own parser decides what the value means (owner fold 2026-11-29): a typo'd value would parse
+        # as True (or raise at spawn) and silently restore the interruption.
+        cli = pytest.importorskip("llama_cpp.server.cli")
+        assert cli._parse_bool_arg(value) is False
 
 
 class TestApiKey:
