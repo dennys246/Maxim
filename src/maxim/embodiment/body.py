@@ -795,13 +795,9 @@ class Embodiment:
         """The Body State section as ``(header, body)``: ``=== Body State ===``, or ``=== Body State (pain-relevant)
         ===`` when a sensor carries a warning, and one line per sensor; ``("", "")`` when there is none. The prompt
         builder passes the header apart from the body (#1753), so a sensor's text cannot forge a section line."""
-        summary = self.body_state_summary()
-        if not summary:
-            return "", ""
-
         lines: list[str] = []
         has_warnings = False
-        for ent_state in summary:
+        for ent_state in self.body_state_summary():
             for sname, sinfo in ent_state["sensors"].items():
                 unit = sinfo.get("unit", "")
                 val = sinfo["value"]
