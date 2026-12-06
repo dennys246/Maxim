@@ -109,7 +109,11 @@ class _Worker:
         if n < len(self.answers) and self.answers[n] is not None:
             answer = self.answers[n]
             if getattr(answer, "original_request", None) is None:  # as the real worker stamps it (D13), same object
-                request = SimpleNamespace(triggering_input=kw.get("triggering_input", ""), context=ctx)
+                request = SimpleNamespace(
+                    triggering_input=kw.get("triggering_input", ""),
+                    triggering_input_source=kw.get("triggering_input_source", ""),
+                    context=ctx,
+                )
                 object.__setattr__(answer, "original_request", request)
             self._owed.append(answer)
         if self.stop is not None:  # the run stops while the submit is in flight
@@ -1121,6 +1125,9 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     assert {k: v for k, v in second_kw.items() if k not in shared and k != "context"} == {
         "autonomy_level": first_kw["autonomy_level"],
         "triggering_input": "",
+        # cycle 1's input, shown as cycle 2's request (never a fresh input): the current percept's words are private
+        "carried_request": first_kw["triggering_input"],
+        "carried_request_source": first_kw.get("triggering_input_source", ""),
         "pending_modification": None,
         "prefetch_context": "",
         "skip_exploration": False,
@@ -1128,6 +1135,7 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
         "deferred_inputs": [],
         "inbound_feed": None,
     }
+    assert first_kw["triggering_input"], "cycle 1 answered no input: the carried request would pin nothing"
     assert second_kw["context"] is first_kw["context"]
     assert ("DELIBERATION", "multi-cycle deliberation yielded proposal: tool=probe_submit") in obs.adapter_logs
 

@@ -332,6 +332,21 @@ class BackendContextOverflow(BackendError):
 RESOLVED_KEY_MARKER = "api_key_resolved"
 
 
+def profile_field(cfg: Any, provider_key: str, name: str) -> str:
+    """A top-level LLMConfig field (the active profile's ``base_url``, ``api_key_env`` or ``api_key``), for the
+    profile's own provider only; ``""`` for an explicit provider entry.
+
+    On the default path the router synthesizes the profile's provider and the backend's ``cfg.providers`` has no
+    entry for it, so the profile's endpoint and key are that provider's. An explicit provider entry (llm.json, or one a
+    lane builder made) uses only its own fields: inheriting the profile's would send that provider's prompt or key to
+    another provider's endpoint, or another provider's key to its own (owner decision 2026-12-03). The lane builders
+    that make the profile's provider explicit copy these fields onto it (``lane_backends._profile_provider_entry``)."""
+    providers = getattr(cfg, "providers", None) or {}
+    if provider_key in providers:
+        return ""
+    return str(getattr(cfg, name, "") or "")
+
+
 def resolved_entry_key(entry: Any) -> str | None:
     """The key a provider entry carries already resolved, or None (#1371).
 

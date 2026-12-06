@@ -108,8 +108,8 @@
       "missing": 737
     },
     "maxim/models": {
-      "percent": 68.4,
-      "missing": 2078
+      "percent": 69.4,
+      "missing": 2036
     },
     "maxim/modes": {
       "percent": 80.6,
@@ -144,8 +144,8 @@
       "missing": 54
     },
     "maxim/runtime": {
-      "percent": 82.8,
-      "missing": 2607
+      "percent": 84.1,
+      "missing": 2464
     },
     "maxim/salience": {
       "percent": 71.0,
@@ -172,8 +172,8 @@
       "missing": 1230
     },
     "maxim/tunnel": {
-      "percent": 76.8,
-      "missing": 190
+      "percent": 79.7,
+      "missing": 184
     },
     "maxim/utils": {
       "percent": 73.1,

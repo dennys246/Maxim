@@ -205,7 +205,7 @@ class TestMotorProgramTruncation:
         # motor_programs section + its truncate_fn.
         ctx = StructuredContext(timestamp=time.time())
         ctx = _dc_replace(ctx, motor_programs=programs)
-        PromptBuilder._add_memory_sections(b, ctx, tools=set())
+        PromptBuilder._add_memory_sections(b, ctx, tools=set(), counter=b._counter)
         return b
 
     def _section(self, b: PromptBudgeter, name: str):
@@ -243,10 +243,11 @@ class TestMotorProgramTruncation:
         ]
         b = self._build_with_programs(progs)
         s = self._section(b, "motor_programs")
-        # Squeeze hard — only header + ~1 entry should fit.
+        # Squeeze hard — only ~1 entry should fit.
         truncated = s.truncate_fn(s.content, max_tok=60)
-        # The header survives.
-        assert "Available Motor Programs" in truncated
+        # The header is rendered apart from the body (a PRIVATE section, owner decision 2026-12-01), so a body cut
+        # can never drop it.
+        assert s.header == "=== Available Motor Programs ===" and "Available Motor Programs" not in s.content
         # Any "Steps:" line must be preceded by a "- " entry header (no orphan).
         lines = truncated.split("\n")
         for i, ln in enumerate(lines):
@@ -279,9 +280,9 @@ class TestMotorProgramTruncation:
         b = self._build_with_programs(progs)
         s = self._section(b, "motor_programs")
         # Room for exactly the header and the first entry, derived from the content: each program's name, steps and
-        # risks are framed (#1519), and the section states the frame rule above them. The truncator counts ~4 chars a
-        # token.
+        # risks are framed (#1519), and the section states the frame rule above them. The truncator counts with the
+        # budgeter's own counter.
         second_at = s.content.index("\n- ", s.content.index("first"))
-        truncated = s.truncate_fn(s.content, max_tok=len(s.content[:second_at]) // 4 + 1)
+        truncated = s.truncate_fn(s.content, max_tok=b._counter.count_tokens(s.content[:second_at]))
         assert "first" in truncated
         assert "second" not in truncated and "third" not in truncated, truncated

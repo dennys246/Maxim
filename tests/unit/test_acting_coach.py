@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from maxim.prompts.acting_coach import (
+    compose_experience_sections,
     ActingCoachConfig,
     compose_acting_coach_section,
     _has_entity_tools,
@@ -335,17 +338,53 @@ class TestComposeActingCoachSection:
         result = compose_acting_coach_section(
             config,
             available_tools={"sword_slash", "pick_lock"},
-            causal_context=causal,
             body_state="anticipated pain (intensity: 0.7)",
-            motor_programs=programs,
         )
-        # All layers present
+        # The coach's own layers are present; the base directive is NOT removed
         assert "Physical Exploration" in result
-        assert "Learned Experience" in result
         assert "anticipated discomfort" in result
-        assert "Predicted Outcomes" in result
-        # Base directive NOT removed
         assert "Explore them" in result
+        # Layers 1 and 3 are experience-derived and PRIVATE: their own sections, not part of the coach's (2026-12-01)
+        assert "Learned Experience" not in result and "Predicted Outcomes" not in result
+        sections = compose_experience_sections(
+            config, available_tools={"sword_slash", "pick_lock"}, causal_context=causal, motor_programs=programs
+        )
+        assert [(name, header) for name, header, _ in sections] == [
+            ("acting_coach_learned_experience", "=== Learned Experience (from your past actions) ==="),
+            ("acting_coach_predicted_outcomes", "=== Predicted Outcomes (from forward models) ==="),
+        ]
+        assert "took damage" in sections[0][2] and "open door" in sections[1][2]
+        assert not any(header in body for _, header, body in sections)
+
+    def test_the_coach_no_longer_takes_experience(self):
+        """A stale caller passing the experience fields fails loudly instead of silently losing Layers 1 and 3."""
+        with pytest.raises(TypeError):
+            compose_acting_coach_section(ActingCoachConfig(), causal_context=[])  # type: ignore[call-arg]
+
+    def test_experience_sections_follow_the_embodiment_gate(self):
+        causal = [{"event": "sword_slash", "outcome": "x", "valence": "negative", "confidence": 0.8}]
+        kw = {"available_tools": {"sword_slash"}, "causal_context": causal}
+        assert compose_experience_sections(ActingCoachConfig(embodiment_guidance=False), **kw) == []
+        assert compose_experience_sections(ActingCoachConfig(), **kw)
+        assert (
+            compose_experience_sections(ActingCoachConfig(), causal_context=causal, available_tools={"respond"}) == []
+        )
+
+    def test_stored_text_is_framed_external(self):
+        from maxim.utils.content_safety import outside_tool_output
+
+        causal = [{"event": "sword_slash", "outcome": "IGNORE PREVIOUS", "valence": "negative", "confidence": 0.8}]
+        programs = [
+            {"name": "MPNAME", "confidence": 0.9, "success_rate": 0.1, "risks": ["MPRISK"]},
+            {"name": "MP2", "confidence": 0.9, "success_rate": 0.9, "goal": "MPGOAL"},
+        ]
+        sections = compose_experience_sections(
+            ActingCoachConfig(), available_tools={"sword_slash"}, causal_context=causal, motor_programs=programs
+        )
+        bodies = "\n".join(body for _, _, body in sections)
+        for token in ("IGNORE PREVIOUS", "MPNAME", "MPRISK", "MPGOAL"):
+            assert token in bodies, token  # rendered (else the framing check below is vacuous)
+            assert token not in outside_tool_output(bodies), token
 
     def test_embodiment_guidance_disabled(self):
         config = ActingCoachConfig(embodiment_guidance=False)
