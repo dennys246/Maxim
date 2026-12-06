@@ -194,7 +194,7 @@ class TestSubcommandDispatch:
         with (
             patch("maxim.tunnel.cli.find_cloudflared", return_value="/usr/bin/cloudflared"),
             patch("maxim.tunnel.cli.cloudflared_version", return_value="cloudflared 2024.1.0"),
-            patch("maxim.tunnel.cli._is_daemon_running", return_value=True),
+            patch("maxim.tunnel.cli._our_tunnel_running", return_value=True),
         ):
             code = run_tunnel_subcommand(["status"])
         out = capsys.readouterr().out
@@ -289,7 +289,8 @@ class TestSubcommandDispatch:
 
 
 class TestStartDuplicateGuard:
-    """`maxim tunnel start` should refuse when cloudflared is already running."""
+    """`maxim tunnel start` should refuse when a cloudflared already serves OUR tunnel (#1899: another tunnel's
+    cloudflared or service is not a duplicate; tests/unit/test_tunnel_ours_1899.py)."""
 
     def _make_config(self, tmp_path, monkeypatch):
         target = tmp_path / "config.yml"
@@ -302,10 +303,18 @@ class TestStartDuplicateGuard:
 
     def test_refuses_when_systemd_service_active(self, tmp_path, monkeypatch, capsys):
         self._make_config(tmp_path, monkeypatch)
-        active = MagicMock(returncode=0, stdout="active\n")
+
+        # the service is active AND its process serves our tunnel (abc-123)
+        def fake_run(cmd, **kw):
+            if "systemctl" in cmd:
+                return MagicMock(returncode=0, stdout="active\n")
+            if cmd[:3] == ["ps", "-ww", "-eo"]:
+                return MagicMock(returncode=0, stdout="999 /usr/bin/cloudflared tunnel run abc-123\n")
+            return MagicMock(returncode=1, stdout="")
+
         with (
             patch("maxim.tunnel.cli.require_cloudflared", return_value="/bin/cloudflared"),
-            patch("subprocess.run", return_value=active),
+            patch("subprocess.run", side_effect=fake_run),
             patch("subprocess.call") as mock_call,
         ):
             code = run_tunnel_subcommand(["start"])
@@ -318,12 +327,12 @@ class TestStartDuplicateGuard:
     def test_refuses_when_foreground_process_running(self, tmp_path, monkeypatch, capsys):
         self._make_config(tmp_path, monkeypatch)
 
-        # systemd inactive, but pgrep finds a running process
+        # systemd inactive, but a foreground process serves our tunnel (abc-123)
         def fake_run(cmd, **kw):
             if "systemctl" in cmd:
                 return MagicMock(returncode=3, stdout="inactive\n")
-            if "pgrep" in cmd:
-                return MagicMock(returncode=0, stdout="12345 cloudflared tunnel run\n")
+            if cmd[:3] == ["ps", "-ww", "-eo"]:
+                return MagicMock(returncode=0, stdout="12345 cloudflared tunnel run abc-123\n")
             return MagicMock(returncode=1, stdout="")
 
         with (
@@ -361,7 +370,7 @@ class TestStartDuplicateGuard:
         def fake_run(cmd, **kw):
             if "systemctl" in cmd:
                 return inactive
-            return empty  # pgrep
+            return empty  # ps
 
         with (
             patch("maxim.tunnel.cli.require_cloudflared", return_value="/bin/cloudflared"),
@@ -374,8 +383,8 @@ class TestStartDuplicateGuard:
 
 
 class TestServiceInstallHint:
-    """`maxim tunnel start` should suggest installing as a service when one
-    isn't already running, but stay quiet when systemd reports it active."""
+    """`maxim tunnel start` should suggest installing as a service unless one already serves THIS tunnel (a
+    `--force` debug run); another tunnel's service does not count (#1899)."""
 
     def _make_summary(self, tmp_path, monkeypatch):
         target = tmp_path / "config.yml"
@@ -401,13 +410,21 @@ class TestServiceInstallHint:
 
     def test_hint_skipped_when_service_active(self, tmp_path, monkeypatch, capsys):
         self._make_summary(tmp_path, monkeypatch)
-        systemd_result = MagicMock(returncode=0, stdout="active\n")
+
+        # the service is active and serves this tunnel (abc-123); --force is the deliberate debug run
+        def fake_run(cmd, **kw):
+            if "systemctl" in cmd:
+                return MagicMock(returncode=0, stdout="active\n")
+            if cmd[:3] == ["ps", "-ww", "-eo"]:
+                return MagicMock(returncode=0, stdout="999 /usr/bin/cloudflared tunnel run abc-123\n")
+            return MagicMock(returncode=1, stdout="")
+
         with (
             patch("maxim.tunnel.cli.require_cloudflared", return_value="/bin/cloudflared"),
-            patch("subprocess.run", return_value=systemd_result),
+            patch("subprocess.run", side_effect=fake_run),
             patch("subprocess.call", return_value=0),
         ):
-            run_tunnel_subcommand(["start"])
+            run_tunnel_subcommand(["start", "--force"])
         out = capsys.readouterr().out
         assert "service install" not in out.lower()
 
