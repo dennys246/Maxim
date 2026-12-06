@@ -144,11 +144,6 @@
       "lines": 201
     },
     {
-      "file": "src/maxim/runtime/leader_proxy.py",
-      "qualname": "_ProxyHandler._proxy_request",
-      "lines": 210
-    },
-    {
       "file": "src/maxim/runtime/substrate_proposal.py",
       "qualname": "propose_via_substrate",
       "lines": 249
@@ -424,7 +419,7 @@
     "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
     "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
     "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=).",
-    "#1609 (2026-12-05, rule T, no exemption): _ProxyHandler._proxy_request 271 -> 210: its post-forward accounting (token counts, request log, LaneMetrics, the structured line) moved verbatim to _ProxyHandler._log_proxied_request, paying for the upstream accounting it now enters, marks progress on and ends (_UpstreamCall)."
+    "#1609 (2026-12-05, rule T, no exemption): _ProxyHandler._proxy_request leaves the baseline (main 242 after #1901 -> 183 on the merged tree, under the 200 threshold): its post-forward accounting (token counts, request log, the structured line) moved verbatim to _ProxyHandler._log_proxied_request, and its upstream accounting is one _UpstreamCall, paying for the in-flight count, progress hooks and LaneMetrics start/end it now carries."
   ],
   "touch_exemptions": [
     {

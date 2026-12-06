@@ -1800,7 +1800,9 @@ class StreamingResponse:
     _owns_client: bool = False
     _stream_ctx: Any | None = None  # keeps httpx stream context alive until close()
 
-    def iter_bytes(self, chunk_size: int = 65536) -> Iterator[bytes]:
+    def iter_bytes(self, chunk_size: int | None = None) -> Iterator[bytes]:
+        """Yield the decoded body, each network read as it arrives (the default, #1898). A ``chunk_size``
+        re-chunks: httpx then holds bytes until that many have arrived, which turns a token stream into bursts."""
         try:
             yield from self._raw.iter_bytes(chunk_size=chunk_size)
         except httpx.HTTPError as e:  # mid-stream: typed like every other failure here (#1902 review)
@@ -2119,7 +2121,8 @@ def raw_proxy_forward_streaming(
 
     Opens an httpx stream to the upstream URL and returns a
     :class:`StreamingResponse` whose :meth:`~StreamingResponse.iter_bytes`
-    yields chunks as they arrive from the origin.  The first byte is
+    yields chunks as they arrive from the origin (its default ``chunk_size=None``;
+    a size re-chunks into bursts, #1898).  The first byte is
     available as soon as the origin begins writing — the caller can start
     forwarding data to downstream clients immediately, preventing Cloudflare
     524 timeouts on long-inference requests.
