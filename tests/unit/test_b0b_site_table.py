@@ -540,7 +540,7 @@ def test_simtail_no_role_consumers_never_dispatch(key: tuple[str, str, str]) -> 
 
 
 def test_end_run_runs_the_roundup_after_the_report_takes_its_end_snapshot() -> None:
-    fn = _function(_parse("sim_teardown.py"), "end_run")
+    fn = _function(_parse("sim_teardown.py"), "_end_run")  # end_run's body since #1866 PR 1a
     calls = {ast.unparse(n.func): n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)}
     assert calls["save_run_report"] < calls["run_roundup"]
 

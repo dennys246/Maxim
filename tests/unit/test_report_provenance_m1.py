@@ -601,7 +601,13 @@ def test_the_sim_passes_its_start_and_its_workers_to_the_report() -> None:
         "aut_router": "tail.aut_router", "finish_reason": "finish_reason", "resume": "tail.resume_record",
         "adopted": "tail.adopted is not None", "goal": "tail.goal", "deadline": "deadline",
     }  # fmt: skip
-    (stopped,) = _calls(ast.parse(inspect.getsource(sim_teardown._end_stopped_run)), "_sim_provenance")
-    assert [ast.unparse(a) for a in stopped.args] == [
-        "tail", "finish_reason",
-    ] and {kw.arg: ast.unparse(kw.value) for kw in stopped.keywords} == {"deadline": "bound"}  # fmt: skip
+    for path in (sim_teardown._end_stopped_run, sim_teardown._end_late_stopped_run):  # both stopped tails (#1866)
+        (stopped,) = _calls(ast.parse(inspect.getsource(path)), "_sim_provenance")
+        assert [ast.unparse(a) for a in stopped.args] == [
+            "tail", "finish_reason",
+        ] and {kw.arg: ast.unparse(kw.value) for kw in stopped.keywords} == {"deadline": "bound"}, path  # fmt: skip
+    # Every _sim_provenance call in the module passes the tail and its finish reason (a merge once left one on the old
+    # positional signature, a TypeError only a stopped run would hit).
+    tree = ast.parse(inspect.getsource(sim_teardown))
+    for call in _calls(tree, "_sim_provenance"):
+        assert [ast.unparse(a) for a in call.args] == ["tail", "finish_reason"], ast.unparse(call)
