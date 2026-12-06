@@ -1,11 +1,12 @@
 # Baseline floors B0b: attributing calls to the agent under test (approach note)
 
-> **Approach note v2, 2026-12-05 (gates lane).** For [baseline_floors_b0.md](baseline_floors_b0.md) §B0b, after
-> [#1227](https://github.com/dennys246/Maxim/issues/1227) (PR #1878, merged 9735e098) and #1228 (fixed by #1777).
-> B0b writes into an evidence gate's inputs, so it gets an adversarial design pass on this note before any code
-> (CLAUDE.md "Faster without lowering the bar" (1)). Round 1 is folded (§Review record). No code until §8 is
-> answered. Every code claim was checked against `origin/main` (bafb8e46, re-checked at 2f0eeca4). It does not change
-> any #1227 decision: the attribution rule is decision **I7**
+> **Approach note v2, 2026-12-05 (gates lane). Status: owner decisions AT1–AT6 TAKEN 2026-12-05 (all (a), the strict
+> options; §8); the design-pass delta round on v2 is pending.** For [baseline_floors_b0.md](baseline_floors_b0.md)
+> §B0b, after [#1227](https://github.com/dennys246/Maxim/issues/1227) (PR #1878, merged 9735e098) and #1228 (fixed by
+> #1777). B0b writes into an evidence gate's inputs, so it gets an adversarial design pass on this note before any
+> code (CLAUDE.md "Faster without lowering the bar" (1)). Round 1 is folded (§Review record). No code until the
+> delta round on v2 comes back. Every code claim was checked against `origin/main` (bafb8e46, re-checked at
+> 2f0eeca4). It does not change any #1227 decision: the attribution rule is decision **I7**
 > ([request_identity_1227_approach.md](request_identity_1227_approach.md) §3.7), restated in §4, not re-decided. The
 > owner decisions here are named **AT1–AT6** so they do not collide with B0's A–D, #1227's I1–I10 or B4's OB1–OB7.
 
@@ -203,7 +204,11 @@ cannot be `established`, and the record says so instead of over-claiming.
 
 ## 8. Owner decisions (asked together; strict option first)
 
+**All six decided by the owner on 2026-12-05: option (a), the strict option, on AT1–AT6.** The alternatives stay
+listed below for the record.
+
 - **AT1, where OB4's leader report goes, and what B0b stamps without it.**
+  - **OWNER DECISION 2026-12-05: (a).**
   - (a) A following PR. Until it lands, B0b stamps `established` only when every entry on the AUT serial is
     `local_file`, and only with the three `local_file` holes closed in PR 1 (digest at load, `served_id` matched to
     the spawner, a pre-window spawner stamped `local_file_late`); any other identity stamps `not_established` with
@@ -214,11 +219,13 @@ cannot be `established`, and the record says so instead of over-claiming.
   - (c) A following PR, with `server_reported` counted as `established`. Cost: fails open at every reader that does
     not apply the weak-evidence rule (M46's parity check). Not recommended.
 - **AT2, more than one model on the AUT's serial** (fallback provider, tier downgrade), distinct on (identity,
+  - **OWNER DECISION 2026-12-05: (a).**
   identity_source, model, served_id), never on temperature or seed.
   - (a) Refuse: `multiple_aut_identities`. *Recommended (strict).* Cost: a run that fell back even once claims
     nothing.
   - (b) `established`, listing every model. Cost: every consumer must check for one model itself.
 - **AT3, who decides the verdict.**
+  - **OWNER DECISION 2026-12-05: (a).**
   - (a) The writer stamps it AND the gate recomputes I7 independently from the persisted identities, failing any
     `established` it cannot reproduce. The gate still trusts the writer for which serials are persisted,
     `aut_router_serial`, the worker/router match and the counts; G6 and G9 (and optionally `window_started_total`)
@@ -226,17 +233,20 @@ cannot be `established`, and the record says so instead of over-claiming.
   - (b) The gate only (the record carries identities, no verdict). Cost: readers outside the gate get no verdict.
   - (c) The writer only. Cost: the gate takes the writer's word.
 - **AT4, how much of `identities` is persisted.**
+  - **OWNER DECISION 2026-12-05: (a).**
   - (a) Every (role, agent_id) key in the window, so the gate can recompute every clause, with the AUT's id and the
     code-constant reserved ids verbatim and every other id as `stable_hash_64_signed`. *Recommended (strict).* Cost:
     a hashed id is not readable when debugging a refusal (the sim JSONL still has the names).
   - (b) Writer-aggregated (AUT id vs other, per role). Cost: the gate must trust the aggregation, which AT3 (a)
     rules out.
 - **AT5, a run whose `finish_reason` is not citable** (stopped, yielded, failed; the gate's `FINISH_OK` set).
+  - **OWNER DECISION 2026-12-05: (a).**
   - (a) Always `not_established` with `not_citable_finish`, keyed on `finish_reason` (not the report `deadline`),
     with a parity test against the gate's set. *Recommended (strict).* Cost: one restated constant in `src/`.
   - (b) Judge it like any run and let the gate refuse the record. Cost: a non-gate reader can see `established` on
     a typed abort.
 - **AT6, prior state** (a resumed or adopted AUT, `session_index` other than 0, a reused component registry).
+  - **OWNER DECISION 2026-12-05: (a).**
   - (a) Refuse with `prior_state` unless `session_index == 0`. *Recommended (strict).* Cost: carry-over runs (B4's
     resumed arms, T1-16) cannot claim the AUT's model from the resumed session's record and must cite the fresh
     session's record for it.

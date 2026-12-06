@@ -86,8 +86,8 @@ list extended for every new key).
 
 ## B0b — AUT attribution (after #1227; #1228 fixed by #1777)
 
-**Approach note: [baseline_floors_b0b_approach.md](baseline_floors_b0b_approach.md)** (v1, 2026-12-05; its own
-review record and owner decisions AT1–AT5).
+**Approach note: [baseline_floors_b0b_approach.md](baseline_floors_b0b_approach.md)** (v2, 2026-12-05; its own
+review record; owner decisions AT1–AT6 taken 2026-12-05, all (a)).
 
 What the passes established, so B0b does not relearn it:
 
