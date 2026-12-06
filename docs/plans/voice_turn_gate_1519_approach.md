@@ -2,7 +2,7 @@
 
 > Gate approach note, written before any code (CLAUDE.md "Faster without lowering the bar" (1)).
 >
-> - **Status: v11 (2026-12-06). Not built. A delta design pass on v11 is owed before code.** Round history: "Design
+> - **Status: v12 (2026-12-06). Not built. A delta design pass on v12 is owed before code.** Round history: "Design
 >   rounds" at the end.
 >   - v1's pass: D1–D3 and S1–S7, folded into v2. The delta pass on v2 against main 650a4bc1 (after #1185) found
 >     D-A, D-B, D-C and S-A–S-F, folded into v3. The delta pass on v3 (cc162208) found two fail-open holes, the SIM
@@ -15,7 +15,9 @@
 >     delta pass on v8 (a4a3c56a) found the public `process_observation` re-derivation and the sim's None `cli_input`,
 >     folded into v9. The delta pass on v9 (8c88292a) found that §3 cannot compute the binding (no `sim` handle) and
 >     two stale table rows, folded into v10. The delta pass on v10 (a7e0a816) found the overwrite pop at one of five
->     `state.update` sites, live mode's None `cli_input`, and `run_agent_loop` never binding, folded below.
+>     `state.update` sites, live mode's None `cli_input`, and `run_agent_loop` never binding, folded into v11. The
+>     delta pass on v11 (4ca3642c) found that v11's falsy-key drop regressed the robot path and `run_agent_loop`
+>     embedders: the second fold in a row to create new failures, so v12 scopes the #1414 side fix OUT (below).
 >   - Where v2 assumed an API that #1185 did not ship, its text is gone or marked **superseded by #1185**.
 > - **Scope:** this note is **PR 1, the gate**. **PR 2, the five unlabelled voice renders** (#1729's delta-3 list:
 >   held inputs, deliberation re-prompts, follow-up prompts, `=== New Instructions ===` deferred inputs, conversation
@@ -104,20 +106,17 @@ That is deliberate (#1414): a non-addressed `cli_input` (source not in `loop_per
 `state.data` until §3's `PerceptionAgent.propose_intent` publishes and pops it, and §3 is skipped while a proposal is
 pending (`_run_agentic_loop_body`), so a blanket per-tick clear would drop it before memory hears it. PR 1 keeps the
 pair bound instead, with no blanket clear:
-- **One seam, `runtime/state.py::RuntimeState.update`.** A text reaches `state.data` through five merges, not one:
-  `loop_perception.take_observation`, the `environment.step` follow-ups in `_run_agentic_loop_body` and in
-  `tool_dispatch.execute_and_learn` (`ReachyEnv.step` returns `observe()` with a fresh `cli_input`), and
-  `run_agent_loop`'s observation and follow-up merges. Live mode's `SimulationAdapter.next_observation` returns
-  `environment.observe()` unfiltered, and `ReachyEnv.observe` always sends `cli_input: None`. So the rules live inside
-  `RuntimeState.update`, where every merge passes:
-  - drop falsy `cli_input`, `cli_input_field` and `cli_input_origin` keys from the incoming dict, so a non-text tick
-    (sim or live) never erases a waiting input;
-  - when a `cli_input` key remains, pop the stored `cli_input_field` and `cli_input_origin` first, so a new text never
-    inherits the old one's field or origin.
-  The call-site pop is dropped. `next_observation`'s falsy-key filter is dropped too, as redundant with the seam.
-  (`console/run_store.py`'s `state.update(carried)` merges a plain `dict`, not a `RuntimeState`, so it is not a
-  site.) No `RuntimeState.update` user relies on a None `cli_input` clearing the slot: the consume sites pop
-  explicitly.
+- **One seam, `runtime/state.py::RuntimeState.update`: the coherence rule only.** A text reaches `state.data` through
+  five merges: `loop_perception.take_observation`, the `environment.step` follow-ups in `_run_agentic_loop_body` and
+  in `tool_dispatch.execute_and_learn`, and `run_agent_loop`'s observation and follow-up merges. Inside
+  `RuntimeState.update`, when the incoming dict has a `cli_input` key with **any** value, None included, the stored
+  `cli_input_field` and `cli_input_origin` are replaced by the incoming ones or popped, together with it. So a None
+  `cli_input` (the sim adapter's non-text percepts, live `ReachyEnv.observe`) clears all three, exactly today's
+  clearing behaviour with the set kept coherent, and a new text never inherits an old field or origin. No key is
+  dropped, and nothing else about `update` changes. The call-site pop is dropped (the seam covers it); there is no
+  adapter filter. (`console/run_store.py`'s `state.update(carried)` merges a plain `dict`, not a `RuntimeState`.)
+- That None clears a waiting #1414 input is a pre-existing, separate root cause, not the voice gate: **scoped out**
+  (Residuals).
 - `cli_input_field` (and `cli_input_origin`, below) is popped **alongside `cli_input`** at the two existing consume
   sites:
   `loop_perception._publish_arrival` (the addressed-text match) and `PerceptionAgent.propose_intent` (the §3 publish).
@@ -152,7 +151,11 @@ binds SIM only if clean, else UNKNOWN).
 - **`run_agent_loop` binds too.** The public `agent_loop.py::run_agent_loop` (exported from `maxim.runtime`) calls
   `propose_intent` without `take_user_input`. It binds the observation's `cli_input` by the same table and writes
   `cli_input_origin` before §3: with no sim, a field-less typed `cli_input` is OPERATOR (with a sim passed, the
-  table's sim rows apply). Without it, every embedder using `run_agent_loop` would regress to UNKNOWN.
+  table's sim rows apply). It writes the origin only when the observation's `cli_input` is truthy. Without it, every
+  embedder using `run_agent_loop` would regress to UNKNOWN.
+- **Follow-up merges carry no origin.** The `environment.step` follow-up merges in both loops write a `cli_input`
+  without a `cli_input_origin` (the coherence rule pops the old one), so a follow-up text reads UNKNOWN at §3
+  (fail-closed).
 - **§3 never binds (the sim exemption stays in ONE place).** `PerceptionAgent.propose_intent` has no handle on `sim`:
   its caller in `_run_agentic_loop_body` passes `(state, memory)`, and `MaximAgent.propose_intent` forwards only
   `**kwargs`. So `take_user_input`, which already binds the observation's `cli_input` by the table above, writes that
@@ -196,8 +199,8 @@ binds SIM only if clean, else UNKNOWN).
 - Test fakes, callers and assertions that change: `tests/unit/test_recall_memory_seams_1444.py` (its two fake agents
   accept `origin`; its direct `PerceptionAgent(bus).publish_arrival(...)` call passes one);
   `tests/unit/test_compressed_recall_1137.py` (its `process_observation({})` passes `origin=InputSource.UNKNOWN`);
-  `tests/unit/test_sim_adapter_unflatten.py`: with the adapter filter dropped, the non-text test keeps
-  `obs["cli_input"] is None` (the seam drops it on merge); the exact-key-set test adds `cli_input_field`.
+  `tests/unit/test_sim_adapter_unflatten.py`: its assertions stay as they are, except the exact-key-set test adds
+  `cli_input_field`.
 - **Direct `Percept(` construction that bypasses the factory** gets `origin` too, defaulting to UNKNOWN on the
   dataclass: `simulation/scenario_source.py::_percept_from_dict` (which takes `hard_override` and `has_maxim_keyword`
   straight from YAML) → UNKNOWN; in `perception_agent.py`, `process_observation`'s own `Percept(` (text and
@@ -357,7 +360,7 @@ The sentinel is used by `talk_autonomy(None)`, the `loop_setup` default with no 
 | `LLMProposal.origin` / follow-up / pending / `Proposal` | Not copied, or recomputed from a stale slot | Copied at construction; required keyword at each verdict; the dataclasses default to UNKNOWN |
 | The confirmer (`answer_source`, `approver`) | A room-mic "yes", the loop's yes (D1) | `VOICE_CEILING_APPROVERS = {OPERATOR}`; LOOP and VOICE are in no approver set for it |
 | The sim exemption | `sim_mode` set with a live mic or robot (D-C); an `isinstance` that never matches (D-E) | `clean_sim` stamped only by `SimulationBridge.__init__` on its source, AND no embodiment, read once at setup; a mic binds VOICE by slot; granted only in the binding |
-| `cli_input_field` / `cli_input_origin` | Stale after an idle tick; a mid-tick follow-up text inheriting an old origin; a non-text tick (sim or live) erasing a waiting input | One set with `cli_input`, enforced in `RuntimeState.update` for all five merges: falsy keys dropped, the stored pair popped when a `cli_input` key arrives; popped again at both consume sites; never per tick (#1414) |
+| `cli_input_field` / `cli_input_origin` | Stale after an idle tick; a mid-tick follow-up text inheriting an old origin | One set with `cli_input`, kept coherent in `RuntimeState.update` for all five merges (a `cli_input` key of any value replaces or pops the pair); popped again at both consume sites; never a blanket per-tick clear (#1414); a follow-up text is origin-less → UNKNOWN |
 | A percept's origin | `make_text_percept` defaulting to trusted; `comms:voice` driving a goal; §3 re-binding without `sim` | Required keyword, no default; comms → UNKNOWN; `process_observation` takes a required origin and never binds; §3 reads `cli_input_origin` (missing → UNKNOWN) |
 | A sim observation's field | A transcript merged into `cli_input` (D-E c) | `cli_input_field` carried from `next_observation`; `transcript_chunk` → VOICE |
 | A non-clean sim's `cli_input` | Narrator, `--sim` scenario or game chat read as SIM or OPERATOR (D-E b) | UNKNOWN |
@@ -399,9 +402,9 @@ Real-loop tests:
 - a voice arrival on a tick with no observation `cli_input` yields a goal that parks (D-G);
 - in a clean sim, a transcript `cli_input` that waits (a proposal pending) keeps `cli_input_field ==
   "transcript_chunk"` across idle ticks, so it never re-reads as SIM;
-- a non-addressed `cli_input` on a tick with a pending proposal is still published at §3 on a later tick (#1414);
-- in a sim, a waiting `cli_input` survives a vision, sound or proprioception percept tick; in live mode, it survives a
-  `ReachyEnv.observe` tick with `cli_input: None`;
+- a non-addressed `cli_input` on a tick with a pending proposal is still published at §3 on a later tick (#1414; idle
+  ticks only, no observation key in between);
+- a None `cli_input` merge clears `cli_input_field` and `cli_input_origin` with it;
 - a follow-up text merged mid-tick by `environment.step` carries no stale `cli_input_origin`;
 - `run_agent_loop` with a typed `cli_input` and no sim binds OPERATOR, and its goal runs;
 - an embedder agent with `publish_arrival(state, text, *, source)` is called without `origin=` and its contribution
@@ -432,8 +435,7 @@ Deletion probes (each must fail a test above):
   binds SIM/OPERATOR and its goal runs: the test that it parks fails);
 - `process_observation`'s required origin (restore an `origin=None` re-derivation → an embedder-call test with a
   fieldless `cli_input` outside a sim binds OPERATOR and fails);
-- `RuntimeState.update`'s falsy-key drop (remove it → a waiting input does not survive a live `ReachyEnv` non-text
-  tick, and the sim non-text-tick survival test fails);
+- the coherence rule for a None `cli_input` (pop only on a truthy one → the None-clears-all-three test fails);
 - `RuntimeState.update`'s pop on a new `cli_input` (remove it → a follow-up text merged mid-tick by
   `environment.step` inherits the old `cli_input_origin`, and its test fails);
 - the field pop when an observation's `cli_input` overwrites (remove it → a new text inherits the old field, and the
@@ -446,6 +448,9 @@ Deletion probes (each must fail a test above):
 
 ## Residuals (recorded, not fixed by PR 1)
 
+- **A None `cli_input` erases an input waiting under #1414** (the sim adapter's non-text percepts and live
+  `ReachyEnv.observe` both send `cli_input: None`): a pre-existing, separate root cause, filed separately (#TBD). Two
+  attempted side fixes here (a falsy-key drop) regressed the robot path's memory and `run_agent_loop` embedders.
 - Conversation history does not taint origin (decision 2).
 - The rate cap resets on restart.
 - The cli-log file is trusted as the operator (decision 4).
@@ -495,3 +500,6 @@ Ledger: none (no experiment row reads confirmation).
 - **v10 → v11:** the overwrite pop sat at one of five `state.update` merges and live mode still erased a waiting input,
   so both rules move into `RuntimeState.update` (the adapter filter is dropped); the public `run_agent_loop` binds and
   writes `cli_input_origin` itself.
+- **v11 → v12:** divergence: the falsy drop (a #1414 side fix) produced new regressions twice; scoped out to its own
+  issue. `RuntimeState.update` keeps only the coherence rule (a `cli_input` key of any value moves the field and origin
+  with it); `run_agent_loop` binds only a truthy `cli_input`; follow-up texts are origin-less → UNKNOWN.
