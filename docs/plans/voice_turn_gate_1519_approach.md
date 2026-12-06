@@ -2,11 +2,13 @@
 
 > Gate approach note, written before any code (CLAUDE.md "Faster without lowering the bar" (1)).
 >
-> - **Status: v4 (2026-12-06). Not built. A delta design pass on v4 is owed before code.**
+> - **Status: v5 (2026-12-06). Not built. A delta design pass on v5 is owed before code.** Round history: "Design
+>   rounds" at the end.
 >   - v1's pass: D1–D3 and S1–S7, folded into v2. The delta pass on v2 against main 650a4bc1 (after #1185) found
 >     D-A, D-B, D-C and S-A–S-F, folded into v3. The delta pass on v3 (cc162208) found two fail-open holes, the SIM
 >     binding (D-E) and the agent fallback's origin (D-F), plus SHOULD-FIXes on the tool resolver, the overwrite
->     retry, the probes, the rate cap and the stubs. They are folded below.
+>     retry, the probes, the rate cap and the stubs, folded into v4. The delta pass on v4 (92e4f68f) found the goal
+>     origin rule (no percept triggers a goal) and the resolver's construction order, folded below.
 >   - Where v2 assumed an API that #1185 did not ship, its text is gone or marked **superseded by #1185**.
 > - **Scope:** this note is **PR 1, the gate**. **PR 2, the five unlabelled voice renders** (#1729's delta-3 list:
 >   held inputs, deliberation re-prompts, follow-up prompts, `=== New Instructions ===` deferred inputs, conversation
@@ -78,14 +80,20 @@ matches in production (v3's check is withdrawn).
 - `ConversationalSource` (and every percept source) gains a typed `clean_sim: bool`, default **False**.
   `SimulationBridge.__init__` stamps `True` on the source it builds, and only there. Other sources
   (`simulation/minecraft.py::MinecraftPerceptSource`, a console run's source) stay False.
-- Setup reads it once: `clean_sim = getattr(percept_source, "clean_sim", False) is True and embodiment is None and
-  not audio_attached`, where `audio_attached` is the concrete fact that a microphone thread feeds
-  `pending_voice_input` / transcript records into the loop (the embodied runtime's audio input running), not a mode
-  string. It rides the `SimulationAdapter` as `sim.clean_sim`.
+- Setup reads it once: `clean_sim = getattr(percept_source, "clean_sim", False) is True and embodiment is None`. It
+  rides the `SimulationAdapter` as `sim.clean_sim`. There is no audio term: `run_agentic_loop` takes no audio
+  argument, and a live microphone reaches the loop only through `pending_voice_input` (written by
+  `embodied_runtime/input_handlers.py`), which binds VOICE whatever `clean_sim` says. So a sim with a mic is gated by
+  the slot binding itself.
 
 **Field provenance (D-E c).** `SimulationAdapter.next_observation` merges `cli_input`, else `transcript_chunk`, else
 `content` into the observation's `cli_input`. It adds `cli_input_field: "cli_input" | "transcript_chunk" | "content"`
-to the observation, so "VOICE when it came from a transcript" is computed, not guessed.
+to the observation, so "VOICE when it came from a transcript" is computed, not guessed. `RuntimeState.update`
+absorbs observation keys into `state.data`, and an idle tick's `{}` updates nothing, so a value left there would go
+stale. Both readers (`take_user_input` and `PerceptionAgent.process_observation`, below) read it from the CURRENT
+tick's observation only, and the loop pops `cli_input_field` from `state.data` at the top of every tick, beside the
+existing `cli_input` clear. A missing field reads as `"content"` (not a transcript, so not VOICE; in a sim it then
+binds SIM only if clean, else UNKNOWN).
 
 **The bindings in `take_user_input`:**
 
@@ -105,6 +113,19 @@ to the observation, so "VOICE when it came from a transcript" is computed, not g
 - **S-A, operator producers.** Every OPERATOR producer is listed above. Tests pin that the agent's file tools cannot
   write the cli-log path, and that no comms producer writes `pending_cli_input` or that file (#1481).
 
+**Percept origin (stamped where percepts are built).**
+- `agents/perception_agent.py::PerceptionAgent.process_observation` builds percepts from the observation's
+  `cli_input` and `latest_transcript_record`, and sets `has_maxim = True` for any `cli_input`. It applies the same
+  binding table itself (sim mode, `sim.clean_sim`, `cli_input_field`); a transcript record is VOICE.
+- `agents/percept_factory.py::make_text_percept` takes `origin` as a **required keyword, with no default**. Its
+  callers, each named:
+  - `comms/gateway.py` and `comms/conversation.py` (both calls): **UNKNOWN**. Comms percepts (`comms:*`, including
+    `comms:voice`) drive `ExecAgent` goals, and comms is never an operator (#1481).
+  - `simulation/conversational_source.py::ConversationalSource`: SIM when the source is `clean_sim`, else UNKNOWN.
+  - `runtime/agent_loop.py` (the observation percept in `_run_agentic_loop_body`): the bound source of the input it
+    wraps.
+  - `runtime/agent_pool.py` (`npc_turn`): UNKNOWN (another agent's narrative).
+
 ## Origin on the action (D-B)
 
 - `LLMRequest` gains `origin: InputSource`: the **least-trusted** human input rendered as an instruction in the
@@ -117,16 +138,23 @@ to the observation, so "VOICE when it came from a transcript" is computed, not g
   parent's (O4). SELF-only producers (substrate, drives, exploration) stamp SELF. Every field defaults to UNKNOWN.
 
 **The agent fallback has no request (D-F).** It runs only when `ctrl.pending_proposal is None and not
-has_pending_llm_input` (`agent_loop.py::_run_agentic_loop_body`), on `agent.propose_intent(state, memory)`. Its intents
-come from `agents/agentic_goal_agent.py::AgenticGoalAgent` and `agents/exec_agent.py::ExecAgent` goals.
-`ExecAgent._on_percept` fires a proposal on `Percept.has_maxim_keyword` (the wake word), and
-`ExecAgent._build_override_goal` builds a `maxim_command` goal from `Percept.hard_override`.
-- Origin is carried **Percept → `ProposedGoal` → its tool call → the intent dict**: `Percept` gains `origin`
-  (stamped where the percept is built from a slot, by the same table above), `agents/bus.py::ProposedGoal` gains
-  `origin` copied from the percept that triggered it, and `propose_intent` copies it into `intent["origin"]`.
-- An intent with no stamp counts as **UNKNOWN** (fail-closed), so an unported goal producer gates like voice.
-- Conversation history is labelled (PR 2), not tainting: a voice turn last minute does not gate this typed turn.
-  That is a recorded residual (decision 2).
+has_pending_llm_input` (`agent_loop.py::_run_agentic_loop_body`), on `agent.propose_intent(state, memory)`.
+- **No percept triggers a goal.** `agents/exec_agent.py::ExecAgent._on_percept` only calls `_trigger_proposal` (an
+  event, on `Percept.has_maxim_keyword` or salience). A worker later runs `_propose_goal(ctx)` on a
+  `agents/bus.py::StructuredContext`, into which several percepts may have folded.
+- **Rule: `ProposedGoal.origin` is the least-trusted origin of everything `_build_llm_context` renders as an
+  instruction**: `ctx.current_percept`, `ctx.detected_speech` and `ctx.cli_inputs[-3:]` (memories and outcomes are
+  framed history, as in D-B). `StructuredContext` gains `instruction_origins`, filled where those fields are filled.
+  Chosen over "every percept since the last proposal" because it is the same rule as `LLMRequest.origin` (what the
+  model was shown is what can steer it), and a percept folded in but not rendered cannot steer the goal.
+- The hard-override goal (`ExecAgent._build_override_goal`, from `ctx.current_percept.hard_override`) takes
+  `ctx.current_percept.origin`.
+- **The intent copy** is in the agents whose intents the fallback reads: `agents/goal_agent.py::GoalAgent.propose_intent`
+  and `agents/agentic_goal_agent.py::AgenticGoalAgent.propose_intent`, the latter for each pending tool call
+  including every follow-on call after `report_tool_result` (each tool call carries its goal's origin).
+  `agents/maxim_agent.py::MaximAgent.propose_intent` returns the goal agent's intent unchanged.
+  `ExecAgent.propose_intent` is not the copy site.
+- An intent with no `origin` counts as **UNKNOWN** (fail-closed), so an unported producer gates like voice.
 
 ## The verdict (D-A, S-B, S-E)
 
@@ -181,13 +209,29 @@ whole-batch pre-check is dropped as new behaviour nobody asked for.
 - The rule: `exceeds(call_effect, VOICE_CEILING)` with `VOICE_CEILING = READ | SELF_SCOPE | ACTUATE`, where an
   `ACTUATE` call passes only if its tool declares `bounded_actuation: ClassVar[bool] = True`, recorded at class
   creation like `effect` (`tools/base.py::_EFFECT_RECORD`). An undeclared tool is `ALL`.
-- **The tool resolver.** `AutonomyController` holds no tool registry today (none of its nine constructors passes one:
-  `api.py`, `cli.py`, `console/handle.py`, `embodied_runtime/agentic_runtime.py`, `runtime/loop_setup.py`,
-  `simulation/minecraft_harness.py`, `simulation/orchestrator.py` twice, `simulation/tools.py`). PR 1 adds a
-  **required** constructor argument `tool_resolver: ToolResolver`, a small protocol with `call_effect(tool_name,
-  params) -> Effect` (via `Executor.resolve_tool_name`, then `effect_for(params)` when the tool defines it, else
-  `effect_of`) and `bounded_actuation(tool_name) -> bool`. A resolver that cannot find the tool returns `Effect.ALL`
-  and False: the gate never skips. Every constructor passes one built from its executor.
+- **The tool resolver.** `AutonomyController` holds no tool registry today. PR 1 adds a **required** constructor
+  argument `tool_resolver: ToolResolver`, built from the run's `tools/registry.py::ToolRegistry`, never from an
+  executor (several controllers are built before their executor). `Executor.resolve_tool_name`'s alias logic moves
+  into one shared helper in `tools/registry.py` that both the executor and the resolver call, so there is no second
+  copy of `TOOL_ALIASES` handling. The resolver answers `call_effect(tool_name, params)` (alias, then `effect_for(params)`
+  once `respond` defines it, else `effect_of`) and `bounded_actuation(tool_name)`. Unresolved: `Effect.ALL`, False.
+- Where no registry exists at construction, the argument is still required and is the explicit
+  `UNBOUND_TOOL_RESOLVER` sentinel, which answers `Effect.ALL` / False for every tool (fail-closed, pinned by a test).
+  There is no later setter: a forgotten setter would skip the check.
+
+| Site | Registry at construction | Resolver |
+|---|---|---|
+| `api.py` (`autonomy = AutonomyController(`) | yes: `tool_registry` (`build_tool_registry`) | from it |
+| `cli.py` (agentic setup) | yes: `registry` (`build_tool_registry`, earlier in the same block) | from it |
+| `console/handle.py::talk_autonomy(registry)` | yes: its argument | from it |
+| `embodied_runtime/agentic_runtime.py` | yes: `registry` (in scope; `always_active_sem_tools(registry)`) | from it |
+| `runtime/loop_setup.py` (default controller) | yes: the passed `executor.registry` exists; only `_prepare_executor`'s wrap comes after (#1412 order kept) | from it |
+| `simulation/minecraft_harness.py::_harness_autonomy_controller()` | no argument today; its caller holds `aut.executor` | gains a `registry` parameter, passed `aut.executor.registry` |
+| `simulation/orchestrator.py` (`aut_autonomy`) | yes: `aut_registry` built above it; the executor comes after | from `aut_registry` |
+| `simulation/orchestrator.py` (`orch_autonomy`) | yes: `orch_registry` | from it |
+| `simulation/tools.py` (`sub_autonomy`) | yes: `sub_registry` built above it; `sub_executor` comes after | from `sub_registry` |
+
+No site needs the sentinel today; it exists for embedders and tests (`AutonomyController()` with no registry).
 - Declares `bounded_actuation`: `MoveTool`, `TrackTargetTool`, `FocusOnSoundTool`, `NoveltyTrackTool` in
   `tools/reachy.py`, and speech. `tools/reachy_stubs.py::create_stub_tool` builds its stub classes in a factory, so it
   gains a `bounded_actuation: bool = False` parameter set in the class body; the stub registry passes True for the
@@ -213,11 +257,13 @@ whole-batch pre-check is dropped as new behaviour nobody asked for.
 | A held or deferred input | Voice text riding an operator's turn (D-B) | Origin is the least-trusted rendered instruction; sourceless counts as UNKNOWN |
 | `LLMProposal.origin` / follow-up / pending / `Proposal` | Not copied, or recomputed from a stale slot | Copied at construction; required keyword at each verdict; the dataclasses default to UNKNOWN |
 | The confirmer (`answer_source`, `approver`) | A room-mic "yes", the loop's yes (D1) | `VOICE_CEILING_APPROVERS = {OPERATOR}`; LOOP and VOICE are in no approver set for it |
-| The sim exemption | `sim_mode` set with a live mic or robot (D-C); an `isinstance` that never matches (D-E) | `clean_sim` stamped only by `SimulationBridge.__init__` on its source, AND no embodiment, AND no audio input, read once at setup; granted only in the binding |
+| The sim exemption | `sim_mode` set with a live mic or robot (D-C); an `isinstance` that never matches (D-E) | `clean_sim` stamped only by `SimulationBridge.__init__` on its source, AND no embodiment, read once at setup; a mic binds VOICE by slot; granted only in the binding |
+| `cli_input_field` | Stale in `state.data` after an idle tick | Read from the current observation only; popped every tick |
+| A percept's origin | `make_text_percept` defaulting to trusted; `comms:voice` driving a goal | Required keyword, no default; comms → UNKNOWN; `process_observation` applies the binding table |
 | A sim observation's field | A transcript merged into `cli_input` (D-E c) | `cli_input_field` carried from `next_observation`; `transcript_chunk` → VOICE |
 | A non-clean sim's `cli_input` | Narrator, `--sim` scenario or game chat read as SIM or OPERATOR (D-E b) | UNKNOWN |
-| The fallback intent's origin | No request on that path (D-F) | Percept → `ProposedGoal` → intent; absent → UNKNOWN |
-| The tool resolver | Absent, or a name it cannot resolve | A required constructor argument; unresolved → `Effect.ALL`, not bounded |
+| The fallback intent's origin | No request on that path; several percepts fold into one context (D-F) | Least-trusted rendered instruction in `StructuredContext`; override → `current_percept.origin`; absent → UNKNOWN |
+| The tool resolver | Absent; built before the executor; a forgotten setter | Required, from the `ToolRegistry`; `UNBOUND_TOOL_RESOLVER` answers ALL; no setter |
 | The typed channel | Interactive mode left on, headless | An attached TTY or display, not the mode flag |
 | The cli-log file | Anyone who can write it is the operator | Accepted (decision 4); pinned against the agent's file tools and comms |
 | The call's effect | Under-declaration; `respond` writing a file | The atonia gate's declaration; `effect_for` only narrows |
@@ -246,6 +292,9 @@ Real-loop tests:
 - a voice `move` runs; `use`, `maxim_command` and `focus_interests` park;
 - a wake-word percept's `ExecAgent` goal for `maxim_command` (via `_build_override_goal`) parks, or refuses when no
   typed channel is attached (D-F);
+- a `comms:voice` percept's goal is UNKNOWN-origin and gated;
+- only `SimulationBridge.__init__` sets `clean_sim` (a grep-backed test over `src/`);
+- `UNBOUND_TOOL_RESOLVER` answers `Effect.ALL` for every tool;
 - the 7th voice action in a minute refuses "voice rate cap", follow-ups counted; a parked-then-refused confirm is not
   counted;
 - headless: refused at once, booked `refused_no_operator_channel`, and spoken;
@@ -262,6 +311,10 @@ Deletion probes (each must fail a test above):
 - the least-trusted origin (use the trigger only);
 - the origin copy into `ActionFollowup` and into `PendingConfirmation`;
 - the agent-fallback origin (drop `intent["origin"]` → must still gate, as UNKNOWN; drop the UNKNOWN default → fails);
+- the goal rule: a voice percept, then a typed percept, then ONE goal → gated (fails if the goal takes only the
+  latest percept's origin);
+- `make_text_percept`'s required origin (give it a trusted default → the comms test fails);
+- the per-tick pop of `cli_input_field` (remove it → a stale transcript field after an idle tick fails a test);
 - `clean_sim` (stamp it on every source);
 - `typed_channel_attached` (use `no_person_to_ask`: the no-TTY test fails);
 - the resolver's ALL fallback; `bounded_actuation`; the rate cap.
@@ -272,6 +325,10 @@ Deletion probes (each must fail a test above):
 - The rate cap resets on restart.
 - The cli-log file is trusted as the operator (decision 4).
 - A voice "yes" to the timeout-retry prompt retries: harmless (a retry of an already-allowed action).
+- `simulation/composite_source.py::CompositePerceptSource` does not forward `clean_sim`, so a `MAXIM_SIM_AUDIO_ORIENT`
+  run, or an orchestrator worker with an `entity_ref` body, is gated like voice (fail-closed).
+- A clean sim's narrator is an LLM reading the AUT's output, so content the AUT injects can reach SIM trust
+  (pre-existing; SIM confirms nothing above the voice ceiling only when a mic is attached).
 - A non-clean sim (the CLI `--sim` scenario, minecraft) gates its narrator's effectful actions like voice; a sim
   author who needs them runs under a `SimulationBridge` or confirms by typing.
 - Sourceless deferred inputs read as UNKNOWN until PR 2 carries their source, so a typed `=== New Instructions ===`
@@ -280,3 +337,15 @@ Deletion probes (each must fail a test above):
 - Not in scope: speaker verification; the wake-word forwarding itself; comms text (never a turn, #1481).
 
 Ledger: none (no experiment row reads confirmation).
+
+## Design rounds
+
+- **v1 → v2:** D1 (the loop's yes is not a confirmation), D2 (plan and drain paths), D3 (a typed verdict with
+  `satisfied_by`), S1–S7.
+- **v2 → v3 (after #1185 merged):** v2's API did not exist; voice bound to OPERATOR; always-allowed and AUTONOMOUS
+  bypass `satisfied_by` (D-A); multi-input laundering (D-B); `sim_mode` grants SIM (D-C); S-A–S-F.
+- **v3 → v4:** the `SimulationBridge` `isinstance` never matches and non-clean sim input bound OPERATOR (D-E); the agent
+  fallback has no request (D-F); no resolver in the controller; the overwrite retry is unreachable; rate-cap config.
+- **v4 → v5:** no percept triggers a goal, so goal origin is the least-trusted rendered instruction (D-F); the resolver
+  is built from the registry, not the executor, with a fail-closed sentinel; percept stamping in `process_observation`
+  and `make_text_percept`; stale `cli_input_field`; `audio_attached` dropped.
