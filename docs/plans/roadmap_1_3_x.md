@@ -845,6 +845,9 @@ Owner decisions taken with this path (2026-10-16):
     weak-evidence rule: an override is a committed machine-readable exception), so M25 can refuse a STALE row without
     blocking the path. Writing that exception is each release session's job. "No second release exception" stays a
     1.4.0-only rule.
+  - **D14 confirmed (owner, 2026-12-05):** 1.3.6's `release-1.3.6-T1-2` is the last of these clauses. The evidence
+    path from here to B4's verdict, and the row change each verdict makes, is in
+    [baseline_floors.md](baseline_floors.md) §Stages (T1-2's evidence path to 1.4.0).
 
 ### 1.3.3, "The release pipeline and the pulse seam" (no `nac.py` selection or loop-body moves; split 2026-10-17)
 
