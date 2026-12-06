@@ -48,7 +48,7 @@ from maxim.runtime.tool_dispatch import batch_followup
 from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_parallel
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
-from maxim.utils.input_source import InputSource, as_input_source
+from maxim.utils.input_source import InputSource, as_input_source, gated_origin_label
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
 
@@ -95,12 +95,13 @@ def gate_voice_confirm(
     from maxim.runtime.loop_planning import REFUSED_NO_OPERATOR_CHANNEL, refuse_plan, refusal_message
 
     tool = safe_tool_name(str((proposal.action or {}).get("tool_name") or "unknown"))
+    label = gated_origin_label(getattr(proposal, "origin", InputSource.UNKNOWN))  # names the real origin
     if _lstate.typed_channel_attached():
         ctrl.pending_proposal = proposal
         ctrl.park_confirmation(proposal.action or {}, sim=sim)
-        speak_gate_message(executor, f"I need a typed confirmation to run {tool}: a spoken request cannot approve it.")
+        speak_gate_message(executor, f"I need a typed confirmation to run {tool}: {label} cannot approve it.")
         return
-    detail = f"a voice turn asked for {tool}, and no typed channel is attached to confirm it"
+    detail = f"{label} asked for {tool}, and no typed channel is attached to confirm it"
     refuse_plan(
         proposal,
         reason=REFUSED_NO_OPERATOR_CHANNEL,

@@ -67,6 +67,15 @@ it does not declare `bounded_actuation`. The other `focus_*` tools stay voice-ru
    run's cli-log file (tailed by `environment/reachy_env.py`) stays an operator channel, pinned by tests that the
    agent's file tools can't reach it and that comms never write it.
 
+**2026-12-06, the narrator (decided during the build).** The build found that the sim orchestrator's own narrator
+loop runs on a plain `ConversationalSource` (`simulation/orchestrator.py`), so under v13 its inputs bound UNKNOWN and
+every narrator tool above the ceiling (`send_message`, `inject_pain`, `extend_simulation`, `spawn_sub_simulation`,
+`actor`, all `Effect.ALL`) was refused headless and needed a typed "yes" interactively: the orchestrator could not run.
+Owner decision: the narrator's source is stamped clean under the same predicate as `SimulationBridge`'s (no
+embodiment, no live mic feeding it), by `simulation/orchestrator.py::_narrator_source`, so its inputs bind SIM as
+before the gate. A narrator with a robot (an embodiment on its executor) or a mic (`pending_voice_input`) stays
+gated. The risk this accepts is the existing "narrator reads AUT output" residual (Residuals).
+
 **Defaults** (open to objection): the rate cap is 6 voice-origin actions per minute, follow-ups included. It lives per
 controller on a monotonic clock and resets on restart. It sits on top of `SafetyConstraints.max_actions_per_minute`.
 - **Config:** key `voice.max_actions_per_minute`, env `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`, resolved through
@@ -88,7 +97,8 @@ Main has `utils/input_source.py::InputSource` (OPERATOR, VOICE, SIM, LOOP, SELF,
 `simulation/conversational_source.py::ConversationalSource`, so an `isinstance(..., SimulationBridge)` check never
 matches in production (v3's check is withdrawn).
 - `ConversationalSource` (and every percept source) gains a typed `clean_sim: bool`, default **False**.
-  `SimulationBridge.__init__` stamps `True` on the source it builds, and only there. Other sources
+  `SimulationBridge.__init__` stamps `True` on the source it builds, and so does the orchestrator's
+  `_narrator_source` on the narrator's own source (owner decision 2026-12-06, above); nowhere else. Other sources
   (`simulation/minecraft.py::MinecraftPerceptSource`, a console run's source) stay False.
 - Setup reads it once: `clean_sim = getattr(percept_source, "clean_sim", False) is True and embodiment is None`. It
   rides the `SimulationAdapter` as `sim.clean_sim`. There is no audio term: `run_agentic_loop` takes no audio
@@ -137,7 +147,7 @@ binds SIM only if clean, else UNKNOWN).
 |---|---|---|
 | `pending_voice_input` | OPERATOR, `voice=True` | **VOICE** (its first producer) |
 | observation `cli_input`, sim mode, `sim.clean_sim` | SIM | SIM, unless `cli_input_field == "transcript_chunk"` (then VOICE) |
-| observation `cli_input`, sim mode, not clean (D-E b) | SIM | **UNKNOWN**: the narrator, the CLI `--sim` scenario, minecraft player chat (`MinecraftPerceptSource`); `transcript_chunk` → VOICE. Never OPERATOR |
+| observation `cli_input`, sim mode, not clean (D-E b) | SIM | **UNKNOWN**: the CLI `--sim` scenario, minecraft player chat (`MinecraftPerceptSource`); `transcript_chunk` → VOICE. Never OPERATOR. (The sim orchestrator's own narrator is clean, SIM, under the 2026-12-06 decision.) |
 | observation `cli_input`, not sim | OPERATOR | unchanged: the cli-log tail (`environment/reachy_env.py`, the run's `cli/cli_input_<run>.jsonl` written by `embodied_runtime/media_loop.py`) is an operator channel (decision 4) |
 | `pending_cli_input` | OPERATOR | unchanged (the stdin reader `input_handlers._handle_cli_text`, the `api.py` run goal, the robot mailbox) |
 | loop reply, tool follow-up | LOOP, SELF | unchanged |
@@ -367,7 +377,7 @@ The sentinel is used by `talk_autonomy(None)`, the `loop_setup` default with no 
 | A held or deferred input | Voice text riding an operator's turn (D-B) | Origin is the least-trusted rendered instruction; sourceless counts as UNKNOWN |
 | `LLMProposal.origin` / follow-up / pending / `Proposal` | Not copied, or recomputed from a stale slot | Copied at construction; required keyword at each verdict; the dataclasses default to UNKNOWN |
 | The confirmer (`answer_source`, `approver`) | A room-mic "yes", the loop's yes (D1) | `VOICE_CEILING_APPROVERS = {OPERATOR}`; LOOP and VOICE are in no approver set for it |
-| The sim exemption | `sim_mode` set with a live mic or robot (D-C); an `isinstance` that never matches (D-E) | `clean_sim` stamped only by `SimulationBridge.__init__` on its source, AND no embodiment, read once at setup; a mic binds VOICE by slot; granted only in the binding |
+| The sim exemption | `sim_mode` set with a live mic or robot (D-C); an `isinstance` that never matches (D-E) | `clean_sim` stamped only by `SimulationBridge.__init__` and the orchestrator's `_narrator_source` on their sources, AND no embodiment, read once at setup; a mic binds VOICE by slot; granted only in the binding |
 | `cli_input_field` / `cli_input_origin` | Stale after an idle tick; a mid-tick follow-up text inheriting an old origin | One set with `cli_input`, kept coherent in `RuntimeState.update` for all five merges (a `cli_input` key of any value replaces or pops the pair); popped again at both consume sites; never a blanket per-tick clear (#1414); a follow-up text is origin-less → UNKNOWN |
 | A percept's origin | `make_text_percept` defaulting to trusted; `comms:voice` driving a goal; §3 re-binding without `sim` | Required keyword, no default; comms → UNKNOWN; `process_observation` takes a required origin and never binds; §3 reads `cli_input_origin` (missing → UNKNOWN) |
 | A sim observation's field | A transcript merged into `cli_input` (D-E c) | `cli_input_field` carried from `next_observation`; `transcript_chunk` → VOICE |
@@ -423,7 +433,8 @@ Real-loop tests:
 - `run_agent_loop` with a typed `cli_input` and no sim binds OPERATOR, and its goal runs;
 - an embedder agent with `publish_arrival(state, text, *, source)` is called without `origin=` and its contribution
   counts as UNKNOWN; `MaximAgent` without the pass-through raises `TypeError`;
-- only `SimulationBridge.__init__` sets `clean_sim` (a grep-backed test over `src/`);
+- only `SimulationBridge.__init__` and the orchestrator's `_narrator_source` set `clean_sim` (a grep-backed test over
+  `src/`); the narrator binds SIM and its effectful tool runs, and fails with the stamp removed;
 - `UNBOUND_TOOL_RESOLVER` answers `Effect.ALL` for every tool;
 - the 7th voice action in a minute refuses "voice rate cap", follow-ups counted; a parked-then-refused confirm is not
   counted;
@@ -462,7 +473,7 @@ Deletion probes (each must fail a test above):
   waiting-transcript test fails); the field pop at the two consume sites (remove it → a later text inherits it);
 - the `ExecAgent.propose_intent` copy (remove it → the typed override test parks);
 - comms in `instruction_origins` (drop it → the comms-in-context test fails);
-- `clean_sim` (stamp it on every source);
+- `clean_sim` (stamp it on every source); the narrator's stamp (remove it: the narrator tests refuse);
 - `typed_channel_attached` (use `no_person_to_ask`: the no-TTY test fails);
 - the resolver's ALL fallback; `bounded_actuation`; the rate cap.
 
@@ -480,7 +491,9 @@ Deletion probes (each must fail a test above):
 - `simulation/composite_source.py::CompositePerceptSource` does not forward `clean_sim`, so a `MAXIM_SIM_AUDIO_ORIENT`
   run, or an orchestrator worker with an `entity_ref` body, is gated like voice (fail-closed).
 - A clean sim's narrator is an LLM reading the AUT's output, so content the AUT injects can reach SIM trust
-  (pre-existing; SIM confirms nothing above the voice ceiling only when a mic is attached).
+  (pre-existing; SIM confirms nothing above the voice ceiling only when a mic is attached). Since the 2026-12-06
+  decision this covers the sim orchestrator's own narrator loop too: its SIM inputs include the AUT's replies it
+  reads, so AUT-injected text can steer a narrator tool above the voice ceiling without a typed confirmation.
 - A non-clean sim (the CLI `--sim` scenario, minecraft) gates its narrator's effectful actions like voice; a sim
   author who needs them runs under a `SimulationBridge` or confirms by typing.
 - Sourceless deferred inputs read as UNKNOWN until PR 2 carries their source, so a typed `=== New Instructions ===`
@@ -529,3 +542,5 @@ Ledger: none (no experiment row reads confirmation).
   it, and only the binders write it after the merge; `take_user_input` writes it only for the tick's observation text;
   NITs (`run_agent_loop` no longer listed out of scope, superseded v8 → v9 entry, wording).
 - **v13:** stop rule met.
+- **Build amendment (2026-12-06):** the orchestrator's narrator source is stamped clean (owner decision, above); the
+  gate's refusal wording names the real origin ("a voice turn" for VOICE, "an unverified request" for UNKNOWN).

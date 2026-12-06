@@ -80,6 +80,12 @@ def least_trusted(origins: Iterable[object]) -> InputSource:
     return best
 
 
+def gated_origin_label(origin: object) -> str:
+    """How the voice gate names a gated action's origin to the person (#1729): "a voice turn" for VOICE, "an
+    unverified request" for anything else (UNKNOWN: an origin nobody can name, gated like voice)."""
+    return "a voice turn" if as_input_source(origin) is InputSource.VOICE else "an unverified request"
+
+
 # How an approver that cannot satisfy a reason is named to the person (``needs_person_detail``).
 _WHO = {
     InputSource.LOOP: "this run answered its own prompt, and no person did",

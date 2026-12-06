@@ -6,17 +6,20 @@
   `focus_on_sound`, `novelty_track`, `respond` unless it writes a file, `speak`) still run; anything else
   (`use`, `maxim_command`, `focus_interests`, file writes, shells) needs a typed operator's "yes". New user-visible
   refusals and messages:
-  - the confirm reason `voice turn: <tool> above the voice ceiling`; a voice, loop or sim "yes" to it is refused
-    `needs_person` ("a voice answer cannot approve it, so it was refused");
+  - the confirm reason `voice turn: <tool> above the voice ceiling` (`unverified request: ...` when the origin is
+    UNKNOWN); a voice, loop or sim "yes" to it is refused `needs_person` ("a voice answer cannot approve it, so it
+    was refused");
   - `voice rate cap`: at most `voice.max_actions_per_minute` voice-origin actions per minute (default 6, follow-ups
     included; env `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`; config format 1.6), the next is refused;
   - with no typed channel attached (no interactive TTY or display; interactive mode merely on is not one), such an
     action is refused at once as `refused_no_operator_channel` ("<tool> was not run: a voice turn asked for <tool>,
-    and no typed channel is attached to confirm it. Type the request to have it run."), spoken through `respond`;
+    and no typed channel is attached to confirm it. Type the request to have it run.", "an unverified request" in
+    place of "a voice turn" for an UNKNOWN origin), spoken through `respond`;
   - with one, it parks behind the confirmation prompt and the robot says "I need a typed confirmation to run <tool>:
-    a spoken request cannot approve it."
-  - A sim's narrator binds SIM only under a `SimulationBridge` with no embodiment; the CLI `--sim` scenario,
-    minecraft chat and other sims bind UNKNOWN and are gated like voice.
+    a voice turn cannot approve it." (or "an unverified request cannot approve it.")
+  - A sim's words bind SIM only from a clean sim's source (a `SimulationBridge`'s, or the sim orchestrator's own
+    narrator source) with no embodiment; the CLI `--sim` scenario, minecraft chat and other sims bind UNKNOWN and are
+    gated like voice.
 - **Embedder API changes (M104).** `AutonomyController(...)` takes a required keyword `tool_resolver=`
   (`maxim.tools.registry.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which gates every tool); its
   `action_verdict`, `can_execute_action` and `approved_action_denial` take a required keyword `origin=`

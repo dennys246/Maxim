@@ -445,6 +445,7 @@ def test_headless_a_voice_ceiling_confirm_is_refused_at_once_booked_and_spoken(m
     assert obs.ctrl.pending_confirmation is None  # never parked
     assert any(REFUSED_NO_OPERATOR_CHANNEL in e for e in _refusals(obs)), _refusals(obs)
     assert any("was not run" in text and speak for text, speak in obs.said.lines), obs.said.lines
+    assert any("a voice turn asked for write_file" in e for e in _refusals(obs)), _refusals(obs)
 
 
 def test_interactive_mode_on_with_no_tty_refuses_at_once(monkeypatch, tmp_path):
@@ -924,9 +925,14 @@ def _src_assignments(attr: str) -> list[str]:
     return hits
 
 
-def test_only_the_simulation_bridge_stamps_clean_sim():
+def test_only_the_sanctioned_constructors_stamp_clean_sim():
+    """``SimulationBridge.__init__`` and the orchestrator's ``_narrator_source`` (owner decision 2026-12-06) are the
+    only places a source is stamped clean."""
     hits = _src_assignments("clean_sim")
-    assert len(hits) == 1 and hits[0].startswith("simulation/bridge.py:"), hits
+    assert sorted(h.split(":")[0] for h in hits) == ["simulation/bridge.py", "simulation/orchestrator.py"], hits
+    from maxim.simulation.orchestrator import _narrator_source
+
+    assert _narrator_source().clean_sim is True
     from maxim.simulation.bridge import SimulationBridge
     from maxim.simulation.conversational_source import ConversationalSource
 
@@ -972,6 +978,37 @@ def test_a_bridge_run_with_no_embodiment_and_no_mic_is_not_gated(monkeypatch, tm
     )
     assert obs.worker.submits[0]["origin"] is InputSource.SIM
     assert _ran("write_file") == ["write_file"]
+
+
+def test_the_orchestrators_narrator_binds_sim_and_its_effectful_tool_runs(monkeypatch, tmp_path):
+    """Owner decision 2026-12-06: the narrator's own source is a clean sim's, so with no embodiment its inputs bind
+    SIM and an ALL-effect tool (the narrator's ``send_message`` is one) runs unconfirmed, as before the gate."""
+    from maxim.simulation.orchestrator import _narrator_source
+
+    source = _narrator_source()
+    source.inject_cli("start the probe")
+    obs = _run(
+        monkeypatch, tmp_path, steps=3, answers=[("use", {})], sim={"percept_source": source, "response_policy": None}
+    )
+    assert obs.worker.submits[0]["origin"] is InputSource.SIM
+    assert _ran("use") == ["use"]
+
+
+def test_an_unknown_origins_refusal_names_an_unverified_request(monkeypatch, tmp_path):
+    from maxim.simulation.conversational_source import ConversationalSource
+
+    source = ConversationalSource()
+    source.inject_cli("write the notes file")
+    obs = _run(
+        monkeypatch,
+        tmp_path,
+        steps=3,
+        answers=[WRITE],
+        sim={"percept_source": source, "response_policy": None},
+        typed_channel=False,
+    )
+    assert any("an unverified request asked for write_file" in e for e in _refusals(obs)), _refusals(obs)
+    assert not any("voice turn" in e for e in _refusals(obs))
 
 
 def test_a_sim_answer_with_a_mic_attached_is_refused(monkeypatch, tmp_path):

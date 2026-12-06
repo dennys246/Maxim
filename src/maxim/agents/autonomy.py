@@ -20,6 +20,7 @@ from maxim.utils.input_source import (
     VOICE_CEILING_APPROVERS,
     VOICE_GATED_ORIGINS,
     InputSource,
+    gated_origin_label,
     needs_person_detail,
 )
 
@@ -915,11 +916,12 @@ class AutonomyController:
         params = action.get("params")
         if self._tool_resolver.within_voice_ceiling(tool_name, params if isinstance(params, dict) else {}):
             return None
+        label = gated_origin_label(origin)  # "a voice turn" / "an unverified request": the real origin
         return ActionVerdict(
             VERDICT_CONFIRM,
-            f"voice turn: {tool_name or 'unknown'} above the voice ceiling",
+            f"{label.split(' ', 1)[1]}: {tool_name or 'unknown'} above the voice ceiling",
             VOICE_CEILING_APPROVERS,
-            f"Running {tool_name or 'this action'} from a voice turn",
+            f"Running {tool_name or 'this action'} from {label}",
             voice_ceiling=True,
         )
 

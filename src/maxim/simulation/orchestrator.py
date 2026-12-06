@@ -696,6 +696,20 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
     return aut_router
 
 
+def _narrator_source() -> Any:
+    """The narrator's own percept source (receives the goal and the operator's commands), stamped a CLEAN sim's
+    (#1729, owner decision 2026-12-06): under the same predicate as ``SimulationBridge``'s source, so its inputs bind
+    SIM as before the voice gate. The loop's setup still requires no embodiment (``loop_setup._build_sim_adapter``),
+    and a live mic reaches a loop only through ``pending_voice_input``, which binds VOICE whatever this says, so a
+    narrator with a robot or a mic stays gated. Residual: the narrator reads the AUT's output (the note's "narrator
+    reads AUT output" residual)."""
+    from maxim.simulation.conversational_source import ConversationalSource
+
+    source = ConversationalSource()
+    source.clean_sim = True
+    return source
+
+
 def _aut_autonomy(aut_registry: Any) -> Any:
     """The sim AUT's AutonomyController (moved out of ``start_simulation_mode`` for #1729, rule T): AUTONOMOUS, its
     tool resolver built from the AUT's registry so the voice ceiling reads it (#1729)."""
@@ -1372,7 +1386,6 @@ def start_simulation_mode(
         build_tool_registry,
     )
     from maxim.simulation.bridge import SimulationBridge
-    from maxim.simulation.conversational_source import ConversationalSource
     from maxim.simulation.introspection import Observer
     from maxim.simulation.tools import DamageComponentTool, InspectAUTTool, SetEntitySensorTool, SpawnSubSimulationTool
     from maxim.utils.call_identity import CallRole
@@ -1457,7 +1470,7 @@ def start_simulation_mode(
     )
 
     # ── Orchestrator percept source (receives goal + user commands) ──────
-    orchestrator_source = ConversationalSource()
+    orchestrator_source = _narrator_source()  # a clean sim's source: its inputs bind SIM (#1729, owner 2026-12-06)
 
     # ── Simulation sandbox ───────────────────────────────────────────────
     sim_workspace, sim_tmpdir, log_path = _open_sim_workspace(debug=debug)
