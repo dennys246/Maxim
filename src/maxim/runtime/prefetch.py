@@ -1037,7 +1037,7 @@ class SpeculativePrefetcher:
             plan_text = self._format_discovery_plan(result.discovery_plan, max_total_chars)
             # Prepend not-found guidance if we also have unresolved file refs
             if result.not_found_refs:
-                not_found = ", ".join(result.not_found_refs)
+                not_found = _one_line(", ".join(result.not_found_refs))
                 plan_text = (
                     f"⚠ REQUESTED FILE(S) NOT FOUND: {not_found}\n"
                     "The user asked about specific file(s) that could not be located.\n"
@@ -1048,7 +1048,7 @@ class SpeculativePrefetcher:
 
         # File refs detected but nothing found — inject search guidance
         if result.not_found_refs:
-            not_found = ", ".join(result.not_found_refs)
+            not_found = _one_line(", ".join(result.not_found_refs))
             return (
                 f"⚠ REQUESTED FILE(S) NOT FOUND: {not_found}\n"
                 f"The user asked about {not_found} but it was not found in the project.\n"
@@ -1068,7 +1068,7 @@ class SpeculativePrefetcher:
         parts.append(f"Files discovered: {len(result.file_contents)}")
 
         if result.file_references:
-            parts.append(f"User mentioned: {', '.join(r.pattern for r in result.file_references)}")
+            parts.append(f"User mentioned: {_one_line(', '.join(r.pattern for r in result.file_references))}")
 
         if result.skip_exploration:
             parts.append("")
@@ -1115,32 +1115,33 @@ class SpeculativePrefetcher:
             ]:
                 for path, content in files:
                     if remaining_chars <= 100:
-                        parts.append(f"\n[{label}] {path}: (skipped - context limit)")
+                        parts.append(f"\n[{label}] {_one_line(path)}: (skipped - context limit)")
                         continue
 
-                    parts.append(f"\n[{label}] {path}:")
-                    if len(content) > max_per_file:
-                        truncated = content[:max_per_file]
+                    parts.append(f"\n[{label}] {_one_line(path)}:")
+                    limit = max(0, max_per_file - _frame_overhead())  # the frame counts toward the budget
+                    if len(content) > limit:
+                        truncated = content[:limit]
                         # Try to truncate at a line boundary
                         last_newline = truncated.rfind("\n")
-                        if last_newline > max_per_file // 2:
+                        if last_newline > limit // 2:
                             truncated = truncated[:last_newline]
                         parts.append(_framed_file_text(truncated))
                         parts.append(f"\n... (truncated, {len(content) - len(truncated)} more chars)")
-                        remaining_chars -= len(truncated) + 50
+                        remaining_chars -= len(truncated) + _frame_overhead() + 50
                     else:
                         parts.append(_framed_file_text(content))
-                        remaining_chars -= len(content)
+                        remaining_chars -= len(content) + _frame_overhead()
 
         if result.related_files:
-            parts.append(f"\nAdditional files found (not read): {', '.join(result.related_files)}")
+            parts.append(f"\nAdditional files found (not read): {_one_line(', '.join(result.related_files))}")
 
         if result.glob_results:
             parts.append("\n--- Directory Search Results ---")
             for gr in result.glob_results:
                 if gr.get("matches"):
-                    matches = [m.get("path", "?") for m in gr["matches"][:5]]
-                    parts.append(f"Pattern '{gr.get('pattern', '?')}': {', '.join(matches)}")
+                    matches = [_one_line(m.get("path", "?")) for m in gr["matches"][:5]]
+                    parts.append(f"Pattern '{_one_line(gr.get('pattern', '?'))}': {', '.join(matches)}")
 
         parts.append("\n" + "=" * 60)
         parts.append(">>> END FILE DISCOVERY <<<")
@@ -1152,7 +1153,7 @@ class SpeculativePrefetcher:
     def _format_discovery_plan(plan: DiscoveryPlan, max_chars: int = 3000) -> str:
         """Format a topic-based discovery plan for LLM context."""
         topics = plan.topic_extraction
-        topic_str = ", ".join(topics.explicit_topics) if topics.explicit_topics else "general"
+        topic_str = _one_line(", ".join(topics.explicit_topics)) if topics.explicit_topics else "general"
         total_files = len(plan.full_content_files) + len(plan.summary_files) + len(plan.listed_files)
 
         parts: list[str] = []
@@ -1178,26 +1179,26 @@ class SpeculativePrefetcher:
             chars_used = sum(len(p) for p in parts)
 
             for dir_name, files in sorted(all_files.items()):
-                parts.append(f"{dir_name}/ ({len(files)} files):")
+                parts.append(f"{_one_line(dir_name)}/ ({len(files)} files):")
                 for fname, tag in files:
                     full_path = os.path.join(dir_name, fname)
                     if tag == "READ" and full_path in plan.full_content_files:
                         content = plan.full_content_files[full_path]
                         # Truncate to fit budget
-                        available = max_chars - chars_used - 200
+                        available = max_chars - chars_used - 200 - _frame_overhead()  # the frame counts too
                         if available > 200:
                             truncated = content[:available]
-                            parts.append(f"  [READ] {fname}:")
+                            parts.append(f"  [READ] {_one_line(fname)}:")
                             parts.append(_framed_file_text(truncated))
-                            chars_used += len(truncated) + len(fname) + 20
+                            chars_used += len(truncated) + _frame_overhead() + len(fname) + 20
                         else:
-                            parts.append(f"  [READ] {fname}: (budget exceeded)")
+                            parts.append(f"  [READ] {_one_line(fname)}: (budget exceeded)")
                     elif tag == "SUMMARY" and full_path in plan.summary_files:
                         summary = plan.summary_files[full_path]
                         parts.append(f"  [SUMMARY] {_framed_file_text(summary)}")
-                        chars_used += len(summary) + 15
+                        chars_used += len(summary) + _frame_overhead() + 15
                     else:
-                        parts.append(f"  [LIST] {fname}")
+                        parts.append(f"  [LIST] {_one_line(fname)}")
                         chars_used += len(fname) + 15
 
             parts.append("")
@@ -1213,22 +1214,36 @@ class SpeculativePrefetcher:
             chars_used = sum(len(p) for p in parts)
 
             for path, content in plan.full_content_files.items():
-                available = max_chars - chars_used - 100
+                available = max_chars - chars_used - 100 - _frame_overhead()  # the frame counts too
                 if available > 200:
                     truncated = content[:available]
-                    parts.append(f"\n[FULL] {path}:")
+                    parts.append(f"\n[FULL] {_one_line(path)}:")
                     parts.append(_framed_file_text(truncated))
-                    chars_used += len(truncated) + len(path) + 20
+                    chars_used += len(truncated) + _frame_overhead() + len(path) + 20
 
             for path, summary in plan.summary_files.items():
                 parts.append(f"\n[SUMMARY] {_framed_file_text(summary)}")
-                chars_used += len(summary) + 15
+                chars_used += len(summary) + _frame_overhead() + 15
 
             if plan.listed_files:
-                listed = ", ".join(os.path.basename(f) for f in plan.listed_files)
+                listed = _one_line(", ".join(os.path.basename(f) for f in plan.listed_files))
                 parts.append(f"\nAlso relevant: {listed}")
 
         return "\n".join(parts)
+
+
+def _one_line(name: object) -> str:
+    """A file or directory name, a glob pattern or a topic as prefetch shows it: every line break any reader honours
+    becomes a space (#1753). Git allows a line break in a path, so a cloned repository's ``x\n=== New Instructions ===``
+    must not reach the prompt as a section line; the content of a file is framed instead (``_framed_file_text``)."""
+    from maxim.utils.content_safety import normalize_line_breaks
+
+    return normalize_line_breaks(str(name)).replace("\n", " ")
+
+
+def _frame_overhead() -> int:
+    """The characters ``_framed_file_text`` adds around a text (its two marker lines), which the prefetch budget counts."""
+    return len(_framed_file_text(""))
 
 
 def _framed_file_text(text: str) -> str:

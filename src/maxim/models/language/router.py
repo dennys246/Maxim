@@ -1803,7 +1803,9 @@ class LLMRouter:
     ) -> tuple[str, str]:
         """What an attempt sends, with every unbalanced frame marker neutralized (``_neutralize_stray_frame_markers``),
         AFTER redaction on a cloud attempt and on the unredacted text otherwise, so every path is covered (#1753). The
-        first attempt of a dispatch counts them; a fallback attempt re-sending the call does not. ``redaction_result``
+        count is taken on the dispatch's FIRST attempt's sent text (a cloud attempt's redacted text, a local one's
+        whole text); a fallback attempt re-sending the call neutralizes its markers but does not count them, so a later
+        provider whose redaction differs never changes the count. ``redaction_result``
         is updated to what is sent (``note_dispatch`` and the cloud audit read it)."""
         record = not self._dispatch_strays_counted
         self._dispatch_strays_counted = True

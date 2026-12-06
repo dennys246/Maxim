@@ -22,6 +22,9 @@
     header now comes from `Embodiment.body_state_prompt_parts`, carried as `StructuredContext.body_state_header`) and
     the SEM entity context (`build_entity_context_section` now returns `(header, body)`). `build_observation_section`
     now returns the body without its header.
-  - Prefetched workspace file contents and summaries are framed as untrusted data, as a `read_file` result is, and the
-    modification section's original reasoning is neutralized.
-  - Rendered prompt bytes change once (prompt-cache prefixes flip).
+  - Prefetched workspace file contents and summaries are framed as untrusted data, as a `read_file` result is (the
+    frame counts toward prefetch's character budget), every file name, directory, topic and glob pattern prefetch
+    shows is flattened to one line (git allows a line break in a path), and the modification section's original
+    reasoning is neutralized.
+  - Rendered prompt bytes change once (prompt-cache prefixes flip). Among them: a header-separate body marks its blank
+    lines with `|`, so a multi-line request (the orchestrator narrator's kickoff goal) now shows `|` on its blank lines.
