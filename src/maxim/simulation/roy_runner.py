@@ -500,9 +500,12 @@ def _run_arm(
         system_prompt=arm.system_prompt,
         resumed_from=kwargs.get("resume_session", "") or "",
     )
+    from maxim.simulation.sim_teardown import unattended_run
+
     start = time.time()
     try:
-        sim_result = sim_runner(**kwargs)
+        with unattended_run():  # a Roy arm runs unattended (#1866 PR 1a)
+            sim_result = sim_runner(**kwargs)
     except Exception as e:
         record.duration_s = round(time.time() - start, 2)
         record.error = f"{type(e).__name__}: {e}"
