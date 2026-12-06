@@ -18,6 +18,10 @@ tick and the tool call.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -147,6 +151,7 @@ def run_cradle(
         if step.advance_s:
             clock.sleep(step.advance_s)  # the loop thread: between the loop tick and the tool call
         return LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id=f"gl2a-{len(proposed)}",
             action={"tool_name": step.tool, "params": {}},
             reasoning="cradle script",
@@ -195,7 +200,9 @@ def run_cradle(
             build_memory(),
             build_decision_engine(),
             executor,
-            autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+            autonomy_controller=AutonomyController(
+                tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            ),
             pain_bus=bio.pain_bus,
             memory_hub=hub,
             hippocampus=hippo,

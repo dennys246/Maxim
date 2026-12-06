@@ -20,6 +20,8 @@ path the plan's Risk 5 names.
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import math
 import sys
 import threading
@@ -343,7 +345,7 @@ def _drive_in(
     state = RuntimeState()
     state.data["mode"] = "active"
     run.state = state
-    controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
     run.controller = controller
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)

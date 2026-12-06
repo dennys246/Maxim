@@ -15,6 +15,10 @@ Both driven through the REAL ``run_agentic_loop``.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import threading
 from typing import Any
 
@@ -99,6 +103,7 @@ def _llm_loop(
             for key in ("pending_user_input", "pending_user_input_time", "pending_user_input_source"):
                 state.data.pop(key, None)  # the LLM answered the turn
             return LLMProposal(
+                origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
                 request_id="p-1185-mod",
                 action={"tool_name": tool, "params": {"command": "rm -rf build"}},
                 reasoning="clean it",
@@ -144,9 +149,10 @@ def _llm_loop(
     registry = ToolRegistry()
     registry.register(_Bash())
     if start == "plan":
-        autonomy = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+        autonomy = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
     else:
         autonomy = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.SUPERVISED,
             supervision_policy=SupervisionPolicy(requires_confirmation={"bash"}, min_confidence_autonomous=0.0),
         )

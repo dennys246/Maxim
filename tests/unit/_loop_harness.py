@@ -390,7 +390,7 @@ def minecraft_loop_kwargs(
             None,
             None,
             None,
-            autonomy_controller=MH._harness_autonomy_controller()
+            autonomy_controller=MH._harness_autonomy_controller(aut.executor.registry)
             if autonomy_controller is None
             else autonomy_controller,
             max_steps=max_steps,
@@ -562,7 +562,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
             state,
             build_memory(),
             build_decision_engine(),
-            autonomy_controller=_harness_autonomy_controller(),
+            autonomy_controller=_harness_autonomy_controller(aut.executor.registry),
             max_steps=spec["max_steps"],
             stop_event=threading.Event(),
             target_hz=4.0,

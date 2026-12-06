@@ -10,6 +10,9 @@ skips the approval / supervision machinery.
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.utils.input_source import InputSource
+
 import pytest
 
 from maxim.agents.autonomy import (
@@ -24,6 +27,7 @@ ALWAYS = sorted(AutonomyController.ALWAYS_ALLOWED_TOOLS)
 
 def _forbidding(tool: str, level: AutonomyLevel = AutonomyLevel.AUTONOMOUS) -> AutonomyController:
     return AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=level,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({tool})),
     )
@@ -32,13 +36,15 @@ def _forbidding(tool: str, level: AutonomyLevel = AutonomyLevel.AUTONOMOUS) -> A
 class TestForbidBeatsAlwaysAllowed:
     @pytest.mark.parametrize("tool", ALWAYS)
     def test_every_always_allowed_tool_is_refused_when_forbidden(self, tool):
-        allowed, reason = _forbidding(tool).can_execute_action({"tool_name": tool})
+        allowed, reason = _forbidding(tool).can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is False, f"{tool}: always-allowed must not out-rank SafetyConstraints.forbidden_tools"
         assert reason and "forbidden" in reason
 
     @pytest.mark.parametrize("level", list(AutonomyLevel))
     def test_forbid_wins_at_every_level(self, level):
-        allowed, _ = _forbidding("git_diff", level).can_execute_action({"tool_name": "git_diff"})
+        allowed, _ = _forbidding("git_diff", level).can_execute_action(
+            {"tool_name": "git_diff"}, origin=InputSource.OPERATOR
+        )
         assert allowed is False
 
     def test_talk_shaped_derived_forbid_covers_search_code_and_git_diff(self):
@@ -49,6 +55,7 @@ class TestForbidBeatsAlwaysAllowed:
         conversational = set(TALK_CONVERSATIONAL_TOOLS)
         registry = conversational | {"search_code", "git_diff", "bash"}
         ctrl = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(allowed_tools=set(conversational)),
             safety_constraints=SafetyConstraints(
@@ -57,30 +64,31 @@ class TestForbidBeatsAlwaysAllowed:
         )
         for tool in ("search_code", "git_diff"):
             assert tool in AutonomyController.ALWAYS_ALLOWED_TOOLS
-            assert ctrl.can_execute_action({"tool_name": tool})[0] is False, tool
+            assert ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)[0] is False, tool
         for tool in ("respond", "read_file", "glob"):
-            assert ctrl.can_execute_action({"tool_name": tool})[0] is True, tool
+            assert ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)[0] is True, tool
 
 
 class TestAlwaysAllowedStillBypassesLevelChecks:
     """The shortcut keeps its purpose: skip approval, not safety."""
 
     def test_always_allowed_runs_in_planning_mode(self):
-        ctrl = AutonomyController(initial_level=AutonomyLevel.PLANNING)
-        assert ctrl.can_execute_action({"tool_name": "read_file"}) == (True, None)
+        ctrl = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING)
+        assert ctrl.can_execute_action({"tool_name": "read_file"}, origin=InputSource.OPERATOR) == (True, None)
         # A non-shortcut tool still needs approval in PLANNING.
-        assert ctrl.can_execute_action({"tool_name": "write_file"})[0] is False
+        assert ctrl.can_execute_action({"tool_name": "write_file"}, origin=InputSource.OPERATOR)[0] is False
 
     def test_always_allowed_ignores_supervision_allow_list(self):
         ctrl = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.SUPERVISED,
             supervision_policy=SupervisionPolicy(allowed_tools={"respond"}),
         )
-        assert ctrl.can_execute_action({"tool_name": "glob"}) == (True, None)
+        assert ctrl.can_execute_action({"tool_name": "glob"}, origin=InputSource.OPERATOR) == (True, None)
 
     def test_paused_still_refuses_always_allowed(self):
-        ctrl = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+        ctrl = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
         ctrl.emergency_halt("test")
-        allowed, reason = ctrl.can_execute_action({"tool_name": "respond"})
+        allowed, reason = ctrl.can_execute_action({"tool_name": "respond"}, origin=InputSource.OPERATOR)
         assert allowed is False
         assert "paused" in (reason or "")

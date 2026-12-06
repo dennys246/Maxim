@@ -14,6 +14,10 @@ learning skips.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import logging
 from typing import Any
 
@@ -26,7 +30,10 @@ def _goal_agent_with_pending_call(tool: str = "bash") -> Any:
 
     goal_agent = AgenticGoalAgent(AgentBus())
     goal_agent._bus.publish(
-        ProposedGoal(id="g1", description="get the news", priority=GoalPriority.HIGH, tool_name=tool)
+        # a goal formed from a typed request (#1729: its origin rides to the fallback's verdict)
+        ProposedGoal(
+            id="g1", description="get the news", priority=GoalPriority.HIGH, tool_name=tool, origin=InputSource.OPERATOR
+        )
     )
     return goal_agent
 
@@ -331,6 +338,7 @@ def test_the_real_loop_proposes_a_goal_call_once(monkeypatch: pytest.MonkeyPatch
 
         monkeypatch.setattr(AutonomyController, "log_action", _audit_raises)
     autonomy = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(
             forbidden_tools=frozenset({"bash"}) if branch == "refused" else frozenset()

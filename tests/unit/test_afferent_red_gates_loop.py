@@ -49,6 +49,8 @@ as an expected failure. Only the final assertion -- the defect -- is the expecte
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import importlib
 import os
 import sys
@@ -267,7 +269,9 @@ def body_rig(
             pipeline._entity_root = emb.root
         kwargs: dict[str, Any] = {
             "aut_mode": "substrate-primary",
-            "autonomy_controller": AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+            "autonomy_controller": AutonomyController(
+                tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            ),
             "pain_bus": bio.pain_bus,
             "memory_hub": bio.memory_hub,
             "hippocampus": bio.hippocampus,

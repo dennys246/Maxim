@@ -13,6 +13,8 @@ Pins that a DoA/audio percept becomes *recognized in the agentic loop*:
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import os
 
 from maxim.agents.modality import SensoryModality, SensoryTag
@@ -37,7 +39,7 @@ from maxim.simulation.composite_source import CompositePerceptSource
 def test_format_none_and_non_audio_are_empty():
     assert format_audio_orientation(None) == ""
     # A text percept has no azimuth → empty (safe to fold unconditionally).
-    assert format_audio_orientation(make_text_percept("hello", source="cli")) == ""
+    assert format_audio_orientation(make_text_percept("hello", source="cli", origin=InputSource.UNKNOWN)) == ""
 
 
 def test_format_left_right_center():
@@ -57,7 +59,7 @@ def test_format_clamps_out_of_range():
 def test_format_ignores_azimuth_on_non_sound_modality():
     """An ``azimuth`` key on a non-SOUND percept must not render — guards
     against a stray metadata key being read as a sound direction."""
-    p = make_text_percept("x", source="cli")
+    p = make_text_percept("x", source="cli", origin=InputSource.UNKNOWN)
     p.metadata = {"azimuth": -0.5}
     p.sensory = SensoryTag(modality=SensoryModality.NARRATIVE)
     assert format_audio_orientation(p) == ""

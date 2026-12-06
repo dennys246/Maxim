@@ -53,6 +53,9 @@ layer ``"offline"``, the offline-ceiling case ``"policy_ceiling"`` at layer ``"c
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.utils.input_source import InputSource
+
 import functools
 import importlib
 import importlib.util
@@ -311,7 +314,7 @@ def _rig(kind: str) -> Rig:
         executor=executor,
         nac=nac,
         bus=bus,
-        autonomy=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy=AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS),
         llm_worker=MagicMock(),
         memory_hub=MagicMock(spec_set=["record_plan_outcome"]),
         tool_name=probe.name if probe is not None else "probe_never_registered",
@@ -372,6 +375,7 @@ def _drive_parallel(rig: Rig, action: dict[str, Any], drive_relief_only: bool) -
         active_goal=GOAL,
         cluster_id=CLUSTER,
         drive_relief_only=drive_relief_only,
+        proposal=SimpleNamespace(origin=InputSource.OPERATOR),  # a typed turn's batch (#1729)
     )
     require(len(results) == 1, f"the batch returned {len(results)} results")
     require(  # the batch's autonomy rejection label (#1550)
@@ -413,7 +417,10 @@ def test_a_gate_refusal_books_no_learning(kind: str, path: str, drive_relief_onl
     rig = _rig(kind)
     try:
         action = {"tool_name": rig.tool_name, "params": {}}
-        require(rig.autonomy.can_execute_action(action, confidence=0.9)[0], "the autonomy gate refuses the action")
+        require(
+            rig.autonomy.can_execute_action(action, confidence=0.9, origin=InputSource.OPERATOR)[0],
+            "the autonomy gate refuses the action",
+        )
         outputs: list[Any] = []
         real_execute = rig.executor.execute
 

@@ -13,6 +13,8 @@ re-asks. One reader, ``approval.classify_yes_no``, serves every gating prompt.
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import os
 import subprocess
 import sys
@@ -169,6 +171,7 @@ def _controller():
 
 def _proposal() -> LLMProposal:
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id="r-1185",
         action={"tool_name": "bash", "params": {"command": "rm -rf build"}},
         reasoning="clean the build",
@@ -436,10 +439,11 @@ def test_the_loop_reply_answers_first_and_the_observation_waits() -> None:
     state.data = {"pending_loop_reply": "yes"}
     agent = MagicMock()
     agent.publish_arrival.return_value = "cap-1"
-    first = take_user_input({"cli_input": sentence, "source": "cli"}, state, agent, sim_mode=True)
+    # a clean sim's narrator (under a SimulationBridge, no body): its words bind SIM (#1729)
+    first = take_user_input({"cli_input": sentence, "source": "cli"}, state, agent, sim_mode=True, clean_sim=True)
     assert first.cli_input == "yes"
     assert first.addressed == "" and first.source is InputSource.LOOP  # the loop's own reply: no one said it
-    second = take_user_input({}, state, agent, sim_mode=True)
+    second = take_user_input({}, state, agent, sim_mode=True, clean_sim=True)
     # Wire item 3: the deferred turn keeps what it had on arrival, so it enriches and recalls like an undeferred one.
     assert (second.cli_input, second.addressed, second.own_capture_id) == (sentence, sentence, "cap-1")
     assert second.source is InputSource.SIM
@@ -592,7 +596,7 @@ def test_a_voice_turn_that_arrives_with_typed_input_is_not_dropped() -> None:
     second = take_user_input({}, state, agent, sim_mode=False)
     third = take_user_input({}, state, agent, sim_mode=False)
     assert [first.cli_input, second.cli_input, third.cli_input] == ["yes", "typed", "v1"]
-    assert third.is_agentic_voice_input is True and third.source is InputSource.OPERATOR
+    assert third.is_agentic_voice_input is True and third.source is InputSource.VOICE  # its own source (#1729)
 
 
 def test_a_deferred_turn_recalls_like_an_undeferred_one() -> None:
@@ -709,6 +713,7 @@ def test_a_sim_confirmation_yes_is_the_sims_and_runs() -> None:
 
     ctrl = _controller()
     ctrl.autonomy_controller = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.SUPERVISED,
         supervision_policy=SupervisionPolicy(requires_confirmation={"bash"}, min_confidence_autonomous=0.0),
     )
@@ -770,7 +775,9 @@ def test_off_mode_is_machine_approval_and_on_mode_waits_for_the_approver() -> No
 
     for mode, expect in ((sim_logger.InteractiveMode.OFF, "approved"), (sim_logger.InteractiveMode.ON, "pending")):
         ctrl = _controller()
-        ctrl.autonomy_controller = AutonomyController(initial_level=AutonomyLevel.PLANNING)
+        ctrl.autonomy_controller = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING
+        )
         ctrl.pending_proposal = _proposal()
         with patch.object(sim_logger, "_interactive_mode", mode):
             ctrl.queue_for_approval(ctrl.pending_proposal.action, confidence=0.9, sim=MagicMock())

@@ -47,6 +47,8 @@ failure.
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import ast
 import copy
 import importlib
@@ -617,7 +619,7 @@ def _full_default_registry(tmp_path: Path) -> Any:
     try:
         return build_tool_registry(
             internet_launch_enabled=True,
-            autonomy_controller=AutonomyController(),
+            autonomy_controller=AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER),
             response_output=ResponseOutput(sandbox_path=str(tmp_path)),
             gateway=MagicMock(name="gateway"),
             state_manager=MagicMock(name="state_manager"),

@@ -13,6 +13,10 @@ that ends the turn with a reply naming the tool), in every loop; an input is con
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import threading
 from typing import Any
 
@@ -117,6 +121,7 @@ def _run_llm_loop(
                 return None
             tool = proposals.pop(0)
             return LLMProposal(
+                origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
                 request_id=f"p-1413-{tool}",
                 action={"tool_name": tool, "params": {}},
                 reasoning="fetch the news",
@@ -154,7 +159,9 @@ def _run_llm_loop(
 
     bus = _Bus()
     autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints(forbidden_tools=set(forbidden))
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        safety_constraints=SafetyConstraints(forbidden_tools=set(forbidden)),
     )
     AL.run_agentic_loop(
         PerceptionAgent(bus=bus),

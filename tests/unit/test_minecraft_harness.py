@@ -53,7 +53,8 @@ class TestLoopKwargsPins:
         stopped: list[object] = []
         aut = _Stub()
         aut.agent_id = "pin"
-        aut.executor = object()
+        aut.executor = _Stub()
+        aut.executor.registry = object()  # the voice ceiling's resolver reads it (#1729)
         aut.percept_source = object()
         aut.bio = _Stub()
         aut.bio.pain_bus, aut.bio.memory_hub, aut.bio.hippocampus = object(), object(), object()

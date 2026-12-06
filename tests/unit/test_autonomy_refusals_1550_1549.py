@@ -32,7 +32,9 @@ class _Refusing:
     def __init__(self) -> None:
         self.logged: list[dict[str, Any]] = []
 
-    def can_execute_action(self, action: dict[str, Any], confidence: float | None = None) -> tuple[bool, str]:
+    def can_execute_action(
+        self, action: dict[str, Any], confidence: float | None = None, *, origin: Any = None
+    ) -> tuple[bool, str]:
         return False, "forbidden here"
 
     def log_action(self, **kw: Any) -> None:
@@ -189,6 +191,7 @@ def _ctrl(outcomes: list[dict[str, Any]], followups: int) -> Any:
         rejection_turn="hello",
         executor=executor,
         state=SimpleNamespace(data={"mode": "active"}),
+        autonomy_controller=MagicMock(),  # the run's binding books each dispatch toward the voice rate cap (#1729)
     )
 
 

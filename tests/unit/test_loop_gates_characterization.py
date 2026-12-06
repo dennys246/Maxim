@@ -21,6 +21,8 @@ arguments. Nothing patches ``agent_loop`` or the gate's module.
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import logging
 import threading
 import time
@@ -442,7 +444,7 @@ def test_the_default_network_follows_a_grant_set_between_ticks(monkeypatch, tmp_
 def test_a_paused_controller_sleeps_and_continues_before_the_live_tick(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController
 
-    controller = AutonomyController()
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)
     hooks = {
         1: lambda r: controller.emergency_halt("probe"),
         3: lambda r: controller.resume(),

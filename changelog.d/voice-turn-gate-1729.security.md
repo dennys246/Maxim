@@ -1,0 +1,27 @@
+- **A room-mic voice turn can no longer run anything above the voice ceiling without a typed confirmation**
+  (#1729, #1519 part b). A wake-word turn (`pending_voice_input`) was bound as a typed operator, so a room-mic or TV
+  "yes" approved writes, and every action ran at AUTONOMOUS. Voice turns now bind `InputSource.VOICE`, and every
+  action carries the least-trusted human input rendered as an instruction in the request that proposed it (an
+  origin nobody can name counts as voice). Single bounded motions and speech (`move`, `track_target`,
+  `focus_on_sound`, `novelty_track`, `respond` unless it writes a file, `speak`) still run; anything else
+  (`use`, `maxim_command`, `focus_interests`, file writes, shells) needs a typed operator's "yes". New user-visible
+  refusals and messages:
+  - the confirm reason `voice turn: <tool> above the voice ceiling`; a voice, loop or sim "yes" to it is refused
+    `needs_person` ("a voice answer cannot approve it, so it was refused");
+  - `voice rate cap`: at most `voice.max_actions_per_minute` voice-origin actions per minute (default 6, follow-ups
+    included; env `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`; config format 1.6), the next is refused;
+  - with no typed channel attached (no interactive TTY or display; interactive mode merely on is not one), such an
+    action is refused at once as `refused_no_operator_channel` ("<tool> was not run: a voice turn asked for <tool>,
+    and no typed channel is attached to confirm it. Type the request to have it run."), spoken through `respond`;
+  - with one, it parks behind the confirmation prompt and the robot says "I need a typed confirmation to run <tool>:
+    a spoken request cannot approve it."
+  - A sim's narrator binds SIM only under a `SimulationBridge` with no embodiment; the CLI `--sim` scenario,
+    minecraft chat and other sims bind UNKNOWN and are gated like voice.
+- **Embedder API changes (M104).** `AutonomyController(...)` takes a required keyword `tool_resolver=`
+  (`maxim.tools.registry.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which gates every tool); its
+  `action_verdict`, `can_execute_action` and `approved_action_denial` take a required keyword `origin=`
+  (`maxim.utils.input_source.InputSource`). `make_text_percept` and `PerceptionAgent.process_observation` take a
+  required keyword `origin=`. An agent's `publish_arrival(state, text, *, source)` is now passed `origin=` (the
+  arrival's bound `InputSource`) when its signature accepts it; an embedder agent written without it keeps working,
+  and what it contributes counts as UNKNOWN. **A `MaximAgent` subclass that overrides `publish_arrival` with the old
+  signature and calls `super().publish_arrival(...)` without `origin` now raises `TypeError`.**

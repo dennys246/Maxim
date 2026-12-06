@@ -9,6 +9,8 @@ drive the real `ModeSwitchTool` with recording callbacks.
 
 from __future__ import annotations
 
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 from maxim.tools.mode_switch import ModeSwitchTool
 
 
@@ -151,7 +153,7 @@ def test_lifting_only_a_forbidden_tool_is_a_raise(monkeypatch) -> None:
 def test_refusal_is_recorded_in_the_autonomy_audit_log() -> None:
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
 
-    controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
     modes = _Modes("passive")
     tool = ModeSwitchTool(get_current_mode=modes.get, set_mode=modes.set, autonomy_controller=controller)
 
@@ -166,7 +168,7 @@ def test_refusal_is_recorded_in_the_autonomy_audit_log() -> None:
 def test_rejection_does_not_count_toward_the_mode_switch_rate_limit() -> None:
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
 
-    controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
     tool = ModeSwitchTool(get_current_mode=lambda: "passive", set_mode=lambda m: None, autonomy_controller=controller)
     tool.execute(mode="singularity")
     assert controller._get_mode_switches_last_hour() == 0
@@ -210,7 +212,9 @@ def test_real_registry_wiring_never_sets_requested_mode_to_singularity() -> None
     registry = build_tool_registry(
         internet_launch_enabled=False,
         maxim=maxim,
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+        ),
     )
     result = registry.get("mode_switch").execute(mode="singularity")
     assert result.success is False
@@ -232,7 +236,7 @@ def test_cli_seam_refuses_a_code_executing_mode() -> None:
 def test_an_autonomy_request_with_no_approver_is_unavailable_not_pending() -> None:
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
 
-    controller = AutonomyController(initial_level=AutonomyLevel.PLANNING)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING)
     request = controller.request_autonomy(AutonomyLevel.AUTONOMOUS, justification="let me")
     assert request.status == "unavailable"
     assert controller.get_pending_requests() == []
@@ -242,7 +246,7 @@ def test_an_autonomy_request_with_no_approver_is_unavailable_not_pending() -> No
 def test_an_attached_surface_sees_the_request_and_can_grant_it() -> None:
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
 
-    controller = AutonomyController(initial_level=AutonomyLevel.PLANNING)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING)
     shown = []
     controller.set_approval_surface(shown.append)
     request = controller.request_autonomy(AutonomyLevel.SUPERVISED, justification="need to write")
@@ -257,7 +261,7 @@ def test_the_level_tool_says_no_approver_instead_of_awaiting_approval(monkeypatc
     from maxim.tools.mode_switch import AutonomyLevelTool
 
     monkeypatch.setattr(sim_logger, "should_prompt", lambda *a, **k: True)  # the interactive branch
-    controller = AutonomyController(initial_level=AutonomyLevel.PLANNING)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING)
     result = AutonomyLevelTool(controller).execute(level="autonomous", reason="trust me")
     assert result.success is False
     assert "no human approver" in (result.error or "")
@@ -272,7 +276,7 @@ def test_a_mode_switch_with_no_runtime_to_apply_it_fails() -> None:
     class _NoRuntime:  # a mode to read, but no `requested_mode` to apply a change to
         mode = "active"
 
-    controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
     registry = build_tool_registry(internet_launch_enabled=False, maxim=_NoRuntime(), autonomy_controller=controller)
     # a LOWERING switch, so the #924 gate lets it through and the #827 path is what refuses it
     result = registry.get("mode_switch").execute(mode="passive")
@@ -294,7 +298,9 @@ def test_a_mode_switch_with_a_runtime_still_applies() -> None:
     registry = build_tool_registry(
         internet_launch_enabled=False,
         maxim=maxim,
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+        ),
     )
     result = registry.get("mode_switch").execute(mode="passive")
     assert result.success is True and maxim.requested_mode == "passive"
@@ -313,7 +319,9 @@ def test_real_registry_wiring_refuses_passive_to_active() -> None:
     registry = build_tool_registry(
         internet_launch_enabled=False,
         maxim=maxim,
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+        ),
     )
     result = registry.get("mode_switch").execute(mode="active")
     assert result.success is False

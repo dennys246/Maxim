@@ -19,6 +19,10 @@ Nothing patches ``agent_loop`` or the module §2 moves to.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+
 import re
 import logging
 import sys
@@ -62,6 +66,7 @@ def _proposal(
     from maxim.agents.llm_types import LLMProposal
 
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id=rid,
         action={"tool_name": tool, "params": {"n": 1}} if tool else {},
         reasoning=reasoning,
@@ -255,7 +260,9 @@ def _run(
             build_decision_engine(),
             executor,
             llm_worker=worker,
-            autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+            autonomy_controller=AutonomyController(
+                tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            ),
             max_steps=steps,
             target_hz=1e6,
             idle_sleep_s=0.0,
