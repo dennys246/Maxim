@@ -281,7 +281,13 @@ def _build_sim_adapter(
     if percept_source is not None:
         # The sim's response policy, passed explicitly (#1185 owner decision A): the loop is handed the bridge's
         # percept source, never the bridge, so the adapter could not find the policy itself.
-        sim = SimulationAdapter(percept_source, action_sink, pain_bus, response_policy=response_policy)
+        # A clean sim (#1729, D-E a), read ONCE here: its source stamped by SimulationBridge, and no embodiment.
+        clean_sim = (
+            getattr(percept_source, "clean_sim", False) is True and getattr(executor, "embodiment", None) is None
+        )
+        sim = SimulationAdapter(
+            percept_source, action_sink, pain_bus, response_policy=response_policy, clean_sim=clean_sim
+        )
         # Wire tool registry for deregistered-tool filtering in should_skip_fallback_proposal
         if executor is not None and hasattr(executor, "registry"):
             sim._tool_registry = executor.registry
@@ -397,6 +403,21 @@ def _planning_liveness_gate(*, planning_liveness: bool, aut_mode: str, llm_worke
             "yes" if not _planning_liveness_enabled_via_env() else "no",
         )
     return _planning_liveness_on
+
+
+def _default_autonomy_controller(executor: Any) -> Any:
+    """The loop's default ``AutonomyController`` (PLANNING), its tool resolver built from the passed executor's
+    registry (#1729), read before ``_prepare_executor`` wraps it (#1412's order kept); ``UNBOUND_TOOL_RESOLVER``
+    (every tool ``Effect.ALL``, fail-closed) when no executor or registry is passed."""
+    from maxim.agents.autonomy import AutonomyController
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.tools.registry import UNBOUND_TOOL_RESOLVER, ToolResolver
+
+    registry = getattr(executor, "registry", None) if executor is not None else None
+    return AutonomyController(
+        tool_resolver=ToolResolver(registry) if registry is not None else UNBOUND_TOOL_RESOLVER,
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
 
 
 def _bind_execute_and_learn(
@@ -550,7 +571,6 @@ def build_loop_run(
     planning-liveness "inactive" log. A sim-mode ``sim_adapter`` raises ``ValueError`` before any.
     ``state_home`` is the data-home-shaped root of the run's state file (None: the data home; #1264).
     """
-    from maxim.agents.autonomy import AutonomyController
     from maxim.agents.context_pool import ContextPool
     from maxim.runtime.loop_controller import LoopController
     from maxim.runtime.prefetch import init_prefetcher, get_result_cache
@@ -560,7 +580,7 @@ def build_loop_run(
 
     # Initialize autonomy controller if not provided (before the executor: it wires the forbid list, #1412)
     if autonomy_controller is None:
-        autonomy_controller = AutonomyController()
+        autonomy_controller = _default_autonomy_controller(executor)
     executor = _prepare_executor(executor, action_sink, state, autonomy_controller)
     # Before anything runs: a registry without tool_descriptions() fails the run here, not mid-action (#1260).
     _tool_overlay = tool_description_overlay(executor)

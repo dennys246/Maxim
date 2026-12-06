@@ -73,6 +73,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _sim_cli_field(percept: Any) -> str:
+    """Which percept field ``next_observation`` merged into ``cli_input`` (#1729): ``cli_input``, else
+    ``transcript_chunk``, else ``content``, in the merge's own order."""
+    if percept.cli_input:
+        return "cli_input"
+    if percept.transcript_chunk:
+        return "transcript_chunk"
+    return "content"
+
+
 class SimulationAdapter:
     """Wraps percept_source, action_sink, sim_logger, and response policy for sim mode."""
 
@@ -83,10 +93,15 @@ class SimulationAdapter:
         pain_bus: Any | None = None,
         *,
         response_policy: ResponsePolicy | None,
+        clean_sim: bool = False,
     ) -> None:
         # The sim's response policy (the bridge's), or None: answers no gating prompt. Required, so a sim cannot
         # forget it into the old silent default "yes" (#1185).
         self.response_policy = response_policy
+        # A CLEAN sim (#1729, D-E a): its source stamped by ``SimulationBridge`` and no embodiment, read once at setup
+        # (``loop_setup._build_sim_adapter``). Only ``take_user_input`` reads it: its text then binds SIM, else
+        # UNKNOWN. False unless the setup says (fail-closed).
+        self.clean_sim: bool = clean_sim is True
         self.percept_source = percept_source
         self.action_sink = action_sink
         self.pain_bus = pain_bus
@@ -175,6 +190,10 @@ class SimulationAdapter:
                 "hard_override": sim_percept.hard_override,
                 "raw_transcript_text": sim_percept.raw_transcript_text,
             }
+            if (
+                _sim_cli
+            ):  # which field the text came from (#1729, D-E c): a transcript binds VOICE, computed not guessed
+                observation["cli_input_field"] = _sim_cli_field(sim_percept)
         else:
             observation = {}
 
@@ -303,6 +322,9 @@ class NullSimulationAdapter:
     proxy — consumes it. The percept never lands in the observation dict
     or ``state.data`` (same leak rationale as ``SimulationAdapter``).
     """
+
+    # Never a clean sim (#1729): production binds an observation's text OPERATOR, never SIM.
+    clean_sim: bool = False
 
     def __init__(self) -> None:
         # carry_percept is called from a producer thread (the DoA feed);

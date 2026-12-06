@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.agents.autonomy import APPROVAL_BLOCKED, APPROVAL_NEEDS_PERSON, APPROVAL_NOT_PERMITTED
 from maxim.runtime.loop_state import operational_mode
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
 from maxim.utils.structured_logging import log_agentic
@@ -129,6 +129,9 @@ BLOCKED = APPROVAL_BLOCKED
 NOT_PERMITTED = APPROVAL_NOT_PERMITTED
 NEEDS_PERSON = APPROVAL_NEEDS_PERSON
 AWAITING_HUMAN = "awaiting_human"
+# #1729 (O2): a voice turn's action above the voice ceiling, refused at once because no typed channel is attached
+# to confirm it (``loop_execute.gate_voice_confirm``): never parked, never auto-approved.
+REFUSED_NO_OPERATOR_CHANNEL = "refused_no_operator_channel"
 
 
 def drain_approved(
@@ -261,6 +264,7 @@ def _plan_record(
         approved_by=approved_by,
         source=plan,
         approver=approver,
+        origin=as_input_source(getattr(plan, "origin", InputSource.UNKNOWN)),  # copied, never recomputed (#1729)
     )
 
 
@@ -285,7 +289,7 @@ def _drain_one(
         refuser.refuse(proposal, reason=NO_ACTION, detail="the approved proposal carries no action")
         return None
     denial = autonomy_controller.approved_action_denial(
-        action, confidence=proposal.confidence, approver=proposal.approver
+        action, confidence=proposal.confidence, approver=proposal.approver, origin=proposal.origin
     )
     if denial is not None:
         refuser.refuse(proposal, reason=denial[0], detail=denial[1])
@@ -322,6 +326,8 @@ def refusal_message(tool_name: str, reason: str, detail: str) -> str:
     ``utils/input_source.py::needs_person_detail`` (from the cause and who approved)."""
     if reason == AWAITING_HUMAN:
         return f"A new plan for {tool_name} was set aside: {detail}."
+    if reason == REFUSED_NO_OPERATOR_CHANNEL:
+        return f"{tool_name} was not run: {detail}. Type the request to have it run."
     return f"{tool_name} was approved but not run: {detail}."
 
 

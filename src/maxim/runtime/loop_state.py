@@ -525,3 +525,23 @@ def no_person_to_ask() -> bool:
     from maxim.simulation.sim_logger import InteractiveMode, get_interactive_mode
 
     return get_interactive_mode() is InteractiveMode.OFF
+
+
+def typed_channel_attached() -> bool:
+    """True when a person can TYPE an answer to a gating prompt (#1729, owner decision 4): the run is interactive
+    (``no_person_to_ask`` is False) AND an interactive stdin (a TTY) or a display is attached. Interactive mode
+    left on in a headless run is not a typed channel. The voice ceiling's confirm is refused at once without one
+    (``loop_execute.gate_voice_confirm``), never parked and never answered by the loop's auto-yes."""
+    import sys
+
+    from maxim.simulation.sim_logger import get_active_display
+
+    if no_person_to_ask():
+        return False
+    if get_active_display() is not None:
+        return True
+    stdin = sys.stdin
+    try:
+        return bool(stdin is not None and stdin.isatty())
+    except (ValueError, OSError):  # a closed or detached stdin is no typed channel
+        return False

@@ -39,6 +39,7 @@ the public ``run_agentic_loop``, and kept green by it).
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -146,7 +147,7 @@ def is_tool_followup(text: Any) -> bool:
     return str(text or "").startswith("[ACTION_FOLLOWUP")
 
 
-def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool) -> UserInput:
+def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool, clean_sim: bool = False) -> UserInput:
     """The tick's input, from every channel, read ONCE at the top of the pass (§1.2), and the words that address the
     agent published to memory as they arrive (Session R, owner decisions 2026-10-24/25).
 
@@ -165,6 +166,14 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool)
     ``DEFERRED_INPUT_SLOT``, then this tick's arrivals in channel order. Every arrival not taken waits there (FIFO),
     a voice turn included, so a steady stream cannot overtake older words. One input is still dropped, unchanged:
     a person's ``pending_cli_input`` that arrives in the same tick as an observation's ``cli_input`` is discarded.
+
+    **The voice-turn gate's binding (#1729), by slot, never by wording.** ``pending_voice_input`` is VOICE;
+    ``pending_cli_input`` OPERATOR; the observation's ``cli_input`` is OPERATOR outside a sim (the cli-log tail is
+    an operator channel, owner decision 4), and in a sim SIM only when the run is a clean sim (``clean_sim``:
+    ``sim.clean_sim``, its source stamped by ``SimulationBridge`` and no embodiment), else UNKNOWN, and VOICE when
+    the adapter merged it from a transcript (``cli_input_field == "transcript_chunk"``). The sim exemption is granted
+    HERE and nowhere else. The observation's binding is also written to ``state.data["cli_input_origin"]``, only for
+    this tick's truthy observation ``cli_input`` (never another slot's), for §3's ``propose_intent`` to read.
     """
     transcript, hard_override, obs_cli = _observation_fields(observation)
     loop_reply = state.data.pop("pending_loop_reply", None)  # LOOP_REPLY_SLOT
@@ -173,9 +182,8 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool)
 
     arrivals: list[dict[str, Any]] = []
     if obs_cli:
-        obs_source = (
-            InputSource.SELF if is_tool_followup(obs_cli) else (InputSource.SIM if sim_mode else InputSource.OPERATOR)
-        )
+        obs_source = bind_observation_input(observation, obs_cli, sim_mode=sim_mode, clean_sim=clean_sim)
+        state.data["cli_input_origin"] = obs_source.value  # the waiting text's origin, for §3 (#1729)
         arrivals.append(_entry(obs_cli, obs_source, str(obs_cli) if _addresses(observation) else ""))
     if not loop_reply:  # behind the loop's reply, a person's mailbox input waits in its own slot for the next tick
         pending_cli = state.data.pop("pending_cli_input", None)  # always read once, discarded behind an observation
@@ -184,7 +192,7 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool)
     voice_input = state.data.pop("pending_voice_input", None)
     state.data.pop("pending_voice_transcript", None)
     if voice_input:  # never dropped behind another input (#1185): it waits its turn
-        arrivals.append(_entry(voice_input, InputSource.OPERATOR, voice_input, voice=True))
+        arrivals.append(_entry(voice_input, InputSource.VOICE, voice_input, voice=True))  # a voice turn (#1729)
     for entry in arrivals:
         _publish_arrival(entry, state, agent)
 
@@ -210,6 +218,65 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool)
         loop_answers if loop_reply else "",
         bool(loop_reply),
     )
+
+
+def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean_sim: bool) -> InputSource:
+    """Who an observation's ``cli_input`` came from (#1729, the binding table; module docstring of
+    ``take_user_input``): a tool's ``[ACTION_FOLLOWUP`` result is SELF; outside a sim, OPERATOR; in a sim, VOICE when
+    the adapter merged it from a transcript, else SIM in a clean sim and UNKNOWN in any other (the narrator, the CLI
+    ``--sim`` scenario, game chat). A missing ``cli_input_field`` reads as ``"content"`` (not a transcript)."""
+    if is_tool_followup(text):
+        return InputSource.SELF
+    if not sim_mode:
+        return InputSource.OPERATOR
+    field = observation.get("cli_input_field") if hasattr(observation, "get") else None
+    if field == "transcript_chunk":
+        return InputSource.VOICE
+    return InputSource.SIM if clean_sim is True else InputSource.UNKNOWN
+
+
+def accepts_keyword(fn: Any, name: str) -> bool:
+    """Whether callable ``fn`` accepts the keyword ``name`` (named, or through ``**kwargs``), cached on the function
+    object (``fn.__func__`` for a bound method, so an instance-level override is judged by its own signature, not its
+    type's). A signature ``inspect`` cannot read (``ValueError``/``TypeError``) does not accept it, said once in the
+    log (#1729: an embedder agent's ``publish_arrival`` written before ``origin=`` existed)."""
+    target = getattr(fn, "__func__", fn)
+    cache = getattr(target, "__dict__", None)
+    key = f"_maxim_accepts_{name}"
+    if isinstance(cache, dict) and isinstance(cache.get(key), bool):
+        return bool(cache[key])
+    try:
+        params = inspect.signature(fn).parameters
+    except (ValueError, TypeError) as exc:
+        logger.warning("Cannot read the signature of %r (%s): it is not passed %s=", fn, exc, name)
+        accepted = False
+    else:
+        accepted = name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if isinstance(cache, dict):
+        cache[key] = accepted
+    return accepted
+
+
+def record_command(memory: Any, text: str, origin: InputSource) -> None:
+    """``memory.record_command(text)`` with the input's bound origin when the memory takes one (#1729): an embedder's
+    memory written as ``record_command(command)`` keeps working, and what it renders then counts as UNKNOWN."""
+    record = memory.record_command
+    if accepts_keyword(record, "origin"):
+        record(text, origin=origin)
+    else:
+        record(text)
+
+
+def bind_agent_loop_input(observation: Any, state: Any) -> Any:
+    """``run_agent_loop``'s observation ``cli_input``, bound (#1729): the public loop has no sim, so a typed
+    ``cli_input`` with no field is OPERATOR (a tool follow-up is SELF), written to ``state.data["cli_input_origin"]``
+    after the merge and only when the text is truthy, for §3's ``propose_intent`` to read. Without it every embedder
+    on ``run_agent_loop`` would read UNKNOWN. Returns the ``cli_input`` (None when there is none)."""
+    cli_input = _observation_fields(observation)[2]
+    if cli_input:
+        origin = bind_observation_input(observation, cli_input, sim_mode=False, clean_sim=False)
+        state.data["cli_input_origin"] = origin.value
+    return cli_input
 
 
 def _observation_fields(observation: Any) -> tuple[Any, Any, Any]:
@@ -241,13 +308,63 @@ def _publish_arrival(entry: dict[str, Any], state: Any, agent: Any) -> None:
     if not text:
         return
     if str(state.data.get("cli_input") or "").strip() == text:
-        state.data.pop("cli_input", None)  # the runtime owns the state: §3 must not publish it again
+        # the runtime owns the state: §3 must not publish it again; its field and origin leave with it (#1729)
+        state.data.pop("cli_input", None)
+        state.data.pop("cli_input_field", None)
+        state.data.pop("cli_input_origin", None)
     # ``maxim.api`` runs duck-typed embedder agents too: one without ``publish_arrival`` (``agents/base.py``'s
     # explicit default does nothing) has no memory pipeline to tell. A capability probe, not a swallow.
     publish = getattr(agent, "publish_arrival", None)
     if callable(publish):
-        published = publish(state, text, source="voice" if entry["voice"] else "cli")
+        kwargs: dict[str, Any] = {"source": "voice" if entry["voice"] else "cli"}
+        # The arrival's bound origin (#1729, D-G): required on Maxim's own agents; an embedder agent written before
+        # it existed is not passed one, and what it contributes then counts as UNKNOWN (fail-closed).
+        if accepts_keyword(publish, "origin"):
+            kwargs["origin"] = InputSource(entry["source"])
+        published = publish(state, text, **kwargs)
         entry["own_capture_id"] = published if isinstance(published, str) else ""
+
+
+def context_pool_percept(
+    observation: Any, cli_input: Any, transcript: Any, is_agentic_voice_input: bool, *, origin: InputSource
+) -> Any:
+    """§1.5's percept-like object for the context pool, from the tick's observation (moved out of
+    ``_run_agentic_loop_body`` for #1729, rule T), stamped with the bound origin of the input it wraps (``origin``,
+    the taken input's ``UserInput.source``) when it wraps one, else UNKNOWN. None when the observation is neither a
+    dict-like nor a ``Percept``."""
+    from maxim.agents.bus import Percept
+
+    percept = None
+    if hasattr(observation, "get"):
+        # Mark as having maxim keyword if:
+        # 1. CLI input (always treated as for LLM - maxim prefix presumed), OR
+        # 2. Voice input contains "maxim"/"reachy", OR
+        # 3. This is agentic voice input (wake word was already said)
+        if cli_input and not is_agentic_voice_input:
+            # CLI input - always has keyword (presumed)
+            has_keyword = True
+        elif is_agentic_voice_input:
+            # Voice with wake word already said
+            has_keyword = True
+        else:
+            # Voice input - check for wake word
+            has_keyword = bool(cli_input and ("maxim" in str(cli_input).lower() or "reachy" in str(cli_input).lower()))
+        from maxim.agents.modality import SensoryModality, SensoryTag
+        from maxim.agents.percept_factory import make_text_percept
+
+        _obs_text = cli_input or transcript or ""
+        percept = make_text_percept(
+            str(_obs_text),
+            source=observation.get("source", "observation"),
+            sensory=SensoryTag(modality=SensoryModality.ABSTRACT, submodality="observation"),
+            origin=origin if cli_input else InputSource.UNKNOWN,
+        )
+        percept.transcript_chunk = transcript
+        percept.cli_input = cli_input
+        percept.has_maxim_keyword = has_keyword
+    elif isinstance(observation, Percept):
+        percept = observation
+    return percept
 
 
 def context_addresses_the_llm(context: Any, state: Any) -> bool:

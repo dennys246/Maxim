@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from maxim.evaluation.base import Evaluator
 from maxim.utils.prompt_text import Provenance
 from maxim.utils.cancellation import stop_event_registered, yield_requested
+from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception, warn
 from maxim.utils.structured_logging import log_agentic
 
@@ -30,7 +31,7 @@ from maxim.runtime.loop_gates import GateOutcome, pre_tick_gate
 from maxim.runtime.loop_intake import take_llm_proposal, take_queued_next_action
 
 from maxim.runtime.loop_request import log_submit_blocked, submit_tick
-from maxim.runtime.loop_execute import execute_pending_tick
+from maxim.runtime.loop_execute import execute_pending_tick, fallback_action_verdict, gate_fallback_voice_confirm
 from maxim.runtime.loop_setup import RESPONSE_POLICY_UNSET, build_loop_run
 from maxim.runtime.loop_external import (
     ExternalInbox,
@@ -39,9 +40,12 @@ from maxim.runtime.loop_external import (
 from maxim.runtime.loop_substrate import substrate_tick
 from maxim.runtime.loop_planning import drain_approved
 from maxim.runtime.loop_perception import (
+    bind_agent_loop_input,
+    context_pool_percept,
     perceive,
     percept_enrichment_context,
     percept_text,
+    record_command,
     take_observation,
     take_user_input,
 )
@@ -161,12 +165,8 @@ def run_agent_loop(
             observation = environment.observe()
             state.update(observation)
 
-            # Extract and record CLI input if present
-            cli_input = None
-            if hasattr(observation, "get"):
-                cli_input = observation.get("cli_input")
-            elif hasattr(observation, "cli_input"):
-                cli_input = getattr(observation, "cli_input", None)
+            # Extract and record CLI input if present, bound OPERATOR for §3 (#1729)
+            cli_input = bind_agent_loop_input(observation, state)
 
             if cli_input:
                 cli_text = str(cli_input).strip()
@@ -175,7 +175,7 @@ def run_agent_loop(
                 # Record in memory so it appears in context
                 if hasattr(memory, "record_command"):
                     try:
-                        memory.record_command(cli_text)
+                        record_command(memory, cli_text, InputSource.OPERATOR)  # with its origin (#1729)
                     except Exception as e:
                         log_swallowed_exception(e, operation="record_command", context={"text_len": len(cli_text)})
 
@@ -1258,7 +1258,7 @@ def _run_agentic_loop_body(
         seed_runtime_run_mode(state)  # keeps a mode already there (#963 Q5: the run mode, not the operational one)
 
         # The tick's input, read ONCE from every channel and memorized as it arrives (Session R): §1.2 enriches it
-        _user_input = take_user_input(observation, state, agent, sim_mode=sim.is_sim_mode)
+        _user_input = take_user_input(observation, state, agent, sim_mode=sim.is_sim_mode, clean_sim=sim.clean_sim)
         transcript, hard_override, cli_input, is_agentic_voice_input, _addressed = _user_input[:5]
         _percept_enrichment_text = ""
         _percept_text_for_cycle = ""
@@ -1446,7 +1446,7 @@ def _run_agentic_loop_body(
                 continue
 
             # Store in state and memory (only reached if NOT the answer to a pending prompt)
-            ctrl.store_user_input(cli_text, source_type)
+            ctrl.store_user_input(cli_text, source_type, origin=_user_input.source)
 
             # Speculative pre-fetching
             ctrl.run_prefetch(cli_text)
@@ -1470,39 +1470,9 @@ def _run_agentic_loop_body(
         if observation:
             # Build a percept-like object from observation for context pool
             try:
-                from maxim.agents.bus import Percept
-
-                percept = None
-                if hasattr(observation, "get"):
-                    # Mark as having maxim keyword if:
-                    # 1. CLI input (always treated as for LLM - maxim prefix presumed), OR
-                    # 2. Voice input contains "maxim"/"reachy", OR
-                    # 3. This is agentic voice input (wake word was already said)
-                    if cli_input and not is_agentic_voice_input:
-                        # CLI input - always has keyword (presumed)
-                        has_keyword = True
-                    elif is_agentic_voice_input:
-                        # Voice with wake word already said
-                        has_keyword = True
-                    else:
-                        # Voice input - check for wake word
-                        has_keyword = bool(
-                            cli_input and ("maxim" in str(cli_input).lower() or "reachy" in str(cli_input).lower())
-                        )
-                    from maxim.agents.modality import SensoryModality, SensoryTag
-                    from maxim.agents.percept_factory import make_text_percept
-
-                    _obs_text = cli_input or transcript or ""
-                    percept = make_text_percept(
-                        str(_obs_text),
-                        source=observation.get("source", "observation"),
-                        sensory=SensoryTag(modality=SensoryModality.ABSTRACT, submodality="observation"),
-                    )
-                    percept.transcript_chunk = transcript
-                    percept.cli_input = cli_input
-                    percept.has_maxim_keyword = has_keyword
-                elif isinstance(observation, Percept):
-                    percept = observation
+                percept = context_pool_percept(  # moved to loop_perception with its origin (#1729, rule T)
+                    observation, cli_input, transcript, is_agentic_voice_input, origin=_user_input.source
+                )
 
                 if percept:
                     context_pool.add_percept(percept)
@@ -1588,26 +1558,12 @@ def _run_agentic_loop_body(
 
                         goal = intent.get("goal") or intent.get("intent")
                         if isinstance(goal, dict) and goal.get("tool_name"):
-                            # Convert goal dict to action format
-                            action = {
-                                "tool_name": goal["tool_name"],
-                                "params": goal.get("params", {}),
-                            }
-                            confidence = float(intent.get("confidence", 0.5))
-
-                            # Check if autonomy allows this action
-                            can_execute, reason = autonomy_controller.can_execute_action(action, confidence=confidence)
-
-                            # Log autonomy check
-                            log_agentic(
-                                "agent_loop",
-                                "autonomy_check",
-                                {
-                                    "tool": action["tool_name"],
-                                    "can_execute": can_execute,
-                                    "reason": reason if not can_execute else None,
-                                    "confidence": confidence,
-                                },
+                            _fb = fallback_action_verdict(intent, goal, autonomy_controller=autonomy_controller)
+                            action, confidence, can_execute, reason = (
+                                _fb.action,
+                                _fb.confidence,
+                                _fb.can_execute,
+                                _fb.reason,
                             )
 
                             if can_execute:
@@ -1619,6 +1575,7 @@ def _run_agentic_loop_body(
                                         except Exception as e:
                                             log_swallowed_exception(e, operation="on_event:tool_start")
 
+                                    autonomy_controller.book_voice_dispatch(_fb.origin)  # at dispatch (#1729)
                                     result = executor.execute(action)
                                     _close_fallback_call(agent, intent, action, result)
 
@@ -1710,6 +1667,14 @@ def _run_agentic_loop_body(
                                     )
                             else:
                                 _fallback_rejected(agent, intent, action, reason, confidence)
+                                gate_fallback_voice_confirm(  # a voice-ceiling confirm parks, or is refused (#1729)
+                                    _fb,
+                                    intent,
+                                    ctrl=ctrl,
+                                    executor=executor,
+                                    sim=sim,
+                                    book_machine_refusal=_book_machine_refusal,
+                                )
                     else:
                         # Log idle state at debug level
                         log_agentic("agent_loop", "idle", {"step": step_num}, level="DEBUG")

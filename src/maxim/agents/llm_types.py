@@ -13,6 +13,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
 from maxim.agents.autonomy import AutonomyLevel
+from maxim.utils.input_source import InputSource
 
 # The lane every planning call (the narrator's and the agent-under-test's) is dispatched on, and the lane the
 # simulation's stall detector asks the in-flight call registry about: ONE constant, so the two can never drift apart
@@ -175,6 +176,11 @@ class LLMRequest:
     # redaction saw no task: the current percept's words are a private section, the request is not.
     carried_request: str = field(default="", compare=False)
     carried_request_source: str = field(default="", compare=False)
+    # Where the request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it renders
+    # as an instruction (the triggering input, every held and deferred input, the context's inputs, a folded
+    # follow-up's parent). Copied onto every proposal built from it, never recomputed. UNKNOWN (gated like voice) by
+    # default.
+    origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
 
     # Lane hint for WorkerPool routing
     lane: str = field(default="", compare=False)
@@ -285,6 +291,9 @@ class LLMProposal:
 
     # The user input that triggered this response (for conversation history)
     triggering_input: str = ""
+    # Where its request's instructions came from (#1729): ``LLMRequest.origin``, copied at construction, never
+    # recomputed; the autonomy check's ``origin=``. UNKNOWN (gated like voice) by default; substrate picks are SELF.
+    origin: InputSource = InputSource.UNKNOWN
 
     # Planning liveness (bugs ledger D13): the original LLMRequest so the
     # agent loop can retry the exact turn after any non-executable outcome.

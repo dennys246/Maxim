@@ -23,6 +23,7 @@ import yaml
 from maxim.agents.bus import Percept
 from maxim.agents.modality import SensoryModality, SensoryTag
 from maxim.agents.percept_factory import make_intero_percept, make_text_percept
+from maxim.utils.input_source import InputSource
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,13 @@ class ConversationalSource:
         self._turns: int = 0
         self._transcript_path = transcript_path
         self._transcript_percepts: list[dict[str, Any]] = []
+        # A clean simulation's source (#1729, D-E a): its words bind SIM, not UNKNOWN. False here; only
+        # ``SimulationBridge.__init__`` stamps True, on the source it builds, and only there.
+        self.clean_sim: bool = False
+
+    def _origin(self) -> InputSource:
+        """The origin of the words this source injects (#1729): SIM when it is a clean sim's, else UNKNOWN."""
+        return InputSource.SIM if self.clean_sim is True else InputSource.UNKNOWN
 
     @property
     def name(self) -> str:
@@ -72,6 +80,7 @@ class ConversationalSource:
             novelty=novelty,
             metadata={"scenario_tag": f"user_input_{self._step}"},
             sensory=SensoryTag(modality=SensoryModality.NARRATIVE, submodality="cli"),
+            origin=self._origin(),
         )
         percept.cli_input = text
         self._inject(percept, {"source": "cli", "cli_input": text, "salience": salience})
@@ -171,6 +180,7 @@ class ConversationalSource:
                 novelty=novelty,
                 metadata={"scenario_tag": f"sensor_{self._step}", **extra},
                 sensory=tag,
+                origin=self._origin(),
             )
         self._inject(
             percept,

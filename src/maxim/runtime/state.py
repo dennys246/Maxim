@@ -21,10 +21,25 @@ class RuntimeState:
     data: dict[str, Any] = field(default_factory=dict)
 
     def update(self, observation: dict[str, Any] | None) -> None:
+        """Merge ``observation`` into ``data``, keeping the waiting input's set coherent (#1729, the ONE seam every
+        merge passes: the loop's observation, the ``environment.step`` follow-ups, ``run_agent_loop``'s merges).
+
+        ``cli_input``, ``cli_input_field`` and ``cli_input_origin`` travel as one set. An incoming ``cli_input`` key
+        of ANY value (None included) replaces the stored field with the incoming one, or pops it, and pops the stored
+        origin, so a new text never inherits an old field or origin. An incoming ``cli_input_origin`` is ALWAYS
+        dropped: only the binders (``loop_perception.take_user_input``, ``agent_loop.run_agent_loop``) write it,
+        directly, after the merge; a carried one (an unfiltered follow-up merge) would otherwise reach §3 as trusted.
+        Nothing else about the merge changes (a None ``cli_input`` still clears a waiting one: #1928, scoped out).
+        """
         if not observation:
             return
         if isinstance(observation, dict):
-            self.data.update(observation)
+            incoming = {k: v for k, v in observation.items() if k != "cli_input_origin"}
+            if "cli_input" in incoming:
+                self.data.pop("cli_input_origin", None)
+                if "cli_input_field" not in incoming:
+                    self.data.pop("cli_input_field", None)
+            self.data.update(incoming)
 
     def snapshot(self) -> dict[str, Any]:
         return {
