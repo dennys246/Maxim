@@ -37,6 +37,7 @@ from maxim.utils.content_safety import (
     frame_tool_output,
     framed_section,
     neutralize_section_body,
+    outside_tool_output,
     render_headed_section,
     safe_tool_name,
 )
@@ -1168,6 +1169,17 @@ def _defanged(text: str) -> str:
     return defang_frame_markers(text)[0]
 
 
+def _prefetch_priority(prefetch: str) -> SectionPriority:
+    """CRITICAL when prefetch carries a discovery plan, else IMPORTANT.
+
+    Reads only the text outside tool-output frames (#823's rule for prompt-text decisions; #1753): prefetch frames
+    workspace file contents, so a file that contains "DISCOVERY PLAN" must not raise the section's priority.
+    """
+    builder_text = outside_tool_output(prefetch)
+    has_discovery = "DISCOVERY PLAN" in builder_text or "FILE DISCOVERY" in builder_text
+    return SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
+
+
 class PromptBuilder:
     """Builds prompts for LLM requests.
 
@@ -1979,8 +1991,7 @@ class PromptBuilder:
                     + "\n\nYour response should be the write_file action, NOT exploration.",
                     set(request.available_tools),
                 )
-            has_discovery = "DISCOVERY PLAN" in prefetch or "FILE DISCOVERY" in prefetch
-            priority = SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
+            priority = _prefetch_priority(prefetch)
             budgeter.add(
                 "prefetch_context",
                 prefetch,

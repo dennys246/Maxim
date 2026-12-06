@@ -325,6 +325,18 @@ def test_prefetched_file_contents_are_framed():
     assert not any(is_prompt_boundary_line(line) for line in framed.split("\n")[1:-1])
 
 
+def test_prefetch_priority_reads_only_text_outside_frames():
+    """A workspace file containing "DISCOVERY PLAN" must not raise prefetch's priority (#823's rule); the builder's
+    own discovery plan still does."""
+    from maxim.agents.prompt_budgeter import SectionPriority
+    from maxim.agents.prompt_builder import _prefetch_priority
+    from maxim.runtime.prefetch import _framed_file_text
+
+    file_only = "[READ] notes.md:\n" + _framed_file_text("our DISCOVERY PLAN and FILE DISCOVERY notes")
+    assert _prefetch_priority(file_only) == SectionPriority.IMPORTANT
+    assert _prefetch_priority("=== FILE DISCOVERY PLAN ===\n" + file_only) == SectionPriority.CRITICAL
+
+
 def test_prefetch_formats_every_file_read_framed():
     """Every path ``format_prefetch_context`` shows a file's content or summary on goes through the frame."""
     import inspect

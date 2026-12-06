@@ -28,3 +28,4 @@
     reasoning is neutralized.
   - Rendered prompt bytes change once (prompt-cache prefixes flip). Among them: a header-separate body marks its blank
     lines with `|`, so a multi-line request (the orchestrator narrator's kickoff goal) now shows `|` on its blank lines.
+- Prefetch's priority (CRITICAL when it carries a discovery plan) is decided from the text outside tool-output frames only, so a workspace file containing "DISCOVERY PLAN" cannot raise it (#823's rule).
