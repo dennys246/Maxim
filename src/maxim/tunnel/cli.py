@@ -301,7 +301,7 @@ def _cmd_status() -> int:
         print(f"    {k}: {v}")
 
     # Check if the tunnel daemon is running by looking for cloudflared processes.
-    daemon_running = _is_daemon_running()
+    daemon_running = _our_tunnel_running()
     print(f"  daemon:      {'✓ running' if daemon_running else '✗ not running'}")
     if not daemon_running:
         print()
@@ -313,18 +313,13 @@ def _cmd_status() -> int:
     return 0
 
 
-def _is_daemon_running() -> bool:
-    """Best-effort check: look for a cloudflared process with 'tunnel run'."""
-    try:
-        result = subprocess.run(
-            ["pgrep", "-af", "cloudflared.*tunnel.*run"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and bool(result.stdout.strip())
+def _our_tunnel_running() -> bool:
+    """Is a cloudflared serving the tunnel OUR config names (#1899; another tunnel's is not)? The one running-check
+    behind ``status``, ``start`` and the service hint; the config is read at call time (tests repoint it)."""
+    from maxim.tunnel import config as tunnel_config
+    from maxim.tunnel.daemon_spawner import our_tunnel_running
+
+    return our_tunnel_running(config_path=tunnel_config.CONFIG_PATH)
 
 
 # ─── start ────────────────────────────────────────────────────────────────
@@ -334,10 +329,11 @@ def _cmd_start(extra_args: list[str]) -> int:
     """Run `cloudflared tunnel run` in the foreground.
 
     Useful for testing before installing as a service. Inherits stdout/stderr
-    so the user sees connection logs directly. Refuses to start if another
-    cloudflared process is already running (systemd service OR another
-    foreground invocation) — duplicate tunnel connectors waste Cloudflare
-    edge slots and confuse log streams.
+    so the user sees connection logs directly. Refuses to start if a
+    cloudflared already serves THIS tunnel (systemd service OR another
+    foreground invocation; another tunnel's cloudflared does not count,
+    #1899) — duplicate tunnel connectors waste Cloudflare edge slots and
+    confuse log streams.
 
     Bypass with `--force` if you actually want duplicate connectors.
     """
@@ -361,6 +357,8 @@ def _cmd_start(extra_args: list[str]) -> int:
     force = "--force" in extra_args
     if force:
         extra_args = [a for a in extra_args if a != "--force"]
+    elif not _our_tunnel_running():
+        pass  # nothing serves OUR tunnel; another tunnel's cloudflared (or service) is not a duplicate (#1899)
     elif _cloudflared_service_active():
         print(
             "✗ cloudflared systemd service is already active.\n\n"
@@ -374,9 +372,9 @@ def _cmd_start(extra_args: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    elif _cloudflared_process_running():
+    else:
         print(
-            "✗ cloudflared is already running as a foreground process.\n\n"
+            "✗ cloudflared is already serving this tunnel as a foreground process.\n\n"
             "  Starting another would create a duplicate connector.\n\n"
             "  What do you want to do?\n\n"
             "    Ctrl+C the other process first, then re-run this command.\n"
@@ -390,26 +388,14 @@ def _cmd_start(extra_args: list[str]) -> int:
     # Surface the service-install hint unless a service is already running.
     _print_service_install_hint()
     print()
-    cmd = [cloudflared, "tunnel", "run", tunnel_id] + extra_args
+    # run's options go before the tunnel (urfave/cli stops parsing options at the positional), which also keeps
+    # this process recognisable as ours (daemon_spawner._run_positional, #1899).
+    cmd = [cloudflared, "tunnel", "run", *extra_args, tunnel_id]
     try:
         return subprocess.call(cmd)
     except KeyboardInterrupt:
         print("\nStopped.")
         return 0
-
-
-def _cloudflared_process_running() -> bool:
-    """Best-effort check for ANY cloudflared tunnel run process (not just systemd)."""
-    try:
-        result = subprocess.run(
-            ["pgrep", "-af", "cloudflared.*tunnel.*run"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and bool(result.stdout.strip())
 
 
 def _print_service_install_hint() -> None:
@@ -421,7 +407,13 @@ def _print_service_install_hint() -> None:
     foreground start is then a deliberate debug run).
     """
     if _cloudflared_service_active():
-        return  # user already has a persistent service; don't nag
+        # One unit name: installing again would fail or replace it. When the service cannot be confirmed as serving
+        # THIS tunnel (another tunnel's, or a token run, which cannot be identified; #1899), say so instead.
+        if not _our_tunnel_running():
+            print()
+            print("  Note: a cloudflared service is active but could not be confirmed as serving this tunnel")
+            print("  (another tunnel, or a token run). If it is not, this foreground run is the only connector.")
+        return
 
     import platform
 
