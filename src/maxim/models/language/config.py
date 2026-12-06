@@ -829,7 +829,8 @@ class LLMConfig:
     n_gpu_layers: int = -1
     n_threads: int | None = None
     seed: int = -1
-    providers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # repr=False: provider entries carry inline api_key values, and a repr reaches logs and tracebacks.
+    providers: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     routing: dict[str, Any] = field(default_factory=dict)
     agent_profiles: dict[str, str] = field(default_factory=dict)
     prompt_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -858,7 +859,7 @@ class LLMConfig:
     # indistinguishable from an operator export and won forever). Precedence
     # at the backend stays env > this field, matching CLI > env > config.
     # Never persisted; runtime-ephemeral (config.json stores only refs).
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)  # a credential: never in a repr
 
 
 # ─────────────────────────────────────────────────────────────────────────────
