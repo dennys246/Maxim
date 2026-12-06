@@ -55,3 +55,14 @@ idle for longer than the bound read as wedged the moment its next request starte
 upstream whose requests all end at the proxy's 300 s timeout buys at most 120 s of `busy` per new start from idle.
 The cached `/v1/models` regained a bounded refresh (once per 30 s, only with nothing in flight), with a cache
 generation so a read racing a swap's clear cannot store the old model's list.
+
+**Third delta round (2026-12-05): what "progress" means took three rounds.** Honestly recorded: the first build used
+the in-flight count alone, which an abandoned probe holds forever on a wedged upstream; round 2 counted response
+headers, which llama's `EventSourceResponse` sends before it takes the lock; round 3 found that sse-starlette's
+comment pings (`: ping - <ts>`, every 15 s, `DEFAULT_PING_INTERVAL` in sse-starlette 3.7.1, on unless
+`--disable_ping_events`) flow from the first byte while a request still waits on the lock, so "a body byte" was
+wrong too. **The final definition: an SSE data event or a clean stream end** (a buffered reply's bytes still count,
+since llama sends them only at completion). The same pings reset httpx's 300 s per-read timeout, so a wedged stream
+never ended and held its proxy slot forever; the relay now cuts a stream with no data event for 300 s, restoring the
+read timeout's intent. Lesson: when a liveness signal is defined over a vendor stream, read the vendor's stream
+code for everything it emits while idle before choosing the signal.

@@ -50,13 +50,15 @@ class _FakeLlama:
     ``release`` is set. ``unkeyed=True`` models a server started without a key (``oasis serve --insecure``): no auth
     step, so EVERY request takes the lock. ``wedged`` holds even a 1-token completion. A ``"stream": true``
     completion sends its 200 headers at once, BEFORE taking the lock (as llama_cpp 0.3.36's EventSourceResponse
-    does), then one small SSE event every ``drip_s`` until ``release``.
+    does), ``: ping`` comments every ``ping_s`` from then on (sse-starlette's pings), and one small SSE data event
+    every ``drip_s`` once it holds the lock, until ``release``.
     """
 
     def __init__(self, *, unkeyed: bool = False, drip_s: float = 0.3) -> None:
         self.unkeyed = unkeyed
         self.wedged = False
         self.drip_s = drip_s
+        self.ping_s = 0.1
         self.models = dict(MODELS)
         self.lock = threading.Lock()
         self.release = threading.Event()
@@ -101,20 +103,37 @@ class _FakeLlama:
                         fake.release.wait(30)
                     self._reply(200, {"choices": [{"message": {"content": "."}}], "usage": {}})
 
+            def _send_chunk(self, data: bytes) -> None:
+                self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
+
             def _stream(self) -> None:
-                # Like llama_cpp's EventSourceResponse: the 200 headers go out BEFORE the generation lock is taken.
+                # Like llama_cpp 0.3.36 + sse-starlette: the 200 headers go out BEFORE the generation lock is taken,
+                # and ``: ping`` comments flow from then on, while the request waits on the lock and between events.
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 self.wfile.flush()
-                with fake.lock:
-                    fake.generating.set()
-                    event = b'data: {"choices": [{"delta": {"content": "tok"}}]}\n\n'
-                    while not fake.release.wait(fake.drip_s):
-                        self.wfile.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
-                        self.wfile.flush()
-                    self.wfile.write(b"0\r\n\r\n")
+                ping = b": ping - 2026-12-05 00:00:00\r\n\r\n"
+                event = b'data: {"choices": [{"delta": {"content": "tok"}}]}\r\n\r\n'
+                try:
+                    while not fake.lock.acquire(timeout=fake.ping_s):
+                        self._send_chunk(ping)
+                    try:
+                        fake.generating.set()
+                        next_data = time.monotonic() + fake.drip_s
+                        while not fake.release.wait(fake.ping_s):
+                            if time.monotonic() >= next_data:
+                                self._send_chunk(event)
+                                next_data += fake.drip_s
+                            else:
+                                self._send_chunk(ping)
+                        self.wfile.write(b"0\r\n\r\n")
+                    finally:
+                        fake.lock.release()
+                except OSError:
+                    return  # the proxy cut or dropped the stream
 
             do_GET = do_POST = _handle  # noqa: N815
 
@@ -833,3 +852,98 @@ def test_a_concurrency_429_carries_the_queue_depth_header(monkeypatch):
         llama.close()
         server.shutdown()
         server.server_close()
+
+
+# ── fold round 3: SSE pings are not progress ───────────────────────────────────
+
+
+def test_pings_on_a_wedged_stream_do_not_read_busy(stack, monkeypatch):
+    """PINGMASK: a streamed request waiting on a wedged upstream receives only ``: ping`` comments; the probe must
+    still read ``inference_broken`` once the bound passes."""
+    monkeypatch.setattr(mpb, "BUSY_MAX_PROGRESS_IDLE_S", 1.0)
+    assert _health(stack).outcome == "ok"
+    stack.llama.lock.acquire()
+    try:
+        t = _start_stream_no_wait(stack)
+        time.sleep(1.6)  # pings flow; no data event
+        ping = _get(stack.port, "/v1/debug/ping")[1]
+        assert ping["in_flight"] == 1 and ping["in_flight_idle_s"] > 1.0
+        result = _health(stack)
+        assert result.outcome == "inference_broken", result
+        assert "no progress" in result.detail
+    finally:
+        stack.llama.release.set()
+        stack.llama.lock.release()
+    t.join(5)
+
+
+def test_a_slow_stream_with_pings_interleaved_reads_busy(stack, monkeypatch):
+    monkeypatch.setattr(mpb, "BUSY_MAX_PROGRESS_IDLE_S", 1.0)
+    stack.llama.drip_s = 0.5
+    assert _health(stack).outcome == "ok"
+    t = _start_generation(stack, stream=True)
+    time.sleep(2.0)
+    assert _health(stack).outcome == "busy"
+    stack.llama.release.set()
+    t.join(5)
+
+
+class _ChunkStream:
+    def __init__(self, chunks, gap_s: float = 0.0, forever: bytes | None = None):
+        self.chunks, self.gap_s, self.forever = chunks, gap_s, forever
+        self.stopped = False
+
+    def iter_bytes(self, chunk_size=None):
+        yield from self.chunks
+        while self.forever is not None:
+            time.sleep(self.gap_s)
+            yield self.forever
+
+
+def _relay(stream, **kw):
+    import io
+
+    calls: list[int] = []
+    body = lp._relay_stream_body(
+        stream,
+        io.BytesIO(),
+        threading.Lock(),
+        threading.Event(),
+        request_id="r",
+        peer_ip="p",
+        path="/v1/chat/completions",
+        t0=time.time(),
+        on_progress=lambda: calls.append(1),
+        sse=True,
+        **kw,
+    )
+    return body, len(calls)
+
+
+def test_a_data_field_split_across_chunks_still_counts():
+    _, n = _relay(_ChunkStream([b": ping - x\r\n\r\nda", b"ta: {}\r\n\r\n"]))
+    assert n == 2  # the data event + the clean end
+    _, n = _relay(_ChunkStream([b": ping - x\r\n\r\n", b": ping - y\r\n\r\n"]))
+    assert n == 1  # pings only: just the clean end
+    detector = lp._SseDataDetector()
+    assert detector.feed(b"d") is False and detector.feed(b"a") is False and detector.feed(b"ta") is True
+
+
+def test_the_data_idle_cutoff_ends_a_ping_only_stream():
+    t0 = time.monotonic()
+    body, n = _relay(_ChunkStream([], gap_s=0.05, forever=b": ping\r\n\r\n"), data_idle_s=0.3)
+    assert time.monotonic() - t0 < 2.0
+    assert n == 0  # cut, not a clean end
+    assert body.startswith(b": ping")
+
+
+def test_the_proxy_cuts_a_ping_only_stream_and_releases_its_count(stack, monkeypatch):
+    monkeypatch.setattr(lp, "_INFERENCE_PROXY_TIMEOUT_S", 1.0)
+    stack.llama.lock.acquire()
+    try:
+        t = _start_stream_no_wait(stack)
+        t.join(5)
+        assert not t.is_alive(), "the ping-only stream was never cut"
+        assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+    finally:
+        stack.llama.lock.release()

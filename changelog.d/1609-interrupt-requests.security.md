@@ -10,8 +10,12 @@
     while nothing is in flight, and cleared by a model swap or an outage; when it has none and the server is busy it
     answers a 503 of type `models_unread`, which peers read as `loading` (or `busy`). `/v1/debug/ping` reports
     `in_flight`, the requests it has forwarded and not yet finished, and `in_flight_idle_s`, the seconds since the
-    server last made progress on them (a body byte or a clean end; a stream's headers do not count, since llama sends
-    them before it starts generating; a start from idle restarts the clock, a start behind running work does not).
+    server last made progress on them (an SSE data event or a clean end; a stream's headers and its `: ping` comments
+    do not count, since llama sends both before it starts generating; a start from idle restarts the clock, a start
+    behind running work does not).
+  - A streamed request that sends no data event for 300 s is now cut by the proxy. llama's keep-alive pings reset the
+    proxy's 300 s read timeout, so a wedged stream used to hold its proxy slot and the in-flight count forever; this
+    restores the behaviour that read timeout was meant to have.
   - A peer sends no readiness completion while requests are in flight: the new probe outcome `busy` keeps the
     leader's lane, as long as the server made progress within the last 120 s. With no progress for longer the leader
     is treated as wedged (`inference_broken`, the lane is dropped). With nothing in flight a readiness timeout still

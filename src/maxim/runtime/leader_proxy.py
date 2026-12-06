@@ -750,6 +750,32 @@ def _run_keepalive_emitter(
                 return
 
 
+class _SseDataDetector:
+    """Does a relayed ``text/event-stream`` chunk carry an SSE ``data`` field line? (#1609 fold 3).
+
+    llama_cpp's server sends sse-starlette comment pings (``: ping - <ts>``, every 15 s by default) from its first
+    byte, even while the request still waits on the generation lock, so a comment line is not progress: only a line
+    starting with the ``data`` field is. A field name split across two chunks (``da`` + ``ta:``) is matched through a
+    short head of the current line kept between chunks.
+    """
+
+    _FIELD = b"data"
+
+    def __init__(self) -> None:
+        self._head = b""  # the start of the current, unfinished line (at most len(_FIELD) bytes)
+
+    def feed(self, chunk: bytes) -> bool:
+        found = False
+        pieces = chunk.split(b"\n")
+        for i, piece in enumerate(pieces):
+            line_start = (self._head + piece) if i == 0 else piece
+            if line_start[: len(self._FIELD)] == self._FIELD:
+                found = True
+            if i == len(pieces) - 1:
+                self._head = line_start[: len(self._FIELD)]
+        return found
+
+
 def _relay_stream_body(
     stream: Any,
     wfile: Any,
@@ -761,11 +787,18 @@ def _relay_stream_body(
     path: str,
     t0: float,
     on_progress: Callable[[], None] | None = None,
+    sse: bool = False,
+    data_idle_s: float | None = None,
 ) -> bytes:
     """Relay the upstream body to ``wfile`` as HTTP/1.1 chunks, each as it arrives; return the whole body.
 
-    ``on_progress`` (#1609, the wedge rule) is called for every body chunk received and once when the stream ends
-    cleanly; a stream that fails or times out mid-way is not progress.
+    ``on_progress`` (#1609, the wedge rule) is called once a stream ends cleanly and, while it runs, for every chunk
+    of a buffered reply, or, when ``sse``, only for a chunk carrying an SSE ``data`` line (:class:`_SseDataDetector`):
+    llama's comment pings are not progress. A stream that fails, times out or is cut is not progress.
+
+    ``data_idle_s`` (with ``sse``): close the stream when no data event arrived for that long. The pings reset
+    httpx's per-read timeout, so without this a wedged stream never ended and held its proxy slot and the in-flight
+    count forever; this restores the read timeout's intent.
 
     ``chunk_size=None`` is load-bearing (#1898): with a size, httpx re-chunks the stream and holds bytes until it has
     that many, so a streamed completion reached the peer in 16 KB bursts (a short reply all at once, at the end)
@@ -776,6 +809,9 @@ def _relay_stream_body(
     # for post-send usage logging (a few KB for a non-streaming chat
     # completion; a long stream's whole body otherwise).
     body_chunks: list[bytes] = []
+    detector = _SseDataDetector() if sse else None
+    last_data = time.monotonic()
+    cut = False
     try:
         for chunk in stream.iter_bytes(chunk_size=None):
             if chunk:
@@ -787,15 +823,27 @@ def _relay_stream_body(
                 # ``with write_lock`` and would emit one more
                 # keepalive after our first real chunk.
                 keepalive_stop.set()
-                if on_progress is not None:
-                    on_progress()
+                if detector is None or detector.feed(chunk):
+                    last_data = time.monotonic()
+                    if on_progress is not None:
+                        on_progress()
                 with write_lock:
                     body_chunks.append(chunk)
                     # One write per frame: per token, three small writes could each wait on Nagle and
                     # the peer's delayed ACK.
                     wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     wfile.flush()
-        if on_progress is not None:
+            if detector is not None and data_idle_s is not None and time.monotonic() - last_data > data_idle_s:
+                cut = True
+                logger.warning(
+                    "Upstream stream cut: no data event for %.0fs, only pings (req=%s peer=%s path=%s)",
+                    data_idle_s,
+                    request_id[:8] if request_id else "none",
+                    peer_ip,
+                    path,
+                )
+                break
+        if on_progress is not None and not cut:
             on_progress()  # a clean end: the request completed
     except Exception as chunk_err:
         # Mid-stream failure: log with request context so operators
@@ -971,10 +1019,11 @@ class UpstreamInFlight:
     is still waiting: a peer's readiness probe that timed out at the peer but still waits in llama's queue is
     counted. It does not count the leader's own direct calls to the llama-cpp-server port, which bypass the proxy.
 
-    **Progress** (owner decision 2026-12-05, the wedge rule): an upstream body byte received for any in-flight
-    request, a clean stream end, or the headers of a buffered (non-stream) reply, which llama sends only at
-    completion (:meth:`progress`). A stream's headers are NOT progress: llama's EventSourceResponse sends them before
-    the generation lock is taken. A failed or timed-out stream is not progress. A start from idle (0 -> 1) restarts
+    **Progress** (owner decision 2026-12-05, the wedge rule): an SSE data event on an in-flight stream, a clean
+    stream end, or a buffered (non-stream) reply's headers or bytes, which llama sends only at completion
+    (:meth:`progress`). A stream's headers are NOT progress (llama's EventSourceResponse sends them before the
+    generation lock is taken), nor are its comment pings (``: ping``, sent from the first byte while the request
+    still waits on the lock). A failed, timed-out or cut stream is not progress. A start from idle (0 -> 1) restarts
     the clock; starts behind in-flight work never do, so requests piling onto a wedged upstream cannot make it look
     alive (worst case: a wedged upstream whose requests all hit the proxy's 300 s timeout buys at most the peer's
     120 s bound of ``busy`` per start from idle). :meth:`idle_s` is the time since the last
@@ -1961,7 +2010,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 peer_ip=peer_ip,
                 path=target.path,
                 t0=t0,
-                on_progress=call.progress,  # #1609: body bytes and a clean end only
+                on_progress=call.progress,  # #1609: SSE data events (or a buffered reply's bytes), a clean end
+                sse=_is_event_stream_response(resp_headers),
+                data_idle_s=_INFERENCE_PROXY_TIMEOUT_S,  # pings defeat httpx's read timeout; restore its intent
             )
 
         except _http.HTTPError as e:
