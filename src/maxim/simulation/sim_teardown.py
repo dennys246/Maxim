@@ -1162,18 +1162,19 @@ def _end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     wait = shut_down_run(tail)
     release_run_resources(tail)
     # A stop that arrived during the release still bounds the save's provenance (SF-2).
-    if _reread_stop(tail) is not None and wait.stop is None:
-        wait.adopt_stop(tail.stop)
+    late = _reread_stop(tail)
+    if late is not None and wait.stop is None:
+        wait.adopt_stop(late)
     if tail.stop is not None or wait.interrupted:
         return _end_late_stopped_run(tail, wait.bound if wait.bound is not None else Deadline.none())
     report, report_dir, duration, finish_reason = save_run_report(tail)
     # Re-read before the roundup's LLM call and again before the post-sim /new prompt, which reads tail.stop (X1).
     if tail.join_ceiling_hit:
         logger.warning("LLM roundup skipped: the unattended join ceiling ended the run (aut_join_ceiling)")
-    elif _reread_stop(tail) is None:
+    elif (stop := _reread_stop(tail)) is None:
         run_roundup(tail, report, report_dir)
     else:
-        logger.warning("LLM roundup skipped: a process stop is requested (%s)", tail.stop.reason)
+        logger.warning("LLM roundup skipped: a process stop is requested (%s)", stop.reason)
     _reread_stop(tail)
     return report, report_dir, duration, finish_reason
 
