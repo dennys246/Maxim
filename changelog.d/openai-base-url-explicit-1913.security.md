@@ -11,5 +11,5 @@
   - `maxim doctor` gains one "OpenAI endpoint (<provider>)" or "Anthropic endpoint (<provider>)" row per such
     provider in llm.json, naming the endpoint it will dial (its origin only) and where that came from, and warning
     when the variable is set and ignored.
-  - A provider of type `gpt` now counts as a cloud provider, so the cloud opt-in gate applies to it, as it already
-    did to type `openai`.
+  - A provider of type `gpt` now counts as a cloud provider, so the cloud opt-in gate and its
+    `max_concurrent_requests` limit apply to it, as they already did to type `openai`.

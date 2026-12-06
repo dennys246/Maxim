@@ -745,6 +745,64 @@ def _run_keepalive_emitter(
                 return
 
 
+def _relay_stream_body(
+    stream: Any,
+    wfile: Any,
+    write_lock: threading.Lock,
+    keepalive_stop: threading.Event,
+    *,
+    request_id: str,
+    peer_ip: str,
+    path: str,
+    t0: float,
+) -> bytes:
+    """Relay the upstream body to ``wfile`` as HTTP/1.1 chunks, each as it arrives; return the whole body.
+
+    ``chunk_size=None`` is load-bearing (#1898): with a size, httpx re-chunks the stream and holds bytes until it has
+    that many, so a streamed completion reached the peer in 16 KB bursts (a short reply all at once, at the end)
+    instead of token by token. Without one, each network read from upstream is forwarded and flushed at once.
+    """
+    # Stream body — write each chunk in HTTP/1.1 chunked format so
+    # the peer receives tokens progressively.  Accumulate locally
+    # for post-send usage logging (a few KB for a non-streaming chat
+    # completion; a long stream's whole body otherwise).
+    body_chunks: list[bytes] = []
+    try:
+        for chunk in stream.iter_bytes(chunk_size=None):
+            if chunk:
+                # First non-empty chunk: stop the keepalive
+                # emitter BEFORE acquiring the write lock so the
+                # emitter sees the stop signal on its next
+                # wakeup. Order matters — if we acquired the lock
+                # first, the emitter could already be parked at
+                # ``with write_lock`` and would emit one more
+                # keepalive after our first real chunk.
+                keepalive_stop.set()
+                with write_lock:
+                    body_chunks.append(chunk)
+                    # One write per frame: per token, three small writes could each wait on Nagle and
+                    # the peer's delayed ACK.
+                    wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    wfile.flush()
+    except Exception as chunk_err:
+        # Mid-stream failure: log with request context so operators
+        # can correlate with the peer-side dispatch_exhausted and
+        # distinguish upstream crashes from client disconnects.
+        logger.warning(
+            "Upstream stream interrupted (req=%s peer=%s path=%s chunks=%d elapsed_ms=%.0f): %s",
+            request_id[:8] if request_id else "none",
+            peer_ip,
+            path,
+            len(body_chunks),
+            (time.time() - t0) * 1000,
+            chunk_err,
+        )
+    # HTTP/1.1 chunked terminator
+    wfile.write(b"0\r\n\r\n")
+    wfile.flush()
+    return b"".join(body_chunks)
+
+
 # ─── GPU metrics ──────────────────────────────────────────────────────────
 
 
@@ -1565,9 +1623,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             # Headers are available immediately (before body) — send them
             # now so Cloudflare and the peer know the response has started.
             self.send_response(resp_code)
-            # Forward upstream headers; strip hop-by-hop and content-length
-            # (we're using chunked encoding so content-length is invalid).
-            skip_resp_headers = {"transfer-encoding", "connection", "keep-alive", "content-length"}
+            # Forward upstream headers; strip hop-by-hop, content-length (we're using chunked encoding
+            # so it is invalid) and content-encoding (the relayed body is decoded, #1898).
+            skip_resp_headers = {"transfer-encoding", "connection", "keep-alive", "content-length", "content-encoding"}
             for key, val in resp_headers.items():
                 if key.lower() not in skip_resp_headers:
                     self.send_header(key, val)
@@ -1608,45 +1666,16 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 )
                 keepalive_thread.start()
 
-            # Stream body — write each chunk in HTTP/1.1 chunked format so
-            # the peer receives tokens progressively.  Accumulate locally
-            # for post-send usage logging (body is at most a few KB for
-            # non-streaming chat completions).
-            body_chunks: list[bytes] = []
-            try:
-                for chunk in stream.iter_bytes(chunk_size=16384):
-                    if chunk:
-                        # First non-empty chunk: stop the keepalive
-                        # emitter BEFORE acquiring the write lock so the
-                        # emitter sees the stop signal on its next
-                        # wakeup. Order matters — if we acquired the lock
-                        # first, the emitter could already be parked at
-                        # ``with write_lock`` and would emit one more
-                        # keepalive after our first real chunk.
-                        keepalive_stop.set()
-                        with write_lock:
-                            body_chunks.append(chunk)
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode())
-                            self.wfile.write(chunk)
-                            self.wfile.write(b"\r\n")
-                            self.wfile.flush()
-            except Exception as chunk_err:
-                # Mid-stream failure: log with request context so operators
-                # can correlate with the peer-side dispatch_exhausted and
-                # distinguish upstream crashes from client disconnects.
-                logger.warning(
-                    "Upstream stream interrupted (req=%s peer=%s path=%s chunks=%d elapsed_ms=%.0f): %s",
-                    request_id[:8] if request_id else "none",
-                    peer_ip,
-                    target.path,
-                    len(body_chunks),
-                    (time.time() - t0) * 1000,
-                    chunk_err,
-                )
-            # HTTP/1.1 chunked terminator
-            self.wfile.write(b"0\r\n\r\n")
-            self.wfile.flush()
-            resp_body = b"".join(body_chunks)
+            resp_body = _relay_stream_body(
+                stream,
+                self.wfile,
+                write_lock,
+                keepalive_stop,
+                request_id=request_id,
+                peer_ip=peer_ip,
+                path=target.path,
+                t0=t0,
+            )
 
         except _http.HTTPError as e:
             # Typed HTTP failure from httpx (connection error, timeout, etc.)
