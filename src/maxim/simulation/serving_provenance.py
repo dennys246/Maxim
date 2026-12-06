@@ -7,8 +7,11 @@ docs/plans/baseline_floors_b0.md.
 
 What it establishes: which models and serving answered the sim's LLM calls (per router serial, over the sim's
 window, with a completeness check), the scenario files its loaders read, the global seed, and the session
-index. What it does NOT establish: which model served the agent under test (``aut_model_attribution`` is
-always ``"not_established"``; B0b).
+index. Since B0b (``provenance_schema`` 3, docs/plans/baseline_floors_b0b_approach.md) it also stamps whether the
+record establishes the agent under test's model (``aut_model_attribution``, decision I7 of #1227): ``established``
+only when every refusal in :class:`AttributionRefusal` is absent, else ``not_established`` with every refusal found
+(``aut_model_attribution_reasons``). The verdict (:func:`aut_attribution`) is pure over the persisted record, and the
+evidence gate recomputes it with its own code (``scripts/_evidence_records.py::judge_b0b_attribution``).
 
 Overlap: sims register per thread. Sims on one thread run one after another, so a new sim drops its thread's
 earlier registration (one that died before its report); registrations whose thread has ended are dropped too.
@@ -21,8 +24,17 @@ concurrent (fail-closed).
 
 The owned server's model file is hashed from its spawn (``runtime/llm_server.py::set_active_spawner``) once
 this process has started a sim; a server spawned before the process's first sim is hashed from that sim's
-start, so a file swapped before then is not seen. The digest is collected here with a bounded wait; an unfinished or failed hash, or a file that changed, stamps
-``local_file_unhashed``, which the evidence gate refuses.
+start, so a file swapped before then is not seen, and its entries stamp ``local_file_late`` (B0-valid; the
+attribution refuses it as ``aut_identity_late``). A peer entry joins the owned server's identity only when its root
+matches AND its served id is the spawner's model file (``llm_server._served_model_matches`` returning ``True``, the
+profile-alias branch excluded); otherwise it stays ``server_reported``. The in-process llama backend's file is hashed
+from its LOAD (``call_accounting.record_load_digest``), never at report time; two loads of one path that disagree,
+or none recorded, stamp ``local_file_unhashed``. The digest is collected here with a bounded wait; an unfinished or
+failed hash, or a file that changed, stamps ``local_file_unhashed``, which the evidence gate refuses.
+
+The serving probes and the idle waits run on the WORKERS' routers; the AUT's and the narrator's serials are read from
+the routers themselves (``aut_router`` / ``llm_router``), and an AUT worker whose router is not ``aut_router`` refuses
+the attribution (``aut_worker_router_mismatch``), so on any run that can claim, the two are the same object.
 """
 
 from __future__ import annotations
@@ -31,16 +43,19 @@ import hashlib
 import itertools
 import json
 import logging
+import secrets
 import threading
 from collections.abc import Iterable
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from maxim.models.language import call_accounting
 from maxim.utils import scenario_inputs
 from maxim.utils.net import redact_urls, url_origin
-from maxim.utils.file_digest import BackgroundDigest, file_stat
+from maxim.utils.file_digest import file_stat
 from maxim.utils.deadline import Deadline
+from maxim.utils.seeding import stable_hash_64_signed
 
 logger = logging.getLogger(__name__)
 
@@ -147,14 +162,16 @@ def _root(url: str) -> str:
 
 def _owned_identity(start_spawner: Any | None, deadline: Deadline | None = None) -> tuple[dict[str, Any] | None, bool]:
     """The owned server's identity fields, and whether the model changed during the run. A server spawned
-    inside the window (none at the start) is a fresh spawn, not a change."""
+    inside the window (none at the start) is a fresh spawn, not a change. A digest that started after the server
+    was already serving (``llm_server.active_spawner_digest_info``'s flag False) stamps ``local_file_late``."""
     from maxim.runtime import llm_server
 
     now = llm_server.active_spawner()
     changed = start_spawner is not None and now is not start_spawner
     if now is None:
         return None, changed
-    digest = llm_server.active_spawner_digest()
+    info = llm_server.active_spawner_digest_info()
+    digest, at_spawn = info if info is not None else (None, False)
     sha = digest.result(_wait_s(deadline, HASH_JOIN_TIMEOUT_S)) if digest is not None else None
     if digest is not None and file_stat(digest.path) != digest.stat:
         changed = True
@@ -166,10 +183,38 @@ def _owned_identity(start_spawner: Any | None, deadline: Deadline | None = None)
         )
     return {
         "root": _root(now.base_url),
+        "model_path": getattr(now, "model_path", None),
         "identity": sha,
-        "identity_source": "local_file" if sha else "local_file_unhashed",
+        "identity_source": ("local_file" if at_spawn else "local_file_late") if sha else "local_file_unhashed",
         "kv_quant": now.kv_cache_type,
     }, changed
+
+
+def _joins_owned(entry: dict[str, Any], owned: dict[str, Any] | None) -> bool:
+    """A peer entry is the owned server's only when its root matches AND its served id is the spawner's model file
+    (B0b (ii)): ``_served_model_matches`` must return ``True`` (``None``, unknown, does not join), called with no
+    profile so its alias branch cannot match."""
+    from maxim.runtime.llm_server import _served_model_matches
+
+    return (
+        owned is not None
+        and _root(entry["endpoint"]) == owned["root"]
+        and _served_model_matches(entry["served_id"] or None, owned["model_path"], None) is True
+    )
+
+
+def _llama_identity(endpoint: str, deadline: Deadline | None) -> dict[str, Any]:
+    """The in-process llama file's identity from its LOAD digests (B0b (i)): one agreed SHA-256 across every backend
+    instance that loaded ``endpoint``, else ``local_file_unhashed`` (none recorded, unfinished, changed since load,
+    or two loads that disagree)."""
+    digests = call_accounting.load_digests(endpoint) if endpoint else []
+    shas = {d.result(_wait_s(deadline, HASH_JOIN_TIMEOUT_S)) for d in digests}
+    sha = next(iter(shas)) if len(shas) == 1 else None
+    if sha is None:
+        logger.warning(
+            "serving provenance: llama model %s not hashed at load (%d load digests)", endpoint, len(digests)
+        )
+    return {"identity": sha, "identity_source": "local_file" if sha else "local_file_unhashed", "kv_quant": None}
 
 
 def _join_identity(
@@ -179,17 +224,11 @@ def _join_identity(
     deadline: Deadline | None = None,
 ) -> None:
     kind = entry["backend_kind"]
-    if kind == "peer" and owned is not None and _root(entry["endpoint"]) == owned["root"]:
-        entry.update({k: owned[k] for k in ("identity", "identity_source", "kv_quant")})
+    if kind == "peer" and _joins_owned(entry, owned):
+        entry.update({k: owned[k] for k in ("identity", "identity_source", "kv_quant")})  # type: ignore[index]
     elif kind == "llama":
         if entry["endpoint"] not in llama_cache:
-            digest = BackgroundDigest(entry["endpoint"]) if entry["endpoint"] else None
-            sha = digest.result(_wait_s(deadline, HASH_JOIN_TIMEOUT_S)) if digest is not None else None
-            llama_cache[entry["endpoint"]] = {
-                "identity": sha,
-                "identity_source": "local_file" if sha else "local_file_unhashed",
-                "kv_quant": None,
-            }
+            llama_cache[entry["endpoint"]] = _llama_identity(entry["endpoint"], deadline)
         entry.update(llama_cache[entry["endpoint"]])
     elif kind == "peer":
         entry.update({"identity": entry["served_id"] or None, "identity_source": "server_reported", "kv_quant": None})
@@ -215,27 +254,216 @@ def _session_index(resume: dict[str, Any] | None, *, adopted: bool) -> int | Non
     return index + 1 if type(index) is int else None
 
 
+# ── B0b: whether the record establishes the AUT's model (docs/plans/baseline_floors_b0b_approach.md §4) ────────────
+
+# The evidence gate's citable finish reasons (``scripts/_evidence_records.py::FINISH_OK`` / ``FINISH_OK_PREFIX``),
+# restated because ``scripts/`` is not importable from ``src/`` (owner decision AT5): a parity test pins the two.
+FINISH_OK = frozenset({"completed", "max_turns", "complete", "all_encounters_complete"})
+FINISH_OK_PREFIX = "campaign_end:"
+
+
+def finish_ok(reason: Any) -> bool:
+    """Whether a run that ended with ``reason`` can be cited (the gate's own rule; a typed abort cannot, D22)."""
+    return isinstance(reason, str) and (reason in FINISH_OK or reason.startswith(FINISH_OK_PREFIX))
+
+
+class AttributionRefusal(str, Enum):
+    """Why a record does not establish the AUT's model: a closed set (approach note §4). The record lists every one
+    found, in this order; the list is empty exactly when ``aut_model_attribution`` is ``established``."""
+
+    SERVING_NOT_CAPTURED = "serving_not_captured"
+    WINDOW_INCOMPLETE = "window_incomplete"
+    CONCURRENT_SIMS = "concurrent_sims"
+    MODEL_CHANGED = "model_changed"
+    NOT_CITABLE_FINISH = "not_citable_finish"  # AT5
+    NO_AUT_ROUTER = "no_aut_router"
+    SHARED_ROUTER = "shared_router"
+    AUT_WORKER_ROUTER_MISMATCH = "aut_worker_router_mismatch"  # writer-only: the record cannot show it
+    NO_AUT_AGENT_ID = "no_aut_agent_id"
+    COLLIDING_AUT_AGENT_ID = "colliding_aut_agent_id"
+    UNATTRIBUTED_CALL = "unattributed_call"  # I7 clause 1
+    NON_AUT_ROLE_ON_AUT_ROUTER = "non_aut_role_on_aut_router"  # clause 2
+    AUT_ROLE_OFF_AUT_ROUTER = "aut_role_off_aut_router"  # clause 3
+    AUT_AGENT_ID_NON_AUT_ROLE = "aut_agent_id_non_aut_role"  # clause 4
+    CAPPED_AGENT_IDS = "capped_agent_ids"  # clause 6
+    IDENTITY_COUNTS_UNBALANCED = "identity_counts_unbalanced"
+    NO_COMPLETED_AUT_DISPATCH = "no_completed_aut_dispatch"  # clause 5
+    MULTIPLE_AUT_IDENTITIES = "multiple_aut_identities"  # AT2
+    AUT_IDENTITY_ATTESTED = "aut_identity_attested"  # AT1
+    AUT_IDENTITY_LATE = "aut_identity_late"  # AT1, R2-DSF2
+    PRIOR_STATE = "prior_state"  # AT6
+
+
+ESTABLISHED = "established"
+NOT_ESTABLISHED = "not_established"
+# AUT ids that collide with a code-constant id (the reserved ones and the cap's bucket) refuse the claim; so does one
+# that looks like a hashed id (AT4), which a hashed NPC id could otherwise equal.
+COLLIDING_AUT_AGENT_IDS = frozenset({*call_accounting.CODE_RESERVED_AGENT_IDS, call_accounting.OTHER_AGENT_ID})
+HASHED_ID_PREFIX = "#"
+_COUNT_KEYS = ("started", *call_accounting.OUTCOMES)
+
+
+def _persisted_identities(
+    identities: dict[tuple[str, str], dict[str, int]], *, aut_agent_id: Any, nonce: str
+) -> list[dict[str, Any]]:
+    """A serial's window identities as persisted (AT4 (a)): the AUT's id and the code-constant ids verbatim, every
+    other id as ``#`` + ``stable_hash_64_signed`` of the per-record nonce and the id (equality holds within one record,
+    and the same NPC cannot be linked across records). Sorted by (role, agent_id)."""
+    verbatim = set(COLLIDING_AUT_AGENT_IDS)
+    if isinstance(aut_agent_id, str) and aut_agent_id:
+        verbatim.add(aut_agent_id)
+    rows = []
+    for (role, agent_id), counts in identities.items():
+        shown = (
+            agent_id
+            if agent_id in verbatim
+            else f"{HASHED_ID_PREFIX}{stable_hash_64_signed(nonce + chr(0) + agent_id)}"
+        )
+        rows.append({"role": role, "agent_id": shown, "counts": {k: counts.get(k, 0) for k in _COUNT_KEYS}})
+    return sorted(rows, key=lambda r: (r["role"], r["agent_id"]))
+
+
+def _balanced(router: dict[str, Any]) -> bool:
+    """A persisted serial's identities sum, per count, to its router counts (a hole would hide a call)."""
+    ids, counts = router.get("identities"), router.get("counts")
+    if not isinstance(ids, list) or not isinstance(counts, dict):
+        return False
+    try:
+        return all(sum(i["counts"][k] for i in ids) == counts.get(k) for k in _COUNT_KEYS)
+    except (KeyError, TypeError):
+        return False
+
+
+def _call_refusals(calls: dict[str, Any], aut_serial: Any, aut_id: Any) -> set[AttributionRefusal]:
+    """I7's clauses 1 to 6 over the persisted ``llm_calls``, the identity-sum balance, and AT1 / AT2 on the AUT's
+    serial."""
+    R = AttributionRefusal
+    out: set[AttributionRefusal] = set()
+    completed = False
+    aut_id = aut_id if isinstance(aut_id, str) and aut_id else None
+    for serial, router in calls.items():
+        if not _balanced(router):
+            out.add(R.IDENTITY_COUNTS_UNBALANCED)
+        on_aut = type(aut_serial) is int and serial == str(aut_serial)
+        for ident in router.get("identities") if isinstance(router.get("identities"), list) else []:
+            role, agent_id, counts = ident.get("role"), ident.get("agent_id"), ident.get("counts") or {}
+            if role == "unattributed":
+                out.add(R.UNATTRIBUTED_CALL)
+            if agent_id == call_accounting.OTHER_AGENT_ID:
+                out.add(R.CAPPED_AGENT_IDS)
+            if on_aut and role != "aut":
+                out.add(R.NON_AUT_ROLE_ON_AUT_ROUTER)
+            if not on_aut and role == "aut":
+                out.add(R.AUT_ROLE_OFF_AUT_ROUTER)
+            if aut_id is not None and agent_id == aut_id and role != "aut":
+                out.add(R.AUT_AGENT_ID_NON_AUT_ROLE)
+            if (
+                on_aut
+                and role == "aut"
+                and aut_id is not None
+                and agent_id == aut_id
+                and (counts.get("success") or 0) > 0
+            ):
+                completed = True
+        if on_aut:
+            entries = router.get("entries") if isinstance(router.get("entries"), list) else []
+            sources = {e.get("identity_source") for e in entries}
+            if sources - {"local_file", "local_file_late"}:
+                out.add(R.AUT_IDENTITY_ATTESTED)
+            if "local_file_late" in sources:
+                out.add(R.AUT_IDENTITY_LATE)
+            models = {
+                (e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries
+            }
+            if len(models) > 1:
+                out.add(R.MULTIPLE_AUT_IDENTITIES)
+    if not completed:
+        out.add(R.NO_COMPLETED_AUT_DISPATCH)
+    return out
+
+
+def aut_attribution(record: dict[str, Any], *, finish_reason: Any, worker_router_match: bool) -> tuple[str, list[str]]:
+    """The AUT-model verdict over a persisted provenance ``record`` (pure: no live state). Returns the value and every
+    refusal found (approach note §4: I7's six clauses, plus the window's flags, a citable finish (AT5), the identity
+    sums, one local_file model on the AUT's serial (AT1, AT2) and a fresh session (AT6)). ``worker_router_match`` is
+    the one input the record cannot carry (the AUT worker's router IS ``aut_router``)."""
+    R = AttributionRefusal
+    out: set[AttributionRefusal] = set()
+    if record.get("serving_captured") is not True:
+        out.add(R.SERVING_NOT_CAPTURED)
+    if record.get("sampling_complete") is not True:
+        out.add(R.WINDOW_INCOMPLETE)
+    for key, reason in (("concurrent_sims", R.CONCURRENT_SIMS), ("model_changed_during_run", R.MODEL_CHANGED)):
+        if record.get(key) is not False:
+            out.add(reason)
+    if not finish_ok(finish_reason):
+        out.add(R.NOT_CITABLE_FINISH)
+    aut_serial = record.get("aut_router_serial")
+    if type(aut_serial) is not int:
+        out.add(R.NO_AUT_ROUTER)
+    elif aut_serial == record.get("language_router_serial"):
+        out.add(R.SHARED_ROUTER)
+    if not worker_router_match:
+        out.add(R.AUT_WORKER_ROUTER_MISMATCH)
+    aut_id = record.get("aut_agent_id")
+    if not (isinstance(aut_id, str) and aut_id):
+        out.add(R.NO_AUT_AGENT_ID)
+    elif aut_id in COLLIDING_AUT_AGENT_IDS or aut_id.startswith(HASHED_ID_PREFIX):
+        out.add(R.COLLIDING_AUT_AGENT_ID)
+    calls = record.get("llm_calls")
+    out |= _call_refusals(calls if isinstance(calls, dict) else {}, aut_serial, aut_id)
+    if record.get("session_index") != 0 or type(record.get("session_index")) is not int:
+        out.add(R.PRIOR_STATE)
+    reasons = [r.value for r in R if r in out]
+    return (NOT_ESTABLISHED if reasons else ESTABLISHED), reasons
+
+
+def _attribution_fields(
+    record: dict[str, Any], *, finish_reason: Any, aut_worker: Any, aut_router: Any
+) -> dict[str, Any]:
+    value, reasons = aut_attribution(
+        record, finish_reason=finish_reason, worker_router_match=getattr(aut_worker, "router", None) is aut_router
+    )
+    return {"aut_model_attribution": value, "aut_model_attribution_reasons": reasons}
+
+
 def serving_provenance(
     token: Any,
     *,
     llm_worker: Any | None,
     aut_worker: Any | None,
+    llm_router: Any | None,
+    aut_router: Any | None,
+    finish_reason: Any,
+    aut_agent_id: Any,
     resume: dict[str, Any] | None,
     adopted: bool,
     goal: str,
     deadline: Deadline | None = None,
 ) -> dict[str, Any]:
-    """The B0 fields for the sim whose start capture is ``token``. Releases the sim's registration.
+    """The B0 fields for the sim whose start capture is ``token``, with B0b's AUT-model verdict. Releases the sim's
+    registration.
+
+    ``llm_router`` / ``aut_router`` are the routers the run handed its narrator and AUT slots (``SimTail``): the two
+    ``*_router_serial`` stamps are read from them, never from the workers (B0b). ``finish_reason`` is how the run
+    ended (AT5) and ``aut_agent_id`` the id the AUT's loop bound (``provenance.aut_agent_id``); all four are required
+    so a caller cannot forget one.
 
     ``deadline`` (a stopped sim's report, #1438 PR 1c) caps every wait here: the routers' idle wait, the model-file
     hash joins, and the serving probes, which are skipped once too little time is left. A check that did not run is
     never stamped as passed: an unhashed file stamps ``local_file_unhashed``, and skipped probes leave
     ``model_changed_during_run`` unknown (None) and the window incomplete. None: today's waits.
     """
+    serials = {
+        "language_router_serial": getattr(llm_router, "call_serial", None),
+        "aut_router_serial": getattr(aut_router, "call_serial", None),
+    }
     start, overlapped = _release_sim(token) if type(token) is int else (None, True)
     if start is None:
         logger.warning("serving provenance: no start capture for token %r", token)
-        return {"serving_captured": False, "concurrent_sims": overlapped, "aut_model_attribution": "not_established"}
+        record = {"serving_captured": False, "concurrent_sims": overlapped, **serials, "aut_agent_id": aut_agent_id}
+        fields = _attribution_fields(record, finish_reason=finish_reason, aut_worker=aut_worker, aut_router=aut_router)
+        return {"serving_captured": False, "concurrent_sims": overlapped, **fields}
     routers = [getattr(w, "router", None) for w in (llm_worker, aut_worker)]
     for router in routers:
         if (
@@ -248,7 +476,8 @@ def serving_provenance(
     window, problems = call_accounting.delta(start["calls"], end)
     problems += call_accounting.window_problems(start["calls"], end, window)
     owned, changed = _owned_identity(start["spawner"], deadline)
-    role_serials = {getattr(r, "call_serial", None) for r in routers if r is not None}
+    role_serials = {getattr(r, "call_serial", None) for r in routers if r is not None} | set(serials.values())
+    nonce = secrets.token_hex(16)  # AT4: never the seeded RNG, so --seed cannot reproduce it
     llama_cache: dict[str, Any] = {}
     served_ids: dict[str, set[str]] = {}
     llm_calls: dict[str, Any] = {}
@@ -264,7 +493,8 @@ def serving_provenance(
             entries.append(entry)
             if entry["backend_kind"] == "peer" and entry["served_id"]:
                 served_ids.setdefault(entry["provider_key"], set()).add(entry["served_id"])
-        llm_calls[str(serial)] = {"entries": entries, "counts": r["counts"]}
+        identities = _persisted_identities(r.get("identities", {}), aut_agent_id=aut_agent_id, nonce=nonce)
+        llm_calls[str(serial)] = {"entries": entries, "counts": r["counts"], "identities": identities}
     changed = changed or any(len(ids) > 1 for ids in served_ids.values())
     heads: dict[str, str | None] = {}
     probes_skipped = False
@@ -288,13 +518,12 @@ def serving_provenance(
     problems = [redact_urls(p) for p in problems]  # an entry key in a problem string carries its endpoint (#997)
     if problems:
         logger.warning("serving provenance: incomplete call accounting: %s", "; ".join(problems))
-    return {
+    record = {
         "serving_captured": True,
         "llm_calls": llm_calls,
-        **{
-            f"{role}_router_serial": getattr(getattr(w, "router", None), "call_serial", None)
-            for role, w in (("language", llm_worker), ("aut", aut_worker))
-        },
+        # Every serial with window activity is persisted (G9); the gate checks the persisted serials sum to this.
+        "window_started_total": sum(r["counts"].get("started", 0) for r in window.values()),
+        **serials,
         "sampling_complete": not problems,
         "sampling_problems": problems,
         "model_changed_during_run": None if probes_skipped and not changed else changed,
@@ -305,5 +534,12 @@ def serving_provenance(
         "scenario_sha256": scenario_sha,
         "global_seed": get_global_seed(),
         "session_index": _session_index(resume, adopted=adopted),
-        "aut_model_attribution": "not_established",
+        "identity_hash_nonce": nonce,
     }
+    fields = _attribution_fields(
+        {**record, "aut_agent_id": aut_agent_id},
+        finish_reason=finish_reason,
+        aut_worker=aut_worker,
+        aut_router=aut_router,
+    )
+    return {**record, **fields}

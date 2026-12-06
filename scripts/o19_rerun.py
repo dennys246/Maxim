@@ -942,21 +942,29 @@ _MOCK63B_REPLY = "I listen and keep still."
 
 
 def _mock_b0_fields(index: int, cap: int) -> dict:
-    """The B0 serving fields a sim report stamps (C4''), for one router that served every turn."""
+    """The B0 serving fields a sim report stamps (C4''), for one router that served every turn, at the schema the writer
+    stamps (3, B0b): its per-identity counts, the window total, and a verdict the gate can reproduce (one router serves
+    both roles, so ``shared_router``; a resumed phase is ``prior_state`` too)."""
+    counts = {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0}
     return {
-        "provenance_schema": 2,
+        "provenance_schema": 3,
+        "serving_captured": True,
         "concurrent_sims": False,
         "sampling_complete": True,
         "model_changed_during_run": False,
         "aut_model_attribution": "not_established",
+        "aut_model_attribution_reasons": ["shared_router", *(["prior_state"] if index else [])],
+        "aut_agent_id": "sim_aut",
         "scenario_sha256": "0" * 64,
         "session_index": index,
         "language_router_serial": 1,
         "aut_router_serial": 1,
+        "window_started_total": cap,
         "llm_calls": {
             "1": {
-                "counts": {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0},
+                "counts": counts,
                 "entries": [{"n": cap, "identity_source": "local_file", "identity": "a" * 64, "seed_honoured": False}],
+                "identities": [{"role": "aut", "agent_id": "sim_aut", "counts": dict(counts)}],
             }
         },
     }

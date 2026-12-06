@@ -111,24 +111,21 @@ class SimTail:
     stop: StopRequest | None = None
 
 
-def _sim_provenance(
-    start: dict[str, Any],
-    orch_worker: Any,
-    aut_worker: Any,
-    resume: Any,
-    adopted: Any,
-    goal: str,
-    deadline: Deadline | None = None,
-) -> dict[str, Any]:
-    """The report's provenance (M1 + baseline floors B0): extracted so ``start_simulation_mode`` does not grow.
+def _sim_provenance(tail: SimTail, finish_reason: str, deadline: Deadline | None = None) -> dict[str, Any]:
+    """The report's provenance (M1 + baseline floors B0 + B0b): extracted so ``start_simulation_mode`` does not grow.
+    The AUT's and the narrator's serials come from the tail's ROUTERS (the objects every slot was handed, #1228),
+    and ``finish_reason`` keys the AUT-model verdict (AT5).
     ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits)."""
     return run_provenance(
-        start,
-        llm_worker=orch_worker,
-        aut_worker=aut_worker,
-        resume=resume,
-        adopted=adopted is not None,
-        goal=goal,
+        tail.start_provenance,
+        llm_worker=tail.orch_llm_worker,
+        aut_worker=tail.aut_llm_worker,
+        llm_router=tail.llm_router,
+        aut_router=tail.aut_router,
+        finish_reason=finish_reason,
+        resume=tail.resume_record,
+        adopted=tail.adopted is not None,
+        goal=tail.goal,
         deadline=deadline,
     )
 
@@ -581,8 +578,6 @@ def save_run_report(
 
     bridge = tail.bridge
     _adopted = tail.adopted
-    aut_llm_worker = tail.aut_llm_worker
-    orch_llm_worker = tail.orch_llm_worker
     aut_nac = tail.aut_nac
     start_time = tail.start_time
     orch_error = tail.orch_error
@@ -593,8 +588,6 @@ def save_run_report(
     aut_memory_hub = tail.aut_memory_hub
     llm_router = tail.llm_router
     session_id = tail.session_id
-    start_provenance = tail.start_provenance
-    resume_record = tail.resume_record
     aut_router = tail.aut_router
     fixture_result = tail.fixture_result
     persistent_agent = tail.persistent_agent
@@ -687,9 +680,7 @@ def save_run_report(
         # timestamp and diverge from the JSONL log's session_id field.
         session_id=session_id,
         started_at=start_time,
-        provenance=provenance
-        if provenance is not None
-        else _sim_provenance(start_provenance, orch_llm_worker, aut_llm_worker, resume_record, _adopted, goal),
+        provenance=provenance if provenance is not None else _sim_provenance(tail, finish_reason),
     )
 
     # Attach fixture/substrate metrics if present
@@ -836,15 +827,8 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
     time); a failed late save keeps the early report; only both failing raises, after the release."""
     bound = stop.deadline.share(_SIM_TAIL_SHARE)
     _signal_shutdown(tail)
-    provenance = _sim_provenance(
-        tail.start_provenance,
-        tail.orch_llm_worker,
-        tail.aut_llm_worker,
-        tail.resume_record,
-        tail.adopted,
-        tail.goal,
-        deadline=bound,
-    )
+    finish_reason = _resolve_finish_reason(tail.orch_error, tail.bridge.finish_context or None, tail.operator_stop)
+    provenance = _sim_provenance(tail, finish_reason, deadline=bound)
     started = time.monotonic()
     saved: tuple[Any, str, float, str] | None = None
     try:

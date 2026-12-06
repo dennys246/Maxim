@@ -1967,9 +1967,22 @@ def exp63b_r3a(per_turn: dict, turns: dict, records: dict[str, dict], carried: s
 # phase's sim record so that a complete attempt the gate would refuse never decides (and strands the campaign). The
 # gate reads the schema from the code that ran; a sim record here must carry the schema report.py writes (>= 2). A
 # test pins the two to the same answer.
-B0_IDENTITY_SOURCES = frozenset({"local_file", "server_reported", "provider_name"})
+B0_IDENTITY_SOURCES = frozenset({"local_file", "local_file_late", "server_reported", "provider_name"})
+B0_SHA_SOURCES = frozenset({"local_file", "local_file_late"})
 B0_OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# B0b (schema >= 3): the gate's ``judge_b0b_attribution`` + ``b0b_refusals``, restated (C4'' pattern; a test pins the
+# three: this, the gate and the writer's ``serving_provenance.aut_attribution``).
+B0B_VALUES = frozenset({"established", "not_established"})
+B0B_REASONS = frozenset(
+    {"serving_not_captured", "window_incomplete", "concurrent_sims", "model_changed", "not_citable_finish",
+     "no_aut_router", "shared_router", "aut_worker_router_mismatch", "no_aut_agent_id", "colliding_aut_agent_id",
+     "unattributed_call", "non_aut_role_on_aut_router", "aut_role_off_aut_router", "aut_agent_id_non_aut_role",
+     "capped_agent_ids", "identity_counts_unbalanced", "no_completed_aut_dispatch", "multiple_aut_identities",
+     "aut_identity_attested", "aut_identity_late", "prior_state"}
+)  # fmt: skip
+_B0B_COLLIDING = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut", "<other>"})
+_B0B_FINISH_OK = frozenset({"completed", "max_turns", "complete", "all_encounters_complete"})
 
 
 def b0_problems(sim: dict, label: str) -> list[str]:
@@ -1980,8 +1993,10 @@ def b0_problems(sim: dict, label: str) -> list[str]:
     for key, want in (("concurrent_sims", False), ("sampling_complete", True), ("model_changed_during_run", False)):
         if sim.get(key) is not want:
             p.append(f"{label}: {key} is {sim.get(key)!r}")
-    if sim.get("aut_model_attribution") != "not_established":
+    if schema == 2 and sim.get("aut_model_attribution") != "not_established":
         p.append(f"{label}: aut_model_attribution {sim.get('aut_model_attribution')!r}")
+    if schema >= 3:
+        p += _b0b_problems(sim, label)
     if not isinstance(sim.get("scenario_sha256"), str) or not _HEX64.match(sim["scenario_sha256"]):
         p.append(f"{label}: no scenario_sha256")
     index = sim.get("session_index")
@@ -2019,12 +2034,115 @@ def _b0_router_problems(r, label: str) -> list[str]:
         source, identity = e.get("identity_source"), e.get("identity")
         if source not in B0_IDENTITY_SOURCES:
             p.append(f"{label}: identity_source {source!r} is not established")
-        elif source == "local_file" and not (isinstance(identity, str) and _HEX64.match(identity)):
-            p.append(f"{label}: local_file identity {identity!r} is not a sha256")
+        elif source in B0_SHA_SOURCES and not (isinstance(identity, str) and _HEX64.match(identity)):
+            p.append(f"{label}: {source} identity {identity!r} is not a sha256")
         elif not (isinstance(identity, str) and identity):
             p.append(f"{label}: no identity")
         if type(e.get("seed_honoured")) is not bool:
             p.append(f"{label}: seed_honoured {e.get('seed_honoured')!r}")
+    return p
+
+
+def _b0b_refused(sim: dict) -> set[str]:
+    """The refusals a schema >= 3 record shows by itself (the gate's ``b0b_refusals``, restated)."""
+    out: set[str] = set()
+    for key, want, reason in (("serving_captured", True, "serving_not_captured"),
+                              ("sampling_complete", True, "window_incomplete"),
+                              ("concurrent_sims", False, "concurrent_sims"),
+                              ("model_changed_during_run", False, "model_changed")):  # fmt: skip
+        if sim.get(key) is not want:
+            out.add(reason)
+    finish = sim.get("finish_reason")
+    if not (isinstance(finish, str) and (finish in _B0B_FINISH_OK or finish.startswith("campaign_end:"))):
+        out.add("not_citable_finish")
+    aut = sim.get("aut_router_serial")
+    if type(aut) is not int:
+        out.add("no_aut_router")
+    elif aut == sim.get("language_router_serial"):
+        out.add("shared_router")
+    aid = sim.get("aut_agent_id")
+    if not isinstance(aid, str) or not aid:
+        out.add("no_aut_agent_id")
+        aid = None
+    elif aid in _B0B_COLLIDING or aid[0] == "#":
+        out.add("colliding_aut_agent_id")
+    completed = False
+    calls = sim.get("llm_calls")
+    for serial, r in (calls if isinstance(calls, dict) else {}).items():
+        r = r if isinstance(r, dict) else {}
+        idents = r.get("identities")
+        counts = r.get("counts") if isinstance(r.get("counts"), dict) else {}
+        good = [x for x in idents if isinstance(x, dict)] if isinstance(idents, list) else None
+        try:
+            balanced = (
+                good is not None
+                and len(good) == len(idents)
+                and all(  # type: ignore[arg-type]
+                    sum(x["counts"][k] for x in good) == counts.get(k) for k in ("started", *B0_OUTCOMES)
+                )
+            )
+        except (KeyError, TypeError):
+            balanced = False
+        if not balanced:
+            out.add("identity_counts_unbalanced")
+        aut_serial = type(aut) is int and serial == str(aut)
+        for x in good or []:
+            role, who = x.get("role"), x.get("agent_id")
+            success = (x.get("counts") if isinstance(x.get("counts"), dict) else {}).get("success")
+            if role == "unattributed":
+                out.add("unattributed_call")
+            if who == "<other>":
+                out.add("capped_agent_ids")
+            if aut_serial != (role == "aut"):
+                out.add("non_aut_role_on_aut_router" if aut_serial else "aut_role_off_aut_router")
+            if aid is not None and who == aid and role != "aut":
+                out.add("aut_agent_id_non_aut_role")
+            if aut_serial and role == "aut" and aid is not None and who == aid and type(success) is int and success > 0:
+                completed = True
+        if aut_serial:
+            entries = [e for e in r.get("entries") or [] if isinstance(e, dict)]
+            kinds = {e.get("identity_source") for e in entries}
+            if kinds - {"local_file", "local_file_late"}:
+                out.add("aut_identity_attested")
+            if "local_file_late" in kinds:
+                out.add("aut_identity_late")
+            if (
+                len(
+                    {(e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries}
+                )
+                > 1
+            ):
+                out.add("multiple_aut_identities")
+    if not completed:
+        out.add("no_completed_aut_dispatch")
+    if not (type(sim.get("session_index")) is int and sim["session_index"] == 0):
+        out.add("prior_state")
+    return out
+
+
+def _b0b_problems(sim: dict, label: str) -> list[str]:
+    """C4'' for B0b: the gate's ``judge_b0b_attribution`` over a schema >= 3 record."""
+    p: list[str] = []
+    calls = sim.get("llm_calls")
+    if isinstance(calls, dict):
+        if any(not isinstance(r, dict) or not isinstance(r.get("identities"), list) for r in calls.values()):
+            p.append(f"{label}: a router carries no identities (schema >= 3)")
+        starts = [(r.get("counts") or {}).get("started") if isinstance(r, dict) else None for r in calls.values()]
+        total = sim.get("window_started_total")
+        if type(total) is not int or any(type(n) is not int for n in starts) or sum(starts) != total:  # type: ignore[arg-type]
+            p.append(f"{label}: persisted starts {starts!r} do not sum to window_started_total {total!r}")
+    if "aut_agent_id" not in sim:
+        p.append(f"{label}: no aut_agent_id (schema >= 3)")
+    value, reasons = sim.get("aut_model_attribution"), sim.get("aut_model_attribution_reasons")
+    if value not in B0B_VALUES:
+        return [*p, f"{label}: aut_model_attribution {value!r}"]
+    if not isinstance(reasons, list) or len(set(map(str, reasons))) != len(reasons) or not set(reasons) <= B0B_REASONS:
+        return [*p, f"{label}: aut_model_attribution_reasons {reasons!r}"]
+    if (value == "established") != (reasons == []):
+        return [*p, f"{label}: aut_model_attribution {value!r} with reasons {reasons!r}"]
+    found = _b0b_refused(sim)
+    if value == "established" and found:
+        p.append(f"{label}: stamped established, but the record shows {sorted(found)}")
     return p
 
 

@@ -6,7 +6,7 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1034
+      "lines": 1020
     },
     {
       "file": "src/maxim/cli_parser.py",
@@ -423,7 +423,8 @@
     "#1227 merged onto #1262 (2026-11-30): start_simulation_mode 1704 -> 1631 and run_generative_campaign 281 -> 275, the moves composed (#1262's 4 and 18 lines on top of PR 7's and #1227's; measured on the merge).",
     "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
     "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
-    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=)."
+    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=).",
+    "_main_impl tightened 1034 -> 1020 on 2026-12-05 (B0b PR 1, rule T) when the --generate-simulation block moved to _handle_generate_simulation, which builds a router and binds CallRole.AGENT (G7)."
   ],
   "touch_exemptions": [
     {

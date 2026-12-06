@@ -19,9 +19,14 @@ Per identity (#1227): each router also counts its dispatches per (role, agent_id
 from the caller's ``call_identity.role_scope`` and the boundary-bound ``agent_id`` (``identities``). This is the record B0b
 reads (docs/plans/request_identity_1227_approach.md §3.7); it does not itself decide a claim. Distinct
 ``agent_id``s per router are capped (``MAX_AGENT_IDS_PER_SERIAL``); later ones count as ``OTHER_AGENT_ID``,
-except the reserved ids (``reserve_agent_id``: the stamped AUT id, ``sim_orchestrator``, ``unattributed``), which
-always keep their own key. Calls that bypass the router (``simulation_generator.py``'s ``LLMAgent`` calls ``backend.complete`` directly) are
-not counted.
+except the reserved ids (``reserve_agent_id``: the stamped AUT id, ``sim_orchestrator``, ``unattributed``, and the
+sub-sim AUT's ``sim_sub_aut``, B0b), which always keep their own key. Calls that bypass the router (``agents/llm_agent.py``'s
+``backend.complete``) are not counted; no sim-path class reaches them (B0b G7, ``tests/unit/test_b0b_site_table.py``).
+
+Load digests (B0b, docs/plans/baseline_floors_b0b_approach.md §3 ``local_file`` (i)): the in-process llama backend
+records its model file's stat and a background SHA-256 at LOAD (:func:`record_load_digest`), keyed per backend
+instance under the served-call endpoint it reports, so a report reads the file the backend loaded, never the bytes on
+disk at report time (:func:`load_digests`).
 """
 
 from __future__ import annotations
@@ -82,7 +87,31 @@ _ROUTERS: dict[int, dict[str, Any]] = {}
 # #1227: the per-identity counts' agent_id cap, above a campaign's NPC roster, and the bucket past it.
 MAX_AGENT_IDS_PER_SERIAL = 256
 OTHER_AGENT_ID = "<other>"  # not an identifier, so no real agent id can collide with it
-_RESERVED_AGENT_IDS: set[str] = {"sim_orchestrator", "unattributed"}
+# The code-constant reserved ids: the narrator's main-thread scope, an unbound call, and a spawned sub-sim's AUT
+# (``simulation/tools.py::SUB_SIM_AUT_AGENT_ID``, B0b): each keeps its own key and is persisted verbatim.
+CODE_RESERVED_AGENT_IDS = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut"})
+_RESERVED_AGENT_IDS: set[str] = set(CODE_RESERVED_AGENT_IDS)
+# endpoint (the llama backend's model path, as its ServedCall reports it) -> {backend load serial: BackgroundDigest}
+_LOAD_DIGESTS: dict[str, dict[int, Any]] = {}
+_LOAD_SERIALS = itertools.count(1)
+
+
+def new_load_serial() -> int:
+    """A process-unique key for one backend instance's load digest."""
+    return next(_LOAD_SERIALS)
+
+
+def record_load_digest(endpoint: str, load_serial: int, digest: Any) -> None:
+    """The model file a backend instance loaded: its digest, started at load (it holds the file's stat from then).
+    A reload by the same instance replaces its own entry."""
+    with _LOCK:
+        _LOAD_DIGESTS.setdefault(endpoint, {})[load_serial] = digest
+
+
+def load_digests(endpoint: str) -> list[Any]:
+    """Every backend instance's load digest for ``endpoint`` in this process (empty: no load was recorded)."""
+    with _LOCK:
+        return list(_LOAD_DIGESTS.get(endpoint, {}).values())
 
 
 def reserve_agent_id(agent_id: str) -> None:

@@ -557,8 +557,14 @@ class GenerateScenarioTool(Tool):
         "description": str,
     }
 
-    def __init__(self) -> None:
+    def __init__(self, *, llm: Any, role: CallRole) -> None:
+        """``llm``: the router every generation call goes through; ``role``: whose cognition those calls are (both
+        required, B0b G7: a tool that built its own model would bypass the router and the call accounting)."""
         super().__init__()
+        if not isinstance(role, CallRole):
+            raise TypeError(f"GenerateScenarioTool: role= must be a CallRole, got {role!r} (B0b)")
+        self._llm = llm
+        self._role = role
 
     def execute(self, **kwargs: Any) -> ToolOutput:
         description = kwargs.get("description", "")
@@ -568,7 +574,7 @@ class GenerateScenarioTool(Tool):
         try:
             from maxim.simulation.simulation_generator import generate_scenario
 
-            yaml_str = generate_scenario(description)
+            yaml_str = generate_scenario(description, llm=self._llm, role=self._role)
             return ToolOutput(
                 success=True,
                 output={

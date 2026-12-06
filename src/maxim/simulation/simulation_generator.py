@@ -1,6 +1,6 @@
 """Scenario generator — converts natural language descriptions to YAML scenarios.
 
-Uses the local LLM to parse a scene description and produce a structured
+Uses a caller-built LLM router (never a private backend, B0b G7) to parse a scene description and produce a structured
 scenario YAML file with percepts, timing, and expectations.
 
 Example:
@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from maxim.utils.call_identity import CallRole, role_scope
 from maxim.utils.cloud_redaction import text_shape
 
 logger = logging.getLogger(__name__)
@@ -100,44 +102,45 @@ OUTPUT FORMAT (JSON):
 }"""
 
 
-# Cached generator agent — avoids reloading the model every call
-_generator_agent = None
-_generator_profile = None
+class _ScenarioLLM:
+    """The scenario generator's model calls: one router dispatch per :meth:`ask`, under the role its caller named
+    (type-checked here, so ``role_scope(self._role)`` follows #1227's lint rule for a non-literal role)."""
+
+    def __init__(self, llm: Any, role: CallRole) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"generate_scenario: role= must be a CallRole, got {role!r} (B0b)")
+        self._llm = llm
+        self._role = role
+
+    def ask(self, prompt: str) -> str:
+        with role_scope(self._role):
+            return self._llm.generate(prompt, system=SYSTEM_PROMPT, max_tokens=4096, temperature=0.1)
 
 
 def generate_scenario(
     description: str,
+    *,
+    llm: Any,
+    role: CallRole,
     output_path: Path | None = None,
-    llm_profile: str | None = None,
 ) -> str:
     """Generate a scenario YAML from a natural language description.
 
+    Every model call goes through ``llm`` (an ``LLMRouter`` the caller built), each under ``role_scope(role)``, so it
+    is counted and attributed like any other dispatch (B0b G7: this used to build a private ``LLMAgent`` whose
+    ``backend.complete`` bypassed the router and was invisible to the call accounting).
+
     Args:
         description: Natural language description of the test scene.
+        llm: The router every call goes through (required).
+        role: Whose cognition these calls are (required; the CLI passes ``CallRole.AGENT``).
         output_path: Where to write the YAML file. If None, prints to stdout.
-        llm_profile: LLM profile to use. Defaults to available model.
 
     Returns:
         The generated YAML string.
     """
-    global _generator_agent, _generator_profile
-
-    from maxim.agents.llm_agent import LLMAgent
-
-    # Reuse cached agent (same profile) to avoid reloading the model
-    if _generator_agent is None or _generator_profile != llm_profile:
-        _generator_agent = LLMAgent(
-            profile=llm_profile,
-            system_prompt=SYSTEM_PROMPT,
-            temperature=0.1,
-            max_tokens=4096,
-        )
-        _generator_profile = llm_profile
-
-    raw = _generator_agent.generate(
-        f"Generate a test scenario for:\n\n{description}",
-        max_tokens=4096,
-    )
+    generator = _ScenarioLLM(llm, role)
+    raw = generator.ask(f"Generate a test scenario for:\n\n{description}")
 
     # Extract JSON from response (handle preamble/postamble)
     result = _extract_json(raw)
@@ -145,10 +148,7 @@ def generate_scenario(
     if result is None:
         # Retry with stronger instruction
         logger.warning("First generation attempt failed, retrying...")
-        raw = _generator_agent.generate(
-            f"Return ONLY a JSON object (no other text) for this scenario:\n\n{description}",
-            max_tokens=4096,
-        )
+        raw = generator.ask(f"Return ONLY a JSON object (no other text) for this scenario:\n\n{description}")
         result = _extract_json(raw)
 
     if result is None:

@@ -52,6 +52,9 @@ class _LlamaCppBackend:
         # A missing model this backend may not download (#1343): asked once, then every later call fails fast.
         self._download_refused = False
         self._security_refusal: BaseException | None = None  # a remembered SECURITY_REFUSALS refusal (#1315 item 10b)
+        from maxim.models.language import call_accounting  # lazy: closed_local imports this module (advisor closure)
+
+        self._load_serial = call_accounting.new_load_serial()  # this instance's load-digest key (B0b)
 
     def _fetch_missing_model(self, model_path: str) -> bool:
         """Put the profile's GGUF on disk through the consent gate, or refuse (#1343).
@@ -139,6 +142,12 @@ class _LlamaCppBackend:
                         n_ctx = limit
                         break
 
+                # B0b (i): the file's stat and digest from load, under the endpoint its ServedCall reports, so a report
+                # never hashes bytes swapped in after load (docs/plans/baseline_floors_b0b_approach.md §3).
+                from maxim.models.language import call_accounting
+                from maxim.utils.file_digest import BackgroundDigest
+
+                digest = BackgroundDigest(model_path)
                 self._llm = Llama(
                     **llama_kwargs(
                         model_path,
@@ -148,6 +157,7 @@ class _LlamaCppBackend:
                         seed=getattr(self.cfg, "seed", -1),
                     )
                 )
+                call_accounting.record_load_digest(str(self.cfg.model_path or ""), self._load_serial, digest)
                 return True
             except Exception as e:
                 warn("Failed to load LLM model (%s): %s", model_path, e)

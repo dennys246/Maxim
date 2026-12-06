@@ -36,7 +36,7 @@ and `RANDOM` ([e1_conflict_prereg.md](../experiments/e1_conflict_prereg.md)); B4
 ([b4_exp37_floors_prereg.md](../experiments/b4_exp37_floors_prereg.md)), both through the four-lens review (#1382;
 [lessons](../lessons/e1-b4-design-review.md)). *Then, after 1.3.2:*
 E1's prereg draft and four-lens review carry the twin and a floor-can-lose check from the start; B2 (bare LLM)
-still waits on the `start_simulation_mode` decomposition, and B0b on #1227 (#1228 fixed by #1777).
+still waits on the `start_simulation_mode` decomposition; B0b's PR 1 (the record's AUT-model verdict, schema 3) is built, its consumer is PR 1b.
 
 Until B1, no ledger row, EARNED or STALE, had been compared with an agent that lacks the bio layers. "Earned"
 today means beating one of Maxim's own ablations: Exp 60's control is FEAR vs ABLATED (fear subscriber
@@ -186,8 +186,11 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   `arm` stays canonical; checking that a sub-sim ran its arm, `arm_effective`, enters with M46/B4); the leader
   reports its on-disk git HEAD (`leader_disk_heads`), not a server version, and it is never code identity; the
   global seed, not a world seed. **B0 does not say which model served the agent under test**
-  (`aut_model_attribution: "not_established"`): that is **B0b**, after #1227 and #1228, and until then M46
-  cannot check model parity for the AUT.
+  (`aut_model_attribution: "not_established"`): that is **B0b**, after #1227 and #1228. B0b PR 1 (schema 3,
+  [baseline_floors_b0b_approach.md](baseline_floors_b0b_approach.md)) stamps the verdict, `established` only for a
+  dual local run whose AUT serial served only the AUT's role on one hashed-at-spawn-or-load file, with every refusal
+  listed; the gate recomputes it. M46 still cannot use it until PR 1b's `requires_aut_attribution` consumer lands,
+  and a peer-path or cloud AUT cannot be `established` until OB4 (PR 2).
 - **B1. The survival world's floor: `tabular_q` + `random` on Exp 60.** Derivative design: confounding +
   bio-faithful lenses. No LLM, so no contention with qwen32b on the rig box. It carries a real threat,
   which is its value: with about two relevant states (shore, submerged), a one-step learner may match FEAR
