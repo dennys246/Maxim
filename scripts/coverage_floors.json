@@ -4,7 +4,7 @@
   "min_package_statements": 200,
   "overall": {
     "percent": 77.6,
-    "missing": 23981
+    "missing": 23986
   },
   "packages": {
     "maxim/<root>": {
@@ -156,8 +156,8 @@
       "missing": 292
     },
     "maxim/simulation": {
-      "percent": 81.9,
-      "missing": 1951
+      "percent": 82.9,
+      "missing": 1912
     },
     "maxim/spatial": {
       "percent": 40.1,
@@ -202,8 +202,8 @@
       "missing": 197
     },
     "src/maxim/simulation/sim_teardown.py": {
-      "percent": 90.4,
-      "missing": 41
+      "percent": 93.5,
+      "missing": 39
     },
     "src/maxim/simulation/stall_detector.py": {
       "percent": 84.2,
