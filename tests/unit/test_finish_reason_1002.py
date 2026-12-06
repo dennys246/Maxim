@@ -247,16 +247,16 @@ def _runs(node: ast.AST, runner: str) -> bool:
 
 
 def test_every_runner_call_records_its_ending() -> None:
-    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop. The
-    generative campaign's block moved verbatim to ``_generative_campaign`` (#1227, rule T), so it is read there."""
+    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop.
+
+    Walk-only, every part (``orchestrator_tree()``): #1866 PR 1a moved the pre-campaign delivery to
+    ``orchestrator._run_pre_campaign`` and #1227 moved the generative campaign's block to ``_generative_campaign``
+    (rule T both), so both are read wherever they live."""
     from tests.unit._orchestrator_source import orchestrator_tree
 
-    fn = _start_simulation_mode()
-    (gen,) = [
-        n for n in ast.walk(orchestrator_tree()) if isinstance(n, ast.FunctionDef) and n.name == "_generative_campaign"
-    ]
-    calls = _calls(fn, "_finish_runner") + _calls(gen, "_finish_runner")
-    pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in calls)
+    fn = orchestrator_tree()
+    gen = fn
+    pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in _calls(fn, "_finish_runner"))
     assert pairs == [
         ("dm_runner", "dm_rollup"),
         ("dm_runner", "dm_rollup"),
