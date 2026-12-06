@@ -117,8 +117,17 @@ def check_tier_detection(caps=None) -> CheckResult:
             f"Model calls use the {PRIMARY_LANE_TIER} lane ({profiles[PRIMARY_LANE_TIER]}){unused}",
         )
     fallback = _fallback_router_profile()
-    serves = f"model calls use the fallback router's model ({fallback})" if fallback else "no model serves calls"
-    if fallback and "medium" in tiers:  # the hardware runs a mid-size model; the fallback router loads it
+    if fallback is None:  # the LLM is disabled, names no model, or its config is unreadable: nothing serves
+        return CheckResult(
+            name="LLM Tiers",
+            status="info",
+            message=f"No {PRIMARY_LANE_TIER} lane on this hardware and the fallback router has no model (LLM disabled "
+            f"or unresolved): no model serves calls. Tiers: {', '.join(tier_names)}{unused}",
+        )
+    serves = f"model calls use the fallback router's model ({fallback})"
+    # A medium tier only says the hardware has room for a mid-size model; what serves is the fallback router's own
+    # model (``load_llm_config``'s), not the medium lane's.
+    if "medium" in tiers:
         return CheckResult(
             name="LLM Tiers",
             status="ok",
@@ -157,19 +166,15 @@ def _unused_tiers_note(tiers: dict) -> str:
 
 
 def _fallback_router_profile() -> str | None:
-    """The model the run sites' fallback router loads when no large lane resolves (``build_run_router`` builds it from
-    ``load_llm_config`` through ``consented_router``, #1781), or None when that config is disabled or unreadable.
-    Reads config only: nothing is downloaded or loaded."""
-    try:
-        from maxim.models.language.config import load_llm_config
+    """``lane_backends.fallback_router_profile`` (the one answer, #1781), or None when the LLM is disabled, names no
+    model, or its config cannot be read (a doctor row must not crash; the config checks report the cause)."""
+    from maxim.runtime.lane_backends import fallback_router_profile
 
-        cfg = load_llm_config()
+    try:
+        return fallback_router_profile()
     except Exception as e:  # noqa: BLE001 -- a doctor row must not crash; the config checks report the cause
         logger.debug("fallback router profile unresolved: %s", e)
         return None
-    if not getattr(cfg, "enabled", True):
-        return None
-    return str(getattr(cfg, "profile", "") or getattr(cfg, "model_base", "") or "").strip() or None
 
 
 def _configured_cloud_key_env() -> str | None:
@@ -579,7 +584,7 @@ def check_resolved_config() -> list["CheckResult"]:
     # Answers "will this config fit?" rather than "is VRAM full now?".
     results.extend(_check_vram_context_pressure())
 
-    results.extend(_unserved_cloud_lane_rows(cfg))  # a cloud model on a lane no call uses (#1781)
+    results.extend(_unserved_lane_rows(cfg))  # a placement or URL on a lane no call uses (#1781)
     results.extend(_lane_placement_rows(cfg))
     return results
 
@@ -903,31 +908,36 @@ def _read_config_for_doctor(cfg, field_path: str):
     return _read_from_config(cfg, field_path)
 
 
-def _unserved_cloud_lane_rows(cfg) -> list["CheckResult"]:
-    """A WARN row per ``config.json`` tier no consumer resolves that names a cloud placement or a remote URL (#1781).
+def _unserved_lane_rows(cfg) -> list["CheckResult"]:
+    """A WARN row per tier no consumer resolves that names a placement or a remote URL (#1781).
 
-    ``lanes.medium|small`` with a CLOUD placement or a ``remote_url`` is accepted (the config entries stay valid) but
-    never called: only the tiers in ``SERVED_LANE_TIERS`` serve model calls, and ``--cloud-lane`` refuses the same
-    intent. Any URL counts, cloud or self-hosted, so no hostname is resolved to tell them apart."""
+    ``lanes.medium|small`` with any ``placement`` (cloud, peer or local) or a ``remote_url`` (``config.json``, or the
+    env-only ``MAXIM_LANE_<TIER>_REMOTE_URL``) is accepted (the config entries stay valid) but never called: only the
+    tiers in ``SERVED_LANE_TIERS`` serve model calls, and ``--cloud-lane`` refuses the same intent. Any URL counts,
+    cloud or self-hosted, so no hostname is resolved to tell them apart."""
+    import os
+
     from maxim.runtime.config_loader import LANE_TIER_NAMES, SERVED_LANE_TIERS
 
     rows: list[CheckResult] = []
     for tier in [t for t in LANE_TIER_NAMES if t not in SERVED_LANE_TIERS]:
         tier_cfg = getattr(getattr(cfg, "lanes", None), tier, None)
-        if tier_cfg is None:
-            continue
-        # config origins are "local"/"cloud"/"peer"; a runtime Origin is a str enum, so it compares equal too
-        cloud_placement = any(getattr(p, "origin", "") == "cloud" for p in getattr(tier_cfg, "placement", ()) or ())
-        if not (cloud_placement or str(getattr(tier_cfg, "remote_url", "") or "").strip()):
+        origins = sorted({str(getattr(p, "origin", "") or "?") for p in getattr(tier_cfg, "placement", ()) or ()})
+        url = os.environ.get(f"MAXIM_LANE_{tier.upper()}_REMOTE_URL", "").strip()
+        source = f"MAXIM_LANE_{tier.upper()}_REMOTE_URL" if url else f"lanes.{tier}.remote_url"
+        url = url or str(getattr(tier_cfg, "remote_url", "") or "").strip()
+        named = [f"a placement ({', '.join(origins)})"] if origins else []
+        named += [f"a remote URL ({source})"] if url else []
+        if not named:
             continue
         rows.append(
             CheckResult(
                 name=f"lanes.{tier}",
                 status="warn",
-                message=f"lanes.{tier} names a cloud placement or a remote URL, but it is configured with no consumer: "
+                message=f"lanes.{tier} names {' and '.join(named)}, but it is configured with no consumer: "
                 "no model call uses that lane, so it is never called (#1781)",
-                fix="Put the cloud model on the large lane (`--cloud-lane large <model>` or lanes.large.placement), "
-                "or `--cloud-fallback <model>`; the entry can stay.",
+                fix="Put the model on the large lane (`--cloud-lane large <model>`, lanes.large.placement or "
+                "lanes.large.remote_url), or `--cloud-fallback <model>`; the entry can stay.",
             )
         )
     return rows

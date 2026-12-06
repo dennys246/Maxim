@@ -959,15 +959,20 @@ class LaneBackendManager:
         try:
             from maxim.models.language.config import get_profile, normalize_llm_profile
 
-            for cfg in served:
-                for entry in derive_placement(cfg, peer_owned=self._peer_owned):
-                    # Normalize first: the lane may carry an alias
-                    # ("claude-sonnet") rather than the canonical profile
-                    # key ("claude-sonnet-4-6") depending on which path
-                    # populated model_profile.
-                    key = normalize_llm_profile(entry.model or "") or (entry.model or "")
-                    if (get_profile(key) or {}).get("cloud"):
-                        return True
+            models = [e.model or "" for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)]
+            primary = self._configs.get(PRIMARY_LANE_TIER)
+            if primary is None or not derive_placement(primary, peer_owned=self._peer_owned):
+                # No primary model: the run's fallback router serves, and it may be a metered cloud profile (a GPU-less
+                # box with --llm claude-sonnet, whose tier table put the profile on the unserved medium lane, #1781).
+                models.append(fallback_router_profile(self.profile_override) or "")
+            for model in models:
+                # Normalize first: the lane may carry an alias
+                # ("claude-sonnet") rather than the canonical profile
+                # key ("claude-sonnet-4-6") depending on which path
+                # populated model_profile.
+                key = normalize_llm_profile(model) or model
+                if (get_profile(key) or {}).get("cloud"):
+                    return True
         except Exception:
             return True  # can't inspect → don't claim cost tracking is inert
         try:
@@ -2651,6 +2656,23 @@ def _config_profile(cfg: Any) -> str:
     return str(getattr(cfg, "profile", "") or getattr(cfg, "model_base", "") or "").strip()
 
 
+def fallback_router_profile(profile_override: str | None = None) -> str | None:
+    """The model the run sites' fallback router loads when the primary lane has no model (a GPU-less box, #1781).
+
+    The ONE answer to that question, read the way :func:`build_run_router` builds the fallback: ``load_llm_config``
+    (with the build's ``profile_override``), its profile through :func:`_config_profile`, and ``None`` when that config
+    is disabled (``consented_router`` then builds nothing) or names no model. Reads config only: nothing is downloaded
+    or loaded. An unreadable config RAISES, so each caller picks its own failure: doctor and the banner say
+    "unresolved", the billing check fails closed. Callers: ``doctor/checks.py`` (tier rows), :func:`_fallback_banner_line`,
+    :meth:`LaneBackendManager.has_cloud_billing_surface`."""
+    from maxim.models.language.config import load_llm_config
+
+    cfg = load_llm_config(profile_override=profile_override)
+    if not getattr(cfg, "enabled", True):
+        return None
+    return _config_profile(cfg) or None
+
+
 def _normalized_build_profile(profile: str | None) -> str | None:
     """The profile a build was handed, normalized once before anything reads it, or None.
 
@@ -3653,14 +3675,13 @@ def _fallback_banner_line(manager: "LaneBackendManager") -> str:
     router (``build_run_router`` through ``consented_router``), whose model ``load_llm_config`` names. Reads config
     only; ``api``/``create``/server mode build no fallback and refuse instead."""
     try:
-        from maxim.models.language.config import load_llm_config
-
-        cfg = load_llm_config(profile_override=manager.profile_override)
-        model = str(getattr(cfg, "profile", "") or getattr(cfg, "model_base", "") or "").strip()
+        model = fallback_router_profile(manager.profile_override)
     except Exception as e:  # noqa: BLE001 -- a banner line must not fail the build; the router build reports it
         logger.debug("fallback model unresolved for the lane banner: %s", e)
-        model = ""
-    return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router ({model or 'model unresolved'})"
+        return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router (model unresolved)"
+    if model is None:
+        return f"no {PRIMARY_LANE_TIER} lane and the LLM is disabled: no model serves calls"
+    return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router ({model})"
 
 
 def _print_lane_banner(manager: "LaneBackendManager") -> None:

@@ -431,17 +431,24 @@ def test_an_unserved_cloud_placement_takes_no_cloud_lane_slot(monkeypatch) -> No
     assert os.environ["MAXIM_MAX_CLOUD_LANES"] == "0"
 
 
-def test_doctor_warns_on_a_cloud_model_configured_on_an_unserved_lane() -> None:
+def test_doctor_warns_on_any_placement_or_url_configured_on_an_unserved_lane(monkeypatch) -> None:
     from maxim.doctor import checks
 
+    monkeypatch.delenv("MAXIM_LANE_MEDIUM_REMOTE_URL", raising=False)
+    monkeypatch.delenv("MAXIM_LANE_SMALL_REMOTE_URL", raising=False)
     lanes = SimpleNamespace(
         large=SimpleNamespace(placement=[SimpleNamespace(origin="cloud")], remote_url=None),
-        medium=SimpleNamespace(placement=[SimpleNamespace(origin="cloud")], remote_url=None),
+        medium=SimpleNamespace(placement=[SimpleNamespace(origin="peer")], remote_url=None),
         small=SimpleNamespace(placement=(), remote_url="https://api.example.com/v1"),
     )
-    rows = checks._unserved_cloud_lane_rows(SimpleNamespace(lanes=lanes))
+    rows = checks._unserved_lane_rows(SimpleNamespace(lanes=lanes))
     assert [r.name for r in rows] == ["lanes.medium", "lanes.small"]
     assert all(r.status == "warn" and "no consumer" in r.message for r in rows)
+    assert "peer" in rows[0].message
+    # An env-only URL, with nothing in config.json, is the same configured-but-unused lane.
+    monkeypatch.setenv("MAXIM_LANE_MEDIUM_REMOTE_URL", "http://10.0.0.5:8100/v1")
+    rows = checks._unserved_lane_rows(SimpleNamespace(lanes=None))
+    assert [r.name for r in rows] == ["lanes.medium"] and "MAXIM_LANE_MEDIUM_REMOTE_URL" in rows[0].message
 
 
 def test_the_banner_on_a_gpu_less_box_names_the_fallback(fallback_model, caplog) -> None:
@@ -452,3 +459,56 @@ def test_the_banner_on_a_gpu_less_box_names_the_fallback(fallback_model, caplog)
     with caplog.at_level(logging.INFO, logger=LB.logger.name):
         LB._print_lane_banner(LB.LaneBackendManager(_gpu_less_tiers()))
     assert "fallback router (fb-model)" in caplog.text
+
+
+# ── delta round: one fallback answer, read by doctor, the banner and the billing check ──────────────────────────
+
+
+def _llm_config(monkeypatch, *, enabled: bool, profile: str) -> None:
+    monkeypatch.setattr(
+        "maxim.models.language.config.load_llm_config",
+        lambda profile_override=None: SimpleNamespace(
+            enabled=enabled, profile=profile_override or profile, model_base="", cloud_enabled=False
+        ),
+    )
+
+
+def test_a_gpu_less_box_on_a_cloud_profile_keeps_cost_tracking(monkeypatch, caplog) -> None:
+    """--llm claude-sonnet on a GPU-less box: the tier table puts it on the unserved medium lane and the fallback
+    router serves a metered cloud call, so the billing surface is True and the banner never says tracking is off."""
+    import logging
+
+    from maxim.models.language.config import normalize_llm_profile
+    from maxim.runtime import lane_backends as LB
+
+    sonnet = normalize_llm_profile("claude-sonnet")
+    _llm_config(monkeypatch, enabled=True, profile="unused")
+    tiers = {"medium": LaneConfig(name="medium", max_workers=1, model_profile=sonnet), "small": _three_lanes()["small"]}
+    manager = LB.LaneBackendManager(tiers, profile_override=sonnet)
+    assert manager.has_cloud_billing_surface() is True
+    with caplog.at_level(logging.INFO, logger=LB.logger.name):
+        LB._print_lane_banner(manager)
+    assert "Cost tracking disabled" not in caplog.text and f"fallback router ({sonnet})" in caplog.text
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_doctor_banner_and_billing_agree_on_the_fallback(monkeypatch, enabled) -> None:
+    from maxim.doctor import checks
+    from maxim.runtime import lane_backends as LB
+
+    _llm_config(monkeypatch, enabled=enabled, profile="fb-model")
+    manager = LB.LaneBackendManager(_gpu_less_tiers())
+    assert checks._fallback_router_profile() == LB.fallback_router_profile() == ("fb-model" if enabled else None)
+    line = LB._fallback_banner_line(manager)
+    assert ("fb-model" in line) is enabled and ("disabled" in line) is not enabled
+    assert manager.has_cloud_billing_surface() is False  # a local fallback model bills nothing, enabled or not
+
+
+def test_doctor_tiers_with_the_llm_disabled_on_a_gpu_less_box_do_not_claim_only_small(monkeypatch) -> None:
+    from maxim.doctor import checks
+    from maxim.runtime.capabilities import RuntimeCapabilities
+
+    _llm_config(monkeypatch, enabled=False, profile="fb-model")
+    monkeypatch.setattr("maxim.runtime.lane_models.detect_tiers", lambda caps, **kw: _gpu_less_tiers())
+    result = checks.check_tier_detection(RuntimeCapabilities(has_gpu=False, gpu_type=None, vram_gb=0.0, ram_gb=16.0))
+    assert result.status == "info" and "only a 'small'" not in result.message and "disabled" in result.message

@@ -107,11 +107,12 @@ and ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` are refused for any other tier (``exceptio
 ``maxim doctor`` judges readiness by them. The medium and small config entries stay valid; giving those tiers a real
 consumer is a later design question, and wiring one means adding its tier here.
 
-The asymmetry, named on purpose: ``config.json`` ``lanes.medium|small`` with a CLOUD ``placement`` or a
-``remote_url`` is still accepted (the entries stay valid) and never called, while ``--cloud-lane medium|small`` is
+The asymmetry, named on purpose: ``config.json`` ``lanes.medium|small`` with a ``placement`` (CLOUD, PEER
+or LOCAL) or a ``remote_url`` is still accepted (the entries stay valid) and never called, while ``--cloud-lane medium|small`` is
 refused. Such a placement takes no ``MAXIM_MAX_CLOUD_LANES`` slot (``lane_backends._apply_config_placements``), counts
-for no billing (``LaneBackendManager.has_cloud_billing_surface``), and ``maxim doctor`` shows a WARN row for it
-("configured with no consumer", ``doctor/checks.py::_unserved_cloud_lane_rows``)."""
+for no billing (``LaneBackendManager.has_cloud_billing_surface``, which checks the fallback router's model instead when
+the primary lane has none: ``lane_backends.fallback_router_profile``), and ``maxim doctor`` shows a WARN row for it
+("configured with no consumer", ``doctor/checks.py::_unserved_lane_rows``)."""
 
 # C-2 fold: canonical truthy/falsy sets. Match the existing
 # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION parser + the leader-UX PR's

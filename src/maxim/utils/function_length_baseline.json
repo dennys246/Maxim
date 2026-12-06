@@ -419,7 +419,7 @@
     "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
     "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
     "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=).",
-    "cli_parser.py::_build_parser tightened 559 -> 535 and doctor/checks.py::check_resolved_config 227 -> 194 (entry removed: under the threshold) on 2026-12-05 (#1781, rule T): --cloud-lane became large-only, so the cloud option group moved verbatim to cli_parser._add_cloud_args; the per-tier placement rows moved verbatim to doctor/checks.py::_lane_placement_rows, paying for the unserved-lane WARN rows (_unserved_cloud_lane_rows)."
+    "cli_parser.py::_build_parser tightened 559 -> 535 and doctor/checks.py::check_resolved_config 227 -> 194 (entry removed: under the threshold) on 2026-12-05 (#1781, rule T): --cloud-lane became large-only, so the cloud option group moved verbatim to cli_parser._add_cloud_args; the per-tier placement rows moved verbatim to doctor/checks.py::_lane_placement_rows, paying for the unserved-lane WARN rows (_unserved_lane_rows)."
   ],
   "touch_exemptions": [
     {
