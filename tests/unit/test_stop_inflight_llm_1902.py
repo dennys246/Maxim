@@ -400,7 +400,9 @@ def test_every_sdk_client_sets_the_sdk_tcp_keepalive(policy: str, strict: bool, 
         client.get(f"http://127.0.0.1:{server.server_address[1]}/").read()
         connection = client._transport._pool.connections[0]._connection  # noqa: SLF001
         sock = connection._network_stream.get_extra_info("socket")  # noqa: SLF001
-        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+        for level, option, value in mhttp._sdk_keepalive_socket_options():
+            got = sock.getsockopt(level, option)
+            assert bool(got) if value is True else got == value, (level, option, got)
     finally:
         client.close()
         server.shutdown()
