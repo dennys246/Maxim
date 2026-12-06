@@ -432,11 +432,10 @@ def _probe_leader_ping(url: str, api_key: str | None, timeout_s: float, *, stric
     ready = body.get("llm_ready")
     in_flight = body.get("in_flight")
     idle = body.get("in_flight_idle_s")
-    return _PingEvidence(
-        ready if isinstance(ready, bool) else None,
-        in_flight if type(in_flight) is int and in_flight >= 0 else None,
-        float(idle) if type(idle) in (int, float) and idle >= 0 else None,
-    )
+    # ``bool`` is an ``int`` subclass: a JSON true/false is not a count or an age.
+    count = in_flight if isinstance(in_flight, int) and not isinstance(in_flight, bool) and in_flight >= 0 else None
+    idle_s = float(idle) if isinstance(idle, (int, float)) and not isinstance(idle, bool) and idle >= 0 else None
+    return _PingEvidence(ready if isinstance(ready, bool) else None, count, idle_s)
 
 
 def _busy_by_ping(ping: _PingEvidence) -> bool | None:

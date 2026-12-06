@@ -806,10 +806,15 @@ def test_the_swap_drain_waits_on_the_callable_it_is_given():
     assert time.monotonic() - t0 < 0.1
 
 
-def test_the_admin_swap_drains_on_the_proxy_count_and_clears_the_cache_even_on_failure(stack, monkeypatch):
+def test_the_admin_swap_drains_on_the_proxy_count_and_clears_the_cache_even_on_failure(stack, monkeypatch, tmp_path):
+    """Driven through ``peer/admin_core.py::llm_swap_on_target``, the one owner of the swap's wire shape."""
+    from maxim.peer import admin_core
     from maxim.runtime import lane_backends
+    from maxim.utils.paths import _reset_caches
 
     monkeypatch.setenv("MAXIM_PROXY_ALLOW_REMOTE_UPDATE", "1")
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))  # llm_swap_on_target clears the probe cache entry
+    _reset_caches()
     handler = stack.server.RequestHandlerClass
     assert _get(stack.port, "/v1/models")[0] == 200
     got = {}
@@ -819,17 +824,10 @@ def test_the_admin_swap_drains_on_the_proxy_count_and_clears_the_cache_even_on_f
         raise RuntimeError("boom")
 
     monkeypatch.setattr(lane_backends, "swap_llm_server", _swap)
-    conn = http.client.HTTPConnection("127.0.0.1", stack.port, timeout=5)
-    conn.request(
-        "POST",
-        "/v1/admin/llm-swap",
-        body=b'{"model": "x"}',
-        headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
-    )
-    assert conn.getresponse().status == 500
-    conn.close()
+    assert admin_core.llm_swap_on_target(f"http://127.0.0.1:{stack.port}/v1", KEY, "x") == 1  # the 500
     assert callable(got["in_flight"]) and got["in_flight"]() == 0
     assert handler.models_cache.get() is None
+    _reset_caches()
 
 
 def test_lane_metrics_count_a_proxied_completion_while_it_runs(stack):
