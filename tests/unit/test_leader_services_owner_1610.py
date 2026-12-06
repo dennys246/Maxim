@@ -158,14 +158,14 @@ def test_maxim_serve_on_a_leader_never_claims_or_binds_the_proxy(monkeypatch, se
 
 def test_the_tunnel_opt_out_starts_nothing(monkeypatch):
     seen: list[str] = []
-    monkeypatch.setattr(daemon_spawner, "cloudflared_already_running", lambda: seen.append("pgrep") or False)
+    monkeypatch.setattr(daemon_spawner, "our_tunnel_running", lambda **kw: seen.append("running") or False)
     monkeypatch.setattr(daemon_spawner, "resolve_config_path", lambda: seen.append("config") or None)
     monkeypatch.setenv("MAXIM_AUTO_SPAWN_TUNNEL", "0")
     daemon_spawner.auto_spawn_tunnel_daemon(None)
     assert seen == []
     monkeypatch.delenv("MAXIM_AUTO_SPAWN_TUNNEL")
     daemon_spawner.auto_spawn_tunnel_daemon(None)
-    assert seen == ["pgrep", "config"]
+    assert seen == ["config"]  # no config: nothing to run, so the running-check is never reached (#1899)
 
 
 # ─── the router build starts them for the owner, whatever the LLM path decides ────────────────────
