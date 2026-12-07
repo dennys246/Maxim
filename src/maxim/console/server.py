@@ -2127,7 +2127,11 @@ def _drain_and_stop_handle(
         if finished:
             clear_stop_request(expected=request)
         else:
-            logger.error("Console stop overran (%s): a run, campaign or session end is still running", request.reason)
+            logger.error(
+                "Console stop overran (%s): a run, campaign or session end is still running, or a session end was "
+                "abandoned and dropped the stop's after-steps (session_after_steps_dropped)",
+                request.reason,
+            )
     return finished
 
 
