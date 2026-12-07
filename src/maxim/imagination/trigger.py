@@ -452,6 +452,11 @@ class ImaginationTrigger:
         return self._cache
 
     @property
+    def default_network(self) -> DefaultNetwork | None:
+        """The default network this trigger gates on (read-only): ``run_loop_stack`` checks it is the loop's (#1858)."""
+        return self._dn
+
+    @property
     def imagined_refs(self) -> frozenset[str]:
         """Return the set of imagined entity refs created this session.
 

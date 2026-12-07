@@ -279,7 +279,7 @@ def build_bio_stack(
             ``build_pain_bus``.  Use for the sim AUT pattern where the
             sandbox needs a PainBus before the rest of the bio-stack.
         with_default_network: Whether to construct a DefaultNetwork.
-            Only the Reachy robot path and sim AUT need one.
+            No caller passes True: the sim AUT and the robot use build_default_network.
         dn_maxim: ``Maxim`` instance for motor control (Reachy only).
             ``None`` = headless/sim.
         dn_bus: ``AgentBus`` for DN message publishing.
@@ -302,18 +302,12 @@ def build_bio_stack(
         Sim AUT with early PainBus for sandbox::
 
             early_bus = build_pain_bus(hippocampus=None, nac=None)  # given to sandbox at sim start
-            bio = build_bio_stack(pain_bus=early_bus, with_default_network=True)
+            bio = build_bio_stack(pain_bus=early_bus, agent_id="sim_aut")  # DN: build_default_network
             aut_agent.wire_memory_hub(bio.memory_hub)
 
         Reachy robot with DefaultNetwork::
 
-            bio = build_bio_stack(
-                persistence_dir=user_memory(),
-                with_default_network=True,
-                dn_maxim=self,
-                dn_bus=agent_bus,
-                dn_fear_agent=fear_agent,
-            )
+            bio = build_bio_stack(persistence_dir=user_memory(), agent_id="reachy")  # DN: build_default_network
     """
     # -- Step 1: Core bio-systems ------------------------------------------
     from maxim.decisions.nac import NAc, NACConfig, require_agent_id
