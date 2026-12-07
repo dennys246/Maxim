@@ -101,7 +101,10 @@ def test_the_orchestrator_aut_states_its_old_arguments_and_nothing_else(
 
     def _spy(*args: Any, **kwargs: Any) -> Any:
         merged = {**dict(zip(_POSITIONAL, args, strict=False)), **kwargs}
-        if merged.get("max_steps") == 0 and merged.get("target_hz") == 2.0:  # the AUT's call, not the narrator's
+        # The narrator's loop is called with the same max_steps/target_hz, so the AUT's call is told apart by the
+        # thread it runs on (the orchestrator starts the AUT's loop on its "sim.aut" thread; the narrator's runs on
+        # the main thread), never by its arguments or by which call lands first.
+        if threading.current_thread().name == "sim.aut":
             calls.append(merged)
         return real(*args, **kwargs)
 
@@ -115,7 +118,7 @@ def test_the_orchestrator_aut_states_its_old_arguments_and_nothing_else(
 
     monkeypatch.setattr(bridge_mod.SimulationBridge, "__init__", _init)
     run_arm(arm, tmp_path)
-    assert calls, "the sim AUT's loop was never reached"
+    assert len(calls) == 1, f"the sim AUT's loop was reached {len(calls)} times on its thread"
     merged = calls[0]
     assert _ORCH_AUT_STATES <= set(merged), sorted(_ORCH_AUT_STATES - set(merged))
     _assert_rest_is_default(merged, _ORCH_AUT_STATES)
