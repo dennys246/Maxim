@@ -77,6 +77,7 @@ class CommunicationGateway:
         # stay in the metadata escape hatch.
         from maxim.agents.modality import SensoryModality, SensoryTag
         from maxim.agents.percept_factory import make_text_percept
+        from maxim.utils.input_source import InputSource
 
         percept = make_text_percept(
             text,
@@ -89,6 +90,7 @@ class CommunicationGateway:
                 "external": True,  # last: caller metadata cannot clear it (#1481)
             },
             sensory=SensoryTag(modality=SensoryModality.NARRATIVE, submodality="comms"),
+            origin=InputSource.UNKNOWN,  # comms is never an operator (#1481, #1729)
         )
         percept.hard_override = None
         # Only allow hard overrides via the existing whitelist

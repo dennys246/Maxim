@@ -15,6 +15,8 @@ called.
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import functools
 import logging
 import time
@@ -167,7 +169,9 @@ def _run(proposal: Any, *, run_id: str = "run_1691") -> dict[str, Any]:
         hippocampus=None,
         memory_hub=memory_hub,
         result_cache=MagicMock(),
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         rec_outcome=functools.partial(tool_dispatch.record_outcome, drive_relief_only=False),
         recent_outcomes=recent,
         max_recent=10,

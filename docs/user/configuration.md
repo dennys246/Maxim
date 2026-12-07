@@ -43,6 +43,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `llm.max_response_tokens` | int ≥ 1 \| null | null (the mode's own reserve; 512 in the agent loop) | `MAXIM_LLM_MAX_RESPONSE_TOKENS` |
 | `llm.deliberation_max_cycles` | int ≥ 1 \| null | null (3 in sim, 2 live) | `MAXIM_LLM_DELIBERATION_MAX_CYCLES` |
 | `llm.offline` | bool | false | none (`MAXIM_OFFLINE` is the latch's own variable) |
+| `voice.max_actions_per_minute` | int ≥ 1 | 6 | `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE` (#1729: voice-origin actions per minute, follow-ups included; the next is refused "voice rate cap"; no "0 = unlimited") |
 
 `llm.max_response_tokens` is the agent loop's per-call `max_tokens` and the prompt budgeter's response reserve in one field (a value at or above `llm.n_ctx` collapses the prompt budget and logs a WARNING); it does not touch the router's direct completion calls, which read the legacy `MAXIM_LLM_MAX_TOKENS`. `llm.deliberation_max_cycles` caps the PFC deliberation cycles per turn (`1` = one LLM call per turn). Both are read when an agent loop starts, so `maxim serve` needs a restart to pick up a change — the same holds for `tools.allow` / `tools.deny`.
 
@@ -112,7 +113,7 @@ a setting you chose. An older build reading a 1.2 file keeps the values but forg
 
 ### Format version and downgrades
 
-`config.json` carries a `_format_version` (`"1.5"` since 2026-11-03, which added `llm.offline`; `"1.4"` since 2026-10-30, which added `console.stop_budget_s`; `"1.3"` since 2026-10-14, which added `proxy.allow_remote_update`; `"1.2"` since 2026-10-01; `"1.1"` before it). A build reading a file with a NEWER
+`config.json` carries a `_format_version` (`"1.6"` since 2026-12-06, which added the `voice` section's `voice.max_actions_per_minute`; `"1.5"` since 2026-11-03, which added `llm.offline`; `"1.4"` since 2026-10-30, which added `console.stop_budget_s`; `"1.3"` since 2026-10-14, which added `proxy.allow_remote_update`; `"1.2"` since 2026-10-01; `"1.1"` before it). A build reading a file with a NEWER
 minor version tolerates the sections and keys it does not know, with a warning, instead of refusing to
 start. The 1.3.2 bump covers what shipped under `"1.0"` without one:
 - the `console`, `tools`, `sim` and `memory` sections;
