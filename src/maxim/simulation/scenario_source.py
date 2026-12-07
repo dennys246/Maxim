@@ -251,6 +251,8 @@ def load_scenario(path: Path) -> ScenarioDefinition:
 
 def _percept_from_dict(raw: dict[str, Any], base_time: float) -> Percept:
     """Convert a scenario percept dict to a Percept object."""
+    from maxim.utils.input_source import InputSource
+
     return Percept(
         timestamp=base_time + raw.get("at", 0.0),
         source=raw.get("source", "cli"),
@@ -264,6 +266,7 @@ def _percept_from_dict(raw: dict[str, Any], base_time: float) -> Percept:
         hard_override=raw.get("hard_override"),
         content=raw.get("content"),
         metadata=raw.get("metadata"),
+        origin=InputSource.UNKNOWN,  # YAML-authored, never an operator (#1729); not read from the file
     )
 
 

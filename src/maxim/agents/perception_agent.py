@@ -20,6 +20,7 @@ from maxim.agents.base import Agent
 from maxim.agents.bus import AgentBus, Percept
 from maxim.agents.modality import SensoryModality, SensoryTag
 from maxim.agents.percept_context import PerceptContext
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.structured_logging import log_structured
 
 if TYPE_CHECKING:
@@ -174,8 +175,14 @@ class PerceptionAgent(Agent):
             self._last_transcript_mtime = mtime
         return changed, path
 
-    def process_observation(self, obs: dict[str, Any]) -> Percept:
-        """Transform raw observation into Percept."""
+    def process_observation(self, obs: dict[str, Any], *, origin: InputSource) -> Percept:
+        """Transform raw observation into Percept.
+
+        ``origin`` is REQUIRED (#1729, the D-G hole): who the observation's instruction text came from, as the caller
+        bound it. It is stamped on the percept and never re-derived here, not from ``obs["cli_input_field"]`` nor
+        from the run's sim mode: this public method has no sim handle, and an embedder calling it must say."""
+        if not isinstance(origin, InputSource):
+            raise TypeError(f"process_observation(origin=) needs an InputSource, got {origin!r}")
         vision_event = obs.get("latest_vision_event") or {}
         transcript_rec = obs.get("latest_transcript_record") or {}
         maxim_runtime = obs.get("maxim_runtime")
@@ -253,6 +260,7 @@ class PerceptionAgent(Agent):
             context=self._build_context(),
             modality="vision" if is_vision else "text",
             sensory=sensory,
+            origin=origin,
         )
 
         self._recent_percepts.append(percept)
@@ -274,7 +282,7 @@ class PerceptionAgent(Agent):
 
         return percept
 
-    def publish_arrival(self, state: Any, text: str, *, source: str) -> str | None:
+    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource) -> str | None:
         """Publish a person's input as a ``Percept`` ONCE, when it arrives (Session R; the experience stream's first
         producer, docs/plans/experience_stream.md). The runtime decides what arrived and clears its slot
         (``loop_perception.take_user_input``); this reads the state and never changes it.
@@ -285,11 +293,15 @@ class PerceptionAgent(Agent):
         ``propose_intent`` return early. Built by the same ``process_observation`` §3 used, over the state plus this
         input, with ``source`` the channel it came by. Returns the id of the record memory made of it, None if it made
         none: recall needs the turn's own capture by identity, not by its words (#1573).
+
+        ``origin`` is REQUIRED (#1729, D-G): the arrival's bound ``InputSource`` (``loop_perception._entry``'s), passed
+        to ``process_observation``. Never re-derived from the state: its ``cli_input_field`` belongs to the tick's
+        observation, not to the slot this text was taken from.
         """
         data = getattr(state, "data", None)
         obs = dict(data) if isinstance(data, dict) else {}
         obs["cli_input"] = text
-        percept = self.process_observation(obs)
+        percept = self.process_observation(obs, origin=origin)
         percept.source = source
         self._bus.publish(percept)
         return percept.capture_id
@@ -313,14 +325,19 @@ class PerceptionAgent(Agent):
         # Check file changes
         file_changed, file_path = self._check_transcript_file(obs)
 
-        percept = self.process_observation(obs)
+        # #1729: the waiting text's origin, as its binder stored it with it (``take_user_input`` / ``run_agent_loop``
+        # write ``cli_input_origin``); §3 has no sim handle, so it never binds. Missing is UNKNOWN (fail-closed).
+        percept = self.process_observation(obs, origin=as_input_source(obs.get("cli_input_origin")))
         if file_changed:
             percept.file_changed = file_path
         # #1414: the user's input is consumed by the read that publishes it. It stays in ``state.data`` until then
         # (the loop skips this call while an LLM answer is pending, so dropping it per tick lost it), and leaves
         # it after, so a later tick never re-publishes it as a new Percept (Talk re-captured one every 0.5 s).
+        # Its field and origin leave with it, one set (#1729).
         if obs.get("cli_input") and isinstance(getattr(state, "data", None), dict):
             state.data.pop("cli_input", None)
+            state.data.pop("cli_input_field", None)
+            state.data.pop("cli_input_origin", None)
 
         # Publish for downstream agents (only when no CaptureManager)
         self._bus.publish(percept)

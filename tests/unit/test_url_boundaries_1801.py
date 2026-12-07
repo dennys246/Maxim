@@ -553,8 +553,13 @@ def test_parallel_results_reduce() -> None:
             raise ConnectionError(f"GET {URL}")
 
     class _Auto:
-        def can_execute_action(self, action: dict[str, Any], confidence: float) -> tuple[bool, str]:
-            return True, ""
+        def action_verdict(self, action: dict[str, Any], confidence: float, *, origin: Any = None) -> Any:
+            from maxim.agents.autonomy import VERDICT_ALLOW, ActionVerdict
+
+            return ActionVerdict(VERDICT_ALLOW)
+
+        def book_voice_dispatch(self, origin: Any) -> None:  # the voice rate cap's booking (#1729)
+            return None
 
     recent: list[dict[str, Any]] = []
     results, combined = execute_parallel_actions(
