@@ -3857,8 +3857,23 @@ def _pinned_robot_row(name: str, robot: Any, outcome: Any) -> CheckResult | None
     return CheckResult(name, "fail", str(refused), fix=refused.fix_hint, retry_id="robot")
 
 
+def _outside_extra_note(outcome: Any) -> str:
+    """A hint suffix when the daemon's minor line is not the one the ``reachy`` extra installs (#1806)."""
+    from maxim.hardware.reachy.probe import SDK_REQUIREMENT, sdk_minor_line
+
+    line = sdk_minor_line()
+    if outcome.daemon_version is None or outcome.daemon_version == line:
+        return ""
+    return (
+        f"; that is outside the reachy extra ({SDK_REQUIREMENT}, Maxim's tested {line[0]}.{line[1]} line), "
+        "so a later `pip install pymaxim[reachy]` downgrades it again"
+    )
+
+
 def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | None) -> CheckResult:
     """The era / minor / state rows for a daemon whose status was read; ``ok`` only when nothing refuses."""
+    from maxim.hardware.reachy.probe import SDK_REQUIREMENT
+
     daemon_version = outcome.version
     state_note = f", state={outcome.state}" if outcome.state else ""
     sdk_mm = outcome.sdk_version
@@ -3867,7 +3882,13 @@ def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | Non
             name,
             "warn",
             f"reachable (daemon {daemon_version or '?'}{state_note}) but no local reachy-mini SDK found",
-            fix="pip install 'reachy-mini[gstreamer]>=1.8.3,<2.0' (in the interpreter you run Maxim from)",
+            # the daemon's own version when it was read, so a newer daemon gets its minor line in one round
+            fix=(
+                f'pip install "reachy_mini=={daemon_version}" (in the interpreter you run Maxim from)'
+                + _outside_extra_note(outcome)
+                if daemon_version
+                else f"pip install '{SDK_REQUIREMENT}' (in the interpreter you run Maxim from)"
+            ),
             retry_id="robot",
         )
     if outcome.era == "era_mismatch":
@@ -3884,7 +3905,7 @@ def _grade_daemon(name: str, shown: str | None, outcome: Any, refused: str | Non
             name,
             "warn",
             f"reachable (daemon {daemon_version}{state_note}) but SDK minor drift (local {sdk_mm[0]}.{sdk_mm[1]}.x)",
-            fix=f'pip install "reachy_mini=={daemon_version}" to match exactly',
+            fix=f'pip install "reachy_mini=={daemon_version}" to match exactly' + _outside_extra_note(outcome),
             retry_id="robot",
         )
     if outcome.state and outcome.state != "running":

@@ -88,6 +88,18 @@ def _take_deferred_inputs(context: Any, processed_cli_inputs: Any, liveness_on: 
     return taken
 
 
+def _append_cli_input(context: Any, text: str, origin: Any) -> None:
+    """Append ``text`` to the context's CLI inputs with its origin (#1729: ``StructuredContext.append_cli_input`` keeps
+    the origins parallel); an embedder's context without that method just gets the text, which then counts UNKNOWN."""
+    append = getattr(context, "append_cli_input", None)
+    if callable(append):
+        append(text, origin)
+    elif context.cli_inputs:
+        context.cli_inputs.append(text)
+    else:
+        context.cli_inputs = [text]
+
+
 def _followup_synthetic_input(followup: Any) -> str:
     """The follow-up input the LLM receives, with the tool result FRAMED as data (#823).
 
@@ -528,10 +540,7 @@ def _scan_context_inputs(
         # Create a synthetic input with followup metadata
         # Format: [ACTION_FOLLOWUP type=X tool=Y query='Z']: result
         synthetic_input = _followup_synthetic_input(ctrl.pending_action_followup)
-        if context.cli_inputs:
-            context.cli_inputs.append(synthetic_input)
-        else:
-            context.cli_inputs = [synthetic_input]
+        _append_cli_input(context, synthetic_input, ctrl.pending_action_followup.origin)  # its parent's origin (#1729)
         _deferred_inputs = _take_deferred_inputs(context, processed_cli_inputs, _planning_liveness_on)
         # A fold submits the follow-up as itself (the trim keeps it); its original query stays
         # the request's triggering input. The held inputs are already marked processed.

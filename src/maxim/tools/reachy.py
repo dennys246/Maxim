@@ -153,6 +153,7 @@ class FocusInterestsTool(Tool):
     """
 
     name = "focus_interests"
+    holds_hardware = True  # keeps a live robot handle (``self._maxim``): no clean-sim exemption (#1729)
     effect = Effect.ALL  # its display path starts a process (#1544); #1315 V13
     description = "Focus attention on objects in the current frame. Use target_class to prioritize a specific object class (e.g., 'cup', 'backpack', 'person')."
 
@@ -326,7 +327,9 @@ class TrackTargetTool(Tool):
     """
 
     name = "track_target"
+    holds_hardware = True  # keeps a live robot handle (``self._maxim``): no clean-sim exemption (#1729)
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = "Move head to center on a detected object. Use target_class to specify what to track (e.g., 'person', 'backpack', 'cup'). Optionally specify robot_id to target a specific robot."
 
     input_schema = {
@@ -786,7 +789,9 @@ class MoveTool(Tool):
     """
 
     name = "move"
+    holds_hardware = True  # keeps a live robot handle (``self._maxim``): no clean-sim exemption (#1729)
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = (
         "Turn Maxim's head to look in a direction. Preferred: target_x (-1 = look full LEFT, "
         "+1 = look full RIGHT — same sign as a heard sound's azimuth, so to face a sound pass "
@@ -1043,7 +1048,9 @@ class FocusOnSoundTool(Tool):
     """
 
     name = "focus_on_sound"
+    holds_hardware = True  # keeps a live robot handle (``self._maxim``): no clean-sim exemption (#1729)
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = (
         "Turn Maxim's head to face the sound it is currently hearing. No direction or angle "
         "parameters — reads the live sound direction at execution time and turns the right "
@@ -1342,6 +1349,7 @@ class MaximCommandTool(Tool):
     """
 
     name = "maxim_command"
+    holds_hardware = True  # keeps a live robot handle (``self._maxim``): no clean-sim exemption (#1729)
     effect = Effect.READ | Effect.SELF_SCOPE | Effect.ACTUATE | Effect.GOVERN
     description = "Execute an allowlisted Maxim command (side effects on Reachy/runtime)."
     input_schema = {
@@ -1712,7 +1720,9 @@ class NoveltyTrackTool(Tool):
     """
 
     name = "novelty_track"
+    holds_hardware = True  # keeps a live robot handle (``self._maxim``): no clean-sim exemption (#1729)
     effect = Effect.READ | Effect.ACTUATE
+    bounded_actuation = True  # one bounded, clamped motion: voice-runnable (#1729, O1)
     description = "Center vision on the most novel detected object, or query novelty info."
 
     input_schema = {
