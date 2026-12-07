@@ -835,7 +835,9 @@ class MaximHandle:
         returns the first stop's result once it finished, and False while it still runs. Since a campaign's tail
         joins its AUT until it exits (#1866 PR 1a), a per-handle ``deadline`` does not shorten that join either: it
         bounds only this call's waits, and a campaign still ending past them is left to finish (a process stop
-        request is what bounds the join).
+        request is what bounds the join). A talk loop whose own end was abandoned (its bound spent) drops the
+        after-steps this stop handed it, so the stop returns False and the caller keeps its process stop request
+        (#1866 PR 1b, S2).
         """
         if self._stopped:
             return self._stop_result is True
