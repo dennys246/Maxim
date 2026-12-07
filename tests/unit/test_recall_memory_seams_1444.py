@@ -625,7 +625,7 @@ def test_arrival_returns_the_record_the_real_memory_agent_made_of_it(tmp_path: P
     memory.connect_hippocampus(h)
     memory.on_start()
     capture_id = PerceptionAgent(bus).publish_arrival(
-        SimpleNamespace(data={}), _QUESTION, source="cli", origin=InputSource.OPERATOR
+        SimpleNamespace(data={}), _QUESTION, source="cli", origin=InputSource.OPERATOR, addressed=True
     )
     assert capture_id in h._memories and h._memories[capture_id].input_text == _QUESTION
 

@@ -44,6 +44,7 @@ from maxim.agents.autonomy import ActionVerdict, AutonomyLevel
 from maxim.agents.llm_types import LLMProposal
 from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import note_system_outcome, set_aside_run_end
+from maxim.runtime.loop_perception import waiting_input_texts
 from maxim.runtime.tool_dispatch import batch_followup
 from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_parallel
 from maxim.utils.cloud_redaction import text_shape
@@ -411,7 +412,9 @@ def execute_pending_tick(
     _consecutive_same_content_hash: int,
 ) -> ExecuteOutcome:
     """§4 of one pass: the #1451 re-plan rule, then the pending proposal's action (module docstring)."""
-    set_aside_run_end(ctrl, memory, executor, sim, _planning_liveness_on)  # re-plan once (#1451)
+    set_aside_run_end(  # re-plan once (#1451)
+        ctrl, memory, executor, sim, _planning_liveness_on, waiting=waiting_input_texts(state)
+    )
     if ctrl.pending_proposal and ctrl.pending_proposal.action:
         action = ctrl.pending_proposal.action
         confidence = ctrl.pending_proposal.confidence

@@ -37,11 +37,12 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
 from maxim.runtime.loop_controller import is_unread_input
-from maxim.runtime.loop_perception import context_addresses_the_llm
+from maxim.runtime.loop_perception import context_addresses_the_llm, waiting_input_texts
 from maxim.runtime.loop_state import operational_mode
 
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
@@ -74,13 +75,16 @@ class _ContextScan:
     deferred_inputs: list[str]
 
 
-def _take_deferred_inputs(context: Any, processed_cli_inputs: Any, liveness_on: bool) -> list[str]:
+def _take_deferred_inputs(
+    context: Any, processed_cli_inputs: Any, liveness_on: bool, *, waiting: Collection[str]
+) -> list[str]:
     """The inputs held back while a planning job was in flight, taken alongside the follow-up that is now being
     submitted (#1048): without this the follow-up branch would drop them, or they would preempt the follow-up.
-    Marks them processed. Empty for a loop without planning liveness."""
+    Marks them processed. Empty for a loop without planning liveness. A text still waiting in the deferred slot
+    (``waiting``) is not taken: it is submitted when the loop takes it (#1928)."""
     if not liveness_on or context is None:
         return []
-    taken = [c for c in (context.cli_inputs or []) if is_unread_input(c, processed_cli_inputs)]
+    taken = [c for c in (context.cli_inputs or []) if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
     for c in taken:
         processed_cli_inputs.append(c)
     if taken:
@@ -499,9 +503,10 @@ def _scan_context_inputs(
     # CLI input always goes to LLM (maxim prefix presumed)
     # Voice input still requires "maxim" wake word
     input_source = state.data.get("pending_user_input_source", "CLI")
+    waiting = waiting_input_texts(state)  # held in the deferred slot: submitted when taken, once (#1928)
     if context.cli_inputs:
         for cli_input in context.cli_inputs:
-            if cli_input and cli_input not in processed_cli_inputs:
+            if is_unread_input(cli_input, processed_cli_inputs, waiting=waiting):
                 cli_lower = cli_input.lower().strip()
                 # CLI source: always process (prefix presumed)
                 # Voice source: require "maxim" or "reachy" wake word
@@ -541,7 +546,7 @@ def _scan_context_inputs(
         # Format: [ACTION_FOLLOWUP type=X tool=Y query='Z']: result
         synthetic_input = _followup_synthetic_input(ctrl.pending_action_followup)
         _append_cli_input(context, synthetic_input, ctrl.pending_action_followup.origin)  # its parent's origin (#1729)
-        _deferred_inputs = _take_deferred_inputs(context, processed_cli_inputs, _planning_liveness_on)
+        _deferred_inputs = _take_deferred_inputs(context, processed_cli_inputs, _planning_liveness_on, waiting=waiting)
         # A fold submits the follow-up as itself (the trim keeps it); its original query stays
         # the request's triggering input. The held inputs are already marked processed.
         new_cli_input = None if _deferred_inputs else new_cli_input

@@ -282,26 +282,40 @@ class PerceptionAgent(Agent):
 
         return percept
 
-    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource) -> str | None:
-        """Publish a person's input as a ``Percept`` ONCE, when it arrives (Session R; the experience stream's first
+    def publish_arrival(
+        self, state: Any, text: str, *, source: str, origin: InputSource, addressed: bool
+    ) -> str | None:
+        """Publish an input as a ``Percept`` ONCE, when it arrives (Session R; the experience stream's first
         producer, docs/plans/experience_stream.md). The runtime decides what arrived and clears its slot
         (``loop_perception.take_user_input``); this reads the state and never changes it.
 
         It used to be published only by ``propose_intent`` at loop §3, which the loop skips while a proposal is
         pending -- in Talk, every turn -- from the one ``state.data["cli_input"]`` slot the next input overwrites:
         0 of 4 utterances reached memory in a measured Talk session. Also on the robot, whose CaptureManager makes
-        ``propose_intent`` return early. Built by the same ``process_observation`` §3 used, over the state plus this
-        input, with ``source`` the channel it came by. Returns the id of the record memory made of it, None if it made
-        none: recall needs the turn's own capture by identity, not by its words (#1573).
+        ``propose_intent`` return early. ``source`` is the channel it came by. Returns the id of the record memory
+        made of it, None if it made none: recall needs the turn's own capture by identity, not by its words (#1573).
 
         ``origin`` is REQUIRED (#1729, D-G): the arrival's bound ``InputSource`` (``loop_perception._entry``'s), passed
         to ``process_observation``. Never re-derived from the state: its ``cli_input_field`` belongs to the tick's
         observation, not to the slot this text was taken from.
+
+        ``addressed`` is REQUIRED (#1928): whether the words address the agent. Addressed words are built by the same
+        ``process_observation`` §3 used, over the state plus this input as ``cli_input``. Words that do not address it
+        (a sim's vision or scenario line, game chat) are observed content: built over a MINIMAL observation (only
+        ``maxim_runtime``: never a stale transcript record, which would be encoded in their place, raise the wake word
+        or advance ``_last_chunk_index``, nor unrelated detections), with the words in ``percept.content`` and no
+        ``cli_input``, so they carry no wake word, no salience boost, no hard override and never join memory's typed
+        inputs.
         """
         data = getattr(state, "data", None)
-        obs = dict(data) if isinstance(data, dict) else {}
-        obs["cli_input"] = text
-        percept = self.process_observation(obs, origin=origin)
+        if addressed:
+            obs = dict(data) if isinstance(data, dict) else {}
+            obs["cli_input"] = text
+            percept = self.process_observation(obs, origin=origin)
+        else:
+            runtime = data.get("maxim_runtime") if isinstance(data, dict) else None
+            percept = self.process_observation({"maxim_runtime": runtime}, origin=origin)
+            percept.content = text
         percept.source = source
         self._bus.publish(percept)
         return percept.capture_id
@@ -325,8 +339,9 @@ class PerceptionAgent(Agent):
         # Check file changes
         file_changed, file_path = self._check_transcript_file(obs)
 
-        # #1729: the waiting text's origin, as its binder stored it with it (``take_user_input`` / ``run_agent_loop``
-        # write ``cli_input_origin``); §3 has no sim handle, so it never binds. Missing is UNKNOWN (fail-closed).
+        # #1729: the waiting text's origin, as its binder stored it with it (``run_agent_loop``'s
+        # ``bind_agent_loop_input`` writes ``cli_input_origin``; the agentic loop keeps no waiting text, #1928); §3
+        # has no sim handle, so it never binds. Missing is UNKNOWN (fail-closed).
         percept = self.process_observation(obs, origin=as_input_source(obs.get("cli_input_origin")))
         if file_changed:
             percept.file_changed = file_path

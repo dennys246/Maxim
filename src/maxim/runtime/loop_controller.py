@@ -13,7 +13,7 @@ import collections
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.llm_worker import LLMProposal
@@ -1225,18 +1225,27 @@ def _warn_replan_off_once(obj: Any, lacks: str) -> None:
         _loop_logger.warning("%s has no %s: held inputs cannot be re-planned (#1451)", kind, lacks)
 
 
-def is_unread_input(line: Any, processed_cli_inputs: Any) -> bool:
-    """THE test of an input the loop has heard but not yet submitted, shared by the follow-up's fold of held inputs
+def is_unread_input(line: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> bool:
+    """THE test of an input the loop has heard but not yet submitted, shared by all three readers of memory's inputs:
+    the triggering-input scan (``loop_submit._scan_context_inputs``), the follow-up's fold of held inputs
     (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
-    The triggering-input scan's own rules (the ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word) are
-    not applied: they mark such inputs processed as the scan meets them, and a planning-liveness loop's inputs are
-    the narrator's CLI lines, which those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
+    Nor is a text still waiting in ``DEFERRED_INPUT_SLOT`` (``waiting``, REQUIRED: ``loop_perception.
+    waiting_input_texts(state)``, the stripped words as published): memory heard it at arrival, and it is submitted
+    once, when it is taken as a tick's input (#1928). The scan applies its own rules on top (the ``SKIP_LLM_COMMANDS``
+    list, a voice input without its wake word); the fold and the re-plan do not: the scan marks such inputs processed
+    as it meets them, and a planning-liveness loop's inputs are the narrator's CLI lines, which those rules never
+    skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
     from maxim.runtime.loop_perception import is_tool_followup
 
-    return bool(line) and line not in processed_cli_inputs and not is_tool_followup(str(line))
+    return (
+        bool(line)
+        and line not in processed_cli_inputs
+        and not is_tool_followup(str(line))
+        and str(line).strip() not in waiting
+    )
 
 
-def _unread_inputs(memory: Any, processed_cli_inputs: Any) -> list[str]:
+def _unread_inputs(memory: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> list[str]:
     """The inputs ``memory`` heard that the loop has not yet submitted (``is_unread_input``), oldest first. A memory
     that cannot list what it heard (``recent_cli_inputs``: ``InMemoryMemory``, the narrator's, and ``MemoryAgent``)
     reads as none, with one WARNING per type: the re-plan is then off for that loop, said aloud."""
@@ -1244,10 +1253,12 @@ def _unread_inputs(memory: Any, processed_cli_inputs: Any) -> list[str]:
     if not callable(recent):
         _warn_replan_off_once(memory, "recent_cli_inputs()")
         return []
-    return [c for c in recent() if is_unread_input(c, processed_cli_inputs)]
+    return [c for c in recent() if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
 
 
-def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_on: bool) -> None:
+def set_aside_run_end(
+    ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_on: bool, *, waiting: Collection[str]
+) -> None:
     """Re-plan once (#1451; owner decisions 2026-10-30 and 2026-11-01). Called before the pending proposal runs.
     Behaviour tier: invariant (a fixed rule of the loop, not an innate prior or learned).
 
@@ -1277,7 +1288,7 @@ def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_
     if getattr(tool, "ends_run", False) is not True:  # ``is True``: a mock's attribute is not a declaration
         ctrl.run_end_set_aside = False
         return
-    unread = _unread_inputs(memory, ctrl.processed_cli_inputs)
+    unread = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
     if ctrl.run_end_set_aside or not unread:
         if unread:
             _loop_logger.warning(
@@ -1302,14 +1313,14 @@ def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_
     sim.log("EXEC", f"SET ASIDE: {tool_name} ({len(unread)} input(s) held behind it; re-planning once, #1451)")
 
 
-def take_replan_inputs(ctrl: Any, memory: Any, liveness_on: bool) -> list[str]:
+def take_replan_inputs(ctrl: Any, memory: Any, liveness_on: bool, *, waiting: Collection[str]) -> list[str]:
     """The re-plan's submit carries EVERY input held behind the set-aside answer (#1451): the scan made the oldest
     unread one this submit's request and marked it processed; the rest ride as the request's held inputs, the way a
     follow-up carries them (#1048), and are marked processed (a refused submit releases them:
     ``loop_external._release_unsent_deferred_inputs``). Empty unless a run-ending answer was just set aside."""
     if not liveness_on or not ctrl.run_end_set_aside:
         return []
-    taken = _unread_inputs(memory, ctrl.processed_cli_inputs)
+    taken = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
     ctrl.processed_cli_inputs.extend(taken)
     return taken
 
