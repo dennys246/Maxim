@@ -260,7 +260,8 @@ def _cmd_set(argv: list[str]) -> int:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
         return 1
 
-    print(f"✓ set {field_path} = {raw_value}")
+    # printable_setting, like get/list: a key stored where a reference belongs is never echoed (#1912 review)
+    print(f"✓ set {field_path} = {printable_setting(field_path, raw_value)}")
     return 0
 
 

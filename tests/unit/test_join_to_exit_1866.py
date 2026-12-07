@@ -312,6 +312,26 @@ def test_the_late_save_runs_with_a_spent_bound(run: Any) -> None:
     assert provenance.get("deadline") is not None, "the late save's provenance is unbounded"
 
 
+def test_the_late_save_records_the_runs_loop_composition(run: Any) -> None:
+    """#1858 R4 on #1866's late save: ``_end_late_stopped_run`` passes the run's ``aut_state``, so a late or
+    interrupted report says which world components the AUT's loop lacked (a dropped ``aut_state=`` reads ``null``)."""
+    tail = run.make(aut_thread=_FakeThread(on_join=_stop_at_join(3, 0.0, {})))
+    tail.aut_state = SimpleNamespace(
+        data={
+            "maxim_runtime": {
+                "loop_components_absent": ["default_network"],
+                "loop_components_omitted": ["imagination_trigger"],
+            }
+        }
+    )
+    run.end_run(tail)
+    [report_kwargs] = [k for name, k in run.events if name == "build_report"]
+    provenance = report_kwargs["provenance"]
+    assert provenance["stop_stage"] == "late"
+    assert provenance["loop_components_absent"] == ["default_network"]
+    assert provenance["loop_components_omitted"] == ["imagination_trigger"]
+
+
 # ── The unattended ceiling (Y1, Y2) ──────────────────────────────────────────────────────────────────────────────
 
 
