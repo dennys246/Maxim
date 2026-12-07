@@ -223,26 +223,39 @@ def _reset_lane_env_applied() -> None:
     Pairs with :func:`maxim.runtime.config_loader.reset_config_cache`
     in the ``_isolate_config_json_env`` autouse fixture.
     """
+    from maxim.runtime.config_loader import forget_derived_env
+
     global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
+    for name in _lane_env_written:  # only this module's marks: it is their one writer
+        forget_derived_env(name)
     _lane_env_written.clear()
 
 
-def _project_env(name: str, value: str, *, unset_only: bool = False, overwrite: bool = False) -> None:
+def _project_env(
+    name: str, value: str, *, unset_only: bool = False, overwrite: bool = False, derived: bool = False
+) -> bool:
     """Write ``value`` to env var ``name`` as state derived from config.json, unless a value is already there (env
     wins), and record it so a later config write can undo exactly this write (#1411). ``unset_only`` keeps
     ``setdefault``'s meaning (an empty value counts as set); otherwise an empty value counts as unset, as the
     projection always did. ``overwrite`` writes regardless (a cap raised to admit config.json's CLOUD placements); the
-    undo then restores the value it replaced."""
+    undo then restores the value it replaced. ``derived`` marks the value as config.json's own (a resolved key ref),
+    BEFORE the write, so no reader ever sees it as an operator export (``config_loader.mark_env_derived``). True when
+    it wrote."""
+    from maxim.runtime.config_loader import mark_env_derived
+
     with _lane_env_lock:
         current = os.environ.get(name)
         if not overwrite and ((current is not None) if unset_only else bool((current or "").strip())):
-            return
+            return False
         prior = _lane_env_written[name][0] if name in _lane_env_written else current
+        if derived:  # an unwritten mark is inert: _env_is_derived compares it with the env's value
+            mark_env_derived(name, value)
         os.environ[name] = value
         _lane_env_written[name] = (prior, value)
+        return True
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
@@ -256,13 +269,14 @@ def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **
     with _lane_env_lock:
         if derived_at is not None and derived_at != config_generation():
             return False
-        _project_env(name, value, **kwargs)
-        return True
+        return _project_env(name, value, **kwargs)
 
 
 def _undo_lane_env_projection() -> None:
     """Restore every env var the projection wrote whose value is still the one it wrote; one changed since (an
     operator export, another component) is left alone and forgotten (#1411)."""
+    from maxim.runtime.config_loader import forget_derived_env
+
     with _lane_env_lock:
         for name, (prior, written) in list(_lane_env_written.items()):
             if os.environ.get(name) == written:
@@ -270,6 +284,7 @@ def _undo_lane_env_projection() -> None:
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = prior
+            forget_derived_env(name)  # after the restore: no reader sees our value unmarked
         _lane_env_written.clear()
 
 
@@ -300,14 +315,15 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
     # (operator explicitly configured) so backend defaults remain in
     # play for unconfigured tiers.
     if timeout_s is not None and timeout_source != "default":
-        _project_env(env_timeout, str(float(timeout_s)))
+        _project_env(env_timeout, str(float(timeout_s)), derived=True)
 
     if url:
         # Set env var only if not already populated — preserves the
         # "env wins" precedence for downstream code.
-        _project_env(env_url, url)
+        # every write here is a copy of a config.json setting, never an operator export: marked derived
+        _project_env(env_url, url, derived=True)
         if model:
-            _project_env(env_model, model)
+            _project_env(env_model, model, derived=True)
         if key_ref:
             # I-1 / I-2 fold: resolve the api_key_ref lazily here.
             # File path / keyring lookup. If unresolvable, leave the
@@ -315,7 +331,8 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
             # surface BackendAuthFailed if the lane is actually used.
             resolved_key = resolve_api_key_ref(key_ref)
             if resolved_key:
-                _project_env(env_key, resolved_key)
+                # config.json's key, not an operator export: resolve_setting keeps reporting the ref (the self-shadow)
+                _project_env(env_key, resolved_key, derived=True)
         has_remote = True
 
         # Self-hosted classification (IM5 audit note)

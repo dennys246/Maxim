@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 from maxim.simulation.report import capture_start_provenance  # noqa: E402
 from maxim.simulation.sim_teardown import (  # noqa: E402
     SimTail,
+    _stop_by_operator,
     end_run,
     finish_run,
     generative_for_new_goal,
@@ -97,7 +98,8 @@ def _setup_sim_sandbox(
 
             aut_pain_bus = build_pain_bus(hippocampus=None, nac=None)
         except Exception as e:
-            logger.debug("AUT PainBus creation deferred: %s", e)
+            # WARNING (#1858): the sandbox runs without a bus; the AUT takes the bus its stack builds instead
+            logger.warning("AUT PainBus early build failed; the sandbox gets none, the AUT the stack's own: %s", e)
 
     sim_sandbox = None
     sandbox_root: str | None = None
@@ -328,16 +330,6 @@ def _arm_sandboxed_aut_subprocess_tools() -> None:
     them, register them with the sandbox root as ``allowed_dirs``.
     """
     os.environ.setdefault("MAXIM_ALLOW_BASH", "1")
-
-
-def _stop_by_operator(stop_event: threading.Event, operator_stop: threading.Event) -> None:
-    """A human ended the run (``/cancel``, Ctrl+C, an interrupted reader), so it reports ``cancel``.
-
-    ``stop_event`` is also set when a runner simply finishes and again at shutdown, so it cannot tell a
-    finished run from a cancelled one; only this helper sets ``operator_stop`` (#1002).
-    """
-    operator_stop.set()
-    stop_event.set()
 
 
 def _runner_outcome(runner: str, outcome: Any) -> tuple[str, str] | None:
@@ -807,7 +799,8 @@ def _save_for_new(tail: Any, report: Any, report_dir: str) -> str | None:
     _await_aut_session_end_before_new(tail.aut_memory_hub)
     if tail.persistent_agent is not None:
         return None
-    save_session_aut_state(tail, report.session_id, report_dir)
+    if not save_session_aut_state(tail, report.session_id, report_dir):
+        return None  # nothing was saved for the new run to carry (#1866 PR 1a: an AUT still running)
     return report.session_id
 
 
@@ -1594,6 +1587,8 @@ def start_simulation_mode(
     # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
     # (constructed in build_bio_stack, no longer sim-only).
     _aut_bio_stack = _aut_instance.bio_stack
+    # #1858: every consumer below, the loop included, takes the bus the stack built (the early bus when it was built)
+    aut_pain_bus = _aut_instance.pain_bus
     aut_bio_enrichment_pipeline = (
         getattr(_aut_bio_stack, "bio_enrichment_pipeline", None) if _aut_bio_stack is not None else None
     )
@@ -2013,34 +2008,7 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("AUT PainDetector creation failed: %s", e)
 
-    # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
-    # Migrated to build_default_network per
-    # docs/plans/archive/default_network_unification.md Gap C.
-    # maxim=None — sim has no robot, but DN still provides pain detection.
-    # pain_bus=aut_pain_bus — injected bus closes Gap B (split subscriber
-    # ownership). The bus already has hippocampus + NAc subscribers from
-    # build_pain_bus (line ~619/622 above).
-    aut_default_network = None
-    try:
-        from maxim.default_network import DefaultNetworkConfig
-        from maxim.runtime.bootstrap import build_default_network
-
-        aut_default_network = build_default_network(
-            nac=aut_nac,
-            maxim=None,
-            pain_bus=aut_pain_bus,
-            config=DefaultNetworkConfig(
-                enabled=True,
-                publish_actions=False,  # no bus in sim
-                fear_gate_enabled=False,  # FearAgent wired separately
-            ),
-        )
-        if aut_default_network is not None:
-            logger.info(
-                "AUT DefaultNetwork active in sim mode (pain_bus=%s)", "injected" if aut_pain_bus else "internal"
-            )
-    except Exception as e:
-        logger.debug("AUT DefaultNetwork creation failed: %s", e)
+    aut_default_network = _build_aut_default_network(aut_nac=aut_nac, aut_pain_bus=aut_pain_bus)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
     # The orch gets its own isolated bio-stack with a separate NAc for
@@ -2347,6 +2315,7 @@ def start_simulation_mode(
             aut_imagination_trigger=aut_imagination_trigger,
             aut_bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
             _aut_thought_gate=_aut_thought_gate,
+            _aut_bio_stack=_aut_bio_stack,
             aut_mode=aut_mode,
             aut_substrate_telemetry=aut_substrate_telemetry,
             persistent_agent=persistent_agent,
@@ -2425,18 +2394,7 @@ def start_simulation_mode(
             _finish_runner(bridge, stop_event, "dm_runner", dm_rollup)
 
     # ── Pre-campaign turn delivery ────────────────────────────────────────
-    campaign_analysis: dict[str, Any] = {}
-    if pre_campaign_turns:
-        from maxim.simulation.campaign_runner import run_precampaign_turns as _run_pre
-
-        campaign_analysis = _as_sim_orchestrator(
-            session_id,
-            _run_pre,
-            turns=pre_campaign_turns,
-            bridge=bridge,
-            introspector=aut_introspector,
-        )
-        _finish_runner(bridge, stop_event, "precampaign_runner", campaign_analysis)
+    campaign_analysis = _run_pre_campaign(session_id, pre_campaign_turns, bridge, aut_introspector, stop_event)
 
     # ── Fixture-driven campaign (S1) — no narrator LLM required ──────────
     # Fix B (2026-05-27, docs/plans/deferred/imagination_substrate_signals.md): the
@@ -2763,6 +2721,7 @@ def start_simulation_mode(
         orch_instance=_orch_instance,
         aut_registry=aut_registry,
         aut_agent_id=_aut_agent_id,
+        aut_state=aut_state,
         aut_default_network=aut_default_network,
         aut_pain_bus=aut_pain_bus,
         sim_sandbox=sim_sandbox,
@@ -2794,7 +2753,7 @@ def start_simulation_mode(
     report, report_dir, duration, finish_reason = end_run(_tail)
 
     _new_goal = ""
-    if _is_interactive and _tail.stop is None:
+    if _prompt_unless_stopped(_tail):
         _new_goal = _read_new_goal(report, report_dir)
     if _new_goal:
         # This recurses: _carried_settings says why that is bounded, and why persistent_agent carries.
@@ -2804,8 +2763,35 @@ def start_simulation_mode(
             generative=generative_for_new_goal(_new_goal, generative=generative, mode=mode, arc_yaml=arc_yaml),
             carry_aut_from=_save_for_new(_tail, report, report_dir),
         )
-    show_report = not _is_interactive or _tail.stop is not None
+    show_report = not _prompt_unless_stopped(_tail)
     return finish_run(_tail, report, report_dir, duration, finish_reason, show_report=show_report)
+
+
+def _run_pre_campaign(
+    session_id: str, pre_campaign_turns: Any, bridge: Any, aut_introspector: Any, stop_event: threading.Event
+) -> dict[str, Any]:
+    """Pre-campaign turn delivery (moved verbatim out of ``start_simulation_mode``, rule T for #1866 PR 1a, paying for
+    the post-sim prompt's guard, which now also skips a run the unattended ceiling ended)."""
+    campaign_analysis: dict[str, Any] = {}
+    if pre_campaign_turns:
+        from maxim.simulation.campaign_runner import run_precampaign_turns as _run_pre
+
+        campaign_analysis = _as_sim_orchestrator(
+            session_id,
+            _run_pre,
+            turns=pre_campaign_turns,
+            bridge=bridge,
+            introspector=aut_introspector,
+        )
+        _finish_runner(bridge, stop_event, "precampaign_runner", campaign_analysis)
+    return campaign_analysis
+
+
+def _prompt_unless_stopped(tail: SimTail) -> bool:
+    """Whether the run takes the interactive post-sim prompt (``/new``): an interactive run with no stop request and
+    no unattended-ceiling hit (#1866 PR 1a), since either leaves the AUT possibly still running, its state unsaved.
+    Otherwise the report is printed instead."""
+    return bool(tail.is_interactive) and tail.stop is None and not tail.join_ceiling_hit
 
 
 def _emit_help(_emit: Any) -> None:
@@ -2884,6 +2870,42 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
     return _aut_percept_source
 
 
+def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
+    """The sim AUT's DefaultNetwork, or None when its build fails (moved out of ``start_simulation_mode``, rule T for
+    #1858, paying for the AUT loop's ``bio=`` and the tail's ``aut_state=``). A failure now WARNS (it logged at DEBUG):
+    the loop states this DN ``optional`` and records its absence in the report (``loop_components_absent``), so the
+    warning belongs here, at the failure (#1858 note, R4)."""
+    # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
+    # Migrated to build_default_network per
+    # docs/plans/archive/default_network_unification.md Gap C.
+    # maxim=None — sim has no robot, but DN still provides pain detection.
+    # pain_bus=aut_pain_bus — injected bus closes Gap B (split subscriber
+    # ownership). The bus already has hippocampus + NAc subscribers from
+    # build_pain_bus (line ~619/622 above).
+    aut_default_network = None
+    try:
+        from maxim.default_network import DefaultNetworkConfig
+        from maxim.runtime.bootstrap import build_default_network
+
+        aut_default_network = build_default_network(
+            nac=aut_nac,
+            maxim=None,
+            pain_bus=aut_pain_bus,
+            config=DefaultNetworkConfig(
+                enabled=True,
+                publish_actions=False,  # no bus in sim
+                fear_gate_enabled=False,  # FearAgent wired separately
+            ),
+        )
+        if aut_default_network is not None:
+            logger.info(
+                "AUT DefaultNetwork active in sim mode (pain_bus=%s)", "injected" if aut_pain_bus else "internal"
+            )
+    except Exception as e:
+        logger.warning("AUT DefaultNetwork creation failed (the AUT runs without one): %s", e)
+    return aut_default_network
+
+
 def _run_sim_aut(
     *,
     aut_error: list[Exception],
@@ -2902,6 +2924,7 @@ def _run_sim_aut(
     aut_imagination_trigger: Any,
     aut_bio_enrichment_pipeline: Any,
     _aut_thought_gate: Any,
+    _aut_bio_stack: Any,
     aut_mode: Any,
     aut_substrate_telemetry: Any,
     persistent_agent: Any,
@@ -3001,6 +3024,12 @@ def _run_sim_aut(
                         aut_llm_worker.acting_coach if aut_llm_worker is not None and entity_ref is not None else None
                     ),
                     is_embodied=aut_llm_worker is not None and entity_ref is not None,
+                    bio=_aut_bio_stack,
+                    omitted={},
+                    optional={
+                        "default_network": "built beside the stack; None when its build fails (warned): #1858",
+                        "imagination_trigger": "None on every sim without an entity (no component registry): #1858",
+                    },
                     max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
                     stop_event=stop_event,
                     target_hz=2.0,

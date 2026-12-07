@@ -470,6 +470,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -1412,6 +1416,8 @@
        "entries": []
       }
      },
+     "loop_components_absent": [],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -2353,6 +2359,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -3244,6 +3254,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -4270,6 +4284,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -5132,6 +5150,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -6308,6 +6330,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -7363,6 +7389,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -7876,5 +7906,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "9988e74dfd25"
+ "generated_at_commit": "0b5b7dbcd22c"
 }

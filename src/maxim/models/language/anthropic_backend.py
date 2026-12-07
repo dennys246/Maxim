@@ -132,6 +132,9 @@ class _AnthropicBackend:
         self.cfg = cfg
         self._provider_key = provider_key
         self._client: Any | None = None
+        # one address-checked transport per backend for a configured base_url (#1913), kept across auth-reset
+        # rebuilds of the SDK client and closed at unload
+        self._http_client: Any | None = None
         self.requires_prompt_formatting = False
         self.supports_model_override = True
         self.supports_tool_use = True
@@ -237,11 +240,53 @@ class _AnthropicBackend:
             warn("Anthropic API key missing. Fix: export ANTHROPIC_API_KEY=<your-key>")
             return None
         try:
-            self._client = Anthropic(api_key=api_key, timeout=self._get_timeout())
+            kwargs = self._client_endpoint_kwargs()
+            if kwargs is None:
+                return None
+            self._client = Anthropic(api_key=api_key, timeout=self._get_timeout(), **kwargs)
             return self._client
         except Exception as e:
             warn("Failed to init Anthropic client: %s", e)
             return None
+
+    def _client_endpoint_kwargs(self) -> dict[str, Any] | None:
+        """``base_url`` (always explicit, so the SDK never reads ANTHROPIC_BASE_URL) and, for a configured endpoint,
+        an address-checked ``http_client`` (#921's rule, as the OpenAI backend); None when the endpoint is refused.
+        The rule is ``cloud_dispatch.sdk_endpoint``, which doctor shows too (#1913)."""
+        from maxim.models.language.cloud_dispatch import (
+            ANTHROPIC_BASE_URL_ENV,
+            ANTHROPIC_DEFAULT_BASE_URL,
+            sdk_endpoint,
+            warn_if_env_base_url_ignored,
+        )
+
+        cfg = self._provider_cfg()
+        allow_local = bool(cfg.get("allow_local_endpoints", False))
+        configured = str(cfg.get("base_url") or profile_field(self.cfg, self._provider_key, "base_url") or "").strip()
+        endpoint, why = sdk_endpoint(
+            configured,
+            allow_local=allow_local,
+            requires_base_url=False,
+            default=ANTHROPIC_DEFAULT_BASE_URL,
+            env_name=ANTHROPIC_BASE_URL_ENV,
+        )
+        if endpoint is None:
+            warn("Provider %s: no client is built: %s", self._provider_key, why)
+            return None
+        kwargs: dict[str, Any] = {"base_url": endpoint}
+        if not configured:
+            warn_if_env_base_url_ignored(ANTHROPIC_BASE_URL_ENV, ANTHROPIC_DEFAULT_BASE_URL)
+            return kwargs
+        if self._http_client is None:
+            from maxim.utils import http as _http
+            from maxim.utils.net import base_url_address_policy
+
+            self._http_client = _http.address_checked_client(
+                base_url_address_policy(endpoint, allow_local), timeout=self._get_timeout(), base_url=endpoint
+            )
+        if self._http_client is not None:
+            kwargs["http_client"] = self._http_client
+        return kwargs
 
     def warmup(self) -> bool:
         """Validate API key presence (no billable call)."""
@@ -249,6 +294,9 @@ class _AnthropicBackend:
 
     def unload(self) -> None:
         self._client = None
+        if self._http_client is not None:  # ours to close: the SDK does not own a client it was handed
+            self._http_client.close()
+            self._http_client = None
 
     def _build_system_blocks(self, system: str) -> list[dict[str, Any]]:
         """Build system parameter with optional cache_control markers."""

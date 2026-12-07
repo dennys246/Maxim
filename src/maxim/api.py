@@ -708,6 +708,13 @@ def _build_run_executor(
     return _api_instance.executor, _api_instance
 
 
+# What :func:`run` never wires, stated for ``run_loop_stack`` (#1858's gate: every absent world component has a reason).
+_RUN_OMITTED = {
+    "default_network": "maxim.run is headless: no reactive behaviours are built (#1844)",
+    "imagination_trigger": "maxim.run builds no component registry or imagination designer (#1844)",
+}
+
+
 class _RunBioParts(NamedTuple):
     """The learning instance's subsystems :func:`run` hands the loop; all None when ``learning=False``."""
 
@@ -935,7 +942,7 @@ def run(
         executor, _api_instance = _build_run_executor(
             learning=learning, tool_registry=tool_registry, effective_home=effective_home, home_dir=home_dir
         )
-        bio = _run_bio_parts(_api_instance, agent)
+        bio_parts = _run_bio_parts(_api_instance, agent)
 
         evaluators = build_evaluators()
 
@@ -961,13 +968,13 @@ def run(
             executor=executor,
             autonomy_controller=autonomy,
             llm_worker=llm_worker,
-            hippocampus=bio.hippocampus,
-            memory_hub=bio.memory_hub,
-            pain_bus=bio.pain_bus,
+            hippocampus=bio_parts.hippocampus,
+            memory_hub=bio_parts.memory_hub,
+            pain_bus=bio_parts.pain_bus,
             # The memory-read path, as talk and the cli take it (#1844; the gap #438 closed for talk): the loop gates
             # its whole enrichment block on these two. learning=False builds no bio-stack, so both stay None.
-            bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
-            thought_gate=bio.thought_gate,
+            bio_enrichment_pipeline=bio_parts.bio_enrichment_pipeline,
+            thought_gate=bio_parts.thought_gate,
             default_network=None,  # headless: no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
@@ -986,6 +993,10 @@ def run(
             # body-prefixed tools, embodies): #1841, owner 2026-11-29
             acting_coach=None,
             is_embodied=False,
+            # learning=False builds no instance, so no stack: run_loop_stack states the five stack components absent
+            bio=_api_instance.bio_stack if _api_instance is not None else None,
+            omitted=_RUN_OMITTED,
+            optional={},
             stop_event=stop_event,
         )
     except KeyboardInterrupt:
@@ -1100,19 +1111,21 @@ def imagine(
             ) from exc
 
     from maxim.simulation.orchestrator import start_simulation_mode
+    from maxim.simulation.sim_teardown import unattended_run
 
     _saved_env = _enable_llm_for_run()
     try:
-        sim_result = start_simulation_mode(
-            goal=goal,
-            mode=mode,
-            max_turns=max_turns,
-            debug=verbosity >= 3,
-            sandbox_backend=sandbox,
-            llm_profile=model,
-            pre_campaign_turns=pre_campaign_turns,
-            resume_session=resume,
-        )
+        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+            sim_result = start_simulation_mode(
+                goal=goal,
+                mode=mode,
+                max_turns=max_turns,
+                debug=verbosity >= 3,
+                sandbox_backend=sandbox,
+                llm_profile=model,
+                pre_campaign_turns=pre_campaign_turns,
+                resume_session=resume,
+            )
 
         return Session.from_result(sim_result, model=model)
     finally:
@@ -1667,15 +1680,18 @@ def campaign(
             )
         set_interactive_mode(InteractiveMode.ON if interactive else InteractiveMode.OFF)
 
+    from maxim.simulation.sim_teardown import unattended_run
+
     _saved_env = _enable_llm_for_run()
     try:
-        sim_result = start_simulation_mode(
-            goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
-            mode="dm",
-            llm_profile=model,
-            dm_campaign=campaign_def,
-            prompt_handler=prompt_handler,
-        )
+        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+            sim_result = start_simulation_mode(
+                goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
+                mode="dm",
+                llm_profile=model,
+                dm_campaign=campaign_def,
+                prompt_handler=prompt_handler,
+            )
 
         # Extract structured results from the sim
         rollup = sim_result.campaign_analysis or {}
