@@ -754,6 +754,23 @@ class DeviceNameRefused(RobotsConfigError):
     fix_hint = "Pick a lowercase name of letters, digits, '-' and '_' (at most 63) that no entry or mesh node uses."
 
 
+class DevicePinTaken(RobotsConfigError):
+    """``maxim device add``/``repin`` read a ``hardware_id`` that another robots.yaml entry already pins (#1806 PR
+    2-ii, §4.2, adversarial delta-2 N1). One robot is one entry, so nothing is written."""
+
+    fix_hint = (
+        "Check your network or DHCP first: the address may now reach the robot the other entry names. If it is that "
+        "robot, use that entry (`maxim device list`), or `maxim device forget` it before re-adding."
+    )
+
+
+class DeviceRepinDeclined(RobotsConfigError):
+    """``maxim device repin`` was not confirmed: the operator (or ``confirm=``) declined, there was no TTY and no
+    ``--yes``, or the daemon reported another id than ``expected_new=`` (#1806 PR 2-ii, §3b). Nothing is written."""
+
+    fix_hint = "Confirm at a terminal, or pass --yes once you have checked the identity it shows."
+
+
 class CampaignUnloadable(MaximError, ValueError):
     """Research mode's explicit campaign cannot be run as scripted turns: it is missing, malformed, or holds a
     percept that is not a ``cli_input`` line (#1621). Raised by ``research_orchestrator._load_campaign_turns`` before
@@ -1031,6 +1048,8 @@ __all__ = [
     "DeviceAddressless",
     "DeviceNameClaimed",
     "DeviceNameRefused",
+    "DevicePinTaken",
+    "DeviceRepinDeclined",
     "DeviceIdentityError",
     "DeviceIdentityMismatch",
     "DeviceIdentityUnreported",

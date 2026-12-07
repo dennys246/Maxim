@@ -82,7 +82,9 @@ other key, or a mistyped value, stops the run with an error naming the entry; no
   unpinned hand-run SSH tunnel written as `localhost_only` still looks like Maxim running on the robot; pin the
   entry (below) and Maxim tells the two apart.
 - `hardware_id:` is the robot's identity pin (16 lowercase hex characters, from its daemon's
-  `/api/daemon/status`). A pinned entry connects **only** to the robot it pins:
+  `/api/daemon/status`). `maxim device add <name> <host>` reads it over REST at that address and writes the
+  entry for you; after an audio-board swap, `maxim device repin <name>` saves the new one once you confirm it.
+  A pinned entry connects **only** to the robot it pins:
   - The daemon must report that `hardware_id` and the hardware backend (not a simulator), both over REST and on
     the SDK session that carries the motion commands. A different robot, a simulator, or two daemons answering
     for one address stop the run (exit 2) with a fix hint. Check your network or DHCP first.
@@ -112,7 +114,7 @@ maxim --mode agentic --language-model mistral-7b
 
 ## Running Diagnostics
 
-`maxim device list` shows the robots.yaml entries and which ones are pinned. `maxim device check [<name>]` diagnoses one entry, or all of them, with the same rows as `maxim doctor` (name resolution, TCP :8000, daemon status, identity, era, state, proxy; a pinned robot is also tried at its last verified address) without moving the robot. A `tunnel:` or `localhost_only` entry is reported as checked at connect. `maxim connect <name>` makes an entry the primary robot after checking it over REST, and `maxim device rename`/`forget` edit the registry. All of these are experimental ([cli-reference.md](cli-reference.md)).
+`maxim device list` shows the robots.yaml entries and which ones are pinned. `maxim device check [<name>]` diagnoses one entry, or all of them, with the same rows as `maxim doctor` (name resolution, TCP :8000, daemon status, identity, era, state, proxy; a pinned robot is also tried at its last verified address) without moving the robot. A `tunnel:` or `localhost_only` entry is reported as checked at connect. `maxim connect <name>` makes an entry the primary robot after checking it over REST, and `maxim device add`/`rename`/`forget`/`repin` edit the registry. All of these are experimental ([cli-reference.md](cli-reference.md)).
 
 ```bash
 # Built-in diagnostic tool

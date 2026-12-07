@@ -1,10 +1,11 @@
-"""``maxim device list | show | check | rename | forget`` and ``maxim connect``: a thin shell over ``maxim.devices``.
+"""``maxim device list | show | check | add | rename | forget | repin`` and ``maxim connect``: a thin shell over
+``maxim.devices``.
 
-#1806 PR 1d-ii (the read verbs) and PR 2-i (the write verbs). Plain text, no Rich markup, so a device-reported string
+#1806 PR 1d-ii (the read verbs), PR 2-i and PR 2-ii (the write verbs). Plain text, no Rich markup, so a device-reported string
 (already sanitised at ingest, §6) is printed as is and nothing in it can render as markup or a link. ``--json``
 prints the read verbs' data machine-readably. Exit codes: 0, or 1 when ``check`` reports a failing row (doctor's
-convention); 2 for a broken robots.yaml, an unknown name, a refused name or connect, or a bad command. ``add`` and
-``repin`` arrive in PR 2-ii.
+convention); 2 for a broken robots.yaml, an unknown name, a refused name, identity or connect, an unconfirmed
+repin, or a bad command.
 """
 
 from __future__ import annotations
@@ -19,15 +20,24 @@ from maxim.exceptions import DeviceConnectRefused, RobotsConfigError
 DEVICE_USAGE = """usage: maxim device list [--json]
        maxim device show <name> [--json]
        maxim device check [<name>] [--json]
+       maxim device add <name> <host> [--unpinned]
        maxim device rename <old> <new>
        maxim device forget <name>
+       maxim device repin <name> [<host>] [--yes]
 
   list    every robots.yaml entry: name, type, identity pin (or UNPINNED), address, link
   show    one entry, matched by its exact name
   check   layered REST/TCP diagnosis, the rows `maxim doctor` shows (resolution, TCP :8000, daemon status, identity,
           era, state, proxy); never moves the robot and never opens an SSH tunnel. Without a name, every entry.
+  add     register the robot at <host> (an IP or a name) as entry <name>: its hardware_id is read over REST there
+          and pinned, host: is saved as the verified IP. A daemon that reports no hardware_id needs --unpinned.
+          Never made primary (see `maxim connect`). Picking a discovered robot instead of a host comes later.
   rename  rename an entry (lowercase letters, digits, '-', '_'); its primary marker moves with it
   forget  remove an entry; removing the primary leaves no primary (none is chosen for you)
+  repin   save the hardware_id the robot reports now (after an audio-board swap), at its address or <host> (which
+          then becomes its host:). Shows the old and new identity and asks; --yes skips the question, and without
+          a terminal --yes is required. If a run was refused for an identity mismatch, check your network or DHCP
+          first: another robot may answer at that address.
 
 See also `maxim connect <name>`.
 Not `maxim peer connect`: these commands manage robots (devices), not leader/peer nodes."""
@@ -38,13 +48,15 @@ CONNECT_USAGE = """usage: maxim connect <name> [--unpinned]
   off, at a clean address with no proxy in the way) and make it the primary robot. Opens no robot session and moves
   nothing. An entry with no hardware_id needs --unpinned. Not `maxim peer connect`, which joins a leader."""
 
-# verb -> (min names, max names, takes --json)
-_VERBS: dict[str, tuple[int, int, bool]] = {
-    "list": (0, 0, True),
-    "show": (1, 1, True),
-    "check": (0, 1, True),
-    "rename": (2, 2, False),
-    "forget": (1, 1, False),
+# verb -> (min names, max names, the options it takes)
+_VERBS: dict[str, tuple[int, int, frozenset[str]]] = {
+    "list": (0, 0, frozenset({"--json"})),
+    "show": (1, 1, frozenset({"--json"})),
+    "check": (0, 1, frozenset({"--json"})),
+    "add": (2, 2, frozenset({"--unpinned"})),
+    "rename": (2, 2, frozenset()),
+    "forget": (1, 1, frozenset()),
+    "repin": (1, 2, frozenset({"--yes"})),
 }
 
 
@@ -61,8 +73,9 @@ def run_device_subcommand(argv: Sequence[str]) -> int:
     if any(a in ("-h", "--help") for a in args):
         print(DEVICE_USAGE)
         return 0
-    as_json = "--json" in args
-    rest = [a for a in args if a != "--json"]
+    known = frozenset().union(*(shape[2] for shape in _VERBS.values()))
+    options = {a for a in args if a in known}
+    rest = [a for a in args if a not in known]
     unknown = [a for a in rest if a.startswith("-")]
     if not rest or unknown:
         what = f"unknown option(s) {' '.join(unknown)}" if unknown else "give a command"
@@ -70,9 +83,10 @@ def run_device_subcommand(argv: Sequence[str]) -> int:
         return 2
     verb, names = rest[0], rest[1:]
     shape = _VERBS.get(verb)
-    if shape is None or not shape[0] <= len(names) <= shape[1] or (as_json and not shape[2]):
+    if shape is None or not shape[0] <= len(names) <= shape[1] or not options <= shape[2]:
         print(f"maxim device: unknown or malformed command {' '.join(args)!r}\n\n{DEVICE_USAGE}", file=sys.stderr)
         return 2
+    as_json = "--json" in options
     try:
         if verb == "list":
             return _list(as_json)
@@ -80,8 +94,12 @@ def run_device_subcommand(argv: Sequence[str]) -> int:
             return _show(names[0], as_json)
         if verb == "check":
             return _check(names[0] if names else None, as_json)
+        if verb == "add":
+            return _add(names[0], names[1], unpinned="--unpinned" in options)
         if verb == "rename":
             return _rename(names[0], names[1])
+        if verb == "repin":
+            return _repin(names[0], names[1] if len(names) > 1 else None, yes="--yes" in options)
         return _forget(names[0])
     except (RobotsConfigError, DeviceConnectRefused) as e:
         return _refused(f"maxim device {verb}", e)
@@ -124,6 +142,50 @@ def run_connect_subcommand(argv: Sequence[str]) -> int:
             f"reachy_mini comes before the primary). Use --device {found.entry.name}"
             f"{'' if found.entry.pin.is_pinned else ' --unpinned'} to choose it explicitly."
         )
+    return 0
+
+
+def _add(name: str, host: str, *, unpinned: bool) -> int:
+    from maxim import devices
+
+    entry = devices.add(name, host, unpinned=unpinned)
+    pin = f"pinned to hardware_id {entry.pin}" if entry.pin.is_pinned else "UNPINNED (no identity check)"
+    print(f"Added {entry.name}: host {entry.host}, {pin}.")
+    print(f"Make it the primary robot with `maxim connect {entry.name}`, or use --device {entry.name}.")
+    return 0
+
+
+def _ask_repin(context: Any) -> bool:
+    for line in context.lines():
+        print(line)
+    try:
+        answer = input(f"Save hardware_id {context.new} for {context.name}? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _repin(name: str, host: str | None, *, yes: bool) -> int:
+    from maxim import devices
+    from maxim.exceptions import DeviceRepinDeclined
+
+    if not yes and not sys.stdin.isatty():
+        raise DeviceRepinDeclined(f"maxim device repin {name} needs a terminal to confirm, or --yes")
+
+    def confirm(context: Any) -> bool:
+        if yes:
+            for line in context.lines():
+                print(line)
+            return True
+        return _ask_repin(context)
+
+    before = devices.get(name)
+    entry = devices.repin(name, host, confirm=confirm)
+    if entry.pin == before.pin and entry.host == before.host:
+        print(f"{name} already pins hardware_id {entry.pin}: nothing changed.")
+        return 0
+    moved = f", host {entry.host}" if entry.host != before.host else ""
+    print(f"Repinned {name}: hardware_id {entry.pin}{moved}.")
     return 0
 
 

@@ -94,8 +94,8 @@ def _read(target: Path) -> dict[str, dict[str, str]]:
     return rows
 
 
-def last_good_address(pin: DevicePin) -> str | None:
-    """The address ``pin`` was last verified at, or ``None`` (unpinned, no row, or an unusable file, logged)."""
+def _row(pin: DevicePin) -> dict[str, str] | None:
+    """``pin``'s row (``address``, ``last_seen``), or ``None`` (unpinned, no row, or an unusable file, logged)."""
     if not pin.is_pinned:
         return None
     try:
@@ -104,11 +104,23 @@ def last_good_address(pin: DevicePin) -> str | None:
         logger.warning("No cached address for %s: %s", pin, e)
         return None
     try:
-        row = _read(target).get(str(pin.hardware_id))
+        return _read(target).get(str(pin.hardware_id))
     except _Unusable as e:
         logger.warning("%s is %s: no cached address for %s", target, e, pin)
         return None
+
+
+def last_good_address(pin: DevicePin) -> str | None:
+    """The address ``pin`` was last verified at, or ``None`` (unpinned, no row, or an unusable file, logged)."""
+    row = _row(pin)
     return row["address"] if row else None
+
+
+def last_seen(pin: DevicePin) -> str | None:
+    """When ``pin`` was last session-verified (an ISO-8601 UTC stamp), or ``None``; what ``maxim device repin``
+    shows for the identity it replaces (§4.2)."""
+    row = _row(pin)
+    return (row["last_seen"] or None) if row else None
 
 
 def record_last_good(pin: DevicePin, address: str) -> None:

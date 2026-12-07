@@ -20,8 +20,11 @@ Write verbs (PR 2-i), each one call to the only robots.yaml writer (``hardware/c
 - :func:`rename` / :func:`forget`: an entry's name, or the entry; ``forget`` on the primary clears the marker.
 - :func:`use`: what ``maxim connect`` does, ``resolve`` then make the entry the only primary (REST-verified; no
   cache write, owner D25).
+- :func:`add` / :func:`repin` (PR 2-ii): save the identity a daemon reports over REST at the address being written,
+  through a pinned connect's refusals; an id another entry pins is refused. ``repin`` needs a ``confirm=``
+  callback, which receives the :class:`~maxim.hardware.devices_types.RepinContext` the CLI prints.
 
-``add`` and ``repin`` arrive in PR 2-ii. The architecture audit keeps
+The architecture audit keeps
 this package out of the agent-reachable layers and keeps the CLI and console out of it (``utils/audit.py``
 ``LAYER_RULES``; ``tests/unit/test_1806_devices_import_closure.py``).
 """
@@ -29,9 +32,12 @@ this package out of the agent-reachable layers and keeps the CLI and console out
 from __future__ import annotations
 
 from maxim.devices._read import bare_run_entry, check, entries, get, open_controller, resolve
-from maxim.devices._write import forget, rename, use, validate_name
+from maxim.devices._write import add, forget, rename, repin, use, validate_name
+from maxim.hardware.devices_types import RepinContext
 
 __all__ = [
+    "RepinContext",
+    "add",
     "bare_run_entry",
     "check",
     "entries",
@@ -39,6 +45,7 @@ __all__ = [
     "get",
     "open_controller",
     "rename",
+    "repin",
     "resolve",
     "use",
     "validate_name",

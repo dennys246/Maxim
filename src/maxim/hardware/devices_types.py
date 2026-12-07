@@ -177,6 +177,49 @@ class ResolvedDevice:
         object.__setattr__(self, "extra", _ReadOnlyDict(copy.deepcopy(dict(self.extra))))
 
 
+@dataclass(frozen=True)
+class RepinContext:
+    """What ``maxim device repin`` shows before it saves a new identity, and what ``maxim.devices.repin``'s
+    ``confirm=`` callback receives: the same object, so the CLI and Python confirm the same facts (§3b, §4.2).
+
+    ``name``: the entry. ``old``: the pin it has now (``DevicePin.UNPINNED`` for an unpinned entry). ``new``: the
+    ``hardware_id`` the daemon reported over REST at ``address``. ``host``: the ``host:`` the write will set (the
+    verified literal), or ``None`` when the address is left as it is. ``version``, ``robot_name`` and ``wlan_ip`` are
+    the daemon's own (sanitised) report; ``last_seen`` is when ``old`` was last session-verified (``None``: never
+    recorded).
+
+    Forward-compat (CC3): path (a), defaults on every field plus a read-only ``extra`` escape hatch excluded from
+    equality and hashing. Runtime-only, never persisted.
+    """
+
+    name: str = ""
+    old: DevicePin = field(default_factory=lambda: DevicePin.UNPINNED)
+    new: str = ""
+    address: str = ""
+    host: str | None = None
+    version: str | None = None
+    robot_name: str | None = None
+    wlan_ip: str | None = None
+    last_seen: str | None = None
+    extra: Mapping[str, Any] = field(default_factory=dict, hash=False, compare=False)
+
+    def __post_init__(self) -> None:
+        _check_extra(self, self.extra)
+        object.__setattr__(self, "extra", _ReadOnlyDict(copy.deepcopy(dict(self.extra))))
+
+    def lines(self) -> tuple[str, ...]:
+        """The context as the plain-text lines ``maxim device repin`` prints."""
+        old = str(self.old) if self.old.is_pinned else "UNPINNED"
+        return (
+            f"entry        {self.name}",
+            f"old pin      {old} (last seen: {self.last_seen or 'never recorded'})",
+            f"new pin      {self.new}",
+            f"reported at  {self.address} (wlan_ip {self.wlan_ip or 'not reported'})",
+            f"daemon       {self.robot_name or 'unnamed'}, version {self.version or 'unknown'}",
+            f"host:        {'set to ' + self.host if self.host else 'unchanged'}",
+        )
+
+
 # ─── device-reported text (§6, adversarial A12) ───
 
 
