@@ -130,7 +130,7 @@ class ATLTracer:
             )
             return concept_id, created
 
-        atl.find_or_create = traced  # type: ignore[method-assign]
+        setattr(atl, "find_or_create", traced)  # instance patch; mypy forbids method assignment
 
     def summary(self) -> str:
         concept_count = len(self._atl) if hasattr(self._atl, "__len__") else "?"
