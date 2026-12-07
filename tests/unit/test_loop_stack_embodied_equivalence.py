@@ -72,6 +72,21 @@ class _Runtime:
             self._resolved_robot_config = robot_config
 
 
+_NO_BIO = object()
+
+
+def _stack(hub: Any) -> Any:
+    """The robot's BioStack around ``hub`` (#1858: run_loop_stack checks the hub and hippocampus are the stack's)."""
+    return SimpleNamespace(
+        hippocampus=hub.hippocampus,
+        memory_hub=hub,
+        pain_bus=object(),
+        bio_enrichment_pipeline=object(),
+        thought_gate=object(),
+        default_network=None,
+    )
+
+
 def _worker(*, coach: Any = None, embodied: bool = False) -> Any:
     return SimpleNamespace(acting_coach=coach, is_embodied=embodied, stop=MagicMock(name="stop"))
 
@@ -85,6 +100,8 @@ def _run(
     executor: Any = None,
     hub: Any = None,
     agent: Any = None,
+    bio: Any = _NO_BIO,
+    default_network: Any = _NO_BIO,
 ) -> tuple[Any, dict[str, Any], list[tuple[Any, ...]]]:
     from maxim.embodied_runtime import agentic_runtime
     from maxim.embodied_runtime.agentic_runtime import AgenticRuntimeMixin
@@ -94,16 +111,21 @@ def _run(
     warned: list[tuple[Any, ...]] = []
     monkeypatch.setattr(agentic_runtime, "warn", lambda msg, *a, **_k: warned.append((msg, *a)))
     rt = runtime or _Runtime()
+    if bio is _NO_BIO:  # the bootstrap's stack: the hub's, or none when its build failed (no hub)
+        bio = _stack(hub) if hub is not None else None
+    if default_network is _NO_BIO:  # a DN on the stack's bus (R1), as _build_robot_default_network builds it
+        default_network = SimpleNamespace(pain_bus=bio.pain_bus if bio is not None else None)
     kw = {
         "agent": agent if agent is not None else _Agent(hub),
         "environment": object(),
-        "state": object(),
+        "state": SimpleNamespace(data={}),
         "memory": object(),
         "decision_engine": object(),
         "executor": executor if executor is not None else SimpleNamespace(),
         "autonomy_controller": object(),
         "llm_worker": llm_worker,
-        "default_network": object(),
+        "bio": bio,
+        "default_network": default_network,
         "memory_hub": hub,
         "evaluators": [object()],
         "run_id": "2026-11-28_120000",
@@ -141,6 +163,33 @@ def test_the_robot_states_its_old_arguments_and_nothing_else(monkeypatch: pytest
     assert got["aut_mode"] == "llm-primary"
     _assert_rest_is_default(got, _EMBODIED_STATES)
     worker.stop.assert_called_once_with()
+    # #1858: the stack built, so every absence is a stated omission (the three #1858 PR B wires, and the trigger)
+    assert kw["state"].data["maxim_runtime"]["loop_components_absent"] == []
+
+
+def test_a_failed_bio_stack_is_recorded_absent_not_a_dead_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1858 R4: the bootstrap's ``build_bio_stack`` failed (warned there), so no stack, hub or hippocampus: the loop
+    still runs and the run state records what it ran without (the DN, here also failed)."""
+    calls, loop = _recorder()
+    _, kw, warned = _run(monkeypatch, loop=loop, llm_worker=None, bio=None, default_network=None)
+    assert len(calls) == 1 and not warned
+    assert kw["state"].data["maxim_runtime"]["loop_components_absent"] == [
+        "default_network",
+        "hippocampus",
+        "memory_hub",
+    ]
+
+
+def test_a_dn_on_a_bus_other_than_the_stacks_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1858 R1: a DefaultNetwork built with no bus makes its own, learner-less one; the loop refuses it."""
+    calls, loop = _recorder()
+    hub = SimpleNamespace(hippocampus=object())
+    _, _, warned = _run(
+        monkeypatch, loop=loop, hub=hub, agent=_Agent(hub), default_network=SimpleNamespace(pain_bus=object())
+    )
+    assert calls == []
+    [(_msg, err)] = warned
+    assert "pain bus is not the bio stack's" in str(err)
 
 
 def test_without_capabilities_a_doa_adapter_or_a_hub_the_robot_states_the_old_fallbacks(
@@ -260,6 +309,7 @@ def test_start_hands_the_loop_thread_its_own_components() -> None:
         "executor": "executor",
         "autonomy_controller": "autonomy_controller",
         "llm_worker": "llm_worker",
+        "bio": "bio",
         "default_network": "default_network",
         "memory_hub": "memory_hub",
         "evaluators": "evaluators",

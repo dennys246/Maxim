@@ -6,7 +6,7 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1034
+      "lines": 1028
     },
     {
       "file": "src/maxim/cli_parser.py",
@@ -41,7 +41,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
-      "lines": 694
+      "lines": 667
     },
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
@@ -126,7 +126,7 @@
     {
       "file": "src/maxim/runtime/bio_stack.py",
       "qualname": "build_bio_stack",
-      "lines": 453
+      "lines": 447
     },
     {
       "file": "src/maxim/runtime/bootstrap.py",
@@ -176,7 +176,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1591
+      "lines": 1568
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -426,7 +426,8 @@
     "#1227 merged onto #1839 PR A (2026-12-01): start_simulation_mode 1675 -> 1602 (#1227's 73 lines on top of main's pin; measured on the merge).",
     "#1227 (2026-11-29, rule T, no exemption): _start_agentic_runtime 740 -> 694: the LLM worker build moved to AgenticRuntimeMixin._build_agentic_llm_worker, paying for the worker's and the MaximAgent's role=CallRole.AGENT.",
     "#1866 PR 1a merged onto main after 1.3.5 (2026-12-05): start_simulation_mode 1602 -> 1591 (PR 1a's moves on top of main's pin, its _run_pre_campaign now carrying #1227's _as_sim_orchestrator scope; measured on the merge).",
-    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=)."
+    "#1227 (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 293: its Narrator construction moved to generative_runner._build_campaign_narrator, paying for the required role=CallRole.NARRATOR; AgentFactory.create_full_agent stays under 200 (its Step 4 fear gate moved to agent_factory._wrap_fear_gate, paying for fear_role=).",
+    "#1858 PR A (2026-12-05, rule T, no exemption): the world-integration gate's bio=/omitted=/optional= at each run_loop_stack site. start_simulation_mode 1602 -> 1579 (1591 -> 1568 at the merge of main after #1866 PR 1a landed, fb416b63, 2026-12-06; measured on the merge): the AUT's DefaultNetwork build moved to orchestrator._build_aut_default_network (its failure now WARNs), paying for the AUT loop's bio=, the tail's aut_state= and the review fold that hands every AUT consumer the stack's own pain bus; _start_agentic_runtime 694 -> 667: the robot's DefaultNetwork build moved to AgenticRuntimeMixin._build_robot_default_network, paying for the loop thread's bio; _main_impl 1034 -> 1028: _run_cli_agentic_loop reads the deliberation pair from bio itself, paying for its bio=; build_bio_stack 453 -> 447: the edit IS the docstring correction (no code moved): its stale with_default_network=True examples corrected (no caller passes True), the Reachy example collapsed to the one call it makes (3 lines touched, 6 removed)."
   ],
   "touch_exemptions": [
     {
