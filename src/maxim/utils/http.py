@@ -1154,7 +1154,8 @@ def _sdk_keepalive_socket_options() -> list[tuple[int, int, int | bool]]:
 def _install_sdk_keepalive(client: httpx.Client) -> httpx.Client:
     """Give ``client``'s default transport the SDK keepalive options. Proxy mounts are left as they are: httpcore's
     proxy pools do not pass socket options to their connections, so the SDK's own proxied client has none either."""
-    client._transport._pool._socket_options = _sdk_keepalive_socket_options()  # type: ignore[attr-defined]  # noqa: SLF001 - as _checked_transport
+    pool = getattr(client._transport, "_pool")  # noqa: B009 SLF001 - httpx exposes no socket-options hook; as _checked_transport
+    pool._socket_options = _sdk_keepalive_socket_options()  # noqa: SLF001
     return client
 
 
