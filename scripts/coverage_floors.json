@@ -55,6 +55,10 @@
       "percent": 52.4,
       "missing": 1068
     },
+    "maxim/devices": {
+      "percent": null,
+      "missing": null
+    },
     "maxim/doctor": {
       "percent": 76.9,
       "missing": 453
