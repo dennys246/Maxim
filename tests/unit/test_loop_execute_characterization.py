@@ -21,6 +21,9 @@ moves to.
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+from maxim.utils.input_source import InputSource
+
 import threading
 import time
 from pathlib import Path
@@ -50,6 +53,7 @@ def _proposal(
     from maxim.agents.llm_types import LLMProposal
 
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id=rid,
         action={"tool_name": tool, "params": {"n": n}},
         reasoning="because",
@@ -202,8 +206,10 @@ def _run(
     executor = build_executor(registry, pain_bus=None, policy=TEST_POLICY)
 
     class _Autonomy(AutonomyController):
-        def action_verdict(self, action: dict[str, Any], confidence: float | None = None) -> Any:
-            return verdict if verdict is not None else super().action_verdict(action, confidence=confidence)
+        def action_verdict(self, action: dict[str, Any], confidence: float | None = None, *, origin: Any) -> Any:
+            return (
+                verdict if verdict is not None else super().action_verdict(action, confidence=confidence, origin=origin)
+            )
 
     state = RuntimeState()
     state.data["mode"] = "active"
@@ -222,7 +228,11 @@ def _run(
             build_decision_engine(),
             executor,
             llm_worker=_Worker(source, script),
-            autonomy_controller=_Autonomy(initial_level=getattr(AutonomyLevel, level)),
+            autonomy_controller=_Autonomy(
+                initial_level=getattr(AutonomyLevel, level),
+                tool_resolver=UNBOUND_TOOL_RESOLVER,
+                voice_max_actions_per_minute=6,
+            ),
             max_steps=steps,
             target_hz=1e6,
             idle_sleep_s=0.0,

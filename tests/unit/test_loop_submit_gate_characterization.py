@@ -30,6 +30,10 @@ built context a fresh input is marked processed and never sent.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import logging
 import threading
 import time
@@ -65,7 +69,13 @@ class _Worker:
 
         self._owed = False
         return LLMProposal(
-            request_id="p-7a", action={}, reasoning="", strategy_used="llm", confidence=0.9, mode_goal_achieved=True
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
+            request_id="p-7a",
+            action={},
+            reasoning="",
+            strategy_used="llm",
+            confidence=0.9,
+            mode_goal_achieved=True,
         )
 
     def submit_context(self, **kw: Any) -> bool:
@@ -289,7 +299,9 @@ def _run(
         build_decision_engine(),
         build_executor(registry, pain_bus=None, policy=TEST_POLICY),
         llm_worker=obs.worker,
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         max_steps=steps,
         target_hz=1e6,
         idle_sleep_s=0.0,

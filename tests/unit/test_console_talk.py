@@ -14,6 +14,9 @@ you observe and one you use. These pin the contract without needing an LLM:
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+from maxim.utils.input_source import InputSource
+
 import threading
 
 import pytest
@@ -141,11 +144,13 @@ class TestTalkPermissions:
         conversational = set(TALK_CONVERSATIONAL_TOOLS)
         mutating = {t for t in registry_tools if t not in conversational}
         return AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(allowed_tools=set(conversational)),
             safety_constraints=SafetyConstraints(
                 forbidden_tools=frozenset(mutating | set(SafetyConstraints().forbidden_tools))
             ),
+            voice_max_actions_per_minute=6,
         )
 
     @pytest.mark.parametrize(
@@ -164,7 +169,7 @@ class TestTalkPermissions:
     )
     def test_mutating_tools_are_refused_at_autonomous(self, tool):
         ctrl = self._controller({"respond", "bash", "write_file", "edit_file", "git_commit", "search_code", "git_diff"})
-        allowed, reason = ctrl.can_execute_action({"tool_name": tool})
+        allowed, reason = ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is False, f"{tool} must not be reachable from a talk turn"
         assert reason
 
@@ -176,11 +181,13 @@ class TestTalkPermissions:
         from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
         ctrl = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,
             safety_constraints=SafetyConstraints(forbidden_tools=frozenset({tool})),
+            voice_max_actions_per_minute=6,
         )
         assert tool in AutonomyController.ALWAYS_ALLOWED_TOOLS
-        allowed, reason = ctrl.can_execute_action({"tool_name": tool})
+        allowed, reason = ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is False
         assert "forbidden" in (reason or "")
 
@@ -188,14 +195,14 @@ class TestTalkPermissions:
     def test_conversational_tools_still_allowed(self, tool):
         # The fix must not break talk's own reply path.
         ctrl = self._controller({"respond", "speak", "read_file", "bash"})
-        allowed, _ = ctrl.can_execute_action({"tool_name": tool})
+        allowed, _ = ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is True
 
     def test_restriction_is_derived_not_enumerated(self):
         # A newly-registered tool is denied by construction, not by someone
         # remembering to add it to a list.
         ctrl = self._controller({"respond", "some_brand_new_tool"})
-        assert ctrl.can_execute_action({"tool_name": "some_brand_new_tool"})[0] is False
+        assert ctrl.can_execute_action({"tool_name": "some_brand_new_tool"}, origin=InputSource.OPERATOR)[0] is False
 
 
 class TestTalkLifecycle:
