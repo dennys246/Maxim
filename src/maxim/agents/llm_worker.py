@@ -22,6 +22,7 @@ from maxim.agents.autonomy import AutonomyLevel
 from maxim.models.language.token_counter import CharEstimateCounter
 from maxim.utils.cancellation import register_stop_event
 from maxim.utils.cloud_redaction import RedactionResult, record_dispatches
+from maxim.utils.input_source import InputSource
 from maxim.utils.optional_deps import OptionalDependencyError
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1094,6 +1095,7 @@ class LLMWorker:
         deliberation_available: bool,
         deferred_inputs: list[str],
         inbound_feed: Any = None,
+        origin: InputSource = InputSource.UNKNOWN,
     ) -> bool:
         """
         Submit context for LLM processing (non-blocking).
@@ -1116,6 +1118,7 @@ class LLMWorker:
             use_tool_prompting: Whether to use full tool-aware prompts
             triggering_input: The user input that triggered this request
             triggering_input_source: Where it came from ("CLI", "voice"; "" unknown): a voice input is labelled (#1519)
+            origin: The least-trusted human input the request renders as an instruction (#1729); UNKNOWN unsaid
             conversation_history_text: Formatted conversation history for context
         """
         from maxim.utils.http import current_context
@@ -1152,6 +1155,7 @@ class LLMWorker:
             deferred_inputs=list(deferred_inputs),
             inbound_feed=inbound_feed,
             identity=current_context(),  # #1227: the loop thread's bound identity, re-entered by the pool job
+            origin=origin,  # #1729: the loop's least-trusted rendered instruction; UNKNOWN when unsaid
         )
 
         if self._pool is not None:
@@ -1275,6 +1279,7 @@ class LLMWorker:
                     latency_ms=(time.time() - start_time) * 1000,
                     error="shutdown",
                     triggering_input=request.triggering_input,
+                    origin=request.origin,  # copied, never recomputed (#1729)
                     original_request=request,
                 )
 
@@ -1301,6 +1306,7 @@ class LLMWorker:
                     citations=[],
                     latency_ms=(time.time() - start_time) * 1000,
                     triggering_input=request.triggering_input,
+                    origin=request.origin,  # copied, never recomputed (#1729)
                     original_request=request,
                 )
 
@@ -1317,6 +1323,7 @@ class LLMWorker:
                     latency_ms=(time.time() - start_time) * 1000,
                     error="shutdown",
                     triggering_input=request.triggering_input,
+                    origin=request.origin,  # copied, never recomputed (#1729)
                     original_request=request,
                 )
 
@@ -1351,6 +1358,7 @@ class LLMWorker:
                         citations=[],
                         latency_ms=latency_ms,
                         triggering_input=request.triggering_input,
+                        origin=request.origin,  # copied, never recomputed (#1729)
                         original_request=request,
                     )
 
@@ -1365,6 +1373,7 @@ class LLMWorker:
                     latency_ms=latency_ms,
                     error="Invalid LLM response",
                     triggering_input=request.triggering_input,
+                    origin=request.origin,  # copied, never recomputed (#1729)
                     original_request=request,
                 )
 
@@ -1398,6 +1407,7 @@ class LLMWorker:
                 next_actions=next_actions,
                 parallel_actions=parallel_actions,
                 triggering_input=request.triggering_input,
+                origin=request.origin,  # copied, never recomputed (#1729)
                 original_request=request,
                 plan_text=plan_text,
                 requires_approval=requires_approval,
@@ -1427,6 +1437,7 @@ class LLMWorker:
                 latency_ms=latency_ms,
                 error=str(e),
                 triggering_input=request.triggering_input,
+                origin=request.origin,  # copied, never recomputed (#1729)
                 # D13: an exception-path failure is a lost planning turn too.
                 original_request=request,
             )

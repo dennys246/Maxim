@@ -199,6 +199,7 @@ class MinecraftAut:
     persistence_dir: str
     agent_id: str  # #1227: the loop seam's identity= reads it
     bio: BioStack  # #1858: run_loop_stack(bio=...) names the stack the loop's components come from
+    executor: Any  # #1729: the voice ceiling's resolver reads its registry (None in unit tests: every tool gated)
     # #1858 R4: the world components the last run's loop lacked (``run_loop_stack`` writes them to the run state before
     # the loop starts; ``run_minecraft_aut`` copies them here). None: unknown (no run, or it died before the write).
     loop_components_absent: list[str] | None = None
@@ -347,7 +348,7 @@ class MinecraftSyncPump:
                 logger.warning("minecraft sync pump (%s): tick raised", self._aut.agent_id, exc_info=True)
 
 
-def _harness_autonomy_controller() -> Any:
+def _harness_autonomy_controller(registry: Any) -> Any:
     """The harness's permission posture: a fresh AUTONOMOUS controller (one per run).
 
     AUTONOMOUS, as the orchestrator hands its sim AUTs (orchestrator.py `aut_autonomy`):
@@ -361,10 +362,19 @@ def _harness_autonomy_controller() -> Any:
     call record makes visible; follow-up in the simulation brief).
     Guard: tests/unit/test_substrate_primary_wake.py
     ::test_substrate_proposal_is_executed_on_the_harness_loop (RED on the pre-fix runner).
+
+    ``registry`` is the AUT executor's (``aut.executor.registry``): the voice ceiling reads it (#1729). With no
+    executor there is no registry, and ``UNBOUND_TOOL_RESOLVER`` gates every tool (fail-closed), as at the other sites.
     """
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
 
-    return AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        tool_resolver=UNBOUND_TOOL_RESOLVER if registry is None else ToolResolver(registry),
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
 
 
 def _run_minecraft_loop(
@@ -480,7 +490,7 @@ def run_minecraft_aut(
             state,
             build_memory(),
             build_decision_engine(),
-            autonomy_controller=_harness_autonomy_controller(),
+            autonomy_controller=_harness_autonomy_controller(getattr(aut.executor, "registry", None)),
             max_steps=max_steps,
             stop_event=stop_event or threading.Event(),
             target_hz=target_hz,

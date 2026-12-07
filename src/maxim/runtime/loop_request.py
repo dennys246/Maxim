@@ -68,7 +68,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from maxim.agents.bus import StreamEvent
+from maxim.agents.bus import StreamEvent, context_origin
 from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import take_replan_inputs
 from maxim.runtime.loop_external import planning_submit_shared_kwargs, submit_tick_context
@@ -77,6 +77,7 @@ from maxim.runtime.loop_perception import is_tool_followup
 from maxim.runtime.loop_planning import annotate_tool_variance
 from maxim.runtime.loop_state import operational_mode
 from maxim.runtime.loop_submit import prepare_submission
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
 
@@ -189,7 +190,7 @@ def submit_tick(
             internet_access = state.data.get("internet_access", False)
             internet_policy_summary = state.data.get("internet_policy_summary", "")
 
-            _keep_newest_cli_input(context, processed_cli_inputs, new_cli_input)
+            _keep_newest_cli_input(context, processed_cli_inputs, new_cli_input, _stored_origin(state, new_cli_input))
 
             available_tools, _wire3_embodiment, _wire3_degraded = _surface_tools(
                 mode_info=mode_info,
@@ -318,17 +319,38 @@ def log_submit_blocked(*, llm_worker: Any, ctrl: Any, cli_input: Any, sim: Any) 
         sim.log("PIPELINE", f"LLM gate BLOCKED: ctrl.pending_proposal={_pp_tool}, new cli_input={str(cli_input)[:40]}")
 
 
-def _keep_newest_cli_input(context: Any, processed_cli_inputs: Any, new_cli_input: str | None) -> None:
+def _stored_origin(state: Any, text: Any) -> InputSource:
+    """The origin ``store_user_input`` recorded for ``text`` when it is the stored input, else UNKNOWN (#1729)."""
+    data = state.data
+    if text and str(data.get("pending_user_input", "")).strip() == str(text).strip():
+        return as_input_source(data.get("pending_user_input_origin"))
+    return InputSource.UNKNOWN
+
+
+def _keep_newest_cli_input(
+    context: Any, processed_cli_inputs: Any, new_cli_input: str | None, new_origin: InputSource = InputSource.UNKNOWN
+) -> None:
     """Narrow the context's CLI inputs to the newest unprocessed one (moved verbatim from ``submit_tick``, #1743)."""
     # Filter CLI inputs to only include new ones (not already processed)
     # This prevents the LLM from seeing the same input multiple times
     if context.cli_inputs:
-        new_inputs = [inp for inp in context.cli_inputs if inp not in processed_cli_inputs or inp == new_cli_input]
+        # Each input keeps its origin through the narrowing (#1729: the request's origin counts what it renders)
+        pairs = list(zip(context.cli_inputs, _cli_origins(context)))
+        new_pairs = [(inp, o) for inp, o in pairs if inp not in processed_cli_inputs or inp == new_cli_input]
         # Only keep the most recent new input
         if new_cli_input:
-            context.cli_inputs = [new_cli_input]
+            kept = [p for p in pairs if p[0] == new_cli_input][-1:] or [(new_cli_input, new_origin)]
         else:
-            context.cli_inputs = new_inputs[-1:] if new_inputs else []
+            kept = new_pairs[-1:] if new_pairs else []
+        context.cli_inputs = [inp for inp, _o in kept]
+        if hasattr(context, "cli_input_origins"):
+            context.cli_input_origins = [o for _inp, o in kept]
+
+
+def _cli_origins(context: Any) -> list[InputSource]:
+    """The context's CLI-input origins aligned to its inputs (UNKNOWN where none was recorded, #1729)."""
+    known = list(getattr(context, "cli_input_origins", None) or [])
+    return [known[i] if i < len(known) else InputSource.UNKNOWN for i in range(len(context.cli_inputs or []))]
 
 
 def _tick_mode_info(
@@ -627,6 +649,7 @@ def _submit_request(
         is_sleeping=is_sleeping,
         protocol_context=_protocol_context,
     )
+    _carried_inputs = _deferred_inputs or take_replan_inputs(ctrl, memory, _planning_liveness_on)
     submitted = submit_tick_context(
         llm_worker,
         context=context,
@@ -634,6 +657,7 @@ def _submit_request(
         autonomy_level=autonomy_controller.current_level,
         _failed_tools=_failed_tools,
         **_triggering(new_cli_input, followup_original_query, pending_modification, state),
+        origin=request_origin(context, state, new_cli_input, pending_modification, _carried_inputs),
         pending_modification=pending_modification,
         prefetch_context_text=prefetch_context_text,
         skip_exploration=skip_exploration,
@@ -641,7 +665,7 @@ def _submit_request(
         # which it does only on a turn whose PFC gate passed; a gate-rejected turn's not-ready answer had nothing.
         deliberation_available=_pfc_gate_passed and bio_enrichment_pipeline is not None,
         processed_cli_inputs=processed_cli_inputs,
-        _deferred_inputs=_deferred_inputs or take_replan_inputs(ctrl, memory, _planning_liveness_on),
+        _deferred_inputs=_carried_inputs,
         inbound_feed=inbound_inbox,
     )
     ctrl.last_llm_submit_time = now
@@ -750,6 +774,7 @@ def _deliberate(
                     deliberation_available=True,
                     deferred_inputs=[],
                     inbound_feed=inbound_inbox.continuation() if inbound_inbox is not None else None,
+                    origin=_first.origin,  # cycle 1's request's, carried (#1729): a continuation is the same turn
                 )
 
                 def _submit_fn(_ctx: Any, _kw: dict = _submit_kwargs) -> bool:
@@ -840,6 +865,28 @@ def _triggering(new_cli_input: Any, followup_original_query: str, pending_modifi
     stored = new_cli_input and str(data.get("pending_user_input", "")).strip() == str(new_cli_input).strip()
     source = str(data.get("pending_user_input_source", "")) if stored else ""
     return {"triggering_input": text, "triggering_input_source": source}
+
+
+def request_origin(
+    context: Any, state: Any, new_cli_input: Any, pending_modification: Any, deferred_inputs: list[str]
+) -> InputSource:
+    """Where a §6 request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it
+    renders as an instruction. The triggering input (the origin ``store_user_input`` recorded for that same text;
+    UNKNOWN when the text is not the stored input), a requested change (who asked for it), every input held in
+    ``DEFERRED_INPUT_SLOT`` (each carries its source since #1185), every ``=== New Instructions ===`` deferred input
+    (no source until PR 2 carries one: UNKNOWN), and everything the context renders (``StructuredContext.
+    instruction_origins``: its inputs, a folded follow-up's parent, speech, the percept, comms). Nothing human
+    rendered is SELF."""
+    data = state.data
+    origins: list[Any] = []
+    if new_cli_input:
+        origins.append(_stored_origin(state, new_cli_input))
+    if pending_modification:
+        origins.append(pending_modification.get("origin", InputSource.UNKNOWN))
+    for held in data.get("pending_deferred_input") or ():  # DEFERRED_INPUT_SLOT
+        origins.append(held.get("source") if isinstance(held, dict) else InputSource.UNKNOWN)
+    origins += [InputSource.UNKNOWN] * len(deferred_inputs or ())
+    return context_origin(context, *origins)
 
 
 def _thaw(value: Any) -> Any:
