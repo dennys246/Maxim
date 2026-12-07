@@ -83,7 +83,9 @@ other key, or a mistyped value, stops the run with an error naming the entry; no
   entry (below) and Maxim tells the two apart.
 - `hardware_id:` is the robot's identity pin (16 lowercase hex characters, from its daemon's
   `/api/daemon/status`). `maxim device add <name> <host>` reads it over REST at that address and writes the
-  entry for you; after an audio-board swap, `maxim device repin <name>` saves the new one once you confirm it.
+  entry for you; after an audio-board swap, `maxim device repin <name>` saves the new one once you confirm it. `add` saves the
+  verified IP as `host:`; if DHCP later moves the robot, `maxim device repin <name> <new-ip>` points the entry there
+  (it reads and shows the id at the new address first).
   A pinned entry connects **only** to the robot it pins:
   - The daemon must report that `hardware_id` and the hardware backend (not a simulator), both over REST and on
     the SDK session that carries the motion commands. A different robot, a simulator, or two daemons answering

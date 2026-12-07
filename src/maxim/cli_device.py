@@ -13,9 +13,12 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from maxim.exceptions import DeviceConnectRefused, RobotsConfigError
+
+if TYPE_CHECKING:
+    from maxim.hardware.devices_types import RepinContext
 
 DEVICE_USAGE = """usage: maxim device list [--json]
        maxim device show <name> [--json]
@@ -148,19 +151,27 @@ def run_connect_subcommand(argv: Sequence[str]) -> int:
 def _add(name: str, host: str, *, unpinned: bool) -> int:
     from maxim import devices
 
+    before = devices.bare_run_entry()
     entry = devices.add(name, host, unpinned=unpinned)
     pin = f"pinned to hardware_id {entry.pin}" if entry.pin.is_pinned else "UNPINNED (no identity check)"
     print(f"Added {entry.name}: host {entry.host}, {pin}.")
     print(f"Make it the primary robot with `maxim connect {entry.name}`, or use --device {entry.name}.")
+    after = devices.bare_run_entry()
+    if after != before:  # a new entry, or the first pin, changes what a run with no robot named does (review W-F1)
+        picks, refused = after
+        was = "was refused" if before[1] else f"used {before[0] or 'no robot (headless)'}"
+        now = f"is refused ({refused})" if refused is not None else f"picks {picks or 'no robot (headless)'}"
+        print(f"Note: a run with no robot named {was}; it now {now}. Name one with --device, or `maxim connect`.")
     return 0
 
 
-def _ask_repin(context: Any) -> bool:
+def _ask_repin(context: RepinContext) -> bool:
     for line in context.lines():
         print(line)
     try:
         answer = input(f"Save hardware_id {context.new} for {context.name}? [y/N] ")
     except EOFError:
+        print()  # end the prompt line, so the refusal starts on its own
         return False
     return answer.strip().lower() in ("y", "yes")
 
@@ -172,7 +183,7 @@ def _repin(name: str, host: str | None, *, yes: bool) -> int:
     if not yes and not sys.stdin.isatty():
         raise DeviceRepinDeclined(f"maxim device repin {name} needs a terminal to confirm, or --yes")
 
-    def confirm(context: Any) -> bool:
+    def confirm(context: RepinContext) -> bool:
         if yes:
             for line in context.lines():
                 print(line)

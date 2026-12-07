@@ -171,42 +171,64 @@ def pinned_refusal(
 
 
 def read_identity(
-    dial: reachy_probe.DialTarget, *, local_link: bool, label: str, timeout: float, allow_unreported: bool = False
+    dial: reachy_probe.DialTarget,
+    *,
+    local_link: bool,
+    robot_id: str,
+    timeout: float,
+    allow_unreported: bool = False,
+    media_backend: str = "default",
 ) -> reachy_probe.ProbeOutcome:
     """The daemon at ``dial`` as an identity to SAVE (``maxim device add``/``repin``, #1806 PR 2-ii, §4.2).
 
     Read only over REST at the literal being written (``probe_daemon``: resolved once to IPv4, the status read
-    direct, never through a proxy); the mDNS TXT ``unit_id`` is never used. The connect's own refusals, in its
-    order: the transport (:func:`transport_error`), the hardware backend (``probe.simulation_reason``:
-    :class:`DeviceIdentityMismatch`), a ``hardware_id`` (absent: :class:`DeviceIdentityUnreported`, unless
-    ``allow_unreported``; not 16 lowercase hex: :class:`DeviceIdentityMismatch`), the dial hygiene and the control
-    proxy (:class:`DeviceConfigRefused`). So nothing is saved that a pinned connect to it would refuse.
+    direct, never through a proxy); the mDNS TXT ``unit_id`` is never used. Nothing is saved that a pinned connect to
+    it would refuse: the reported id is judged as the prospective pin by the connect's own :func:`pinned_refusal`
+    (transport, identity, dial hygiene), then :func:`proxy_refusal`, and for a ``localhost_only`` entry
+    :func:`onboard_media` with its ``media_backend``. Ahead of that, two causes get a message and fix that suit a
+    command that READS an id (the connect's assume a pin already exists): a simulator
+    (:class:`DeviceIdentityMismatch`) and no ``hardware_id`` (:class:`DeviceIdentityUnreported`, unless
+    ``allow_unreported``, ``add --unpinned``: then only the transport, the backend, the dial hygiene and the proxy
+    are checked, since there is no pin to judge). An id that is not 16 lowercase hex is a mismatch.
     """
     outcome = reachy_probe.probe_daemon(
         dial.target, deadline_s=min(timeout, 5.0), explicit_host=dial.explicit_host and not local_link
     )
+    label = f"robot {robot_id!r}"
     refused: DeviceConnectRefused | None = transport_error(outcome, label=label)
     if refused is None:
         simulated = reachy_probe.simulation_reason(outcome)
         if simulated is not None:
             refused = DeviceIdentityMismatch(f"{label}: {simulated}; only a hardware daemon's id is saved")
-    if refused is None and outcome.hardware_id is None and not allow_unreported:
-        refused = DeviceIdentityUnreported(
-            f"{label}: the daemon at {outcome.address}:{outcome.port} reports no hardware_id, so there is no identity "
-            "to save"
-        )
-    if refused is None and outcome.hardware_id is not None:
+            refused.fix_hint = "Point it at the robot's own daemon (not a simulator), then run the command again."
+    if refused is None and outcome.hardware_id is None:
+        if not allow_unreported:
+            refused = DeviceIdentityUnreported(
+                f"{label}: the daemon at {outcome.address}:{outcome.port} reports no hardware_id, so there is no "
+                "identity to save"
+            )
+            refused.fix_hint = (
+                "The id is null off Linux and on older daemons: update the robot's daemon, or add the robot without "
+                "an identity check (`maxim device add <name> <host> --unpinned`)."
+            )
+        else:
+            hygiene = dial_address_refusal(outcome.address, local_link=local_link)
+            refused = DeviceConfigRefused(f"{label}: {hygiene}") if hygiene is not None else None
+    elif refused is None:
         try:
-            DevicePin(outcome.hardware_id)
+            pin = DevicePin(outcome.hardware_id)
         except ValueError:
             refused = DeviceIdentityMismatch(
                 f"{label}: the daemon reports hardware_id {outcome.hardware_id!r}, which is not 16 lowercase hex "
                 "characters; nothing is saved"
             )
-    if refused is None:
-        hygiene = dial_address_refusal(outcome.address, local_link=local_link)
-        if hygiene is not None:
-            refused = DeviceConfigRefused(f"{label}: {hygiene}")
+            refused.fix_hint = (
+                "Check that this address reaches a Reachy Mini daemon; its hardware_id is 16 lowercase hex characters."
+            )
+        else:
+            refused = pinned_refusal(outcome, pin, local_link=local_link, robot_id=robot_id)
+            if refused is None and local_link:
+                refused = onboard_media(pin, media_backend)[1]
     if refused is None:
         refused = proxy_refusal(str(outcome.address))
     if refused is not None:
@@ -224,7 +246,8 @@ def first_candidate(*, host: object, hostname: object, local_link: bool, robot_i
     dial = reachy_probe.dial_target(host=host, hostname=hostname, daemon_name=None, pinned=True)
     if dial is None:
         raise DeviceConfigRefused(
-            f"pinned robot {robot_id!r} has no address: add host: <robot-ip> (or hostname:) to its robots.yaml entry. "
+            f"pinned robot {robot_id!r} has no address: add host: <robot-ip> (or hostname:) to its robots.yaml entry, "
+            f"or `maxim device repin {robot_id} <robot-ip>`. "
             "A pinned entry is never looked for at a <name>.local derived from its daemon name."
         )
     return dial
@@ -358,6 +381,8 @@ __all__ = [
     "pinned_refusal",
     "probe_candidates",
     "proxy_refusal",
+    "read_identity",
     "same_daemon",
     "session_outcome",
+    "transport_error",
 ]

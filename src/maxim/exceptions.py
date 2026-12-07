@@ -341,8 +341,8 @@ class DeviceUnpinned(DeviceSelectionRefused):
     legacy resolution that does not land on a pinned entry."""
 
     fix_hint = (
-        "Add --unpinned to run this robot without an identity check, or pin its entry with hardware_id: <the "
-        "daemon's hardware_id from GET /api/daemon/status>, or name a pinned entry with --device <name>."
+        "Add --unpinned to run this robot without an identity check, or pin its entry (`maxim device repin <name> "
+        "<robot-ip>`; a tunnel entry's hardware_id is set by hand), or name a pinned entry with --device <name>."
     )
 
 
@@ -356,11 +356,15 @@ class DeviceNameClaimed(DeviceSelectionRefused):
 
 
 class DeviceAddressless(DeviceSelectionRefused):
-    """An unpinned Reachy entry chosen by a non-legacy surface has no address (no ``host:``, ``hostname:`` or
-    ``config.robot_name``): it would be dialled at a guessed ``<name>.local`` that could be another robot.
-    ``--unpinned`` does not lift it."""
+    """A Reachy entry has nowhere to be looked for: an unpinned entry chosen by a non-legacy surface with no
+    ``host:``, ``hostname:`` or ``config.robot_name`` (it would be dialled at a guessed ``<name>.local`` that could be
+    another robot; ``--unpinned`` does not lift it), or an entry ``maxim device repin`` would pin that has no
+    ``host:``/``hostname:``, the only places a pinned robot is looked for (PR 2-ii)."""
 
-    fix_hint = "Add host: <robot-ip> (or hostname:, or config.robot_name) to the entry in robots.yaml."
+    fix_hint = (
+        "Give the entry an address: `maxim device repin <name> <robot-ip>` reads its hardware_id there and saves both, "
+        "or add host: <robot-ip> to it in robots.yaml (an unpinned entry may use hostname: or config.robot_name)."
+    )
 
 
 class DeviceIdentityError(DeviceConnectRefused):
@@ -369,7 +373,8 @@ class DeviceIdentityError(DeviceConnectRefused):
 
     fix_hint = (
         "Check your network or DHCP first: another robot (or a simulator) may now answer at this address. Only if "
-        "this robot's audio board was replaced is the pin itself stale."
+        "this robot's audio board was replaced is the pin itself stale: then `maxim device repin <name>` saves the "
+        "new one after showing it."
     )
 
 
@@ -738,7 +743,9 @@ class RobotsConfigError(ConfigurationError):
     Raised by ``hardware/config.py``: a YAML parse error or a duplicate key, a top level or entry that is not a
     mapping, ``config: null``, a data home that cannot be resolved, or a relative ``MAXIM_DATA_HOME`` (PR 0); an
     unknown root or entry key, a mistyped value, more than one primary, a malformed or newer ``_format_version``, or
-    a LOCAL media backend on a networked Reachy entry (PR 1a). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
+    a LOCAL media backend on a networked Reachy entry (PR 1a). Its subclasses are the write verbs' refusals, which leave
+    the file unchanged: :class:`DeviceNameRefused` (PR 2-i), :class:`DevicePinTaken` and :class:`DeviceRepinDeclined`
+    (PR 2-ii). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
     fails instead of running headless or connecting with defaults. ``maxim doctor`` reports it as a warning.
     """
 
@@ -760,15 +767,19 @@ class DevicePinTaken(RobotsConfigError):
 
     fix_hint = (
         "Check your network or DHCP first: the address may now reach the robot the other entry names. If it is that "
-        "robot, use that entry (`maxim device list`), or `maxim device forget` it before re-adding."
+        "robot, use that entry (`maxim device list`), or remove it (`maxim device forget <other>`) first."
     )
 
 
 class DeviceRepinDeclined(RobotsConfigError):
-    """``maxim device repin`` was not confirmed: the operator (or ``confirm=``) declined, there was no TTY and no
-    ``--yes``, or the daemon reported another id than ``expected_new=`` (#1806 PR 2-ii, §3b). Nothing is written."""
+    """``maxim device repin`` was not confirmed: the operator (or the ``confirm=`` callback) declined, or the CLI had
+    no terminal to ask at and no ``--yes`` (#1806 PR 2-ii, §3b). Nothing is written. An id other than
+    ``expected_new=`` is a :class:`DeviceIdentityMismatch` instead."""
 
-    fix_hint = "Confirm at a terminal, or pass --yes once you have checked the identity it shows."
+    fix_hint = (
+        "Run it again and confirm after checking the identity it shows (at a terminal, or with --yes; in Python, a "
+        "confirm= callback that returns True)."
+    )
 
 
 class CampaignUnloadable(MaximError, ValueError):

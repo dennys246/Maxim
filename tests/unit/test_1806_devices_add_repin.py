@@ -168,6 +168,17 @@ def test_add_an_unreported_id_needs_unpinned(data_home, probes) -> None:
     assert not entry.pin.is_pinned
 
 
+@pytest.mark.parametrize("address", ["127.0.0.1", "169.254.1.1"])
+def test_add_unpinned_still_applies_the_dial_hygiene(data_home, probes, address) -> None:
+    """Review delta SF3: the null-id path has no pin for pinned_refusal, so it checks the address itself."""
+    _, answers = probes
+    answers["robot.lan"] = _outcome("robot.lan", address, hardware_id=None)
+    before = (data_home / "robots.yaml").read_text()
+    with pytest.raises(DeviceConfigRefused):
+        devices.add("lite", "robot.lan", unpinned=True)
+    assert (data_home / "robots.yaml").read_text() == before
+
+
 def test_add_unpinned_still_pins_a_reported_id(data_home, probes) -> None:
     _, answers = probes
     answers["192.0.2.20"] = _outcome("192.0.2.20")
@@ -292,9 +303,106 @@ def test_a_declined_repin_writes_nothing(data_home, probes) -> None:
 def test_repin_refuses_an_unexpected_id_without_asking(data_home, probes) -> None:
     _, answers = probes
     answers[HOST] = _outcome(HOST)
-    with pytest.raises(DeviceRepinDeclined, match="expected"):
+    with pytest.raises(DeviceIdentityMismatch, match="expected") as raised:
         devices.repin("rosie", confirm=_never, expected_new="1111111111111111")
+    assert raised.value.fix_hint.startswith("Check your network or DHCP first")
     assert devices.repin("rosie", confirm=_yes, expected_new=NEW).pin == DevicePin(NEW)
+
+
+def test_expected_new_is_checked_even_when_the_id_is_unchanged(data_home, probes) -> None:
+    """Review A-F4: the same-id no-op used to return before expected_new was checked."""
+    _, answers = probes
+    answers[HOST] = _outcome(HOST, hardware_id=PIN)
+    with pytest.raises(DeviceIdentityMismatch):
+        devices.repin("rosie", confirm=_never, expected_new=NEW)
+
+
+def test_repin_of_a_robot_name_only_entry_needs_a_host(data_home, probes) -> None:
+    """Reviews A-F1/W-F2: an entry known only by config.robot_name was read at <name>.local and pinned with no
+    host:, so its next pinned connect refused it. Now repin reads where a pinned entry is looked for."""
+    calls, answers = probes
+    text = (data_home / "robots.yaml").read_text()
+    (data_home / "robots.yaml").write_text(text + "  named:\n    type: reachy_mini\n    config: {robot_name: named}\n")
+    with pytest.raises(DeviceAddressless, match="repin named <host>"):
+        devices.repin("named", confirm=_never)
+    assert calls == []
+    answers["192.0.2.40"] = _outcome("192.0.2.40")
+    entry = devices.repin("named", "192.0.2.40", confirm=_yes)
+    assert entry.pin == DevicePin(NEW) and entry.host == "192.0.2.40"
+    assert devices.resolve("named").verified  # the saved entry passes the pinned connect's own check
+
+
+def test_repin_a_localhost_only_entry_applies_the_onboard_media_rule(data_home, probes, monkeypatch) -> None:
+    """Review A-F2: LOCAL media on an unproven localhost_only entry is refused at connect, so repin must not save it."""
+    _, answers = probes
+    text = (data_home / "robots.yaml").read_text()
+    (data_home / "robots.yaml").write_text(
+        text + "  cam:\n    type: reachy_mini\n    config: {connection_mode: localhost_only, media_backend: local}\n"
+    )
+    answers["127.0.0.1"] = _outcome("127.0.0.1")
+    monkeypatch.setattr(identity, "onboard_proven", lambda _pin: False)
+    with pytest.raises(DeviceConfigRefused, match="THIS host's camera"):
+        devices.repin("cam", confirm=_never)
+    assert "hardware_id" not in _robots(data_home)["cam"]
+
+
+def test_add_and_repin_end_on_the_connects_own_refusal(data_home, probes, monkeypatch) -> None:
+    """Parity (reviews A-F3/W-F9): a refusal pinned_refusal gains later reaches add and repin with no edit here."""
+    _, answers = probes
+    answers["192.0.2.20"] = _outcome("192.0.2.20")
+    answers[HOST] = _outcome(HOST)
+    monkeypatch.setattr(identity, "pinned_refusal", lambda *a, **kw: DeviceConfigRefused("a future refusal"))
+    with pytest.raises(DeviceConfigRefused, match="a future refusal"):
+        devices.add("newbie", "192.0.2.20")
+    with pytest.raises(DeviceConfigRefused, match="a future refusal"):
+        devices.repin("rosie", confirm=_never)
+
+
+def test_add_refusals_carry_hints_for_a_command_that_reads_an_id(data_home, probes) -> None:
+    _, answers = probes
+    answers["192.0.2.20"] = _outcome("192.0.2.20", hardware_id=None)
+    answers["192.0.2.21"] = _outcome("192.0.2.21", simulation_enabled=True)
+    with pytest.raises(DeviceIdentityUnreported) as unreported:
+        devices.add("lite", "192.0.2.20")
+    assert "--unpinned" in unreported.value.fix_hint
+    with pytest.raises(DeviceIdentityMismatch) as simulated:
+        devices.add("sim2", "192.0.2.21")
+    assert "simulator" in simulated.value.fix_hint and "audio board" not in simulated.value.fix_hint
+    assert "audio board" in DeviceIdentityMismatch.fix_hint  # the class hint, for a connect, is unchanged
+
+
+def test_last_seen_shows_only_a_real_timestamp(data_home) -> None:
+    import json
+
+    device_state.record_last_good(DevicePin(PIN), "192.0.2.99")
+    assert device_state.last_seen(DevicePin(PIN))
+    path = device_state.device_state_path()
+    data = json.loads(path.read_text())
+    data["identities"][PIN]["last_seen"] = "\x1b]8;;evil\x07click"
+    path.write_text(json.dumps(data))
+    assert device_state.last_seen(DevicePin(PIN)) is None
+    assert device_state.last_seen(DevicePin(NEW)) is None
+
+
+def test_cli_add_says_when_a_bare_run_changes(data_home, probes, capsys) -> None:
+    """Review W-F1: one pinned entry with no primary is what a bare run uses; a second entry changes that."""
+    _, answers = probes
+    (data_home / "robots.yaml").write_text(
+        f'robots:\n  rosie:\n    type: reachy_mini\n    hardware_id: "{PIN}"\n    config: {{host: {HOST}}}\n'
+    )
+    answers["192.0.2.20"] = _outcome("192.0.2.20")
+    assert run_device_subcommand(["add", "carl", "192.0.2.20"]) == 0
+    out = capsys.readouterr().out
+    assert "Note: a run with no robot named used rosie" in out
+
+
+def test_doctor_names_the_entry_in_its_repin_hint(data_home) -> None:
+    """Review delta SF1: the fix text takes the entry name, not doctor's ``robot:<id>`` row label."""
+    from maxim.doctor.checks import _no_address_row
+
+    for pinned in (True, False):
+        row = _no_address_row("robot:rosie", entry="rosie", pinned=pinned)
+        assert "`maxim device repin rosie <robot-ip>`" in row.fix and "robot:rosie <" not in row.fix
 
 
 def test_repin_to_the_same_id_changes_nothing(data_home, probes) -> None:
@@ -368,6 +476,65 @@ def test_repin_refuses_an_entry_changed_while_it_asked(data_home, probes) -> Non
     assert _robots(data_home)["rosie"]["hardware_id"] == PIN
 
 
+def test_repin_rechecks_the_pin_under_the_lock(data_home, probes) -> None:
+    """Review E-2: an entry pinning the new id written while repin asked is still refused."""
+    _, answers = probes
+    answers[HOST] = _outcome(HOST)
+
+    def add_meanwhile(_context: RepinContext) -> bool:
+        text = (data_home / "robots.yaml").read_text()
+        (data_home / "robots.yaml").write_text(text + f'  racer:\n    type: reachy_mini\n    hardware_id: "{NEW}"\n')
+        return True
+
+    with pytest.raises(DevicePinTaken, match="racer"):
+        devices.repin("rosie", confirm=add_meanwhile)
+    assert _robots(data_home)["rosie"]["hardware_id"] == PIN
+
+
+def test_repin_to_the_same_id_at_a_new_host_moves_it(data_home, probes) -> None:
+    """Review E-3: the entry's own pin never counts as 'another entry pins it'."""
+    _, answers = probes
+    answers["192.0.2.31"] = _outcome("192.0.2.31", hardware_id=PIN)
+    entry = devices.repin("rosie", "192.0.2.31", confirm=_yes)
+    assert entry.pin == DevicePin(PIN) and entry.host == "192.0.2.31"
+
+
+def test_repin_to_the_same_id_at_the_same_host_changes_nothing(data_home, probes) -> None:
+    _, answers = probes
+    answers[HOST] = _outcome(HOST, hardware_id=PIN)
+    before = (data_home / "robots.yaml").read_text()
+    assert devices.repin("rosie", HOST, confirm=_never).host == HOST
+    assert (data_home / "robots.yaml").read_text() == before
+
+
+def test_repin_is_refused_offline_before_any_probe(data_home, probes, monkeypatch) -> None:
+    from maxim import _offline
+
+    calls, _ = probes
+    monkeypatch.setattr(_offline, "is_offline", lambda: True)
+    with pytest.raises(DeviceUnreachable, match="offline"):
+        devices.repin("rosie", confirm=_never)
+    assert calls == []
+
+
+def test_add_rechecks_the_name_under_the_lock(data_home, probes, monkeypatch) -> None:
+    """Review E-6: an entry of the same name written while add dialled is never overwritten."""
+    _, answers = probes
+    answers["192.0.2.20"] = _outcome("192.0.2.20")
+    real = identity.read_identity
+
+    def racing(*a, **kw):
+        out = real(*a, **kw)
+        text = (data_home / "robots.yaml").read_text()
+        (data_home / "robots.yaml").write_text(text + "  NewBie:\n    type: simulated\n")
+        return out
+
+    monkeypatch.setattr(identity, "read_identity", racing)
+    with pytest.raises(DeviceNameRefused, match="NewBie"):
+        devices.add("newbie", "192.0.2.20")
+    assert _robots(data_home)["NewBie"] == {"type": "simulated"}
+
+
 def test_repin_context_lines_name_both_identities() -> None:
     context = RepinContext(name="rosie", old=DevicePin(PIN), new=NEW, address=HOST, host=None)
     text = "\n".join(context.lines())
@@ -417,6 +584,13 @@ def test_cli_repin_without_a_terminal_needs_yes(data_home, probes, monkeypatch, 
     assert PIN in out and f"Repinned rosie: hardware_id {NEW}" in out
 
 
+def test_cli_add_is_quiet_when_a_bare_run_is_unchanged(data_home, probes, capsys) -> None:
+    _, answers = probes
+    answers["192.0.2.20"] = _outcome("192.0.2.20")
+    assert run_device_subcommand(["add", "newbie", "192.0.2.20"]) == 0  # rosie stays primary
+    assert "Note:" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(("answer", "code", "pinned"), [("y", 0, NEW), ("n", 2, PIN), ("", 2, PIN)])
 def test_cli_repin_asks_at_a_terminal(data_home, probes, monkeypatch, capsys, answer, code, pinned) -> None:
     _, answers = probes
@@ -425,6 +599,20 @@ def test_cli_repin_asks_at_a_terminal(data_home, probes, monkeypatch, capsys, an
     monkeypatch.setattr("builtins.input", lambda _prompt: answer)
     assert run_device_subcommand(["repin", "rosie"]) == code
     assert _robots(data_home)["rosie"]["hardware_id"] == pinned
+
+
+def test_cli_repin_eof_at_the_prompt_writes_nothing(data_home, probes, monkeypatch, capsys) -> None:
+    _, answers = probes
+    answers[HOST] = _outcome(HOST)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+
+    def eof(_prompt):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", eof)
+    assert run_device_subcommand(["repin", "rosie"]) == 2
+    assert capsys.readouterr().out.endswith("unchanged\n\n")  # the prompt line is ended before the refusal
+    assert _robots(data_home)["rosie"]["hardware_id"] == PIN
 
 
 def test_cli_repin_same_id(data_home, probes, monkeypatch, capsys) -> None:

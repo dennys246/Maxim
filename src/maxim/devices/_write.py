@@ -22,6 +22,7 @@ from typing import Any
 from maxim.exceptions import (
     DeviceAddressless,
     DeviceConfigRefused,
+    DeviceIdentityMismatch,
     DeviceNameRefused,
     DeviceNotFound,
     DevicePinTaken,
@@ -152,10 +153,14 @@ def _pinned_by(robots: dict[str, Any], hardware_id: str, *, besides: str | None 
     return None
 
 
+def _pin_taken(hardware_id: str, other: str) -> DevicePinTaken:
+    return DevicePinTaken(f"hardware_id {hardware_id} is already pinned by the robots.yaml entry {other!r}")
+
+
 def _refuse_taken(robots: dict[str, Any], hardware_id: str, *, besides: str | None = None) -> None:
     other = _pinned_by(robots, hardware_id, besides=besides)
     if other is not None:
-        raise DevicePinTaken(f"hardware_id {hardware_id} is already pinned by the robots.yaml entry {other!r}")
+        raise _pin_taken(hardware_id, other)
 
 
 def add(name: str, host: str, *, unpinned: bool = False, timeout: float = _PROBE_TIMEOUT_S) -> DeviceEntry:
@@ -180,9 +185,8 @@ def add(name: str, host: str, *, unpinned: bool = False, timeout: float = _PROBE
     if taken is not None:  # before dialling; the write re-checks under the lock
         raise DeviceNameRefused(f"robots.yaml already has an entry named {taken!r}")
     _refuse_offline(name)
-    label = f"robot {host!r} (for entry {name!r})"
     outcome = identity.read_identity(
-        probe.DialTarget(str(host), True), local_link=False, label=label, timeout=timeout, allow_unreported=unpinned
+        probe.DialTarget(str(host), True), local_link=False, robot_id=name, timeout=timeout, allow_unreported=unpinned
     )
     hardware_id = outcome.hardware_id or UNPINNED_LITERAL
     config: dict[str, Any] = {"host": outcome.address}
@@ -208,8 +212,11 @@ def add(name: str, host: str, *, unpinned: bool = False, timeout: float = _PROBE
 
 def _repin_dial(entry: DeviceEntry, host: str | None) -> tuple[Any, bool]:
     """Where ``repin`` reads the new identity: ``(DialTarget, local_link)``. ``host`` if given (a networked entry
-    only); else the entry's own first address. Never the cached address: that belongs to the identity replaced."""
-    from maxim.hardware.reachy import identity
+    only); else where a PINNED entry is looked for (``identity.first_candidate``: 127.0.0.1 over ``localhost_only``,
+    else ``host:``/``hostname:``), since that is what the entry becomes. Never a ``<robot_name>.local`` (a pinned
+    entry is never looked for there, so its next connect would refuse it) and never the cached address (that belongs
+    to the identity being replaced)."""
+    from maxim.hardware.reachy import identity, probe
 
     if entry.robot_type != "reachy_mini":
         raise DeviceConfigRefused(
@@ -217,27 +224,22 @@ def _repin_dial(entry: DeviceEntry, host: str | None) -> tuple[Any, bool]:
         )
     if entry.link == "tunnel":
         raise DeviceConfigRefused(
-            f"robots.yaml entry {entry.name!r} is a tunnel entry: repin opens no SSH tunnel; edit its hardware_id by hand"
+            f"robots.yaml entry {entry.name!r} is a tunnel entry: repin opens no SSH tunnel; edit its hardware_id by "
+            "hand"
         )
     local_link = entry.link == "localhost_only"
     if host is not None:
         if local_link:
             raise DeviceConfigRefused(f"robots.yaml entry {entry.name!r} is localhost_only: it takes no host")
-        from maxim.hardware.reachy import probe
-
         return probe.DialTarget(str(host), True), False
-    if entry.pin.is_pinned:
-        return identity.first_candidate(
-            host=entry.host, hostname=entry.hostname, local_link=local_link, robot_id=entry.name
-        ), local_link
-    dial = identity.unpinned_first_candidate(
-        host=entry.host, hostname=entry.hostname, daemon_name=entry.daemon_name, local_link=local_link
-    )
-    if dial is None:
+    if not local_link and not entry.host and not entry.hostname:
         raise DeviceAddressless(
-            f"robots.yaml entry {entry.name!r} has no address: give one, `maxim device repin {entry.name} <host>`"
+            f"robots.yaml entry {entry.name!r} has no host: or hostname:, where a pinned robot is looked for: give "
+            f"one, `maxim device repin {entry.name} <host>`"
         )
-    return dial, local_link
+    return identity.first_candidate(
+        host=entry.host, hostname=entry.hostname, local_link=local_link, robot_id=entry.name
+    ), local_link
 
 
 def repin(
@@ -252,8 +254,10 @@ def repin(
     (§4.2, adversarial N1). Returns the updated entry.
 
     The id is read over REST through a pinned connect's refusals (``identity.read_identity``; a null id is
-    refused). An id another entry pins is :class:`~maxim.exceptions.DevicePinTaken`; one other than
-    ``expected_new`` (when given) is :class:`~maxim.exceptions.DeviceRepinDeclined`. ``confirm`` receives the
+    refused). An id other than ``expected_new`` (when given; checked first, the same id included) is
+    :class:`~maxim.exceptions.DeviceIdentityMismatch`; an id another entry pins is
+    :class:`~maxim.exceptions.DevicePinTaken`. The id is read where a pinned entry is looked for, so an entry with
+    no ``host:``/``hostname:`` needs ``host``. ``confirm`` receives the
     :class:`~maxim.hardware.devices_types.RepinContext` the CLI prints and must return ``True``, or nothing is
     written (``DeviceRepinDeclined``). With ``host``, ``host:`` is rewritten to the verified literal too. The
     replaced identity's cached address is dropped unless another entry still pins it; the new one is not recorded
@@ -267,14 +271,23 @@ def repin(
     entry = get(name)
     dial, local_link = _repin_dial(entry, host)
     _refuse_offline(name)
-    outcome = identity.read_identity(dial, local_link=local_link, label=f"robot {name!r}", timeout=timeout)
+    outcome = identity.read_identity(
+        dial,
+        local_link=local_link,
+        robot_id=name,
+        timeout=timeout,
+        media_backend=str(entry.config.get("media_backend", "default")),
+    )
     new = str(outcome.hardware_id)
-    new_host = str(outcome.address) if host is not None else None
+    new_host = str(outcome.address) if host is not None and str(outcome.address) != entry.host else None
+    if expected_new is not None and new != expected_new:
+        raise DeviceIdentityMismatch(
+            f"robot {name!r}: the daemon at {outcome.address} reports hardware_id {new}, not the expected "
+            f"{expected_new}; nothing is written"
+        )
     if entry.pin.matches(new) and new_host is None:
         logger.info("robots.yaml entry %r already pins %s: nothing to repin", name, new)
         return entry
-    if expected_new is not None and new != expected_new:
-        raise DeviceRepinDeclined(f"robot {name!r} reports hardware_id {new}, not the expected {expected_new}")
     context = RepinContext(
         name=name,
         old=entry.pin,
@@ -288,7 +301,7 @@ def repin(
     )
     other = next((e.name for e in entries() if e.name != name and e.pin.matches(new)), None)
     if other is not None:  # before asking; the write re-checks under the lock
-        raise DevicePinTaken(f"hardware_id {new} is already pinned by the robots.yaml entry {other!r}")
+        raise _pin_taken(new, other)
     if confirm(context) is not True:
         raise DeviceRepinDeclined(f"repin of {name!r} to hardware_id {new} was not confirmed; nothing was written")
     old_still_pinned = False

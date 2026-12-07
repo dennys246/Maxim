@@ -3689,7 +3689,7 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
         pinned=pin.is_pinned,
     )
     if dial is None:
-        return _no_address_row(name, pinned=pin.is_pinned)
+        return _no_address_row(name, entry=robot.robot_id, pinned=pin.is_pinned)
     host = dial.target if dial.typed else None  # a typed address (host: or hostname:), for doctor's fix wording (A10)
     target = dial.target
     # per stage, as the old checks (review E2); the IPv6 lookup only for a typed address, as the run (review D1)
@@ -3753,12 +3753,13 @@ def _pinned_candidates(robot: Any, dial: Any, first: Any) -> tuple[Any, str | No
     return verified, f"at its last verified address; {dial.target}: {first_refused}", None
 
 
-def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
+def _no_address_row(name: str, *, entry: str, pinned: bool) -> CheckResult:
     """The row for a Reachy entry with nothing to dial (#1806 PR 1c, approach note §3.1 "Doctor too").
 
     An unpinned entry warns: a legacy run may still connect through the legacy chain (``$MAXIM_ROBOT_NAME`` or
     ``reachy_mini.local``), so doctor under-reports, never over-reports (wire delta-8 N8-1). A pinned entry fails:
-    its run refuses, since a pinned robot is looked for only at ``host:``/``hostname:``.
+    its run refuses, since a pinned robot is looked for only at ``host:``/``hostname:``. ``name`` is the row label,
+    ``entry`` the robots.yaml entry name the fix's command takes.
     """
     where = _robots_yaml_path_text()
     if pinned:
@@ -3766,14 +3767,14 @@ def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
             name,
             "fail",
             "no address: a pinned entry is looked for only at host: or hostname:, and it has neither",
-            fix=f"add host: <robot-ip> (or hostname:) to this entry in {where}",
+            fix=f"add host: <robot-ip> (or hostname:) to this entry in {where}, or `maxim device repin {entry} <robot-ip>`",
             retry_id="robot",
         )
     return CheckResult(
         name,
         "warn",
         "no address: no host:, hostname: or config.robot_name, so doctor does not guess one",
-        fix=f"add host: <robot-ip> (or set config.robot_name) for this entry in {where}",
+        fix=f"add host: <robot-ip> (or set config.robot_name) for this entry in {where}, or `maxim device repin {entry} <robot-ip>` to pin it there",
         retry_id="robot",
     )
 
