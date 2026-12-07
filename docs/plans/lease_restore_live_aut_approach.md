@@ -468,7 +468,9 @@ A clean stop passes `abandon_if_expired=False` (executor NIT).
       - It still does not take the consumer lock. That lock is held across whole items and across the paused reload,
         so a deletion (under the Hippocampus write lock) would stall behind an extraction or a reload.
       - A pop racing an add for the same memory id is lost-or-present, never torn. A lost add leaves one stale ref in
-        the index, which `_prune_dangling_refs` removes at the next open.
+        the index, which `_prune_dangling_refs` removes at the next hub's first open. (Corrected in PR 1b's bio
+        review: the prune runs once per hub, so a persistent agent's next session on the same hub does not remove it,
+        and the lost case also leaves the ATL's `memory_refs` entry.)
       - Stated as accepted. No index lock is added.
   - **Y4, `ATL.find_or_create` made atomic, folded (about 10 lines, same pattern).**
     - The duplicate-concept race lives in `find_or_create` itself. Its other callers run outside the consumer lock:
@@ -904,7 +906,7 @@ row 8 covers imagination (NIT).
 | Y5 (executor) | Taken, as recommended: the Percept re-subscribe is split out to #1871 (embodiment lens); v3's fold is withdrawn; Q5 (b) is the fold-back with its safety cost (§7) |
 | re-queue NIT (bio, exec, wire) | Taken: re-queue dropped; the stale worker processes its item under the lock (§6) |
 | `close()` NITs (bio, exec, wire) | Taken: terminal, with `start()` refusing after it; both bridge branches; `agentic_runtime` named; per-owner subscriber counts (§7) |
-| `_remove_refs_for` NIT (bio, exec) | Stated as a deliberate residual: lost-or-present, never torn; pruned at the next open; no new lock edge (§6) |
+| `_remove_refs_for` NIT (bio, exec) | Stated as a deliberate residual: lost-or-present, never torn; pruned at the next hub's first open (corrected in PR 1b); no new lock edge (§6) |
 | X1 "one share" NIT (exec) | Narrowed to "from the step where the stop is seen"; the stop is re-read before the roundup and the `/new` prompt (§4) |
 | late-stop NITs (exec, arch) | Taken: the save runs with a spent bound; provenance gets `deadline=bound` (§4) |
 | `tail.stop` NIT (arch) | Taken: assigned in `_wait_for_run`'s bound provider, not in `walk_steps` (§4) |
