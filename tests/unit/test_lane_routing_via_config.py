@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_env import isolation_env
+
 from maxim.runtime.config_loader import (
     LaneTierConfig,
     LanesConfigSection,
@@ -96,9 +98,14 @@ class TestAutoMigration:
         import maxim
 
         _write_peer_yml(fake_home)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MAXIM_")}
-        env.update(HOME=str(fake_home), XDG_CONFIG_HOME=str(fake_home))
-        env["PYTHONPATH"] = str(Path(maxim.__file__).resolve().parents[1])  # this checkout's maxim, not an install
+        env = {
+            "HOME": str(fake_home),
+            "XDG_CONFIG_HOME": str(fake_home),
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(Path(maxim.__file__).resolve().parents[1]),  # this checkout's maxim, not an install
+            **isolation_env(),  # beside HOME: the host's cloudflared config never reaches the child
+        }
         code = (
             "from maxim.runtime import lane_backends\n"
             "from maxim.runtime.config_loader import config_generation, get_config\n"
