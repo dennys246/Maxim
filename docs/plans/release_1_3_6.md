@@ -4,6 +4,9 @@
 Q6 the same day (relayed by the line 5 session; Q6 re-decided the same day), and Q2, Q3, Q4, Q5 and Q7 directly. All seven are recorded under §Owner decisions. Numbers were read on `origin/main`
 bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later.
 
+**Revised 2026-12-07** (after this plan merged as #1915): #1912 and #1913 fixed; #1928 added to the exit; the
+2026-12-06 owner decisions and the line 5 measurements recorded (§Later decisions).
+
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
 and the orchestrator and loop lines take a number when they are ready. [roadmap_1_3_x.md](roadmap_1_3_x.md) §1.3.6
 still names 1.3.6 "the loop, phase 2". This plan keeps that as a line (line 3 below) but does not make the cut wait
@@ -41,7 +44,9 @@ owner exception before the bump PR, on purpose and not on the day.
    the issue is closed by its own `Closes #N`, or the owner has committed a renewal to `silent_wrong_exceptions.json`
    on `main` before the bump PR, naming the release it moves to. The strict option, and this plan's recommendation,
    is the fix. A renewal is an owner exception, not a default.
-2. **#1912 is fixed**, or a committed owner exception covers it from 2026-12-12.
+2. **#1912 and #1928.** #1912 is fixed (#1916, merged 2026-12-06). #1928 (`silent-wrong`, filed 2026-12-06: a
+   non-text tick erases a typed input waiting under #1414) is fixed, or a committed owner exception covers it from
+   2026-12-13 (line 1).
 3. **`release-1.3.6-T1-2` is on `main` before the bump PR**, in `docs/experiments/evidence_exceptions.json`, in the
    `release-1.3.5-T1-2` form. At the bump commit someone re-checks by hand with `scripts/_ledger.py` that T1-2 is the
    only STALE or BROKEN row (M25 is still unbuilt). The clause's `reason` says it is the last per-patch clause.
@@ -103,12 +108,21 @@ Sessions are the ones running on 2026-12-05; the kickoff prompts are in the owne
   `MAXIM_LANE_<TIER>_REMOTE_API_KEY` marked derived; one `<redacted>` constant; the `_key`, `password` and
   `credential` suffixes; `repr=False` on `LLMConfig.api_key`/`providers` and `PeerConfig.api_key`.
 - **#1729, the voice-turn gate** (an exception row, Q2): after #1912 and the polish, ahead of the items below,
-  which do not gate the cut.
+  which do not gate the cut. The owner split it into PR 1 (the gate, aimed at the cut; a security fix, so it keeps
+  a local full suite) and PR 2 (the renders, after). The rate cap refuses an operator's typed "yes" once the
+  minute's cap is spent (owner, 2026-12-06). The exception row's target stays the 1.3.6 cut; the call at the cut is
+  a renewal only if PR 1 has not merged.
+- **#1928** (`silent-wrong`, limit 2026-12-13): the cause is known, but dropping falsy `cli_input` keys at merge
+  regressed twice in the #1729 design. The fix is a "consumed by" contract with an explicit consumer on every path
+  (the robot early return, `run_agent_loop`), about 60–100 `src/` lines after a one-page approach note. If it misses
+  2026-12-13, line 1 asks the owner for a committed exception before the limit, not after.
 - **#1913** (`OPENAI_BASE_URL` used unvalidated): option (b), an explicit `base_url` (owner decision
-  2026-12-05, Q5). The owner extended the same fix to `ANTHROPIC_BASE_URL` the same day.
+  2026-12-05, Q5). The owner extended the same fix to `ANTHROPIC_BASE_URL` the same day. Fixed (#1918, merged
+  2026-12-06).
 - **The #1902 deadline backend** for the strict "any" `_proxyless_client` and `_proxy_mounts` transports. #1908's
-  docs fold into this PR and #1908 is closed (owner, 2026-12-05).
-- **The peer.yml-export warning:** its approach note is written; the owner chose option A now and B later.
+  docs fold into this PR and #1908 is closed (owner, 2026-12-05). PR #1932.
+- **The peer.yml-export warning:** its approach note is written; the owner chose option A now and B later. PR #1929,
+  which also fixes a peer.yml-only peer's first run hanging.
 
 ### Line 2: the device registry (#1806)
 
@@ -144,12 +158,19 @@ signed merge and prepr PASS before its push. PR 5 waits for #1200. Does not gate
   - PR 1's connection cap, read timeout and n_ctx bound stay under 12(a): a local full suite, and no early public
     draft.
 - #1781 (decided) and the filed #1879 and #1880.
-- After #1901 merges: re-measure streaming time to first token through the tunnel. Earlier proxied numbers came in
-  16 KB bursts and are not comparable.
-- After #1904 merges and deploys: the operator runs `maxim peer update && maxim peer restart` on the leader and
-  confirms the tunnel auto-spawn starts the tunnel.
+- After #1901 merges: re-measure streaming time to first token. **Done 2026-12-06** on the direct port through
+  LeaderProxy, not the tunnel (owner's choice): streamed p50 0.150 s, was about 7 s; leader at `b2a880fe`, harness on
+  another machine, c=1, 13 requests. The record is #1933. The tunnel path was not measured and is optional; this
+  number is not a tunnel-path claim.
+- After #1904 merges and deploys: the operator confirms the tunnel auto-spawn starts the tunnel. **Done 2026-12-05:**
+  with another tunnel's token-run cloudflared on the leader and the leader's tunnel down (530), the leader spawned
+  its own (the process's parent was the leader's `maxim`), and the hostname answered 401 without a key. Recorded on
+  #1899. The `MAXIM_LOG_FILE` JSONL cannot show this decision (it keeps a record's `event` and `data`, not plain
+  message text); the process tree is the evidence.
 - B0b and the T1-16 63d re-run belong to this line (owner, 2026-12-05): B0b is built now, and 63d runs in a rig window
-  the owner grants soon after B0b merges. Nothing runs on the rig without the owner.
+  the owner grants soon after B0b merges. Nothing runs on the rig without the owner. B0b's approach note is #1919;
+  the owner made AT1–AT6 all strict (a), 2026-12-06.
+- #1609's wedge rule is a progress age of 120 s (owner, 2026-12-06); the full fix is #1888.
 - The leader's untracked 63c data: this line writes a verify-then-remove command, and the owner runs it on the leader.
 
 ### Line 6: Maxim-web
@@ -213,7 +234,12 @@ names it.
    after the one below it merges.
 4. **Shared pins.** When two PRs change the same `function_length_baseline.json` entry or coverage floor, the one
    that lands second merges `main` and re-measures on the merged tree; it never takes either side's number. Today:
-   #1901 sets the `_proxy_request` length pin to 242 and #1904 the `maxim/tunnel` coverage floor to 79.7.
+   #1901 sets the `_proxy_request` length pin to 242 and #1904 the `maxim/tunnel` coverage floor to 79.7. Both
+   merged, and both pins held through every merge to 2026-12-06.
+5. **Backlog row numbers.** A PR that adds a row to [outstanding.md](outstanding.md) §Mechanization backlog takes
+   the next free number on `main` when it merges, not when it branched. On 2026-12-06 three PRs (#1924, #1926 and
+   this plan) each took M104 from their own base. #1926 kept M104, this plan took M105, and #1924 renumbers on its
+   catch-up.
 
 ## Owner decisions (asked together, all answered 2026-12-05)
 
@@ -231,6 +257,18 @@ names it.
   checklist as a test table (re-decided the same day; h11 was dropped, line 5 above).
 - **Q7. M105. Answered 2026-12-05:** adopted, the warning rule for the release notes and the backlog row.
 - Also owed outside this repo: O141 (Overdrive OD-I1) and the pulse v0.4.5 tag.
+
+### Later decisions (2026-12-06)
+
+- **#1729 rate cap:** once a minute's cap is spent, an operator's typed "yes" to a voice action is still refused
+  (the strict default; line 1).
+- **B0b AT1–AT6:** all strict (a) (line 5; recorded in #1919).
+- **#1609 wedge rule:** a progress age of 120 s (line 5; #1888).
+- **#1753:** keep `|` on the request's blank lines, and the `SELF_HEADED_SECTIONS` allowlist stands (line 5;
+  #1925).
+- **Committed data that names the owner's machines:** stays as it is, under the 2026-10-09 #1166 decision (scrubbing
+  it would retire the campaigns it belongs to). The host stamp has recorded only the short name since #1166. The
+  tunnel hostname in a `router.py` docstring and two test fixtures becomes a placeholder in #1932.
 
 ## Housekeeping with the release
 
