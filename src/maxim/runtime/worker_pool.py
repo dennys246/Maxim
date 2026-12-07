@@ -174,7 +174,7 @@ class ProviderPlacement:
     origin: Origin
     model: str | None = None
     url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)  # the RESOLVED credential: never in a repr
     timeout_s: float | None = None
     extra: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
 

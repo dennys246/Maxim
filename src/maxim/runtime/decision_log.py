@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from maxim.runtime.config_loader import SECRET_REDACTED
+
 logger = logging.getLogger(__name__)
 
 # Hard cap on the number of records kept on disk. Older records are
@@ -105,7 +107,7 @@ def _capture_env_snapshot() -> dict[str, str]:
 
     Only includes the variables that actually steer routing decisions —
     not the entire process environment. Anything whose key matches a
-    redact keyword is replaced with ``"<redacted>"``; URLs are reduced
+    redact keyword is replaced with ``config_loader.SECRET_REDACTED``; URLs are reduced
     to hostnames.
     """
     interesting = (
@@ -130,7 +132,7 @@ def _capture_env_snapshot() -> dict[str, str]:
         if raw is None:
             continue
         if any(token in key for token in _REDACT_KEYWORDS):
-            snap[key] = "<redacted>"
+            snap[key] = SECRET_REDACTED
             continue
         if key.endswith("_REMOTE_URL"):
             snap[key] = _redact_url(raw)
