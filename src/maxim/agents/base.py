@@ -37,11 +37,12 @@ class Agent:
     def propose_intent(self, state: Any, memory: Any, **kwargs: Any) -> dict[str, Any] | None:
         return None
 
-    def publish_arrival(self, state: Any, text: str, *, source: str, origin: Any = None) -> str | None:
+    def publish_arrival(self, state: Any, text: str, *, source: str, origin: Any) -> str | None:
         """A person's input, handed over the moment it arrives (``loop_perception.take_user_input``). An agent with no
         memory pipeline has nothing to tell; ``PerceptionAgent`` / ``MaximAgent`` publish it to memory and return the id of
-        the record it became. ``origin`` (the arrival's bound ``InputSource``, #1729) is optional here and required on
-        Maxim's own agents."""
+        the record it became. ``origin`` (the arrival's bound ``InputSource``, #1729) is a required keyword here as on
+        Maxim's own agents: the dispatcher (``loop_perception._publish_arrival``) passes it to every override whose
+        signature accepts it, so an embedder override written without it is still called, without it."""
         return None
 
 

@@ -39,7 +39,8 @@
   (`maxim.utils.input_source.InputSource`). `make_text_percept` and `PerceptionAgent.process_observation` take a
   required keyword `origin=`. An agent's `publish_arrival(state, text, *, source)` is now passed `origin=` (the
   arrival's bound `InputSource`) when its signature accepts it; an embedder agent written without it keeps working,
-  and what it contributes counts as UNKNOWN. **A `MaximAgent` subclass that overrides `publish_arrival` with the old
-  signature and calls `super().publish_arrival(...)` without `origin` now raises `TypeError`.** A third-party tool
+  and what it contributes counts as UNKNOWN. **An `Agent` or `MaximAgent` subclass that overrides `publish_arrival`
+  with the old signature and calls `super().publish_arrival(...)` without `origin` now raises `TypeError`** (the base
+  `Agent.publish_arrival` takes `origin=` as a required keyword too). A third-party tool
   whose effect includes `ACTUATE` is gated on voice turns unless its class declares `bounded_actuation = True`; a tool
   class may define `effect_for(params)` to narrow (never widen) one call's declared effect.

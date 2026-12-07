@@ -1973,8 +1973,13 @@ Based on this context, what goal should be proposed?"""
                     "confidence": 0.5,
                     "source": "default_focus",
                     # A reflex on novelty is the agent's own; one a person's address triggered is theirs (#1729,
-                    # owner Q1: focus_interests stays gated on voice).
-                    "origin": ctx.current_percept.origin if has_user_address else InputSource.SELF,
+                    # owner Q1: focus_interests stays gated on voice). has_user_address implies a percept; the
+                    # UNKNOWN arm only lets the type checker narrow it, and fails closed if that ever stops holding.
+                    "origin": (
+                        (ctx.current_percept.origin if ctx.current_percept is not None else InputSource.UNKNOWN)
+                        if has_user_address
+                        else InputSource.SELF
+                    ),
                 }
 
             # Otherwise, no action needed - let the system idle
