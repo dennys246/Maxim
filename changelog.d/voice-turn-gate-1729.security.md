@@ -26,6 +26,12 @@
     plain reply, by `ResponseOutput`'s own routing); a code block, table or long reply is gated.
   - Two new WARNINGs: "Cannot read the signature of ... it is not passed origin=" (an agent whose `publish_arrival`
     signature `inspect` cannot read) and "<Tool>.effect_for failed (...): judged by its declared effect".
+  - A voice action over the rate cap is refused before the plan-approval prompt (never parked behind it or
+    auto-approved), and a parallel batch says the cap's own refusal ("... Wait a minute, or type the request.")
+    rather than asking for a typed request. The spoken gate messages are not agent actions: they no longer appear
+    as `respond` actions in a sim's action record or count as a rewarded `respond`.
+  - A tool class that holds a live robot handle declares `holds_hardware = True` (`maxim.tools.base.Tool`); a sim
+    whose tools include one, or whose body has a backend attached (`SpecModulator.has_backend`), is gated like voice.
 - **Embedder API changes (M104).** `AutonomyController(...)` and `AutonomyController.from_dict(...)` take required
   keywords `tool_resolver=` (`maxim.runtime.tool_policy.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which
   gates every tool) and `voice_max_actions_per_minute=`; its

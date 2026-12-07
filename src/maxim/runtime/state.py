@@ -14,9 +14,12 @@ from maxim.utils.net import redact_urls
 def _forget_origins(data: dict[str, Any]) -> None:
     """An origin is never restored from disk (#1729, review fold Wire 3): a stored file cannot claim an operator. The
     waiting text's origin and the stored input's are dropped, and every input held in the deferred slot comes back
-    UNKNOWN (gated like voice) rather than with the source it was saved with."""
+    UNKNOWN (gated like voice) rather than with the source it was saved with. The loop reply's approver
+    (``pending_loop_reply_source``, which ``loop_perception.take_user_input`` turns into the reply's input origin) is
+    dropped too (delta round 1), so a restored reply is the loop's own (``LOOP``, a machine approval)."""
     data.pop("cli_input_origin", None)
     data.pop("pending_user_input_origin", None)
+    data.pop("pending_loop_reply_source", None)
     held = data.get("pending_deferred_input")
     if isinstance(held, list):
         data["pending_deferred_input"] = [

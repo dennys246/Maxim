@@ -356,7 +356,7 @@ The sentinel is used by `talk_autonomy(None)`, the `loop_setup` default with no 
   `tools/reachy.py`, and speech. `tools/reachy_stubs.py::create_stub_tool` builds its stub classes in a factory, so it
   gains a `bounded_actuation: bool = False` parameter set in the class body; the stub registry passes True for the
   same four (and `NoOpNoveltyTrackTool` declares it). `respond` gains `effect_for(params)` returning `READ | ACTUATE`
-  when the reply would not be saved to a file: `output_type == "cli"`, or `"auto"` when `ResponseOutput._is_simple`
+  when the reply would not be saved to a file: `output_type == "cli"`, or `"auto"` when `ResponseOutput.is_simple`
   (the predicate `output_response` routes by) says it is simple (review folds). Not declared: `FocusInterestsTool` (Q1), `use`, `MaximCommandTool`.
 - Motion stays clamped by `ReachyMiniController.goto_target` either way.
 
@@ -550,10 +550,24 @@ Ledger: none (no experiment row reads confirmation).
 - **Review folds (2026-12-06, three-lens review of d0686ee7..f986c558):** the clean-sim predicate tests HARDWARE
   (`loop_setup.hardware_attached`: a live robot handle in the tools, or a modulator backend on the body), not any
   embodiment, so a virtual SEM body stays clean (Executor 1, the blocker); `respond` narrows exactly as
-  `ResponseOutput.output_response` routes (`"cli"`, or `"auto"` with a simple reply by its own `_is_simple`; E2); the agent fallback refuses a voice-gated action instead of parking it, and a reflex's
+  `ResponseOutput.output_response` routes (`"cli"`, or `"auto"` with a simple reply by its own `is_simple`; E2); the agent fallback refuses a voice-gated action instead of parking it, and a reflex's
   silently (E3-E5, owner decisions); the rate cap's and the parallel batch's voice refusals are machine refusals,
   spoken, with no NAc negative (E7); `run_agent_loop` records the bound origin (E8); `percept_has_instruction` counts
   `content` only for text instruction percepts (E6); the resolver and `VOICE_CEILING` move to `runtime/tool_policy.py`
   (A1); `voice_max_actions_per_minute` is a required keyword (A5); `RuntimeState.load_json` restores no origin (W3);
   a transcript field binds VOICE before the non-sim branch (W4); docs, DECISIONS, the changelog and the briefs
   follow. Architecture 7 (the parallel origin lists) is kept: they fail closed.
+- **Delta round 1 (2026-12-06, the delta review of the review folds):** `loop_setup.hardware_attached` reads declared
+  surfaces, never private names (a naming miss failed open): `Tool.holds_hardware` (True on every `tools/reachy.py`
+  tool; a census test pins every tool class taking a `maxim`/`robot`/`reachy` handle) and
+  `SpecModulator.has_backend`. `loop_state.speak_gate_message` calls the `respond` tool's own `run()`, not
+  `executor.execute`, so a gate message books no positive NAc `respond` outcome and no sim `ActionRecord`
+  (silent-wrong measurement). A parallel batch speaks the rate cap's own refusal (`refusal_message(...,
+  refused_voice_rate_cap, ...)`) apart from the ceiling's; the cap still rides `ToolErrorKind.POLICY_CEILING` (no
+  gate kind of its own exists; it is in `GATE_REFUSAL_KINDS`, so no NAc). §4 refuses a rate-capped voice action
+  BEFORE the plan gate (`loop_execute.refuse_voice_up_front`), so a voice plan over the cap is never parked or
+  auto-approved. `RuntimeState.load_json` also drops `pending_loop_reply_source`. `percept_has_instruction` is
+  fail-closed: only the known reading channels are excluded, so a percept with no modality, and a DM scene's
+  exposition, count (as UNKNOWN). The orch/AUT equivalence test picks the AUT's call by its `sim.aut` thread, not by
+  arguments the narrator's call shares. `ResponseOutput.is_simple` is public. Open owner question:
+  `approved_action_denial` still applies the rate cap to an operator-CONFIRMED voice action (left as is).

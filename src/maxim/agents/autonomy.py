@@ -120,9 +120,9 @@ _VOICE_RATE_WINDOW_S = 60.0
 
 
 class ToolResolverLike(Protocol):
-    """What the controller asks about a call's tool (#1729): ``runtime/tool_policy.py::ToolResolver`` (built from the run's
-    registry) or its fail-closed ``UNBOUND_TOOL_RESOLVER``. ``agents/`` may import neither ``tools/`` nor ``runtime/`` (LAYER_RULES), so
-    the effect check itself (``exceeds(call_effect, VOICE_CEILING)`` and ``bounded_actuation``) lives in the
+    """What the controller asks about a call's tool (#1729): ``runtime/tool_policy.py::ToolResolver`` (built from the
+    run's registry) or its fail-closed ``UNBOUND_TOOL_RESOLVER``. ``agents/`` may import neither ``tools/`` nor
+    ``runtime/`` (LAYER_RULES), so the effect check itself (``exceeds(call_effect, VOICE_CEILING)`` and ``bounded_actuation``) lives in the
     resolver and the controller reads only its answer."""
 
     def within_voice_ceiling(self, tool_name: str, params: Any) -> bool: ...
@@ -590,11 +590,12 @@ class AutonomyController:
         """``tool_resolver`` is REQUIRED (#1729): the voice ceiling asks it what each call can cause. Build it from the
         run's ``ToolRegistry`` (``runtime/tool_policy.py::ToolResolver``), or pass ``UNBOUND_TOOL_RESOLVER`` where no
         registry exists, which answers ``Effect.ALL`` for every tool (fail-closed). There is no later setter.
-        ``voice_max_actions_per_minute`` (REQUIRED, at least 1) is the voice rate cap (``voice.max_actions_per_minute``)."""
+        ``voice_max_actions_per_minute`` (REQUIRED, at least 1) is the voice rate cap
+        (``voice.max_actions_per_minute``)."""
         if not callable(getattr(tool_resolver, "within_voice_ceiling", None)):
             raise TypeError(
-                "AutonomyController(tool_resolver=) needs a ToolResolver (runtime/tool_policy.py), or UNBOUND_TOOL_RESOLVER "
-                f"where no registry exists; got {tool_resolver!r}"
+                "AutonomyController(tool_resolver=) needs a ToolResolver (runtime/tool_policy.py), or "
+                f"UNBOUND_TOOL_RESOLVER where no registry exists; got {tool_resolver!r}"
             )
         if isinstance(voice_max_actions_per_minute, bool) or int(voice_max_actions_per_minute) < 1:
             raise ValueError(f"voice_max_actions_per_minute must be at least 1, got {voice_max_actions_per_minute!r}")

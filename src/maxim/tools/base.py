@@ -220,9 +220,11 @@ def bounded_actuation_of(obj: object) -> bool:
 
 def call_effect_of(tool: object, params: Any) -> Effect:
     """What one CALL of ``tool`` with ``params`` can cause (#1729): the tool's recorded effect, narrowed by its
-    ``effect_for(params)`` when its class defines one (``respond``: no file unless ``output_type="file"``). The
-    narrowing is an intersection, so it can never widen the record, and an empty or non-``Effect`` answer keeps the
-    record."""
+    ``effect_for(params)`` when its class defines one. ``respond``'s: no file write for ``output_type="cli"``, nor for
+    ``"auto"`` when ``ResponseOutput.is_simple`` says the reply is simple (the same predicate its routing uses, so a
+    short plain reply is shown or spoken, never saved); ``"file"``, or an ``"auto"`` reply it would save, keeps the
+    write. The narrowing is an intersection, so it can never widen the record, and an empty or non-``Effect`` answer
+    keeps the record."""
     declared = effect_of(tool)
     narrower = getattr(type(tool), "effect_for", None)
     if not callable(narrower):
@@ -653,6 +655,12 @@ class Tool(ABC):
     # Declared in the class's OWN body and recorded at class creation like ``effect``; read it with
     # :func:`bounded_actuation_of`. Undeclared is False: a multi-step motion (``use``, ``maxim_command``) never is.
     bounded_actuation: ClassVar[bool] = False
+    # ``holds_hardware`` (#1729, delta round 1) — this tool class keeps a live robot handle (``tools/reachy.py``'s tools,
+    # built only by ``build_tool_registry(maxim=<robot>)``). ``runtime/loop_setup.py::hardware_attached`` reads it to
+    # take the clean-sim exemption away from a run with hardware behind it. Inherited on purpose: a subclass of a
+    # hardware tool still holds hardware, so the declaration can only fail closed. A census test pins that every tool
+    # class taking a ``maxim``/``robot`` handle declares it.
+    holds_hardware: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Record the class's own ``effect``, or ``ALL`` when it declares none. ``Effect(0)`` is refused here

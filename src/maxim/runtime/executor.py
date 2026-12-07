@@ -67,6 +67,12 @@ class _OutcomeStart:
     window: OutcomeWindow | None = None
 
 
+# The gate kind a voice-gate refusal is booked under where the autonomy check, not the executor, refuses the call (a
+# parallel batch's voice-ceiling or voice rate-cap refusal, #1729): a ceiling refusal, so no NAc. Named here because
+# only this module produces a gate refusal kind (§1A.2, ``test_item3_gate_kinds_constructed_only_in_executor``); the
+# rate cap has no kind of its own and rides this one.
+VOICE_GATE_REFUSAL_KIND: ToolErrorKind = ToolErrorKind.POLICY_CEILING
+
 # The "Only use tools from the list" reply names these when the agent has them (#1042).
 _UNREGISTERED_HINTS = (("memory_recall", "remember"), ("say", "speak aloud"), ("think", "reason"))
 

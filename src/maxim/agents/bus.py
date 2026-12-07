@@ -851,10 +851,14 @@ class StructuredContext:
 
 
 def percept_has_instruction(percept: Any) -> bool:
-    """Whether a percept carries text that can steer a goal (#1729): typed or spoken words, a hard override, or the
-    ``content`` of a TEXT percept (comms, a narrator's or a person's words). Vision, interoception, audio
-    localization, a sensor injection, a DM scene and idle percepts carry no instruction (their ``content`` is a
-    reading or exposition), so they never add an origin (review fold Executor 6)."""
+    """Whether a percept carries text that can steer a goal (#1729): typed or spoken words, a hard override, or any
+    other ``content`` the model is shown. FAIL-CLOSED (delta round 1): only the KNOWN non-instruction channels are
+    excluded, a reading rather than words: the vision, audio-localization and interoception modalities
+    (``percept_context.Modality``'s ``"vision"``, ``"audio"``, ``"intero"``), and the SIGHT, TOUCH, SMELL,
+    INTEROCEPTION and non-speech SOUND senses (``agents/modality.py::SensoryModality``). Everything else with
+    ``content`` counts: a TEXT percept (comms, a narrator's or a person's words), a DM scene's exposition (rendered,
+    so it can steer; it has no origin, so it counts as UNKNOWN), and a percept with NO modality (a legacy or an
+    embedder's percept, which nothing vouches for). An idle percept with no content adds nothing."""
     if (
         getattr(percept, "cli_input", None)
         or getattr(percept, "raw_transcript_text", None)
@@ -862,12 +866,21 @@ def percept_has_instruction(percept: Any) -> bool:
         or getattr(percept, "hard_override", None)
     ):
         return True
-    if not getattr(percept, "content", None) or getattr(percept, "modality", None) != "text":
+    if not getattr(percept, "content", None):
         return False
-    if getattr(percept, "source", None) == "narrative":  # make_scene_percept: DM exposition, not an instruction
+    if getattr(percept, "modality", None) in _NON_INSTRUCTION_MODALITIES:
         return False
-    sense = getattr(getattr(getattr(percept, "sensory", None), "modality", None), "value", None)
-    return sense in (None, "narrative", "abstract")
+    sensory = getattr(percept, "sensory", None)
+    sense = getattr(getattr(sensory, "modality", None), "value", None)
+    if sense in _NON_INSTRUCTION_SENSES:
+        return False
+    return not (sense == "sound" and getattr(sensory, "submodality", None) != "speech")
+
+
+# The channels that carry a reading, never words (``percept_has_instruction``, #1729): ``percept_context.Modality``
+# values and ``modality.SensoryModality`` values (SOUND is excluded separately, unless its submodality is speech).
+_NON_INSTRUCTION_MODALITIES: frozenset[str] = frozenset({"vision", "audio", "intero"})
+_NON_INSTRUCTION_SENSES: frozenset[str] = frozenset({"sight", "touch", "smell", "intero"})
 
 
 def _aligned(items: list[Any] | None, origins: list[Any] | None) -> list[InputSource]:

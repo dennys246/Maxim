@@ -136,6 +136,9 @@ REFUSED_NO_OPERATOR_CHANNEL = "refused_no_operator_channel"
 # parks) and the voice rate cap's refusal, each a machine refusal, spoken.
 REFUSED_VOICE_CEILING = "refused_voice_ceiling"
 REFUSED_VOICE_RATE_CAP = "refused_voice_rate_cap"
+# What a voice rate-cap refusal says, on every path that refuses one (#1729): the main path, the agent fallback and a
+# parallel batch.
+VOICE_RATE_CAP_DETAIL = "the voice rate cap: too many voice-turn actions in the last minute"
 
 
 def drain_approved(

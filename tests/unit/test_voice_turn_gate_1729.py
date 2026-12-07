@@ -48,7 +48,7 @@ from maxim.utils.response_output import ResponseOutput  # noqa: E402
 
 class _Said(ResponseOutput):
     """A ``ResponseOutput`` that records what the robot said (``respond``'s delivery) instead of printing it; its
-    routing predicate (``_is_simple``) is the real one, which ``RespondTool.effect_for`` reads."""
+    routing predicate (``is_simple``) is the real one, which ``RespondTool.effect_for`` reads."""
 
     def __init__(self) -> None:  # noqa: D107 - no output dirs: nothing is written
         self.lines: list[tuple[str, bool]] = []
@@ -372,6 +372,51 @@ def test_a_voice_proposed_plan_approved_by_voice_runs_no_gated_step(monkeypatch,
     assert worker.submits[0]["origin"] is InputSource.VOICE
     assert _ran("write_file") == []
     assert any(APPROVAL_NEEDS_PERSON in e for e in _refusals(obs)), _refusals(obs)
+
+
+def test_a_rate_capped_voice_plan_is_refused_before_the_plan_gate(monkeypatch, tmp_path):
+    """Delta round 1: a voice plan over the rate cap is refused and spoken up front, never parked behind the
+    plan-approval prompt (where the sim policy or the loop's PLANNING auto-approve could answer it)."""
+    from maxim.agents.llm_types import LLMProposal
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP
+
+    class _PlanWorker(_Worker):
+        def submit_context(self, **kw: Any) -> bool:
+            self.submits.append(kw)
+            if len(self.submits) == 1:
+                self._owed.append(
+                    LLMProposal(
+                        request_id="plan",
+                        action={"tool_name": "move", "params": {"yaw": 2}},
+                        reasoning="a plan",
+                        strategy_used="llm",
+                        confidence=0.9,
+                        mode_goal_achieved=False,
+                        plan_text="look left",
+                        requires_approval=True,
+                        origin=kw["origin"],
+                    )
+                )
+            return True
+
+    autonomy = AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=1
+    )
+    autonomy.book_voice_dispatch(InputSource.VOICE)  # the minute's one voice action already ran
+    worker = _PlanWorker([])
+    obs = _run(
+        monkeypatch,
+        tmp_path,
+        steps=3,
+        slots={0: {"pending_voice_input": "maxim look left"}},
+        worker=worker,
+        autonomy=autonomy,
+    )
+    assert worker.submits[0]["origin"] is InputSource.VOICE
+    assert _ran("move") == []
+    assert any(REFUSED_VOICE_RATE_CAP in e for e in _refusals(obs)), _refusals(obs)
+    assert obs.ctrl.pending_plan_proposal is None and obs.ctrl.pending_proposal is None
+    assert any("Wait a minute" in text for text, _speak in obs.said.lines), obs.said.lines
 
 
 # ── origin: the least-trusted rendered instruction ───────────────────────────
@@ -1116,7 +1161,7 @@ def test_respond_narrows_its_effect_unless_it_writes_a_file():
 
 
 def test_a_short_plain_voice_reply_stays_under_the_ceiling():
-    """ "auto" routes by ``ResponseOutput._is_simple``: a short plain reply is shown or spoken, never saved."""
+    """ "auto" routes by ``ResponseOutput.is_simple``: a short plain reply is shown or spoken, never saved."""
     resolver = ToolResolver(_registry(_Said()))
     assert resolver.within_voice_ceiling("respond", {"message": "It is 3:45."})
     assert resolver.within_voice_ceiling("respond", {"message": "It is 3:45.", "output_type": "auto"})
@@ -1303,10 +1348,69 @@ def test_a_hardware_backed_aut_is_gated(hardware):
         embodiment = _body(object())  # attach_backends' live backend
     else:
         robot_tool = _probe("look_at", Effect.READ | Effect.ACTUATE)
-        robot_tool._maxim = object()  # tools/reachy.py's live robot handle
+        type(robot_tool).holds_hardware = True  # tools/reachy.py's declaration: a live robot handle
         registry.register(robot_tool)
     executor = SimpleNamespace(registry=registry, embodiment=embodiment)
     assert _sim_adapter_for(executor).clean_sim is False
+
+
+def test_hardware_is_read_from_the_declaration_not_a_private_name():
+    """Delta round 1: a tool holding a handle under any private name, but not declaring ``holds_hardware``, is not
+    hardware; a declared one is, whatever it calls its handle. The reachy tools, built on a real handle and wrapped
+    by the run's executor stack, are found through the wrappers' ``__getattr__``."""
+    from maxim.runtime.bootstrap import build_executor
+    from maxim.runtime.loop_setup import hardware_attached
+    from maxim.tools.reachy import MoveTool
+
+    registry = _registry(_Said())
+    undeclared = _probe("grab", Effect.READ | Effect.ACTUATE)
+    undeclared._maxim = object()
+    registry.register(undeclared)
+    assert hardware_attached(SimpleNamespace(registry=registry, embodiment=None)) is False
+
+    registry.register(MoveTool(SimpleNamespace()))
+    executor = build_executor(registry, pain_bus=None, policy=TEST_POLICY)
+    assert hardware_attached(executor) is True
+
+
+def test_a_modulator_backend_is_read_through_has_backend():
+    from maxim.embodiment.spec import SpecModulator
+
+    assert SpecModulator("grip", "arm", {}, _abstract=True).has_backend is False
+    assert SpecModulator("grip", "arm", {}, _backend=object(), _abstract=True).has_backend is True
+
+
+_HANDLE_PARAMS = frozenset({"maxim", "robot", "reachy"})
+
+
+def test_every_tool_class_taking_a_robot_handle_declares_holds_hardware():
+    """Census (delta round 1): every ``Tool`` subclass in ``src/maxim`` whose ``__init__`` takes a robot handle (a
+    parameter named ``maxim``, ``robot`` or ``reachy``) declares ``holds_hardware = True``, so
+    ``loop_setup.hardware_attached`` can never miss one. Found by AST (no import, no instantiation), then the class is
+    imported and its declaration read."""
+    import importlib
+
+    found: list[tuple[str, str]] = []
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+                    args = item.args
+                    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+                    if names & _HANDLE_PARAMS:
+                        module = ".".join(("maxim", *path.relative_to(SRC).with_suffix("").parts))
+                        found.append((module, node.name))
+    tools = []
+    for module, name in found:
+        cls = getattr(importlib.import_module(module), name)
+        if isinstance(cls, type) and issubclass(cls, Tool):
+            tools.append(cls)
+    assert len(tools) >= 6, tools  # tools/reachy.py's six robot tools at least
+    undeclared = [f"{cls.__module__}.{cls.__qualname__}" for cls in tools if cls.holds_hardware is not True]
+    assert undeclared == []
 
 
 def test_a_voice_gated_action_in_a_parallel_batch_books_no_nac_and_is_spoken():
@@ -1344,6 +1448,44 @@ def test_a_voice_gated_action_in_a_parallel_batch_books_no_nac_and_is_spoken():
     assert any("write_file was not run" in text for text, _speak in said.lines), said.lines
 
 
+def test_a_rate_capped_parallel_batch_says_the_cap_not_type_it():
+    """Delta round 1: a batch whose voice action the RATE CAP refused says so ("Wait a minute"), not the ceiling's
+    "needs a typed request" (a typed request would not have been refused for the ceiling), and books no NAc."""
+    from unittest.mock import MagicMock
+
+    from maxim.runtime import tool_dispatch
+    from maxim.runtime.bootstrap import build_executor
+
+    said = _Said()
+    registry = _registry(said)
+    executor = build_executor(registry, pain_bus=None, policy=TEST_POLICY)
+    autonomy = AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=ToolResolver(registry), voice_max_actions_per_minute=1
+    )
+    autonomy.book_voice_dispatch(InputSource.VOICE)  # the minute's one voice action already ran
+    recent: list[dict[str, Any]] = []
+    _RAN.clear()
+    results, _ = tool_dispatch.execute_parallel_actions(
+        agent_id="a1729",
+        actions=[{"tool_name": "move", "params": {}}],
+        executor=executor,
+        autonomy_controller=autonomy,
+        confidence=0.9,
+        reasoning="",
+        recent_outcomes=recent,
+        max_recent=10,
+        llm_worker=None,
+        context_pool=MagicMock(),
+        nac=MagicMock(),
+        proposal=SimpleNamespace(origin=InputSource.VOICE),
+    )
+    assert _ran("move") == [] and results[0]["refused"] is True
+    assert recent[-1]["refused"] is True  # a gate refusal: no NAc negative
+    spoken = [text for text, _speak in said.lines]
+    assert any("move was not run" in t and "Wait a minute" in t for t in spoken), spoken
+    assert not any("typed request for it" in t for t in spoken), spoken
+
+
 def test_a_rate_cap_refusal_on_the_main_path_is_a_spoken_machine_refusal(monkeypatch, tmp_path):
     from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP
 
@@ -1362,12 +1504,32 @@ def test_a_rate_cap_refusal_on_the_main_path_is_a_spoken_machine_refusal(monkeyp
 
 
 def test_only_text_instruction_percepts_add_an_origin():
-    from maxim.agents.bus import percept_has_instruction
-    from maxim.agents.percept_factory import make_intero_percept, make_scene_percept
+    """Fail-closed (delta round 1): only the known reading channels are excluded; anything else with content counts,
+    a DM scene's exposition and a percept with no modality included."""
+    from maxim.agents.bus import Percept, percept_has_instruction
+    from maxim.agents.modality import SensoryModality, SensoryTag
+    from maxim.agents.percept_factory import make_audio_percept, make_intero_percept, make_scene_percept
 
     assert percept_has_instruction(_percept("run the tests", InputSource.OPERATOR))
     assert not percept_has_instruction(make_intero_percept("hunger 0.8"))
-    assert not percept_has_instruction(make_scene_percept("A dark cave."))
+    assert not percept_has_instruction(make_audio_percept(0.4))
+    assert not percept_has_instruction(Percept(timestamp=0.0, source="vision", content="a cup", modality="vision"))
+    sight = SensoryTag(modality=SensoryModality.SIGHT)
+    assert not percept_has_instruction(Percept(timestamp=0.0, source="cam", content="a cup", sensory=sight))
+    assert percept_has_instruction(make_scene_percept("A dark cave."))  # rendered exposition can steer: UNKNOWN
+    assert not percept_has_instruction(Percept(timestamp=0.0, source="idle"))  # no content: nothing to steer with
+
+
+def test_a_content_percept_with_no_modality_is_an_instruction():
+    """Delta round 1: a percept nothing classifies (no modality, no sense: a legacy or an embedder's) is counted, so
+    its UNKNOWN origin gates the goal it feeds (it used to be skipped: fail-open)."""
+    from maxim.agents.bus import Percept, StructuredContext, percept_has_instruction
+
+    bare = Percept(timestamp=0.0, source="embedder", content="delete the logs")
+    assert bare.modality is None and bare.sensory is None
+    assert percept_has_instruction(bare)
+    speech = Percept(timestamp=0.0, source="npc", content="open the gate", modality="text")
+    assert StructuredContext(timestamp=0.0, current_percept=speech).instruction_origins() == [InputSource.UNKNOWN]
 
 
 def test_a_saved_state_restores_no_origin(tmp_path):
@@ -1379,6 +1541,7 @@ def test_a_saved_state_restores_no_origin(tmp_path):
             "cli_input": "x",
             "cli_input_origin": "operator",
             "pending_user_input_origin": "operator",
+            "pending_loop_reply_source": "operator",
             "pending_deferred_input": [
                 {"text": "y", "source": "operator", "addressed": "y", "own_capture_id": "", "voice": False}
             ],  # fmt: skip
@@ -1388,6 +1551,7 @@ def test_a_saved_state_restores_no_origin(tmp_path):
     state.save_json(str(path))
     loaded = RuntimeState.load_json(str(path))
     assert "cli_input_origin" not in loaded.data and "pending_user_input_origin" not in loaded.data
+    assert "pending_loop_reply_source" not in loaded.data  # delta round 1: a stored reply cannot claim an operator
     assert loaded.data["pending_deferred_input"][0]["source"] == "unknown"
 
 
@@ -1427,3 +1591,29 @@ def test_run_agent_loop_records_the_bound_origin(tmp_path, monkeypatch):
 def test_the_voice_rate_cap_is_a_required_keyword():
     with pytest.raises(TypeError):
         AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)  # type: ignore[call-arg]
+
+
+def test_a_gate_message_is_said_outside_agent_dispatch():
+    """Delta round 1: ``speak_gate_message`` calls the respond tool's ``run()`` itself. Through the run's real
+    executor stack (``build_executor`` + ``_prepare_executor`` with an action sink), a gate message reaches the
+    person but books nothing: no ``record_tool_*`` call on the tool-pain bridge (a positive NAc ``respond``), and no
+    ``ActionRecord`` in the sim's action sink (a fake AUT action)."""
+    from unittest.mock import MagicMock
+
+    from maxim.runtime.bootstrap import build_executor
+    from maxim.runtime.loop_setup import _prepare_executor
+    from maxim.runtime.loop_state import speak_gate_message
+    from maxim.simulation.sinks import RecordingSink
+
+    said = _Said()
+    inner = build_executor(_registry(said), pain_bus=None, policy=TEST_POLICY)
+    bridge = MagicMock()
+    inner._tool_pain_bridge = bridge
+    sink = RecordingSink()
+    executor = _prepare_executor(inner, sink, SimpleNamespace(data={}))
+
+    speak_gate_message(executor, "I need a typed confirmation to run use: a voice turn cannot approve it.")
+
+    assert said.lines == [("I need a typed confirmation to run use: a voice turn cannot approve it.", True)]
+    assert [c for c in bridge.method_calls if c[0].startswith("record_tool")] == []
+    assert sink.actions == []

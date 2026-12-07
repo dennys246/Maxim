@@ -23,6 +23,7 @@ from maxim.modes.definitions import get_tool_followup_type
 from maxim.runtime.bio_integration import capture_loop_action, record_plan_outcome as _record_plan_outcome
 from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_gate_message, tool_to_run
 from maxim.runtime.loop_types import ActionFollowup
+from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
 from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.logging import log_swallowed_exception
@@ -834,7 +835,7 @@ def execute_parallel_actions(
     parallel_results: list[dict[str, Any]] = []
     all_succeeded = True
     origin = _origin_of(proposal)  # the batch proposal's (#1729); UNKNOWN (gated like voice) when none is given
-    voice_refused: list[str] = []  # the actions the voice gate refused, spoken once after the batch (#1729)
+    voice_refused: list[tuple[str, bool]] = []  # (tool, rate cap?) the voice gate refused, spoken after the batch
 
     logger.info("Executing %d parallel actions for batched exploration", len(actions))
     log_agentic(
@@ -861,11 +862,13 @@ def execute_parallel_actions(
                         "error": f"{AUTONOMY_REJECTION_PREFIX}: {reason}",
                         "result": None,
                         # #1729 (review fold Executor 7): the voice gate's refusal (the batch cannot ask a typed
-                        # confirmation) is a machine refusal, no NAc negative, booked as a ceiling refusal and spoken
-                        **({"_refused": ToolErrorKind.POLICY_CEILING} if verdict.voice_gated else {}),
+                        # confirmation) is a machine refusal, no NAc negative, booked as a ceiling refusal and spoken;
+                        # the rate cap too (no gate kind of its own exists, so it rides POLICY_CEILING), told apart in
+                        # what is spoken by its own reason (delta round 1)
+                        **({"_refused": VOICE_GATE_REFUSAL_KIND} if verdict.voice_gated else {}),
                     }
                 )
-                voice_refused.extend([tool_name] if verdict.voice_gated else [])
+                voice_refused.extend([(tool_name, verdict.voice_rate_cap)] if verdict.voice_gated else [])
                 all_succeeded = False
                 autonomy_controller.log_action(
                     action_type="rejected",
@@ -973,14 +976,29 @@ def execute_parallel_actions(
         for key in [k for k in pr if k.startswith("_")]:
             del pr[key]
 
-    if voice_refused:
-        from maxim.utils.content_safety import safe_tool_name
-        from maxim.utils.input_source import gated_origin_label
-
-        tools = ", ".join(safe_tool_name(t) for t in voice_refused)
-        speak_gate_message(executor, f"{tools} was not run: {gated_origin_label(origin)} needs a typed request for it.")
+    _speak_voice_refusals(executor, origin, voice_refused)
     _ack_inbound(proposal)
     return parallel_results, combined_results
+
+
+def _speak_voice_refusals(executor: Any, origin: Any, voice_refused: list[tuple[str, bool]]) -> None:
+    """Say what a parallel batch's voice gate refused (#1729), once per reason: the ceiling's tools need a typed
+    request; the rate cap's were refused by the cap (``loop_planning.refusal_message``'s ``refused_voice_rate_cap``
+    wording, delta round 1), never told to type what a typed request would not have been refused for."""
+    if not voice_refused:
+        return
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL, refusal_message
+    from maxim.utils.content_safety import safe_tool_name
+    from maxim.utils.input_source import gated_origin_label
+
+    ceiling = ", ".join(safe_tool_name(t) for t, rate_cap in voice_refused if not rate_cap)
+    capped = ", ".join(safe_tool_name(t) for t, rate_cap in voice_refused if rate_cap)
+    if ceiling:
+        speak_gate_message(
+            executor, f"{ceiling} was not run: {gated_origin_label(origin)} needs a typed request for it."
+        )
+    if capped:
+        speak_gate_message(executor, refusal_message(capped, REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL))
 
 
 def _reset_deliberation(executor: Any, tool_name: str) -> None:

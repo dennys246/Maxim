@@ -135,17 +135,37 @@ def refuse_voice_rate_capped(
 ) -> None:
     """A voice rate-cap refusal (#1729, review fold Executor 7): a machine refusal, spoken, never a hard rejection
     (no NAc negative: the cap judges the moment, not the action)."""
-    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL
 
     refuse_voice_gated(
         ctrl,
         proposal,
         reason=REFUSED_VOICE_RATE_CAP,
-        detail="the voice rate cap: too many voice-turn actions in the last minute",
+        detail=VOICE_RATE_CAP_DETAIL,
         executor=executor,
         sim=sim,
         book_machine_refusal=book_machine_refusal,
     )
+
+
+def refuse_voice_up_front(
+    ctrl: Any, verdict: ActionVerdict, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+) -> bool:
+    """§4's voice refusals that come BEFORE the plan gate (#1729, O2), so neither is parked behind the plan-approval
+    prompt nor auto-approved at PLANNING: a rate-capped voice action (delta round 1; a machine refusal, spoken, no
+    NAc negative, no follow-up) and a voice-ceiling confirm with no typed channel attached. True when it refused (the
+    caller ends the pass). A ceiling confirm WITH a typed channel is left to §4, which parks it for a typed "yes"."""
+    if verdict.voice_rate_cap:
+        refuse_voice_rate_capped(
+            ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=book_machine_refusal
+        )
+        return True
+    if verdict.voice_ceiling and not _lstate.typed_channel_attached():
+        gate_voice_confirm(
+            ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=book_machine_refusal
+        )
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -226,7 +246,7 @@ def refuse_fallback(
     reject()
     if not fallback.verdict.voice_gated:
         return
-    from maxim.runtime.loop_planning import REFUSED_VOICE_CEILING, REFUSED_VOICE_RATE_CAP
+    from maxim.runtime.loop_planning import REFUSED_VOICE_CEILING, REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL
 
     proposal = LLMProposal(
         request_id=f"fallback-{source}",
@@ -238,7 +258,7 @@ def refuse_fallback(
         origin=fallback.origin,
     )
     if fallback.verdict.voice_rate_cap:
-        reason, detail = REFUSED_VOICE_RATE_CAP, "the voice rate cap: too many voice-turn actions in the last minute"
+        reason, detail = REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL
     else:
         label = gated_origin_label(fallback.origin)
         reason, detail = REFUSED_VOICE_CEILING, f"{label} asked for {tool}, which needs a typed request"
@@ -473,14 +493,14 @@ def execute_pending_tick(
             )  # Skip normal execution flow
 
         # Typed (#1185), with where the action came from (#1729): read once, before the plan gate, so a voice-ceiling
-        # confirm with no typed channel is refused at once, a plan included (O2: never parked, never auto-approved)
+        # confirm with no typed channel, or a rate-capped voice action, is refused at once, a plan included (O2:
+        # never parked, never auto-approved)
         _verdict = autonomy_controller.action_verdict(
             action, confidence=confidence, origin=ctrl.pending_proposal.origin
         )
-        if _verdict.voice_ceiling and not _lstate.typed_channel_attached():
-            gate_voice_confirm(
-                ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
-            )
+        if refuse_voice_up_front(
+            ctrl, _verdict, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
+        ):
             return ExecuteOutcome(
                 skip_rest_of_pass=True,
                 consecutive_same_tool=_consecutive_same_tool,
@@ -531,11 +551,6 @@ def execute_pending_tick(
 
         elif _verdict.voice_ceiling:  # a typed channel is attached (checked above): parked for a typed "yes" (#1729)
             gate_voice_confirm(
-                ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
-            )
-
-        elif _verdict.voice_rate_cap:  # a machine refusal, spoken: no NAc negative, no follow-up (#1729)
-            refuse_voice_rate_capped(
                 ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
             )
 

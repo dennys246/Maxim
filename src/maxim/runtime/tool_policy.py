@@ -12,6 +12,11 @@ threat model (§0); nothing writes those by accident. It is never persisted, so 
 
 The factories are the only way in, and the census test (``tests/unit/test_tool_policy_census.py``) pins every
 caller of the permissive two, ``unrestricted`` and ``deny``, with its reason.
+
+The voice-turn gate's tool policy lives here too (#1729): ``VOICE_CEILING``, what a voice-origin call may cause
+without a typed confirmation, and ``ToolResolver`` (with the fail-closed ``UNBOUND_TOOL_RESOLVER``), through which
+``agents/autonomy.py::AutonomyController`` asks a call's effect and whether its tool is a bounded actuation, read
+live from the run's registry.
 """
 
 from __future__ import annotations
@@ -225,8 +230,9 @@ def orchestrator_tool_policy() -> ToolPolicy:
     return ToolPolicy.unrestricted(reason="sim narrator: its tools drive the AUT (V12)")
 
 
-# The voice-turn gate's ceiling (#1729; here beside OFFLINE_CEILING: tools/ does no decision making). What a voice-origin call may cause without a typed confirmation (#1729, owner decision O1): reads, Maxim's own
-# state, and actuation, where an ACTUATE call passes only if its tool declares ``bounded_actuation``.
+# The voice-turn gate's ceiling (#1729, owner decision O1): what a voice-origin call may cause without a typed
+# confirmation. Reads, Maxim's own state, and actuation, where an ACTUATE call passes only if its tool declares
+# ``bounded_actuation``. It lives here beside OFFLINE_CEILING because ``tools/`` makes no decisions.
 VOICE_CEILING: Effect = Effect.READ | Effect.SELF_SCOPE | Effect.ACTUATE
 
 

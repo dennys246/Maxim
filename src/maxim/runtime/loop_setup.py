@@ -310,9 +310,11 @@ def hardware_attached(executor: Any) -> bool:
     the clean-sim exemption is lost to hardware, never to a virtual body. Two signals, each the one place the code
     wires hardware in:
 
-    - a registered tool holding a live robot handle (``tools/reachy.py``'s tools keep it as ``_maxim``; only
-      ``build_tool_registry(maxim=<robot>)`` registers them, the headless path registers the no-op stubs);
-    - a modulator of the executor's SEM body with a hardware backend attached (``SpecModulator._backend``, set only by
+    - a registered tool whose class declares ``holds_hardware = True`` (``tools/base.py::Tool.holds_hardware``:
+      ``tools/reachy.py``'s tools, which keep a live robot handle; only ``build_tool_registry(maxim=<robot>)``
+      registers them, the headless path registers the no-op stubs). A declared surface, not a private attribute name,
+      so a renamed handle cannot silently re-open the exemption; a census test pins the declarations;
+    - a modulator of the executor's SEM body with a backend attached (``SpecModulator.has_backend``, set only by
       ``embodiment.spec.attach_backends`` through ``build_executor(modulator_factory=)``).
 
     A virtual SEM ``Embodiment`` (``build_executor(entity_ref=)`` with no modulator factory: the sim AUT's entity
@@ -323,7 +325,7 @@ def hardware_attached(executor: Any) -> bool:
     find = getattr(registry, "find", None)
     if callable(names) and callable(find):
         for name in names():
-            if getattr(find(name), "_maxim", None) is not None:
+            if getattr(find(name), "holds_hardware", False) is True:
                 return True
     root = getattr(getattr(executor, "embodiment", None), "root", None)
     walk = getattr(root, "walk", None)
@@ -332,7 +334,7 @@ def hardware_attached(executor: Any) -> bool:
 
         for entity in walk():
             for modulator in getattr(entity, "modulators", {}).values():
-                if isinstance(modulator, SpecModulator) and getattr(modulator, "_backend", None) is not None:
+                if isinstance(modulator, SpecModulator) and modulator.has_backend:
                     return True
     return False
 

@@ -76,7 +76,8 @@ _TOOL_ALIASES_LOCK = threading.RLock()
 def resolve_tool_alias(registry: Any, tool_name: str) -> str:
     """The tool a call named *tool_name* runs: itself when *registry* holds it, else its ``TOOL_ALIASES`` target when
     the registry holds that, else itself (unresolved). The ONE alias resolver (#1729): ``Executor.resolve_tool_name``
-    and the autonomy controller's :class:`ToolResolver` both call it, so there is no second copy of the alias rule.
+    and the autonomy controller's ``maxim.runtime.tool_policy.ToolResolver`` both call it, so there is no second copy
+    of the alias rule.
     Reads the registry as it is NOW, through ``find`` (``None`` for an unknown name; never ``get``, whose sim form
     answers an unknown name with a decoy)."""
     if registry.find(tool_name) is not None:

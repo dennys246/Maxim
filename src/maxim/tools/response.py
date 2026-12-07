@@ -48,14 +48,14 @@ class RespondTool(Tool):
     def effect_for(self, params: dict[str, Any]) -> Effect:
         """What THIS call can cause (#1729), mirroring ``ResponseOutput.output_response``'s own routing exactly: ``"cli"``
         is ``READ | ACTUATE`` (shown or spoken, never saved); ``"file"`` keeps the declared ``WRITE_LOCAL``; anything
-        else is ``"auto"``, decided by the SAME ``ResponseOutput._is_simple`` predicate on the same stripped text, so a
+        else is ``"auto"``, decided by the SAME ``ResponseOutput.is_simple`` predicate on the same stripped text, so a
         short plain reply is ``READ | ACTUATE`` and one it would save to a file (a code block, a table, a long list or
         text) keeps ``WRITE_LOCAL``. Only ever narrows (``call_effect_of``)."""
         mode = params.get("output_type", "auto")
         text = str(params.get("message") or "").strip()
         if mode == "file":
             return self.effect
-        if mode == "cli" or not text or self._response_output._is_simple(text):
+        if mode == "cli" or not text or self._response_output.is_simple(text):
             return Effect.READ | Effect.ACTUATE
         return self.effect
 
