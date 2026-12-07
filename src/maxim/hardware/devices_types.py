@@ -2,7 +2,8 @@
 
 They live in ``hardware/`` so the runtime and ``embodied_runtime`` can import them without importing the
 ``maxim.devices`` write verbs (approach note §3b). PR 1a ships :class:`DevicePin`, the typed robots.yaml
-``hardware_id:`` field; the resolution and identity types arrive with the PRs that use them.
+``hardware_id:`` field; the resolution and identity types arrive with the PRs that use them. PR 1d adds
+:func:`sanitise_reported`, the one sanitiser for device-reported text (§6).
 """
 
 from __future__ import annotations
@@ -78,3 +79,22 @@ class DevicePin:
 
 
 DevicePin.UNPINNED = DevicePin()
+
+
+# ─── device-reported text (§6, adversarial A12) ───
+
+
+def sanitise_reported(value: object, *, limit: int) -> str | None:
+    """A device-reported scalar made safe to store and log; ``None`` for a non-scalar or an empty result.
+
+    The one sanitiser for text a device or an advertisement controls (daemon status fields, and in PR 3 mDNS TXT
+    values), applied where the value enters, so every later log line and display holds the sanitised form: every
+    non-printable character becomes ``?`` (C0/C1 controls such as ESC/OSC, Unicode format characters ``Cf`` such as
+    bidi overrides, line and paragraph separators), and the text is cut to ``limit`` characters. A bool is not a
+    scalar here. Rich markup is escaped where Rich renders (the 1d-ii CLI), not here: the stored value stays the
+    plain text every other consumer (``print``, ``--json``, logs) shows (review 1d-i A5/W2).
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    text = "".join(ch if ch.isprintable() else "?" for ch in str(value))[:limit]
+    return text or None

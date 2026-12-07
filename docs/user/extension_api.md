@@ -27,6 +27,8 @@ This page documents **extension surfaces** — what third parties plug INTO Maxi
 
 The `maxim.robots` Python entry-point group is the canonical way to add support for a new robot. Any package that registers an entry point in this group is auto-discovered by `RobotRegistry` at startup — no core code changes needed.
 
+**Reserved names (#1806 D18, owner 2026-11-30).** `reachy_mini` and `simulated` are built-in controller types, and built-ins always win: an entry point under either name is not loaded (one WARNING), and `RobotRegistry.register_controller_type` raises `BuiltinControllerTypeTaken` for any other class under it, so a plugin can never replace the Reachy controller and its motion-safety clamps. Register yours under its own name.
+
 ### Minimal example
 
 ```toml

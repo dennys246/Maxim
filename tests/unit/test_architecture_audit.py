@@ -183,6 +183,8 @@ class TestLayerRulesCoverage:
         "bridges",
         "hardware",
         "advisor",  # #1315 §1A.3
+        "embodied_runtime",  # #1806 §3b (b)
+        "devices",  # #1806 §3b (c)
     }
 
     def test_all_layers_present(self):
