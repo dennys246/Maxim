@@ -2312,6 +2312,23 @@ def _isolate_maxim_console_sandbox_env():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_maxim_voice_rate_cap_env():
+    """Scrub the voice-turn gate's rate cap across every test (#1729).
+
+    ``MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`` (env form of ``voice.max_actions_per_minute``) is resolved by every
+    production ``AutonomyController`` builder (``config_loader.resolve_voice_max_actions_per_minute``); a leaked
+    value would change how many voice-origin actions every later test's controller dispatches before refusing.
+    """
+    saved = os.environ.pop("MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE", None)
+    try:
+        yield
+    finally:
+        os.environ.pop("MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE", None)
+        if saved is not None:
+            os.environ["MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE"] = saved
+
+
+@pytest.fixture(autouse=True)
 def _reset_robot_registry_singleton():
     """Drop the process-wide ``RobotRegistry`` singleton after every test.
 

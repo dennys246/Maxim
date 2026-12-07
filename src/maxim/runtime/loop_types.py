@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from maxim.utils.input_source import InputSource, as_input_source
+
 if TYPE_CHECKING:
     from maxim.agents.llm_types import LLMProposal
 
@@ -32,6 +34,9 @@ class PendingConfirmation:
     confidence: float
     tool_name: str
     source: LLMProposal
+    # Where the parked action came from (#1729): ``source.origin``, copied by ``from_proposal``, never recomputed;
+    # the confirmation's ``approved_action_denial(origin=)`` reads it. UNKNOWN (gated like voice) by default.
+    origin: InputSource = InputSource.UNKNOWN
 
     @classmethod
     def from_proposal(cls, proposal: LLMProposal) -> PendingConfirmation:
@@ -43,6 +48,7 @@ class PendingConfirmation:
             confidence=proposal.confidence,
             tool_name=action.get("tool_name") or "unknown",
             source=proposal,
+            origin=as_input_source(getattr(proposal, "origin", InputSource.UNKNOWN)),
         )
 
     @property
@@ -105,3 +111,6 @@ class ActionFollowup:
     # The EXECUTED tool declares its output untrusted (``Tool.untrusted_output``: it carries recalled or stored text
     # from outside the agent), stamped at dispatch after alias resolution, so the result is framed as external.
     untrusted_output: bool = False
+    # Where the action it follows came from (#1729, O4): the parent proposal's origin, copied at construction; the
+    # follow-up request inherits it. UNKNOWN (gated like voice) by default.
+    origin: InputSource = InputSource.UNKNOWN

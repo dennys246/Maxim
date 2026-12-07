@@ -55,6 +55,7 @@ from maxim.memory.types import (
 )
 from maxim.memory.association_index import AssociationIndex
 from maxim.memory.text import normalize_tokens
+from maxim.utils.input_source import InputSource
 from maxim.utils.prompt_text import Provenance, provenance_of
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
@@ -181,6 +182,8 @@ class MemoryAgent(Agent, AgentOutputMixin):
         self._recent_percepts: deque[Percept] = deque(maxlen=context_window)
         self._recent_outcomes: deque[dict] = deque(maxlen=context_window)
         self._cli_inputs: deque[str] = deque(maxlen=20)
+        # Who each CLI input came from, parallel to ``_cli_inputs`` (#1729): appended from ``percept.origin`` beside it.
+        self._cli_input_origins: deque[InputSource] = deque(maxlen=20)
         self._comms_messages: deque[dict] = deque(maxlen=20)
 
         # Association index (keyword-based, operates on hippocampus memory IDs)
@@ -589,9 +592,10 @@ class MemoryAgent(Agent, AgentOutputMixin):
                 if isinstance(mode, str):
                     self._mode = mode.strip().lower()
 
-            # Track CLI inputs
+            # Track CLI inputs, each with its origin (#1729)
             if percept.cli_input:
                 self._cli_inputs.append(percept.cli_input)
+                self._cli_input_origins.append(percept.origin)
                 if self._working_memory is not None:
                     from maxim.agents.working_memory import WorkingMemoryKind
 
@@ -1034,10 +1038,16 @@ class MemoryAgent(Agent, AgentOutputMixin):
 
     def _extract_speech(self, percepts: list[Percept]) -> list[str]:
         """Extract recent speech."""
-        speech: list[str] = []
+        return [text for text, _origin in self._speech_with_origins(percepts)]
+
+    @staticmethod
+    def _speech_with_origins(percepts: list[Percept]) -> list[tuple[str, InputSource]]:
+        """Recent speech, newest first, each with its percept's origin (#1729: per percept, not per field: cli text
+        reaches ``raw_transcript_text`` too)."""
+        speech: list[tuple[str, InputSource]] = []
         for p in reversed(percepts):
             if p.raw_transcript_text:
-                speech.append(p.raw_transcript_text)
+                speech.append((p.raw_transcript_text, p.origin))
         return speech[:5]
 
     # ── Working notes ──────────────────────────────────────────────────────
@@ -1222,9 +1232,11 @@ class MemoryAgent(Agent, AgentOutputMixin):
                 detected_objects=det_objects,
                 detected_people=det_people,
                 detected_speech=self._extract_speech(recent),
+                detected_speech_origins=[origin for _text, origin in self._speech_with_origins(recent)],
                 recent_logs=self._abstraction.get_recent(n=15),
                 goal_history=self._abstraction.get_by_event("goal_proposed", n=5),
                 cli_inputs=list(self._cli_inputs),
+                cli_input_origins=list(self._cli_input_origins),
                 comms_messages=list(self._comms_messages),
                 available_environments=available_tools,
                 statistical_context=self._latest_statistical_summary,
@@ -1673,10 +1685,12 @@ class MemoryAgent(Agent, AgentOutputMixin):
         with self._lock:
             self._active_sub_goals = list(sub_goals)
 
-    def add_cli_input(self, command: str) -> None:
-        """Record a CLI input for context."""
+    def add_cli_input(self, command: str, origin: InputSource = InputSource.UNKNOWN) -> None:
+        """Record a CLI input for context, with who it came from (#1729: UNKNOWN unless the caller says, so a future
+        caller cannot launder an origin; no caller in ``src/`` today)."""
         with self._lock:
             self._cli_inputs.append(command)
+            self._cli_input_origins.append(origin)
 
     def check_startup(self) -> bool:
         """Check if this is first run (for startup tasks)."""

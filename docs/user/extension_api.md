@@ -276,6 +276,7 @@ from typing import Protocol  # for documentation
 from maxim.simulation.sources import PerceptSource
 from maxim.agents.bus import Percept
 from maxim.agents.percept_factory import make_text_percept
+from maxim.utils.input_source import InputSource
 
 
 class StdinPerceptSource:
@@ -295,13 +296,16 @@ class StdinPerceptSource:
         except EOFError:
             self._exhausted = True
             return None
-        return make_text_percept(text=line, sender="user")
+        # origin is required: a third-party source cannot claim a typed operator (#1729)
+        return make_text_percept(text=line, sender="user", origin=InputSource.UNKNOWN)
 
     def is_exhausted(self) -> bool:
         return getattr(self, "_exhausted", False)
 ```
 
 `PerceptSource` is `@runtime_checkable`, so Python's `isinstance()` works against it — duck typing is fine, no inheritance required.
+
+A third-party source's words bind `InputSource.UNKNOWN` (only a `SimulationBridge`'s source and the sim orchestrator's own narrator are clean sims), so the voice-turn gate treats them like a voice turn: an action above the voice ceiling (a file write, a shell, a multi-step motion) needs a typed operator's confirmation (#1729).
 
 ### Reference
 

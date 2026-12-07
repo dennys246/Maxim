@@ -6,7 +6,7 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 1028
+      "lines": 1011
     },
     {
       "file": "src/maxim/cli_parser.py",
@@ -41,7 +41,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
-      "lines": 667
+      "lines": 656
     },
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
@@ -111,12 +111,12 @@
     {
       "file": "src/maxim/runtime/agent_loop.py",
       "qualname": "run_agent_loop",
-      "lines": 230
+      "lines": 226
     },
     {
       "file": "src/maxim/runtime/agent_loop.py",
       "qualname": "_run_agentic_loop_body",
-      "lines": 902
+      "lines": 867
     },
     {
       "file": "src/maxim/runtime/bio_stack.py",
@@ -146,7 +146,7 @@
     {
       "file": "src/maxim/runtime/substrate_proposal.py",
       "qualname": "propose_via_substrate",
-      "lines": 249
+      "lines": 229
     },
     {
       "file": "src/maxim/runtime/tool_dispatch.py",
@@ -171,7 +171,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1568
+      "lines": 1523
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
