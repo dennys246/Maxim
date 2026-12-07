@@ -18,6 +18,7 @@ Architecture:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -705,18 +706,6 @@ class MemoryHub:
 
         results = {}
 
-        # Repeated-session support (HANDLE seam): on_session_end shuts the
-        # ConceptExtractor worker down; a persistent agent's NEXT session on
-        # the same hub must revive it or ATL concept extraction is silently
-        # dead while episode capture visibly continues (the asymmetry that
-        # makes the loss invisible). restart_worker() is a no-op when alive.
-        if self._concept_extractor is not None:
-            try:
-                if self.start_background_workers():
-                    results["concept_extractor_restarted"] = 1
-            except Exception as e:
-                logger.warning("ConceptExtractor restart failed: %s", e)
-
         # Phase 4: Load semantic embeddings
         if self.ec.semantic_enabled and self.ec._embedding_store is not None:
             try:
@@ -750,50 +739,93 @@ class MemoryHub:
                 logger.error("Escalation bridge startup failed: %s", e)
                 self._disabled_bridges.add("escalation")
 
-        # Load ATL state.
-        # Skipped exactly once when AgentFactory already restored it (i.e. the
-        # maxim.load.agent() path): ATL.load_state clears before restoring, so
-        # re-reading here would silently discard concepts stored between the
-        # load and the session start. The flag is consumed, so the next session
-        # — which follows an on_session_end save — reloads normally.
-        if self.atl is not None:
-            if getattr(self.atl, "restored_at_construction", False):
-                self.atl.restored_at_construction = False
-                results["atl_concepts"] = len(self.atl)
-                logger.debug("ATL already restored at construction; skipping session-start reload")
-            elif not self.load_persisted:
-                # Write-but-don't-read (#972). Orthogonal to the flag above: that one skips ONE reload
-                # of an ATL restored at construction; this one means the agent never restores.
-                results["atl_concepts"] = len(self.atl)
-            else:
-                try:
-                    # Load-if-present (a new agent has no atl.json yet, which is not a failure); a
-                    # corrupt one is copied aside and the ATL starts empty (#939).
-                    if getattr(self.atl.config, "persistence_path", None):
-                        ok, atl_error = self.atl.load_safe()
-                        if not ok:
-                            results["atl_load_error"] = atl_error
+        self._reload_concept_stores(results)
+        self._restore_plan(results)
+
+        logger.info("Session started: %s", results)
+        return results
+
+    def _reload_concept_stores(self, results: dict[str, Any]) -> None:
+        """Reload the ATL, AG and cross-layer graph, rebuild the extractor's reverse index, prune, THEN restart the
+        extractor: all with the extractor paused (#1866 PR 1b, X3 and bio S-1).
+
+        Paused, so no capture is mid-flight while ``ATL.load_safe`` clears and reloads the store (it would land in the
+        store being cleared, or its reverse-index entry would be wiped by the rebuild). The restart comes last, so a
+        backlog queued since the last end lands in the reloaded ATL: the new worker blocks on the consumer lock until
+        the pause ends. Nothing inside takes the consumer lock (it is not re-entrant).
+        """
+        extractor = self._concept_extractor
+        with extractor.paused() if extractor is not None else contextlib.nullcontext():
+            # Load ATL state.
+            # Skipped exactly once when AgentFactory already restored it (i.e. the
+            # maxim.load.agent() path): ATL.load_state clears before restoring, so
+            # re-reading here would silently discard concepts stored between the
+            # load and the session start. The flag is consumed, so the next session
+            # — which follows an on_session_end save — reloads normally.
+            if self.atl is not None:
+                if getattr(self.atl, "restored_at_construction", False):
+                    self.atl.restored_at_construction = False
                     results["atl_concepts"] = len(self.atl)
+                    logger.debug("ATL already restored at construction; skipping session-start reload")
+                elif not self.load_persisted:
+                    # Write-but-don't-read (#972). Orthogonal to the flag above: that one skips ONE reload
+                    # of an ATL restored at construction; this one means the agent never restores.
+                    results["atl_concepts"] = len(self.atl)
+                else:
+                    try:
+                        # Load-if-present (a new agent has no atl.json yet, which is not a failure); a
+                        # corrupt one is copied aside and the ATL starts empty (#939).
+                        if getattr(self.atl.config, "persistence_path", None):
+                            ok, atl_error = self.atl.load_safe()
+                            if not ok:
+                                results["atl_load_error"] = atl_error
+                        results["atl_concepts"] = len(self.atl)
+                    except Exception as e:
+                        logger.warning("Failed to load ATL state: %s", e)
+
+            # Load Angular Gyrus state (not for a write-but-don't-read agent, #972)
+            if self.angular_gyrus is not None and self.load_persisted:
+                try:
+                    self.angular_gyrus.load()
+                    results["ag_records"] = len(self.angular_gyrus)
                 except Exception as e:
-                    logger.warning("Failed to load ATL state: %s", e)
+                    logger.warning("Failed to load Angular Gyrus state: %s", e)
 
-        # Load Angular Gyrus state (not for a write-but-don't-read agent, #972)
-        if self.angular_gyrus is not None and self.load_persisted:
-            try:
-                self.angular_gyrus.load()
-                results["ag_records"] = len(self.angular_gyrus)
-            except Exception as e:
-                logger.warning("Failed to load Angular Gyrus state: %s", e)
+            # Load cross-layer graph (not for a write-but-don't-read agent, #972)
+            if self._cross_layer is not None and self.load_persisted:
+                try:
+                    self._cross_layer.load()
+                    results["cross_layer_edges"] = self._cross_layer.stats()["total_edges"]
+                except Exception as e:
+                    logger.warning("Failed to load cross-layer graph: %s", e)
 
-        # Load cross-layer graph (not for a write-but-don't-read agent, #972)
-        if self._cross_layer is not None and self.load_persisted:
-            try:
-                self._cross_layer.load()
-                results["cross_layer_edges"] = self._cross_layer.stats()["total_edges"]
-            except Exception as e:
-                logger.warning("Failed to load cross-layer graph: %s", e)
+            # The ConceptExtractor's reverse index (memory id -> concepts) is first built at hub construction, before
+            # build_bio_stack's ATL is loaded above: rebuilt here, or the restored concepts' refs are never cleaned when
+            # their memory is deleted this session (#1438 PR 1a).
+            if self._concept_extractor is not None and self.atl is not None:
+                try:
+                    self._concept_extractor.rebuild_reverse_index()
+                except Exception:
+                    log_swallowed_exception(site="memory_hub.py:_reload_concept_stores:rebuild_reverse_index")
+            pruned = self._prune_dangling_refs()
+            if pruned:
+                results["pruned_refs"] = pruned
 
-        # Long-horizon planning session restore
+            # Repeated-session support (HANDLE seam): on_session_end shuts the
+            # ConceptExtractor worker down; a persistent agent's NEXT session on
+            # the same hub must revive it or ATL concept extraction is silently
+            # dead while episode capture visibly continues (the asymmetry that
+            # makes the loss invisible). restart_worker() is a no-op when running.
+            if extractor is not None:
+                try:
+                    if self.start_background_workers():
+                        results["concept_extractor_restarted"] = 1
+                except Exception as e:
+                    logger.warning("ConceptExtractor restart failed: %s", e)
+
+    def _restore_plan(self, results: dict[str, Any]) -> None:
+        """Long-horizon planning session restore, outside the extractor's pause (#1866 PR 1b, architecture review):
+        it publishes ``PlanRestored`` to bus subscribers, which must not run under the consumer lock."""
         if self._plan_manager is not None:
             try:
                 plan_result = self._plan_manager.on_session_start()
@@ -801,21 +833,6 @@ class MemoryHub:
                     results["plan_restored"] = plan_result["plan_restored"]
             except Exception as e:
                 logger.warning("PlanManager session start failed: %s", e)
-
-        # The ConceptExtractor's reverse index (memory id -> concepts) is first built at hub construction, before
-        # build_bio_stack's ATL is loaded above: rebuilt here, or the restored concepts' refs are never cleaned when
-        # their memory is deleted this session (#1438 PR 1a).
-        if self._concept_extractor is not None and self.atl is not None:
-            try:
-                self._concept_extractor.rebuild_reverse_index()
-            except Exception:
-                log_swallowed_exception(site="memory_hub.py:_restore_on_open:rebuild_reverse_index")
-        pruned = self._prune_dangling_refs()
-        if pruned:
-            results["pruned_refs"] = pruned
-
-        logger.info("Session started: %s", results)
-        return results
 
     def _prune_dangling_refs(self) -> dict[str, int]:
         """Drop and COUNT references to records their target store no longer holds (#1438 PR 1a; plan §5).
@@ -1035,6 +1052,12 @@ class MemoryHub:
 
         False: nothing is going to end a session (none is open, or no loop holds it), so the caller runs ``step``."""
         return self._ownership.defer_until_ended(name, step)
+
+    def run_after_session_end_ticket(self, name: str, step: Callable[[], None]) -> SessionTicket | None:
+        """:meth:`run_after_session_end`, returning the ticket of the generation that will run ``step`` (#1866 PR 1b,
+        S2). None: the caller runs ``step``. Test the result with ``is not None``; wait on its ``end_done``, then read
+        its ``after_steps_dropped`` (True when that generation was abandoned and ``step`` never ran)."""
+        return self._ownership.defer_until_ended_ticket(name, step)
 
     def _begin_session_end(self, ticket: SessionTicket | None, closer: str) -> bool:
         """OPEN -> ENDING for the CURRENT ticket only (#1438 PR 0). Any other ticket ends nothing.
