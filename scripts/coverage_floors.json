@@ -8,16 +8,16 @@
   },
   "packages": {
     "maxim/<root>": {
-      "percent": 76.0,
-      "missing": 1009
+      "percent": 77.0,
+      "missing": 983
     },
     "maxim/advisor": {
       "percent": 98.9,
       "missing": 8
     },
     "maxim/agents": {
-      "percent": 75.8,
-      "missing": 1717
+      "percent": 77.0,
+      "missing": 1642
     },
     "maxim/analysis": {
       "percent": 86.9,
@@ -32,8 +32,8 @@
       "missing": 37
     },
     "maxim/bridges": {
-      "percent": 54.4,
-      "missing": 686
+      "percent": 55.4,
+      "missing": 675
     },
     "maxim/comms": {
       "percent": 58.7,
@@ -56,8 +56,8 @@
       "missing": 1068
     },
     "maxim/doctor": {
-      "percent": 74.6,
-      "missing": 460
+      "percent": 75.7,
+      "missing": 458
     },
     "maxim/embodied_runtime": {
       "percent": 57.9,
@@ -72,8 +72,8 @@
       "missing": 96
     },
     "maxim/hardware": {
-      "percent": 88.6,
-      "missing": 322
+      "percent": 90.6,
+      "missing": 294
     },
     "maxim/harm": {
       "percent": 40.2,
@@ -108,8 +108,8 @@
       "missing": 737
     },
     "maxim/models": {
-      "percent": 68.4,
-      "missing": 2078
+      "percent": 69.4,
+      "missing": 2036
     },
     "maxim/modes": {
       "percent": 80.6,
@@ -124,8 +124,8 @@
       "missing": 663
     },
     "maxim/planning": {
-      "percent": 74.4,
-      "missing": 368
+      "percent": 81.0,
+      "missing": 283
     },
     "maxim/prompts": {
       "percent": 88.4,
@@ -144,8 +144,8 @@
       "missing": 54
     },
     "maxim/runtime": {
-      "percent": 82.8,
-      "missing": 2607
+      "percent": 84.1,
+      "missing": 2464
     },
     "maxim/salience": {
       "percent": 71.0,
@@ -185,16 +185,24 @@
       "percent": 100.0,
       "missing": 0
     },
+    "src/maxim/models/language/call_accounting.py": {
+      "percent": 100.0,
+      "missing": 0
+    },
     "src/maxim/models/language/router.py": {
-      "percent": 83.0,
-      "missing": 195
+      "percent": 84.1,
+      "missing": 183
+    },
+    "src/maxim/planning/plan_events.py": {
+      "percent": 100.0,
+      "missing": 0
     },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 78.3,
-      "missing": 229
+      "percent": 81.4,
+      "missing": 197
     },
     "src/maxim/simulation/sim_teardown.py": {
-      "percent": 88.7,
+      "percent": 90.4,
       "missing": 41
     },
     "src/maxim/simulation/stall_detector.py": {
@@ -202,6 +210,10 @@
       "missing": 40
     },
     "src/maxim/simulation/stdin_lines.py": {
+      "percent": 100.0,
+      "missing": 0
+    },
+    "src/maxim/utils/call_identity.py": {
       "percent": 100.0,
       "missing": 0
     }

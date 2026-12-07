@@ -41,7 +41,11 @@ context):
   :func:`maxim.agents.llm_worker._normalize_request_context` shim
   (Plan 2 R2b). The resulting typed :class:`RequestContext` flows to
   ``utils/http.py``, which sets the ``X-Maxim-*`` headers on the
-  outbound call.
+  outbound call. Since #1227 its ``agent_id`` is the BOUND one (never a
+  request-dict key, ``"unattributed"`` when unbound) and the events carry
+  the dispatch's ``role`` and the dict's code-path ``component`` beside it;
+  the ``X-Maxim-Agent-Id`` header stays agent_id only (no reader of a role
+  header exists, and a remote's header is untrusted text).
 
 NOT this backend's job:
 
@@ -1035,6 +1039,8 @@ class _MaximPeerBackend:
                 "model": model,
                 "request_id": context.request_id,
                 "agent_id": context.agent_id,
+                "role": context.role,
+                "component": context.component,
                 "session_id": context.session_id,
             },
         )
@@ -1302,6 +1308,8 @@ class _MaximPeerBackend:
                 "cached_tokens": resp.cached_input_tokens,
                 "request_id": context.request_id,
                 "agent_id": context.agent_id,
+                "role": context.role,
+                "component": context.component,
                 "session_id": context.session_id,
                 "lane": context.lane,
             },
@@ -1328,6 +1336,8 @@ class _MaximPeerBackend:
                 "latency_ms": round(elapsed_ms, 1),
                 "request_id": context.request_id,
                 "agent_id": context.agent_id,
+                "role": context.role,
+                "component": context.component,
                 "session_id": context.session_id,
                 "lane": context.lane,
             },

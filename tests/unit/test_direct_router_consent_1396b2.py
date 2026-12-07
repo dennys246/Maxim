@@ -636,7 +636,10 @@ def test_every_plain_router_build_goes_through_the_one_consented_builder(rel, fu
 
 def test_the_robot_runtime_builds_through_the_seam() -> None:
     path = SRC / "embodied_runtime" / "agentic_runtime.py"
-    assert {func for func, _ in _call_sites(path, "build_run_router")} == {"AgenticRuntimeMixin._start_agentic_runtime"}
+    # the worker build moved out of _start_agentic_runtime (#1227 rule T)
+    assert {func for func, _ in _call_sites(path, "build_run_router")} == {
+        "AgenticRuntimeMixin._build_agentic_llm_worker"
+    }
     assert _call_sites(path, "build_primary_router") == []
 
 

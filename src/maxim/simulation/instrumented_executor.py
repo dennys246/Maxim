@@ -7,9 +7,10 @@ Executor without changing its interface.
 Stage 0b (release_0_9_1.md) telemetry: each record carries
 ``agent_id`` / ``session_id`` from the ``utils/http.py::current_context``
 ContextVar (bound at the sim orchestrator entry) and a best-effort
-``entity_class`` derived from the action's params. The fields default
-to ``None`` when context isn't bound (e.g., unit tests, headless API),
-so the producer never raises.
+``entity_class`` derived from the action's params. An action no boundary
+bound an agent_id for records ``UNATTRIBUTED_AGENT_ID`` (#1227: named,
+never blank, the same name every identity reader uses); ``session_id``
+stays ``None`` when unbound. The producer never raises.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Any
 from maxim.simulation.sinks import ActionRecord, ActionSink
 from maxim.tools.base import ToolOutput
 from maxim.utils.http import current_context
+from maxim.utils.call_identity import bound_agent_id
 
 
 def _derive_entity_class(tool_name: str, params: dict[str, Any]) -> str | None:
@@ -124,7 +126,7 @@ class InstrumentedExecutor:
         off the bound RequestContext + tool action."""
         ctx = current_context()
         return {
-            "agent_id": ctx.agent_id if ctx is not None else None,
+            "agent_id": bound_agent_id(),
             "session_id": ctx.session_id if ctx is not None else None,
             "entity_class": _derive_entity_class(tool_name, params),
         }

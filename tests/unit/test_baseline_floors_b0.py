@@ -59,8 +59,8 @@ def test_a_new_router_is_registered_with_zero_counts() -> None:
 
 def test_a_success_records_its_served_call_and_balances() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)
-    CA.record_outcome(serial, "success", _served())
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, "success", _served(), None)
     snap = {serial: CA.snapshot()[serial]}
     assert CA.check_balanced(snap) == []
     assert list(snap[serial]["entries"].values()) == [1]
@@ -68,32 +68,32 @@ def test_a_success_records_its_served_call_and_balances() -> None:
 
 def test_a_success_without_its_served_call_leaves_the_router_unbalanced() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)
-    CA.record_outcome(serial, "success", None)
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, "success", None, None)
     assert CA.check_balanced({serial: CA.snapshot()[serial]})
 
 
 def test_no_outcome_leaves_the_router_unbalanced() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)
-    CA.record_outcome(serial, None, None)
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, None, None, None)
     assert CA.check_balanced({serial: CA.snapshot()[serial]})
 
 
 def test_record_outcome_never_raises_and_leaves_an_unrecordable_call_incomplete() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)
-    CA.record_outcome(serial, "success", _served(temp=float("nan")))
-    CA.record_start(serial)
-    CA.record_outcome(serial, "bogus", None)
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, "success", _served(temp=float("nan")), None)
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, "bogus", None, None)
     assert CA.check_balanced({serial: CA.snapshot()[serial]})
 
 
 def test_the_delta_keeps_a_router_built_after_the_start_snapshot() -> None:
     start = CA.snapshot()
     serial = CA.register_router()
-    CA.record_start(serial)
-    CA.record_outcome(serial, "success", _served())
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, "success", _served(), None)
     window, problems = CA.delta(start, CA.snapshot())
     assert problems == []
     assert window[serial]["counts"]["success"] == 1
@@ -102,8 +102,8 @@ def test_the_delta_keeps_a_router_built_after_the_start_snapshot() -> None:
 
 def test_the_delta_drops_calls_made_before_the_start() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)
-    CA.record_outcome(serial, "success", _served(model="before"))
+    CA.record_start(serial, None)
+    CA.record_outcome(serial, "success", _served(model="before"), None)
     start = CA.snapshot()
     window, problems = CA.delta(start, CA.snapshot())
     assert problems == [] and window[serial]["entries"] == {} and window[serial]["counts"]["success"] == 0
@@ -292,7 +292,7 @@ def test_session_index_is_unknown_for_an_adopted_agent_or_an_unloaded_resume(tmp
 def test_an_incomplete_window_is_stamped_not_hidden() -> None:
     router = _router()
     token = SP.capture_serving_start()
-    CA.record_start(router.call_serial)  # a dispatch that never ends
+    CA.record_start(router.call_serial, None)  # a dispatch that never ends
     with patch.object(SP, "ROUTER_IDLE_TIMEOUT_S", 0.01):
         prov = SP.serving_provenance(
             token, llm_worker=SimpleNamespace(router=router), aut_worker=None, resume=None, adopted=False, goal=""
@@ -532,10 +532,10 @@ def test_the_sim_evidence_projection_carries_the_b0_fields() -> None:
 
 def test_an_in_flight_start_and_an_in_flight_finish_cannot_cancel_out() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)  # in flight at the start (A)
+    CA.record_start(serial, None)  # in flight at the start (A)
     start = CA.snapshot()
-    CA.record_outcome(serial, "success", _served())  # A finishes in the window
-    CA.record_start(serial)  # B starts and is still in flight at the end
+    CA.record_outcome(serial, "success", _served(), None)  # A finishes in the window
+    CA.record_start(serial, None)  # B starts and is still in flight at the end
     end = CA.snapshot()
     window, problems = CA.delta(start, end)
     assert problems == [] and CA.check_balanced({serial: window[serial]}) == []  # the window alone balances
@@ -544,7 +544,7 @@ def test_an_in_flight_start_and_an_in_flight_finish_cannot_cancel_out() -> None:
 
 def test_an_idle_router_with_an_older_imbalance_is_not_this_sims() -> None:
     serial = CA.register_router()
-    CA.record_start(serial)
+    CA.record_start(serial, None)
     start = CA.snapshot()
     end = CA.snapshot()
     window, _ = CA.delta(start, end)
@@ -654,8 +654,8 @@ def test_loopback_without_a_port_matches_too() -> None:
 
 
 def test_an_unknown_serial_is_ignored_not_raised() -> None:
-    CA.record_start(10**9)
-    CA.record_outcome(10**9, "success", _served())
+    CA.record_start(10**9, None)
+    CA.record_outcome(10**9, "success", _served(), None)
 
 
 def test_the_delta_refuses_an_entry_that_vanished_and_balance_checks_the_entries() -> None:

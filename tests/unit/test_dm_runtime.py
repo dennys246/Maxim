@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from maxim.simulation.dm_runtime import DMRuntime
+from maxim.utils.call_identity import CallRole
 from maxim.simulation.dm_schema import Act, CampaignDef, EncounterDef
 
 
@@ -34,7 +35,7 @@ class TestPersonaInjection:
                 "guard": {"metadata": {"role": "Guard", "persona_prompt": "stern and loyal"}},
             }
         )
-        runtime = DMRuntime(campaign=campaign, bridge=None)
+        runtime = DMRuntime(campaign=campaign, bridge=None, role=CallRole.NARRATOR)
 
         stimulus = runtime._compose_stimulus(campaign.encounters["start"])
 
@@ -52,8 +53,8 @@ class TestPersonaInjection:
                 "thief": {"metadata": {"role": "Thief", "persona_prompt": "cunning shadow dweller"}},
             }
         )
-        runtime_a = DMRuntime(campaign=campaign_a, bridge=None)
-        runtime_b = DMRuntime(campaign=campaign_b, bridge=None)
+        runtime_a = DMRuntime(campaign=campaign_a, bridge=None, role=CallRole.NARRATOR)
+        runtime_b = DMRuntime(campaign=campaign_b, bridge=None, role=CallRole.NARRATOR)
 
         stim_a = runtime_a._compose_stimulus(campaign_a.encounters["start"])
         stim_b = runtime_b._compose_stimulus(campaign_b.encounters["start"])
@@ -69,7 +70,7 @@ class TestPersonaInjection:
                 "merchant": {"metadata": {"role": "Merchant"}},
             }
         )
-        runtime = DMRuntime(campaign=campaign, bridge=None)
+        runtime = DMRuntime(campaign=campaign, bridge=None, role=CallRole.NARRATOR)
 
         stimulus = runtime._compose_stimulus(campaign.encounters["start"])
 

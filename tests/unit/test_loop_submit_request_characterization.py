@@ -109,7 +109,11 @@ class _Worker:
         if n < len(self.answers) and self.answers[n] is not None:
             answer = self.answers[n]
             if getattr(answer, "original_request", None) is None:  # as the real worker stamps it (D13), same object
-                request = SimpleNamespace(triggering_input=kw.get("triggering_input", ""), context=ctx)
+                request = SimpleNamespace(
+                    triggering_input=kw.get("triggering_input", ""),
+                    triggering_input_source=kw.get("triggering_input_source", ""),
+                    context=ctx,
+                )
                 object.__setattr__(answer, "original_request", request)
             self._owed.append(answer)
         if self.stop is not None:  # the run stops while the submit is in flight
@@ -659,6 +663,31 @@ def _cycle1(obs: Any) -> list[tuple[str, Any]]:
     return [(text, kw.get("salience")) for text, kw in obs.delib_updates if kw.get("cycle") == 1]
 
 
+class _ClosedGate(_Gate):
+    """``thought_gate``: always rejects (refractory, low salience, ...)."""
+
+    def should_think(self, **kw: Any) -> Any:
+        return SimpleNamespace(passed=False, score=SimpleNamespace(combined=0.1), threshold_used=0.5, reason="closed")
+
+
+def test_a_gate_rejected_turn_is_not_offered_think_first(monkeypatch, tmp_path):
+    """#1054 (owner 2026-11-29): "think first" is offered per TURN, only when ``_deliberate`` could continue it. A
+    loop with a pipeline whose gate rejected this turn runs no cycle 2, so its prompt must not invite one: a not-ready
+    answer there had nothing to continue it and was dropped."""
+    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, pipeline=_Pipeline(), gate=_ClosedGate(), steps=1)
+    assert _kw(obs)["deliberation_available"] is False
+
+
+def test_a_mailbox_input_with_no_percept_text_is_not_offered_think_first(monkeypatch, tmp_path):
+    """``maxim.run``'s and the CLI's goal arrive through ``pending_cli_input``, which the gate never reads
+    (``percept_text`` reads the observation), so the gate never passes and no cycle 2 can run (#1844 review)."""
+    obs = _run(
+        monkeypatch, tmp_path, state_data={"pending_cli_input": "hi"}, pipeline=_Pipeline(), gate=_Gate(), steps=1
+    )
+    assert obs.worker.submits, "the mailbox input never reached the worker"
+    assert _kw(obs)["deliberation_available"] is False
+
+
 def test_ready_on_cycle_1_installs_the_answer_and_closes_the_deliberation(monkeypatch, tmp_path):
     first = _proposal(reasoning="I will act now", tool=PROBE)  # with an action: §2's intake installs only those (#1743)
     gate, worker = _Gate(), _Worker(answers=[first])
@@ -1096,6 +1125,9 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     assert {k: v for k, v in second_kw.items() if k not in shared and k != "context"} == {
         "autonomy_level": first_kw["autonomy_level"],
         "triggering_input": "",
+        # cycle 1's input, shown as cycle 2's request (never a fresh input): the current percept's words are private
+        "carried_request": first_kw["triggering_input"],
+        "carried_request_source": first_kw.get("triggering_input_source", ""),
         "pending_modification": None,
         "prefetch_context": "",
         "skip_exploration": False,
@@ -1103,6 +1135,7 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
         "deferred_inputs": [],
         "inbound_feed": None,
     }
+    assert first_kw["triggering_input"], "cycle 1 answered no input: the carried request would pin nothing"
     assert second_kw["context"] is first_kw["context"]
     assert ("DELIBERATION", "multi-cycle deliberation yielded proposal: tool=probe_submit") in obs.adapter_logs
 

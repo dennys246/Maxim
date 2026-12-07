@@ -35,8 +35,9 @@ Running `maxim` with no arguments launches a Rich interactive menu with campaign
 
 **Exit codes of a run** (`--mode` robot runs and `--mode agentic`; since 1.3.4, [#1468](https://github.com/dennys246/Maxim/issues/1468)):
 `0` the run ended normally; `1` it stopped on an unexpected exception (`❌ Maxim stopped` in the log); `2` the operator
-must act: a typed backend error (its fix hint is printed) or a security refusal such as a leader with no usable key
-(its reason is printed); `130` interrupted by Ctrl+C. A failure the runtime absorbs and keeps running through (a
+must act: a typed backend error (its fix hint is printed), a security refusal such as a leader with no usable key
+(its reason is printed), or a robot the run cannot use as configured: a broken `robots.yaml`, a bad robot setting, or
+a refused connect to an entry that pins `hardware_id:` (its fix hint is printed); `130` interrupted by Ctrl+C. A failure the runtime absorbs and keeps running through (a
 media-loop step that fails and is retried) is not a stop and does not change the code. Sims add `4`, a typed abort
 (incomplete or aborted run; [simulation.md](simulation.md) has the full contract), and share `2` and `130`.
 
@@ -90,6 +91,8 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--robot-name`, `--robot` | str | unset (then `$MAXIM_ROBOT_NAME`, else `reachy_mini`) | The Reachy Mini daemon's `robot_name`. Typing it (even `--robot-name reachy_mini`) starts the robot runtime; `$MAXIM_ROBOT_NAME` alone does not, so a bare `maxim` with it set shows the menu, and the variable only names the daemon once a robot run is requested (by this flag or `--mode`). `--robot` is an exact alias. Since #1806 the prefixes `--rob` and `--robo` are ambiguous (argparse refuses them, exit 2): type `--robot` or `--robot-name` in full. |
+| `--device` | str | unset (then `$MAXIM_DEVICE`) | **Experimental** (#1806). Connect only the robots.yaml entry named exactly this; no fallback to the primary. Refused (exit 2) when no entry has the name, when the entry is unpinned and `--unpinned` is not typed, or when given together with `--robot`/`--robot-name`. Typing it starts the robot runtime; `$MAXIM_DEVICE` alone does not. |
+| `--unpinned` | flag | off | Allow a robot with no identity check: an unpinned entry named by `--device`/`$MAXIM_DEVICE`, or, once robots.yaml pins any robot, a run that does not land on a pinned entry. A mode switch that re-launches Maxim keeps it. |
 | `--timeout` | float | `30` | Seconds to wait for robot connection |
 | `--segmentation-model` | str | `rtm` | Vision engine: `rtm` or `yolo` |
 | `--audio` | bool | `True` | Enable audio recording and transcription |

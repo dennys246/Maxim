@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import socket
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -135,6 +136,17 @@ def _executed_keying(request, monkeypatch):
     nac._signature_tokens.cache_clear()
     yield
     nac._signature_tokens.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def recordable_host(monkeypatch) -> None:
+    """Run every test here as a host whose identity the pre-marker check accepts (#1166 S2(b)), not as the machine
+    the suite happens to land on. ``check_host_identity`` reads ``socket.gethostname()`` for real, and a CI runner's
+    name is random per VM: one with three or more digits (``runnervm12345``) refused every mock attempt with exit 2,
+    on some shards and not others. Tests that need a particular host still call ``_isp_host`` (set later, so it
+    wins). Imported by the other modules that drive the harness (``test_lint_evidence_gate``, ``test_o19_exp63c``)."""
+    monkeypatch.setattr(socket, "gethostname", lambda: "box")
+    monkeypatch.setattr(socket, "gethostbyname", lambda _n: "10.0.0.5")  # no real DNS lookup
 
 
 def stable_provenance(monkeypatch) -> None:
@@ -2744,7 +2756,6 @@ def test_the_harness_refuses_when_mains_rows_cannot_be_read(tmp_path, monkeypatc
 
 # ── #1166: the host identity stays out of the rows and the copies (synthetic names, TEST-NET addresses) ──────────
 
-import socket  # noqa: E402
 
 FQDN = "box.example-isp.net"
 

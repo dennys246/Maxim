@@ -363,6 +363,37 @@ def _narrate_turn(
     return narrative, decision, None
 
 
+def _mother_scaffold_for(phase: Any) -> Any:
+    """The phase's mother scaffold with the harness's ablation and stimulus-order toggles applied (moved verbatim
+    out of :func:`run_generative_campaign`, rule T for #1262)."""
+    import os
+    from dataclasses import replace
+
+    _scaffold = phase.mother_scaffold
+    # Ablation arm ``no_feed`` (the control): the mother still PLACES
+    # the sound (stimulus) so there is something to orient toward, but
+    # does NOT feed/credit — with the intrinsic orient drive removed
+    # (bodies/infant_operant) the infant then has NO teacher and stays
+    # at chance. Isolates the mother's operant contribution. Env toggle
+    # so the harness selects the arm; the arc is unchanged.
+    if os.environ.get("MAXIM_CRADLE_MOTHER_DISABLE_CARE"):
+        _scaffold = replace(_scaffold, guide_strength=0.0, feed_amount=0.0)
+    # Stimulus-order toggle (the Exp 48 phase-lock fix): "shuffled"
+    # applies a seeded per-block permutation so the deterministic
+    # cycle can't phase-lock with a deterministic agent. Seeded
+    # from the run's --seed so runs stay reproducible per seed
+    # (and finally DIFFER across seeds on this apparatus).
+    if os.environ.get("MAXIM_CRADLE_MOTHER_STIMULUS_ORDER", "").strip().lower() == "shuffled":
+        from maxim.utils.seeding import get_global_seed
+
+        _scaffold = replace(
+            _scaffold,
+            stimulus_order="shuffled",
+            stimulus_seed=int(get_global_seed() or 0),
+        )
+    return _scaffold
+
+
 def _log_mother_tick(act: str | None, mtel: dict[str, Any]) -> None:
     """The reactive mother's per-turn ``mother`` trace line. Unwrapped (#863): ``sim_log`` never raises (#868),
     so a missing telemetry key is the caller's defect and surfaces (this was a ``try: ... except Exception: pass``
@@ -373,6 +404,16 @@ def _log_mother_tick(act: str | None, mtel: dict[str, Any]) -> None:
         f"credit={mtel.get('credit_mode')} relief={mtel.get('relief')} reward={mtel.get('reward')} "
         f"guided={mtel['guided']} progress={mtel['progress']} "
         f"az_prior={mtel['az_prior']} az_stimulus={mtel['az_stimulus']} az_guided={mtel['az_guided']}",
+    )
+
+
+def _build_campaign_narrator(llm: Any, arc: Any, aut_name: str, goal: str, memory_context: str) -> Narrator:
+    """The campaign's Narrator, a world component (role NARRATOR, B0 decision D; #1227). Moved out of
+    ``run_generative_campaign`` (rule T), which pays for the new ``role=``."""
+    from maxim.utils.call_identity import CallRole
+
+    return Narrator(
+        llm=llm, arc=arc, aut_name=aut_name, goal=goal, memory_context=memory_context, role=CallRole.NARRATOR
     )
 
 
@@ -461,13 +502,7 @@ def run_generative_campaign(
     entity_tools = _load_world_entities(arc, tool_registry, embodiment=embodiment, entity_map=entity_map)
 
     # Create narrator with enriched memory context
-    narrator = Narrator(
-        llm=llm,
-        arc=arc,
-        aut_name=aut_name,
-        goal=goal,
-        memory_context=planning_context_str,
-    )
+    narrator = _build_campaign_narrator(llm, arc, aut_name, goal, planning_context_str)
 
     # Run turn loop
     turns: list[dict[str, Any]] = []
@@ -524,6 +559,9 @@ def run_generative_campaign(
         if finish is not None:
             finish_reason = finish
             break
+        if not bridge.hold_dispatch():  # the run ended during an operator pause, the mother's tick included (#1262)
+            finish_reason = "yielded"
+            break
 
         if narrator.is_done and not narrative:
             break
@@ -537,9 +575,6 @@ def run_generative_campaign(
         _phase = arc.phases[narrator._phase_idx] if narrator._phase_idx < len(arc.phases) else None
         if _phase is not None and getattr(_phase, "mother_scaffold", None) is not None and embodiment is not None:
             try:
-                import os
-                from dataclasses import replace
-
                 from maxim.simulation.cradle_mother import reactive_mother_tick
 
                 def _mother_inject(text: str) -> None:
@@ -548,28 +583,7 @@ def run_generative_campaign(
                     if callable(fn):
                         fn(text)
 
-                _scaffold = _phase.mother_scaffold
-                # Ablation arm ``no_feed`` (the control): the mother still PLACES
-                # the sound (stimulus) so there is something to orient toward, but
-                # does NOT feed/credit — with the intrinsic orient drive removed
-                # (bodies/infant_operant) the infant then has NO teacher and stays
-                # at chance. Isolates the mother's operant contribution. Env toggle
-                # so the harness selects the arm; the arc is unchanged.
-                if os.environ.get("MAXIM_CRADLE_MOTHER_DISABLE_CARE"):
-                    _scaffold = replace(_scaffold, guide_strength=0.0, feed_amount=0.0)
-                # Stimulus-order toggle (the Exp 48 phase-lock fix): "shuffled"
-                # applies a seeded per-block permutation so the deterministic
-                # cycle can't phase-lock with a deterministic agent. Seeded
-                # from the run's --seed so runs stay reproducible per seed
-                # (and finally DIFFER across seeds on this apparatus).
-                if os.environ.get("MAXIM_CRADLE_MOTHER_STIMULUS_ORDER", "").strip().lower() == "shuffled":
-                    from maxim.utils.seeding import get_global_seed
-
-                    _scaffold = replace(
-                        _scaffold,
-                        stimulus_order="shuffled",
-                        stimulus_seed=int(get_global_seed() or 0),
-                    )
+                _scaffold = _mother_scaffold_for(_phase)
 
                 # Credit-value source (Exp 52): "relief" (default — the sign of
                 # the drive relief the feed produced) or "constant" (the pre-Exp-52
@@ -609,6 +623,9 @@ def run_generative_campaign(
                 novelty=0.7,
                 timeout=aut_timeout,
             )
+            if bridge_result.get("not_sent"):  # the run ended during the operator's pause
+                finish_reason = "yielded"
+                break
             last_aut_response = bridge_result.get("response", "") or ""
             if bridge_result.get("timed_out"):
                 log.info(

@@ -187,13 +187,14 @@ def test_planning_level_never_executes_a_body_affordance(tmp_path):
     stop = threading.Event()
     assert _harness_autonomy_controller().current_level == AutonomyLevel.AUTONOMOUS  # what the harness passes
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
     from maxim.runtime.state import RuntimeState
 
     state = RuntimeState()
     state.data["mode"] = "active"
-    agent = MaximAgent(shared_router=None)
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
     agent.wire_memory_hub(aut.bio.memory_hub)  # as run_minecraft_aut does (run_loop_stack checks it)
     th = threading.Thread(
         target=_run_minecraft_loop,  # the harness's own loop call, with only the controller swapped

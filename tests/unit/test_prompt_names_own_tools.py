@@ -416,7 +416,7 @@ def test_the_statistics_section_names_only_the_agents_tools() -> None:
             template_overhead=100,
             builder_gate=None,
         )
-        PromptBuilder._add_memory_sections(b, ctx, tools=tools)
+        PromptBuilder._add_memory_sections(b, ctx, tools=tools, counter=b._counter)
         return next(s.content for s in b._sections if s.name == "statistical_patterns")
 
     narrator = section(NARRATOR_TOOLS)

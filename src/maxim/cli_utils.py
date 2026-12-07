@@ -562,6 +562,14 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
     robot_name = getattr(args, "robot_name", None)
     if robot_name is not None:
         argv.extend(["--robot-name", str(robot_name)])
+    # #1806 PR 1c (§3.1 re-exec rule): a --device parent's child gets --device, and --unpinned whenever the parent
+    # TYPED it. ``args.device`` is the typed flag only; an env-only parent's child reads $MAXIM_DEVICE itself from
+    # the same child_env(), so an environment value never becomes a typed flag. The child re-resolves and re-verifies.
+    device = getattr(args, "device", None)
+    if device is not None:
+        argv.extend(["--device", str(device)])
+    if getattr(args, "unpinned", False) is True:
+        argv.append("--unpinned")
     language_model = str(getattr(args, "language_model", "") or "").strip()
     if language_model:
         argv.extend(["--language-model", language_model])

@@ -391,6 +391,9 @@ class AgenticRuntimeMixin:
             from maxim.runtime.bootstrap import run_loop_stack
 
             run_loop_stack(
+                # #1227: the robot's agent_id, bound on this maxim.agentic thread; the same read build_bio_stack and
+                # the executor's pain wiring make in _start_agentic_runtime (``"reachy"`` in production)
+                identity=getattr(self, "agent_id", "reachy"),
                 agent=agent,
                 environment=environment,
                 state=state,
@@ -456,6 +459,65 @@ class AgenticRuntimeMixin:
         if llm_worker is not None and hasattr(agent, "exec_agent"):
             agent.exec_agent.adopt_router(llm_router, llm_worker)
 
+    def _build_agentic_llm_worker(self, executor: Any, tool_index: Any) -> tuple[Any, Any]:
+        """The robot loop's started LLM worker on its run router, as ``(llm_router, llm_worker)`` (either ``None`` when
+        the LLM is off or the build fails; it warns). Also sets ``self._llm_worker`` / ``self._lane_backend_manager``.
+        Moved out of ``_start_agentic_runtime`` (#1227 rule T), paying for the worker's ``role=``; ``llm_router``
+        now starts ``None``, so a failed router build no longer leaves it unbound for the exec-agent share."""
+        # Create LLM worker for handling user questions
+        _t_llm = time.time()
+        llm_router = None
+        llm_worker = None
+        lane_backend_manager = None
+        try:
+            from maxim.agents.llm_worker import LLMWorker
+            from maxim.runtime.lane_backends import build_run_router
+            from maxim.utils.call_identity import CallRole
+
+            # Build infer-lane LLM via the shared multi-LLM factory. Handles
+            # capability-driven profile selection (Phase 2), env overrides
+            # (Phase 4), and gate enforcement (Phase 3+4). One place owns this,
+            # including the fallback router and its consent check (#1396).
+            caps = getattr(self, "_capabilities", None)
+            llm_router, lane_backend_manager = build_run_router(
+                capabilities=caps,
+                logger=self.log,
+            )
+
+            if llm_router is not None and llm_router.enabled():
+                # Start warming up the LLM in background (reduces first-request latency)
+                llm_router.warmup()
+                llm_worker = LLMWorker(
+                    llm=llm_router,
+                    stale_threshold_s=5.0,
+                    n_ctx=llm_router.n_ctx,
+                    token_counter=llm_router.get_token_counter(),
+                    tool_index=tool_index,
+                    role=CallRole.AGENT,  # #1227: the robot's own cognition, outside any simulation
+                )
+                # Embodied identity (2026-08-01 live deep-dive fold): the
+                # live path never set is_embodied, so a robot WITH a wired
+                # SEM body was prompted as "You are Maxim, a robot
+                # assistant." — the exact string prompt_builder documents
+                # as causing respond-loops on 14B-class models. Mirror the
+                # cli.py / orchestrator producers: embodied identity
+                # whenever the executor carries a body. (Acting-coach
+                # wiring stays a separate, flag-gated decision.)
+                if getattr(executor, "embodiment", None) is not None:
+                    llm_worker.is_embodied = True
+                llm_worker.start()
+                self.log.info("LLM worker started for user responses")
+            else:
+                self.log.debug("LLM disabled in config, responses will use fallback")
+        except Exception as e:
+            warn_unless_refusal("Failed to create LLM worker: %s", e, logger=self.log)
+            llm_worker = None
+
+        self._llm_worker = llm_worker
+        self._lane_backend_manager = lane_backend_manager
+        self.log.info("Bootstrap: LLM worker ready (%.1fms)", (time.time() - _t_llm) * 1000)
+        return llm_router, llm_worker
+
     def _start_agentic_runtime(self, *, use_capture_manager: bool = True) -> None:
         """Start the agentic runtime.
 
@@ -475,8 +537,8 @@ class AgenticRuntimeMixin:
         try:
             from maxim.agents import MaximAgent
             from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
-            from maxim.agents.llm_worker import LLMWorker
             from maxim.environment import ReachyEnv
+            from maxim.utils.call_identity import CallRole
             from maxim.runtime import (
                 CaptureManager,
                 build_decision_engine,
@@ -526,6 +588,7 @@ class AgenticRuntimeMixin:
             data_folder=str(getattr(self, "home_dir", "data") or "data"),
             capture_manager=capture_manager,
             shared_router=None,
+            role=CallRole.AGENT,  # #1227: the robot's own cognition, on the router it adopts below
         )
         env = ReachyEnv(repo_root=os.getcwd(), data_dir=str(getattr(self, "home_dir", "data") or "data"))
         state = build_state(max_steps=1_000_000)
@@ -992,54 +1055,7 @@ class AgenticRuntimeMixin:
             supervision_policy=supervision_policy,
         )
 
-        # Create LLM worker for handling user questions
-        _t_llm = time.time()
-        llm_worker = None
-        lane_backend_manager = None
-        try:
-            from maxim.runtime.lane_backends import build_run_router
-
-            # Build infer-lane LLM via the shared multi-LLM factory. Handles
-            # capability-driven profile selection (Phase 2), env overrides
-            # (Phase 4), and gate enforcement (Phase 3+4). One place owns this,
-            # including the fallback router and its consent check (#1396).
-            caps = getattr(self, "_capabilities", None)
-            llm_router, lane_backend_manager = build_run_router(
-                capabilities=caps,
-                logger=self.log,
-            )
-
-            if llm_router is not None and llm_router.enabled():
-                # Start warming up the LLM in background (reduces first-request latency)
-                llm_router.warmup()
-                llm_worker = LLMWorker(
-                    llm=llm_router,
-                    stale_threshold_s=5.0,
-                    n_ctx=llm_router.n_ctx,
-                    token_counter=llm_router.get_token_counter(),
-                    tool_index=tool_index,
-                )
-                # Embodied identity (2026-08-01 live deep-dive fold): the
-                # live path never set is_embodied, so a robot WITH a wired
-                # SEM body was prompted as "You are Maxim, a robot
-                # assistant." — the exact string prompt_builder documents
-                # as causing respond-loops on 14B-class models. Mirror the
-                # cli.py / orchestrator producers: embodied identity
-                # whenever the executor carries a body. (Acting-coach
-                # wiring stays a separate, flag-gated decision.)
-                if getattr(executor, "embodiment", None) is not None:
-                    llm_worker.is_embodied = True
-                llm_worker.start()
-                self.log.info("LLM worker started for user responses")
-            else:
-                self.log.debug("LLM disabled in config, responses will use fallback")
-        except Exception as e:
-            warn_unless_refusal("Failed to create LLM worker: %s", e, logger=self.log)
-            llm_worker = None
-
-        self._llm_worker = llm_worker
-        self._lane_backend_manager = lane_backend_manager
-        self.log.info("Bootstrap: LLM worker ready (%.1fms)", (time.time() - _t_llm) * 1000)
+        llm_router, llm_worker = self._build_agentic_llm_worker(executor, tool_index)
 
         self._share_llm_with_exec_agent(agent, llm_router, llm_worker)
 

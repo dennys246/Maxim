@@ -255,6 +255,7 @@ def submit_tick(
                 prefetch_context_text=prefetch_context_text,
                 skip_exploration=skip_exploration,
                 bio_enrichment_pipeline=bio_enrichment_pipeline,
+                _pfc_gate_passed=_pfc_gate_passed,
                 processed_cli_inputs=processed_cli_inputs,
                 _deferred_inputs=_deferred_inputs,
                 _planning_liveness_on=_planning_liveness_on,
@@ -582,6 +583,7 @@ def _submit_request(
     prefetch_context_text: str,
     skip_exploration: bool,
     bio_enrichment_pipeline: Any,
+    _pfc_gate_passed: bool,
     processed_cli_inputs: Any,
     _deferred_inputs: list[str],
     _planning_liveness_on: bool,
@@ -635,7 +637,9 @@ def _submit_request(
         pending_modification=pending_modification,
         prefetch_context_text=prefetch_context_text,
         skip_exploration=skip_exploration,
-        deliberation_available=bio_enrichment_pipeline is not None,
+        # Per TURN (#1054, owner 2026-11-29): "think first" is offered only when _deliberate can continue the thought,
+        # which it does only on a turn whose PFC gate passed; a gate-rejected turn's not-ready answer had nothing.
+        deliberation_available=_pfc_gate_passed and bio_enrichment_pipeline is not None,
         processed_cli_inputs=processed_cli_inputs,
         _deferred_inputs=_deferred_inputs or take_replan_inputs(ctrl, memory, _planning_liveness_on),
         inbound_feed=inbound_inbox,
@@ -739,6 +743,7 @@ def _deliberate(
                     **_shared_submit,
                     autonomy_level=autonomy_controller.current_level,
                     triggering_input="",
+                    **_carried(_first),
                     pending_modification=None,
                     prefetch_context="",
                     skip_exploration=False,
@@ -811,6 +816,17 @@ def _deliberate(
             except Exception:
                 log_swallowed_exception(site="on_event:inference_end")
     return _outcome
+
+
+def _carried(first: Any) -> dict:
+    """A deliberation continuation's task: cycle 1's triggering input and its source, from the request cycle 1
+    answered (strict cloud redaction keeps the current percept's words private, so a continuation shows its task
+    through this, never as a fresh input)."""
+    request = getattr(first, "original_request", None)
+    return {
+        "carried_request": str(getattr(request, "triggering_input", "") or ""),
+        "carried_request_source": str(getattr(request, "triggering_input_source", "") or ""),
+    }
 
 
 def _triggering(new_cli_input: Any, followup_original_query: str, pending_modification: Any, state: Any) -> dict:

@@ -3,7 +3,7 @@
   "generative": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -437,6 +437,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -881,12 +882,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -931,7 +927,7 @@
   "imagination": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -1383,6 +1379,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -1826,12 +1823,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -1858,7 +1850,7 @@
   "narrator": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -2318,6 +2310,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": "orch-golden-aut",
@@ -2766,12 +2759,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -2816,7 +2804,7 @@
   "new_goal": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -3223,6 +3211,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -3755,16 +3744,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -3809,7 +3789,7 @@
   "persistent_agent": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -4257,6 +4237,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "console_agent",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -4635,12 +4616,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -4667,7 +4643,7 @@
   "precampaign": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -5123,6 +5099,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -5626,12 +5603,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -5694,7 +5666,7 @@
   "stall": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -6303,6 +6275,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -6769,12 +6742,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -6837,7 +6805,7 @@
   "stdin": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -7362,6 +7330,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -7853,12 +7822,7 @@
     }
    ],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -7912,5 +7876,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "31f03d4dfbe9"
+ "generated_at_commit": "9988e74dfd25"
 }
