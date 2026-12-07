@@ -20,6 +20,8 @@ regress them. They run fast (<1s total) and have no external dependencies.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import logging
 import time
 from unittest.mock import patch
@@ -216,7 +218,7 @@ class TestExecAgentHelpers:
         from maxim.agents.exec_agent import ExecAgent
         from maxim.agents.bus import GoalPriority
 
-        goal = ExecAgent._build_override_goal("switch to active mode")
+        goal = ExecAgent._build_override_goal("switch to active mode", origin=InputSource.OPERATOR)
         assert goal.priority == GoalPriority.CRITICAL
         assert goal.tool_name == "maxim_command"
         assert goal.tool_params == {"command": "switch to active mode"}

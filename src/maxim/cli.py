@@ -272,6 +272,28 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
     )
 
 
+def _cli_autonomy_controller(initial_level: Any, allowed_tools: set[str], registry: Any) -> Any:
+    """The CLI agentic run's AutonomyController (moved out of ``_main_impl`` for #1729, rule T): the supervision
+    policy's sensible defaults, and the voice ceiling's tool resolver built from the run's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, SafetyConstraints, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    supervision_policy = SupervisionPolicy(
+        allowed_tools=allowed_tools,
+        forbidden_tools={"execute_file", "delete_file"},
+        min_confidence_autonomous=0.7,
+        requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
+    )
+    return AutonomyController(
+        initial_level=initial_level,
+        safety_constraints=SafetyConstraints(),
+        supervision_policy=supervision_policy,
+        tool_resolver=ToolResolver(registry),  # the voice ceiling reads the run's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def _cli_agentic_llm_worker(
     agentic_agent: Any,
     args: Any,
@@ -2921,12 +2943,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 if not _gpu_available():
                     _configure_cpu_fallback_model(logger, args.home_dir)
 
-                from maxim.agents.autonomy import (
-                    AutonomyController,
-                    AutonomyLevel,
-                    SafetyConstraints,
-                    SupervisionPolicy,
-                )
+                from maxim.agents.autonomy import AutonomyLevel
                 from maxim.environment import ReachyEnv
                 from maxim.runtime import (
                     build_decision_engine,
@@ -3099,19 +3116,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     allowed_tools.add("send_message")
                     allowed_tools.add("call_user")
 
-                # Configure supervision policy with sensible defaults
-                supervision_policy = SupervisionPolicy(
-                    allowed_tools=allowed_tools,
-                    forbidden_tools={"execute_file", "delete_file"},
-                    min_confidence_autonomous=0.7,
-                    requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
-                )
-
-                autonomy_controller = AutonomyController(
-                    initial_level=initial_level,
-                    safety_constraints=SafetyConstraints(),
-                    supervision_policy=supervision_policy,
-                )
+                autonomy_controller = _cli_autonomy_controller(initial_level, allowed_tools, registry)  # #1729
 
                 # Set timed autonomy if specified
                 autonomy_duration = getattr(args, "autonomy_duration", None)

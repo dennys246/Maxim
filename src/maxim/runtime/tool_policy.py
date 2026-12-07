@@ -12,6 +12,11 @@ threat model (§0); nothing writes those by accident. It is never persisted, so 
 
 The factories are the only way in, and the census test (``tests/unit/test_tool_policy_census.py``) pins every
 caller of the permissive two, ``unrestricted`` and ``deny``, with its reason.
+
+The voice-turn gate's tool policy lives here too (#1729): ``VOICE_CEILING``, what a voice-origin call may cause
+without a typed confirmation, and ``ToolResolver`` (with the fail-closed ``UNBOUND_TOOL_RESOLVER``), through which
+``agents/autonomy.py::AutonomyController`` asks a call's effect and whether its tool is a bounded actuation, read
+live from the run's registry.
 """
 
 from __future__ import annotations
@@ -22,13 +27,17 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from maxim.agents.permissions import AgentPermissions
-from maxim.tools.base import _CURRENT_POLICY, Effect
+from maxim.tools.base import _CURRENT_POLICY, Effect, bounded_actuation_of, call_effect_of, exceeds
+from maxim.tools.registry import resolve_tool_alias
 
 if TYPE_CHECKING:
     from maxim.tools.base import Tool
 
 __all__ = [
     "OFFLINE_CEILING",
+    "UNBOUND_TOOL_RESOLVER",
+    "VOICE_CEILING",
+    "ToolResolver",
     "ToolPolicy",
     "aut_tool_policy",
     "cli_tool_policy",
@@ -219,3 +228,62 @@ def aut_tool_policy() -> ToolPolicy:
 def orchestrator_tool_policy() -> ToolPolicy:
     """The simulation narrator: its tools drive the AUT (owner decision V12, so they are ALL)."""
     return ToolPolicy.unrestricted(reason="sim narrator: its tools drive the AUT (V12)")
+
+
+# The voice-turn gate's ceiling (#1729, owner decision O1): what a voice-origin call may cause without a typed
+# confirmation. Reads, Maxim's own state, and actuation, where an ACTUATE call passes only if its tool declares
+# ``bounded_actuation``. It lives here beside OFFLINE_CEILING because ``tools/`` makes no decisions.
+VOICE_CEILING: Effect = Effect.READ | Effect.SELF_SCOPE | Effect.ACTUATE
+
+
+class ToolResolver:
+    """What the autonomy controller asks about a call's tool (#1729): its effect for these params and whether it is
+    a bounded actuation, and so whether a voice turn may run it unconfirmed.
+
+    Built from the run's ``ToolRegistry`` (never an executor: several controllers are built before theirs) and read
+    LIVE at each verdict, since sim tools are leased onto the registry after the controller is built. A name goes
+    through :func:`resolve_tool_alias` first (the executor's own rule), then ``find`` (``None`` for an unknown name;
+    never ``get``, whose sim form answers with a decoy). An unresolved name is ``Effect.ALL`` and unbounded."""
+
+    def __init__(self, registry: Any) -> None:
+        if registry is None:
+            raise TypeError("ToolResolver needs a registry; pass UNBOUND_TOOL_RESOLVER where there is none")
+        self._registry = registry
+
+    def _tool(self, tool_name: str) -> Any:
+        return self._registry.find(resolve_tool_alias(self._registry, str(tool_name or "")))
+
+    def call_effect(self, tool_name: str, params: Any) -> Effect:
+        """The call's effect (``call_effect_of``: the record, narrowed by ``effect_for``); ``ALL`` when unresolved."""
+        tool = self._tool(tool_name)
+        return Effect.ALL if tool is None else call_effect_of(tool, params)
+
+    def bounded_actuation(self, tool_name: str) -> bool:
+        """Whether the call's tool declared ``bounded_actuation``; False when unresolved."""
+        tool = self._tool(tool_name)
+        return tool is not None and bounded_actuation_of(tool)
+
+    def within_voice_ceiling(self, tool_name: str, params: Any) -> bool:
+        """Whether a voice-origin call may run without a typed confirmation: its effect within :data:`VOICE_CEILING`,
+        and an ACTUATE call only on a ``bounded_actuation`` tool."""
+        effect = self.call_effect(tool_name, params)
+        if exceeds(effect, VOICE_CEILING):
+            return False
+        return not (effect & Effect.ACTUATE) or self.bounded_actuation(tool_name)
+
+
+class _UnboundToolResolver(ToolResolver):
+    """The resolver for a controller built where no registry exists (#1729): every tool is ``Effect.ALL`` and
+    unbounded, so every voice-origin call needs a typed confirmation (fail-closed). There is no later setter."""
+
+    def __init__(self) -> None:  # noqa: D107 - no registry by design
+        self._registry = None
+
+    def call_effect(self, tool_name: str, params: Any) -> Effect:
+        return Effect.ALL
+
+    def bounded_actuation(self, tool_name: str) -> bool:
+        return False
+
+
+UNBOUND_TOOL_RESOLVER: ToolResolver = _UnboundToolResolver()

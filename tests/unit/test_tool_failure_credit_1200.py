@@ -14,6 +14,10 @@ through) and the real ``SpeculativePrefetcher``.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import functools
 from types import SimpleNamespace
 from typing import Any
@@ -493,9 +497,16 @@ def _run_agent_fallback(
             if proposed["n"] >= actions:
                 return None
             proposed["n"] += 1
-            return {"goal": {"tool_name": TOOL, "params": {}}, "confidence": 0.9, "source": "probe"}
+            return {
+                "goal": {"tool_name": TOOL, "params": {}},
+                "confidence": 0.9,
+                "source": "probe",
+                "origin": InputSource.OPERATOR,
+            }
 
-    controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+    )
     logged = {"n": 0}
     real_log = controller.log_action
 

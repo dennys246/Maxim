@@ -813,6 +813,21 @@ def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
     return agent
 
 
+def _run_autonomy(tool_registry: Any) -> Any:
+    """The :func:`run` loop's autonomy controller: AUTONOMOUS, with the voice ceiling reading the run's own tool
+    registry and the configured voice rate cap (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        supervision_policy=SupervisionPolicy(),
+        tool_resolver=ToolResolver(tool_registry),
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def run(
     model: str = _API_DEFAULT_MODEL,
     *,
@@ -891,7 +906,6 @@ def run(
         model = _resolve_model(model)
         _validate_model(model)
 
-        from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_environment,
@@ -946,10 +960,7 @@ def run(
 
         evaluators = build_evaluators()
 
-        autonomy = AutonomyController(
-            initial_level=AutonomyLevel.AUTONOMOUS,
-            supervision_policy=SupervisionPolicy(),
-        )
+        autonomy = _run_autonomy(tool_registry)
 
         # Seed the same mailbox used by the interactive CLI. The loop owns
         # ingestion, prefetch, memory recording, and LLM submission from here.
