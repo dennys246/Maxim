@@ -6,6 +6,9 @@
 > - **Issue:** #1866 (`silent-wrong`, filed 2026-11-29; past 2026-12-06 it needs a committed owner exception).
 > - **Origin:** `orchestrator_simrun_approach.md` §8.6 Q4 (owner decision 2026-11-29: start from the wire lens's
 >   design; cover `AgentInstance.shutdown`'s hand-over).
+> - **Since v6:**
+>   - PR 1a merged 2026-12-06 (#1883, fb416b63).
+>   - The owner's CLI-OFF decision (2026-11-30) is recorded in §4's census and §12 (docs, 2026-12-07).
 > - **Status:** v6, 2026-11-29. No code yet. The final check's H-1 (graph lock) and H-2 (census aliases) are folded
 >   (§13). Delta round 3 (v5): architecture and bio CONVERGED. Executor's and wire's one
 >   SHOULD-FIX each are folded, with the NITs, in §13's delta-3 table.
@@ -194,9 +197,27 @@ loop still ending at the bound outlives the tail. Something must run the AUT-liv
     wire NITs). The census is derived from a grep, not from a hand list. Each site is classified as either attended
     or wrapped.
     - **Attended:**
-      - the `cli.py` sites, where `cli_signals` gives a human Ctrl+C;
-      - `console/handle.py::_run_sim`, a console stop;
+      - the `cli.py` sites **with interactive mode ON**, where `cli_signals` gives a human Ctrl+C. This includes the
+        menu (`_run_menu_sim`), which sets interactive ON;
+      - `console/handle.py::_run_sim`, a console stop. It enters `sim_teardown.attended_run()`, so no inherited scope
+        reaches it;
       - the new-goal recursion in `orchestrator.py`, which runs inside its parent's scope.
+    - **CLI-OFF, decided by the owner 2026-11-30 (round 1, wire S3), which reverses v6's census:** a CLI sim run
+      with interactive mode OFF is unattended and gets the ceiling.
+      - The case: a harness runs `maxim --sim --interactive false` under a subprocess timeout. That timeout
+        SIGKILLs, so nobody is there to stop a wedged AUT, and v6's "the `cli.py` sites are attended" held only with
+        interactive ON.
+      - **As built in PR 1a (#1883):** `cli.py::_main_guarded` wraps the whole process in
+        `unattended_run(only_if=_cli_run_is_unattended)`.
+        - `only_if` is read when each run's tail starts, after `_main_impl` has resolved the mode.
+        - OFF gets the ceiling. ON and AUTO (only a non-sim command leaves AUTO unresolved) stay attended.
+      - **That scope covers the CLI's other sim sites:** `_maybe_run_dm_campaign`, `_run_goal_sim` and
+        `_main_impl`.
+      - **Why the console needs `attended_run()`.** The handle forces interactive OFF, which this predicate would read
+        as unattended. A console run is still attended, so the handle overrides the scope it would otherwise inherit
+        through `asyncio.to_thread` or a free-threaded Python thread.
+      - **Pinned by** `test_the_cli_scope_applies_only_with_interactive_off`, and by the census's `_CLI_SCOPED` set
+        in `tests/unit/test_join_to_exit_1866.py`.
     - **Wrapped:**
       - `api.imagine`;
       - `api.campaign`;
@@ -773,6 +794,13 @@ row 8 covers imagination (NIT).
 > 7. **Q7 (a):** PR 1a (stacked on PR A #1865) lands before #1839 PR B, inside the 2026-12-06 clock. PR 1b follows
 >    when its bio round converges, then PR 3 after PR B. The committed exception is `repaid_by` PR 3 and expires at
 >    PR 3's merge or the 1.3.5 cut. It also covers the normal path if PR A slips.
+>
+> **Also decided 2026-11-30 (owner, PR 1a round 1, wire S3), which reverses Q1's census:**
+> - A CLI sim run with interactive mode OFF is unattended and gets the ceiling.
+> - Console runs stay attended.
+> - Built in PR 1a (#1883) as `cli.py::_main_guarded`'s `unattended_run(only_if=_cli_run_is_unattended)`, plus
+>   the handle's `attended_run()` (§4).
+> - The cost list under Q1 (a) below reads with that change.
 
 1. **The normal path.**
    - **(a) Strict, recommended:** join-to-exit for every unstopped run, throwaway included. Unattended entry points
@@ -786,8 +814,9 @@ row 8 covers imagination (NIT).
          `api.campaign`, `api.research`, `experiment.run_campaign`, and the curriculum and roy runners'
          `sim_runner(**kwargs)` calls. `benchmark.py` and research reach the sim through those.
          - The census is derived from a grep of the call sites, so a new site fails it until it is classified.
-         - A new caller of an attended site, a CLI path, gets no ceiling, and hangs loudly (the 300 s WARNING) until
-           something stops it.
+         - A new caller of an attended site gets no ceiling, and hangs loudly (the 300 s WARNING) until something
+           stops it. Since the CLI-OFF decision above, that means a CLI path with interactive ON. A CLI path with it
+           OFF is inside `_main_guarded`'s scope.
          - CLI-launched curricula get the ceiling, and a hit aborts the rest of the curriculum.
        - **A wedged throwaway AUT costs an unattended caller 300 s, not 5 s.** That is the price of the ceiling being
          long enough for a real session end.
