@@ -525,3 +525,47 @@ def no_person_to_ask() -> bool:
     from maxim.simulation.sim_logger import InteractiveMode, get_interactive_mode
 
     return get_interactive_mode() is InteractiveMode.OFF
+
+
+def typed_channel_attached() -> bool:
+    """True when a person can TYPE an answer to a gating prompt (#1729, owner decision 4): the run is interactive
+    (``no_person_to_ask`` is False) AND an interactive stdin (a TTY) or a display is attached. Interactive mode
+    left on in a headless run is not a typed channel. The voice ceiling's confirm is refused at once without one
+    (``loop_execute.gate_voice_confirm``), never parked and never answered by the loop's auto-yes."""
+    import sys
+
+    from maxim.simulation.sim_logger import get_active_display
+
+    if no_person_to_ask():
+        return False
+    if get_active_display() is not None:
+        return True
+    stdin = sys.stdin
+    try:
+        return bool(stdin is not None and stdin.isatty())
+    except (ValueError, OSError):  # a closed or detached stdin is no typed channel
+        return False
+
+
+def speak_gate_message(executor: Any, text: str) -> None:
+    """Say ``text`` to the person through the speech path a reply uses (#1729, O2): the run's ``respond`` tool with
+    ``speak=True`` (shown on the CLI, spoken where TTS is on). A failure to say it is reported, never raised: the
+    refusal or the parked prompt it announces already stands.
+
+    The tool's own ``run()`` is called, NOT ``executor.execute`` (delta round 1): a gate message is the loop talking,
+    not an action the agent chose, so it must not reach the dispatch stack, where it would book a positive NAc
+    ``respond`` outcome through the tool-pain bridge's ``record_tool_start``/``record_tool_complete`` and, in a sim,
+    write an AUT ``ActionRecord`` to the action sink, both measurements of a turn that never happened. The run's
+    ToolPolicy permission check is skipped with it, on purpose: a policy that denies the agent ``respond`` still lets
+    the loop tell the person why their request was refused (the text is the system's own)."""
+    respond = tool_to_run(executor, "respond")
+    if respond is None or not callable(getattr(respond, "run", None)):
+        logger.warning("No respond tool is registered: the gate message was not said: %s", text)
+        return
+    try:
+        result = respond.run(message=text, speak=True, output_type="cli")
+    except Exception:
+        log_swallowed_exception(site="loop_state.py:speak_gate_message")
+        return
+    if getattr(result, "success", True) is False:
+        logger.warning("The gate message was not said (%s): %s", getattr(result, "error", None), text)

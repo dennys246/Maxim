@@ -693,6 +693,14 @@ def _scrub_ci_event_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _scrub_sdk_base_url_env(monkeypatch):
+    """A test never inherits the developer's ``OPENAI_BASE_URL`` / ``ANTHROPIC_BASE_URL`` (#1913): the backends warn
+    once when one is set, and doctor's cloud-endpoint rows report it. Tests that want one set it themselves."""
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _scrub_robot_selection_env(monkeypatch):
     """A test never inherits the operator's robot-selection env (#1806 PR 0, PR 1c).
 
@@ -2301,6 +2309,23 @@ def _isolate_maxim_console_sandbox_env():
             os.environ.pop(name, None)
             if value is not None:
                 os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _isolate_maxim_voice_rate_cap_env():
+    """Scrub the voice-turn gate's rate cap across every test (#1729).
+
+    ``MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`` (env form of ``voice.max_actions_per_minute``) is resolved by every
+    production ``AutonomyController`` builder (``config_loader.resolve_voice_max_actions_per_minute``); a leaked
+    value would change how many voice-origin actions every later test's controller dispatches before refusing.
+    """
+    saved = os.environ.pop("MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE", None)
+    try:
+        yield
+    finally:
+        os.environ.pop("MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE", None)
+        if saved is not None:
+            os.environ["MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE"] = saved
 
 
 @pytest.fixture(autouse=True)

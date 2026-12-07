@@ -1509,10 +1509,14 @@ def run_arm(
 
         orig_record = InMemoryMemory.record_command
 
-        def record_command(self: Any, command: str) -> None:
+        def record_command(self: Any, command: str, origin: Any = None) -> None:
             """What the narrator's memory has heard (its ``InMemoryMemory``): the held_finish holds answer only once
-            the loop has perceived the line, as it would during a real planning call's seconds."""
-            orig_record(self, command)
+            the loop has perceived the line, as it would during a real planning call's seconds. The line's origin is
+            passed through (#1729): a spy that dropped it would make every narrator turn UNKNOWN."""
+            if origin is None:
+                orig_record(self, command)
+            else:
+                orig_record(self, command, origin=origin)
             recorded.append(str(command))
 
         patches.append((InMemoryMemory, "record_command", record_command))

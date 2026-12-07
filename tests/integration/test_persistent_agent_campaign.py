@@ -398,6 +398,11 @@ class _SpyHub:
         del name, step
         return False
 
+    # #1866 PR 1b (S2): AgentInstance.shutdown hands over through the ticket-returning sibling.
+    def run_after_session_end_ticket(self, name, step):
+        del name, step
+        return None
+
     def shutdown(self) -> None:
         pass
 

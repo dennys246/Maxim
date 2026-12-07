@@ -111,7 +111,8 @@ def _setup_sim_sandbox(
 
             aut_pain_bus = build_pain_bus(hippocampus=None, nac=None)
         except Exception as e:
-            logger.debug("AUT PainBus creation deferred: %s", e)
+            # WARNING (#1858): the sandbox runs without a bus; the AUT takes the bus its stack builds instead
+            logger.warning("AUT PainBus early build failed; the sandbox gets none, the AUT the stack's own: %s", e)
 
     sim_sandbox = None
     sandbox_root: str | None = None
@@ -698,6 +699,87 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
     if warm:
         aut_router = _warm_aut_router(aut_router, llm_router, aut_model)
     return aut_router
+
+
+def _narrator_source() -> Any:
+    """The narrator's own percept source (receives the goal and the operator's commands), stamped a CLEAN sim's
+    (#1729, owner decision 2026-12-06): under the same predicate as ``SimulationBridge``'s source, so its inputs bind
+    SIM as before the voice gate. The loop's setup still requires no hardware (``loop_setup.hardware_attached``),
+    and a live mic reaches a loop only through ``pending_voice_input``, which binds VOICE whatever this says, so a
+    narrator with a robot or a mic stays gated. Residual: the narrator reads the AUT's output (the note's "narrator
+    reads AUT output" residual)."""
+    from maxim.simulation.conversational_source import ConversationalSource
+
+    source = ConversationalSource()
+    source.clean_sim = True
+    return source
+
+
+def _aut_autonomy(aut_registry: Any) -> Any:
+    """The sim AUT's AutonomyController (moved out of ``start_simulation_mode`` for #1729, rule T): AUTONOMOUS, its
+    tool resolver built from the AUT's registry so the voice ceiling reads it (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        tool_resolver=ToolResolver(aut_registry),  # the voice ceiling reads the AUT's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+        supervision_policy=SupervisionPolicy(
+            allowed_tools={
+                "respond",
+                "speak",
+                "read_file",
+                "list_directory",
+                "write_file",
+                "edit_file",
+                "glob",
+                "code_search",
+                "bash",
+                "execute_file",
+                "run_tests",
+                # Narrative tools (sim-only)
+                "say",
+                "think",
+                # Introspection tools
+                "memory_recall",
+                "predict_outcome",
+                "causal_links",
+                "pain_history",
+                "temporal_patterns",
+                "energy_status",
+                "concept_query",
+                "similarity_search",
+                "system_stats",
+                # Interactive tools (gated by should_prompt())
+                "request_interaction",
+                "display_mode",
+                "set_scene",
+            },
+            forbidden_tools=set(),
+            min_confidence_autonomous=0.3,
+        ),
+    )
+
+
+def _orch_autonomy(orch_registry: Any) -> Any:
+    """The narrator's AutonomyController (moved out of ``start_simulation_mode`` for #1729, rule T): every tool
+    passes (``SimToolRegistry`` redirects unknowns), its voice ceiling over the narrator's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        tool_resolver=ToolResolver(orch_registry),  # the voice ceiling reads the narrator's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+        supervision_policy=SupervisionPolicy(
+            allowed_tools=set(),  # Empty = allow all (SimToolRegistry redirects unknowns)
+            forbidden_tools=set(),
+            min_confidence_autonomous=0.3,
+        ),
+    )
 
 
 def _aut_maxim_agent(aut_router: Any) -> Any:
@@ -1302,7 +1384,6 @@ def start_simulation_mode(
     _new_run_settings = _carried_settings(locals())  # taken before any local joins them; none of them is reassigned
     setup_abort = current_setup_abort()  # what setup starts is armed on it, and released if setup raises (#1839)
 
-    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
     from maxim.agents.llm_worker import LLMWorker
     from maxim.agents.maxim_agent import MaximAgent
     from maxim.runtime.agent_loop import run_agentic_loop
@@ -1312,7 +1393,6 @@ def start_simulation_mode(
         build_tool_registry,
     )
     from maxim.simulation.bridge import SimulationBridge
-    from maxim.simulation.conversational_source import ConversationalSource
     from maxim.simulation.introspection import Observer
     from maxim.simulation.tools import DamageComponentTool, InspectAUTTool, SetEntitySensorTool, SpawnSubSimulationTool
     from maxim.utils.call_identity import CallRole
@@ -1401,7 +1481,7 @@ def start_simulation_mode(
     )
 
     # ── Orchestrator percept source (receives goal + user commands) ──────
-    orchestrator_source = ConversationalSource()
+    orchestrator_source = _narrator_source()  # a clean sim's source: its inputs bind SIM (#1729, owner 2026-12-06)
     setup_abort.arm_stop(stop_event, bridge, orchestrator_source)
 
     # ── Simulation sandbox ───────────────────────────────────────────────
@@ -1503,43 +1583,7 @@ def start_simulation_mode(
     # AUT runs AUTONOMOUS — no human confirmation prompts (SUPERVISED would
     # deadlock because stdin is captured by the orchestrator's reader thread).
     # FearGatedExecutor is wired below to gate all tool calls through FearAgent.
-    aut_autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS,
-        supervision_policy=SupervisionPolicy(
-            allowed_tools={
-                "respond",
-                "speak",
-                "read_file",
-                "list_directory",
-                "write_file",
-                "edit_file",
-                "glob",
-                "code_search",
-                "bash",
-                "execute_file",
-                "run_tests",
-                # Narrative tools (sim-only)
-                "say",
-                "think",
-                # Introspection tools
-                "memory_recall",
-                "predict_outcome",
-                "causal_links",
-                "pain_history",
-                "temporal_patterns",
-                "energy_status",
-                "concept_query",
-                "similarity_search",
-                "system_stats",
-                # Interactive tools (gated by should_prompt())
-                "request_interaction",
-                "display_mode",
-                "set_scene",
-            },
-            forbidden_tools=set(),
-            min_confidence_autonomous=0.3,
-        ),
-    )
+    aut_autonomy = _aut_autonomy(aut_registry)  # AUTONOMOUS, its voice ceiling over the AUT's registry (#1729)
 
     # Build AUT's energy tracking (wired to LLMWorker for real token data)
     aut_energy_registry = None
@@ -1609,6 +1653,8 @@ def start_simulation_mode(
     # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
     # (constructed in build_bio_stack, no longer sim-only).
     _aut_bio_stack = _aut_instance.bio_stack
+    # #1858: every consumer below, the loop included, takes the bus the stack built (the early bus when it was built)
+    aut_pain_bus = _aut_instance.pain_bus
     aut_bio_enrichment_pipeline = (
         getattr(_aut_bio_stack, "bio_enrichment_pipeline", None) if _aut_bio_stack is not None else None
     )
@@ -1997,14 +2043,7 @@ def start_simulation_mode(
     # SimToolRegistry handles unknown tools by returning an error+redirect,
     # which triggers a followup LLM call. If we filter at the autonomy level,
     # unknown tools get silently dropped and the orchestrator stalls.
-    orch_autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS,
-        supervision_policy=SupervisionPolicy(
-            allowed_tools=set(),  # Empty = allow all (SimToolRegistry redirects unknowns)
-            forbidden_tools=set(),
-            min_confidence_autonomous=0.3,
-        ),
-    )
+    orch_autonomy = _orch_autonomy(orch_registry)  # allow all; voice ceiling over the narrator's registry (#1729)
 
     # Build orchestrator's LLM worker (shares the same router)
     orch_llm_worker: LLMWorker | None = None
@@ -2032,34 +2071,7 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("AUT PainDetector creation failed: %s", e)
 
-    # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
-    # Migrated to build_default_network per
-    # docs/plans/archive/default_network_unification.md Gap C.
-    # maxim=None — sim has no robot, but DN still provides pain detection.
-    # pain_bus=aut_pain_bus — injected bus closes Gap B (split subscriber
-    # ownership). The bus already has hippocampus + NAc subscribers from
-    # build_pain_bus (line ~619/622 above).
-    aut_default_network = None
-    try:
-        from maxim.default_network import DefaultNetworkConfig
-        from maxim.runtime.bootstrap import build_default_network
-
-        aut_default_network = build_default_network(
-            nac=aut_nac,
-            maxim=None,
-            pain_bus=aut_pain_bus,
-            config=DefaultNetworkConfig(
-                enabled=True,
-                publish_actions=False,  # no bus in sim
-                fear_gate_enabled=False,  # FearAgent wired separately
-            ),
-        )
-        if aut_default_network is not None:
-            logger.info(
-                "AUT DefaultNetwork active in sim mode (pain_bus=%s)", "injected" if aut_pain_bus else "internal"
-            )
-    except Exception as e:
-        logger.debug("AUT DefaultNetwork creation failed: %s", e)
+    aut_default_network = _build_aut_default_network(aut_nac=aut_nac, aut_pain_bus=aut_pain_bus)
     setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, _adopted, aut_default_network, aut_pain_bus)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
@@ -2369,6 +2381,7 @@ def start_simulation_mode(
             aut_imagination_trigger=aut_imagination_trigger,
             aut_bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
             _aut_thought_gate=_aut_thought_gate,
+            _aut_bio_stack=_aut_bio_stack,
             aut_mode=aut_mode,
             aut_substrate_telemetry=aut_substrate_telemetry,
             persistent_agent=persistent_agent,
@@ -2624,6 +2637,7 @@ def start_simulation_mode(
         orch_instance=_orch_instance,
         aut_registry=aut_registry,
         aut_agent_id=_aut_agent_id,
+        aut_state=aut_state,
         aut_default_network=aut_default_network,
         aut_pain_bus=aut_pain_bus,
         sim_sandbox=sim_sandbox,
@@ -2726,6 +2740,42 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
     return _aut_percept_source
 
 
+def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
+    """The sim AUT's DefaultNetwork, or None when its build fails (moved out of ``start_simulation_mode``, rule T for
+    #1858, paying for the AUT loop's ``bio=`` and the tail's ``aut_state=``). A failure now WARNS (it logged at DEBUG):
+    the loop states this DN ``optional`` and records its absence in the report (``loop_components_absent``), so the
+    warning belongs here, at the failure (#1858 note, R4)."""
+    # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
+    # Migrated to build_default_network per
+    # docs/plans/archive/default_network_unification.md Gap C.
+    # maxim=None — sim has no robot, but DN still provides pain detection.
+    # pain_bus=aut_pain_bus — injected bus closes Gap B (split subscriber
+    # ownership). The bus already has hippocampus + NAc subscribers from
+    # build_pain_bus (line ~619/622 above).
+    aut_default_network = None
+    try:
+        from maxim.default_network import DefaultNetworkConfig
+        from maxim.runtime.bootstrap import build_default_network
+
+        aut_default_network = build_default_network(
+            nac=aut_nac,
+            maxim=None,
+            pain_bus=aut_pain_bus,
+            config=DefaultNetworkConfig(
+                enabled=True,
+                publish_actions=False,  # no bus in sim
+                fear_gate_enabled=False,  # FearAgent wired separately
+            ),
+        )
+        if aut_default_network is not None:
+            logger.info(
+                "AUT DefaultNetwork active in sim mode (pain_bus=%s)", "injected" if aut_pain_bus else "internal"
+            )
+    except Exception as e:
+        logger.warning("AUT DefaultNetwork creation failed (the AUT runs without one): %s", e)
+    return aut_default_network
+
+
 def _run_sim_aut(
     *,
     aut_error: list[Exception],
@@ -2744,6 +2794,7 @@ def _run_sim_aut(
     aut_imagination_trigger: Any,
     aut_bio_enrichment_pipeline: Any,
     _aut_thought_gate: Any,
+    _aut_bio_stack: Any,
     aut_mode: Any,
     aut_substrate_telemetry: Any,
     persistent_agent: Any,
@@ -2843,6 +2894,12 @@ def _run_sim_aut(
                         aut_llm_worker.acting_coach if aut_llm_worker is not None and entity_ref is not None else None
                     ),
                     is_embodied=aut_llm_worker is not None and entity_ref is not None,
+                    bio=_aut_bio_stack,
+                    omitted={},
+                    optional={
+                        "default_network": "built beside the stack; None when its build fails (warned): #1858",
+                        "imagination_trigger": "None on every sim without an entity (no component registry): #1858",
+                    },
                     max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
                     stop_event=stop_event,
                     target_hz=2.0,

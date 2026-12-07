@@ -53,10 +53,13 @@ class TestLoopKwargsPins:
         stopped: list[object] = []
         aut = _Stub()
         aut.agent_id = "pin"
-        aut.executor = object()
+        aut.executor = _Stub()
+        aut.executor.registry = object()  # the voice ceiling's resolver reads it (#1729)
         aut.percept_source = object()
         aut.bio = _Stub()
-        aut.bio.pain_bus, aut.bio.memory_hub, aut.bio.hippocampus = object(), object(), object()
+        hub = _Stub()
+        hub.hippocampus = object()  # run_loop_stack checks hippocampus is memory_hub.hippocampus (#1858 R1)
+        aut.bio.pain_bus, aut.bio.memory_hub, aut.bio.hippocampus = object(), hub, hub.hippocampus
         aut.bio.on_session_end = lambda: None
         aut.persistence_dir = str(tmp_path / "aut")
         calls: list[dict] = []
@@ -67,6 +70,17 @@ class TestLoopKwargsPins:
         # The agent is built per run, so its plan writers end with the run (#1263)
         assert stopped == [kwargs["agent"]], "run_minecraft_aut left its agent's plan writers running"
         return aut, kwargs
+
+    def test_the_runs_absent_components_are_stored_on_the_aut(self, tmp_path, monkeypatch):
+        """#1858 R4: every Minecraft absence is a stated omission, so the run records an empty list, and
+        ``run_minecraft_aut`` copies it onto the AUT (a present key: ``[]``, not the unknown ``None``)."""
+        aut, kwargs = self._recorded(tmp_path, monkeypatch)
+        assert aut.loop_components_absent == []
+        assert kwargs["state"].data["maxim_runtime"]["loop_components_absent"] == []
+        # owner decision 2026-12-05: the stated omissions ride beside it (PR A: the four #1858 PR B wires or keeps)
+        omitted = ["bio_enrichment_pipeline", "default_network", "imagination_trigger", "thought_gate"]
+        assert aut.loop_components_omitted == omitted
+        assert kwargs["state"].data["maxim_runtime"]["loop_components_omitted"] == omitted
 
     def test_consolidation_full_and_substrate_primary_are_pinned(self, tmp_path, monkeypatch):
         """The ship gate's second half: the HARNESS passes consolidation=full
@@ -515,3 +529,51 @@ def test_the_fake_bridge_ends_a_connection_when_the_client_hangs_up():
         srv.close()
         a.close()
         b.close()
+
+
+def test_smoke_verdict_reports_the_loops_absent_components_and_null_when_unknown(tmp_path):
+    """#1858 R4: the verdict carries what the loop ran without; ``None`` (never ``[]``) when no loop wrote it."""
+    from types import SimpleNamespace
+
+    from maxim.simulation.minecraft_harness import MinecraftAut
+
+    def _aut(**extra: object) -> MinecraftAut:
+        return MinecraftAut(
+            agent_id="v",
+            persistence_dir=str(tmp_path),
+            bio=SimpleNamespace(ec=SimpleNamespace(_substrate_nodes={})),
+            client=SimpleNamespace(state_age_s=lambda: 0.0),
+            **extra,
+        )
+
+    unknown = smoke_verdict(_aut())
+    assert unknown["loop_components_absent"] is None and unknown["loop_components_omitted"] is None
+    known = smoke_verdict(_aut(loop_components_absent=["default_network"], loop_components_omitted=["thought_gate"]))
+    assert known["loop_components_absent"] == ["default_network"]
+    assert known["loop_components_omitted"] == ["thought_gate"]
+
+
+def test_run_minecraft_aut_records_unknown_when_the_loop_refuses_before_the_write(tmp_path, monkeypatch):
+    """A gate breach (R1-R3) raises before the record is written: the AUT then says ``None`` ("unknown")."""
+    from maxim.runtime import bootstrap
+    from maxim.simulation import minecraft_harness as MH
+
+    def _refuse(**_kw: object) -> None:
+        raise ValueError("run_loop_stack: refused")
+
+    monkeypatch.setattr(bootstrap, "run_loop_stack", _refuse)
+    aut = MH.MinecraftAut(
+        agent_id="u",
+        persistence_dir=str(tmp_path),
+        bio=type("B", (), {"memory_hub": None, "hippocampus": None, "pain_bus": None})(),
+        executor=None,
+        percept_source=None,
+    )
+    aut.bio.on_session_end = lambda: None
+    aut.loop_components_absent = ["stale"]
+    aut.loop_components_omitted = ["stale"]
+    import pytest
+
+    with pytest.raises(ValueError, match="refused"):
+        MH.run_minecraft_aut(aut, max_steps=1)
+    assert aut.loop_components_absent is None and aut.loop_components_omitted is None

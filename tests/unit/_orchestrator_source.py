@@ -264,6 +264,8 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.utils.call_identity": "#1227: the components the orchestrator builds bind their required CallRole (the AUT's and the narrator's, "
     "CallRole.AUT / NARRATOR) from the dependency-free identity primitives; a new dependency, not run "
     "code moved out",
+    "maxim.runtime.config_loader": "#1729: the AUT's and the narrator's AutonomyController take the configured voice "
+    "rate cap (resolve_voice_max_actions_per_minute); a new dependency, not run code moved out",
 }
 
 # A new top-level function in a pre-slice ``maxim.simulation`` module that is NOT code moved out of the run

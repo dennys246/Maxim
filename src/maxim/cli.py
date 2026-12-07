@@ -272,6 +272,28 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
     )
 
 
+def _cli_autonomy_controller(initial_level: Any, allowed_tools: set[str], registry: Any) -> Any:
+    """The CLI agentic run's AutonomyController (moved out of ``_main_impl`` for #1729, rule T): the supervision
+    policy's sensible defaults, and the voice ceiling's tool resolver built from the run's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, SafetyConstraints, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    supervision_policy = SupervisionPolicy(
+        allowed_tools=allowed_tools,
+        forbidden_tools={"execute_file", "delete_file"},
+        min_confidence_autonomous=0.7,
+        requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
+    )
+    return AutonomyController(
+        initial_level=initial_level,
+        safety_constraints=SafetyConstraints(),
+        supervision_policy=supervision_policy,
+        tool_resolver=ToolResolver(registry),  # the voice ceiling reads the run's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def _cli_agentic_llm_worker(
     agentic_agent: Any,
     args: Any,
@@ -2073,8 +2095,7 @@ def _run_cli_agentic_loop(
     memory_hub: Any,
     pain_bus: Any,
     nac: Any,
-    bio_enrichment_pipeline: Any,
-    thought_gate: Any,
+    bio: Any,
     evaluators: Any,
     max_steps: int,
     run_id: str,
@@ -2082,7 +2103,12 @@ def _run_cli_agentic_loop(
 ) -> int:
     """The CLI agent's loop, through ``bootstrap.run_loop_stack`` (#1840), then a ``--sim`` scenario's verdict; returns
     the exit code. Moved out of ``_main_impl`` (rule T), which builds every component; this states the full stack, the
-    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends."""
+    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends.
+
+    ``bio`` is the agent's ``BioStack`` (``with_bio_stack=True`` always builds one, and a failed build raises): the
+    PFC deliberation pair (ThoughtGate + BioEnrichmentPipeline) is read from it here, directly, so a renamed field
+    raises instead of becoming a silent ``None``, and it is the stack ``run_loop_stack`` checks every component
+    against (#1858)."""
     from maxim.runtime.bootstrap import run_loop_stack
 
     # Check for simulation mode — wire percept_source and action_sink
@@ -2110,9 +2136,10 @@ def _run_cli_agentic_loop(
             llm_worker=llm_worker,
             hippocampus=hippocampus,
             memory_hub=memory_hub,
-            pain_bus=getattr(args, "_sim_pain_bus", None) or pain_bus,
-            bio_enrichment_pipeline=bio_enrichment_pipeline,
-            thought_gate=thought_gate,
+            pain_bus=pain_bus,  # the stack's own: a --sim run reuses it (args._sim_pain_bus is this same bus)
+            # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
+            bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
+            thought_gate=bio.thought_gate,
             default_network=None,  # the CLI agent has no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
@@ -2133,6 +2160,12 @@ def _run_cli_agentic_loop(
             # it back from the worker.
             acting_coach=llm_worker.acting_coach if llm_worker is not None and embodiment_ref is not None else None,
             is_embodied=llm_worker is not None and embodiment_ref is not None,
+            bio=bio,
+            omitted={
+                "default_network": "the CLI agent is headless: no reactive behaviours are built (#1844)",
+                "imagination_trigger": "the CLI agent builds no imagination designer (#1844)",
+            },
+            optional={},
             max_steps=max_steps,
             run_id=run_id,
             stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
@@ -2888,12 +2921,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 if not _gpu_available():
                     _configure_cpu_fallback_model(logger, args.home_dir)
 
-                from maxim.agents.autonomy import (
-                    AutonomyController,
-                    AutonomyLevel,
-                    SafetyConstraints,
-                    SupervisionPolicy,
-                )
+                from maxim.agents.autonomy import AutonomyLevel
                 from maxim.environment import ReachyEnv
                 from maxim.runtime import (
                     build_decision_engine,
@@ -3017,11 +3045,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 _cli_embodiment = _cli_instance.embodiment
                 executor = _cli_instance.executor
                 _apply_operational_grant(executor, getattr(args, "operational_mode", None))
-                # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
-                _cli_thought_gate = getattr(_cli_bio, "thought_gate", None) if _cli_bio is not None else None
-                _cli_bio_enrichment = (
-                    getattr(_cli_bio, "bio_enrichment_pipeline", None) if _cli_bio is not None else None
-                )
 
                 if _cli_memory_hub is not None:
                     agentic_agent.wire_memory_hub(_cli_memory_hub)
@@ -3071,19 +3094,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     allowed_tools.add("send_message")
                     allowed_tools.add("call_user")
 
-                # Configure supervision policy with sensible defaults
-                supervision_policy = SupervisionPolicy(
-                    allowed_tools=allowed_tools,
-                    forbidden_tools={"execute_file", "delete_file"},
-                    min_confidence_autonomous=0.7,
-                    requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
-                )
-
-                autonomy_controller = AutonomyController(
-                    initial_level=initial_level,
-                    safety_constraints=SafetyConstraints(),
-                    supervision_policy=supervision_policy,
-                )
+                autonomy_controller = _cli_autonomy_controller(initial_level, allowed_tools, registry)  # #1729
 
                 # Set timed autonomy if specified
                 autonomy_duration = getattr(args, "autonomy_duration", None)
@@ -3156,8 +3167,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     memory_hub=_cli_memory_hub,
                     pain_bus=_cli_pain_bus,
                     nac=_cli_nac,
-                    bio_enrichment_pipeline=_cli_bio_enrichment,
-                    thought_gate=_cli_thought_gate,
+                    bio=_cli_bio,
                     evaluators=evaluators,
                     max_steps=epochs_value,
                     run_id=run_id,

@@ -1616,7 +1616,8 @@ jobs:
         # CLAUDE.md's dead-code lesson ("15 dead modules shipping in the wheel,
         # no automated test enforces"). Lists any src/maxim module referenced
         # nowhere in src/tests/scripts/pyproject; grandfathered set is empty
-        # (0 orphans today), so ANY new orphan fails. Ratchet-down only.
+        # (0 orphans today), so ANY new orphan fails, as does a stale or revived
+        # _DORMANT / _DYNAMIC_ALLOW entry (#1856: keyed on dotted paths). Ratchet-down only.
         # Positive control: tests/unit/test_lint_orphan_modules.py.
         run: |
           python3 scripts/lint_orphan_modules.py
