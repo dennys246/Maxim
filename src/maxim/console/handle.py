@@ -176,9 +176,15 @@ def talk_autonomy(registry: Any) -> Any:
 
     conversational = set(TALK_CONVERSATIONAL_TOOLS)
     mutating = {t for t in (registry.list_all() if registry else ()) if t not in conversational}
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
+
     autonomy = AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,
         supervision_policy=SupervisionPolicy(allowed_tools=set(conversational)),
+        # The voice ceiling reads the Talk registry; with none, every tool is Effect.ALL (fail-closed, #1729)
+        tool_resolver=ToolResolver(registry) if registry is not None else UNBOUND_TOOL_RESOLVER,
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
         safety_constraints=SafetyConstraints(
             # Deny-by-default over the CURRENT registry: anything that
             # is not conversational is forbidden for talk turns. Derived
@@ -829,7 +835,9 @@ class MaximHandle:
         returns the first stop's result once it finished, and False while it still runs. Since a campaign's tail
         joins its AUT until it exits (#1866 PR 1a), a per-handle ``deadline`` does not shorten that join either: it
         bounds only this call's waits, and a campaign still ending past them is left to finish (a process stop
-        request is what bounds the join).
+        request is what bounds the join). A talk loop whose own end was abandoned (its bound spent) drops the
+        after-steps this stop handed it, so the stop returns False and the caller keeps its process stop request
+        (#1866 PR 1b, S2).
         """
         if self._stopped:
             return self._stop_result is True

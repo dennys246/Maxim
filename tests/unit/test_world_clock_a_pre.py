@@ -19,6 +19,8 @@ byte (their content reads no other clock). Everything that writes state uses ``t
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import datetime as _dt
 import functools
 import inspect
@@ -180,7 +182,9 @@ def _duration_reads(wall: _AdvancingWall, jump_s: float) -> dict[str, list[Any]]
         hippocampus=None,
         memory_hub=MagicMock(),
         result_cache=MagicMock(),
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         rec_outcome=functools.partial(tool_dispatch.record_outcome, drive_relief_only=False),
         recent_outcomes=recent,
         max_recent=10,
