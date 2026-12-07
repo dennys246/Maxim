@@ -91,6 +91,7 @@ def test_a_refused_confirmation_is_audited_with_the_operational_mode():
     )
     ctrl.pending_confirmation = PendingConfirmation.from_proposal(
         LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id="r-963",
             action={"tool_name": ENGAGE_TOOL, "params": {}},
             reasoning="probe",

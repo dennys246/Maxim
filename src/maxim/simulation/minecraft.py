@@ -374,9 +374,11 @@ class MinecraftPerceptSource:
         if event is None:
             return None
         from maxim.agents.percept_factory import make_text_percept
+        from maxim.utils.input_source import InputSource
 
         return make_text_percept(
             f"[minecraft:{event['kind']}] {event['text']}",
             source="minecraft",
             channel="narrative",
+            origin=InputSource.UNKNOWN,  # player chat is no operator (#1729)
         )
