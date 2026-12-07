@@ -713,6 +713,14 @@ def _scrub_ci_event_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _scrub_sdk_base_url_env(monkeypatch):
+    """A test never inherits the developer's ``OPENAI_BASE_URL`` / ``ANTHROPIC_BASE_URL`` (#1913): the backends warn
+    once when one is set, and doctor's cloud-endpoint rows report it. Tests that want one set it themselves."""
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _scrub_robot_selection_env(monkeypatch):
     """A test never inherits the operator's robot-selection env (#1806 PR 0, PR 1c).
 
