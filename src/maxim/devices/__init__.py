@@ -10,6 +10,7 @@ Read verbs, which change nothing:
   verified address), returning a :class:`~maxim.hardware.devices_types.ResolvedDevice`. Strict: an unpinned entry
   needs ``unpinned=True``.
 - :func:`check`: the layered REST/TCP diagnosis, as a ``maxim.diagnose()`` ``DiagnosticReport``; never actuates.
+- :func:`bare_run_entry`: which entry a run with no robot named would select here, or why it would be refused.
 
 The session verb :func:`open_controller` opens a live controller through ``RobotRegistry`` and the entry's pin; it
 has daemon side effects.
@@ -27,7 +28,18 @@ this package out of the agent-reachable layers and keeps the CLI and console out
 
 from __future__ import annotations
 
-from maxim.devices._read import check, entries, get, open_controller, resolve
+from maxim.devices._read import bare_run_entry, check, entries, get, open_controller, resolve
 from maxim.devices._write import forget, rename, use, validate_name
 
-__all__ = ["check", "entries", "forget", "get", "open_controller", "rename", "resolve", "use", "validate_name"]
+__all__ = [
+    "bare_run_entry",
+    "check",
+    "entries",
+    "forget",
+    "get",
+    "open_controller",
+    "rename",
+    "resolve",
+    "use",
+    "validate_name",
+]

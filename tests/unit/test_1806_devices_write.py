@@ -178,7 +178,7 @@ def test_forget_the_primary_clears_the_marker_and_the_cached_address(data_home, 
     with caplog.at_level("WARNING"):
         removed = devices.forget("rosie")
     assert removed.name == "rosie" and removed.primary
-    assert "no entry is primary now" in caplog.text
+    assert "no entry is marked primary now" in caplog.text
     robots = _robots(data_home)
     assert list(robots) == ["carl", "sim"] and not any(e.get("primary") for e in robots.values())
     assert device_state.last_good_address(DevicePin(PIN)) is None
@@ -270,7 +270,7 @@ def test_cli_rename_and_forget(data_home, capsys) -> None:
     assert "Renamed rosie to rosa (still the primary robot)." in capsys.readouterr().out
     assert run_device_subcommand(["forget", "rosa"]) == 0
     out = capsys.readouterr().out
-    assert "Removed rosa." in out and "no entry is primary now" in out
+    assert "Removed rosa." in out and "no entry is marked primary now" in out
 
 
 @pytest.mark.parametrize(
@@ -304,3 +304,106 @@ def test_main_dispatches_connect(data_home, probes, capsys) -> None:
     assert "rosie is now the primary robot" in capsys.readouterr().out
     assert run_connect_subcommand(["--help"]) == 0
     assert "Not `maxim peer connect`" in capsys.readouterr().out
+
+
+# ── review 2-i (Executor) ────────────────────────────────────────────────────────────────────────
+
+
+def test_a_non_utf8_mesh_file_only_warns(mesh, caplog) -> None:
+    mesh.write_bytes(b"nodes:\n  - name: \xff\n")
+    with caplog.at_level("WARNING"):
+        assert devices.validate_name("studio") == "studio"
+    assert "mesh.yml could not be read" in caplog.text
+
+
+def test_rename_collision_is_casefolded(data_home) -> None:
+    (data_home / "robots.yaml").write_text(REGISTRY.replace("  carl:", "  Carl:"))
+    with pytest.raises(DeviceNameRefused, match="'Carl'"):
+        devices.rename("rosie", "carl")
+
+
+def test_use_refuses_an_unpinned_entry_whose_address_changed_mid_verb(data_home, probes, monkeypatch) -> None:
+    import maxim.devices._read as read
+
+    _, answers = probes
+    answers["192.0.2.11"] = _outcome("192.0.2.11", hardware_id=None)
+    real_resolve = read.resolve
+
+    def racing_resolve(name, **kw):
+        found = real_resolve(name, **kw)
+        (data_home / "robots.yaml").write_text(REGISTRY.replace("192.0.2.11", "192.0.2.99"))
+        return found
+
+    monkeypatch.setattr(read, "resolve", racing_resolve)
+    with pytest.raises(RobotsConfigError, match="changed while connecting"):
+        devices.use("carl", unpinned=True)
+
+
+def test_forget_identity_leaves_an_unusable_file_alone(data_home) -> None:
+    target = device_state.device_state_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"_format_version": "9.0", "identities": {}}')
+    device_state.forget_identity(DevicePin(PIN))
+    assert target.read_text() == '{"_format_version": "9.0", "identities": {}}'
+
+
+def test_cli_json_is_refused_on_write_verbs_before_any_write(data_home, capsys) -> None:
+    before = (data_home / "robots.yaml").read_text()
+    assert run_device_subcommand(["rename", "rosie", "rosa", "--json"]) == 2
+    assert run_device_subcommand(["forget", "rosie", "--json"]) == 2
+    assert (data_home / "robots.yaml").read_text() == before
+
+
+def test_cli_connect_refuses_an_option_as_a_name(data_home, capsys) -> None:
+    assert run_connect_subcommand(["-x"]) == 2
+    assert "give one entry name" in capsys.readouterr().err
+
+
+def test_connect_is_a_non_sim_subcommand() -> None:
+    from maxim.cli import _NON_SIM_SUBCOMMANDS
+
+    assert {"device", "connect"} <= _NON_SIM_SUBCOMMANDS
+
+
+# ── review 2-i (Wire) ────────────────────────────────────────────────────────────────────────────
+
+
+def test_connect_says_when_a_bare_run_would_pick_another_entry(data_home, probes, monkeypatch, capsys) -> None:
+    """W1: an entry keyed reachy_mini (or $MAXIM_ROBOT_NAME) wins over primary: for a run with no robot named."""
+    _, answers = probes
+    monkeypatch.delenv("MAXIM_ROBOT_NAME", raising=False)
+    (data_home / "robots.yaml").write_text(
+        "robots:\n  reachy_mini:\n    type: reachy_mini\n    config: {host: 192.0.2.20}\n"
+        "  carl:\n    type: reachy_mini\n    config: {host: 192.0.2.11, robot_name: carl}\n"
+    )
+    answers["192.0.2.11"] = _outcome("192.0.2.11", hardware_id=None)
+    assert run_connect_subcommand(["carl", "--unpinned"]) == 0
+    out = capsys.readouterr().out
+    assert "carl is now the primary robot" in out and "still picks 'reachy_mini'" in out
+    assert "Use --device carl --unpinned" in out
+    assert devices.bare_run_entry() == ("reachy_mini", None)
+
+
+def test_connect_is_quiet_when_the_bare_run_agrees(data_home, probes, monkeypatch, capsys) -> None:
+    _, answers = probes
+    monkeypatch.delenv("MAXIM_ROBOT_NAME", raising=False)
+    answers[HOST] = _outcome(HOST)
+    assert run_connect_subcommand(["rosie"]) == 0
+    assert "still picks" not in capsys.readouterr().out
+
+
+def test_an_unknown_name_is_not_found_even_when_a_node_claims_it(data_home, mesh) -> None:
+    with pytest.raises(DeviceNotFound):
+        devices.resolve("studio", unpinned=True)
+
+
+def test_connect_says_when_a_bare_run_would_be_refused(data_home, probes, monkeypatch, capsys) -> None:
+    """D4: a pinned registry refuses a bare run that lands on an unpinned primary; the note says refused."""
+    _, answers = probes
+    monkeypatch.delenv("MAXIM_ROBOT_NAME", raising=False)
+    answers["192.0.2.11"] = _outcome("192.0.2.11", hardware_id=None)
+    assert run_connect_subcommand(["carl", "--unpinned"]) == 0
+    out = capsys.readouterr().out
+    assert "would be refused" in out and "--device carl" in out
+    picks, refused = devices.bare_run_entry()
+    assert picks is None and refused

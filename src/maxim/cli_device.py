@@ -113,6 +113,17 @@ def run_connect_subcommand(argv: Sequence[str]) -> int:
     else:
         what = f"UNPINNED: reachable at {found.address or found.entry.host}, no identity check"
     print(f"{found.entry.name} is now the primary robot ({what}).")
+    picks, refused = devices.bare_run_entry()
+    if picks != found.entry.name:
+        if refused is not None:
+            what = f"would be refused ({refused})"
+        else:
+            what = f"still picks {picks!r}" if picks else "still picks no entry (headless)"
+        print(
+            f"Note: a run with no robot named {what} here ($MAXIM_DEVICE, $MAXIM_ROBOT_NAME or an entry named "
+            f"reachy_mini comes before the primary). Use --device {found.entry.name}"
+            f"{'' if found.entry.pin.is_pinned else ' --unpinned'} to choose it explicitly."
+        )
     return 0
 
 
@@ -130,7 +141,10 @@ def _forget(name: str) -> int:
     removed = devices.forget(name)
     print(f"Removed {removed.name}.")
     if removed.primary:
-        print("It was the primary robot; no entry is primary now. Pick one with `maxim connect <name>`.")
+        print(
+            "It was the primary robot; no entry is marked primary now (with exactly one entry left, a run with no name "
+            "still uses it). Pick one with `maxim connect <name>`."
+        )
     return 0
 
 

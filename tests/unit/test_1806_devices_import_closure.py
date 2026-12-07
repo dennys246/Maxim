@@ -2,9 +2,10 @@
 
 ``LAYER_RULES`` checks direct imports; this checks the closure. It runs in a child process (pytest's own
 ``sys.modules`` is already full). The child imports every submodule of the package via ``pkgutil.walk_packages``,
-then CALLS every verb against a scratch registry with the network and the registry faked, because the package
-imports most of what it uses inside functions (review 1d-ii A1). Then it asserts, by prefix, that nothing from
-``maxim.cli*`` or ``maxim.console*`` loaded.
+then CALLS every verb, the write verbs included, against a scratch registry with the network and the registry faked,
+because the package imports most of what it uses inside functions (review 1d-ii A1). Then it asserts, by prefix,
+that nothing from ``maxim.cli*``, ``maxim.console*`` or ``maxim.peer.cli`` loaded (review 2-i A2: the mesh-name read
+goes through ``maxim.peer``).
 """
 
 from __future__ import annotations
@@ -44,7 +45,12 @@ try:
     pkg.resolve("rosie")
 except Exception as e:
     print("RESOLVE", type(e).__name__)
-banned = ("maxim.cli", "maxim.console")
+try:
+    pkg.use("rosie")
+except Exception as e:
+    print("USE", type(e).__name__)
+pkg.rename("rosie", "rosa"); pkg.forget("rosa"); pkg.validate_name("x")
+banned = ("maxim.cli", "maxim.console", "maxim.peer.cli")
 loaded = sorted(m for m in sys.modules if m.startswith(banned))
 print("IMPORTED", len(names))
 print("BANNED", ",".join(loaded))
@@ -64,6 +70,7 @@ def test_devices_imports_no_cli_or_console_module_even_when_called() -> None:
     stdout = _run()
     assert "IMPORTED " in stdout and "IMPORTED 0" not in stdout  # it walked the package's submodules
     assert "RESOLVE DeviceUnreachable" in stdout  # resolve ran to its (faked) network outcome
+    assert "USE DeviceUnreachable" in stdout  # so did use, through the same resolve
     assert stdout.rstrip().endswith("BANNED"), stdout
 
 

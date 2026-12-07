@@ -1003,25 +1003,6 @@ jobs:
             echo "tracked friction modes + when the rule needs revisiting."
             exit 1
           fi
-          # robots.yaml writer callers (#1806 PR 2-i, approach note §3b (a), D10): the operator verbs in
-          # src/maxim/devices/_write.py are the only src/ caller of hardware/config.py::write_robots_config, beside
-          # the writer's own tests. Matches calls (trailing "(") and from-imports, as the mesh rule above.
-          ROBOTS_WRITER_MATCHES=$(grep -rn --include="*.py" -E "(write_robots_config\(|from maxim\.hardware\.config import .*\bwrite_robots_config\b)" src/maxim/ tests/ scripts/ \
-            | grep -vE "^src/maxim/devices/_write\.py:" \
-            | grep -vE "^src/maxim/hardware/config\.py:.*def write_robots_config" \
-            | grep -vE "^tests/unit/test_1806_robots_writer\.py:" \
-            | grep -vE "^tests/unit/test_1806_devices_write\.py:" \
-            || true)
-          if [ -n "$ROBOTS_WRITER_MATCHES" ]; then
-            echo "ERROR: new caller of write_robots_config detected (#1806 D10)"
-            echo "$ROBOTS_WRITER_MATCHES"
-            echo ""
-            echo "robots.yaml is the operator's declarative robot registry. Its only writers are the"
-            echo "operator verbs in src/maxim/devices/_write.py (maxim device rename/forget, maxim connect)."
-            echo "A new call site updates this allow list and docs/agents/persistence-config.md §1 (C2)"
-            echo "in the same commit."
-            exit 1
-          fi
           # Plan 4 C3.3 install_core single-source-of-truth rule:
           # install_on_target is the only CLIENT-side function that
           # POSTs to the leader's /v1/admin/install endpoint. Matches

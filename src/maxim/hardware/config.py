@@ -430,13 +430,10 @@ class RobotsConfig:
             return cls()
 
         try:
-            with open(path, "r") as f:
-                data = yaml.load(f, Loader=_NoDuplicateKeysLoader)  # noqa: S506 - a SafeLoader subclass
-        except (OSError, yaml.YAMLError, ValueError) as e:
-            # ValueError: a file that is not UTF-8 (UnicodeDecodeError); scalar errors are typed by the loader.
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError) as e:  # ValueError: a file that is not UTF-8 (UnicodeDecodeError)
             raise RobotsConfigError(f"cannot read robot config {path}: {e}") from e
-        if data is None:  # an empty file: no entries
-            return cls()
+        data = _load_raw(text, path)  # the writer's parse too (review 2-i A5); an empty file is {}
         try:
             return cls.from_dict(data)
         except RobotsConfigError as e:
@@ -547,12 +544,10 @@ def write_robots_config(edit: Callable[[dict[str, Any]], _T]) -> _T:
     rewrite, and the backup is where they are kept. Written through ``atomic_write_text``, keeping the file's mode.
 
     The only callers are ``maxim/devices/_write.py`` (the operator verbs, D10) and the writer's own tests, enforced
-    by the "robots.yaml writer callers" step in ``.github/workflows/test.yml``. Raises
+    by an AST rule over every module (``utils/audit.py::robots_writer_violations``). Raises
     :class:`~maxim.exceptions.RobotsConfigError` (a broken or newer file, an edit that would break it, a relative data
     home, a lock held past its timeout) and whatever ``edit`` raises; nothing is written then.
     """
-    import copy
-
     from filelock import FileLock, Timeout
 
     from maxim.utils.atomic_io import atomic_write_text
@@ -561,11 +556,11 @@ def write_robots_config(edit: Callable[[dict[str, Any]], _T]) -> _T:
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(str(target) + ".lock", timeout=_WRITE_LOCK_TIMEOUT_S):
-            original = target.read_text(encoding="utf-8") if target.exists() else None
+            original = _read_text(target)
             data = _load_raw(original, target)
             RobotsConfig.from_dict(data)  # a broken or newer file is refused before any edit
             managed = "_format_version" in data
-            edited = copy.deepcopy(data)
+            edited = _unshare(data)  # YAML aliases become independent copies, so an edit never reaches two entries
             result = edit(edited)
             _normalise_for_write(edited)
             try:
@@ -583,19 +578,27 @@ def write_robots_config(edit: Callable[[dict[str, Any]], _T]) -> _T:
     return result
 
 
-def _load_raw(text: str | None, target: Path) -> dict[str, Any]:
-    """The file's raw mapping (``{}`` for a missing or empty file); a parse error is a ``RobotsConfigError``."""
+def _read_text(target: Path) -> str | None:
+    """robots.yaml's text, ``None`` when there is no file; unreadable or not UTF-8 is a ``RobotsConfigError``."""
+    if not target.exists():
+        return None
+    try:
+        return target.read_text(encoding="utf-8")
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8 (UnicodeDecodeError)
+        raise RobotsConfigError(f"cannot read robot config {target}: {e}") from e
+
+
+def _load_raw(text: str | None, target: Path) -> Any:
+    """THE parse of robots.yaml text (the loader's and the writer's): ``{}`` for a missing or empty file, else the
+    parsed value, shape unchecked (``RobotsConfig.from_dict`` judges it). A parse error or a duplicate key is a
+    ``RobotsConfigError``; scalar errors are typed by the loader."""
     if text is None:
         return {}
     try:
         data = yaml.load(text, Loader=_NoDuplicateKeysLoader)  # noqa: S506 - a SafeLoader subclass
     except (yaml.YAMLError, ValueError) as e:
         raise RobotsConfigError(f"cannot read robot config {target}: {e}") from e
-    if data is None:
-        return {}
-    if not isinstance(data, dict):
-        raise RobotsConfigError(f"{target}: robots.yaml must be a mapping with a 'robots:' key")
-    return data
+    return {} if data is None else data
 
 
 def _normalise_for_write(data: dict[str, Any]) -> None:
@@ -607,8 +610,10 @@ def _normalise_for_write(data: dict[str, Any]) -> None:
         for entry in robots.values():
             if isinstance(entry, dict) and "hardware_id" not in entry:
                 entry["hardware_id"] = UNPINNED_LITERAL
-    data.pop("_format_version", None)
-    data["_format_version"] = ROBOTS_FORMAT_VERSION
+    rest = {k: v for k, v in data.items() if k != "_format_version"}
+    data.clear()
+    data["_format_version"] = ROBOTS_FORMAT_VERSION  # first, where a reader looks for it
+    data.update(rest)
 
 
 def _back_up_once(original: str) -> None:
@@ -617,17 +622,55 @@ def _back_up_once(original: str) -> None:
 
     backup = robots_yaml_data_home() / ROBOTS_YAML_BAK  # beside target; spelled so the D20 guard sees it
     if backup.exists():
+        logger.warning(
+            "robots.yaml was hand-written again, but %s already holds an earlier copy and is never overwritten: this "
+            "version's comments are not kept; copy the file aside first if you need them",
+            backup,
+        )
         return
     atomic_write_text(str(backup), original, initial_mode=0o600)
     logger.warning("robots.yaml was hand-written: kept a copy, comments included, at %s", backup)
 
 
+def _unshare(value: Any, _open: frozenset[int] = frozenset()) -> Any:
+    """A copy with every mapping and list rebuilt, so no two places share one object (a YAML alias, ``*x``).
+
+    A container that contains itself (a recursive alias, ``&c {me: [*c]}``) cannot be written as a registry and is a
+    ``RobotsConfigError``, not a ``RecursionError``.
+    """
+    if not isinstance(value, (dict, list)):
+        return value
+    if id(value) in _open:
+        raise RobotsConfigError("robots.yaml contains a recursive YAML alias (a mapping or list inside itself)")
+    inner = _open | {id(value)}
+    if isinstance(value, dict):
+        return {k: _unshare(v, inner) for k, v in value.items()}
+    return [_unshare(v, inner) for v in value]
+
+
+class _RobotsDumper(yaml.SafeDumper):
+    """No anchors or aliases in the output, and a hardware-id-shaped string always quoted (``1e10000000000000`` is a
+    float to a YAML 1.2 reader)."""
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
+
+
+def _represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
+    style = "'" if HARDWARE_ID_PATTERN.fullmatch(value) else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_RobotsDumper.add_representer(str, _represent_str)
+
+
 def _dump(data: dict[str, Any]) -> str:
-    header = (
-        "# Maxim robot registry, written by `maxim device ...` / `maxim connect` (#1806).\n"
-        "# Hand edits are kept, but comments are not: the first rewrite saved the original as robots.yaml.bak.\n"
-    )
-    return header + yaml.safe_dump(data, sort_keys=False, default_flow_style=False, allow_unicode=True)
+    header = "# Maxim robot registry, written by `maxim device ...` / `maxim connect` (#1806).\n"
+    header += "# Hand edits are kept, but comments are not"
+    backup_exists = (robots_yaml_data_home() / ROBOTS_YAML_BAK).exists()
+    header += ": robots.yaml.bak holds the first hand-written version.\n" if backup_exists else ".\n"
+    body = yaml.dump(data, Dumper=_RobotsDumper, sort_keys=False, default_flow_style=False, allow_unicode=True)
+    return header + body
 
 
 def resolve_robot_entry(
@@ -842,12 +885,12 @@ def _select_explicit(robots_config: RobotsConfig, request: RobotRequest) -> Robo
     from maxim.exceptions import DeviceAddressless, DeviceNameClaimed, DeviceNotFound, DeviceUnpinned
 
     name, source = str(request.device), request.device_source
-    claimed = mesh_name_claim(name)
+    entry = robots_config.get(name)
+    claimed = mesh_name_claim(name) if entry is not None else None
     if claimed is not None:
         raise DeviceNameClaimed(
             f"{source} {name!r} is also the mesh node {claimed!r}; one name cannot mean a robot and a machine"
         )
-    entry = robots_config.get(name)
     if entry is None:
         known = ", ".join(sorted(r.robot_id for r in robots_config.robots)) or "none"
         raise DeviceNotFound(

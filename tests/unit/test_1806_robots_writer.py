@@ -156,3 +156,78 @@ def test_a_relative_data_home_is_refused(monkeypatch) -> None:
             write_robots_config(lambda data: None)
     finally:
         _reset_caches()
+
+
+# ── review 2-i (Executor) ────────────────────────────────────────────────────────────────────────
+
+
+def test_a_non_utf8_file_is_a_typed_refusal(data_home) -> None:
+    (data_home / "robots.yaml").write_bytes(b"robots:\n  x: {type: \xff}\n")
+    with pytest.raises(RobotsConfigError, match="cannot read robot config"):
+        write_robots_config(lambda data: None)
+
+
+def test_an_unwritable_target_is_a_typed_refusal(data_home, monkeypatch) -> None:
+    import maxim.utils.atomic_io as atomic_io
+
+    def boom(*_a, **_k):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(atomic_io, "atomic_write_text", boom)
+    with pytest.raises(RobotsConfigError, match="cannot write"):
+        write_robots_config(lambda data: None)
+
+
+def test_a_second_hand_written_file_warns_that_its_comments_are_not_kept(data_home, caplog) -> None:
+    (data_home / "robots.yaml").write_text(HAND_WRITTEN)
+    write_robots_config(lambda data: None)
+    (data_home / "robots.yaml").write_text("# newer comments\n" + HAND_WRITTEN)
+    with caplog.at_level("WARNING"):
+        write_robots_config(lambda data: None)
+    assert "already holds an earlier copy" in caplog.text
+
+
+def test_yaml_aliases_are_unshared_so_an_edit_reaches_one_entry(data_home) -> None:
+    (data_home / "robots.yaml").write_text(
+        "robots:\n  a: &shared\n    type: reachy_mini\n    config: {host: 192.0.2.10}\n  b: *shared\n"
+    )
+
+    def mark_a(data):
+        data["robots"]["a"]["primary"] = True
+
+    write_robots_config(mark_a)
+    text = (data_home / "robots.yaml").read_text()
+    assert "&" not in text and "*" not in text
+    robots = _load(data_home)["robots"]
+    assert robots["a"].get("primary") is True and "primary" not in robots["b"]
+
+
+def test_hardware_id_shaped_strings_are_always_quoted(data_home) -> None:
+    (data_home / "robots.yaml").write_text(
+        'robots:\n  x:\n    type: reachy_mini\n    hardware_id: "1e10000000000000"\n'
+    )
+    write_robots_config(lambda data: None)
+    assert "hardware_id: '1e10000000000000'" in (data_home / "robots.yaml").read_text()
+
+
+def test_the_file_header_points_at_the_backup(data_home) -> None:
+    write_robots_config(lambda data: None)
+    assert (data_home / "robots.yaml").read_text().startswith("# Maxim robot registry")
+
+
+def test_format_version_comes_first_and_the_header_mentions_a_backup_only_when_one_exists(data_home) -> None:
+    write_robots_config(lambda data: None)
+    text = (data_home / "robots.yaml").read_text()
+    assert "robots.yaml.bak" not in text
+    assert [line for line in text.splitlines() if not line.startswith("#")][0].startswith("_format_version")
+    (data_home / "robots.yaml").write_text(HAND_WRITTEN)
+    write_robots_config(lambda data: None)
+    assert "robots.yaml.bak holds the first hand-written version" in (data_home / "robots.yaml").read_text()
+
+
+def test_a_recursive_alias_is_a_typed_refusal(data_home) -> None:
+    text = "robots:\n  x:\n    type: reachy_mini\n    config: &c {me: [*c]}\n"
+    (data_home / "robots.yaml").write_text(text)
+    with pytest.raises(RobotsConfigError):
+        write_robots_config(lambda data: None)
+    assert (data_home / "robots.yaml").read_text() == text
