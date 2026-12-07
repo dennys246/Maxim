@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import threading
 from dataclasses import dataclass, field
@@ -420,7 +420,9 @@ def run_once(
         monkeypatch.setattr(sim_logger, "display_action", _boom)
 
     if level == "autonomous":
-        controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
+        controller = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        )
     elif level == "supervised":
         controller = AutonomyController(
             tool_resolver=UNBOUND_TOOL_RESOLVER,
@@ -428,6 +430,7 @@ def run_once(
             supervision_policy=SupervisionPolicy(
                 requires_confirmation={tool}, min_confidence_autonomous=0.0, **(policy or {})
             ),
+            voice_max_actions_per_minute=6,
         )
     elif level == "planning":
         controller = AutonomyController(
@@ -435,6 +438,7 @@ def run_once(
             initial_level=AutonomyLevel.PLANNING,
             safety_constraints=SafetyConstraints(forbidden_tools=frozenset({tool})) if forbid else None,
             supervision_policy=SupervisionPolicy(**policy) if policy else None,
+            voice_max_actions_per_minute=6,
         )
         pq = controller.proposal_queue
         real_submit = pq.submit

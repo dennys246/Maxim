@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import logging
 from typing import Any
@@ -343,6 +343,7 @@ def test_the_real_loop_proposes_a_goal_call_once(monkeypatch: pytest.MonkeyPatch
         safety_constraints=SafetyConstraints(
             forbidden_tools=frozenset({"bash"}) if branch == "refused" else frozenset()
         ),
+        voice_max_actions_per_minute=6,
     )
     run = gates._run(
         monkeypatch,

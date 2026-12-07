@@ -49,7 +49,6 @@ from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_par
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
 from maxim.utils.input_source import InputSource, as_input_source, gated_origin_label
-from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
 
 # Module reference, not a name import: a test that patches the leaf also reaches §4's call.
@@ -74,37 +73,23 @@ class ExecuteOutcome:
     consecutive_same_content_hash: int
 
 
-def speak_gate_message(executor: Any, text: str) -> None:
-    """Say ``text`` to the person through the speech path a reply uses (#1729, O2): the run's ``respond`` tool with
-    ``speak=True`` (shown on the CLI, spoken where TTS is on). A failure to say it is reported, never raised: the
-    refusal or the parked prompt it announces already stands."""
-    try:
-        executor.execute({"tool_name": "respond", "params": {"message": text, "speak": True}})
-    except Exception:
-        log_swallowed_exception(site="loop_execute.py:speak_gate_message")
-
-
-def gate_voice_confirm(
-    ctrl: Any, proposal: Any, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+def refuse_voice_gated(
+    ctrl: Any,
+    proposal: Any,
+    *,
+    reason: str,
+    detail: str,
+    executor: Any,
+    sim: Any,
+    book_machine_refusal: Callable[..., Any],
 ) -> None:
-    """A voice-ceiling confirm (#1729, owner decisions O2 and 4): with a typed channel attached
-    (``loop_state.typed_channel_attached``) the action parks behind the confirmation prompt, where only an
-    OPERATOR "yes" satisfies it, and the person is told it needs a typed confirmation; without one it is refused at
-    once (``refused_no_operator_channel``, booked as a machine refusal, the person told) and the refusal is spoken.
-    It is never left waiting and never answered by the loop's auto-yes."""
-    from maxim.runtime.loop_planning import REFUSED_NO_OPERATOR_CHANNEL, refuse_plan, refusal_message
+    """Refuse a voice-gated action (#1729, O2): typed (``plan_refused``, the audit entry, the person told), booked as a
+    MACHINE refusal (no NAc, no situation), and the refusal spoken through the reply's speech path."""
+    from maxim.runtime.loop_planning import refuse_plan, refusal_message
 
-    tool = safe_tool_name(str((proposal.action or {}).get("tool_name") or "unknown"))
-    label = gated_origin_label(getattr(proposal, "origin", InputSource.UNKNOWN))  # names the real origin
-    if _lstate.typed_channel_attached():
-        ctrl.pending_proposal = proposal
-        ctrl.park_confirmation(proposal.action or {}, sim=sim)
-        speak_gate_message(executor, f"I need a typed confirmation to run {tool}: {label} cannot approve it.")
-        return
-    detail = f"{label} asked for {tool}, and no typed channel is attached to confirm it"
     refuse_plan(
         proposal,
-        reason=REFUSED_NO_OPERATOR_CHANNEL,
+        reason=reason,
         detail=detail,
         autonomy_controller=ctrl.autonomy_controller,
         book_machine_refusal=book_machine_refusal,
@@ -112,8 +97,55 @@ def gate_voice_confirm(
         state=ctrl.state,
         sim=sim,
     )
-    ctrl.pending_proposal = None
-    speak_gate_message(executor, refusal_message(tool, REFUSED_NO_OPERATOR_CHANNEL, detail))
+    if ctrl.pending_proposal is proposal:
+        ctrl.pending_proposal = None
+    tool = safe_tool_name(str((proposal.action or {}).get("tool_name") or "unknown"))
+    _lstate.speak_gate_message(executor, refusal_message(tool, reason, detail))
+
+
+def gate_voice_confirm(
+    ctrl: Any, proposal: Any, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+) -> None:
+    """A voice-ceiling confirm on the main path (#1729, owner decisions O2 and 4): with a typed channel attached
+    (``loop_state.typed_channel_attached``) the action parks behind the confirmation prompt, where only an
+    OPERATOR "yes" satisfies it, and the person is told it needs a typed confirmation; without one it is refused at
+    once (``refused_no_operator_channel``, ``refuse_voice_gated``). Never left waiting, never the loop's auto-yes."""
+    from maxim.runtime.loop_planning import REFUSED_NO_OPERATOR_CHANNEL
+
+    tool = safe_tool_name(str((proposal.action or {}).get("tool_name") or "unknown"))
+    label = gated_origin_label(getattr(proposal, "origin", InputSource.UNKNOWN))  # names the real origin
+    if _lstate.typed_channel_attached():
+        ctrl.pending_proposal = proposal
+        ctrl.park_confirmation(proposal.action or {}, sim=sim)
+        _lstate.speak_gate_message(executor, f"I need a typed confirmation to run {tool}: {label} cannot approve it.")
+        return
+    refuse_voice_gated(
+        ctrl,
+        proposal,
+        reason=REFUSED_NO_OPERATOR_CHANNEL,
+        detail=f"{label} asked for {tool}, and no typed channel is attached to confirm it",
+        executor=executor,
+        sim=sim,
+        book_machine_refusal=book_machine_refusal,
+    )
+
+
+def refuse_voice_rate_capped(
+    ctrl: Any, proposal: Any, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+) -> None:
+    """A voice rate-cap refusal (#1729, review fold Executor 7): a machine refusal, spoken, never a hard rejection
+    (no NAc negative: the cap judges the moment, not the action)."""
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP
+
+    refuse_voice_gated(
+        ctrl,
+        proposal,
+        reason=REFUSED_VOICE_RATE_CAP,
+        detail="the voice rate cap: too many voice-turn actions in the last minute",
+        executor=executor,
+        sim=sim,
+        book_machine_refusal=book_machine_refusal,
+    )
 
 
 @dataclass(frozen=True)
@@ -165,31 +197,60 @@ def fallback_action_verdict(intent: Any, goal: Any, *, autonomy_controller: Any)
     return FallbackVerdict(action=action, confidence=confidence, origin=origin, verdict=verdict)
 
 
-def gate_fallback_voice_confirm(
+# The agent fallback's reflexes (ExecAgent's own intents): a voice-gated one is dropped SILENTLY (#1729, owner
+# decision, review fold Executor 5): a DEBUG line, no speech, no park, no NAc, no booking. ``focus_interests`` stays
+# gated on voice (owner Q1): the robot just does not focus on a wake word.
+REFLEX_INTENT_SOURCES: frozenset[str] = frozenset({"default_focus", "default_track", "startup", "file_change"})
+
+
+def refuse_fallback(
     fallback: FallbackVerdict,
     intent: Any,
     *,
+    reject: Callable[[], Any],
     ctrl: Any,
     executor: Any,
     sim: Any,
     book_machine_refusal: Callable[..., Any],
-) -> bool:
-    """A voice-ceiling confirm on the agent fallback (#1729, D-F): parked for a typed operator's "yes", or refused
-    when no typed channel is attached (``gate_voice_confirm``), as a proposal of its own carrying the intent's
-    origin. False for any other verdict (the caller refuses it as before)."""
-    if not fallback.verdict.voice_ceiling:
-        return False
+) -> None:
+    """The agent fallback's refusal (#1147; #1729 D-F and the owner decisions on review folds Executor 3-5).
+    ``reject`` is the body's ``_fallback_rejected`` (logged, and the goal agent's call closed as REFUSED, so nothing
+    runs it later). The fallback cannot ask a typed confirmation, so a voice-gated verdict (a voice-ceiling confirm,
+    the rate cap) is REFUSED, never parked: a reflex's (``REFLEX_INTENT_SOURCES``) silently, with only a DEBUG line;
+    any other through ``reject`` and then as a machine refusal, spoken, carrying the intent's origin."""
+    tool = safe_tool_name(str(fallback.action.get("tool_name") or "unknown"))
+    source = str(intent.get("source", "agent_fallback"))
+    if fallback.verdict.voice_gated and source in REFLEX_INTENT_SOURCES:
+        logger.debug("Voice gate: reflex %s dropped %s (%s)", source, tool, fallback.verdict.reason)
+        return
+    reject()
+    if not fallback.verdict.voice_gated:
+        return
+    from maxim.runtime.loop_planning import REFUSED_VOICE_CEILING, REFUSED_VOICE_RATE_CAP
+
     proposal = LLMProposal(
-        request_id=f"fallback-{intent.get('source', 'agent')}",
+        request_id=f"fallback-{source}",
         action=dict(fallback.action),
-        reasoning=str(intent.get("source", "agent_fallback")),
+        reasoning=source,
         strategy_used="agent_fallback",
         confidence=fallback.confidence,
         mode_goal_achieved=False,
         origin=fallback.origin,
     )
-    gate_voice_confirm(ctrl, proposal, executor=executor, sim=sim, book_machine_refusal=book_machine_refusal)
-    return True
+    if fallback.verdict.voice_rate_cap:
+        reason, detail = REFUSED_VOICE_RATE_CAP, "the voice rate cap: too many voice-turn actions in the last minute"
+    else:
+        label = gated_origin_label(fallback.origin)
+        reason, detail = REFUSED_VOICE_CEILING, f"{label} asked for {tool}, which needs a typed request"
+    refuse_voice_gated(
+        ctrl,
+        proposal,
+        reason=reason,
+        detail=detail,
+        executor=executor,
+        sim=sim,
+        book_machine_refusal=book_machine_refusal,
+    )
 
 
 def _log_goal_proposed(*, tool: Any, confidence: Any, reasoning: str | None) -> None:
@@ -470,6 +531,11 @@ def execute_pending_tick(
 
         elif _verdict.voice_ceiling:  # a typed channel is attached (checked above): parked for a typed "yes" (#1729)
             gate_voice_confirm(
+                ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
+            )
+
+        elif _verdict.voice_rate_cap:  # a machine refusal, spoken: no NAc negative, no follow-up (#1729)
+            refuse_voice_rate_capped(
                 ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
             )
 

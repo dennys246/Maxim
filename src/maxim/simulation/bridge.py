@@ -139,8 +139,9 @@ class SimulationBridge:
         pause_gate: PauseGate | None = None,
     ) -> None:
         self.percept_source = ConversationalSource()
-        # The one place a source is stamped a CLEAN sim (#1729, D-E a): the loop binds its words SIM (when it also has
-        # no embodiment). Every other source stays False, so its words bind UNKNOWN.
+        # One of the two places a source is stamped a CLEAN sim (#1729, D-E a; the other is the orchestrator's
+        # ``_narrator_source``): the loop binds its words SIM when no hardware stands behind it
+        # (``loop_setup.hardware_attached``). Every other source stays False, so its words bind UNKNOWN.
         self.percept_source.clean_sim = True
         # The operator's /pause, enforced here (#1262); a sub-simulation passes its parent's gate.
         self.pause_gate = pause_gate if pause_gate is not None else PauseGate()

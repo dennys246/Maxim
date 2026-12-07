@@ -302,7 +302,7 @@ refuses `needs_person`. `focus_interests` is no longer bypassed for voice origin
 |---|---|---|
 | Main | `runtime/loop_execute.py` (`autonomy_controller.action_verdict`) | `ctrl.pending_proposal.origin` |
 | Parallel batch | `runtime/tool_dispatch.py::execute_parallel_actions` (`can_execute_action`) | the batch proposal's origin |
-| Agent fallback (#1147) | `runtime/agent_loop.py::_run_agentic_loop_body` (`can_execute_action`) | `intent["origin"]`, UNKNOWN when absent (D-F) |
+| Agent fallback (#1147) | `runtime/loop_execute.py::fallback_action_verdict` (`action_verdict`) | `intent["origin"]`, UNKNOWN when absent (D-F). A voice-gated verdict here is REFUSED, never parked (the fallback cannot ask a typed confirmation): a machine refusal, spoken, the goal agent's call closed as refused; a reflex's (ExecAgent's `default_focus` / `default_track` / startup / file-change intents) silently, a DEBUG line only (owner decisions on the 2026-12-06 review) |
 | Confirmation | `runtime/loop_controller.py::LoopController.handle_confirmation` (`approved_action_denial`) | `PendingConfirmation.origin` |
 | Plan approval | `LoopController._run_approved_plan` → `runtime/loop_planning.py::execute_approved_plan` | the plan proposal's origin |
 | PLANNING drain | `loop_planning.drain_approved` → `execute_approved_plan` | `Proposal.origin` |
@@ -356,7 +356,8 @@ The sentinel is used by `talk_autonomy(None)`, the `loop_setup` default with no 
   `tools/reachy.py`, and speech. `tools/reachy_stubs.py::create_stub_tool` builds its stub classes in a factory, so it
   gains a `bounded_actuation: bool = False` parameter set in the class body; the stub registry passes True for the
   same four (and `NoOpNoveltyTrackTool` declares it). `respond` gains `effect_for(params)` returning `READ | ACTUATE`
-  unless `output_type="file"`. Not declared: `FocusInterestsTool` (Q1), `use`, `MaximCommandTool`.
+  when the reply would not be saved to a file: `output_type == "cli"`, or `"auto"` when `ResponseOutput._is_simple`
+  (the predicate `output_response` routes by) says it is simple (review folds). Not declared: `FocusInterestsTool` (Q1), `use`, `MaximCommandTool`.
 - Motion stays clamped by `ReachyMiniController.goto_target` either way.
 
 ## No typed channel (O2, decision 4)
@@ -498,7 +499,9 @@ Deletion probes (each must fail a test above):
   author who needs them runs under a `SimulationBridge` or confirms by typing.
 - Sourceless deferred inputs read as UNKNOWN until PR 2 carries their source, so a typed `=== New Instructions ===`
   input gates like voice until then (fail-closed).
-- Phrase-spec actions (`input_handlers._run_action_spec`) are operator-configured and out of scope.
+- Phrase-spec actions (`embodied_runtime/input_handlers.py::_handle_phrase_text` → `_run_action_spec`): a spoken
+  phrase that matches an operator-configured spec runs its action with no autonomy check at all. Operator-configured,
+  it predates this PR and is out of its scope.
 - Not in scope: speaker verification; the wake-word forwarding itself; comms text (never a turn, #1481).
 
 Ledger: none (no experiment row reads confirmation).
@@ -544,3 +547,13 @@ Ledger: none (no experiment row reads confirmation).
 - **v13:** stop rule met.
 - **Build amendment (2026-12-06):** the orchestrator's narrator source is stamped clean (owner decision, above); the
   gate's refusal wording names the real origin ("a voice turn" for VOICE, "an unverified request" for UNKNOWN).
+- **Review folds (2026-12-06, three-lens review of d0686ee7..f986c558):** the clean-sim predicate tests HARDWARE
+  (`loop_setup.hardware_attached`: a live robot handle in the tools, or a modulator backend on the body), not any
+  embodiment, so a virtual SEM body stays clean (Executor 1, the blocker); `respond` narrows exactly as
+  `ResponseOutput.output_response` routes (`"cli"`, or `"auto"` with a simple reply by its own `_is_simple`; E2); the agent fallback refuses a voice-gated action instead of parking it, and a reflex's
+  silently (E3-E5, owner decisions); the rate cap's and the parallel batch's voice refusals are machine refusals,
+  spoken, with no NAc negative (E7); `run_agent_loop` records the bound origin (E8); `percept_has_instruction` counts
+  `content` only for text instruction percepts (E6); the resolver and `VOICE_CEILING` move to `runtime/tool_policy.py`
+  (A1); `voice_max_actions_per_minute` is a required keyword (A5); `RuntimeState.load_json` restores no origin (W3);
+  a transcript field binds VOICE before the non-sim branch (W4); docs, DECISIONS, the changelog and the briefs
+  follow. Architecture 7 (the parallel origin lists) is kept: they fail closed.

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import threading
 from typing import Any
@@ -149,12 +149,15 @@ def _llm_loop(
     registry = ToolRegistry()
     registry.register(_Bash())
     if start == "plan":
-        autonomy = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
+        autonomy = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        )
     else:
         autonomy = AutonomyController(
             tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.SUPERVISED,
             supervision_policy=SupervisionPolicy(requires_confirmation={"bash"}, min_confidence_autonomous=0.0),
+            voice_max_actions_per_minute=6,
         )
     AL.run_agentic_loop(
         PerceptionAgent(bus=_Bus()),

@@ -59,7 +59,7 @@ def _robot_autonomy_controller(allowed_tools: set[str], registry: Any) -> Any:
     sensible live-mode defaults, and the voice ceiling's tool resolver built from the robot's registry (#1729)."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import ToolResolver
+    from maxim.runtime.tool_policy import ToolResolver
 
     supervision_policy = SupervisionPolicy(
         allowed_tools=allowed_tools,

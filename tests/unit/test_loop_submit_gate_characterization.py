@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import logging
 import threading
@@ -300,7 +300,7 @@ def _run(
         build_executor(registry, pain_bus=None, policy=TEST_POLICY),
         llm_worker=obs.worker,
         autonomy_controller=AutonomyController(
-            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
         ),
         max_steps=steps,
         target_hz=1e6,

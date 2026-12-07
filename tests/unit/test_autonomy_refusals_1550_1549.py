@@ -32,10 +32,10 @@ class _Refusing:
     def __init__(self) -> None:
         self.logged: list[dict[str, Any]] = []
 
-    def can_execute_action(
-        self, action: dict[str, Any], confidence: float | None = None, *, origin: Any = None
-    ) -> tuple[bool, str]:
-        return False, "forbidden here"
+    def action_verdict(self, action: dict[str, Any], confidence: float | None = None, *, origin: Any = None) -> Any:
+        from maxim.agents.autonomy import VERDICT_REFUSE, ActionVerdict
+
+        return ActionVerdict(VERDICT_REFUSE, "forbidden here")
 
     def log_action(self, **kw: Any) -> None:
         self.logged.append(kw)

@@ -11,6 +11,19 @@ from maxim.utils.atomic_io import atomic_write_json
 from maxim.utils.net import redact_urls
 
 
+def _forget_origins(data: dict[str, Any]) -> None:
+    """An origin is never restored from disk (#1729, review fold Wire 3): a stored file cannot claim an operator. The
+    waiting text's origin and the stored input's are dropped, and every input held in the deferred slot comes back
+    UNKNOWN (gated like voice) rather than with the source it was saved with."""
+    data.pop("cli_input_origin", None)
+    data.pop("pending_user_input_origin", None)
+    held = data.get("pending_deferred_input")
+    if isinstance(held, list):
+        data["pending_deferred_input"] = [
+            {**entry, "source": "unknown"} if isinstance(entry, dict) else entry for entry in held
+        ]
+
+
 @dataclass
 class RuntimeState:
     max_steps: int = 100
@@ -73,6 +86,7 @@ class RuntimeState:
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
             data = {}
+        _forget_origins(data)
 
         raw_max_steps = payload.get("max_steps", 100)
         try:

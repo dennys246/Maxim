@@ -359,7 +359,7 @@ def _harness_autonomy_controller(registry: Any) -> Any:
     """
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import ToolResolver
+    from maxim.runtime.tool_policy import ToolResolver
 
     return AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,

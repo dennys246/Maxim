@@ -49,7 +49,7 @@ as an expected failure. Only the final assertion -- the defect -- is the expecte
 
 from __future__ import annotations
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import importlib
 import os
@@ -270,7 +270,9 @@ def body_rig(
         kwargs: dict[str, Any] = {
             "aut_mode": "substrate-primary",
             "autonomy_controller": AutonomyController(
-                tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+                tool_resolver=UNBOUND_TOOL_RESOLVER,
+                initial_level=AutonomyLevel.AUTONOMOUS,
+                voice_max_actions_per_minute=6,
             ),
             "pain_bus": bio.pain_bus,
             "memory_hub": bio.memory_hub,

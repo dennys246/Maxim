@@ -1626,7 +1626,7 @@ class SpawnSubSimulationTool(Tool):
         # tear_down_sub cannot reach (#1839 PR A review): the next spawn or the parent run's end releases it.
         self._sub_agent = sub_agent
         from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-        from maxim.tools.registry import ToolResolver
+        from maxim.runtime.tool_policy import ToolResolver
 
         sub_autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,

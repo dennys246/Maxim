@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from maxim.evaluation.base import Evaluator
 from maxim.utils.prompt_text import Provenance
 from maxim.utils.cancellation import stop_event_registered, yield_requested
-from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception, warn
 from maxim.utils.structured_logging import log_agentic
 
@@ -31,7 +30,7 @@ from maxim.runtime.loop_gates import GateOutcome, pre_tick_gate
 from maxim.runtime.loop_intake import take_llm_proposal, take_queued_next_action
 
 from maxim.runtime.loop_request import log_submit_blocked, submit_tick
-from maxim.runtime.loop_execute import execute_pending_tick, fallback_action_verdict, gate_fallback_voice_confirm
+from maxim.runtime.loop_execute import execute_pending_tick, fallback_action_verdict, refuse_fallback
 from maxim.runtime.loop_setup import RESPONSE_POLICY_UNSET, build_loop_run
 from maxim.runtime.loop_external import (
     ExternalInbox,
@@ -41,6 +40,7 @@ from maxim.runtime.loop_substrate import substrate_tick
 from maxim.runtime.loop_planning import drain_approved
 from maxim.runtime.loop_perception import (
     bind_agent_loop_input,
+    bound_origin,
     context_pool_percept,
     perceive,
     percept_enrichment_context,
@@ -175,7 +175,7 @@ def run_agent_loop(
                 # Record in memory so it appears in context
                 if hasattr(memory, "record_command"):
                     try:
-                        record_command(memory, cli_text, InputSource.OPERATOR)  # with its origin (#1729)
+                        record_command(memory, cli_text, bound_origin(state))  # the bound origin (#1729)
                     except Exception as e:
                         log_swallowed_exception(e, operation="record_command", context={"text_len": len(cli_text)})
 
@@ -1666,10 +1666,10 @@ def _run_agentic_loop_body(
                                         state=state,
                                     )
                             else:
-                                _fallback_rejected(agent, intent, action, reason, confidence)
-                                gate_fallback_voice_confirm(  # a voice-ceiling confirm parks, or is refused (#1729)
+                                refuse_fallback(  # a voice-gated one: refused, never parked (#1729)
                                     _fb,
                                     intent,
+                                    reject=lambda: _fallback_rejected(agent, intent, action, reason, confidence),
                                     ctrl=ctrl,
                                     executor=executor,
                                     sim=sim,

@@ -132,6 +132,10 @@ AWAITING_HUMAN = "awaiting_human"
 # #1729 (O2): a voice turn's action above the voice ceiling, refused at once because no typed channel is attached
 # to confirm it (``loop_execute.gate_voice_confirm``): never parked, never auto-approved.
 REFUSED_NO_OPERATOR_CHANNEL = "refused_no_operator_channel"
+# #1729 review folds: the agent fallback's voice-ceiling refusal (it cannot ask a typed confirmation, so it never
+# parks) and the voice rate cap's refusal, each a machine refusal, spoken.
+REFUSED_VOICE_CEILING = "refused_voice_ceiling"
+REFUSED_VOICE_RATE_CAP = "refused_voice_rate_cap"
 
 
 def drain_approved(
@@ -326,8 +330,10 @@ def refusal_message(tool_name: str, reason: str, detail: str) -> str:
     ``utils/input_source.py::needs_person_detail`` (from the cause and who approved)."""
     if reason == AWAITING_HUMAN:
         return f"A new plan for {tool_name} was set aside: {detail}."
-    if reason == REFUSED_NO_OPERATOR_CHANNEL:
+    if reason in (REFUSED_NO_OPERATOR_CHANNEL, REFUSED_VOICE_CEILING):
         return f"{tool_name} was not run: {detail}. Type the request to have it run."
+    if reason == REFUSED_VOICE_RATE_CAP:
+        return f"{tool_name} was not run: {detail}. Wait a minute, or type the request."
     return f"{tool_name} was approved but not run: {detail}."
 
 

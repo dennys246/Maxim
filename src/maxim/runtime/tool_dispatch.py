@@ -21,7 +21,7 @@ from typing import Any
 from maxim.decisions.causal_link import Valence as _V
 from maxim.modes.definitions import get_tool_followup_type
 from maxim.runtime.bio_integration import capture_loop_action, record_plan_outcome as _record_plan_outcome
-from maxim.runtime.loop_state import no_person_to_ask, operational_mode, tool_to_run
+from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_gate_message, tool_to_run
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
 from maxim.utils.input_source import InputSource, as_input_source
@@ -834,6 +834,7 @@ def execute_parallel_actions(
     parallel_results: list[dict[str, Any]] = []
     all_succeeded = True
     origin = _origin_of(proposal)  # the batch proposal's (#1729); UNKNOWN (gated like voice) when none is given
+    voice_refused: list[str] = []  # the actions the voice gate refused, spoken once after the batch (#1729)
 
     logger.info("Executing %d parallel actions for batched exploration", len(actions))
     log_agentic(
@@ -849,9 +850,8 @@ def execute_parallel_actions(
         result: Any = None
         try:
             # Check autonomy for each action
-            can_exec, reason = autonomy_controller.can_execute_action(
-                parallel_action, confidence=confidence, origin=origin
-            )
+            verdict = autonomy_controller.action_verdict(parallel_action, confidence=confidence, origin=origin)
+            can_exec, reason = verdict.allowed, verdict.reason
             if not can_exec:  # booked as §4's hard rejection is (#1550): audited, labelled, NAc negative
                 logger.warning("Parallel action %s rejected: %s", tool_name, reason)
                 parallel_results.append(  # first, so a raising audit below cannot replace the rejection
@@ -860,8 +860,12 @@ def execute_parallel_actions(
                         "success": False,
                         "error": f"{AUTONOMY_REJECTION_PREFIX}: {reason}",
                         "result": None,
+                        # #1729 (review fold Executor 7): the voice gate's refusal (the batch cannot ask a typed
+                        # confirmation) is a machine refusal, no NAc negative, booked as a ceiling refusal and spoken
+                        **({"_refused": ToolErrorKind.POLICY_CEILING} if verdict.voice_gated else {}),
                     }
                 )
+                voice_refused.extend([tool_name] if verdict.voice_gated else [])
                 all_succeeded = False
                 autonomy_controller.log_action(
                     action_type="rejected",
@@ -969,6 +973,12 @@ def execute_parallel_actions(
         for key in [k for k in pr if k.startswith("_")]:
             del pr[key]
 
+    if voice_refused:
+        from maxim.utils.content_safety import safe_tool_name
+        from maxim.utils.input_source import gated_origin_label
+
+        tools = ", ".join(safe_tool_name(t) for t in voice_refused)
+        speak_gate_message(executor, f"{tools} was not run: {gated_origin_label(origin)} needs a typed request for it.")
     _ack_inbound(proposal)
     return parallel_results, combined_results
 

@@ -177,7 +177,7 @@ def talk_autonomy(registry: Any) -> Any:
     conversational = set(TALK_CONVERSATIONAL_TOOLS)
     mutating = {t for t in (registry.list_all() if registry else ()) if t not in conversational}
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import UNBOUND_TOOL_RESOLVER, ToolResolver
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
 
     autonomy = AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,

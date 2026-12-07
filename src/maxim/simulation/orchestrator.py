@@ -699,7 +699,7 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
 def _narrator_source() -> Any:
     """The narrator's own percept source (receives the goal and the operator's commands), stamped a CLEAN sim's
     (#1729, owner decision 2026-12-06): under the same predicate as ``SimulationBridge``'s source, so its inputs bind
-    SIM as before the voice gate. The loop's setup still requires no embodiment (``loop_setup._build_sim_adapter``),
+    SIM as before the voice gate. The loop's setup still requires no hardware (``loop_setup.hardware_attached``),
     and a live mic reaches a loop only through ``pending_voice_input``, which binds VOICE whatever this says, so a
     narrator with a robot or a mic stays gated. Residual: the narrator reads the AUT's output (the note's "narrator
     reads AUT output" residual)."""
@@ -715,7 +715,7 @@ def _aut_autonomy(aut_registry: Any) -> Any:
     tool resolver built from the AUT's registry so the voice ceiling reads it (#1729)."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import ToolResolver
+    from maxim.runtime.tool_policy import ToolResolver
 
     return AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,
@@ -763,7 +763,7 @@ def _orch_autonomy(orch_registry: Any) -> Any:
     passes (``SimToolRegistry`` redirects unknowns), its voice ceiling over the narrator's registry (#1729)."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import ToolResolver
+    from maxim.runtime.tool_policy import ToolResolver
 
     return AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,

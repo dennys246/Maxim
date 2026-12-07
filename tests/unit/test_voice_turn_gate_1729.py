@@ -30,7 +30,8 @@ from maxim.agents.autonomy import (
     AutonomyLevel,
 )
 from maxim.tools.base import Effect, Tool, ToolOutput
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER, ToolRegistry, ToolResolver
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
+from maxim.tools.registry import ToolRegistry
 from maxim.utils.input_source import HUMAN_APPROVERS, VOICE_CEILING_APPROVERS, InputSource
 from tests.policy_helpers import TEST_POLICY
 
@@ -42,10 +43,14 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "maxim"
 # ── the tools ────────────────────────────────────────────────────────────────
 
 
-class _Said:
-    """A ``ResponseOutput`` stand-in: what the robot said (``respond``'s delivery)."""
+from maxim.utils.response_output import ResponseOutput  # noqa: E402
 
-    def __init__(self) -> None:
+
+class _Said(ResponseOutput):
+    """A ``ResponseOutput`` that records what the robot said (``respond``'s delivery) instead of printing it; its
+    routing predicate (``_is_simple``) is the real one, which ``RespondTool.effect_for`` reads."""
+
+    def __init__(self) -> None:  # noqa: D107 - no output dirs: nothing is written
         self.lines: list[tuple[str, bool]] = []
         self.audio_enabled = True
 
@@ -512,34 +517,25 @@ class _Pipeline:
         return self.exec_agent.propose_intent(state, memory)
 
 
-def test_a_wake_word_override_goal_for_maxim_command_parks(monkeypatch, tmp_path):
-    obs = _run(
-        monkeypatch,
-        tmp_path,
-        steps=3,
-        slots={0: {"pending_voice_input": "maxim shut down"}},
-        agent=_Pipeline(),
-        no_llm=True,
-    )
-    assert _ran("maxim_command") == []
-    assert obs.ctrl.pending_confirmation is not None
-    assert obs.ctrl.pending_confirmation.origin is InputSource.VOICE
-
-
-def test_a_wake_word_override_goal_is_refused_when_no_typed_channel_is_attached(monkeypatch, tmp_path):
-    from maxim.runtime.loop_planning import REFUSED_NO_OPERATOR_CHANNEL
+@pytest.mark.parametrize("typed_channel", [True, False], ids=["typed-channel", "headless"])
+def test_a_wake_word_override_goal_for_maxim_command_is_refused_never_parked(monkeypatch, tmp_path, typed_channel):
+    """The agent fallback cannot ask a typed confirmation (owner decision, review folds Executor 3-4): a voice
+    goal's ``maxim_command`` is refused as a machine refusal and the refusal spoken, with or without a typed channel;
+    nothing is parked to be overwritten, and nothing runs it later."""
+    from maxim.runtime.loop_planning import REFUSED_VOICE_CEILING
 
     obs = _run(
         monkeypatch,
         tmp_path,
-        steps=3,
-        slots={0: {"pending_voice_input": "maxim shut down"}},
+        steps=4,
+        slots={0: {"pending_voice_input": "maxim shut down"}, 2: {"pending_cli_input": "yes"}},
         agent=_Pipeline(),
-        typed_channel=False,
+        typed_channel=typed_channel,
         no_llm=True,
     )
     assert _ran("maxim_command") == [] and obs.ctrl.pending_confirmation is None
-    assert any(REFUSED_NO_OPERATOR_CHANNEL in e for e in _refusals(obs)), _refusals(obs)
+    assert any(REFUSED_VOICE_CEILING in e and "a voice turn asked for maxim_command" in e for e in _refusals(obs))
+    assert any("maxim_command was not run" in text and speak for text, speak in obs.said.lines), obs.said.lines
 
 
 def test_a_typed_override_goal_runs_through_the_exec_result_fallback(monkeypatch, tmp_path):
@@ -555,9 +551,54 @@ def test_a_fallback_intent_with_no_origin_is_gated_as_unknown(monkeypatch, tmp_p
     agent = _Agent(intents={1: {"goal": {"tool_name": "write_file", "params": {}}, "confidence": 0.9}})
     agent.obs = None
     obs = _run(monkeypatch, tmp_path, steps=3, agent=agent)
+    assert _ran("write_file") == [] and obs.ctrl.pending_confirmation is None
+    assert any("an unverified request asked for write_file" in e for e in _refusals(obs)), _refusals(obs)
+
+
+def test_a_reflexs_voice_gated_intent_is_dropped_silently(monkeypatch, tmp_path):
+    """A reflex (ExecAgent's ``default_focus``) that a person's address triggered carries their VOICE origin, and
+    ``focus_interests`` stays gated (owner Q1): dropped with a DEBUG line only, no speech, no park, no booking."""
+    agent = _Agent(
+        intents={
+            1: {
+                "goal": {"tool_name": "focus_interests", "params": {}},
+                "confidence": 0.5,
+                "source": "default_focus",
+                "origin": InputSource.VOICE,
+            }
+        }  # fmt: skip
+    )
+    agent.obs = None
+    obs = _run(monkeypatch, tmp_path, steps=3, agent=agent)
+    assert _ran("focus_interests") == [] and obs.ctrl.pending_confirmation is None
+    assert obs.ctrl.recent_outcomes == [] and obs.said.lines == []
+
+
+def test_a_voice_goal_agents_call_is_closed_as_refused_and_never_runs_later(monkeypatch, tmp_path):
+    from maxim.agents.agentic_goal_agent import AgenticGoalAgent
+    from maxim.agents.bus import AgentBus, GoalCompleted, GoalPriority, ProposedGoal
+
+    goal_agent = AgenticGoalAgent(AgentBus())
+    done: list[Any] = []
+    goal_agent._bus.subscribe(GoalCompleted, done.append)
+    goal_agent._bus.publish(
+        ProposedGoal(
+            id="g1", description="write", priority=GoalPriority.HIGH, tool_name="write_file", origin=InputSource.VOICE
+        )  # fmt: skip
+    )
+
+    class _GoalFace:
+        name = "goal-face"
+        refuse_tool_call = staticmethod(goal_agent.refuse_tool_call)
+        close_tool_call = staticmethod(goal_agent.close_tool_call)
+
+        def propose_intent(self, state: Any, memory: Any, **_k: Any) -> Any:
+            return goal_agent.propose_intent(state, memory)
+
+    obs = _run(monkeypatch, tmp_path, steps=5, agent=_GoalFace(), slots={3: {"pending_cli_input": "yes"}})
     assert _ran("write_file") == []
-    assert obs.ctrl.pending_confirmation is not None
-    assert obs.ctrl.pending_confirmation.origin is InputSource.UNKNOWN
+    assert goal_agent.get_pending_tool_call() is None and done and done[0].refused
+    assert obs.ctrl.pending_confirmation is None
 
 
 def test_a_fallback_intent_with_a_self_origin_runs(monkeypatch, tmp_path):
@@ -651,7 +692,7 @@ def test_an_inbound_comms_message_rendered_into_a_typed_turns_context_makes_its_
     assert context_origin(ctx, cli_window=3) is InputSource.UNKNOWN
 
 
-def test_a_voice_arrival_on_a_tick_with_no_observation_cli_input_yields_a_goal_that_parks(monkeypatch, tmp_path):
+def test_a_voice_arrival_on_a_tick_with_no_observation_cli_input_yields_a_gated_goal(monkeypatch, tmp_path):
     """D-G: the arrival percept takes the entry's bound origin (VOICE), never a re-derivation from the tick's
     observation (which has no ``cli_input`` at all, and would read "content" -> OPERATOR outside a sim)."""
     agent = _Pipeline()
@@ -660,7 +701,7 @@ def test_a_voice_arrival_on_a_tick_with_no_observation_cli_input_yields_a_goal_t
     )
     heard = [p for p in agent.memory._recent_percepts if p.cli_input]
     assert heard and heard[0].origin is InputSource.VOICE
-    assert _ran("maxim_command") == [] and obs.ctrl.pending_confirmation is not None
+    assert _ran("maxim_command") == [] and obs.ctrl.pending_confirmation is None  # refused (the fallback)
 
 
 # ── the binding (D-C, D-E) and the waiting input's set ───────────────────────
@@ -1047,7 +1088,9 @@ def test_the_unbound_resolver_answers_all_for_every_tool():
 def test_an_unresolvable_tool_is_all_under_voice_origin():
     resolver = ToolResolver(_registry(_Said()))
     assert resolver.call_effect("no_such_tool", {}) == Effect.ALL
-    autonomy = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=resolver)
+    autonomy = AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=resolver, voice_max_actions_per_minute=6
+    )
     assert autonomy.action_verdict({"tool_name": "no_such_tool"}, origin=InputSource.VOICE).voice_ceiling
 
 
@@ -1068,8 +1111,28 @@ def test_the_resolver_reads_the_registry_live_and_through_the_alias_rule():
 
 def test_respond_narrows_its_effect_unless_it_writes_a_file():
     resolver = ToolResolver(_registry(_Said()))
-    assert resolver.within_voice_ceiling("respond", {"message": "hi"})
+    assert resolver.within_voice_ceiling("respond", {"message": "hi", "output_type": "cli"})
     assert not resolver.within_voice_ceiling("respond", {"message": "hi", "output_type": "file"})
+
+
+def test_a_short_plain_voice_reply_stays_under_the_ceiling():
+    """ "auto" routes by ``ResponseOutput._is_simple``: a short plain reply is shown or spoken, never saved."""
+    resolver = ToolResolver(_registry(_Said()))
+    assert resolver.within_voice_ceiling("respond", {"message": "It is 3:45."})
+    assert resolver.within_voice_ceiling("respond", {"message": "It is 3:45.", "output_type": "auto"})
+
+
+def test_a_voice_reply_with_a_code_block_is_gated():
+    """The same predicate sends a code block to a file, so the auto reply keeps ``WRITE_LOCAL`` and is gated."""
+    resolver = ToolResolver(_registry(_Said()))
+    reply = "Here you go:\n```python\nprint('hi')\n```"
+    assert not resolver.within_voice_ceiling("respond", {"message": reply})
+    autonomy = AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=resolver, voice_max_actions_per_minute=6
+    )
+    assert autonomy.action_verdict(
+        {"tool_name": "respond", "params": {"message": reply}}, origin=InputSource.VOICE
+    ).voice_ceiling
 
 
 def test_the_declared_bounded_actuation_set_is_pinned():
@@ -1105,7 +1168,7 @@ def test_the_controller_requires_a_resolver():
     with pytest.raises(TypeError):
         AutonomyController()  # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        AutonomyController(tool_resolver=None)  # type: ignore[arg-type]
+        AutonomyController(tool_resolver=None, voice_max_actions_per_minute=6)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=0)
 
@@ -1113,7 +1176,9 @@ def test_the_controller_requires_a_resolver():
 def test_the_ceiling_runs_before_always_allowed_tools():
     """``focus_interests`` is in ``ALWAYS_ALLOWED_TOOLS`` but ALL-effect: a voice turn's is gated (S-E, Q1)."""
     resolver = ToolResolver(_registry(_Said()))
-    autonomy = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=resolver)
+    autonomy = AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=resolver, voice_max_actions_per_minute=6
+    )
     assert "focus_interests" in autonomy.ALWAYS_ALLOWED_TOOLS
     assert autonomy.action_verdict({"tool_name": "focus_interests"}, origin=InputSource.VOICE).voice_ceiling
     assert autonomy.action_verdict({"tool_name": "focus_interests"}, origin=InputSource.OPERATOR).allowed
@@ -1195,3 +1260,170 @@ def test_no_comms_producer_writes_the_cli_slot_or_the_cli_log():
         if "pending_cli_input" in text or "cli_input_" in text and ".jsonl" in text:
             offenders.append(str(path.relative_to(SRC)))
     assert offenders == []
+
+
+# ── review folds (2026-12-06) ────────────────────────────────────────────────
+
+
+def _body(backend: Any) -> Any:
+    """A SEM body whose one modulator has ``backend`` attached (None: a virtual body)."""
+    from maxim.embodiment.spec import SpecModulator
+
+    modulator = SpecModulator("grip", "arm", {}, _backend=backend, _abstract=True)
+    entity = SimpleNamespace(modulators={"grip": modulator}, walk=lambda: iter([entity]))
+    return SimpleNamespace(root=entity)
+
+
+def _sim_adapter_for(executor: Any) -> Any:
+    from maxim.runtime.loop_setup import _build_sim_adapter
+    from maxim.simulation.bridge import SimulationBridge
+
+    bridge = SimulationBridge()
+    return _build_sim_adapter(
+        percept_source=bridge.percept_source,
+        response_policy=bridge.response_policy,
+        action_sink=None,
+        pain_bus=None,
+        sim_adapter=None,
+        executor=executor,
+    )
+
+
+def test_a_virtual_body_aut_stays_a_clean_sim():
+    """Executor 1: an entity-body sim AUT (Exp 60-62) has a virtual SEM ``Embodiment``, no hardware: still clean."""
+    executor = SimpleNamespace(registry=_registry(_Said()), embodiment=_body(None))
+    assert _sim_adapter_for(executor).clean_sim is True
+
+
+@pytest.mark.parametrize("hardware", ["modulator_backend", "robot_handle"])
+def test_a_hardware_backed_aut_is_gated(hardware):
+    registry = _registry(_Said())
+    embodiment = _body(None)
+    if hardware == "modulator_backend":
+        embodiment = _body(object())  # attach_backends' live backend
+    else:
+        robot_tool = _probe("look_at", Effect.READ | Effect.ACTUATE)
+        robot_tool._maxim = object()  # tools/reachy.py's live robot handle
+        registry.register(robot_tool)
+    executor = SimpleNamespace(registry=registry, embodiment=embodiment)
+    assert _sim_adapter_for(executor).clean_sim is False
+
+
+def test_a_voice_gated_action_in_a_parallel_batch_books_no_nac_and_is_spoken():
+    from unittest.mock import MagicMock
+
+    from maxim.runtime import tool_dispatch
+
+    said = _Said()
+    registry = _registry(said)
+    from maxim.runtime.bootstrap import build_executor
+
+    executor = build_executor(registry, pain_bus=None, policy=TEST_POLICY)
+    autonomy = AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS, tool_resolver=ToolResolver(registry), voice_max_actions_per_minute=6
+    )
+    recent: list[dict[str, Any]] = []
+    nac = MagicMock()
+    _RAN.clear()
+    results, _ = tool_dispatch.execute_parallel_actions(
+        agent_id="a1729",
+        actions=[{"tool_name": "write_file", "params": {}}],
+        executor=executor,
+        autonomy_controller=autonomy,
+        confidence=0.9,
+        reasoning="",
+        recent_outcomes=recent,
+        max_recent=10,
+        llm_worker=None,
+        context_pool=MagicMock(),
+        nac=nac,
+        proposal=SimpleNamespace(origin=InputSource.VOICE),
+    )
+    assert _ran("write_file") == [] and results[0]["refused"] is True
+    assert recent[-1]["refused"] is True  # booked as a refusal: no NAc negative
+    assert any("write_file was not run" in text for text, _speak in said.lines), said.lines
+
+
+def test_a_rate_cap_refusal_on_the_main_path_is_a_spoken_machine_refusal(monkeypatch, tmp_path):
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP
+
+    obs = _run(
+        monkeypatch,
+        tmp_path,
+        steps=5,
+        answers=[("move", {}), ("move", {"yaw": 2})],
+        slots={0: {"pending_voice_input": "maxim look left"}, 2: {"pending_voice_input": "maxim look right"}},
+        voice_cap=1,
+    )
+    assert _ran("move") == ["move"]
+    assert any(REFUSED_VOICE_RATE_CAP in e for e in _refusals(obs)), _refusals(obs)
+    assert obs.ctrl.pending_action_followup is None or "rate" not in str(obs.ctrl.pending_action_followup.result)
+    assert any("Wait a minute" in text for text, _speak in obs.said.lines), obs.said.lines
+
+
+def test_only_text_instruction_percepts_add_an_origin():
+    from maxim.agents.bus import percept_has_instruction
+    from maxim.agents.percept_factory import make_intero_percept, make_scene_percept
+
+    assert percept_has_instruction(_percept("run the tests", InputSource.OPERATOR))
+    assert not percept_has_instruction(make_intero_percept("hunger 0.8"))
+    assert not percept_has_instruction(make_scene_percept("A dark cave."))
+
+
+def test_a_saved_state_restores_no_origin(tmp_path):
+    from maxim.runtime.state import RuntimeState
+
+    state = RuntimeState()
+    state.data.update(
+        {
+            "cli_input": "x",
+            "cli_input_origin": "operator",
+            "pending_user_input_origin": "operator",
+            "pending_deferred_input": [
+                {"text": "y", "source": "operator", "addressed": "y", "own_capture_id": "", "voice": False}
+            ],  # fmt: skip
+        }
+    )
+    path = tmp_path / "state.json"
+    state.save_json(str(path))
+    loaded = RuntimeState.load_json(str(path))
+    assert "cli_input_origin" not in loaded.data and "pending_user_input_origin" not in loaded.data
+    assert loaded.data["pending_deferred_input"][0]["source"] == "unknown"
+
+
+def test_a_transcript_field_binds_voice_outside_a_sim_too():
+    user, _state, _agent = _bind(
+        {"cli_input": "heard", "cli_input_field": "transcript_chunk"}, sim_mode=False, clean_sim=False
+    )
+    assert user.source is InputSource.VOICE
+
+
+def test_run_agent_loop_records_the_bound_origin(tmp_path, monkeypatch):
+    from maxim.environment.filesystem_env import FileSystemEnv
+    from maxim.memory.base import InMemoryMemory
+    from maxim.runtime.agent_loop import run_agent_loop
+    from maxim.runtime.state import RuntimeState
+
+    monkeypatch.chdir(tmp_path)
+
+    class _Env(FileSystemEnv):
+        def observe(self) -> dict[str, Any]:
+            return {"cli_input": "heard on the radio", "cli_input_field": "transcript_chunk"}
+
+    class _Quiet:
+        name = "embedder"
+
+        def propose_intent(self, state: Any, memory: Any) -> Any:
+            return None
+
+    (tmp_path / "ws").mkdir()
+    memory = InMemoryMemory()
+    run_agent_loop(
+        _Quiet(), _Env(str(tmp_path / "ws")), RuntimeState(), memory, None, None, max_steps=1, idle_sleep_s=0
+    )
+    assert list(memory._cli_input_origins) == [InputSource.VOICE]  # the binder's, not an assumed OPERATOR
+
+
+def test_the_voice_rate_cap_is_a_required_keyword():
+    with pytest.raises(TypeError):
+        AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)  # type: ignore[call-arg]

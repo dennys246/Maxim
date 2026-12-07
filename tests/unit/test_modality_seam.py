@@ -464,8 +464,10 @@ class TestParallelDispatchSignatureContract:
 
     def _batch_kwargs(self, nac, actions, **overrides):
         class _Autonomy:
-            def can_execute_action(self, action, confidence=0.0, *, origin=None):
-                return True, "ok"
+            def action_verdict(self, action, confidence=0.0, *, origin=None):
+                from maxim.agents.autonomy import VERDICT_ALLOW, ActionVerdict
+
+                return ActionVerdict(VERDICT_ALLOW)
 
             def book_voice_dispatch(self, origin):  # the voice rate cap's booking (#1729)
                 return None

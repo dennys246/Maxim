@@ -281,10 +281,9 @@ def _build_sim_adapter(
     if percept_source is not None:
         # The sim's response policy, passed explicitly (#1185 owner decision A): the loop is handed the bridge's
         # percept source, never the bridge, so the adapter could not find the policy itself.
-        # A clean sim (#1729, D-E a), read ONCE here: its source stamped by SimulationBridge, and no embodiment.
-        clean_sim = (
-            getattr(percept_source, "clean_sim", False) is True and getattr(executor, "embodiment", None) is None
-        )
+        # A clean sim (#1729, D-E a), read ONCE here: its source stamped clean (SimulationBridge, the narrator), and no
+        # HARDWARE behind it (owner decision 3: "a live mic or a robot"; a virtual SEM body is no robot)
+        clean_sim = getattr(percept_source, "clean_sim", False) is True and not hardware_attached(executor)
         sim = SimulationAdapter(
             percept_source, action_sink, pain_bus, response_policy=response_policy, clean_sim=clean_sim
         )
@@ -304,6 +303,38 @@ def _build_sim_adapter(
             )
         sim = sim_adapter if sim_adapter is not None else NullSimulationAdapter()
     return sim
+
+
+def hardware_attached(executor: Any) -> bool:
+    """Whether a real robot or actuator stands behind ``executor`` (#1729, owner decision 3, review fold Executor 1):
+    the clean-sim exemption is lost to hardware, never to a virtual body. Two signals, each the one place the code
+    wires hardware in:
+
+    - a registered tool holding a live robot handle (``tools/reachy.py``'s tools keep it as ``_maxim``; only
+      ``build_tool_registry(maxim=<robot>)`` registers them, the headless path registers the no-op stubs);
+    - a modulator of the executor's SEM body with a hardware backend attached (``SpecModulator._backend``, set only by
+      ``embodiment.spec.attach_backends`` through ``build_executor(modulator_factory=)``).
+
+    A virtual SEM ``Embodiment`` (``build_executor(entity_ref=)`` with no modulator factory: the sim AUT's entity
+    bodies, Exp 60-62) is neither. A live mic needs no check here: it reaches a loop only through
+    ``pending_voice_input``, which binds VOICE whatever ``clean_sim`` says."""
+    registry = getattr(executor, "registry", None) if executor is not None else None
+    names = getattr(registry, "list_all", None)
+    find = getattr(registry, "find", None)
+    if callable(names) and callable(find):
+        for name in names():
+            if getattr(find(name), "_maxim", None) is not None:
+                return True
+    root = getattr(getattr(executor, "embodiment", None), "root", None)
+    walk = getattr(root, "walk", None)
+    if callable(walk):
+        from maxim.embodiment.spec import SpecModulator
+
+        for entity in walk():
+            for modulator in getattr(entity, "modulators", {}).values():
+                if isinstance(modulator, SpecModulator) and getattr(modulator, "_backend", None) is not None:
+                    return True
+    return False
 
 
 def _context_pool_config(context_pool_config: dict[str, Any] | None) -> ContextPoolConfig:
@@ -411,7 +442,7 @@ def _default_autonomy_controller(executor: Any) -> Any:
     (every tool ``Effect.ALL``, fail-closed) when no executor or registry is passed."""
     from maxim.agents.autonomy import AutonomyController
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import UNBOUND_TOOL_RESOLVER, ToolResolver
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
 
     registry = getattr(executor, "registry", None) if executor is not None else None
     return AutonomyController(

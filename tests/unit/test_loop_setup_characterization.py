@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import json
 import logging
@@ -464,7 +464,7 @@ def test_defaults_autonomy_controller_and_evaluators(monkeypatch, tmp_path):
 def test_the_controller_receives_the_loops_arguments(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController
 
-    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     evaluators = [SimpleNamespace(name="ev")]
     hippocampus = SimpleNamespace(
         start_capture_worker=lambda: None, flush=lambda timeout: None, stop_capture_worker=lambda: None
@@ -740,7 +740,7 @@ def test_substrate_primary_credits_tool_success_too(monkeypatch, tmp_path):
         max_steps=4,
         executor=_probe_executor(tool, raises=False),
         autonomy_controller=AutonomyController(
-            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
         ),
         aut_mode="substrate-primary",
     )
@@ -761,7 +761,7 @@ def test_llm_primary_credits_drive_relief_only(monkeypatch, tmp_path):
         agent=_Agent(intent={"goal": {"tool_name": tool, "params": {}}, "confidence": 0.9}),
         executor=_probe_executor(tool, raises=True),
         autonomy_controller=AutonomyController(
-            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
         ),
     )
     assert seen, "the agent-fallback outcome was never recorded"
@@ -956,6 +956,12 @@ def test_a_controller_built_on_its_own_has_no_state_path_1264():
     from maxim.runtime.loop_controller import LoopController
 
     ctrl = LoopController(
-        None, None, None, None, None, None, autonomy_controller=AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        autonomy_controller=AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6),
     )
     assert ctrl.state_path is None

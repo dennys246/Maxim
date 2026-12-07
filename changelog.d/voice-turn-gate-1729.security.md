@@ -18,13 +18,22 @@
   - with one, it parks behind the confirmation prompt and the robot says "I need a typed confirmation to run <tool>:
     a voice turn cannot approve it." (or "an unverified request cannot approve it.")
   - A sim's words bind SIM only from a clean sim's source (a `SimulationBridge`'s, or the sim orchestrator's own
-    narrator source) with no embodiment; the CLI `--sim` scenario, minecraft chat and other sims bind UNKNOWN and are
+    narrator source) with no hardware behind it (a live robot or a modulator backend; a virtual body is fine); the CLI `--sim` scenario, minecraft chat and other sims bind UNKNOWN and are
     gated like voice.
-- **Embedder API changes (M104).** `AutonomyController(...)` takes a required keyword `tool_resolver=`
-  (`maxim.tools.registry.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which gates every tool); its
+  - The agent fallback and a parallel batch cannot ask a typed confirmation, so there such an action is refused (a
+    machine refusal, spoken; `refused_voice_ceiling`), and a voice rate-cap refusal (`refused_voice_rate_cap`) books
+    no NAc negative. `respond` counts as a bounded reply when it would not save a file (`output_type="cli"`, or `"auto"` with a short
+    plain reply, by `ResponseOutput`'s own routing); a code block, table or long reply is gated.
+  - Two new WARNINGs: "Cannot read the signature of ... it is not passed origin=" (an agent whose `publish_arrival`
+    signature `inspect` cannot read) and "<Tool>.effect_for failed (...): judged by its declared effect".
+- **Embedder API changes (M104).** `AutonomyController(...)` and `AutonomyController.from_dict(...)` take required
+  keywords `tool_resolver=` (`maxim.runtime.tool_policy.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which
+  gates every tool) and `voice_max_actions_per_minute=`; its
   `action_verdict`, `can_execute_action` and `approved_action_denial` take a required keyword `origin=`
   (`maxim.utils.input_source.InputSource`). `make_text_percept` and `PerceptionAgent.process_observation` take a
   required keyword `origin=`. An agent's `publish_arrival(state, text, *, source)` is now passed `origin=` (the
   arrival's bound `InputSource`) when its signature accepts it; an embedder agent written without it keeps working,
   and what it contributes counts as UNKNOWN. **A `MaximAgent` subclass that overrides `publish_arrival` with the old
-  signature and calls `super().publish_arrival(...)` without `origin` now raises `TypeError`.**
+  signature and calls `super().publish_arrival(...)` without `origin` now raises `TypeError`.** A third-party tool
+  whose effect includes `ACTUATE` is gated on voice turns unless its class declares `bounded_actuation = True`; a tool
+  class may define `effect_for(params)` to narrow (never widen) one call's declared effect.

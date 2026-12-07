@@ -940,7 +940,7 @@ def run(
         evaluators = build_evaluators()
 
         from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-        from maxim.tools.registry import ToolResolver
+        from maxim.runtime.tool_policy import ToolResolver
 
         autonomy = AutonomyController(
             initial_level=AutonomyLevel.AUTONOMOUS,

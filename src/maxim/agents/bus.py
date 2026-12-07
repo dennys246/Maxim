@@ -851,15 +851,23 @@ class StructuredContext:
 
 
 def percept_has_instruction(percept: Any) -> bool:
-    """Whether a percept carries text that can steer a goal (#1729): typed or spoken words, or comms content. Vision,
-    interoception, audio localization and idle percepts do not, so they never add an origin."""
-    return bool(
+    """Whether a percept carries text that can steer a goal (#1729): typed or spoken words, a hard override, or the
+    ``content`` of a TEXT percept (comms, a narrator's or a person's words). Vision, interoception, audio
+    localization, a sensor injection, a DM scene and idle percepts carry no instruction (their ``content`` is a
+    reading or exposition), so they never add an origin (review fold Executor 6)."""
+    if (
         getattr(percept, "cli_input", None)
         or getattr(percept, "raw_transcript_text", None)
         or getattr(percept, "transcript_chunk", None)
-        or getattr(percept, "content", None)
         or getattr(percept, "hard_override", None)
-    )
+    ):
+        return True
+    if not getattr(percept, "content", None) or getattr(percept, "modality", None) != "text":
+        return False
+    if getattr(percept, "source", None) == "narrative":  # make_scene_percept: DM exposition, not an instruction
+        return False
+    sense = getattr(getattr(getattr(percept, "sensory", None), "modality", None), "value", None)
+    return sense in (None, "narrative", "abstract")
 
 
 def _aligned(items: list[Any] | None, origins: list[Any] | None) -> list[InputSource]:

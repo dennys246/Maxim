@@ -545,3 +545,13 @@ def typed_channel_attached() -> bool:
         return bool(stdin is not None and stdin.isatty())
     except (ValueError, OSError):  # a closed or detached stdin is no typed channel
         return False
+
+
+def speak_gate_message(executor: Any, text: str) -> None:
+    """Say ``text`` to the person through the speech path a reply uses (#1729, O2): the run's ``respond`` tool with
+    ``speak=True`` (shown on the CLI, spoken where TTS is on). A failure to say it is reported, never raised: the
+    refusal or the parked prompt it announces already stands."""
+    try:
+        executor.execute({"tool_name": "respond", "params": {"message": text, "speak": True, "output_type": "cli"}})
+    except Exception:
+        log_swallowed_exception(site="loop_state.py:speak_gate_message")

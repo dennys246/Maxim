@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import functools
 from types import SimpleNamespace
@@ -504,7 +504,9 @@ def _run_agent_fallback(
                 "origin": InputSource.OPERATOR,
             }
 
-    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+    )
     logged = {"n": 0}
     real_log = controller.log_action
 

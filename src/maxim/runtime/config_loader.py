@@ -517,8 +517,9 @@ class MaximConfig:
     """Top-level Maxim instance config.
 
     SHAPE-FROZEN at 1.0 (CC3) — path (b) per config_unification.md IM1
-    fold. Top-level shape is the schema contract; section additions
-    go inside section types, not at root. Adding ANY field or section, in
+    fold. Top-level shape is the schema contract; field additions go
+    inside section types, and a NEW root section is allowed with a minor
+    format bump (``voice`` in 1.6, #1729). Adding ANY field or section, in
     any section, bumps CONFIG_FORMAT_VERSION's minor -- an older build
     tolerates unknown keys only in a NEWER-minor file (#856; guarded by
     tests/unit/test_config_format_version_856.py). Removing or renaming one

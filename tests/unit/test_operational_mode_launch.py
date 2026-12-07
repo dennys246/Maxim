@@ -10,7 +10,7 @@ requests only lower; `--mode agentic` gets a definition and an unknown mode fail
 
 from __future__ import annotations
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import argparse
 import os
@@ -342,7 +342,7 @@ def test_the_mode_switch_tool_sees_the_grant() -> None:
         internet_launch_enabled=False,
         maxim=robot,
         autonomy_controller=AutonomyController(
-            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
         ),
     )
     result = registry.get("mode_switch").execute(mode="active")

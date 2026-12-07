@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import threading
 from typing import Any
@@ -162,6 +162,7 @@ def _run_llm_loop(
         tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=set(forbidden)),
+        voice_max_actions_per_minute=6,
     )
     AL.run_agentic_loop(
         PerceptionAgent(bus=bus),

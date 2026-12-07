@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import logging
 import threading
@@ -417,7 +417,9 @@ def _run(
         executor,
         llm_worker=obs.worker,
         autonomy_controller=autonomy
-        or AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS),
+        or AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         max_steps=steps,
         target_hz=1e6,
         idle_sleep_s=0.0,
@@ -1280,6 +1282,7 @@ def test_a_hard_forbidden_tool_is_not_advertised(monkeypatch, tmp_path):
         tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE2})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, extra_tools=(PROBE2,), autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [PROBE] and PROBE2 not in _kw(obs)["tool_descriptions"]
@@ -1293,6 +1296,7 @@ def test_no_advertised_tool_turns_tool_prompting_off(monkeypatch, tmp_path):
         tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [] and _kw(obs)["use_tool_prompting"] is False

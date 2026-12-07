@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import ast
 import inspect
@@ -156,7 +156,7 @@ def test_the_autonomy_controller_accounts_its_paused_time(monkeypatch):
 
     mono = _FakeMonotonic()
     monkeypatch.setattr(autonomy.time, "monotonic", mono)
-    controller = autonomy.AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)
+    controller = autonomy.AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     controller.emergency_halt("test")
     mono.t += 30.0
     assert controller.paused_seconds_total() == 30.0  # the open pause counts

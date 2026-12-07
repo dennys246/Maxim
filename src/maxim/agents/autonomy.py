@@ -113,16 +113,15 @@ APPROVAL_NOT_PERMITTED = "not_permitted"
 APPROVAL_NEEDS_PERSON = "needs_person"
 
 # The voice-turn gate (#1729): the rate cap's refusal reason, and its default (owner-decided, open to objection):
-# six voice-origin actions per minute, follow-ups included. Production builders pass the configured value
-# (``config_loader.resolve_voice_max_actions_per_minute``).
+# the cap itself is a REQUIRED constructor keyword (no silent default): production builders pass the configured
+# value (``config_loader.resolve_voice_max_actions_per_minute``, default 6).
 VOICE_RATE_CAP_REASON = "voice rate cap"
-DEFAULT_VOICE_MAX_ACTIONS_PER_MINUTE = 6
 _VOICE_RATE_WINDOW_S = 60.0
 
 
 class ToolResolverLike(Protocol):
-    """What the controller asks about a call's tool (#1729): ``tools/registry.py::ToolResolver`` (built from the run's
-    registry) or its fail-closed ``UNBOUND_TOOL_RESOLVER``. ``agents/`` may not import ``tools/`` (LAYER_RULES), so
+    """What the controller asks about a call's tool (#1729): ``runtime/tool_policy.py::ToolResolver`` (built from the run's
+    registry) or its fail-closed ``UNBOUND_TOOL_RESOLVER``. ``agents/`` may import neither ``tools/`` nor ``runtime/`` (LAYER_RULES), so
     the effect check itself (``exceeds(call_effect, VOICE_CEILING)`` and ``bounded_actuation``) lives in the
     resolver and the controller reads only its answer."""
 
@@ -145,6 +144,13 @@ class ActionVerdict:
     # The voice ceiling's confirm (#1729): only a typed operator satisfies it, and with no typed channel it is
     # refused at once instead of parked (``loop_execute.gate_voice_confirm``).
     voice_ceiling: bool = False
+    # The voice rate cap's refusal (#1729): booked as a machine refusal (no NAc) and spoken, never a hard rejection.
+    voice_rate_cap: bool = False
+
+    @property
+    def voice_gated(self) -> bool:
+        """Whether the voice gate (its ceiling or its rate cap) decided this verdict (#1729)."""
+        return self.voice_ceiling or self.voice_rate_cap
 
     def __post_init__(self) -> None:
         """A ``confirm`` names who may satisfy it; ``allow`` and ``refuse`` name no one (#1185)."""
@@ -579,15 +585,15 @@ class AutonomyController:
         on_level_change: Callable[[AutonomyLevel, AutonomyLevel, str], None] | None = None,
         *,
         tool_resolver: ToolResolverLike,
-        voice_max_actions_per_minute: int = DEFAULT_VOICE_MAX_ACTIONS_PER_MINUTE,
+        voice_max_actions_per_minute: int,
     ):
         """``tool_resolver`` is REQUIRED (#1729): the voice ceiling asks it what each call can cause. Build it from the
-        run's ``ToolRegistry`` (``tools/registry.py::ToolResolver``), or pass ``UNBOUND_TOOL_RESOLVER`` where no
+        run's ``ToolRegistry`` (``runtime/tool_policy.py::ToolResolver``), or pass ``UNBOUND_TOOL_RESOLVER`` where no
         registry exists, which answers ``Effect.ALL`` for every tool (fail-closed). There is no later setter.
-        ``voice_max_actions_per_minute`` is the voice rate cap (at least 1; ``voice.max_actions_per_minute``)."""
+        ``voice_max_actions_per_minute`` (REQUIRED, at least 1) is the voice rate cap (``voice.max_actions_per_minute``)."""
         if not callable(getattr(tool_resolver, "within_voice_ceiling", None)):
             raise TypeError(
-                "AutonomyController(tool_resolver=) needs a ToolResolver (tools/registry.py), or UNBOUND_TOOL_RESOLVER "
+                "AutonomyController(tool_resolver=) needs a ToolResolver (runtime/tool_policy.py), or UNBOUND_TOOL_RESOLVER "
                 f"where no registry exists; got {tool_resolver!r}"
             )
         if isinstance(voice_max_actions_per_minute, bool) or int(voice_max_actions_per_minute) < 1:
@@ -911,7 +917,7 @@ class AutonomyController:
         if origin not in VOICE_GATED_ORIGINS:
             return None
         if self._voice_rate_capped():
-            return ActionVerdict(VERDICT_REFUSE, VOICE_RATE_CAP_REASON)
+            return ActionVerdict(VERDICT_REFUSE, VOICE_RATE_CAP_REASON, voice_rate_cap=True)
         tool_name = str(action.get("tool_name", "") or "")
         params = action.get("params")
         if self._tool_resolver.within_voice_ceiling(tool_name, params if isinstance(params, dict) else {}):
@@ -1059,7 +1065,7 @@ class AutonomyController:
         supervision_policy: SupervisionPolicy | None = None,
         *,
         tool_resolver: ToolResolverLike,
-        voice_max_actions_per_minute: int = DEFAULT_VOICE_MAX_ACTIONS_PER_MINUTE,
+        voice_max_actions_per_minute: int,
     ) -> AutonomyController:
         """Restore from persisted state. ``tool_resolver`` is required, as for the constructor (#1729)."""
         level = AutonomyLevel(data.get("current_level", "planning"))

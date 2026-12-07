@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import logging
 import re
@@ -195,6 +195,7 @@ def _run_inbound_loop(
                 tool_resolver=UNBOUND_TOOL_RESOLVER,
                 initial_level=AutonomyLevel.AUTONOMOUS,
                 safety_constraints=SafetyConstraints(),
+                voice_max_actions_per_minute=6,
             ),
             llm_worker=worker,
             bio_enrichment_pipeline=bio_enrichment_pipeline,
@@ -614,6 +615,7 @@ def test_deliberation_cycles_carry_the_messages_count_once_and_read_autonomy_per
         tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(),
+        voice_max_actions_per_minute=6,
     )
     llm = _RecordingLLM()
     act = dict(llm.answer)
@@ -730,6 +732,7 @@ def _run_parallel_batch(proposal: Any, *, raises: bool = False, escapes: bool = 
             tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,
             safety_constraints=SafetyConstraints(),
+            voice_max_actions_per_minute=6,
         ),
         confidence=0.9,
         reasoning="",

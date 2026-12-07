@@ -13,7 +13,7 @@ re-asks. One reader, ``approval.classify_yes_no``, serves every gating prompt.
 
 from __future__ import annotations
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import os
 import subprocess
@@ -716,6 +716,7 @@ def test_a_sim_confirmation_yes_is_the_sims_and_runs() -> None:
         tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.SUPERVISED,
         supervision_policy=SupervisionPolicy(requires_confirmation={"bash"}, min_confidence_autonomous=0.0),
+        voice_max_actions_per_minute=6,
     )
     ctrl.pending_proposal = _proposal()
     sim = _bridge_adapter(auto_approve())
@@ -776,7 +777,7 @@ def test_off_mode_is_machine_approval_and_on_mode_waits_for_the_approver() -> No
     for mode, expect in ((sim_logger.InteractiveMode.OFF, "approved"), (sim_logger.InteractiveMode.ON, "pending")):
         ctrl = _controller()
         ctrl.autonomy_controller = AutonomyController(
-            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING, voice_max_actions_per_minute=6
         )
         ctrl.pending_proposal = _proposal()
         with patch.object(sim_logger, "_interactive_mode", mode):

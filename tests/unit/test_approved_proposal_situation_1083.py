@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import logging
 from typing import Any
@@ -93,7 +93,7 @@ def _run_loop_once(monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple[list[dict
     monkeypatch.setattr(substrate_proposal, "propose_via_substrate", _propose)
     monkeypatch.setattr(tool_dispatch, "record_outcome", _spy_record)
 
-    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER)
+    controller = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     assert controller.current_level == AutonomyLevel.PLANNING
     queue = controller.proposal_queue
     from maxim.simulation import sim_logger

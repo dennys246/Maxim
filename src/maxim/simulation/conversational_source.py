@@ -56,7 +56,8 @@ class ConversationalSource:
         self._transcript_path = transcript_path
         self._transcript_percepts: list[dict[str, Any]] = []
         # A clean simulation's source (#1729, D-E a): its words bind SIM, not UNKNOWN. False here; only
-        # ``SimulationBridge.__init__`` stamps True, on the source it builds, and only there.
+        # ``SimulationBridge.__init__`` and the orchestrator's ``_narrator_source`` stamp True, on the sources they
+        # build, and only there.
         self.clean_sim: bool = False
 
     def _origin(self) -> InputSource:

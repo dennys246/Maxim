@@ -11,17 +11,7 @@ from typing import Any, Iterable
 
 from maxim.exceptions import ToolEffectRefused
 
-from .base import (
-    Effect,
-    Tool,
-    bounded_actuation_of,
-    call_effect_of,
-    effect_mismatch,
-    effect_names,
-    effect_of,
-    exceeds,
-    warn_invalid_effect_once,
-)
+from .base import Effect, Tool, effect_mismatch, effect_names, effect_of, exceeds, warn_invalid_effect_once
 
 logger = logging.getLogger(__name__)
 
@@ -102,64 +92,6 @@ def resolve_tool_alias(registry: Any, tool_name: str) -> str:
 DEFAULT_ACTIVE_TOOL_CAP = 20
 
 _NO_TOOL_DESCRIPTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
-
-
-# What a voice-origin call may cause without a typed confirmation (#1729, owner decision O1): reads, Maxim's own
-# state, and actuation, where an ACTUATE call passes only if its tool declares ``bounded_actuation``.
-VOICE_CEILING: Effect = Effect.READ | Effect.SELF_SCOPE | Effect.ACTUATE
-
-
-class ToolResolver:
-    """What the autonomy controller asks about a call's tool (#1729): its effect for these params and whether it is
-    a bounded actuation, and so whether a voice turn may run it unconfirmed.
-
-    Built from the run's ``ToolRegistry`` (never an executor: several controllers are built before theirs) and read
-    LIVE at each verdict, since sim tools are leased onto the registry after the controller is built. A name goes
-    through :func:`resolve_tool_alias` first (the executor's own rule), then ``find`` (``None`` for an unknown name;
-    never ``get``, whose sim form answers with a decoy). An unresolved name is ``Effect.ALL`` and unbounded."""
-
-    def __init__(self, registry: Any) -> None:
-        if registry is None:
-            raise TypeError("ToolResolver needs a registry; pass UNBOUND_TOOL_RESOLVER where there is none")
-        self._registry = registry
-
-    def _tool(self, tool_name: str) -> Any:
-        return self._registry.find(resolve_tool_alias(self._registry, str(tool_name or "")))
-
-    def call_effect(self, tool_name: str, params: Any) -> Effect:
-        """The call's effect (``call_effect_of``: the record, narrowed by ``effect_for``); ``ALL`` when unresolved."""
-        tool = self._tool(tool_name)
-        return Effect.ALL if tool is None else call_effect_of(tool, params)
-
-    def bounded_actuation(self, tool_name: str) -> bool:
-        """Whether the call's tool declared ``bounded_actuation``; False when unresolved."""
-        tool = self._tool(tool_name)
-        return tool is not None and bounded_actuation_of(tool)
-
-    def within_voice_ceiling(self, tool_name: str, params: Any) -> bool:
-        """Whether a voice-origin call may run without a typed confirmation: its effect within :data:`VOICE_CEILING`,
-        and an ACTUATE call only on a ``bounded_actuation`` tool."""
-        effect = self.call_effect(tool_name, params)
-        if exceeds(effect, VOICE_CEILING):
-            return False
-        return not (effect & Effect.ACTUATE) or self.bounded_actuation(tool_name)
-
-
-class _UnboundToolResolver(ToolResolver):
-    """The resolver for a controller built where no registry exists (#1729): every tool is ``Effect.ALL`` and
-    unbounded, so every voice-origin call needs a typed confirmation (fail-closed). There is no later setter."""
-
-    def __init__(self) -> None:  # noqa: D107 - no registry by design
-        self._registry = None
-
-    def call_effect(self, tool_name: str, params: Any) -> Effect:
-        return Effect.ALL
-
-    def bounded_actuation(self, tool_name: str) -> bool:
-        return False
-
-
-UNBOUND_TOOL_RESOLVER: ToolResolver = _UnboundToolResolver()
 
 
 def _token_overlap(a: str, b: str) -> float:

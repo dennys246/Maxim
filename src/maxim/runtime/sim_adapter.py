@@ -98,7 +98,8 @@ class SimulationAdapter:
         # The sim's response policy (the bridge's), or None: answers no gating prompt. Required, so a sim cannot
         # forget it into the old silent default "yes" (#1185).
         self.response_policy = response_policy
-        # A CLEAN sim (#1729, D-E a): its source stamped by ``SimulationBridge`` and no embodiment, read once at setup
+        # A CLEAN sim (#1729, D-E a): its source stamped clean (``SimulationBridge``, the narrator) and no hardware
+        # behind it (``loop_setup.hardware_attached``), read once at setup
         # (``loop_setup._build_sim_adapter``). Only ``take_user_input`` reads it: its text then binds SIM, else
         # UNKNOWN. False unless the setup says (fail-closed).
         self.clean_sim: bool = clean_sim is True

@@ -53,7 +53,7 @@ layer ``"offline"``, the offline-ceiling case ``"policy_ceiling"`` at layer ``"c
 
 from __future__ import annotations
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 from maxim.utils.input_source import InputSource
 
 import functools
@@ -314,7 +314,9 @@ def _rig(kind: str) -> Rig:
         executor=executor,
         nac=nac,
         bus=bus,
-        autonomy=AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         llm_worker=MagicMock(),
         memory_hub=MagicMock(spec_set=["record_plan_outcome"]),
         tool_name=probe.name if probe is not None else "probe_never_registered",

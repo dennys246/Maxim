@@ -277,7 +277,7 @@ def _cli_autonomy_controller(initial_level: Any, allowed_tools: set[str], regist
     policy's sensible defaults, and the voice ceiling's tool resolver built from the run's registry (#1729)."""
     from maxim.agents.autonomy import AutonomyController, SafetyConstraints, SupervisionPolicy
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.tools.registry import ToolResolver
+    from maxim.runtime.tool_policy import ToolResolver
 
     supervision_policy = SupervisionPolicy(
         allowed_tools=allowed_tools,

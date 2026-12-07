@@ -48,7 +48,7 @@ from maxim.utils.logging import log_swallowed_exception
 
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
 # the ``maxim.runtime.agent_loop`` name.
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, as_input_source
 
 logger = logging.getLogger("maxim.runtime.agent_loop")
 
@@ -170,7 +170,7 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
     **The voice-turn gate's binding (#1729), by slot, never by wording.** ``pending_voice_input`` is VOICE;
     ``pending_cli_input`` OPERATOR; the observation's ``cli_input`` is OPERATOR outside a sim (the cli-log tail is
     an operator channel, owner decision 4), and in a sim SIM only when the run is a clean sim (``clean_sim``:
-    ``sim.clean_sim``, its source stamped by ``SimulationBridge`` and no embodiment), else UNKNOWN, and VOICE when
+    ``sim.clean_sim``, its source stamped clean and no hardware behind it), else UNKNOWN, and VOICE when
     the adapter merged it from a transcript (``cli_input_field == "transcript_chunk"``). The sim exemption is granted
     HERE and nowhere else. The observation's binding is also written to ``state.data["cli_input_origin"]``, only for
     this tick's truthy observation ``cli_input`` (never another slot's), for §3's ``propose_intent`` to read.
@@ -222,16 +222,17 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
 
 def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean_sim: bool) -> InputSource:
     """Who an observation's ``cli_input`` came from (#1729, the binding table; module docstring of
-    ``take_user_input``): a tool's ``[ACTION_FOLLOWUP`` result is SELF; outside a sim, OPERATOR; in a sim, VOICE when
-    the adapter merged it from a transcript, else SIM in a clean sim and UNKNOWN in any other (the narrator, the CLI
-    ``--sim`` scenario, game chat). A missing ``cli_input_field`` reads as ``"content"`` (not a transcript)."""
+    ``take_user_input``): a tool's ``[ACTION_FOLLOWUP`` result is SELF; text merged from a transcript
+    (``cli_input_field == "transcript_chunk"``) is VOICE whether or not the run is a sim (checked first, review fold
+    Wire 4); otherwise OPERATOR outside a sim, SIM in a clean sim and UNKNOWN in any other (the CLI ``--sim`` scenario,
+    game chat). A missing ``cli_input_field`` reads as ``"content"`` (not a transcript)."""
     if is_tool_followup(text):
         return InputSource.SELF
-    if not sim_mode:
-        return InputSource.OPERATOR
     field = observation.get("cli_input_field") if hasattr(observation, "get") else None
     if field == "transcript_chunk":
         return InputSource.VOICE
+    if not sim_mode:
+        return InputSource.OPERATOR
     return InputSource.SIM if clean_sim is True else InputSource.UNKNOWN
 
 
@@ -277,6 +278,12 @@ def bind_agent_loop_input(observation: Any, state: Any) -> Any:
         origin = bind_observation_input(observation, cli_input, sim_mode=False, clean_sim=False)
         state.data["cli_input_origin"] = origin.value
     return cli_input
+
+
+def bound_origin(state: Any) -> InputSource:
+    """The origin a binder stored for the waiting text (``state.data["cli_input_origin"]``), UNKNOWN when none (#1729:
+    ``run_agent_loop`` records its input in memory with it, never an assumed OPERATOR)."""
+    return as_input_source(state.data.get("cli_input_origin"))
 
 
 def _observation_fields(observation: Any) -> tuple[Any, Any, Any]:

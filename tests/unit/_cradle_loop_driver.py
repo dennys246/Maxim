@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from maxim.utils.input_source import InputSource
 
-from maxim.tools.registry import UNBOUND_TOOL_RESOLVER
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import threading
 import uuid
@@ -201,7 +201,9 @@ def run_cradle(
             build_decision_engine(),
             executor,
             autonomy_controller=AutonomyController(
-                tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS
+                tool_resolver=UNBOUND_TOOL_RESOLVER,
+                initial_level=AutonomyLevel.AUTONOMOUS,
+                voice_max_actions_per_minute=6,
             ),
             pain_bus=bio.pain_bus,
             memory_hub=hub,
