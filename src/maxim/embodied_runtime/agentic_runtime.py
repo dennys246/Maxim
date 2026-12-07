@@ -365,6 +365,45 @@ class AgenticRuntimeMixin:
             self.log.info("Agentic loop proposer: %s (robots.yaml aut_mode)", _aut_mode)
         return _aut_mode
 
+    def _build_robot_default_network(self, *, nac: Any, agent_bus: Any, bio: Any, fear_agent: Any) -> Any:
+        """The robot's DefaultNetwork, or None when its build fails (warned). Moved out of ``_start_agentic_runtime``
+        (rule T for #1858, paying for the loop thread's ``bio``); its body is unchanged. ``run_loop_stack`` states it
+        ``optional`` and records a failed build's absence in the run state (R4)."""
+        # Build Default Network for reactive behaviors.
+        # PainBus is already constructed inside build_bio_stack (Wave 3) —
+        # use bio.pain_bus directly. This replaces the separate build_pain_bus
+        # call that existed pre-Wave-3 for Gap B closure.
+        default_network = None
+        has_robot = hasattr(self, "_capabilities") and self._capabilities.has_robot
+        if not has_robot:
+            self.log.info("Headless mode: DefaultNetwork builds without motor control")
+        try:
+            from maxim.runtime.bootstrap import build_default_network
+
+            default_network = build_default_network(
+                nac=nac,
+                maxim=self if has_robot else None,
+                bus=agent_bus,
+                pain_bus=bio.pain_bus if bio is not None else None,
+                fear_agent=fear_agent,
+                frame_size=(640, 480),
+                # Capability truth: no camera → no idle visual exploration
+                # (the phantom look_at generator; 2026-08-01 fold).
+                has_vision=bool(getattr(getattr(self, "_capabilities", None), "has_vision", True)),
+            )
+            if default_network is not None:
+                self._default_network = default_network
+                self.log.info(
+                    "DefaultNetwork built (bus=%s, fear_agent=%s, pain_bus=%s)",
+                    "connected" if agent_bus else "none",
+                    "enabled" if fear_agent else "none",
+                    "injected" if bio is not None else "none",
+                )
+        except Exception as e:
+            warn("Failed to build DefaultNetwork: %s", e, logger=self.log)
+            default_network = None
+        return default_network
+
     def _run_embodied_agentic_loop(
         self,
         *,
@@ -376,6 +415,7 @@ class AgenticRuntimeMixin:
         executor: Any,
         autonomy_controller: Any,
         llm_worker: Any,
+        bio: Any,
         default_network: Any,
         memory_hub: Any,
         evaluators: Any,
@@ -386,7 +426,11 @@ class AgenticRuntimeMixin:
     ) -> None:
         """The ``maxim.agentic`` thread's body: the robot's loop through ``bootstrap.run_loop_stack`` (#1840), then the
         worker stop. Moved out of ``_start_agentic_runtime`` (rule T), where it was the ``_worker`` closure; the
-        ``self`` reads (pacing, protocol registry, DoA adapter) still happen here, on this thread, at loop start."""
+        ``self`` reads (pacing, protocol registry, DoA adapter) still happen here, on this thread, at loop start.
+
+        ``bio`` is the bootstrap's ``BioStack``, ``None`` when its build failed (warned there): the loop's hub and
+        hippocampus are then ``None`` too, stated ``optional``, so ``run_loop_stack`` records the failure in the run
+        state (#1858 R4) instead of the robot running with no loop."""
         try:
             from maxim.runtime.bootstrap import run_loop_stack
 
@@ -406,7 +450,8 @@ class AgenticRuntimeMixin:
                 hippocampus=memory_hub.hippocampus if memory_hub else None,
                 memory_hub=memory_hub,
                 # the bio stack builds a pain bus, enrichment pipeline and thought gate that this loop has never
-                # been handed, and there is no imagination trigger: stated, not changed (owner Q1): #1851
+                # been handed, and there is no imagination trigger: stated, not changed (owner Q1): #1851; each is
+                # stated in omitted= below (#1858 PR B wires the three)
                 pain_bus=None,
                 bio_enrichment_pipeline=None,
                 thought_gate=None,
@@ -433,6 +478,18 @@ class AgenticRuntimeMixin:
                 # (warned below)
                 acting_coach=None,
                 is_embodied=llm_worker is not None and getattr(executor, "embodiment", None) is not None,
+                bio=bio,
+                omitted={
+                    "pain_bus": "stack-built, never handed to this loop: wired in #1858 PR B",
+                    "bio_enrichment_pipeline": "stack-built, never handed to this loop: wired in #1858 PR B",
+                    "thought_gate": "stack-built, never handed to this loop: wired in #1858 PR B",
+                    "imagination_trigger": "the robot builds no component registry or imagination designer (#1858)",
+                },
+                optional={
+                    "hippocampus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "memory_hub": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "default_network": "built beside the stack; None when its build fails (warned): #1858",
+                },
                 max_steps=0,  # Unlimited
                 run_id=run_id,
                 stop_event=stop_event,
@@ -548,7 +605,7 @@ class AgenticRuntimeMixin:
                 build_tool_registry,
             )
             from maxim.runtime import agent_loop  # noqa: F401  (a loop that cannot import refuses here, before startup)
-            from maxim.runtime.bootstrap import build_default_network
+            from maxim.runtime.bootstrap import build_default_network  # noqa: F401  (so does the DN builder)
         except Exception as e:
             warn("Agentic runtime unavailable: %s", e, logger=self.log)
             return
@@ -1061,37 +1118,9 @@ class AgenticRuntimeMixin:
 
         fear_agent, executor = self._robot_fear_gate(executor)
 
-        # Build Default Network for reactive behaviors.
-        # PainBus is already constructed inside build_bio_stack (Wave 3) —
-        # use bio.pain_bus directly. This replaces the separate build_pain_bus
-        # call that existed pre-Wave-3 for Gap B closure.
-        default_network = None
-        has_robot = hasattr(self, "_capabilities") and self._capabilities.has_robot
-        if not has_robot:
-            self.log.info("Headless mode: DefaultNetwork builds without motor control")
-        try:
-            default_network = build_default_network(
-                nac=nac,
-                maxim=self if has_robot else None,
-                bus=agent_bus,
-                pain_bus=bio.pain_bus if bio is not None else None,
-                fear_agent=fear_agent,
-                frame_size=(640, 480),
-                # Capability truth: no camera → no idle visual exploration
-                # (the phantom look_at generator; 2026-08-01 fold).
-                has_vision=bool(getattr(getattr(self, "_capabilities", None), "has_vision", True)),
-            )
-            if default_network is not None:
-                self._default_network = default_network
-                self.log.info(
-                    "DefaultNetwork built (bus=%s, fear_agent=%s, pain_bus=%s)",
-                    "connected" if agent_bus else "none",
-                    "enabled" if fear_agent else "none",
-                    "injected" if bio is not None else "none",
-                )
-        except Exception as e:
-            warn("Failed to build DefaultNetwork: %s", e, logger=self.log)
-            default_network = None
+        default_network = self._build_robot_default_network(
+            nac=nac, agent_bus=agent_bus, bio=bio, fear_agent=fear_agent
+        )
 
         # Wire MemoryHub bridges to DefaultNetwork subsystems
         if memory_hub is not None and default_network is not None:
@@ -1196,6 +1225,7 @@ class AgenticRuntimeMixin:
             "executor": executor,
             "autonomy_controller": autonomy_controller,
             "llm_worker": llm_worker,
+            "bio": bio,
             "default_network": default_network,
             "memory_hub": memory_hub,
             "evaluators": evaluators,

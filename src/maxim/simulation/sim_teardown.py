@@ -147,6 +147,9 @@ class SimTail:
     orch_instance: Any
     aut_registry: Any
     aut_agent_id: Any
+    # The AUT's RuntimeState: run_loop_stack's R4 record (``loop_components_absent``, #1858) is read from it into the
+    # report's provenance. None: no AUT state, so the provenance says null ("unknown").
+    aut_state: Any
     aut_default_network: Any
     aut_pain_bus: Any
     sim_sandbox: Any
@@ -208,8 +211,12 @@ def _sim_provenance(tail: SimTail, finish_reason: str, deadline: Deadline | None
     """The report's provenance (M1 + baseline floors B0 + B0b): extracted so ``start_simulation_mode`` does not grow.
     The AUT's and the narrator's serials come from the tail's ROUTERS (the objects every slot was handed, #1228),
     and ``finish_reason`` keys the AUT-model verdict (AT5).
-    ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits)."""
-    return run_provenance(
+    ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits).
+    The tail's ``aut_state`` (the AUT's run state) supplies its ``run_loop_stack`` R4 record as
+    ``loop_components_absent`` (#1858): the world components the AUT's loop ran without, or null when unknown (no
+    state, or the loop never wrote it); and ``loop_components_omitted``, the components its call stated never wired
+    (owner decision 2026-12-05), null the same way."""
+    provenance = run_provenance(
         tail.start_provenance,
         llm_worker=tail.orch_llm_worker,
         aut_worker=tail.aut_llm_worker,
@@ -221,6 +228,12 @@ def _sim_provenance(tail: SimTail, finish_reason: str, deadline: Deadline | None
         goal=tail.goal,
         deadline=deadline,
     )
+    from maxim.runtime.bootstrap import loop_components_absent, loop_components_omitted
+
+    aut_state = tail.aut_state
+    provenance["loop_components_absent"] = loop_components_absent(aut_state) if aut_state is not None else None
+    provenance["loop_components_omitted"] = loop_components_omitted(aut_state) if aut_state is not None else None
+    return provenance
 
 
 def _tail_finish_reason(tail: SimTail) -> str:

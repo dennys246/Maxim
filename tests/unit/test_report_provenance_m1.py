@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -611,3 +612,46 @@ def test_the_sim_passes_its_start_and_its_workers_to_the_report() -> None:
     tree = ast.parse(inspect.getsource(sim_teardown))
     for call in _calls(tree, "_sim_provenance"):
         assert [ast.unparse(a) for a in call.args] == ["tail", "finish_reason"], ast.unparse(call)
+
+
+@pytest.mark.parametrize(
+    ("aut_state", "expected"),
+    [
+        (None, (None, None)),  # no AUT state: unknown
+        ("no-key", (None, None)),  # the loop refused (R1-R3) or died before run_loop_stack wrote it: unknown, never []
+        ("empty", ([], [])),
+        ("absent", (["default_network", "imagination_trigger"], ["thought_gate"])),
+    ],
+)
+def test_the_sim_provenance_carries_the_aut_loops_absent_components(
+    monkeypatch: pytest.MonkeyPatch, aut_state: Any, expected: Any
+) -> None:
+    """#1858 R4's sim-report consumer: ``_sim_provenance`` copies the AUT state's record into the provenance as
+    ``loop_components_absent``, null when the key is missing (it reads ``tail.aut_state``; every call site passes the tail, pinned above)."""
+    from types import SimpleNamespace
+
+    from maxim.simulation import sim_teardown
+
+    monkeypatch.setattr(sim_teardown, "run_provenance", lambda start, **kw: {"start": start})
+    states = {
+        "no-key": SimpleNamespace(data={"maxim_runtime": {"mode": "active"}}),
+        "empty": SimpleNamespace(data={"maxim_runtime": {"loop_components_absent": [], "loop_components_omitted": []}}),
+        "absent": SimpleNamespace(
+            data={
+                "maxim_runtime": {
+                    "loop_components_absent": ["default_network", "imagination_trigger"],
+                    "loop_components_omitted": ["thought_gate"],
+                }
+            }
+        ),
+    }
+    state = states.get(aut_state) if aut_state is not None else None
+    tail = SimpleNamespace(
+        start_provenance={}, orch_llm_worker=None, aut_llm_worker=None, llm_router=None, aut_router=None,
+        resume_record=None, adopted=None, goal="g", aut_state=state,
+    )  # fmt: skip
+    got = sim_teardown._sim_provenance(tail, "stop")
+    # both keys always present (owner decision 2026-12-05 added the omitted one); null means unknown
+    assert "loop_components_absent" in got and "loop_components_omitted" in got
+    assert (got["loop_components_absent"], got["loop_components_omitted"]) == expected
+    assert got["start"] == {}

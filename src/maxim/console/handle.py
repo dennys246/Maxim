@@ -597,6 +597,12 @@ class MaximHandle:
                     # hides every body tool, so embodying talk would forbid the one tool that answers.
                     acting_coach=None,
                     is_embodied=False,
+                    bio=bio_stack,
+                    omitted={
+                        "default_network": "talk is headless: no reactive behaviours are built (#1844)",
+                        "imagination_trigger": "talk builds no component registry or imagination designer (#1844)",
+                    },
+                    optional={},
                     max_steps=0,  # unlimited — ends on bridge.finish()/stop_event
                     stop_event=stop_event,
                     target_hz=2.0,

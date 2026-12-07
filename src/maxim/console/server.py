@@ -2506,7 +2506,9 @@ class ConsoleHandoff:
     origin: str
 
     def __repr__(self) -> str:  # tokens must not leak through debug output
-        return f"ConsoleHandoff(url='{self.origin}/#token=<redacted>', origin={self.origin!r})"
+        from maxim.runtime.config_loader import SECRET_REDACTED
+
+        return f"ConsoleHandoff(url='{self.origin}/#token={SECRET_REDACTED}', origin={self.origin!r})"
 
     __str__ = __repr__
 
@@ -2661,11 +2663,16 @@ def _serve(app: FastAPI, *, port: int, stop_budget_s: float) -> int:
     return 0
 
 
-_TOKEN_NOT_SHOWN = (
-    "maxim serve → the console token is not printed here: stdout is not a terminal, so this line may be kept in a "
-    "log (on a robot, the journal its daemon serves on the LAN). Get it with `maxim serve --show-token` in a terminal, "
-    "or read ~/.config/maxim/console_token (0600)."
-)
+def _token_not_shown() -> str:
+    """Where to read the token instead. The path is the token file's real one (``maxim_config_dir``: XDG_CONFIG_HOME,
+    APPDATA), never a hardcoded ``~/.config``; ``--show-token`` prints to any stdout, so it is not called terminal-only."""
+    from maxim.tunnel.keys import CONSOLE_KEY_NAME, key_file_path
+
+    return (
+        "maxim serve → the console token is not printed here: stdout is not a terminal, so this line may be kept in a "
+        "log (on a robot, the journal its daemon serves on the LAN). Get it with `maxim serve --show-token`, or read "
+        f"{key_file_path(CONSOLE_KEY_NAME)} (0600)."
+    )
 
 
 def _print_serve_banner(*, port: int, token: str | None, ui_dist: Path | None) -> None:
@@ -2674,7 +2681,7 @@ def _print_serve_banner(*, port: int, token: str | None, ui_dist: Path | None) -
     the LAN) gets the URL without it and where to read it."""
     if token is not None and not sys.stdout.isatty():
         print(f"maxim serve → http://127.0.0.1:{port}  (sign in with the console token)", flush=True)
-        print(_TOKEN_NOT_SHOWN, flush=True)
+        print(_token_not_shown(), flush=True)
         return
     if token is not None and ui_dist is not None:
         # FRAGMENT, not query: a #token never reaches the server, so it cannot

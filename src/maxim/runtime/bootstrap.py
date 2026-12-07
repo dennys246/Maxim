@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from maxim.environment.filesystem_env import FileSystemEnv
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from maxim.embodiment.component_registry import ComponentRegistry
     from maxim.proprioception.pain import PainDetector
     from maxim.proprioception.pain_bus import PainBus
+    from maxim.runtime.bio_stack import BioStack
     from maxim.utils.filesystem_policy import FilesystemPolicy
     from maxim.utils.sandbox_executor import SandboxExecutor
     from maxim.utils.output_watcher import OutputWatcher
@@ -931,6 +933,27 @@ LOOP_PARAMETERS: dict[str, Literal["stack", "run"]] = {
     "state_home": "stack",
 }
 
+# The world components (#1858 part iii, docs/plans/world_integration_gate_approach.md): the STACK keywords a loop entry
+# point sources from its bio stack, or builds beside it, and must therefore either wire or state absent. A site names
+# each one it leaves ``None`` in ``run_loop_stack``'s ``omitted=`` (never wired: a literal ``None`` at the call) or
+# ``optional=`` (wired from an expression that can be ``None`` at run time), with a reason citing an issue.
+# Deliberately left out (pinned in tests/unit/test_run_loop_stack.py): ``consolidation`` (``None`` is the loop's default
+# session end), and ``evaluators``, ``protocol_registry``, ``sim_adapter`` and the substrate hooks (per-world
+# instruments no stack sources).
+WORLD_COMPONENTS: tuple[str, ...] = (
+    "hippocampus",
+    "memory_hub",
+    "pain_bus",
+    "bio_enrichment_pipeline",
+    "thought_gate",
+    "default_network",
+    "imagination_trigger",
+)
+
+# The five a ``BioStack`` sources: every world component but the default network and the imagination trigger, which
+# every caller builds outside the stack today (note F1). With ``bio=None`` these must arrive ``None`` (R6).
+STACK_SOURCED: tuple[str, ...] = ("hippocampus", "memory_hub", "pain_bus", "bio_enrichment_pipeline", "thought_gate")
+
 
 def _loop_identity_scope(identity: str) -> Any:
     """The loop seam's identity binding (#1227, note §3.5): ``agent_id=identity`` for the loop's thread, keeping the
@@ -941,6 +964,122 @@ def _loop_identity_scope(identity: str) -> Any:
     return context_scope(
         new_request_context(agent_id=identity, session_id=outer.session_id if outer is not None else None)
     )
+
+
+def _check_absence_tables(omitted: Any, optional: Any) -> None:
+    """R5: both tables are mappings keyed by world components, disjoint, every reason a non-blank string."""
+    for label, table in (("omitted", omitted), ("optional", optional)):
+        if not isinstance(table, Mapping):
+            raise ValueError(f"run_loop_stack: {label}= must be a mapping of component to reason, got {table!r}")
+        for key, reason in table.items():
+            if key not in WORLD_COMPONENTS:
+                raise ValueError(f"run_loop_stack: {label}= key {key!r} is not a world component {WORLD_COMPONENTS}")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"run_loop_stack: {label}[{key!r}] needs a non-blank reason, got {reason!r}")
+    both = sorted(set(omitted) & set(optional))
+    if both:
+        raise ValueError(f"run_loop_stack: {both} are in both omitted= and optional=; a component is one or the other")
+
+
+def _check_stack_identity(components: dict[str, Any], bio: Any) -> None:
+    """R1 and R6: every component handed to the loop is the stack's own object, or the stack is absent and so is
+    every component it sources."""
+    if bio is None:
+        handed = [name for name in STACK_SOURCED if components[name] is not None]
+        if handed:
+            raise ValueError(
+                f"run_loop_stack: bio=None, yet {handed} arrive set: with no stack these must be None (R6); "
+                "pass the stack they came from"
+            )
+    else:
+        for name in ("pain_bus", "thought_gate", "bio_enrichment_pipeline", "memory_hub", "hippocampus"):
+            if components[name] is not None and components[name] is not getattr(bio, name):
+                raise ValueError(f"run_loop_stack: {name}= is not the bio stack's own (bio.{name}): R1")
+        dn = components["default_network"]
+        if dn is not None and bio.default_network is not None and dn is not bio.default_network:
+            raise ValueError("run_loop_stack: default_network= is not the one the bio stack built: R1")
+        if dn is not None and dn.pain_bus is not None and dn.pain_bus is not bio.pain_bus:
+            raise ValueError(
+                "run_loop_stack: the default network's pain bus is not the bio stack's (a learner-less bus): R1"
+            )
+    hub, hippocampus = components["memory_hub"], components["hippocampus"]
+    if hub is not None and hippocampus is not None and hippocampus is not hub.hippocampus:
+        raise ValueError("run_loop_stack: hippocampus= is not the memory hub's (memory_hub.hippocampus): R1")
+    trigger, dn = components["imagination_trigger"], components["default_network"]
+    if trigger is not None and dn is not None and trigger.default_network is not dn:
+        raise ValueError("run_loop_stack: the imagination trigger gates on another default network: R1")
+
+
+def check_world_components(
+    *, components: dict[str, Any], bio: Any, omitted: Mapping[str, str], optional: Mapping[str, str]
+) -> list[str]:
+    """The world-integration gate's runtime half (#1858, rules R1-R6 of docs/plans/world_integration_gate_approach.md):
+    raises ``ValueError`` on a breach and returns the sorted list of components absent at run time that ``omitted=``
+    does not state (``optional=`` keys that arrived ``None``, and the stack-sourced five when ``bio`` is ``None``).
+
+    - R5: ``omitted``/``optional`` are mappings keyed by ``WORLD_COMPONENTS``, disjoint, every reason non-blank.
+    - R6: with ``bio=None`` the five ``STACK_SOURCED`` components must arrive ``None``.
+    - R1: with ``bio`` given, each set component IS the stack's, the hippocampus included (the default network only
+      when the stack built one; its pain bus, when it has one, is the stack's); ``hippocampus is
+      memory_hub.hippocampus`` and ``imagination_trigger.default_network is default_network`` whenever both are set.
+    - R2: a component the stack holds may not arrive ``None`` unless a table states it.
+    - R3: any ``None`` component needs a table entry, except the five ``STACK_SOURCED`` when ``bio`` is ``None``
+      (``lint_loop_stack.py`` S2 makes a LITERAL ``bio=None`` key them in ``omitted``)."""
+    _check_absence_tables(omitted, optional)
+    _check_stack_identity(components, bio)
+    held = (*STACK_SOURCED, "default_network")
+    for name in WORLD_COMPONENTS:
+        if components[name] is not None or name in omitted or name in optional:
+            continue
+        if bio is not None and name in held and getattr(bio, name) is not None:
+            raise ValueError(
+                f"run_loop_stack: {name}=None drops the bio stack's own {name}: wire bio.{name}, or state why in "
+                "omitted= (never wired) or optional= (can be None at run time) (R2)"
+            )
+        if bio is None and name in STACK_SOURCED:
+            continue  # R6 states it absent; the returned list records it (R4)
+        raise ValueError(
+            f"run_loop_stack: {name}=None is not stated: key it in omitted= (never wired) or optional= (can be None "
+            "at run time), with a reason citing an issue (R3)"
+        )
+    return sorted(name for name in WORLD_COMPONENTS if components[name] is None and name not in omitted)
+
+
+def _record_absent_components(state: Any, absent: list[str], omitted: list[str], *, identity: str) -> None:
+    """R4: the run's absent components and the call's stated omissions (``omitted=`` keys, owner decision
+    2026-12-05), into its state (the state file snapshots it; the sim report and the Minecraft verdict read both back)
+    and one INFO structured event. ``setdefault`` keeps ``maxim_runtime``'s other keys."""
+    from maxim.utils.structured_logging import log_structured
+
+    runtime = state.data.setdefault("maxim_runtime", {})
+    runtime["loop_components_absent"] = list(absent)
+    runtime["loop_components_omitted"] = list(omitted)
+    log_structured(
+        logger,
+        logging.INFO,
+        "loop_components_absent",
+        {"identity": identity, "absent": list(absent), "omitted": list(omitted)},
+        msg=f"loop {identity}: world components absent at run time: {absent or 'none'}; omitted: {omitted or 'none'}",
+    )
+
+
+def _runtime_record(state: Any, key: str) -> list[str] | None:
+    runtime = state.data.get("maxim_runtime")
+    if not isinstance(runtime, dict) or key not in runtime:
+        return None
+    return list(runtime[key])
+
+
+def loop_components_absent(state: Any) -> list[str] | None:
+    """R4's reader (#1858): the world components a run's loop lacked, from its state; ``None`` ("unknown": R1-R3
+    raised, or the run died before ``run_loop_stack`` wrote it), never ``[]``, when the key is missing."""
+    return _runtime_record(state, "loop_components_absent")
+
+
+def loop_components_omitted(state: Any) -> list[str] | None:
+    """R4's second reader (#1858, owner decision 2026-12-05): the world components the run's call stated never wired
+    (its ``omitted=`` keys), from its state; ``None`` when the key is missing, never ``[]``."""
+    return _runtime_record(state, "loop_components_omitted")
 
 
 def run_loop_stack(
@@ -975,6 +1114,9 @@ def run_loop_stack(
     consolidation: Any,
     acting_coach: Any,
     is_embodied: bool,
+    bio: "BioStack | None",
+    omitted: Mapping[str, str],
+    optional: Mapping[str, str],
     max_steps: int = 0,
     run_id: str | None = None,
     stop_event: Any | None = None,
@@ -1014,6 +1156,14 @@ def run_loop_stack(
     ``context_scope(new_request_context(agent_id=identity, ...))`` on this thread, so every call it makes, and every
     job its worker captures at enqueue, carries the id. It keeps an outer bound context's ``session_id`` (the run's,
     when a boundary above bound one). It is a statement, not forwarded to the loop. A blank identity raises.
+
+    ``bio``, ``omitted`` and ``optional`` (#1858, the world-integration gate) are statements too, never forwarded:
+    ``bio`` is the stack the site built (``None`` when it has none), ``omitted`` maps each world component the site
+    never wires (a literal ``None``) to a reason, and ``optional`` each one it wires from an expression that can be
+    ``None`` at run time. ``check_world_components`` enforces rules R1-R6 (identity to the stack, no unstated drop);
+    the components absent at run time are written to ``state.data["maxim_runtime"]["loop_components_absent"]`` before
+    the loop starts (R4), beside the call's ``omitted=`` keys (``loop_components_omitted``), so the run's state file,
+    the sim report and the Minecraft verdict carry both.
     """
     if not isinstance(identity, str) or not identity.strip():
         raise ValueError(f"run_loop_stack: identity must be a non-empty agent_id string, got {identity!r}")
@@ -1038,6 +1188,22 @@ def run_loop_stack(
             raise ValueError(
                 f"run_loop_stack: is_embodied={is_embodied!r}, but the worker says {llm_worker.is_embodied!r}"
             )
+
+    absent = check_world_components(
+        components={
+            "hippocampus": hippocampus,
+            "memory_hub": memory_hub,
+            "pain_bus": pain_bus,
+            "bio_enrichment_pipeline": bio_enrichment_pipeline,
+            "thought_gate": thought_gate,
+            "default_network": default_network,
+            "imagination_trigger": imagination_trigger,
+        },
+        bio=bio,
+        omitted=omitted,
+        optional=optional,
+    )
+    _record_absent_components(state, absent, sorted(omitted), identity=identity)
 
     from maxim.runtime import agent_loop
 
