@@ -76,7 +76,7 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 | silent-wrong-1867 | #1867 | option 1, the strict one: save the NAc after the imagination step on every path (Q2), folded into #1866 PR 3 | 3 (orchestrator) | none |
 | security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry | 7 | none (known cause) |
 | security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7); draft #1888 is flag-only and must not merge alone | 5 | the tolerance build |
-| security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it) | 5, after #1609 | its design pass |
+| security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it). **Renewed to 1.3.7** (owner, 2026-12-07; §Later decisions) | 5, after #1609 | design pass converged 2026-12-07; #1932 and a prerequisite fix first |
 | security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)) | 1, after #1912 and the polish | its approach note's review; >80 `src/` lines |
 | security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5) | 5 | #1886 to the owner |
 | security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features | 2 | none for 1d; the robot check after repair is not on this path |
@@ -269,6 +269,13 @@ names it.
 - **Committed data that names the owner's machines:** stays as it is, under the 2026-10-09 #1166 decision (scrubbing
   it would retire the campaigns it belongs to). The host stamp has recorded only the short name since #1166. The
   tunnel hostname in a `router.py` docstring and two test fixtures becomes a placeholder in #1932.
+
+### Later decisions (2026-12-07)
+
+- **security-1632 renewed to 1.3.7.** Its design pass converged on 2026-12-07, but the build order (#1932, then a
+  prerequisite fix, then #1632 PR 1 and PR 2) cannot land by the 18 December cut. The committed exception is
+  `security-1632` in [silent_wrong_exceptions.json](silent_wrong_exceptions.json) (line 5). The other line-5 rows
+  need no renewal if their PRs merge before the cut: security-1609 with #1888, security-1753 with #1925.
 
 ## Housekeeping with the release
 

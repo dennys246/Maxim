@@ -75,13 +75,13 @@
     "id": "security-1632",
     "kind": "security",
     "issue": 1632,
-    "owner": "Denny Schaedig (owner decision 2026-12-03)",
+    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-07)",
     "reason": "A leader's llama-cpp-server holds its own local key instead of the mesh key. The fix is release_1_3_5.md line 6 item 4 (the server holds the mesh key, then show and rotate, then the creation lock: #1632, #1633, #1478), which needs a design pass first. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
-    "fixed_by": "line 6 item 4, after its design pass, by the 1.3.6 cut",
+    "fixed_by": "#1632 PR 1 then PR 2, after #1932 and a prerequisite fix, by the 1.3.7 cut (renewed 2026-12-07: the design pass converged that day, and the build order cannot land by the 1.3.6 cut)",
     "ref": "https://github.com/dennys246/Maxim/issues/1632",
     "filed": "2026-11-10",
     "exception_from": "2026-11-17",
-    "date": "2026-12-03"
+    "date": "2026-12-07"
   },
   {
     "id": "security-1729",
