@@ -377,7 +377,8 @@ def waiting_input_texts(state: Any) -> frozenset[str]:
     """The addressing words of every input waiting in ``DEFERRED_INPUT_SLOT`` (stripped, as they were published and
     reach ``context.cli_inputs``), for ``loop_controller.is_unread_input``'s ``waiting=``: such an input is submitted
     once, when it is taken, never by a reader of memory's inputs before that (#1928). Entries with no addressing
-    words are skipped."""
+    words are skipped. It matches by the stripped WORDS, so an identical text heard again is held too until the
+    waiting entry is taken (dedup by text is pre-existing: ``processed_cli_inputs`` matches the same way)."""
     held = state.data.get("pending_deferred_input")  # DEFERRED_INPUT_SLOT
     if not isinstance(held, list):
         return frozenset()

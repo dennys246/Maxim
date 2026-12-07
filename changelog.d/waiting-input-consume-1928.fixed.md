@@ -13,11 +13,19 @@
     tick's `observe()` delivers a line typed during a tool run as operator input. The agentic loop's follow-up merges
     strip a `cli_input` / `cli_input_field`, with one WARNING per environment type when the dropped text is truthy.
   - Provenance: sim text §3 used to stamp `"cli"` now renders as external.
-  - World text no longer rides `loop_submit`'s held-input fold, and no longer counts as `had_user_input` in
-    consolidation; staged episodic formation keeps its words in `Perception.observations["text"]`, which recall and
-    search read.
+  - A non-addressed text's arrival publish never adds it to memory's typed inputs (`_cli_inputs`), so the publish alone
+    puts nothing in `loop_submit`'s held-input fold or new-input scan; once taken it is the tick's input as before
+    (`store_user_input` -> `record_command`). It does not count as `had_user_input` in consolidation; staged episodic
+    formation keeps its words in `Perception.observations["text"]` (only for such an arrival percept, marked by
+    `Percept.observed_arrival`, which never crosses a wire), which recall and search read.
   - A text waiting in the deferred input slot is submitted once, when it is taken, not also by the scan, the follow-up
     fold or the #1451 re-plan. A restored `RuntimeState` no longer carries a `cli_input`.
+  - The context scan moved onto the shared `is_unread_input`, so it now skips `[ACTION_FOLLOWUP` lines too.
+  - A raising `publish_arrival` is logged (Stage-1 `swallowed_exception`) and the input kept, on the addressed path
+    too, instead of raising out of the tick.
+  - `run_agent_loop` over a `ReachyEnv`: the episode snapshot after a step keeps the tick's `cli_input` (`step` no
+    longer returns `cli_input: None`).
   - Embedder API: `publish_arrival` takes a new required keyword `addressed=` (on `Agent`, `PerceptionAgent` and
     `MaximAgent`); an override that does not accept it is still called for addressed arrivals, and is not called for
-    non-addressed ones. `loop_controller.is_unread_input` takes a required keyword `waiting=`.
+    non-addressed ones. `loop_controller.is_unread_input`, `set_aside_run_end` and `take_replan_inputs` take a
+    required keyword `waiting=`.

@@ -316,6 +316,9 @@ class PerceptionAgent(Agent):
             runtime = data.get("maxim_runtime") if isinstance(data, dict) else None
             percept = self.process_observation({"maxim_runtime": runtime}, origin=origin)
             percept.content = text
+            percept.observed_arrival = True
+            # Observed words, not a transcript or typed input (no reader keys on submodality "transcript", #1928)
+            percept.sensory = SensoryTag(modality=SensoryModality.NARRATIVE, submodality="observed")
         percept.source = source
         self._bus.publish(percept)
         return percept.capture_id

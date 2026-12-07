@@ -1231,10 +1231,11 @@ def is_unread_input(line: Any, processed_cli_inputs: Any, *, waiting: Collection
     (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
     Nor is a text still waiting in ``DEFERRED_INPUT_SLOT`` (``waiting``, REQUIRED: ``loop_perception.
     waiting_input_texts(state)``, the stripped words as published): memory heard it at arrival, and it is submitted
-    once, when it is taken as a tick's input (#1928). The scan applies its own rules on top (the ``SKIP_LLM_COMMANDS``
-    list, a voice input without its wake word); the fold and the re-plan do not: the scan marks such inputs processed
-    as it meets them, and a planning-liveness loop's inputs are the narrator's CLI lines, which those rules never
-    skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
+    once, when it is taken as a tick's input (#1928); matched by stripped words, so an identical text is held until
+    the waiting entry is taken (dedup by text is pre-existing). The scan applies its own rules on top (the
+    ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word); the fold and the re-plan do not: the scan marks
+    such inputs processed as it meets them, and a planning-liveness loop's inputs are the narrator's CLI lines, which
+    those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
     from maxim.runtime.loop_perception import is_tool_followup
 
     return (

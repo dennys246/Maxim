@@ -21,6 +21,14 @@ from maxim.utils.input_source import InputSource
 pytestmark = pytest.mark.timeout(60)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_followup_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no environment type already warned about a follow-up ``cli_input``."""
+    from maxim.runtime import loop_perception
+
+    monkeypatch.setattr(loop_perception, "_FOLLOWUP_INPUT_WARNED", set())
+
+
 class _Hub:
     """A MemoryHub stand-in: records what the substrate path was handed (``MemoryAgent._on_percept``)."""
 
@@ -153,6 +161,9 @@ def test_a_world_line_saying_sleep_is_no_command_but_memory_encodes_it() -> None
 
 
 def test_world_lines_never_evict_an_addressed_line_from_memorys_inputs() -> None:
+    """A non-addressed text is published at arrival as content, so the publish never adds it to memory's typed
+    inputs (``_cli_inputs``). Once TAKEN it is the tick's input as before (``store_user_input`` ->
+    ``record_command``), unchanged by #1928; this composition takes none of them (no loop runs)."""
     from maxim.runtime.state import RuntimeState
 
     s = _stack()
@@ -188,6 +199,43 @@ def test_a_salient_world_line_forms_an_episode_of_its_words_that_is_not_user_inp
     assert episode.input_text == "the bridge collapsed"
     assert episode.perception.cli_input is None and episode.perception.transcript is None
     assert CompressedMemory.from_episodic(episode).had_user_input is False
+
+
+def test_only_an_arrival_percept_is_marked_observed_and_the_mark_never_crosses_a_wire() -> None:
+    from maxim.agents.bus import Percept
+    from maxim.runtime.state import RuntimeState
+
+    s = _stack()
+    _tick({"source": "minecraft", "cli_input": "a world line"}, RuntimeState(), s.perception)
+    _tick({"source": "cli", "cli_input": "typed words"}, RuntimeState(), s.perception)
+    assert [(p.source, p.observed_arrival) for p in s.seen] == [("minecraft", True), ("cli", False)]
+    assert s.seen[0].sensory.submodality == "observed"
+    assert Percept.from_wire_dict({**s.seen[0].to_wire_dict(), "observed_arrival": True}).observed_arrival is False
+    assert Percept.from_dict({**s.seen[0].to_dict(), "observed_arrival": True}).observed_arrival is False
+
+
+def _other_content_percepts() -> list[Any]:
+    from maxim.agents.percept_factory import make_audio_percept, make_intero_percept, make_text_percept
+
+    return [
+        make_text_percept(
+            "call me back", source="comms:sms", channel="sms", salience=0.9, origin=InputSource.UNKNOWN
+        ),  # gateway-style
+        make_intero_percept("hunger rising", salience=0.9),
+        make_audio_percept(0.4, salience=0.9),  # telemetry
+    ]
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["comms", "intero", "audio"])
+def test_other_content_percepts_form_episodes_without_observed_text(index: int) -> None:
+    """Only an arrival percept's words become what the episode heard; a comms message, an interoceptive reading and
+    a sound direction form episodes as before (no ``observations["text"]``, no input text, no copy key)."""
+    s = _stack(salience_threshold=-1.0)
+    s.bus.publish(_other_content_percepts()[index])
+    (entry,) = s.memory._forming_pool.values()
+    episode = entry.record
+    assert "text" not in episode.perception.observations
+    assert episode.input_text == "" and episode.copy_key() is None
 
 
 # ── the dispatcher: identity pop, guard, old overrides ───────────────────────
@@ -292,7 +340,6 @@ def test_a_follow_up_cli_input_is_stripped_with_one_warning_per_environment_type
     class _EmbedderEnv:
         pass
 
-    loop_perception._FOLLOWUP_INPUT_WARNED.discard(_EmbedderEnv.__qualname__)
     state = RuntimeState()
     with caplog.at_level(logging.WARNING, logger="maxim.runtime.agent_loop"):
         for text in ("first", "second"):
@@ -411,3 +458,26 @@ def test_the_scan_skips_a_waiting_text_until_it_is_taken() -> None:
         _deferred_inputs=[],
     )
     assert scan.new_cli_input is None
+
+
+def test_the_scan_skips_a_tool_follow_up_line_as_every_reader_does() -> None:
+    """The scan moved onto the shared ``is_unread_input`` (#1928), so a ``[ACTION_FOLLOWUP`` line in the context's
+    inputs is not a new input there either (the follow-up travels through ``ctrl.pending_action_followup``)."""
+    from maxim.runtime.loop_submit import _scan_context_inputs
+    from maxim.runtime.state import RuntimeState
+
+    context = SimpleNamespace(
+        cli_inputs=["[ACTION_FOLLOWUP type=process tool=x]: out"], detected_speech=[], current_percept=None
+    )
+    scan = _scan_context_inputs(
+        context=context,
+        state=RuntimeState(),
+        ctrl=SimpleNamespace(pending_action_followup=None),
+        processed_cli_inputs=[],
+        _planning_liveness_on=False,
+        new_cli_input=None,
+        has_meaningful_input=False,
+        followup_original_query="",
+        _deferred_inputs=[],
+    )
+    assert scan.new_cli_input is None and scan.has_meaningful_input is False

@@ -63,11 +63,12 @@ from maxim.utils.structured_logging import get_abstraction_buffer
 
 def _formation_observations(percept: Any) -> dict[str, Any]:
     """A forming episode's ``Perception.observations``: the percept's metadata, plus its ``content`` as
-    ``observations["text"]`` when it carries no typed input or transcript (#1928: a non-addressed world line).
-    ``EpisodicMemory.input_text`` and ``text_fields`` read it, so recall and search find the words, while
-    consolidation's ``had_user_input`` (``cli_input`` or ``transcript``) does not count them as user input."""
+    ``observations["text"]`` for a non-addressed observation text published at arrival (``Percept.observed_arrival``,
+    #1928) only; never for a comms, telemetry or interoception percept. ``EpisodicMemory.input_text`` and
+    ``text_fields`` read it, so recall and search find the words, while consolidation's ``had_user_input``
+    (``cli_input`` or ``transcript``) does not count them as user input."""
     observations = percept.metadata or {}
-    if percept.content and not (percept.cli_input or percept.raw_transcript_text):
+    if percept.observed_arrival is True and percept.content:
         observations = {**observations, "text": percept.content}
     return observations
 
