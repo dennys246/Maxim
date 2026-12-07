@@ -135,7 +135,7 @@ def _tail(*, persistent_agent: Any = None) -> SimpleNamespace:
 def test_new_waits_for_the_session_end_then_saves_1454(monkeypatch: pytest.MonkeyPatch) -> None:
     events: list[str] = []
     monkeypatch.setattr(orchestrator, "_await_aut_session_end_before_new", lambda _hub: events.append("wait"))
-    monkeypatch.setattr(orchestrator, "save_session_aut_state", lambda *_a: events.append("save"))
+    monkeypatch.setattr(orchestrator, "save_session_aut_state", lambda *_a: events.append("save") or True)
     assert orchestrator._save_for_new(_tail(), SimpleNamespace(session_id="s1"), "reports") == "s1"
     assert events == ["wait", "save"]
 

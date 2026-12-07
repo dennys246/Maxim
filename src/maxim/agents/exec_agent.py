@@ -52,6 +52,7 @@ from maxim.agents.llm_agent import ChatLLMAgent, LLMAgentConfig
 from maxim.agents.llm_worker import LLMWorker
 from maxim.exceptions import SECURITY_REFUSALS
 from maxim.models.download import LLM_DISABLED, consent_interactive, consented_router
+from maxim.models.language.cloud_dispatch import ANTHROPIC_TYPES
 from maxim.models.language.router import LLMRouter, load_llm_config
 from maxim.prompts.prompt_profiles import ExecutivePrompt, load_prompt_profile
 from maxim.agents.memory_agent import MemoryAgent
@@ -372,7 +373,7 @@ class ExecAgent(Agent):
             providers = router.get_provider_configs()
             provider_cfg = providers.get(provider_key, {})
             provider_type = str(provider_cfg.get("type", "")).strip().lower()
-            if provider_type in ("anthropic", "claude"):
+            if provider_type in ANTHROPIC_TYPES:
                 from maxim.models.language.anthropic_backend import PROPOSED_GOAL_TOOL
 
                 return [PROPOSED_GOAL_TOOL]
@@ -386,7 +387,7 @@ class ExecAgent(Agent):
             providers = router.get_provider_configs()
             for cfg in providers.values():
                 provider_type = str(cfg.get("type", "")).strip().lower()
-                if provider_type in ("anthropic", "claude"):
+                if provider_type in ANTHROPIC_TYPES:
                     thinking = cfg.get("thinking")
                     if isinstance(thinking, dict) and thinking.get("enabled"):
                         budget = int(thinking.get("budget_tokens", 5000))

@@ -1130,7 +1130,16 @@ def resolve_hippocampus_memory_kwargs(config: MaximConfig | None = None) -> dict
 # caller). The one rule for both; ``doctor/checks.py`` imports it. Same marker as
 # ``runtime/decision_log.py::_capture_env_snapshot``.
 SECRET_REDACTED = "<redacted>"
-_SECRET_FIELD_SUFFIXES: tuple[str, ...] = ("api_key", "api_key_ref", "token", "secret")
+# "key" also covers `*_api_key`; no settable field today ends in one of the newer three, so they only protect the next.
+_SECRET_FIELD_SUFFIXES: tuple[str, ...] = (
+    "api_key",
+    "api_key_ref",
+    "key",
+    "token",
+    "secret",
+    "password",
+    "credential",
+)
 
 
 def is_secret_field(field_path: str) -> bool:
@@ -1147,15 +1156,73 @@ def is_secret_reference(value: object) -> bool:
     """True when a secret-field value is a REFERENCE — a file path or a ``keyring:<service>:<account>`` URI — rather
     than the credential itself.
 
-    These are exactly the two shapes :func:`_validate_api_key_ref` accepts for config.json. References are safe to
-    print; anything else in a secret field is inline key material (the loader deliberately lets
+    Narrower than :func:`_validate_api_key_ref` on purpose: that decides what may be STORED (any ``/``/``~`` path,
+    any two-colon keyring URI); this decides what may be PRINTED, so a path counts only when its file exists and a
+    keyring URI only when it is exactly ``keyring:<service>:<account>`` with each part a short name and neither
+    key-shaped (#1912). References are safe to print; anything else in a secret field is inline key material (the loader deliberately lets
     ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see :func:`_coerce_for_field`, and ``peer/config.py`` exports
     ``peer.yml``'s key into it).
     """
-    # A keyring URI only in the shape _validate_api_key_ref accepts (two colons): "keyring:<key>" is key material.
-    return isinstance(value, str) and (
-        value.startswith(("/", "~")) or (value.startswith("keyring:") and value.count(":") >= 2)
-    )
+    if not isinstance(value, str):
+        return False
+    if value.startswith(("/", "~")):
+        # Only a file that EXISTS is a printable path (#1912 A): a key pasted where a path belongs also starts with
+        # `/` or `~`, and a missing "file" is exactly what it then looks like. os.path never raises here.
+        return os.path.isfile(os.path.expanduser(value))
+    if value.startswith("keyring:"):
+        # `keyring:<service>:<account>` (#1912 B): a key pasted into either slot still has two colons. Split on EVERY
+        # colon, unlike resolve_api_key_ref's split(":", 2): a third colon fails closed here.
+        # An allow-list, like the path half: exactly two parts, each a conservative name (#1912 executor review: a
+        # deny-list alone printed keys with a space, a `~` or extra colons in them)
+        parts = value.split(":")
+        return (
+            len(parts) == 3
+            and all(_KEYRING_PART.fullmatch(p) for p in parts[1:])
+            and not any(_looks_key_shaped(p) for p in parts[1:])
+        )
+    return False
+
+
+_KEYRING_PART = re.compile(r"[A-Za-z0-9._@-]{1,64}")
+
+
+# A run of 16+ token characters. A URI has exactly two parts, so any key of 32+ characters (every provider key)
+# leaves a key-shaped part even when split across the two by a colon. Fail-closed by design: a long keyring service
+# or account name (a UUID, a long hostname) is redacted too, which costs only its display. The residual: a key
+# shorter than 16 characters per part inside a well-formed URI still prints.
+_KEY_SHAPED_SEGMENT = re.compile(r"[A-Za-z0-9_\-+/=.]{16,}")
+
+
+def _looks_key_shaped(segment: str) -> bool:
+    return _KEY_SHAPED_SEGMENT.fullmatch(segment) is not None
+
+
+# Env values a component DERIVED from config.json and wrote back: ``lane_backends`` projects
+# ``lanes.<tier>.remote_api_key_ref``'s resolved key into ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` for its backends.
+# :func:`resolve_setting` skips such a value while it is still the one written: it is config.json's own setting, so
+# it must not read as ``source=env``, shadow the ref it came from, or be reported as a legacy inline key. The mark is
+# PROCESS-LOCAL: a child process inherits the env value but not the mark, so there it reads as an inline env key
+# (still redacted). ``lane_backends._project_env(derived=True)`` is the one writer today. An operator who exports the
+# SAME value while the mark is live is read as the derived copy (same key, reported as the ref): benign.
+_derived_env: dict[str, str] = {}
+_derived_env_lock = threading.Lock()
+
+
+def mark_env_derived(name: str, value: str) -> None:
+    """Record that ``name`` now holds ``value`` because it was derived from config.json (not an operator export)."""
+    with _derived_env_lock:
+        _derived_env[name] = value
+
+
+def forget_derived_env(name: str) -> None:
+    """Drop ``name``'s derived mark: its writer undid the write."""
+    with _derived_env_lock:
+        _derived_env.pop(name, None)
+
+
+def _env_is_derived(name: str) -> bool:
+    with _derived_env_lock:
+        return name in _derived_env and os.environ.get(name) == _derived_env[name]
 
 
 def printable_setting(field_path: str, value: object) -> object:
@@ -1225,7 +1292,12 @@ def resolve_setting(
     env_name = _FIELD_TO_ENV.get(field_path)  # None: a config-only field has no env layer
     config_value = _read_from_config(config, field_path)
 
-    if env_name is not None and _env_is_set(env_name) and not _env_is_blank_list(env_name, field_path):
+    if (
+        env_name is not None
+        and _env_is_set(env_name)
+        and not _env_is_blank_list(env_name, field_path)
+        and not _env_is_derived(env_name)
+    ):
         env_raw = os.environ[env_name]
         env_value = _coerce_for_field(env_raw, field_path)
 
@@ -1301,7 +1373,7 @@ def resolve_api_key_ref(ref: str | None) -> str | None:
         return None
     if ref.startswith("/") or ref.startswith("~"):
         try:
-            expanded = Path(ref).expanduser()
+            expanded = Path(os.path.expanduser(ref))  # never raises: Path.expanduser does for an unknown ~user
             if not expanded.is_file():
                 return None
             return expanded.read_text(encoding="utf-8").strip() or None

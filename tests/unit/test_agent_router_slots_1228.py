@@ -259,7 +259,10 @@ def test_the_console_talk_agent_is_handed_the_talk_router(tmp_path: Path, monkey
     monkeypatch.setattr(MA, "MaximAgent", _spy)
     reached: list[Any] = []
     monkeypatch.setattr(agent_loop, "run_agentic_loop", lambda *a, **k: reached.append(k.get("llm_worker")))
+    from tests.unit.test_loop_stack_talk_equivalence import _instance
+
     h = _handle()
+    h.instance = _instance()  # #1858: an instance whose subsystems are its bio stack's own (run_loop_stack checks it)
     talk = _Router("talk")
     worker = MagicMock(name="worker")
     worker.router = talk

@@ -387,7 +387,7 @@ def minecraft_loop_kwargs(
             aut,
             types.SimpleNamespace(memory_hub=aut.bio.memory_hub),  # run_loop_stack's hub check reads only this
             None,
-            None,
+            types.SimpleNamespace(data={}),  # run_loop_stack records its absent components here (#1858 R4)
             None,
             None,
             autonomy_controller=MH._harness_autonomy_controller(aut.executor.registry)
