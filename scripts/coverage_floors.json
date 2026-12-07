@@ -36,8 +36,8 @@
       "missing": 675
     },
     "maxim/comms": {
-      "percent": 58.7,
-      "missing": 121
+      "percent": 59.8,
+      "missing": 120
     },
     "maxim/console": {
       "percent": 95.3,
@@ -56,8 +56,8 @@
       "missing": 1068
     },
     "maxim/doctor": {
-      "percent": 75.7,
-      "missing": 458
+      "percent": 76.7,
+      "missing": 453
     },
     "maxim/embodied_runtime": {
       "percent": 57.9,
@@ -168,8 +168,8 @@
       "missing": 90
     },
     "maxim/tools": {
-      "percent": 72.3,
-      "missing": 1230
+      "percent": 73.3,
+      "missing": 1224
     },
     "maxim/tunnel": {
       "percent": 79.7,
@@ -198,8 +198,8 @@
       "missing": 0
     },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 81.4,
-      "missing": 197
+      "percent": 82.4,
+      "missing": 193
     },
     "src/maxim/simulation/sim_teardown.py": {
       "percent": 93.5,

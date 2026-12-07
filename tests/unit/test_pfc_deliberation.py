@@ -11,6 +11,8 @@ Covers:
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -31,6 +33,7 @@ def _make_proposal(
     action: dict[str, Any] | None | object = _SENTINEL,
 ) -> LLMProposal:
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id="test-req",
         action=_DEFAULT_ACTION if action is _SENTINEL else action,
         reasoning=reasoning,

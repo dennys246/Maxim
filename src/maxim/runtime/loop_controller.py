@@ -148,6 +148,9 @@ class LoopController:
         # set here rather than going through the setter.
         self._pending_proposal: LLMProposal | None = None
         self.pending_next_actions: list[dict[str, Any]] = []
+        # Where the queued ``next_actions`` came from (#1729, O4): their proposal's origin (the least trusted, when
+        # proposals queue behind each other); a step installed from the queue carries it.
+        self.pending_next_actions_origin: InputSource = InputSource.UNKNOWN
         self.pending_plan_proposal: LLMProposal | None = None
         self.pending_action_followup: ActionFollowup | None = None
         # #1413: the rejection follow-ups the current user turn has had (``tool_dispatch.book_hard_rejection``) and
@@ -299,6 +302,7 @@ class LoopController:
         self.state.data.pop("pending_user_input", None)
         self.state.data.pop("pending_user_input_time", None)
         self.state.data.pop("pending_user_input_source", None)
+        self.state.data.pop("pending_user_input_origin", None)
 
     # ── Planning liveness (bugs ledger D13) ──────────────────────────────
 
@@ -507,7 +511,7 @@ class LoopController:
             logger.info("User confirmed action: %s", pc.tool_name)
             log_agentic("agent_loop", "user_confirmed", {"tool": pc.tool_name, "approved": True})
             denial = self.autonomy_controller.approved_action_denial(
-                pc.action, confidence=pc.confidence, approver=answer_source
+                pc.action, confidence=pc.confidence, approver=answer_source, origin=pc.origin
             )
             if denial is not None:
                 self._refuse_confirmed(pc, denial, book_machine_refusal=book_machine_refusal, sim=sim)
@@ -584,6 +588,7 @@ class LoopController:
                 "original_tool_name": pc.tool_name,
                 "user_modification": cli_text,
                 "timestamp": time.time(),
+                "origin": answer_source.value,  # who asked for the change: the revised request's origin (#1729)
             }
             self.pending_confirmation = None
             display_status(f'Modification requested — revising action based on: "{cli_text}"')
@@ -704,6 +709,7 @@ class LoopController:
             strategy_used=llm_proposal.strategy_used,
             citations=llm_proposal.citations,
             source=llm_proposal,  # its situation is credited at approval (#1083)
+            origin=llm_proposal.origin,  # copied, never recomputed: the drain's verdict reads it (#1729)
         )
         self.autonomy_controller.proposal_queue.submit(proposal)
         self.autonomy_controller.log_action(
@@ -1012,6 +1018,7 @@ class LoopController:
                 "original_tool_name": (plan.action or {}).get("tool_name") or "unknown",
                 "user_modification": modification,
                 "timestamp": time.time(),
+                "origin": answer_source.value,  # who asked for the change: the revised request's origin (#1729)
             }
             self.pending_plan_proposal = None
             self.clear_pending_user_input()
@@ -1078,11 +1085,13 @@ class LoopController:
 
     # ── Phase: Store user input in state and memory ──────────────────────
 
-    def store_user_input(self, cli_text: str, source_type: str) -> None:
-        """Store CLI/voice input in state and memory for LLM processing."""
+    def store_user_input(self, cli_text: str, source_type: str, *, origin: InputSource) -> None:
+        """Store CLI/voice input in state and memory for LLM processing, with its bound origin (#1729, required:
+        ``pending_user_input_origin`` is the request's triggering origin, and memory records it beside the text)."""
         self.state.data["pending_user_input"] = cli_text
         self.state.data["pending_user_input_time"] = time.time()
         self.state.data["pending_user_input_source"] = source_type
+        self.state.data["pending_user_input_origin"] = origin.value
         logger.debug("Agent loop received %s input: %s", source_type, cli_text[:100])
         log_agentic(
             "agent_loop",
@@ -1091,7 +1100,9 @@ class LoopController:
         )
         if hasattr(self.memory, "record_command"):
             try:
-                self.memory.record_command(cli_text)
+                from maxim.runtime.loop_perception import record_command
+
+                record_command(self.memory, cli_text, origin)
                 logger.debug("Recorded %s input to memory: %s", source_type, cli_text[:50])
             except Exception:
                 log_swallowed_exception(context={"source_type": source_type})  # memory is best-effort (#1134)

@@ -10,6 +10,7 @@ says how the words arrived, and stays as it is.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import Enum
 
 
@@ -17,7 +18,7 @@ class InputSource(str, Enum):
     """Who an input came from."""
 
     OPERATOR = "operator"  # a person: the interactive CLI / API / robot mailbox
-    VOICE = "voice"  # a voice turn; reserved for the voice-turn gate (#1519, #1729), no producer or reader yet
+    VOICE = "voice"  # a voice turn: the room mic's ``pending_voice_input``, or a transcript (#1729)
     SIM = "sim"  # a simulation: its narrator's words, or its response policy's answer (human-involved, decision B)
     LOOP = "loop"  # the loop answering itself: the non-interactive auto-yes, an adapter's default "yes"
     SELF = "self"  # the agent's own tool result (an ``[ACTION_FOLLOWUP`` line)
@@ -27,13 +28,63 @@ class InputSource(str, Enum):
 # Who may satisfy a reason that needs a human's approval (a confirmable autonomy reason). The loop's own reply
 # never does: a machine auto-approve lifts only the PLANNING gate. Listed member by member, never derived from the
 # enum, so adding a source can never lift a gate by accident. VOICE is NOT in it: a room microphone's "yes" must not
-# confirm a write, so a VOICE yes is refused (``needs_person``, booked as a machine refusal). Nothing produces VOICE
-# yet (voice turns enter as OPERATOR), so this protection is not live until #1729 makes voice its own source and
-# decides the set.
+# confirm a write, so a VOICE yes is refused (``needs_person``, booked as a machine refusal). Voice turns bind VOICE
+# since #1729 (``loop_perception.take_user_input``).
 HUMAN_APPROVERS: frozenset[InputSource] = frozenset({InputSource.OPERATOR, InputSource.SIM})
 # Who may lift the PLANNING level gate alone: any approval, a machine's included (the loop's own reply). Not VOICE
 # (above), SELF (the agent's own tool result) or UNKNOWN.
 PLANNING_GATE_APPROVERS: frozenset[InputSource] = HUMAN_APPROVERS | frozenset({InputSource.LOOP})
+
+# Who may confirm an action above the voice ceiling (#1729, owner decision 3, 2026-12-06): a typed operator only.
+# Listed member by member and never derived from ``HUMAN_APPROVERS`` (S-B): a SIM answer does not confirm a voice
+# action (a clean sim's input binds SIM, so its actions never reach this reason), and neither do VOICE or LOOP.
+VOICE_CEILING_APPROVERS: frozenset[InputSource] = frozenset({InputSource.OPERATOR})
+# The origins the voice ceiling judges (#1729, owner decision 2): a voice turn, and an origin nobody can name, which
+# counts as voice (fail-closed).
+VOICE_GATED_ORIGINS: frozenset[InputSource] = frozenset({InputSource.VOICE, InputSource.UNKNOWN})
+
+# The trust order of the human inputs an instruction can come from (owner decision 2): VOICE = UNKNOWN < SIM <
+# OPERATOR. LOOP and SELF are no person's words, so they never lower an origin: a request or goal that renders only
+# them (a substrate pick, a drive, the agent's own tool result) is SELF.
+_TRUST_RANK: dict[InputSource, int] = {
+    InputSource.VOICE: 0,
+    InputSource.UNKNOWN: 0,
+    InputSource.SIM: 1,
+    InputSource.OPERATOR: 2,
+    InputSource.LOOP: 3,
+    InputSource.SELF: 3,
+}
+
+
+def as_input_source(value: object) -> InputSource:
+    """``value`` as an ``InputSource``: the member itself, its string value, else ``UNKNOWN`` (fail-closed: a value
+    nobody can name gates like voice, #1729)."""
+    if isinstance(value, InputSource):
+        return value
+    try:
+        return InputSource(str(value))
+    except ValueError:
+        return InputSource.UNKNOWN
+
+
+def least_trusted(origins: Iterable[object]) -> InputSource:
+    """The least-trusted origin among ``origins`` (#1729, owner decision 2): what every instruction rendered into a
+    request or a goal came from, so one voice line among typed ones makes the whole request VOICE. A value that is
+    not an ``InputSource`` counts as ``UNKNOWN``. VOICE and UNKNOWN rank together; the first of them met is kept, so
+    a voice turn stays VOICE. Nothing human rendered (an empty set, or only LOOP and SELF) is ``SELF``."""
+    best = InputSource.SELF
+    for raw in origins:
+        origin = as_input_source(raw)
+        if _TRUST_RANK[origin] < _TRUST_RANK[best]:
+            best = origin
+    return best
+
+
+def gated_origin_label(origin: object) -> str:
+    """How the voice gate names a gated action's origin to the person (#1729): "a voice turn" for VOICE, "an
+    unverified request" for anything else (UNKNOWN: an origin nobody can name, gated like voice)."""
+    return "a voice turn" if as_input_source(origin) is InputSource.VOICE else "an unverified request"
+
 
 # How an approver that cannot satisfy a reason is named to the person (``needs_person_detail``).
 _WHO = {

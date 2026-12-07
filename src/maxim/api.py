@@ -708,6 +708,13 @@ def _build_run_executor(
     return _api_instance.executor, _api_instance
 
 
+# What :func:`run` never wires, stated for ``run_loop_stack`` (#1858's gate: every absent world component has a reason).
+_RUN_OMITTED = {
+    "default_network": "maxim.run is headless: no reactive behaviours are built (#1844)",
+    "imagination_trigger": "maxim.run builds no component registry or imagination designer (#1844)",
+}
+
+
 class _RunBioParts(NamedTuple):
     """The learning instance's subsystems :func:`run` hands the loop; all None when ``learning=False``."""
 
@@ -806,6 +813,21 @@ def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
     return agent
 
 
+def _run_autonomy(tool_registry: Any) -> Any:
+    """The :func:`run` loop's autonomy controller: AUTONOMOUS, with the voice ceiling reading the run's own tool
+    registry and the configured voice rate cap (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        supervision_policy=SupervisionPolicy(),
+        tool_resolver=ToolResolver(tool_registry),
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def run(
     model: str = _API_DEFAULT_MODEL,
     *,
@@ -884,7 +906,6 @@ def run(
         model = _resolve_model(model)
         _validate_model(model)
 
-        from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_environment,
@@ -935,14 +956,11 @@ def run(
         executor, _api_instance = _build_run_executor(
             learning=learning, tool_registry=tool_registry, effective_home=effective_home, home_dir=home_dir
         )
-        bio = _run_bio_parts(_api_instance, agent)
+        bio_parts = _run_bio_parts(_api_instance, agent)
 
         evaluators = build_evaluators()
 
-        autonomy = AutonomyController(
-            initial_level=AutonomyLevel.AUTONOMOUS,
-            supervision_policy=SupervisionPolicy(),
-        )
+        autonomy = _run_autonomy(tool_registry)
 
         # Seed the same mailbox used by the interactive CLI. The loop owns
         # ingestion, prefetch, memory recording, and LLM submission from here.
@@ -961,13 +979,13 @@ def run(
             executor=executor,
             autonomy_controller=autonomy,
             llm_worker=llm_worker,
-            hippocampus=bio.hippocampus,
-            memory_hub=bio.memory_hub,
-            pain_bus=bio.pain_bus,
+            hippocampus=bio_parts.hippocampus,
+            memory_hub=bio_parts.memory_hub,
+            pain_bus=bio_parts.pain_bus,
             # The memory-read path, as talk and the cli take it (#1844; the gap #438 closed for talk): the loop gates
             # its whole enrichment block on these two. learning=False builds no bio-stack, so both stay None.
-            bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
-            thought_gate=bio.thought_gate,
+            bio_enrichment_pipeline=bio_parts.bio_enrichment_pipeline,
+            thought_gate=bio_parts.thought_gate,
             default_network=None,  # headless: no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
@@ -986,6 +1004,10 @@ def run(
             # body-prefixed tools, embodies): #1841, owner 2026-11-29
             acting_coach=None,
             is_embodied=False,
+            # learning=False builds no instance, so no stack: run_loop_stack states the five stack components absent
+            bio=_api_instance.bio_stack if _api_instance is not None else None,
+            omitted=_RUN_OMITTED,
+            optional={},
             stop_event=stop_event,
         )
     except KeyboardInterrupt:
