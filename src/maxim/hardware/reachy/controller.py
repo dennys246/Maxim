@@ -724,7 +724,7 @@ class ReachyMiniController(RobotController):
         if sdk_version is not None and sdk_version < (1, 5):
             return (
                 f"reachy-mini SDK {'.'.join(str(x) for x in sdk_version)} is pre-v1.5.0 (zenoh era); this "
-                "controller requires the WebSocket transport. Fix: pip install 'reachy-mini[gstreamer]>=1.8.3,<2.0' "
+                f"controller requires the WebSocket transport. Fix: pip install '{reachy_probe.SDK_REQUIREMENT}' "
                 "(and check you're running the right interpreter/venv)."
             )
         return None
