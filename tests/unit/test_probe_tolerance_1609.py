@@ -216,6 +216,23 @@ def _get(port: int, path: str, *, timeout: float = 5.0) -> tuple[int, dict, dict
         conn.close()
 
 
+def _released(read_count, *, within_s: float = 5.0) -> int:
+    """The in-flight count once the handler has released it. The client sees a reply end when the proxy writes the
+    last chunk, but the count drops later, in ``_proxy_request``'s ``finally`` (after the upstream stream closes), so
+    a read right after the client's ``join`` can still see 1 (CI, run 47875560757). Waits up to ``within_s`` for 0;
+    a count that never drops (a leak) still fails the caller's ``== 0`` at the deadline."""
+    deadline = time.monotonic() + within_s
+    count = read_count()
+    while count != 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+        count = read_count()
+    return count
+
+
+def _ping_in_flight(port: int) -> int:
+    return _get(port, "/v1/debug/ping")[1]["in_flight"]
+
+
 def _start_generation(stack, *, stream: bool = False) -> threading.Thread:
     """A long completion through the proxy, held upstream until ``llama.release`` is set (``stream``: dripping)."""
 
@@ -268,7 +285,7 @@ def test_ping_reports_the_proxy_in_flight_count_and_it_returns_to_zero(stack):
     assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 1
     stack.llama.release.set()
     t.join(5)
-    assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+    assert _released(lambda: _ping_in_flight(stack.port)) == 0
 
 
 def test_in_flight_does_not_leak_when_the_upstream_is_down(monkeypatch):
@@ -290,7 +307,7 @@ def test_in_flight_does_not_leak_when_the_upstream_is_down(monkeypatch):
         )
         assert conn.getresponse().status == 502
         conn.close()
-        assert _get(port, "/v1/debug/ping")[1]["in_flight"] == 0
+        assert _released(lambda: _ping_in_flight(port)) == 0
     finally:
         server.shutdown()
         server.server_close()
@@ -376,7 +393,7 @@ def test_queue_depth_header_carries_the_in_flight_count(stack):
     assert h._queue_depth() == h.upstream_in_flight() == 1
     stack.llama.release.set()
     t.join(5)
-    assert h._queue_depth() == 0
+    assert _released(h._queue_depth) == 0
     assert lp._ProxyHandler.__new__(lp._ProxyHandler).upstream_in_flight() == 0  # built without a counter
 
 
@@ -965,7 +982,7 @@ def test_the_proxy_cuts_a_ping_only_stream_and_releases_its_count(stack, monkeyp
         t = _start_stream_no_wait(stack)
         t.join(5)
         assert not t.is_alive(), "the ping-only stream was never cut"
-        assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+        assert _released(lambda: _ping_in_flight(stack.port)) == 0
         # Fold 4: no chunked terminator, so the client's decoder sees a cut, never a normal end.
         assert any(isinstance(e, http.client.IncompleteRead) for e in t.errors), t.errors
     finally:
@@ -1007,7 +1024,7 @@ def test_a_cut_stream_raises_backend_down_at_the_peer_through_the_proxy(stack, m
     stack.llama.after_first = "pings"
     with pytest.raises(BackendDown):
         _peer_complete(f"http://127.0.0.1:{stack.port}/v1")
-    assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+    assert _released(lambda: _ping_in_flight(stack.port)) == 0
 
 
 def test_an_interrupted_stream_raises_backend_down_at_the_peer_through_the_proxy(stack):
@@ -1057,4 +1074,4 @@ def test_an_interrupted_stream_reaches_the_client_as_a_cut_not_a_normal_end(stac
     t = _start_stream_no_wait(stack)
     t.join(5)
     assert any(isinstance(e, http.client.IncompleteRead) for e in t.errors), t.errors
-    assert _get(stack.port, "/v1/debug/ping")[1]["in_flight"] == 0
+    assert _released(lambda: _ping_in_flight(stack.port)) == 0
