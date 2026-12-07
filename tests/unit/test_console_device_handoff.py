@@ -245,6 +245,19 @@ class TestBannerTokenOnlyToATerminal:
         assert self.PLANTED not in out
         assert "--show-token" in out and "console_token" in out
 
+    def test_the_hint_names_the_real_token_file_and_no_terminal(self, monkeypatch, capsys, tmp_path):
+        """The hint reads the token file's real path (``XDG_CONFIG_HOME``/``APPDATA``), never a hardcoded ``~/.config``,
+        and does not say ``--show-token`` needs a terminal: it prints to any stdout (the test below)."""
+        from maxim.console import server
+        from maxim.tunnel.keys import CONSOLE_KEY_NAME, key_file_path
+
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr(server.sys.stdout, "isatty", lambda: False)
+        server._print_serve_banner(port=8765, token=self.PLANTED, ui_dist=None)
+        out = capsys.readouterr().out
+        assert str(key_file_path(CONSOLE_KEY_NAME)) in out and str(tmp_path / "xdg") in out
+        assert "--show-token` in a terminal" not in out
+
     def test_show_token_prints_the_token_to_a_non_terminal(self, monkeypatch, capsys):
         from maxim.console import server
 

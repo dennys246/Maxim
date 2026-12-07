@@ -706,11 +706,18 @@ class TestPromptCacheConfigWiring:
         backend = _OpenAIBackend(cfg, provider_key="local")
         # This test guards config wiring, not DNS. Keep SSRF validation in the
         # call path while making its network-dependent resolver deterministic.
-        with patch(
-            "maxim.models.language.openai_backend._validate_base_url",
-            side_effect=lambda url, allow_local: url,
-        ) as validate:
-            assert backend._get_base_url() == "https://api.deepseek.com/v1"
+        assert backend._configured_base_url() == "https://api.deepseek.com/v1"
+        with patch("maxim.utils.net.validate_base_url", side_effect=lambda url, allow_local: url) as validate:
+            from maxim.models.language.cloud_dispatch import OPENAI_BASE_URL_ENV, OPENAI_DEFAULT_BASE_URL, sdk_endpoint
+
+            endpoint, _why = sdk_endpoint(
+                backend._configured_base_url(),
+                allow_local=False,
+                requires_base_url=False,
+                default=OPENAI_DEFAULT_BASE_URL,
+                env_name=OPENAI_BASE_URL_ENV,
+            )
+        assert endpoint == "https://api.deepseek.com/v1"
         validate.assert_called_once_with("https://api.deepseek.com/v1", False)
 
     def test_normalize_providers_surfaces_prompt_cache(self):

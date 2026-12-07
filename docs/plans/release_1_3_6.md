@@ -57,7 +57,7 @@ owner exception before the bump PR, on purpose and not on the day.
 
 **Only some of this is checked by a tool.** `changelog_fragments.py check` covers the fragments and the bump section,
 the evidence gate covers the T1-2 clause's shape, and `check_nightlies.py` covers the nightly. Items 1, 2, 4, 6, 7
-and 8 are the release session's checklist. Item 7 gets backlog row M104 (§Release notes).
+and 8 are the release session's checklist. Item 7 gets backlog row M105 (§Release notes).
 
 Lines 3 (loop phase 2 and the orchestrator), 4 (world clock A-pre), 6 (Maxim-web) and whatever is unfinished in line 2
 do not gate the cut, except where an exception row below depends on them. Whatever has merged ships.
@@ -191,7 +191,7 @@ design pass); #1342's fix lands on that wiring; #1825 is a known-cause fix that 
 
 A fix that ships as a `DeprecationWarning` (or any new warning) is a break for a downstream that runs with warnings as
 errors: its strict xfail goes red instead of XPASS, and its suite fails on an import or call that worked before.
-The owner adopted this rule and backlog row M104 on 2026-12-05 (Q7). For 1.3.6 and after:
+The owner adopted this rule and backlog row M105 on 2026-12-05 (Q7). For 1.3.6 and after:
 
 - A `src/` change that adds a warning (`warnings.warn`, a new `DeprecationWarning`, `FutureWarning` or
   `UserWarning` category at a public surface) carries a `changelog.d/<slug>.deprecated.md` fragment, or a
@@ -200,7 +200,7 @@ The owner adopted this rule and backlog row M104 on 2026-12-05 (Q7). For 1.3.6 a
   one-line note that strict-warning downstreams will see it. If there are none, the section says so.
 - For 1.3.6 the release session also lists 1.3.5's CostTracker warning (#1769) there, since 1.3.5's notes did not.
 
-Nothing checks this yet. Backlog row **M104** ([outstanding.md](outstanding.md) §Mechanization backlog) is the
+Nothing checks this yet. Backlog row **M105** ([outstanding.md](outstanding.md) §Mechanization backlog) is the
 check: `changelog_fragments.py check` fails a diff that adds a warning emission under `src/` without a fragment that
 names it.
 
@@ -229,7 +229,7 @@ names it.
 - **Q5. #1913. Answered 2026-12-05:** option (b), an explicit `base_url`.
 - **Q6. #1762 decision 14. Answered 2026-12-05:** (a), keep `http.server` with a bounded RFC 9112 parsing
   checklist as a test table (re-decided the same day; h11 was dropped, line 5 above).
-- **Q7. M104. Answered 2026-12-05:** adopted, the warning rule for the release notes and the backlog row.
+- **Q7. M105. Answered 2026-12-05:** adopted, the warning rule for the release notes and the backlog row.
 - Also owed outside this repo: O141 (Overdrive OD-I1) and the pulse v0.4.5 tag.
 
 ## Housekeeping with the release
