@@ -362,15 +362,16 @@ def _harness_autonomy_controller(registry: Any) -> Any:
     Guard: tests/unit/test_substrate_primary_wake.py
     ::test_substrate_proposal_is_executed_on_the_harness_loop (RED on the pre-fix runner).
 
-    ``registry`` is the AUT executor's (``aut.executor.registry``): the voice ceiling reads it (#1729).
+    ``registry`` is the AUT executor's (``aut.executor.registry``): the voice ceiling reads it (#1729). With no
+    executor there is no registry, and ``UNBOUND_TOOL_RESOLVER`` gates every tool (fail-closed), as at the other sites.
     """
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
-    from maxim.runtime.tool_policy import ToolResolver
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
 
     return AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,
-        tool_resolver=ToolResolver(registry),
+        tool_resolver=UNBOUND_TOOL_RESOLVER if registry is None else ToolResolver(registry),
         voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
     )
 
@@ -488,7 +489,7 @@ def run_minecraft_aut(
             state,
             build_memory(),
             build_decision_engine(),
-            autonomy_controller=_harness_autonomy_controller(aut.executor.registry),
+            autonomy_controller=_harness_autonomy_controller(getattr(aut.executor, "registry", None)),
             max_steps=max_steps,
             stop_event=stop_event or threading.Event(),
             target_hz=target_hz,

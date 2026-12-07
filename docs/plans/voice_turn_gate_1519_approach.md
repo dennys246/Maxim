@@ -67,6 +67,10 @@ it does not declare `bounded_actuation`. The other `focus_*` tools stay voice-ru
    run's cli-log file (tailed by `environment/reachy_env.py`) stays an operator channel, pinned by tests that the
    agent's file tools can't reach it and that comms never write it.
 
+**2026-12-06, the rate cap against a typed "yes": REFUSE.** Once a minute's voice rate cap is spent, a voice
+action stays refused even when an operator types "yes" to it: `approved_action_denial` applies the cap to a confirmed
+voice action as well (the strict option, kept as built).
+
 **2026-12-06, the narrator (decided during the build).** The build found that the sim orchestrator's own narrator
 loop runs on a plain `ConversationalSource` (`simulation/orchestrator.py`), so under v13 its inputs bound UNKNOWN and
 every narrator tool above the ceiling (`send_message`, `inject_pain`, `extend_simulation`, `spawn_sub_simulation`,
@@ -569,5 +573,5 @@ Ledger: none (no experiment row reads confirmation).
   auto-approved. `RuntimeState.load_json` also drops `pending_loop_reply_source`. `percept_has_instruction` is
   fail-closed: only the known reading channels are excluded, so a percept with no modality, and a DM scene's
   exposition, count (as UNKNOWN). The orch/AUT equivalence test picks the AUT's call by its `sim.aut` thread, not by
-  arguments the narrator's call shares. `ResponseOutput.is_simple` is public. Open owner question:
-  `approved_action_denial` still applies the rate cap to an operator-CONFIRMED voice action (left as is).
+  arguments the narrator's call shares. `ResponseOutput.is_simple` is public. `approved_action_denial` applies the
+  rate cap to an operator-CONFIRMED voice action too (owner decision 2026-12-06, the rate cap, above).
