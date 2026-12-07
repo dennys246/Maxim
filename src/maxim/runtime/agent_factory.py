@@ -38,6 +38,7 @@ from maxim.decisions.nac import require_agent_id
 from maxim.runtime.tool_policy import ToolPolicy
 
 from maxim.exceptions import AgentConfigContradiction, StoreOverwriteRefused
+from maxim.integration.session_ownership import ENDING_WAIT_CAP_S, SessionTicket
 from maxim.utils.deadline import Deadline
 
 log = logging.getLogger(__name__)
@@ -637,12 +638,13 @@ class AgentInstance:
         loop_wait: Deadline | None,
     ) -> bool:
         """End the session as owner, or hand the after-steps to the loop that took it over (#1438 PR 1a, #1520).
-        False when the end this call waited for was not reached (``session_end_not_reached``); True otherwise, including
-        when the hub's end raised (logged): nothing is still running.
+        False when the end this call waited for was not reached (``session_end_not_reached``), or was reached as an
+        abandon that dropped the handed-over steps (``session_after_steps_dropped``, #1866 PR 1b); True otherwise,
+        including when the hub's end raised (logged): nothing is still running.
 
-        A loop that holds the session runs the after-steps at its own end (``MemoryHub.run_after_session_end``); this
-        call then waits for that end within ``loop_wait`` (else a 60 s cap) and returns either way. With nothing
-        going to end the session (an OPEN session no loop holds, opened by someone else), it logs
+        A loop that holds the session runs the after-steps at its own end (``MemoryHub.run_after_session_end_ticket``);
+        this call then waits for THAT generation's end within ``loop_wait`` (else a 60 s cap) and returns either way.
+        With nothing going to end the session (an OPEN session no loop holds, opened by someone else), it logs
         ``session_end_not_reached`` and runs none of them. A session already running its after-steps (a second
         shutdown) is waited for, then this call runs its own. ``hub`` is ``self.memory_hub``, checked for None.
         """
@@ -653,15 +655,12 @@ class AgentInstance:
                     hub.on_session_end_lightweight(self._session_ticket, deadline=deadline)
                 else:
                     hub.on_session_end(self._session_ticket, deadline=deadline)
-            elif hub.run_after_session_end(f"agent-shutdown:{id(self)}", lambda: self._after_session_end(hub)):
-                if not hub.wait_session_ended(deadline_s=wait_s):
-                    log.warning(
-                        "Agent %s: session_end_not_reached — a running loop holds the memory session; its own end "
-                        "persists it and runs this shutdown's after-steps (hub workers, cerebellum)",
-                        self.agent_id,
-                    )
-                    return False
-                return True
+            elif (
+                handed_to := hub.run_after_session_end_ticket(
+                    f"agent-shutdown:{id(self)}", lambda: self._after_session_end(hub)
+                )
+            ) is not None:
+                return self._await_handed_over_end(handed_to, wait_s)
             elif not hub.wait_session_ended(deadline_s=wait_s):  # at once for an OPEN session no loop holds
                 log.warning(
                     "Agent %s: session_end_not_reached — the memory session is held by another opener (a harness "
@@ -673,6 +672,28 @@ class AgentInstance:
         except Exception as e:
             log.warning("Agent %s: memory_hub shutdown failed: %s", self.agent_id, e)
         self._after_session_end(hub)
+        return True
+
+    def _await_handed_over_end(self, handed_to: SessionTicket, wait_s: float | None) -> bool:
+        """Wait for the generation this shutdown handed its after-steps to, and learn whether they ran (#1866 PR 1b,
+        S2). False when its end was not reached within ``wait_s`` (else the 60 s cap), or when it was abandoned and
+        the steps were dropped; True when it ended and ran them. It waits on THAT generation's ticket, so a later
+        open cannot be mistaken for its end."""
+        cap = ENDING_WAIT_CAP_S if wait_s is None else max(0.0, min(wait_s, ENDING_WAIT_CAP_S))
+        if not handed_to.end_done.wait(cap):
+            log.warning(
+                "Agent %s: session_end_not_reached — a running loop holds the memory session; its own end "
+                "persists it and runs this shutdown's after-steps (hub workers, cerebellum)",
+                self.agent_id,
+            )
+            return False
+        if handed_to.after_steps_dropped:
+            log.warning(
+                "Agent %s: session_after_steps_dropped — the loop holding the memory session was abandoned (its stop "
+                "bound expired), so this shutdown's after-steps (hub workers, cerebellum) never ran",
+                self.agent_id,
+            )
+            return False
         return True
 
 

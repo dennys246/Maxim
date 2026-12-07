@@ -27,6 +27,15 @@ Two rules learned building it (PR 1a's wire-integrity round):
 - **An abandon is a session end too.** Anything attached to a generation (`SessionOwnership.defer_until_ended`) is
   reached by `abandon()` as well as by a normal end; an abandon drops handed-over steps (logged), because they persist
   and its bound is spent.
+  - **Since #1866 PR 1b (S2), the closer learns which.** It hands over through
+    `MemoryHub.run_after_session_end_ticket` and waits on that generation's own `end_done`, not on whatever generation
+    is current when it looks. It then reads the ticket's `after_steps_dropped`: an abandoned generation makes
+    `AgentInstance.shutdown` log `session_after_steps_dropped` and report False.
+- **The ConceptExtractor restarts after the reload, never before it (#1866 PR 1b, B1, X3, S-1).** A persistent agent's
+  next session restarts the extractor inside `MemoryHub._reload_concept_stores`, after the ATL reload, the reverse-index
+  rebuild and the prune, all under `ConceptExtractor.paused()`.
+  - A worker whose stop timed out exits on its own `Event` rather than being revived.
+  - A queued backlog lands in the reloaded ATL.
 - **A prune is a gate over a LOAD OUTCOME, never over emptiness.** A target store that came up empty (missing,
   unreadable or refused file) looks exactly like "every reference dangles"; `MemoryHub._prune_dangling_refs` resolves
   only against a store that read its file (`store_file_loaded`).
