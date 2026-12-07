@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from maxim.doctor.platform_detect import PlatformInfo, detect_wsl_ip
+from maxim.runtime.config_loader import SECRET_REDACTED
 
 logger = logging.getLogger(__name__)
 
@@ -792,7 +793,6 @@ def _format_doctor_value(value: object) -> str:
 # never be rendered verbatim. The rule lives in ``config_loader`` (its own
 # resolve_setting log lines apply it too); these names
 # delegate so doctor and the loader can never disagree about what is secret.
-_REDACTED = "<redacted>"  # == config_loader.SECRET_REDACTED (pinned by a test)
 
 
 def _is_secret_field(field_path: str) -> bool:
@@ -816,7 +816,7 @@ def _render_resolved_value(field_path: str, value: object) -> str:
     For secret fields the value prints only when it is a path / keyring
     reference (or unset / empty); an inline key renders as ``<redacted>``.
     """
-    from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+    from maxim.runtime.config_loader import printable_setting
 
     printable = printable_setting(field_path, value)
     return SECRET_REDACTED if printable is SECRET_REDACTED else _format_doctor_value(printable)
@@ -850,9 +850,11 @@ def _read_config_for_doctor(cfg, field_path: str):
 def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     """Eager probe on every lane's api_key_ref — file missing /
     mode != 0600 / keyring not installed / inline pre-migration."""
+    import os
     from pathlib import Path
 
     from maxim.runtime.config_loader import printable_setting, resolve_setting
+    from maxim.utils.paths import maxim_config_dir
 
     out: list[CheckResult] = []
     for tier in ("large", "medium", "small"):
@@ -864,17 +866,24 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
             continue
         # Path-mode ref: check file existence + mode
         if ref.startswith("/") or ref.startswith("~"):
-            path = Path(ref).expanduser()
+            path = Path(os.path.expanduser(ref))  # Path.expanduser raises for an unknown ~user (#1912)
             if not path.is_file():
+                key_file = maxim_config_dir() / "api_key"  # XDG_CONFIG_HOME / APPDATA apply, as everywhere
+                # Never the path: a key pasted where a path belongs is exactly a missing file (#1912 A).
                 out.append(
                     CheckResult(
                         name=f"lanes.{tier}.remote_api_key_ref",
                         status="warn",
-                        message=f"file missing: {path}",
+                        message=f"file missing (the value is not shown: {SECRET_REDACTED}, in case it is a key)",
                         fix=(
-                            f"Write the leader's API key to the referenced file (mode 0600):\n"
-                            f"  echo $LEADER_API_KEY > {path}\n"
-                            f"  chmod 0600 {path}"
+                            "Write the leader's API key to the file this setting names (mode 0600); the path is in\n"
+                            "the env var or in config.json (`maxim config path` prints where that is):\n"
+                            "  echo $LEADER_API_KEY > <that path>\n"
+                            "  chmod 0600 <that path>\n"
+                            "Or, if the value is a key and not a path, move it to a file and reference that:\n"
+                            f"  echo $LEADER_API_KEY > {key_file}\n"
+                            f"  chmod 0600 {key_file}\n"
+                            f"  maxim config set lanes.{tier}.remote_api_key_ref {key_file}"
                         ),
                     )
                 )
@@ -985,11 +994,13 @@ def _check_legacy_env_migration(cfg: object) -> list["CheckResult"]:
     from maxim.runtime.config_loader import (
         _ABSORBED_ENV_VARS,
         _FIELD_TO_ENV,
+        _env_is_derived,
         _env_is_set,
         resolve_setting,
     )
 
-    set_envs = sorted(name for name in _ABSORBED_ENV_VARS if _env_is_set(name))
+    # the router build's own copy of a key ref is not an operator export: no "persist" or "unset" advice for it
+    set_envs = sorted(name for name in _ABSORBED_ENV_VARS if _env_is_set(name) and not _env_is_derived(name))
     if len(set_envs) < 2:
         return []
 
@@ -1980,7 +1991,7 @@ def check_api_key() -> CheckResult:
     return CheckResult(
         name="API key",
         status="ok",
-        message=f"{_REDACTED} at {key_file_path()}",
+        message=f"{SECRET_REDACTED} at {key_file_path()}",
     )
 
 
@@ -2714,7 +2725,7 @@ def check_peer_key_set() -> CheckResult:
         name="Peer API key",
         status="ok",
         # Existence only — never key material, not even truncated (D71).
-        message=f"key set ({_REDACTED})",
+        message=f"key set ({SECRET_REDACTED})",
     )
 
 
@@ -3585,6 +3596,69 @@ def check_llm_routing() -> CheckResult:
     return CheckResult(name="llm.json routing", status="ok", message=f"tier overrides from {path}: {shown}")
 
 
+def check_cloud_endpoints() -> list[CheckResult]:
+    """Every OpenAI- or Anthropic-type provider in llm.json: the endpoint its backend will dial and where that came
+    from (#1913).
+
+    The backends' own rule (``cloud_dispatch.sdk_endpoint``) on the entries the router builds
+    (``normalize_providers``), with the router's type sets, so a row cannot disagree with the call. Scope: llm.json's
+    providers (lane and placement entries carry their own base_url). The URL is shown as its origin only
+    (``utils.net.redact_urls``): a base_url may carry userinfo or a key in its query. No such provider, no row.
+    """
+    import os
+
+    from maxim.exceptions import LLMRoutingConfigInvalid
+    from maxim.models.language import cloud_dispatch as cd
+    from maxim.models.language.config import load_llm_config
+    from maxim.models.language.router import normalize_provider_type
+    from maxim.utils.net import redact_urls
+
+    try:
+        cfg = load_llm_config()
+    except (LLMRoutingConfigInvalid, OSError, ValueError) as exc:
+        return [
+            CheckResult(
+                name="Cloud endpoints",
+                status="warn",
+                message=f"not checked: llm.json did not load ({type(exc).__name__}; the llm.json routing row has it)",
+            )
+        ]
+    out: list[CheckResult] = []
+    for key, entry in sorted(cd.normalize_providers(cfg).items()):
+        ptype = normalize_provider_type(entry.get("type") or entry.get("backend") or cfg.backend)
+        if ptype in cd.OPENAI_TYPES:
+            sdk, default, env_name = "OpenAI", cd.OPENAI_DEFAULT_BASE_URL, cd.OPENAI_BASE_URL_ENV
+            requires = cd.openai_requires_base_url(ptype, key)
+        elif ptype in cd.ANTHROPIC_TYPES:
+            sdk, default, env_name = "Anthropic", cd.ANTHROPIC_DEFAULT_BASE_URL, cd.ANTHROPIC_BASE_URL_ENV
+            requires = False
+        else:
+            continue
+        configured = str(entry.get("base_url") or "")
+        endpoint, why = cd.sdk_endpoint(
+            configured,
+            allow_local=bool(entry.get("allow_local_endpoints", False)),
+            requires_base_url=requires,
+            default=default,
+            env_name=env_name,
+        )
+        name = f"{sdk} endpoint ({key})"
+        if endpoint is None:
+            out.append(CheckResult(name=name, status="warn", message=f"no client is built: {why}"))
+        elif not configured.strip() and (os.environ.get(env_name) or "").strip():
+            out.append(
+                CheckResult(
+                    name=name,
+                    status="warn",
+                    message=f"{redact_urls(endpoint)} ({why}; {env_name} is set and ignored)",
+                    fix=f"To use another endpoint, set base_url on the {key!r} provider entry in llm.json.",
+                )
+            )
+        else:
+            out.append(CheckResult(name=name, status="ok", message=f"{redact_urls(endpoint)} ({why})"))
+    return out
+
+
 # ─── robot checks (docs/plans/archive/doctor_robot_reachable.md) ────────────────────
 
 
@@ -3972,6 +4046,7 @@ def run_all_checks(
         check_storage_footprint(),
         check_user_profiles(),
         check_llm_routing(),
+        *check_cloud_endpoints(),
     ]
     # Splice env-var checks in after the hardware checks so operators see
     # misconfigurations right alongside the hardware context.

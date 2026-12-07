@@ -44,6 +44,9 @@ from maxim.models.language.types import (
     BackendContextOverflow,
 )
 from maxim.models.language.cloud_dispatch import (
+    ANTHROPIC_TYPES,
+    OPENAI_COMPATIBLE_TYPES,
+    OPENAI_TYPES,
     MODEL_DOWNGRADE_MAP as _MODEL_DOWNGRADE_MAP,
     SYSTEM_TOOL_RESPONSE as _SYSTEM_TOOL_RESPONSE,
     SYSTEM_JSON_ONLY as _SYSTEM_JSON_ONLY,
@@ -454,7 +457,7 @@ class LLMRouter:
 
     def _provider_is_cloud(self, provider_cfg: dict[str, Any]) -> bool:
         provider_type = self._provider_type(provider_cfg)
-        return provider_type in ("anthropic", "claude", "openai", "openai_compatible", "openai_compat")
+        return provider_type in ANTHROPIC_TYPES or provider_type in OPENAI_TYPES
 
     def _provider_in_process(self, provider_cfg: dict[str, Any]) -> bool:
         return self._provider_type(provider_cfg) in _IN_PROCESS_TYPES
@@ -523,15 +526,15 @@ class LLMRouter:
             cfg = self._build_provider_config(provider_cfg)
             backend = _PyTorchTransformersBackend(cfg)
         # Cloud backends
-        elif provider_type in ("anthropic", "claude"):
+        elif provider_type in ANTHROPIC_TYPES:
             from maxim.models.language.anthropic_backend import _AnthropicBackend
 
             backend = _AnthropicBackend(self.cfg, provider_key=provider_key)
-        elif provider_type in ("openai", "gpt"):
+        elif provider_type in OPENAI_TYPES - OPENAI_COMPATIBLE_TYPES:
             from maxim.models.language.openai_backend import _OpenAIBackend
 
             backend = _OpenAIBackend(self.cfg, provider_key=provider_key)
-        elif provider_type in ("openai_compatible", "openai_compat"):
+        elif provider_type in OPENAI_COMPATIBLE_TYPES:
             from maxim.models.language.openai_backend import _OpenAIBackend
 
             # the backend refuses with no base_url on THIS type, the one dispatched on (not its raw "type" field)
