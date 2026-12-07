@@ -39,6 +39,10 @@ _TEST_HOME = _TEST_ISOLATION_ROOT / "home"
 _TEST_HOME.mkdir(parents=True)
 
 os.environ["HOME"] = str(_TEST_HOME)
+# ...and an INHERITED MAXIM_DATA_HOME is dropped for the same reason: the per-test fixtures below unlink files under
+# the data home (cost_state.json, device_state.json), so an operator who ran pytest with it exported to a real home
+# lost their real ledger and device cache; tests that need the override set it themselves (#1806 PR 1d-i review W4).
+os.environ.pop("MAXIM_DATA_HOME", None)
 os.environ["XDG_CONFIG_HOME"] = str(_TEST_ISOLATION_ROOT / "xdg-config")
 os.environ["XDG_CACHE_HOME"] = str(_TEST_ISOLATION_ROOT / "xdg-cache")
 # /etc is not under HOME: a leader dev box's real /etc/cloudflared/config.yml made every role-dependent test resolve
@@ -530,6 +534,22 @@ def _fresh_cost_ledger_per_test() -> Iterator[None]:
         yield
     finally:
         ledger.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_device_state_per_test() -> Iterator[None]:
+    """Give every test an empty default ``util/device_state.json`` (#1806 PR 1d).
+
+    Every pinned-connect test that verifies a session records the address as that identity's second candidate
+    (``hardware/device_state.py``). HOME is redirected once per PROCESS, so without this a cached address left by one
+    test would become a later test's fallback candidate: the cost-ledger fixture's order-dependent class above.
+    """
+    state = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / "device_state.json"
+    state.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        state.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)
