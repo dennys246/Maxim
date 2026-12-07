@@ -470,6 +470,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -1262,7 +1266,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
+     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
     },
     {
      "answer": {
@@ -1412,6 +1416,8 @@
        "entries": []
       }
      },
+     "loop_components_absent": [],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -2194,7 +2200,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
+     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
     },
     {
      "answer": {
@@ -2353,6 +2359,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -3084,7 +3094,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
+     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
     },
     {
      "answer": {
@@ -3108,7 +3118,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check what the agent says next\n|\nyou are a simulation orchestrator testing an ai agent. you must use on"
+     "request": "simulation goal: check what the agent says next\n\nyou are a simulation orchestrator testing an ai agent. you must use onl"
     },
     {
      "answer": {
@@ -3244,6 +3254,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -4141,7 +4155,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
+     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
     },
     {
      "answer": {
@@ -4270,6 +4284,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -5132,6 +5150,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -6118,7 +6140,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
+     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
     },
     {
      "answer": {
@@ -6308,6 +6330,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -7223,7 +7249,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
+     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
     },
     {
      "answer": {
@@ -7363,6 +7389,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -7876,5 +7906,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "b3d1b14cba0c"
+ "generated_at_commit": "0b5b7dbcd22c"
 }

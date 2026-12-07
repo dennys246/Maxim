@@ -147,6 +147,9 @@ class SimTail:
     orch_instance: Any
     aut_registry: Any
     aut_agent_id: Any
+    # The AUT's RuntimeState: run_loop_stack's R4 record (``loop_components_absent``, #1858) is read from it into the
+    # report's provenance. None: no AUT state, so the provenance says null ("unknown").
+    aut_state: Any
     aut_default_network: Any
     aut_pain_bus: Any
     sim_sandbox: Any
@@ -212,10 +215,16 @@ def _sim_provenance(
     adopted: Any,
     goal: str,
     deadline: Deadline | None = None,
+    *,
+    aut_state: Any,
 ) -> dict[str, Any]:
     """The report's provenance (M1 + baseline floors B0): extracted so ``start_simulation_mode`` does not grow.
-    ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits)."""
-    return run_provenance(
+    ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits).
+    ``aut_state``: the AUT's run state, whose ``run_loop_stack`` R4 record becomes ``loop_components_absent`` (#1858):
+    the world components the AUT's loop ran without, or null when unknown (no state, or the loop never wrote it);
+    and ``loop_components_omitted``, the components its call stated never wired (owner decision 2026-12-05), null
+    the same way."""
+    provenance = run_provenance(
         start,
         llm_worker=orch_worker,
         aut_worker=aut_worker,
@@ -224,6 +233,11 @@ def _sim_provenance(
         goal=goal,
         deadline=deadline,
     )
+    from maxim.runtime.bootstrap import loop_components_absent, loop_components_omitted
+
+    provenance["loop_components_absent"] = loop_components_absent(aut_state) if aut_state is not None else None
+    provenance["loop_components_omitted"] = loop_components_omitted(aut_state) if aut_state is not None else None
+    return provenance
 
 
 def _resolve_finish_reason(
@@ -1007,7 +1021,9 @@ def save_run_report(
         started_at=start_time,
         provenance=provenance
         if provenance is not None
-        else _sim_provenance(start_provenance, orch_llm_worker, aut_llm_worker, resume_record, _adopted, goal),
+        else _sim_provenance(
+            start_provenance, orch_llm_worker, aut_llm_worker, resume_record, _adopted, goal, aut_state=tail.aut_state
+        ),
     )
 
     # Attach fixture/substrate metrics if present
@@ -1201,6 +1217,7 @@ def _end_late_stopped_run(tail: SimTail, bound: Deadline) -> tuple[Any, str, flo
         tail.adopted,
         tail.goal,
         deadline=bound,
+        aut_state=tail.aut_state,
     )
     stage = "late" if tail.stop is not None else "interrupted"
     saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage})
@@ -1231,6 +1248,7 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
         tail.adopted,
         tail.goal,
         deadline=bound,
+        aut_state=tail.aut_state,
     )
     started = time.monotonic()
     saved: tuple[Any, str, float, str] | None = None

@@ -98,7 +98,8 @@ def _setup_sim_sandbox(
 
             aut_pain_bus = build_pain_bus(hippocampus=None, nac=None)
         except Exception as e:
-            logger.debug("AUT PainBus creation deferred: %s", e)
+            # WARNING (#1858): the sandbox runs without a bus; the AUT takes the bus its stack builds instead
+            logger.warning("AUT PainBus early build failed; the sandbox gets none, the AUT the stack's own: %s", e)
 
     sim_sandbox = None
     sandbox_root: str | None = None
@@ -1586,6 +1587,8 @@ def start_simulation_mode(
     # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
     # (constructed in build_bio_stack, no longer sim-only).
     _aut_bio_stack = _aut_instance.bio_stack
+    # #1858: every consumer below, the loop included, takes the bus the stack built (the early bus when it was built)
+    aut_pain_bus = _aut_instance.pain_bus
     aut_bio_enrichment_pipeline = (
         getattr(_aut_bio_stack, "bio_enrichment_pipeline", None) if _aut_bio_stack is not None else None
     )
@@ -2005,34 +2008,7 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("AUT PainDetector creation failed: %s", e)
 
-    # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
-    # Migrated to build_default_network per
-    # docs/plans/archive/default_network_unification.md Gap C.
-    # maxim=None — sim has no robot, but DN still provides pain detection.
-    # pain_bus=aut_pain_bus — injected bus closes Gap B (split subscriber
-    # ownership). The bus already has hippocampus + NAc subscribers from
-    # build_pain_bus (line ~619/622 above).
-    aut_default_network = None
-    try:
-        from maxim.default_network import DefaultNetworkConfig
-        from maxim.runtime.bootstrap import build_default_network
-
-        aut_default_network = build_default_network(
-            nac=aut_nac,
-            maxim=None,
-            pain_bus=aut_pain_bus,
-            config=DefaultNetworkConfig(
-                enabled=True,
-                publish_actions=False,  # no bus in sim
-                fear_gate_enabled=False,  # FearAgent wired separately
-            ),
-        )
-        if aut_default_network is not None:
-            logger.info(
-                "AUT DefaultNetwork active in sim mode (pain_bus=%s)", "injected" if aut_pain_bus else "internal"
-            )
-    except Exception as e:
-        logger.debug("AUT DefaultNetwork creation failed: %s", e)
+    aut_default_network = _build_aut_default_network(aut_nac=aut_nac, aut_pain_bus=aut_pain_bus)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
     # The orch gets its own isolated bio-stack with a separate NAc for
@@ -2339,6 +2315,7 @@ def start_simulation_mode(
             aut_imagination_trigger=aut_imagination_trigger,
             aut_bio_enrichment_pipeline=aut_bio_enrichment_pipeline,
             _aut_thought_gate=_aut_thought_gate,
+            _aut_bio_stack=_aut_bio_stack,
             aut_mode=aut_mode,
             aut_substrate_telemetry=aut_substrate_telemetry,
             persistent_agent=persistent_agent,
@@ -2744,6 +2721,7 @@ def start_simulation_mode(
         orch_instance=_orch_instance,
         aut_registry=aut_registry,
         aut_agent_id=_aut_agent_id,
+        aut_state=aut_state,
         aut_default_network=aut_default_network,
         aut_pain_bus=aut_pain_bus,
         sim_sandbox=sim_sandbox,
@@ -2892,6 +2870,42 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
     return _aut_percept_source
 
 
+def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
+    """The sim AUT's DefaultNetwork, or None when its build fails (moved out of ``start_simulation_mode``, rule T for
+    #1858, paying for the AUT loop's ``bio=`` and the tail's ``aut_state=``). A failure now WARNS (it logged at DEBUG):
+    the loop states this DN ``optional`` and records its absence in the report (``loop_components_absent``), so the
+    warning belongs here, at the failure (#1858 note, R4)."""
+    # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
+    # Migrated to build_default_network per
+    # docs/plans/archive/default_network_unification.md Gap C.
+    # maxim=None — sim has no robot, but DN still provides pain detection.
+    # pain_bus=aut_pain_bus — injected bus closes Gap B (split subscriber
+    # ownership). The bus already has hippocampus + NAc subscribers from
+    # build_pain_bus (line ~619/622 above).
+    aut_default_network = None
+    try:
+        from maxim.default_network import DefaultNetworkConfig
+        from maxim.runtime.bootstrap import build_default_network
+
+        aut_default_network = build_default_network(
+            nac=aut_nac,
+            maxim=None,
+            pain_bus=aut_pain_bus,
+            config=DefaultNetworkConfig(
+                enabled=True,
+                publish_actions=False,  # no bus in sim
+                fear_gate_enabled=False,  # FearAgent wired separately
+            ),
+        )
+        if aut_default_network is not None:
+            logger.info(
+                "AUT DefaultNetwork active in sim mode (pain_bus=%s)", "injected" if aut_pain_bus else "internal"
+            )
+    except Exception as e:
+        logger.warning("AUT DefaultNetwork creation failed (the AUT runs without one): %s", e)
+    return aut_default_network
+
+
 def _run_sim_aut(
     *,
     aut_error: list[Exception],
@@ -2910,6 +2924,7 @@ def _run_sim_aut(
     aut_imagination_trigger: Any,
     aut_bio_enrichment_pipeline: Any,
     _aut_thought_gate: Any,
+    _aut_bio_stack: Any,
     aut_mode: Any,
     aut_substrate_telemetry: Any,
     persistent_agent: Any,
@@ -3009,6 +3024,12 @@ def _run_sim_aut(
                         aut_llm_worker.acting_coach if aut_llm_worker is not None and entity_ref is not None else None
                     ),
                     is_embodied=aut_llm_worker is not None and entity_ref is not None,
+                    bio=_aut_bio_stack,
+                    omitted={},
+                    optional={
+                        "default_network": "built beside the stack; None when its build fails (warned): #1858",
+                        "imagination_trigger": "None on every sim without an entity (no component registry): #1858",
+                    },
                     max_steps=0,  # unlimited — AUT stops when bridge.finish() is called
                     stop_event=stop_event,
                     target_hz=2.0,

@@ -3583,6 +3583,69 @@ def check_llm_routing() -> CheckResult:
     return CheckResult(name="llm.json routing", status="ok", message=f"tier overrides from {path}: {shown}")
 
 
+def check_cloud_endpoints() -> list[CheckResult]:
+    """Every OpenAI- or Anthropic-type provider in llm.json: the endpoint its backend will dial and where that came
+    from (#1913).
+
+    The backends' own rule (``cloud_dispatch.sdk_endpoint``) on the entries the router builds
+    (``normalize_providers``), with the router's type sets, so a row cannot disagree with the call. Scope: llm.json's
+    providers (lane and placement entries carry their own base_url). The URL is shown as its origin only
+    (``utils.net.redact_urls``): a base_url may carry userinfo or a key in its query. No such provider, no row.
+    """
+    import os
+
+    from maxim.exceptions import LLMRoutingConfigInvalid
+    from maxim.models.language import cloud_dispatch as cd
+    from maxim.models.language.config import load_llm_config
+    from maxim.models.language.router import normalize_provider_type
+    from maxim.utils.net import redact_urls
+
+    try:
+        cfg = load_llm_config()
+    except (LLMRoutingConfigInvalid, OSError, ValueError) as exc:
+        return [
+            CheckResult(
+                name="Cloud endpoints",
+                status="warn",
+                message=f"not checked: llm.json did not load ({type(exc).__name__}; the llm.json routing row has it)",
+            )
+        ]
+    out: list[CheckResult] = []
+    for key, entry in sorted(cd.normalize_providers(cfg).items()):
+        ptype = normalize_provider_type(entry.get("type") or entry.get("backend") or cfg.backend)
+        if ptype in cd.OPENAI_TYPES:
+            sdk, default, env_name = "OpenAI", cd.OPENAI_DEFAULT_BASE_URL, cd.OPENAI_BASE_URL_ENV
+            requires = cd.openai_requires_base_url(ptype, key)
+        elif ptype in cd.ANTHROPIC_TYPES:
+            sdk, default, env_name = "Anthropic", cd.ANTHROPIC_DEFAULT_BASE_URL, cd.ANTHROPIC_BASE_URL_ENV
+            requires = False
+        else:
+            continue
+        configured = str(entry.get("base_url") or "")
+        endpoint, why = cd.sdk_endpoint(
+            configured,
+            allow_local=bool(entry.get("allow_local_endpoints", False)),
+            requires_base_url=requires,
+            default=default,
+            env_name=env_name,
+        )
+        name = f"{sdk} endpoint ({key})"
+        if endpoint is None:
+            out.append(CheckResult(name=name, status="warn", message=f"no client is built: {why}"))
+        elif not configured.strip() and (os.environ.get(env_name) or "").strip():
+            out.append(
+                CheckResult(
+                    name=name,
+                    status="warn",
+                    message=f"{redact_urls(endpoint)} ({why}; {env_name} is set and ignored)",
+                    fix=f"To use another endpoint, set base_url on the {key!r} provider entry in llm.json.",
+                )
+            )
+        else:
+            out.append(CheckResult(name=name, status="ok", message=f"{redact_urls(endpoint)} ({why})"))
+    return out
+
+
 # ─── robot checks (docs/plans/archive/doctor_robot_reachable.md) ────────────────────
 
 
@@ -3970,6 +4033,7 @@ def run_all_checks(
         check_storage_footprint(),
         check_user_profiles(),
         check_llm_routing(),
+        *check_cloud_endpoints(),
     ]
     # Splice env-var checks in after the hardware checks so operators see
     # misconfigurations right alongside the hardware context.
