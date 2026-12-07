@@ -555,7 +555,9 @@ def speak_gate_message(executor: Any, text: str) -> None:
     The tool's own ``run()`` is called, NOT ``executor.execute`` (delta round 1): a gate message is the loop talking,
     not an action the agent chose, so it must not reach the dispatch stack, where it would book a positive NAc
     ``respond`` outcome through the tool-pain bridge's ``record_tool_start``/``record_tool_complete`` and, in a sim,
-    write an AUT ``ActionRecord`` to the action sink, both measurements of a turn that never happened."""
+    write an AUT ``ActionRecord`` to the action sink, both measurements of a turn that never happened. The run's
+    ToolPolicy permission check is skipped with it, on purpose: a policy that denies the agent ``respond`` still lets
+    the loop tell the person why their request was refused (the text is the system's own)."""
     respond = tool_to_run(executor, "respond")
     if respond is None or not callable(getattr(respond, "run", None)):
         logger.warning("No respond tool is registered: the gate message was not said: %s", text)
