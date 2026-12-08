@@ -329,10 +329,10 @@ class DeviceSelectionConflict(DeviceSelectionRefused):
 
 
 class DeviceNotFound(DeviceSelectionRefused):
-    """``--device`` or ``$MAXIM_DEVICE`` names no robots.yaml entry (an explicit name matches exactly, with no fallback
-    to the primary), or a typed ``--device`` is empty."""
+    """An explicit device name (``--device``, ``$MAXIM_DEVICE``, a ``maxim.devices`` verb or ``maxim device``) names no
+    robots.yaml entry (it matches exactly, with no fallback to the primary), or a typed ``--device`` is empty."""
 
-    fix_hint = "Use an entry name exactly as robots.yaml spells it (`maxim doctor` lists them as robot:<name>)."
+    fix_hint = "Use an entry name exactly as robots.yaml spells it (`maxim device list` lists them)."
 
 
 class DeviceUnpinned(DeviceSelectionRefused):
@@ -694,6 +694,14 @@ class ConfigurationError(MaximError):
     pass
 
 
+class BuiltinControllerTypeTaken(ConfigurationError):
+    """A non-built-in class was registered under a built-in controller type name (D18, #1806).
+
+    Built-in types (``reachy_mini``, ``simulated``) always win, so a plugin or embedder can never replace the Reachy
+    controller and its motion-safety clamps. Register the class under its own ``robot_type``.
+    """
+
+
 class ConfigDirUnreadable(ConfigurationError):
     """The operator config directory (``~/.config/maxim``) cannot be read, so no command can know its config.
 
@@ -1039,6 +1047,7 @@ __all__ = [
     "ConstraintViolation",
     "NoValidPlanError",
     # Configuration
+    "BuiltinControllerTypeTaken",
     "ConfigurationError",
     "ConfigDirUnreadable",
     "UserProfilesInvalid",

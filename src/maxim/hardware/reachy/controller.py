@@ -44,8 +44,8 @@ from maxim.hardware.controller import (
     require_finite,
 )
 from maxim.hardware.reachy import motion_path as mp
-from maxim.hardware.config import REACHY_LOCAL_MEDIA as _LOCAL_MEDIA
 from maxim.hardware.config import check_reachy_media
+from maxim.hardware import device_state
 from maxim.hardware.devices_types import DevicePin
 from maxim.hardware.reachy import identity as reachy_identity
 from maxim.hardware.reachy import probe as reachy_probe
@@ -452,12 +452,13 @@ class ReachyMiniController(RobotController):
         best-effort: an unreadable one only leaves ``media_released`` unknown (``None``), which the #1704
         ownership rule reports rather than guesses.
         """
-        if effective_mode == "localhost_only":
-            dial: reachy_probe.DialTarget | None = reachy_probe.DialTarget("127.0.0.1", False)
-        else:  # host:, else hostname:, else <daemon name>.local: the one rule doctor shares (#1806 PR 1c)
-            dial = reachy_probe.dial_target(
-                host=self._host, hostname=self._hostname, daemon_name=self._robot_name, pinned=False
-            )
+        # 127.0.0.1, else host:, else hostname:, else <daemon name>.local: the one rule doctor shares (#1806 PR 1c)
+        dial = reachy_identity.unpinned_first_candidate(
+            host=self._host,
+            hostname=self._hostname,
+            daemon_name=self._robot_name,
+            local_link=effective_mode == "localhost_only",
+        )
         if dial is None:
             logger.warning(
                 "Reachy %s has no address (no host:, hostname: or robot_name) — skipping SDK connection", self._robot_id
@@ -861,7 +862,9 @@ class ReachyMiniController(RobotController):
         if era is not None:
             raise DeviceConfigRefused(era)
         dial, local_link, dial_mode = self._pinned_link(pin, timeout)
-        outcome = self._pinned_probe(pin, dial, local_link=local_link, timeout=timeout)
+        outcome = reachy_identity.probe_candidates(
+            pin, dial, local_link=local_link, robot_id=self._robot_id, timeout=timeout
+        )
         proxy = reachy_identity.proxy_refusal(str(outcome.address))
         if proxy is not None:
             raise proxy
@@ -890,6 +893,8 @@ class ReachyMiniController(RobotController):
         self._media_released_by_connect = self._connect_released_media(outcome.media_released)
         self._verify_session(pin, outcome, snapshot=snapshot, timeout=timeout, local_link=local_link)  # step 3
         self._verified_identity = pin
+        if not local_link:  # the session-verified literal becomes this identity's second candidate (§4.2)
+            device_state.record_last_good(pin, str(outcome.address))
         self._refuse_lost_streams(media)  # D19: before the latch clears, so nothing moves on a blind reconnect
         self._assert_auto_yaw_off()
         self._probe_state_shape()
@@ -913,40 +918,22 @@ class ReachyMiniController(RobotController):
                 raise DeviceConfigRefused(_TUNNEL_PORT_TAKEN)
             if not self._start_ssh_tunnel(timeout=min(timeout, 10.0)):
                 raise DeviceUnreachable(f"the SSH tunnel to {self._host} did not open localhost:8000")
-            return reachy_probe.DialTarget(reachy_identity.LOOPBACK, False), True, "network"
-        if self._connection_mode == "localhost_only":
-            self._proven_onboard = reachy_identity.onboard_proven(pin)
-            if not self._proven_onboard and self._media_backend in _LOCAL_MEDIA:
-                raise DeviceConfigRefused(
-                    f"media_backend {self._media_backend!r} reads THIS host's camera, and this host is not provably "
-                    f"the robot pinned {pin} (its local hardware_id differs): a localhost_only entry without that "
-                    "proof is a tunnel. Use media_backend: default or no_media"
-                )
-            loopback = reachy_probe.DialTarget(reachy_identity.LOOPBACK, False)
-            return loopback, True, ("localhost_only" if self._proven_onboard else "network")
-        dial = reachy_probe.dial_target(host=self._host, hostname=self._hostname, daemon_name=None, pinned=True)
-        if dial is None:
-            raise DeviceConfigRefused(
-                f"pinned robot {self._robot_id!r} has no address: add host: <robot-ip> (or hostname:) to its "
-                "robots.yaml entry. A pinned entry is never looked for at a <name>.local derived from its daemon name."
+            loopback = reachy_identity.first_candidate(
+                host=None, hostname=None, local_link=True, robot_id=self._robot_id
             )
-        return dial, False, "network"
-
-    def _pinned_probe(
-        self, pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, timeout: float
-    ) -> reachy_probe.ProbeOutcome:
-        """§4.3 step 1: the REST pre-filter at ``dial``, before any ``ReachyMini(``. Raises; nothing is touched.
-
-        The probe resolves the target once to an IPv4 literal, and ``identity.pinned_refusal`` (transport, identity,
-        dial hygiene; the reading doctor shares) must return ``None``.
-        """
-        outcome = reachy_probe.probe_daemon(
-            dial.target, deadline_s=min(timeout, 5.0), explicit_host=dial.explicit_host and not local_link
+            return loopback, True, "network"
+        if self._connection_mode == "localhost_only":
+            self._proven_onboard, refused = reachy_identity.onboard_media(pin, self._media_backend)
+            if refused is not None:
+                raise refused
+            loopback = reachy_identity.first_candidate(
+                host=None, hostname=None, local_link=True, robot_id=self._robot_id
+            )
+            return loopback, True, ("localhost_only" if self._proven_onboard else "network")
+        dial = reachy_identity.first_candidate(
+            host=self._host, hostname=self._hostname, local_link=False, robot_id=self._robot_id
         )
-        refused = reachy_identity.pinned_refusal(outcome, pin, local_link=local_link, robot_id=self._robot_id)
-        if refused is not None:
-            raise refused
-        return outcome
+        return dial, False, "network"
 
     def _pinned_media(
         self, pin: DevicePin, outcome: reachy_probe.ProbeOutcome, *, local_link: bool, timeout: float

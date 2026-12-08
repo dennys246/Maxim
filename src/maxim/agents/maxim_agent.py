@@ -331,11 +331,14 @@ class MaximAgent(Agent):
             ended = writer.stop(timeout=timeout) and ended
         return ended
 
-    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource) -> str | None:
-        """A user's input, published once as it arrives (``PerceptionAgent.publish_arrival``): memory hears it then,
-        not whenever §3's pipeline next runs. ``origin`` is REQUIRED (#1729): the arrival's bound ``InputSource``,
-        passed through, so a subclass that drops it is a ``TypeError``, never a re-derived (trusted) origin."""
-        return self.perception.publish_arrival(state, text, source=source, origin=origin)
+    def publish_arrival(
+        self, state: Any, text: str, *, source: str, origin: InputSource, addressed: bool
+    ) -> str | None:
+        """An input, published once as it arrives (``PerceptionAgent.publish_arrival``): memory hears it then, not
+        whenever §3's pipeline next runs. ``origin`` is REQUIRED (#1729): the arrival's bound ``InputSource``, passed
+        through, so a subclass that drops it is a ``TypeError``, never a re-derived (trusted) origin. ``addressed`` is
+        REQUIRED (#1928): a non-addressed text is published as observed content, never as typed input."""
+        return self.perception.publish_arrival(state, text, source=source, origin=origin, addressed=addressed)
 
     def propose_intent(self, state: Any, memory: Any, **kwargs: Any) -> dict[str, Any] | None:
         """

@@ -21,6 +21,9 @@ FILES=(
     src/maxim/create.py
     src/maxim/load.py
     src/maxim/hivemind/
+    src/maxim/devices/
+    src/maxim/cli_device.py
+    src/maxim/hardware/device_state.py
     src/maxim/hardware/devices_types.py
     src/maxim/runtime/executor.py
     src/maxim/runtime/agent_loop.py

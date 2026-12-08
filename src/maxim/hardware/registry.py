@@ -11,7 +11,12 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
-from maxim.exceptions import DeviceIdentityUnverified, DeviceUnreachable, RobotsConfigError
+from maxim.exceptions import (
+    BuiltinControllerTypeTaken,
+    DeviceIdentityUnverified,
+    DeviceUnreachable,
+    RobotsConfigError,
+)
 from maxim.hardware.controller import RobotController, as_outcome
 from maxim.hardware.devices_types import DevicePin
 
@@ -19,6 +24,19 @@ if TYPE_CHECKING:
     from maxim.hardware.controller import MotionTarget, PixelTarget
 
 logger = logging.getLogger(__name__)
+
+
+# The built-in controller types (D18, #1806): they always win over a plugin or caller registered under the same name.
+BUILTIN_TYPE_NAMES: frozenset[str] = frozenset({"reachy_mini", "simulated"})
+_WARNED_BUILTIN_PLUGINS: set[str] = set()  # one WARNING per refused plugin name per process
+
+
+def _builtin_types() -> dict[str, type[RobotController]]:
+    """The built-in name -> class table; imported lazily, as Reachy's wrapper pulls no SDK until ``connect()``."""
+    from maxim.hardware.reachy import ReachyMiniController
+    from maxim.hardware.simulation import SimulatedController
+
+    return {"reachy_mini": ReachyMiniController, "simulated": SimulatedController}
 
 
 @dataclass
@@ -168,10 +186,15 @@ class RobotRegistry:
         #
         # Failures are silent at debug level — a missing optional plugin
         # shouldn't crash the registry.
-        self._discover_entry_point_plugins()
+        self.discover_plugins()
 
-    def _discover_entry_point_plugins(self) -> None:
-        """Discover and register robot controllers from the ``maxim.robots`` entry-point group."""
+    def discover_plugins(self) -> None:
+        """Discover and register robot controllers from the ``maxim.robots`` entry-point group.
+
+        The one plugin discovery (``api`` calls it too). An entry point named after a built-in type
+        (``reachy_mini``, ``simulated``) is skipped with a WARNING: built-ins always win (D18, #1806), so a plugin can
+        never replace the Reachy controller and its motion-safety clamps.
+        """
         try:
             from importlib.metadata import entry_points
         except ImportError:
@@ -184,6 +207,17 @@ class RobotRegistry:
             return
 
         for ep in eps:
+            if ep.name in BUILTIN_TYPE_NAMES:  # before load(): the plugin's module code never runs (review 1d-i A3)
+                if ep.name not in _WARNED_BUILTIN_PLUGINS:
+                    _WARNED_BUILTIN_PLUGINS.add(ep.name)
+                    logger.warning(
+                        "Robot plugin %r (%s) not loaded: %r is a built-in controller type, and built-ins always "
+                        "win (D18); register the plugin under its own name",
+                        ep.name,
+                        getattr(ep, "value", "?"),
+                        ep.name,
+                    )
+                continue
             try:
                 controller_class = ep.load()
                 if not isinstance(controller_class, type) or not issubclass(controller_class, RobotController):
@@ -193,7 +227,7 @@ class RobotRegistry:
                         controller_class,
                     )
                     continue
-                self._controller_types[ep.name] = controller_class
+                self.register_controller_type(ep.name, controller_class)  # the one D18 enforcement point
                 logger.info(
                     "Auto-registered robot plugin: %s -> %s",
                     ep.name,
@@ -216,7 +250,16 @@ class RobotRegistry:
         Args:
             robot_type: Type identifier (e.g., "reachy_mini", "simulated").
             controller_class: Controller class to instantiate for this type.
+
+        Raises:
+            BuiltinControllerTypeTaken: ``robot_type`` names a built-in type and ``controller_class`` is not that
+                built-in's class (D18, #1806): a plugin or embedder can never replace the Reachy controller.
         """
+        if robot_type in BUILTIN_TYPE_NAMES and controller_class is not _builtin_types()[robot_type]:
+            raise BuiltinControllerTypeTaken(
+                f"{robot_type!r} is a built-in controller type; {controller_class.__name__} cannot replace it (D18). "
+                "Register it under its own robot_type."
+            )
         self._controller_types[robot_type] = controller_class
         logger.debug("Registered controller type: %s -> %s", robot_type, controller_class.__name__)
 
@@ -434,19 +477,18 @@ class RobotRegistry:
             )
 
     def register_builtin_types(self) -> None:
-        """Register the built-in controller types (``reachy_mini``, ``simulated``) when they are absent (review D2A1).
+        """Register the built-in controller types (``reachy_mini``, ``simulated``), replacing whatever held the name.
 
-        The ONE list of built-ins: ``api._discover_robot_plugins``, ``config.setup_robots_from_config`` and doctor
-        call this, so doctor's registry sees what a run's sees. Reachy's optional SDK is imported lazily by
-        ``connect()``, so registering its wrapper is safe in a core-only install. A type already registered (an
-        entry-point plugin, a caller's own) is kept.
+        The ONE list of built-ins (:data:`BUILTIN_TYPE_NAMES`, :func:`_builtin_types`): ``api``,
+        ``config.setup_robots_from_config``, doctor and ``selfy`` call this, so doctor's registry sees what a run's
+        sees. Built-ins always win (D18, #1806). Reachy's optional SDK is imported lazily by ``connect()``, so
+        registering its wrapper is safe in a core-only install.
         """
-        from maxim.hardware.reachy import ReachyMiniController
-        from maxim.hardware.simulation import SimulatedController
-
-        for name, cls in (("reachy_mini", ReachyMiniController), ("simulated", SimulatedController)):
-            if name not in self._controller_types:
-                self.register_controller_type(name, cls)
+        for name, cls in _builtin_types().items():
+            replaced = self._controller_types.get(name)
+            if replaced is not None and replaced is not cls:
+                logger.warning("Controller type %r: %s replaced by the built-in (D18)", name, replaced.__name__)
+            self._controller_types[name] = cls
 
     def pinned_type_refusal(
         self, robot_type: str, pin: DevicePin, robot_id: str

@@ -297,7 +297,8 @@ def test_the_url_builder_refuses_a_result_on_another_host(monkeypatch):
 def test_a_url_left_on_another_host_is_refused_not_raised(proxy, monkeypatch):
     port, upstream = proxy
     monkeypatch.setattr(lp, "_upstream_url_for", lambda base, target: None)
-    out, closed = _send(port, _request("GET", "/v1/models"))
+    # Not /v1/models: the proxy answers that one itself and never builds an upstream URL for it (#1609).
+    out, closed = _send(port, _request("GET", "/v1/embeddings"))
     assert _status(out) == 400
     assert closed
     assert upstream.seen == []
