@@ -926,7 +926,7 @@ def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
         for n in ast.walk(run)
         if isinstance(n, ast.Call) and any(k.arg == "setup_abort" for k in n.keywords)
     }
-    assert handed == {name for name, _ in builders} == {"start_operator_input"}
+    assert handed == {name for name, _ in builders} == {"start_operator_input", "_build_aut_default_network"}
 
 
 def _is_ledger_call(node: ast.AST, method: str) -> bool:
@@ -1069,6 +1069,18 @@ def test_every_start_is_armed() -> None:
                     else:
                         assert j > i, f"{name}: {receiver} is armed before its start() (a join would raise)"
         arm_lines = {tuple(res): line for _, res, line in _arms(fn) if res}
+        # A builder handed the ledger arms what it returns (``_build_aut_default_network`` arms the AUT DN): the name
+        # its result is bound to counts as armed at the call, so a later re-bind in the run is caught too (#1866 PR 3,
+        # delta round 8 NIT).
+        for n in ast.walk(fn):
+            if (
+                isinstance(n, ast.Assign)
+                and id(n) not in inner
+                and isinstance(n.value, ast.Call)
+                and any(k.arg == "setup_abort" for k in n.value.keywords)
+            ):
+                for target in n.targets:
+                    arm_lines.setdefault((ast.unparse(target),), n.lineno)
         for res, line in arm_lines.items():
             names = {r for r in res if r.isidentifier()}
             rebinds = [
@@ -1105,10 +1117,12 @@ def test_every_step_is_armed_and_each_resource_under_its_own_key() -> None:
     assert {step for step, _, _ in arms} == set(sim_abort.ABORT_ORDER)
     keyed = [(step, tuple(res)) for step, res, _ in arms]
     assert len(set(keyed)) == len(keyed), "a resource is armed twice under one step"
-    # Each resource under one step: the first argument, except ``_adopted``, the gate the lease and DN steps share.
-    first = [res[0] for _, res, _ in arms if res and res[0] != "_adopted"]
+    # Each resource under one step: the first argument, except the adopted agent, the gate the lease and DN steps
+    # share (``_adopted`` in the run; ``adopted`` in ``_build_aut_default_network``, which the run hands it to).
+    gate = {"_adopted", "adopted"}
+    first = [res[0] for _, res, _ in arms if res and res[0] not in gate]
     assert len(set(first)) == len(first), f"a resource is armed under two steps: {sorted(first)}"
-    gated = sorted(step for step, res, _ in arms if res and res[0] == "_adopted")
+    gated = sorted(step for step, res, _ in arms if res and res[0] in gate)
     assert gated == sorted([td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE])
     by_step: dict[str, list[str]] = {}
     for step, res, _ in sorted(arms, key=lambda a: a[2]):

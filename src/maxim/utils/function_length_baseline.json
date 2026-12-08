@@ -171,7 +171,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1387
+      "lines": 1386
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",

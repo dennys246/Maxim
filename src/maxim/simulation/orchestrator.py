@@ -2105,8 +2105,7 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("AUT PainDetector creation failed: %s", e)
 
-    aut_default_network = _build_aut_default_network(aut_nac=aut_nac, aut_pain_bus=aut_pain_bus)
-    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, _adopted, aut_default_network)
+    aut_default_network = _build_aut_default_network(aut_nac, aut_pain_bus, setup_abort=setup_abort, adopted=_adopted)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
     # The orch gets its own isolated bio-stack with a separate NAc for
@@ -2770,11 +2769,12 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
     return _aut_percept_source
 
 
-def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
+def _build_aut_default_network(aut_nac: Any, aut_pain_bus: Any, *, setup_abort: Any, adopted: Any) -> Any:
     """The sim AUT's DefaultNetwork, or None when its build fails (moved out of ``start_simulation_mode``, rule T for
     #1858, paying for the AUT loop's ``bio=`` and the tail's ``aut_state=``). A failure now WARNS (it logged at DEBUG):
     the loop states this DN ``optional`` and records its absence in the report (``loop_components_absent``), so the
-    warning belongs here, at the failure (#1858 note, R4)."""
+    warning belongs here, at the failure (#1858 note, R4). Its ``UNSUBSCRIBE_DN_PAIN_BRIDGE`` backstop is armed on
+    ``setup_abort`` here, with the build (moved in, rule T for #1866 PR 3), so the DN never exists unarmed."""
     # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
     # Migrated to build_default_network per
     # docs/plans/archive/default_network_unification.md Gap C.
@@ -2804,6 +2804,7 @@ def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
             )
     except Exception as e:
         logger.warning("AUT DefaultNetwork creation failed (the AUT runs without one): %s", e)
+    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, adopted, aut_default_network)
     return aut_default_network
 
 

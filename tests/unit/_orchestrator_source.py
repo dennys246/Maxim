@@ -93,6 +93,9 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("orchestrator.py", "_warm_aut_router"),
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
+    # #1858 PR A (rule T): the sim AUT's DefaultNetwork build; #1866 PR 3 (rule T) moved its UNSUBSCRIBE_DN_PAIN_BRIDGE
+    # arm in with it, so it is a builder the run hands its ledger to (setup_abort=setup_abort)
+    ("orchestrator.py", "_build_aut_default_network"),
     # the §11 slice (2026-10-30): the stall detector, from a nested closure to stall_detector.py::StallDetector (its
     # methods, by BARE name: ``_function`` requires exactly one def of that name in the file, so a second ``run`` or
     # ``__init__`` there fails loudly, never silently picks one) and the nudge-example builder nested beside it

@@ -353,11 +353,15 @@ def test_the_sim_aut_dn_is_closed_by_its_session() -> None:
     build swallows a failure into None with a WARNING, so a missing ``closed_by`` there would silently run the AUT
     without a DN: this pins that it built one."""
     from maxim.simulation.orchestrator import _build_aut_default_network
+    from maxim.simulation.sim_teardown import UNSUBSCRIBE_DN_PAIN_BRIDGE
 
     bus = _bus()
     baseline = _subs(bus)
-    dn = _build_aut_default_network(aut_nac=MagicMock(), aut_pain_bus=bus)
+    setup_abort, adopted = MagicMock(), object()
+    dn = _build_aut_default_network(setup_abort=setup_abort, adopted=adopted, aut_nac=MagicMock(), aut_pain_bus=bus)
     assert dn is not None and dn.closed_by == "session"
+    # Built armed: its UNSUBSCRIBE_DN_PAIN_BRIDGE backstop is on the setup-abort ledger with the build.
+    setup_abort.arm.assert_called_once_with(UNSUBSCRIBE_DN_PAIN_BRIDGE, adopted, dn)
     _run_one_session(dn)
     assert dn.is_closed and _subs(bus) == baseline
 
