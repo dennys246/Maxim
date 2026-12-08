@@ -46,7 +46,7 @@
     {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._stop_agentic_runtime",
-      "lines": 207
+      "lines": 202
     },
     {
       "file": "src/maxim/embodied_runtime/media_loop.py",
@@ -126,7 +126,7 @@
     {
       "file": "src/maxim/runtime/bio_stack.py",
       "qualname": "build_bio_stack",
-      "lines": 447
+      "lines": 445
     },
     {
       "file": "src/maxim/runtime/bootstrap.py",
@@ -176,7 +176,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1391
+      "lines": 1387
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",

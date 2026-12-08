@@ -114,7 +114,7 @@ def test_save_aut_state_swallows_save_failure(tmp_path: Path) -> None:
     broken_ec = _BrokenBio("ec")
     atl = _StubBio("atl")
 
-    save_aut_state(
+    complete = save_aut_state(
         hippocampus=hippo,
         nac=nac,
         base_dir=str(tmp_path),
@@ -122,6 +122,7 @@ def test_save_aut_state_swallows_save_failure(tmp_path: Path) -> None:
         ec=broken_ec,
         atl=atl,
     )
+    assert complete is False, "a store that was not written makes the save incomplete (#1867)"
 
     session_dir = tmp_path / "20260513_666666"
     assert (session_dir / "aut_hippocampus.json").is_file()

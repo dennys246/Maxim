@@ -9,7 +9,8 @@ which the run reads once (:func:`current_setup_abort`):
 - each resource is armed where it comes to exist (``setup_abort.arm(STEP, *resource)``): a worker before its
   ``start()`` (``LLMWorker.stop`` is safe on an unstarted worker), a thread after its ``start()`` (a join on an
   unstarted thread raises);
-- ``setup_abort.handoff()``, on the line before ``end_run``, hands every resource to the run's tail;
+- ``setup_abort.handoff(tail)``, on the line before ``end_run``, hands every resource, and the run's
+  ``RunWriters``, to the run's tail;
 - a raise before that walks :data:`ABORT_ORDER` over what was armed, through the tail's own step functions
   (``sim_teardown.walk_steps``, which isolates each step's fault), then re-raises the original exception with a bare
   ``raise``, so its ``__cause__`` and ``__context__`` survive.
@@ -18,7 +19,9 @@ The abort first runs the stop stage (``sim_teardown.signal_run_stop``) once its 
 Its joins share ONE ``sim_teardown._RunWait`` (``run_wait_for_abort``) (#1866 PR 1a), which re-reads ``current_stop()`` per wait step: under a
 pending process stop every wait gets the tail's share of the stop's deadline, computed in that one place. It does
 what the normal path does while a registry writer (the AUT or DM thread) may still run: the steps that act on the
-AUT's live state skip and log themselves. A second Ctrl+C during the abort (in a join, recorded on the ``_RunWait``;
+AUT's live state are deferred to the last writer's exit (#1866 PR 3), through the run's ``sim_teardown.RunWriters``,
+which the ledger owns from the run's first line: every run's writer threads start through it
+(:meth:`SetupAbort.start_aut_thread`, :meth:`SetupAbort.start_dm_thread`), and ``handoff`` passes it to the tail. A second Ctrl+C during the abort (in a join, recorded on the ``_RunWait``;
 anywhere else, caught) cuts the remaining waits; the releases that do not wait still run. One summary line names the
 original exception and what ran, was skipped, was cut or failed, just before sim logging stops so it lands in the
 run's JSONL: WARNING for a typed setup refusal (:func:`setup_refusals`), a Ctrl+C or a clean ``SystemExit``, ERROR
@@ -124,7 +127,7 @@ class _Walk:
     """What one abort's walk did, for its summary line. In-process only."""
 
     ran: list[str] = field(default_factory=list)
-    skipped: list[str] = field(default_factory=list)  # an AUT-live step, skipped (and logged) by the step itself
+    deferred: list[str] = field(default_factory=list)  # an AUT-live step, owed to the last writer's exit (#1866 PR 3)
     cut: list[str] = field(default_factory=list)  # a wait not run after an interrupt
     interrupted_in: list[str] = field(default_factory=list)  # where an interrupt arrived
     faults: list[str] = field(default_factory=list)  # a wrong arm, or a fault outside a step
@@ -140,6 +143,7 @@ class SetupAbort:
         self._stop_parts: tuple[Any, Any, Any] | None = None
         self._adopted = False
         self._handed_off = False
+        self.writers = td.RunWriters()  # the run's registry writers and the AUT-live walk owed to them (#1866 PR 3)
 
     @property
     def handed_off(self) -> bool:
@@ -153,29 +157,37 @@ class SetupAbort:
         """Record ``resource`` (the step function's positional arguments, bound now) for ``step``. A step may hold
         several resources, released in the order they were armed. The arity is checked here (a wrong-length tuple
         would otherwise raise a plain ``TypeError`` in the walk, which ``walk_steps`` logs as a release fault and walks
-        past): :class:`~maxim.simulation.sim_teardown.TeardownArmError`. The joins go through :meth:`arm_aut_thread`
-        and :meth:`arm_dm_thread`."""
+        past): :class:`~maxim.simulation.sim_teardown.TeardownArmError`. The joins go through :meth:`start_aut_thread`
+        and :meth:`start_dm_thread`."""
         self._refuse_after_handoff(f"arm({step!r})")
         if step not in ABORT_ORDER:
             raise ValueError(f"unknown teardown step {step!r}")
         if step in _JOIN_STEPS and (not resource or resource[-1] is not _RUN_WAIT):
-            raise td.TeardownArmError(f"{step} is armed through arm_aut_thread/arm_dm_thread, which carry the run wait")
+            raise td.TeardownArmError(
+                f"{step} is armed through start_aut_thread/start_dm_thread, which carry the run wait"
+            )
         try:
-            inspect.signature(td.STEP_FUNCTIONS[step]).bind(*resource, bound=None, aut_running=False)
+            inspect.signature(td.STEP_FUNCTIONS[step]).bind(*resource, bound=None)
         except TypeError as e:
             raise td.TeardownArmError(f"setup_abort.arm({step!r}) with {len(resource)} resource(s): {e}") from e
         self._armed.setdefault(step, []).append(resource)
 
-    # The two thread joins' resource tuples, built in ONE place: their shape is the tail's (#1866 PR 1a), and the
+    # The two writer threads: started through the run's RunWriters (#1866 PR 3, so their exit runs the deferred walk),
+    # and their joins' resource tuples built in ONE place: their shape is the tail's (#1866 PR 1a), and the
     # ``_RunWait`` they take exists only once an abort walks them.
-    def arm_aut_thread(self, aut_thread: Any, adopted: Any) -> None:
-        """Arm ``JOIN_AUT_THREAD`` for the started AUT thread; ``adopted`` (the run's adopted agent, or None) decides
-        whether the abort's ``_RunWait`` may apply the unattended ceiling."""
+    def start_aut_thread(self, target: Callable[[], None], adopted: Any) -> Any:
+        """Start the AUT thread as a registry writer and arm ``JOIN_AUT_THREAD`` for it; ``adopted`` (the run's
+        adopted agent, or None) decides whether the abort's ``_RunWait`` may apply the unattended ceiling."""
+        self._refuse_after_handoff("start_aut_thread()")
+        aut_thread = self.writers.start_writer(self.writers.writer_thread("sim.aut", target))
         self._adopted = adopted is not None
         self.arm(td.JOIN_AUT_THREAD, aut_thread, _RUN_WAIT)
+        return aut_thread
 
-    def arm_dm_thread(self, dm_thread: Any, dm_error: Any) -> None:
-        """Arm ``JOIN_DM_THREAD`` for the started DM thread."""
+    def start_dm_thread(self, dm_thread: Any, dm_error: Any) -> None:
+        """Start the DM thread (built by ``writers.writer_thread``) as a registry writer and arm ``JOIN_DM_THREAD``."""
+        self._refuse_after_handoff("start_dm_thread()")
+        self.writers.start_writer(dm_thread)
         self.arm(td.JOIN_DM_THREAD, dm_thread, dm_error, _RUN_WAIT)
 
     def arm_stop(self, stop_event: Any, bridge: Any, orchestrator_source: Any) -> None:
@@ -183,11 +195,13 @@ class SetupAbort:
         self._refuse_after_handoff("arm_stop()")
         self._stop_parts = (stop_event, bridge, orchestrator_source)
 
-    def handoff(self) -> None:
-        """The run reached its tail: ``end_run`` owns every resource from here."""
+    def handoff(self, tail: Any) -> None:
+        """The run reached its tail: ``end_run`` owns every resource from here, and ``tail`` (its SimTail) the run's
+        writers."""
         if self._handed_off:
             raise RuntimeError("setup_abort.handoff() called twice")
         self._handed_off = True
+        tail.writers = self.writers
 
     def abort(self, original: BaseException | None) -> None:
         """Release what was armed, in :data:`ABORT_ORDER`. NEVER raises (round-1 SHOULD-FIX 1): every stage of the
@@ -225,12 +239,11 @@ class SetupAbort:
         if walk.interrupted and step in _WAIT_STEPS:
             walk.cut.append(step)
             return
-        live = step in td.AUT_LIVE_STEPS and self._aut_may_run(walk, wait)
         filled = [tuple(wait if r is _RUN_WAIT else r for r in resource) for resource in resources]
         bound = wait.current() if wait is not None and step in _WAIT_STEPS else None
-        td.walk_steps((step,), _armed_as(filled), bound=bound, aut_running=live)
+        deferred = td.walk_steps((step,), _armed_as(filled), bound=bound, writers=self.writers)
         if _has_work(resources):
-            (walk.skipped if live else walk.ran).append(step)
+            (walk.deferred if deferred else walk.ran).append(step)
         if step in _JOIN_STEPS and wait is not None:
             # A ceiling hit is not an interrupt (delta round 1): like the tail's own wait walk, the ledger runs the
             # remaining waits under wait.current() (the ceiling's remainder); the ceiling only marks the AUT as live.
@@ -240,16 +253,6 @@ class SetupAbort:
                 walk.interrupted = True
                 walk.interrupted_in.append(step)
                 self._interrupted(step)
-
-    def _aut_may_run(self, walk: _Walk, wait: Any) -> bool:
-        """Whether a registry writer of the run (its AUT thread, its DM thread; #1866 F4) may still run: a join cut,
-        interrupted or ended at the ceiling, or a writer thread still alive."""
-        if any(step in walk.cut or step in walk.interrupted_in for step in _JOIN_STEPS):
-            return True
-        if wait is not None and (wait.interrupted or wait.ceiling_hit):
-            return True
-        writers = [resource[0] for step in _JOIN_STEPS for resource in self._armed.get(step, [])]
-        return any(t is not None and t.is_alive() for t in writers)
 
     def _guarded(self, walk: _Walk, where: str, stage: Callable[[], None]) -> None:
         try:
@@ -281,12 +284,12 @@ class SetupAbort:
     def _summary(original: BaseException | None, walk: _Walk) -> None:
         logger.log(
             summary_level(original),
-            "Simulation setup aborted (%s): released %s; skipped while the AUT may still run: %s; waits cut by an "
+            "Simulation setup aborted (%s): released %s; deferred to the AUT's exit: %s; waits cut by an "
             "interrupt: %s; interrupted during: %s; the unattended join ceiling hit at: %s; not released (a fault or a "
             "wrong arm): %s",
             _describe(original) if original is not None else "returned before handoff()",
             ", ".join(walk.ran) or "nothing",
-            ", ".join(walk.skipped) or "none",
+            ", ".join(walk.deferred) or "none",
             ", ".join(walk.cut) or "none",
             ", ".join(walk.interrupted_in) or "none",
             ", ".join(walk.ceiling_at) or "none",

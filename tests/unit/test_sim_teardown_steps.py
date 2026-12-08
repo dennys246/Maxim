@@ -49,8 +49,9 @@ def test_every_step_has_one_function_and_tail_resources_and_the_two_walks_split_
     for step, fn in teardown.STEP_FUNCTIONS.items():
         assert fn.__name__ == step, step
         params = inspect.signature(fn).parameters
-        assert {"bound", "aut_running"} <= set(params), step
-        assert all(params[k].kind is inspect.Parameter.KEYWORD_ONLY for k in ("bound", "aut_running")), step
+        assert "bound" in params and params["bound"].kind is inspect.Parameter.KEYWORD_ONLY, step
+        # #1866 PR 3: the walker routes the AUT-live steps (RunWriters), so no step takes or reads a liveness flag
+        assert "aut_running" not in params, step
 
 
 def _recording_tail(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[str, tuple, dict]]]:
@@ -69,26 +70,47 @@ def _recording_tail(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
         orch_agent="orch-agent",
         spawn_tool="spawn-tool",
         dm_error=[],
+        writers=teardown.RunWriters(),  # the ledger's, handed over at handoff (#1866 PR 3)
     )
     return teardown.SimTail(**fields), calls
+
+
+def _live_writer(writers: Any) -> tuple[threading.Event, threading.Thread]:
+    """A registry writer of the run that runs until its event is set."""
+    gate = threading.Event()
+    return gate, writers.start_writer(writers.writer_thread("sim.dm", gate.wait))
 
 
 @pytest.mark.parametrize("stopped", [False, True])
 def test_the_run_end_performs_exactly_the_table_in_order(monkeypatch: pytest.MonkeyPatch, stopped: bool) -> None:
     """The drift test's order half: ``_wait_for_run`` then ``release_run_resources`` perform the steps of
     ``TEARDOWN_STEPS`` and nothing else, in its order, on both the normal and the stopped tail, with each step's status
-    line where the run printed it before the table."""
+    line where the run printed it before the table. On the stopped tail a writer is still alive, so the AUT-live
+    steps are deferred (#1866 PR 3) and run at its exit, in their order: the run's steps are still the table's."""
     import maxim.simulation.sim_teardown as teardown
 
     tail, calls = _recording_tail(monkeypatch)
     bound = Deadline.after(5.0) if stopped else None
-    # #1866 PR 1a: the release reads the AUT's liveness itself, on both paths.
-    tail.aut_thread = SimpleNamespace(is_alive=lambda: stopped)
+    tail.writers = teardown.RunWriters()
+    gate = None
+    if stopped:
+        gate, writer = _live_writer(tail.writers)
     teardown._wait_for_run(tail, bound=bound)
     teardown.release_run_resources(tail)
+    if stopped:
+        released = [c[0] for c in calls if c[0] != "status"]
+        assert not set(released) & set(teardown.AUT_LIVE_STEPS), "an AUT-live step ran beside a live writer"
+        assert tail.writers.pending()
+        assert gate is not None
+        gate.set()
+        writer.join(5.0)
+        assert not tail.writers.pending()
     steps = [c for c in calls if c[0] != "status"]
     performed = [step for i, (step, _, _) in enumerate(steps) if i == 0 or steps[i - 1][0] != step]
-    assert performed == list(teardown.TEARDOWN_STEPS)
+    expected = list(teardown.TEARDOWN_STEPS)
+    if stopped:  # the deferred walk runs after the run thread's own steps, in table order
+        expected = [s for s in expected if s not in teardown.AUT_LIVE_STEPS] + list(teardown.AUT_LIVE_STEPS)
+    assert performed == expected
     names = [c[0] if c[0] != "status" else c[1][0] for c in calls]
     assert names.index("Waiting for AUT to finish...") == names.index(teardown.JOIN_AUT_THREAD) - 1
     assert names.index("Stopping LLM workers...") == names.index(teardown.STOP_LLM_WORKER) - 1
@@ -99,23 +121,25 @@ def test_the_run_end_performs_exactly_the_table_in_order(monkeypatch: pytest.Mon
     assert [a for step, a, _ in steps if step == teardown.TEAR_DOWN_SUB_SIMULATION] == [("spawn-tool",)]
     wait = set(teardown._WAIT_STEPS)
     for step, _, kwargs in steps:
-        assert kwargs == {"bound": bound if step in wait else None, "aut_running": stopped and step not in wait}, step
+        assert kwargs == {"bound": bound if step in wait else None}, step
 
 
-def test_a_live_dm_thread_keeps_the_aut_live_releases_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The release reads the run's writers' liveness (#1866 PR 1a): the DM thread writes the AUT's registry too
-    (#1866 F4), so a live one skips the steps that act on live state even when the AUT thread has exited."""
+def test_a_live_dm_writer_defers_the_aut_live_releases_to_its_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The DM thread writes the AUT's registry too (#1866 F4): while it runs, the steps that act on live state are
+    neither run nor skipped but deferred, and run once, at its exit (#1866 PR 3)."""
     import maxim.simulation.sim_teardown as teardown
 
     tail, calls = _recording_tail(monkeypatch)
-    tail.aut_thread = SimpleNamespace(is_alive=lambda: False)
-    tail.dm_thread = SimpleNamespace(is_alive=lambda: True)
+    tail.writers = teardown.RunWriters()
+    gate, writer = _live_writer(tail.writers)
     teardown.release_run_resources(tail)
-    assert {k["aut_running"] for step, _, k in calls if step != "status"} == {True}
-    tail.dm_thread = SimpleNamespace(is_alive=lambda: False)
+    assert [c[0] for c in calls if c[0] in teardown.AUT_LIVE_STEPS] == []
+    gate.set()
+    writer.join(5.0)
+    assert [c[0] for c in calls if c[0] in teardown.AUT_LIVE_STEPS] == list(teardown.AUT_LIVE_STEPS)
     calls.clear()
-    teardown.release_run_resources(tail)
-    assert {k["aut_running"] for step, _, k in calls if step != "status"} == {False}
+    teardown.release_run_resources(tail)  # a second walk of the same run: each step already ran
+    assert [c[0] for c in calls if c[0] in teardown.AUT_LIVE_STEPS] == []
 
 
 def test_a_failing_step_is_logged_and_every_later_step_still_runs(
@@ -168,9 +192,9 @@ def test_the_plan_threads_step_hands_the_bound_to_the_agent() -> None:
 
     agent = MagicMock()
     bound = Deadline.after(0.5)
-    teardown.stop_plan_threads(agent, bound=bound, aut_running=False)
+    teardown.stop_plan_threads(agent, bound=bound)
     assert agent.stop_plan_threads.call_args.kwargs == {"deadline": bound}
-    teardown.stop_plan_threads(None, bound=None, aut_running=False)  # a run that built no agent
+    teardown.stop_plan_threads(None, bound=None)  # a run that built no agent
 
 
 def test_a_failing_plan_thread_stop_is_logged_and_the_tail_goes_on(caplog: pytest.LogCaptureFixture) -> None:
@@ -179,7 +203,7 @@ def test_a_failing_plan_thread_stop_is_logged_and_the_tail_goes_on(caplog: pytes
     agent = MagicMock()
     agent.stop_plan_threads.side_effect = RuntimeError("boom")
     with caplog.at_level("WARNING", logger="maxim.simulation.sim_teardown"):
-        teardown.stop_plan_threads(agent, bound=None, aut_running=False)
+        teardown.stop_plan_threads(agent, bound=None)
     assert "Error stopping the plan writers during shutdown" in caplog.text
 
 
@@ -199,12 +223,12 @@ def test_the_tail_ends_the_last_sub_simulation_and_its_agents_plan_writers(tmp_p
     )
     tool._sub_error = []
     bound = Deadline.after(2.0)
-    teardown.tear_down_sub_simulation(tool, bound=bound, aut_running=False)
+    teardown.tear_down_sub_simulation(tool, bound=bound)
     sub_bridge.finish.assert_called_once()
     sub_worker.stop.assert_called_once()
     assert sub_agent.stop_plan_threads.call_args.kwargs == {"deadline": bound}
     assert tool._sub_agent is None and tool.active_sub_bridge is None
-    teardown.tear_down_sub_simulation(None, bound=None, aut_running=False)  # a run with no spawn tool
+    teardown.tear_down_sub_simulation(None, bound=None)  # a run with no spawn tool
 
 
 # ── The plan writers stop (#1263) ──────────────────────────────────────────────────────────────────────────────────
@@ -297,7 +321,7 @@ def _cancelled(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(sim_logger, "disable_sim_logging", lambda: None)
     cancellation.request_shutdown()  # what the run's _signal_shutdown did
     fields: dict[str, Any] = {name: None for name in teardown.SimTail.__dataclass_fields__}
-    fields.update(dm_error=[])
+    fields.update(dm_error=[], writers=teardown.RunWriters())  # the ledger's, handed over at handoff (#1866 PR 3)
     yield SimpleNamespace(teardown=teardown, cancellation=cancellation, tail=teardown.SimTail(**fields))
     cancellation.reset_shutdown()
 

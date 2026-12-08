@@ -553,6 +553,10 @@ class ConceptExtractor:
         if worker.is_alive():
             worker.join(timeout=max(0.0, timeout))
 
+    def queued(self) -> int:
+        """Captures waiting in the queue, not yet taken by a worker (approximate, ``Queue.qsize``)."""
+        return self._queue.qsize()
+
     def is_running(self) -> bool:
         """Whether a worker is draining: alive and not told to stop (#1866 PR 1b, X6). A worker told to stop drains
         at most the item it holds, so a flush on it would only wait out its timeout."""

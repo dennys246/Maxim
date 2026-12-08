@@ -238,6 +238,17 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_abort.py", "_armed_as"): "#1839 PR B: walk_steps' resource lookup over the ledger's arms",
     ("sim_abort.py", "current_setup_abort"): "#1839 PR B: the run's one read of its ledger (a ContextVar)",
     ("sim_abort.py", "setup_abort_guarded"): "#1839 PR B: the decorator that runs start_simulation_mode under a ledger",
+    ("sim_teardown.py", "_run_aut_live_step"): "#1866 PR 3: runs one AUT-live step, recording a fault on RunWriters",
+    ("sim_teardown.py", "register_run_writers"): "#1866 PR 3: the adoption records the run's RunWriters by registry",
+    ("sim_teardown.py", "run_writers_for"): "#1866 PR 3: the latest run's RunWriters for an agent's registry",
+    ("sim_teardown.py", "aut_live_pending"): "#1866 PR 3: whether an agent's AUT-live walk is still owed (the gate)",
+    ("sim_teardown.py", "aut_live_failed"): "#1866 PR 3: the AUT-live step that failed for an agent (the gate)",
+    ("sim_teardown.py", "refuse_while_adventure_ending"): "#1866 PR 3: the gate the adoption, talk and rest read",
+    ("sim_teardown.py", "_run_after_walk"): "#1866 PR 3: runs a callback RunWriters.after_walk stored, logging a fault",
+    ("sim_teardown.py", "aut_live_outcome"): "#1866 PR 3: what the run that adopted a registry owes (the handle's H)",
+    ("sim_teardown.py", "aut_live_settle"): "#1866 PR 3: waits for an agent's owed walk (MaximHandle.stop)",
+    ("sim_teardown.py", "aut_live_record_missed"): "#1866 PR 3: fails closed on a lease restore a run missed (H)",
+    ("sim_teardown.py", "_write_aut_state_owed"): "#1867: the marker a deferred session snapshot leaves until it lands",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``
@@ -272,6 +283,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("report.py", "_save_aut_store"): (
+        "#1867 (#1866 PR 3): save_aut_state's per-store save, which reports whether each store was written; "
+        "report persistence, not orchestrator run code"
+    ),
     ("sim_logger.py", "current_agent_id"): (
         "#1227 (owner decision I4): the sim log's agent_id read from the raw bound RequestContext, one carrier; "
         "log identity, not orchestrator run code"

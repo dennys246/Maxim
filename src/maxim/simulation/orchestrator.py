@@ -282,12 +282,17 @@ class _AdoptedAgent:
         self.lease = _CampaignToolLease.snapshot(self.registry)
 
 
-def _adopt_persistent_agent(persistent_agent: Any) -> _AdoptedAgent:
+def _adopt_persistent_agent(persistent_agent: Any, writers: Any = None) -> _AdoptedAgent:
     """Validate + adopt a live persistent AgentInstance for a campaign run.
 
     Fail-fast (not silent mis-route): an under-built instance would
     otherwise route episodes into a half-wired stack — the exact failure
     mode this seam exists to kill is SILENT, so validation is loud.
+
+    Refuses with ``AdventureStillEnding`` while the agent's previous run still owes its AUT-live walk, or a step of
+    that walk failed (#1866 PR 3, the gate): the lease is snapshotted only from a registry that walk has restored.
+    ``writers`` (the run's ``sim_teardown.RunWriters``) is then registered under the agent's tool registry, which is
+    what the gate and the handle's report read.
     """
     agent_id = getattr(persistent_agent, "agent_id", "") or ""
     if not agent_id.strip():
@@ -323,7 +328,13 @@ def _adopt_persistent_agent(persistent_agent: Any) -> _AdoptedAgent:
             f"persistent_agent.agent_id={agent_id!r} disagrees with its "
             f"memory_hub.agent_id={hub_agent_id!r} — attribution would silently split across two keys"
         )
-    return _AdoptedAgent(persistent_agent)
+    from maxim.simulation.sim_teardown import refuse_while_adventure_ending, register_run_writers
+
+    refuse_while_adventure_ending(agent_id, persistent_agent.tool_registry)
+    adopted = _AdoptedAgent(persistent_agent)
+    if writers is not None:
+        register_run_writers(adopted.registry, writers)
+    return adopted
 
 
 def _arm_sandboxed_aut_subprocess_tools() -> None:
@@ -429,7 +440,8 @@ def _restore_aut_from_session(
     warns, because the post-sim prompt promised it.
 
     ``None`` when the run is not a resume. Otherwise ``{"requested", "state_dir", "stores"}``, one outcome per
-    store: ``loaded``; ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
+    store: ``loaded``; ``owed`` (its snapshot was deferred to its AUT's exit and never completed, #1867: nothing is
+    loaded); ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
     (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. The directory is
     the EXACT name given; the resume prompt resolves the name separately and also accepts a prefix (#1009),
     which :func:`maxim.simulation.report.resume_stamp` checks. Restores exactly as before: stamping only. A carry adds
@@ -448,6 +460,8 @@ def _restore_aut_from_session(
     if carry_from:
         record["via"] = "/new"
     stores = record["stores"]
+    if _aut_state_owed(prev_dir, resume_session, stores, paths):
+        return record
     # HANDLE seam (a), branch 2: gated on persistent_agent is None — an
     # adopted agent already restored its live state via auto_load at handle
     # construction; re-loading a session AUT file here would CLOBBER it.
@@ -501,6 +515,24 @@ def _restore_aut_from_session(
     if carry_from and any(outcome.startswith(("failed", "missing")) for outcome in stores.values()):
         logger.warning("/new did not carry all of the AUT's memory from %s: %s", carry_from, stores)
     return record
+
+
+def _aut_state_owed(prev_dir: Any, session: str, stores: dict[str, Any], paths: dict[str, Any]) -> bool:
+    """The session's AUT snapshot was deferred to its AUT's exit and never completed (the process exited first, or
+    the late save failed; #1867): stamp every store ``owed`` and load none, so a missing or partial set is never read
+    as "never written". True when it was owed."""
+    from maxim.simulation.sim_teardown import AUT_STATE_OWED_FILE
+
+    if not (prev_dir / AUT_STATE_OWED_FILE).exists():
+        return False
+    for name in paths:
+        stores[name] = "owed"
+    logger.warning(
+        "Session %s's AUT state was owed to its AUT's exit and never completed (the process exited first, or the "
+        "late save failed): this run starts without it",
+        session,
+    )
+    return True
 
 
 def _register_narrator_sim_tools(
@@ -1414,7 +1446,7 @@ def start_simulation_mode(
                 "entity_ref is incompatible with persistent_agent — a persistent agent owns its "
                 "embodiment (declare it at AgentConfig.embodiment_ref when building the handle)"
             )
-        _adopted = _adopt_persistent_agent(persistent_agent)
+        _adopted = _adopt_persistent_agent(persistent_agent, setup_abort.writers)
     _aut_agent_id = _adopted.agent_id if _adopted is not None else "sim_aut"
     if _adopted is not None:
         setup_abort.arm(RESTORE_ADOPTED_LEASE, _adopted, _adopted.registry, _aut_agent_id)
@@ -2072,7 +2104,7 @@ def start_simulation_mode(
         logger.debug("AUT PainDetector creation failed: %s", e)
 
     aut_default_network = _build_aut_default_network(aut_nac=aut_nac, aut_pain_bus=aut_pain_bus)
-    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, _adopted, aut_default_network, aut_pain_bus)
+    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, _adopted, aut_default_network)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
     # The orch gets its own isolated bio-stack with a separate NAc for
@@ -2393,9 +2425,7 @@ def start_simulation_mode(
             entity_ref=entity_ref,
         )
 
-    aut_thread = threading.Thread(target=_aut_worker, name="sim.aut", daemon=True)
-    aut_thread.start()
-    setup_abort.arm_aut_thread(aut_thread, _adopted)
+    aut_thread = setup_abort.start_aut_thread(_aut_worker, _adopted)
 
     # ── Generative campaign mode — narrator drives multi-turn story ──────
     if generative:
@@ -2451,9 +2481,7 @@ def start_simulation_mode(
                 finally:
                     _finish_runner(bridge, stop_event, "dm_runner", dm_rollup, errors=_dm_error)
 
-            _dm_thread = threading.Thread(
-                target=_as_sim_orchestrator, args=(session_id, _dm_worker), name="sim.dm", daemon=True
-            )
+            _dm_thread = setup_abort.writers.writer_thread("sim.dm", _as_sim_orchestrator, session_id, _dm_worker)
             # Thread started AFTER stdin reader — see below
         else:
             # Non-interactive: run synchronously (original behavior)
@@ -2666,7 +2694,7 @@ def start_simulation_mode(
         campaign_analysis=campaign_analysis,
         dm_rollup=dm_rollup,
     )
-    setup_abort.handoff()
+    setup_abort.handoff(_tail)
     report, report_dir, duration, finish_reason = end_run(_tail)
 
     _new_goal = ""
@@ -2766,6 +2794,7 @@ def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
                 publish_actions=False,  # no bus in sim
                 fear_gate_enabled=False,  # FearAgent wired separately
             ),
+            closed_by="session",  # one DN per run, for one loop: its session's end closes it (#1866 PR 3, Q5 (a))
         )
         if aut_default_network is not None:
             logger.info(

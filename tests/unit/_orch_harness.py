@@ -56,7 +56,8 @@ Then the arms the 1.4.0 gate requires before the slices that move their code (``
      INSTANCE; owner decision 2026-10-24) is built after the run's env is set, so its home is the run's data home
      (``agents/console_agent``), and its instance is adopted as the AUT. The CALL is not the handle's: its entry
      points (``play_campaign``, mode "dm"; ``play_premise``, generative) also take ``_campaign_lock`` and wrap the
-     run in a ``_safety_lease`` restore, which would mask the orchestrator's own branch-4 restore this arm pins.
+     run in the handle's report of the run's AUT-live walk (``_report_aut_live``; #1866 PR 3 removed its old
+     lease safety net), which this arm does not need.
      The arm calls ``start_simulation_mode(persistent_agent=...)`` directly, in the default narrator mode
      (branches 3 and 4 do not read the mode). One probe and a finish, which ends the run (#1259).
      The trace's ``handle`` key reads the instance's registry and its persistent pain bus before the

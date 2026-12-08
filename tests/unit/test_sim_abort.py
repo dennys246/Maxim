@@ -13,6 +13,7 @@ import ast
 import inspect
 import logging
 import threading
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,7 @@ def test_a_ledger_is_not_inherited_by_another_thread() -> None:
 
     @sim_abort.setup_abort_guarded
     def run() -> None:
-        sim_abort.current_setup_abort().handoff()
+        sim_abort.current_setup_abort().handoff(SimpleNamespace())
 
         def off_thread() -> None:
             try:
@@ -75,13 +76,13 @@ def test_a_ledger_is_not_inherited_by_another_thread() -> None:
 def test_arm_and_arm_stop_after_handoff_raise_and_handoff_twice_raises() -> None:
     ledger = sim_abort.SetupAbort()
     ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
-    ledger.handoff()
+    ledger.handoff(SimpleNamespace())
     with pytest.raises(RuntimeError, match="after handoff"):
         ledger.arm(td.CLEANUP_SANDBOX, "another")
     with pytest.raises(RuntimeError, match="after handoff"):
         ledger.arm_stop(threading.Event(), object(), object())
     with pytest.raises(RuntimeError, match="twice"):
-        ledger.handoff()
+        ledger.handoff(SimpleNamespace())
 
 
 def test_arming_an_unknown_step_raises() -> None:
@@ -133,7 +134,7 @@ def test_every_step_function_is_in_the_abort_order_once_and_the_abort_only_steps
         fn = td.STEP_FUNCTIONS[step]
         assert fn.__name__ == step
         params = inspect.signature(fn).parameters
-        assert all(params[k].kind is inspect.Parameter.KEYWORD_ONLY for k in ("bound", "aut_running")), step
+        assert params["bound"].kind is inspect.Parameter.KEYWORD_ONLY and "aut_running" not in params, step
 
 
 def test_the_aut_live_steps_are_the_tails_in_table_order() -> None:
@@ -194,7 +195,7 @@ def test_the_abort_walks_what_was_armed_in_the_abort_order_not_the_arming_order(
     ]
     workers = [a for s, a, _ in steps if s == td.STOP_LLM_WORKER]
     assert workers == [("aut-worker",), ("orch-worker",)], "a step's resources go in the order they were armed"
-    assert all(k == {"bound": None, "aut_running": False} for _, _, k in steps)
+    assert all(k == {"bound": None} for _, _, k in steps)
 
 
 def test_the_stop_stage_runs_first_once_armed(steps: list) -> None:
@@ -264,37 +265,78 @@ def test_under_a_pending_stop_every_wait_gets_the_tails_share_of_its_deadline(st
 
 
 class _Thread:
-    def __init__(self, alive: bool) -> None:
-        self.alive = alive
+    """A stand-in for the AUT thread in its join tuple; the join steps are faked, so it is never joined."""
 
     def is_alive(self) -> bool:
-        return self.alive
+        return False
+
+
+@pytest.fixture
+def live_aut() -> Any:
+    """Arms the AUT join with a stand-in and, when ``alive``, starts a REAL writer on the ledger's ``RunWriters`` that
+    runs until the returned event is set (#1866 PR 3: liveness is the writers', never a join's outcome)."""
+    gates: list[threading.Event] = []
+
+    def arm(ledger: sim_abort.SetupAbort, alive: bool) -> threading.Event | None:
+        ledger.arm(td.JOIN_AUT_THREAD, _Thread(), sim_abort._RUN_WAIT)
+        if not alive:
+            return None
+        gate = threading.Event()
+        gates.append(gate)
+        ledger.writers.start_writer(ledger.writers.writer_thread("sim.aut", gate.wait))
+        return gate
+
+    yield arm
+    for gate in gates:
+        gate.set()
+
+
+_AUT_LIVE = [td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.END_IMAGINATION_SESSION]
+
+
+def _wait_settled(ledger: sim_abort.SetupAbort) -> None:
+    assert ledger.writers.wait_settled(5.0), "the deferred walk never ran"
 
 
 @pytest.mark.parametrize("alive", [True, False])
-def test_an_aut_that_outlives_its_join_skips_the_steps_that_act_on_it(steps: list, alive: bool) -> None:
+def test_an_aut_that_outlives_its_join_defers_the_steps_that_act_on_it(steps: list, alive: bool, live_aut: Any) -> None:
+    """#1866 PR 3: while a writer is alive the AUT-live steps are neither run nor skipped but deferred, and run once,
+    in their order, at its exit; with none alive they run in their slot."""
     ledger = sim_abort.SetupAbort()
-    ledger.arm_aut_thread(_Thread(alive), None)
+    gate = live_aut(ledger, alive)
     ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry", "agent")
     ledger.arm(td.UNSUBSCRIBE_DN_PAIN_BRIDGE, "adopted", "dn", "bus")
     ledger.arm(td.END_IMAGINATION_SESSION, "trigger", "nac", "registry")
     ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
     ledger.abort(RuntimeError("x"))
-    by_step = {s: k for s, _, k in steps}
-    for step in (td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.END_IMAGINATION_SESSION):
-        assert by_step[step]["aut_running"] is alive, step  # each skips and logs itself, as on the stopped tail
-    assert by_step[td.CLEANUP_SANDBOX]["aut_running"] is False
+    performed = [s for s in _performed(steps) if s != td.JOIN_AUT_THREAD]
+    if alive:
+        assert performed == [td.CLEANUP_SANDBOX] and ledger.writers.pending()
+        gate.set()
+        _wait_settled(ledger)
+        assert [s for s in _performed(steps) if s != td.JOIN_AUT_THREAD] == [td.CLEANUP_SANDBOX, *_AUT_LIVE]
+    else:
+        assert performed == [td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.CLEANUP_SANDBOX, _AUT_LIVE[2]]
 
 
-def test_the_aut_live_skip_logs_one_line_per_step(caplog: pytest.LogCaptureFixture) -> None:
-    """Owed to PR B by PR A's review (architecture NIT 3): the lease restore and the DN unsubscribe each say so."""
-    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
-        td.restore_adopted_lease(object(), object(), "agent", bound=None, aut_running=True)
-        td.unsubscribe_dn_pain_bridge(object(), object(), object(), bound=None, aut_running=True)
-    messages = [r.getMessage() for r in caplog.records]
-    assert len(messages) == 2
-    assert "tool lease restore was skipped" in messages[0] and "pain-bridge" not in messages[0]
-    assert "pain-bridge unsubscribe was skipped" in messages[1]
+def test_a_deferral_logs_one_line_naming_its_steps_and_the_summary_says_deferred(
+    steps: list, live_aut: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The deferral is one WARNING, ``aut_live_steps_deferred``, naming each step and the thread it waits for; the
+    ledger's summary lists the steps as deferred, not released."""
+    ledger = sim_abort.SetupAbort()
+    gate = live_aut(ledger, True)
+    ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry", "agent")
+    ledger.arm(td.UNSUBSCRIBE_DN_PAIN_BRIDGE, "adopted", "dn", "bus")
+    with caplog.at_level(logging.WARNING):
+        ledger.abort(RuntimeError("x"))
+    lines = [r.getMessage() for r in caplog.records if "aut_live_steps_deferred" in r.getMessage()]
+    assert len(lines) == 2 and all("sim.aut" in m for m in lines), lines  # the ledger walks one step at a time
+    assert "restore_adopted_lease" in lines[0] and "unsubscribe_dn_pain_bridge" in lines[1]
+    summary = next(r.getMessage() for r in caplog.records if "Simulation setup aborted" in r.getMessage())
+    assert "deferred to the AUT's exit: restore_adopted_lease, unsubscribe_dn_pain_bridge" in summary
+    gate.set()
+    _wait_settled(ledger)
 
 
 # ── The interrupt policy ───────────────────────────────────────────────────────────────────────────────────────────
@@ -311,8 +353,8 @@ def _interrupting(monkeypatch: pytest.MonkeyPatch, steps: list, step: str) -> No
 def _arm_everything(ledger: sim_abort.SetupAbort) -> None:
     ledger.arm(td.STOP_SPINNER, "spinner")
     ledger.arm(td.JOIN_STDIN_READER, "reader")
-    ledger.arm_aut_thread(_Thread(False), None)
-    ledger.arm_dm_thread("dm", [])
+    ledger.arm(td.JOIN_AUT_THREAD, _Thread(), sim_abort._RUN_WAIT)
+    ledger.arm(td.JOIN_DM_THREAD, "dm", [], sim_abort._RUN_WAIT)
     ledger.arm(td.TEAR_DOWN_SUB_SIMULATION, "spawn")
     ledger.arm(td.STOP_LLM_WORKER, "worker")
     ledger.arm(td.SHUT_DOWN_ORCH_INSTANCE, "orch")
@@ -327,29 +369,32 @@ def _arm_everything(ledger: sim_abort.SetupAbort) -> None:
     ledger.arm(td.RELEASE_START_PROVENANCE, "start")
 
 
-def test_a_second_interrupt_in_the_aut_join_cuts_the_waits_skips_the_aut_live_steps_and_keeps_the_releases(
+def test_a_second_interrupt_in_the_aut_join_cuts_the_waits_defers_the_aut_live_steps_and_keeps_the_releases(
     steps: list, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The interrupted join leaves the AUT running (a real writer here): the waits after it are cut, the AUT-live steps
+    are deferred to its exit (#1866 PR 3), and the releases that do not wait still run."""
     _interrupting(monkeypatch, steps, td.JOIN_AUT_THREAD)
     ledger = sim_abort.SetupAbort()
     _arm_everything(ledger)
-    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_abort"):
-        ledger.abort(KeyboardInterrupt())
-    assert _performed(steps) == [
-        td.STOP_SPINNER,
-        td.JOIN_STDIN_READER,
-        td.JOIN_AUT_THREAD,  # interrupted inside: every wait after it is cut
-        td.RESTORE_ADOPTED_LEASE,
-        td.UNSUBSCRIBE_DN_PAIN_BRIDGE,
-        td.CLEANUP_SANDBOX,
-        td.END_IMAGINATION_SESSION,
-        td.RESET_LLM_CANCELLATION,
-        td.STOP_SIM_LOGGING,
-        td.RELEASE_START_PROVENANCE,
-    ]
-    by_step = {s: k for s, _, k in steps}
-    for step in (td.RESTORE_ADOPTED_LEASE, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, td.END_IMAGINATION_SESSION):
-        assert by_step[step]["aut_running"] is True, f"{step}: a cut join counts as an AUT still running (D1-E3)"
+    gate = threading.Event()
+    ledger.writers.start_writer(ledger.writers.writer_thread("sim.aut", gate.wait))
+    try:
+        with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_abort"):
+            ledger.abort(KeyboardInterrupt())
+        assert _performed(steps) == [
+            td.STOP_SPINNER,
+            td.JOIN_STDIN_READER,
+            td.JOIN_AUT_THREAD,  # interrupted inside: every wait after it is cut
+            td.CLEANUP_SANDBOX,
+            td.RESET_LLM_CANCELLATION,
+            td.STOP_SIM_LOGGING,
+            td.RELEASE_START_PROVENANCE,
+        ]
+    finally:
+        gate.set()
+    _wait_settled(ledger)
+    assert _performed(steps)[-3:] == _AUT_LIVE, "the deferred walk runs at the AUT's exit, in its order"
     assert "an interrupt arrived during join_aut_thread" in caplog.text
     summary = next(r for r in caplog.records if "Simulation setup aborted" in r.getMessage()).getMessage()
     assert "waits cut by an interrupt: join_dm_thread, tear_down_sub_simulation" in summary
@@ -376,7 +421,7 @@ def test_a_second_interrupt_between_the_waits_cuts_only_the_later_waits(
     for cut in (td.STOP_LLM_WORKER, td.SHUT_DOWN_ORCH_INSTANCE, td.SHUT_DOWN_AUT_INSTANCE, td.STOP_PLAN_THREADS):
         assert cut not in performed, cut
     assert performed[-3:] == [td.RESET_LLM_CANCELLATION, td.STOP_SIM_LOGGING, td.RELEASE_START_PROVENANCE]
-    assert all(k["aut_running"] is False for _, _, k in steps)
+    assert [s for s in performed if s in _AUT_LIVE] == _AUT_LIVE, "no writer is alive: they run in their slot"
 
 
 def test_an_interrupt_in_the_stop_stage_cuts_every_wait(steps: list, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -433,10 +478,17 @@ def _refusals() -> list[BaseException]:
     """One instance of every class in ``setup_refusals()``, each built explicitly (a class whose constructor changes
     fails here, never drops out of the test)."""
     from maxim._offline import OfflineRefusal
-    from maxim.exceptions import LeaderRefusal, LLMRoutingConfigInvalid, StopStillPending, UserProfilesInvalid
+    from maxim.exceptions import (
+        AdventureStillEnding,
+        LeaderRefusal,
+        LLMRoutingConfigInvalid,
+        StopStillPending,
+        UserProfilesInvalid,
+    )
     from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 
     found: list[BaseException] = [
+        AdventureStillEnding("console_agent"),  # #1866 PR 3
         LeaderRefusal("refused"),
         OfflineRefusal("refused"),
         UserProfilesInvalid("invalid"),
@@ -550,9 +602,15 @@ def test_arm_checks_the_step_functions_arity() -> None:
     with pytest.raises(td.TeardownArmError, match="restore_adopted_lease"):
         ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry")
     with pytest.raises(td.TeardownArmError):
-        ledger.arm(td.JOIN_AUT_THREAD, threading.Thread(target=lambda: None), None)  # not through arm_aut_thread
-    ledger.arm_aut_thread(threading.Thread(target=lambda: None), None)
-    ledger.arm_dm_thread(threading.Thread(target=lambda: None), [])
+        ledger.arm(td.JOIN_AUT_THREAD, threading.Thread(target=lambda: None), None)  # not through start_aut_thread
+    with pytest.raises(td.TeardownArmError, match="not built by this run's RunWriters"):
+        ledger.start_dm_thread(threading.Thread(target=lambda: None), [])  # a writer starts only through writer_thread
+    aut = ledger.start_aut_thread(lambda: None, None)
+    dm = ledger.writers.writer_thread("sim.dm", lambda: None)
+    ledger.start_dm_thread(dm, [])
+    aut.join(5.0)
+    dm.join(5.0)
+    assert not ledger.writers.any_alive()
 
 
 def test_the_real_aut_join_records_an_interrupt_and_the_ledger_cuts_the_waits_after_it(
@@ -560,7 +618,8 @@ def test_the_real_aut_join_records_an_interrupt_and_the_ledger_cuts_the_waits_af
 ) -> None:
     """The REAL ``join_aut_thread`` over a thread whose ``join`` raises KeyboardInterrupt (#1866 PR 1a: a join slice
     never propagates it). The ledger reads ``_RunWait.interrupted`` after the join: the waits after it are cut, the
-    AUT-live steps skip themselves, the releases still run, and nothing escapes ``abort()``."""
+    releases still run, and nothing escapes ``abort()``. The stand-in reports no live writer, so the lease restore runs
+    in its slot (#1866 PR 3: the walker routes by the run's writers, not by how a join ended)."""
     import maxim.simulation.sim_logger as sim_logger
 
     monkeypatch.setattr(sim_logger, "display_status", lambda *a, **k: None)
@@ -584,7 +643,7 @@ def test_the_real_aut_join_records_an_interrupt_and_the_ledger_cuts_the_waits_af
         monkeypatch.setitem(td.STEP_FUNCTIONS, step, lambda *a, _s=step, **k: calls.append((_s, k)))
     ledger = sim_abort.SetupAbort()
     thread = InterruptingThread()
-    ledger.arm_aut_thread(thread, None)
+    ledger.arm(td.JOIN_AUT_THREAD, thread, sim_abort._RUN_WAIT)
     ledger.arm(td.STOP_LLM_WORKER, "worker")
     ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry", "id")
     ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
@@ -594,19 +653,19 @@ def test_the_real_aut_join_records_an_interrupt_and_the_ledger_cuts_the_waits_af
     assert thread.joins >= 2, "the real join goes on after the interrupt, within its bound"
     performed = [s for s, _ in calls]
     assert performed == [td.RESTORE_ADOPTED_LEASE, td.CLEANUP_SANDBOX, td.RELEASE_START_PROVENANCE]
-    assert dict(calls)[td.RESTORE_ADOPTED_LEASE]["aut_running"] is True
+    assert dict(calls)[td.RESTORE_ADOPTED_LEASE] == {"bound": None}
     assert "Interrupted while joining the run's threads" in caplog.text
     summary = next(r.getMessage() for r in caplog.records if "Simulation setup aborted" in r.getMessage())
     assert "waits cut by an interrupt: stop_llm_worker" in summary and "interrupted during: join_aut_thread" in summary
 
 
-def test_a_ceiling_hit_skips_the_aut_live_steps_but_runs_every_other_wait(
+def test_a_ceiling_hit_defers_the_aut_live_steps_but_runs_every_other_wait(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Delta round 1 (executor): an unattended-ceiling hit is not an interrupt. The tail's ``_wait_for_run`` runs the
     remaining waits under ``wait.current()``; so does the ledger: the worker and plan-writer stops still run (their
-    threads would leak in the unattended process), the AUT-live steps skip themselves, and the walk is not marked
-    interrupted. (From the executor's delta-1 probe.)"""
+    threads would leak in the unattended process), the AUT-live steps are deferred to the still-running AUT's exit
+    (#1866 PR 3), and the walk is not marked interrupted. (From the executor's delta-1 probe.)"""
     seen: list[tuple[str, dict]] = []
     for name in list(td.STEP_FUNCTIONS):
 
@@ -621,19 +680,21 @@ def test_a_ceiling_hit_skips_the_aut_live_steps_but_runs_every_other_wait(
     monkeypatch.setattr(
         sim_abort.SetupAbort, "_summary", staticmethod(lambda o, w: (walks.append(w), orig_summary(o, w)))
     )
-    t = threading.Thread(target=lambda: None)
-    t.start()
-    t.join()
     ledger = sim_abort.SetupAbort()
+    gate = threading.Event()  # the AUT the ceiling left running: a real writer
+    ledger.writers.start_writer(ledger.writers.writer_thread("sim.aut", gate.wait))
     ledger.arm(td.STOP_LLM_WORKER, object())
-    ledger.arm_aut_thread(t, None)
+    ledger.arm(td.JOIN_AUT_THREAD, _Thread(), sim_abort._RUN_WAIT)
     ledger.arm(td.STOP_PLAN_THREADS, object())
     ledger.arm(td.RESTORE_ADOPTED_LEASE, "adopted", "registry", "id")
     with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
         ledger.abort(RuntimeError("x"))
     performed = [n for n, _ in seen]
     assert td.STOP_LLM_WORKER in performed and td.STOP_PLAN_THREADS in performed
-    assert dict(seen)[td.RESTORE_ADOPTED_LEASE]["aut_running"] is True
+    assert td.RESTORE_ADOPTED_LEASE not in performed and walks[0].deferred == [td.RESTORE_ADOPTED_LEASE]
+    gate.set()
+    assert ledger.writers.wait_settled(5.0)
+    assert [n for n, _ in seen][-1] == td.RESTORE_ADOPTED_LEASE
     assert walks[0].interrupted is False and walks[0].cut == [] and walks[0].ceiling_at == [td.JOIN_AUT_THREAD]
     assert "the unattended join ceiling hit at: join_aut_thread" in caplog.text
 
@@ -709,7 +770,7 @@ def test_after_handoff_a_raise_or_a_return_releases_nothing(steps: list) -> None
     def run(fail: bool) -> str:
         ledger = sim_abort.current_setup_abort()
         ledger.arm(td.CLEANUP_SANDBOX, "sandbox")
-        ledger.handoff()
+        ledger.handoff(SimpleNamespace())
         if fail:
             raise RuntimeError("the tail raised")
         return "result"
@@ -742,7 +803,7 @@ def test_the_decorator_keeps_the_signature_and_each_call_gets_its_own_ledger() -
         """A run."""
         ledger = sim_abort.current_setup_abort()
         ledgers.append(ledger)
-        ledger.handoff()
+        ledger.handoff(SimpleNamespace())
         if depth == 0:
             run(goal, depth=1)  # the /new re-entry: the inner run opens its own ledger
         assert sim_abort.current_setup_abort() is ledger
@@ -821,21 +882,21 @@ def test_the_abort_only_step_functions_release_what_they_name(monkeypatch: pytes
     from maxim.simulation import report
 
     spinner = MagicMock()
-    td.stop_spinner(spinner, bound=None, aut_running=False)
+    td.stop_spinner(spinner, bound=None)
     spinner.stop.assert_called_once_with()
 
     instance = MagicMock()
-    td.shut_down_aut_instance(instance, bound=None, aut_running=False)
+    td.shut_down_aut_instance(instance, bound=None)
     kwargs = instance.shutdown.call_args.kwargs
     assert kwargs["consolidation"] == "lightweight" and kwargs["deadline"] is None
     assert kwargs["loop_wait"].remaining() == 0.0, "unbounded: nothing waits for a loop that took the session"
     bound = Deadline.after(3.0)
-    td.shut_down_aut_instance(instance, bound=bound, aut_running=False)
+    td.shut_down_aut_instance(instance, bound=bound)
     assert instance.shutdown.call_args.kwargs == {"consolidation": "lightweight", "deadline": bound, "loop_wait": bound}
 
     released: list[Any] = []
     monkeypatch.setattr(report, "release_start_provenance", released.append)
-    td.release_start_provenance({"token": 1}, bound=None, aut_running=False)
+    td.release_start_provenance({"token": 1}, bound=None)
     assert released == [{"token": 1}]
 
 
@@ -879,7 +940,9 @@ def _is_ledger_call(node: ast.AST, method: str) -> bool:
 
 
 # The ledger's named arms, each a fixed step (the join shapes live in sim_abort.py, one place for #1866's rebase).
-_NAMED_ARMS = {"arm_aut_thread": td.JOIN_AUT_THREAD, "arm_dm_thread": td.JOIN_DM_THREAD}
+# The two writer threads start AND arm through one ledger call each (#1866 PR 3: a writer starts only through the run's
+# RunWriters, so its exit runs the deferred walk).
+_NAMED_ARMS = {"start_aut_thread": td.JOIN_AUT_THREAD, "start_dm_thread": td.JOIN_DM_THREAD}
 
 
 def _arm_of(node: Any) -> tuple[str, list[str]] | None:
@@ -1020,12 +1083,19 @@ def test_every_start_is_armed() -> None:
     assert {
         "aut_llm_worker",
         "orch_llm_worker",
-        "aut_thread",
         "stdin_thread",
-        "_dm_thread",
         "stall_thread",
         "bridge._spinner",
     } <= seen_starts, sorted(seen_starts)
+    # The registry writers never start bare: each through its ledger call, exactly once across the run's parts.
+    assert not {"aut_thread", "_dm_thread"} & seen_starts, sorted(seen_starts)
+    writer_starts = sorted(
+        n.func.attr  # type: ignore[attr-defined]
+        for _, fn in _every_part()
+        for n in ast.walk(fn)
+        if _is_ledger_call(n, "start_aut_thread") or _is_ledger_call(n, "start_dm_thread")
+    )
+    assert writer_starts == ["start_aut_thread", "start_dm_thread"]
 
 
 def test_every_step_is_armed_and_each_resource_under_its_own_key() -> None:
