@@ -39,7 +39,7 @@ from maxim.exceptions import (
     MaximConnectionError,
 )
 
-from maxim.hardware.devices_types import DevicePin
+from maxim.hardware.devices_types import DevicePin, sanitise_reported
 
 if TYPE_CHECKING:
     from maxim.hardware.config import RobotConfig
@@ -269,11 +269,8 @@ def read_daemon_status(address: str, port: int, *, deadline_s: float) -> dict[st
 
 
 def _bounded(value: Any) -> str | None:
-    """A daemon-reported string, made safe to store and log: printable only, at most ``_MAX_FIELD_LEN`` chars."""
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        return None
-    text = "".join(ch if ch.isprintable() else "?" for ch in str(value))[:_MAX_FIELD_LEN]
-    return text or None
+    """A daemon-reported string, made safe to store and log: :func:`~maxim.hardware.devices_types.sanitise_reported`."""
+    return sanitise_reported(value, limit=_MAX_FIELD_LEN)
 
 
 def _flag(value: Any) -> bool | None:

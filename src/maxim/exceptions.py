@@ -694,6 +694,14 @@ class ConfigurationError(MaximError):
     pass
 
 
+class BuiltinControllerTypeTaken(ConfigurationError):
+    """A non-built-in class was registered under a built-in controller type name (D18, #1806).
+
+    Built-in types (``reachy_mini``, ``simulated``) always win, so a plugin or embedder can never replace the Reachy
+    controller and its motion-safety clamps. Register the class under its own ``robot_type``.
+    """
+
+
 class ConfigDirUnreadable(ConfigurationError):
     """The operator config directory (``~/.config/maxim``) cannot be read, so no command can know its config.
 
@@ -1038,6 +1046,7 @@ __all__ = [
     "ConstraintViolation",
     "NoValidPlanError",
     # Configuration
+    "BuiltinControllerTypeTaken",
     "ConfigurationError",
     "ConfigDirUnreadable",
     "UserProfilesInvalid",
