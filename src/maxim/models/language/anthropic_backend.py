@@ -135,6 +135,8 @@ class _AnthropicBackend:
         # one address-checked transport per backend for a configured base_url (#1913), kept across auth-reset
         # rebuilds of the SDK client and closed at unload
         self._http_client: Any | None = None
+        self._http_client_policy: tuple[str, str] | None = None  # (endpoint, address policy) it was built for
+        self._retired_http_clients: list[Any] = []
         self.requires_prompt_formatting = False
         self.supports_model_override = True
         self.supports_tool_use = True
@@ -273,20 +275,27 @@ class _AnthropicBackend:
         if endpoint is None:
             warn("Provider %s: no client is built: %s", self._provider_key, why)
             return None
-        kwargs: dict[str, Any] = {"base_url": endpoint}
         if not configured:
             warn_if_env_base_url_ignored(ANTHROPIC_BASE_URL_ENV, ANTHROPIC_DEFAULT_BASE_URL)
-            return kwargs
-        if self._http_client is None:
-            from maxim.utils import http as _http
-            from maxim.utils.net import base_url_address_policy
+        from maxim.utils.net import base_url_address_policy
 
+        policy = base_url_address_policy(endpoint, allow_local) if configured else "any"
+        if self._http_client is None or self._http_client_policy != (endpoint, policy):
+            from maxim.utils import http as _http
+
+            if self._http_client is not None:
+                # the endpoint or its policy moved: never reuse the old transport. Retire it as the OpenAI backend
+                # does: keep ONE (it may serve an in-flight call), close any older one, close the rest at unload
+                while self._retired_http_clients:
+                    self._retired_http_clients.pop().close()
+                self._retired_http_clients.append(self._http_client)
+            # ours, never the SDK's own (#1902): a configured endpoint's is address-checked (#921), the default's reads
+            # the env as the SDK would; both carry the deadline backend, so an abandoned call drops its read
             self._http_client = _http.address_checked_client(
-                base_url_address_policy(endpoint, allow_local), timeout=self._get_timeout(), base_url=endpoint
+                policy, timeout=self._get_timeout(), base_url=endpoint if configured else None
             )
-        if self._http_client is not None:
-            kwargs["http_client"] = self._http_client
-        return kwargs
+            self._http_client_policy = (endpoint, policy)
+        return {"base_url": endpoint, "http_client": self._http_client}
 
     def warmup(self) -> bool:
         """Validate API key presence (no billable call)."""
@@ -294,9 +303,12 @@ class _AnthropicBackend:
 
     def unload(self) -> None:
         self._client = None
-        if self._http_client is not None:  # ours to close: the SDK does not own a client it was handed
-            self._http_client.close()
-            self._http_client = None
+        for client in (self._http_client, *self._retired_http_clients):  # ours: the SDK does not own one it was handed
+            if client is not None:
+                client.close()
+        self._http_client = None
+        self._http_client_policy = None
+        self._retired_http_clients = []
 
     def _build_system_blocks(self, system: str) -> list[dict[str, Any]]:
         """Build system parameter with optional cache_control markers."""
