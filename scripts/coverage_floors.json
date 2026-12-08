@@ -96,8 +96,8 @@
       "missing": 377
     },
     "maxim/interactive": {
-      "percent": 39.7,
-      "missing": 446
+      "percent": 44.3,
+      "missing": 412
     },
     "maxim/math": {
       "percent": 45.1,
@@ -197,9 +197,17 @@
       "percent": 100.0,
       "missing": 0
     },
+    "src/maxim/simulation/operator_input.py": {
+      "percent": 98.5,
+      "missing": 2
+    },
+    "src/maxim/simulation/sim_abort.py": {
+      "percent": 98.6,
+      "missing": 2
+    },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 82.4,
-      "missing": 193
+      "percent": 85.8,
+      "missing": 142
     },
     "src/maxim/simulation/sim_teardown.py": {
       "percent": 93.5,

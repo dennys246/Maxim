@@ -311,6 +311,13 @@ def _signal_shutdown(tail: SimTail) -> None:
 
     # ── Shutdown everything (safe even after KeyboardInterrupt) ────────
     display_status("Shutting down agent loops...")
+    signal_run_stop(stop_event, bridge, orchestrator_source)
+
+
+def signal_run_stop(stop_event: Any, bridge: Any, orchestrator_source: Any) -> None:
+    """Stop the run's LLM calls and loops: the process-wide LLM cancellation, the run's ``stop_event``, the bridge and
+    the narrator's percept source. Never waits. The tail's :func:`_signal_shutdown` calls it, and so does the
+    setup-abort ledger's stop stage (``sim_abort.py``, #1839 PR B), for a run that raises before its tail."""
     # Signal the process-wide LLM cancellation primitive FIRST so any
     # in-flight retry loops in anthropic/openai backends abandon pending
     # retries immediately. Without this, a user Ctrl+C during a rate-limit
@@ -335,7 +342,8 @@ def _signal_shutdown(tail: SimTail) -> None:
 # ``release_run_resources`` walks the rest, both through :func:`walk_steps`; the setup-abort ledger (PR B) walks the
 # same table over the resources it armed, through the same function. Every step is ONE function with ONE shape,
 # ``fn(*resource, bound=, aut_running=)`` (STEP_FUNCTIONS), so a walker only supplies each step's resources. A step
-# added here is added to STEP_FUNCTIONS and _TAIL_RESOURCES too (test_sim_teardown_steps.py asserts all three).
+# added here is added to STEP_FUNCTIONS and _TAIL_RESOURCES too (test_sim_teardown_steps.py asserts all three); an
+# abort-only step is added to STEP_FUNCTIONS and ``sim_abort.ABORT_ONLY_STEPS`` (test_sim_abort.py).
 JOIN_STDIN_READER = "join_stdin_reader"
 TEAR_DOWN_SUB_SIMULATION = "tear_down_sub_simulation"
 JOIN_AUT_THREAD = "join_aut_thread"
@@ -349,6 +357,12 @@ CLEANUP_SANDBOX = "cleanup_sandbox"
 END_IMAGINATION_SESSION = "end_imagination_session"
 STOP_SIM_LOGGING = "stop_sim_logging"
 RESET_LLM_CANCELLATION = "reset_llm_cancellation"
+# The abort-only steps (#1839 PR B): a run that raises before its tail releases these too, and the normal path releases
+# them elsewhere (``sim_abort.ABORT_ONLY_STEPS`` names where, and places each in the abort's order). Not in
+# TEARDOWN_STEPS or _TAIL_RESOURCES: ``end_run`` never walks them.
+STOP_SPINNER = "stop_spinner"
+SHUT_DOWN_AUT_INSTANCE = "shut_down_aut_instance"
+RELEASE_START_PROVENANCE = "release_start_provenance"
 
 TEARDOWN_STEPS: tuple[str, ...] = (
     JOIN_STDIN_READER,
@@ -368,6 +382,12 @@ TEARDOWN_STEPS: tuple[str, ...] = (
 # The waits (bounded under a stop), then the releases (the AUT-live ones skipped while the AUT may still run).
 _WAIT_STEPS = TEARDOWN_STEPS[: TEARDOWN_STEPS.index(STOP_PLAN_THREADS) + 1]
 _RELEASE_STEPS = TEARDOWN_STEPS[len(_WAIT_STEPS) :]
+# The release steps that act on the AUT's live state, in table order: while a registry writer may still run, each
+# skips itself and logs it (``aut_running``). The setup-abort ledger (#1839 PR B) routes by it; #1866 PR 3's deferred
+# walk replaces that routing (docs/plans/lease_restore_live_aut_approach.md, ``AUT_LIVE_STEPS``).
+AUT_LIVE_STEPS: tuple[str, ...] = tuple(
+    s for s in TEARDOWN_STEPS if s in {RESTORE_ADOPTED_LEASE, UNSUBSCRIBE_DN_PAIN_BRIDGE, END_IMAGINATION_SESSION}
+)
 
 
 def join_stdin_reader(stdin_thread: Any, *, bound: Deadline | None, aut_running: bool) -> None:
@@ -543,6 +563,15 @@ class _RunWait:
         )
 
 
+def run_wait_for_abort(*, adopted: bool) -> _RunWait:
+    """The ONE :class:`_RunWait` a walker with no SimTail builds for its walk (the setup-abort ledger, #1839 PR B;
+    #1866 PR 3's deferred walk): no starting bound (each wait step reads ``current()``, which takes the share of a
+    pending stop) and no run events (an interrupt in a join slice is recorded on it, never propagated, and the walker
+    reads ``interrupted``/``ceiling_hit`` afterwards). ``adopted``: the run adopted a persistent agent, for which the
+    unattended ceiling is not applied."""
+    return _RunWait(None, adopted=adopted)
+
+
 class TeardownArmError(TypeError):
     """A teardown step was armed wrong (a programming error, #1866 PR 1a): :func:`walk_steps` lets it escape instead
     of logging it as a release fault."""
@@ -649,8 +678,7 @@ def restore_adopted_lease(
     # idempotent safety-net restore in MaximHandle.play_campaign's finally.
     if _adopted is not None and aut_running:
         logger.warning(
-            "Stopped sim: the AUT loop on %r is still ending its session; its tool lease restore and DefaultNetwork "
-            "pain-bridge unsubscribe were skipped",
+            "Stopped sim: the AUT loop on %r is still ending its session; its tool lease restore was skipped",
             _aut_agent_id,
         )
     elif _adopted is not None:
@@ -669,10 +697,17 @@ def restore_adopted_lease(
 def unsubscribe_dn_pain_bridge(
     adopted: Any, aut_default_network: Any, aut_pain_bus: Any, *, bound: Deadline | None, aut_running: bool
 ) -> None:
-    """Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from an adopted agent's PERSISTENT pain bus. Skipped
-    while the AUT may still run; :func:`restore_adopted_lease`'s warning names this skip too."""
+    """Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from an adopted agent's PERSISTENT pain bus. Skipped,
+    and logged, while the AUT may still run (its own line: the setup-abort ledger can arm the lease without the DN)."""
     _adopted = adopted
-    if _adopted is None or aut_running:
+    if _adopted is None:
+        return
+    if aut_running:
+        if aut_default_network is not None:
+            logger.warning(
+                "Stopped sim: the AUT loop is still ending its session; its DefaultNetwork pain-bridge unsubscribe "
+                "was skipped"
+            )
         return
     # Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from the
     # PERSISTENT pain bus. In the throwaway path the bus dies with the
@@ -791,6 +826,30 @@ def reset_llm_cancellation(*, bound: Deadline | None, aut_running: bool) -> None
     logger.debug("LLM shutdown signal cleared at the sim's end")
 
 
+def stop_spinner(spinner: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Abort-only: stop the bridge's spinner thread, started at the narrator loop's head. On the normal path the main
+    ``try``'s ``finally`` stops it."""
+    spinner.stop()
+
+
+def shut_down_aut_instance(aut_instance: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Abort-only: shut the throwaway AUT instance down (its hub session, its concept extractor), lightweight. Armed
+    only for a throwaway AUT, never an adopted agent (its owner shuts it down). On the normal path the AUT loop's own
+    session end does this. After ``JOIN_AUT_THREAD``: the instance ends the session it still holds, or hands the
+    after-steps to the loop that took it over without waiting for it (a zero ``loop_wait`` when unbounded), or runs
+    them itself once that loop has ended (``AgentInstance._end_or_hand_over``)."""
+    aut_instance.shutdown(consolidation="lightweight", deadline=bound, loop_wait=bound or Deadline.after(0.0))
+
+
+def release_start_provenance(start_provenance: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+    """Abort-only: release the serving registration ``capture_start_provenance`` made, so a later sim is not stamped
+    ``concurrent_sims``. On the normal path the report stamp consumes it (``save_run_report`` -> ``run_provenance`` ->
+    ``serving_provenance._release_sim``)."""
+    from maxim.simulation import report
+
+    report.release_start_provenance(start_provenance)
+
+
 # Every step's function, by step: the one place a walker finds it. It binds the function objects at import, so a
 # test that replaces a step patches this dict (monkeypatch.setitem), not the module-level name.
 STEP_FUNCTIONS: dict[str, Callable[..., None]] = {
@@ -807,6 +866,9 @@ STEP_FUNCTIONS: dict[str, Callable[..., None]] = {
     END_IMAGINATION_SESSION: end_imagination_session,
     STOP_SIM_LOGGING: stop_sim_logging,
     RESET_LLM_CANCELLATION: reset_llm_cancellation,
+    STOP_SPINNER: stop_spinner,
+    SHUT_DOWN_AUT_INSTANCE: shut_down_aut_instance,
+    RELEASE_START_PROVENANCE: release_start_provenance,
 }
 
 # A step's status line, printed once before its resources (the order and text the run printed before the table).

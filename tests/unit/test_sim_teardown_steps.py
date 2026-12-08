@@ -34,7 +34,12 @@ def test_every_step_has_one_function_and_tail_resources_and_the_two_walks_split_
 
     import maxim.simulation.sim_teardown as teardown
 
-    assert set(teardown.STEP_FUNCTIONS) == set(teardown.TEARDOWN_STEPS) == set(teardown._TAIL_RESOURCES)
+    from maxim.simulation.sim_abort import ABORT_ONLY_STEPS
+
+    # The tail's steps, plus the abort-only steps only the setup-abort ledger walks (#1839 PR B, test_sim_abort.py).
+    abort_only = {step for step, _, _ in ABORT_ONLY_STEPS}
+    assert set(teardown.STEP_FUNCTIONS) == set(teardown.TEARDOWN_STEPS) | abort_only
+    assert set(teardown.TEARDOWN_STEPS) == set(teardown._TAIL_RESOURCES)
     assert len(set(teardown.TEARDOWN_STEPS)) == len(teardown.TEARDOWN_STEPS), "a step is listed twice"
     assert teardown._WAIT_STEPS + teardown._RELEASE_STEPS == teardown.TEARDOWN_STEPS
     assert teardown._WAIT_STEPS[0] == teardown.JOIN_STDIN_READER, "the stdin reader is joined first (#1541)"
@@ -441,7 +446,7 @@ def test_the_help_text_names_focus_where_shift_arrows_fail(
     """``_emit_help`` (the /help text, moved verbatim out of ``start_simulation_mode`` for rule T)."""
     import sys
 
-    from maxim.simulation.orchestrator import _emit_help
+    from maxim.simulation.operator_input import _emit_help
 
     monkeypatch.setattr(sys, "platform", platform)
     if term is None:
