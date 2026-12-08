@@ -914,3 +914,138 @@ def test_a_malformed_marker_owes_every_store(tmp_path: Path, owed: str) -> None:
     """Delta round 5: a string, an unknown store name or a null fails closed (every store owed), never open."""
     (tmp_path / td.AUT_STATE_OWED_FILE).write_text('{"_format_version": "1.0", "owed": ' + owed + "}")
     assert td.read_aut_state_owed(tmp_path) == frozenset(td.AUT_STATE_STORES)
+
+
+# ── the remaining branches of RunWriters, the outcome read and the owed marker ─────────────────────────────────────
+
+
+def test_an_empty_defer_stores_nothing() -> None:
+    """``defer`` with no items stores no walk: nothing is owed and the gate stays open."""
+    writers = td.RunWriters()
+    gate, aut = _gated_writer(writers)
+    try:
+        assert writers.defer([]) is False
+        assert not writers.pending()
+    finally:
+        gate.set()
+        aut.join(5.0)
+
+
+def test_an_interrupt_before_the_lease_restore_records_the_dropped_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Ctrl+C in an earlier step of the drain drops the lease restore queued behind it: the drop is recorded as a
+    failed restore, so the gate stays shut and names it, never reads as nothing owed."""
+    ran: list[str] = []
+
+    def ctrl_c(*a: Any, **k: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(td.STEP_FUNCTIONS, td.UNSUBSCRIBE_DN_PAIN_BRIDGE, ctrl_c)
+    monkeypatch.setitem(td.STEP_FUNCTIONS, td.RESTORE_ADOPTED_LEASE, lambda *a, **k: ran.append("lease"))
+    writers = td.RunWriters()
+    with pytest.raises(KeyboardInterrupt):
+        writers.defer([(td.UNSUBSCRIBE_DN_PAIN_BRIDGE, ()), (td.RESTORE_ADOPTED_LEASE, ())])
+    assert ran == [], "the lease restore never ran"
+    assert writers.failed() == td.RESTORE_ADOPTED_LEASE
+    assert not writers.pending() and writers.wait_settled(0.1)
+
+
+def test_a_failing_after_walk_callback_is_logged_and_never_raises(caplog: pytest.LogCaptureFixture) -> None:
+    """A callback after the walk (the late session snapshot) that raises is logged at its site; the caller's thread
+    (or the AUT thread's exit) does not raise out of it."""
+
+    def boom() -> None:
+        raise RuntimeError("snapshot broke")
+
+    writers = td.RunWriters()
+    with caplog.at_level(logging.DEBUG):
+        assert writers.after_walk(boom) is False  # nothing alive: runs now, on the caller
+    assert "RunWriters.after_walk" in caplog.text
+
+
+def test_a_wrong_arm_inside_a_step_is_raised_not_recorded_as_a_failed_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``TeardownArmError`` from a step is a programming error: it propagates as itself, and is not recorded as a
+    failed lease restore (that would shut the agent's gate with a false reason)."""
+
+    def wrong_arm(*a: Any, **k: Any) -> None:
+        raise td.TeardownArmError("armed wrong")
+
+    monkeypatch.setitem(td.STEP_FUNCTIONS, td.RESTORE_ADOPTED_LEASE, wrong_arm)
+    writers = td.RunWriters()
+    with pytest.raises(td.TeardownArmError, match="armed wrong"):
+        td.walk_steps((td.RESTORE_ADOPTED_LEASE,), lambda _s: [(None, None, None)], bound=None, writers=writers)
+    assert writers.failed() is None
+
+
+def test_the_outcome_reads_failed_when_the_claimed_restore_failed() -> None:
+    """H's outcome for a run that claimed its lease restore and failed it is ``"failed"`` (the gate is shut), not
+    ``"owed"`` or ``"done"``."""
+    registry = _Registry()
+    writers = td.RunWriters()
+    td.register_run_writers(registry, writers)
+    assert writers.claim(td.RESTORE_ADOPTED_LEASE)
+    writers.record_failure(td.RESTORE_ADOPTED_LEASE)
+    assert td.aut_live_outcome(registry, None) == "failed"
+
+
+def test_h_logs_an_error_for_a_failed_restore(caplog: pytest.LogCaptureFixture) -> None:
+    """H reports a failed lease restore as an ERROR naming the refusal; it restores nothing itself."""
+    from maxim.console.handle import _report_aut_live
+
+    registry = _Registry()
+    writers = td.RunWriters()
+    td.register_run_writers(registry, writers)
+    writers.claim(td.RESTORE_ADOPTED_LEASE)
+    writers.record_failure(td.RESTORE_ADOPTED_LEASE)
+    with caplog.at_level(logging.INFO, logger="maxim.console.handle"):
+        _report_aut_live(MagicMock(tool_registry=registry, agent_id="console_agent"), None)
+    [rec] = [r for r in caplog.records if "failed its tool-lease restore" in r.getMessage()]
+    assert rec.levelno == logging.ERROR
+    assert td.aut_live_failed(registry) == td.RESTORE_ADOPTED_LEASE
+
+
+def test_a_tail_without_writers_reads_liveness_from_its_threads() -> None:
+    """A tail with no ``RunWriters`` (a path that never armed one) falls back to its AUT/DM threads' liveness."""
+    gate = threading.Event()
+    aut = threading.Thread(target=gate.wait, daemon=True)
+    aut.start()
+    try:
+        assert td._writers_alive(SimpleNamespace(writers=None, aut_thread=aut, dm_thread=None))
+    finally:
+        gate.set()
+        aut.join(5.0)
+    assert not td._writers_alive(SimpleNamespace(writers=None, aut_thread=aut, dm_thread=None))
+
+
+def test_a_snapshot_beside_a_live_thread_without_writers_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no ``RunWriters`` to defer to, a snapshot beside a live AUT thread is skipped with a WARNING (it would read
+    the stores mid-write), returns False and leaves no owed marker."""
+    import maxim.simulation.report as report_mod
+
+    saved: list[str] = []
+    monkeypatch.setattr(report_mod, "save_aut_state", lambda **k: saved.append("snapshot") or ())
+    gate = threading.Event()
+    aut = threading.Thread(target=gate.wait, daemon=True)
+    aut.start()
+    fields: dict[str, Any] = {name: None for name in td.SimTail.__dataclass_fields__}
+    fields.update(dm_error=[], writers=None, aut_thread=aut)
+    try:
+        with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
+            assert td.save_session_aut_state(td.SimTail(**fields), "s1", str(tmp_path)) is False
+    finally:
+        gate.set()
+        aut.join(5.0)
+    assert saved == []
+    assert "AUT state snapshot skipped" in caplog.text
+    assert not (tmp_path / "s1" / td.AUT_STATE_OWED_FILE).exists()
+
+
+def test_an_unwritable_owed_marker_is_a_warning_not_a_raise(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The marker's directory cannot be made (a file sits where it goes): the writer WARNs and returns, so the late
+    save or the deferral that called it carries on."""
+    blocker = tmp_path / "session"
+    blocker.write_text("not a directory")
+    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
+        td._write_aut_state_owed(blocker / td.AUT_STATE_OWED_FILE, td.AUT_STATE_STORES)
+    assert "Could not write the owed-snapshot marker" in caplog.text

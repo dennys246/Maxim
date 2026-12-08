@@ -508,3 +508,21 @@ def test_a_callback_removed_during_a_dispatch_never_skips_another() -> None:
     detector.add_pain_callback(lambda _s: seen.append("second"))
     detector._emit_pain(PainSignal(pain_type=list(PainType)[0], intensity=0.5, timestamp=0.0))
     assert seen == ["first", "second"], "a removal during the dispatch skipped the next callback"
+
+
+def test_start_is_idempotent_while_running_and_refused_when_disabled() -> None:
+    """``start()`` on a running network returns True and starts nothing new; on a network whose config disables it,
+    False, and it never runs (both under the lifecycle lock, beside the closed refusal)."""
+    from maxim.default_network import DefaultNetworkConfig
+    from maxim.default_network.network import DefaultNetwork
+
+    dn = _dn(_bus())
+    try:
+        assert dn.start() is True and dn.is_running
+        first = dn._thread
+        assert dn.start() is True and dn.is_running
+        assert dn._thread is first, "a second start() spawned a second loop thread"
+    finally:
+        dn.close()
+    off = DefaultNetwork(None, config=DefaultNetworkConfig(enabled=False), closed_by="session")
+    assert off.start() is False and not off.is_running
