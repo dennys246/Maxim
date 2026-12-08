@@ -847,6 +847,54 @@ def test_the_admin_swap_drains_on_the_proxy_count_and_clears_the_cache_even_on_f
     _reset_caches()
 
 
+@pytest.mark.parametrize(
+    "outcome, code, body",
+    [
+        ({"status": "swapped"}, 200, {"status": "swapped"}),
+        (ValueError("bad model"), 400, {"error": "bad model"}),
+        (FileNotFoundError("missing"), 404, {"error": "missing"}),
+        ("refused", 409, {"error": "no server of ours to swap"}),
+        (RuntimeError("boom"), 500, {"error": "LLM swap failed. Check server logs."}),
+        (KeyError("unmapped"), None, None),  # not mapped: nothing is sent, the error propagates, the cache is cleared
+    ],
+)
+def test_the_swap_clears_the_models_cache_before_its_response_is_sent(monkeypatch, outcome, code, body):
+    """The cache is already empty when the admin answer goes out, on every path: a client that reads /v1/models
+    right after the swap answer must never be served the old model's list (the clear used to run after the send)."""
+    from maxim.exceptions import LLMSwapRefused
+    from maxim.runtime import lane_backends
+    from maxim.runtime.leader_proxy import _ProxyHandler, _UpstreamModelsCache
+
+    if outcome == "refused":
+        outcome = LLMSwapRefused("no server of ours to swap")
+    cache = _UpstreamModelsCache()
+    cache.store(b'{"data": [{"id": "old-model"}]}', generation=cache.begin_read())
+    h = object.__new__(_ProxyHandler)
+    h.models_cache = cache
+    h.client_address = ("127.0.0.1", 1)
+    h.upstream_in_flight_counter = None
+    h._admin_refused = lambda action: False
+    h._read_body = lambda max_size=None: b'{"model": "new"}'
+    sent: list[tuple[int, dict, bytes | None]] = []
+    h._send_json = lambda status, payload, **kw: sent.append((status, payload, cache.get()))
+
+    def _swap(model, logger=None, *, in_flight=None):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(lane_backends, "swap_llm_server", _swap)
+    if code is None:
+        with pytest.raises(KeyError):
+            h._handle_admin_llm_swap()
+        assert sent == [] and cache.get() is None
+        return
+    h._handle_admin_llm_swap()
+    status, payload, cached = sent[0]
+    assert len(sent) == 1 and status == code and cached is None
+    assert payload["error"] == body["error"] if "error" in body else payload == body
+
+
 def test_lane_metrics_count_a_proxied_completion_while_it_runs(stack):
     from maxim.models.language.lane_metrics import get_metrics_registry
 
@@ -856,7 +904,9 @@ def test_lane_metrics_count_a_proxied_completion_while_it_runs(stack):
     assert m.current_in_flight == base_in_flight + 1
     stack.llama.release.set()
     t.join(5)
-    assert m.current_in_flight == base_in_flight
+    # The count drops in _proxy_request's finally, after the client has its reply (CI run 48108288921); end() records
+    # the completion before it releases the count, so once the count is back the completion is counted too.
+    assert _released(lambda: m.current_in_flight - base_in_flight) == 0
     assert m.jobs_completed == base_done + 1
 
 
