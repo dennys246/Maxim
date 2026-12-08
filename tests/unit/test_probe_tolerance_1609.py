@@ -904,7 +904,9 @@ def test_lane_metrics_count_a_proxied_completion_while_it_runs(stack):
     assert m.current_in_flight == base_in_flight + 1
     stack.llama.release.set()
     t.join(5)
-    assert m.current_in_flight == base_in_flight
+    # The count drops in _proxy_request's finally, after the client has its reply (CI run 48108288921); end() records
+    # the completion before it releases the count, so once the count is back the completion is counted too.
+    assert _released(lambda: m.current_in_flight - base_in_flight) == 0
     assert m.jobs_completed == base_done + 1
 
 
