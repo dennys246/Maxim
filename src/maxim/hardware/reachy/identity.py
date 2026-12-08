@@ -12,6 +12,8 @@ parts that need no controller state, so each is tested on its own and the contro
   tunnel looks the same), so the SDK's own ``get_hardware_id()``, run LOCALLY, must equal the pin.
 - :func:`session_outcome`: the SDK session's own daemon status, read into the probe's :class:`ProbeOutcome` shape so
   ``probe.identity_failure`` judges the session and REST by the one rule.
+- :func:`probe_candidates`: §4.2's candidate walk (``host:``/``hostname:``, then the identity's last verified address)
+  through the REST pre-filter. The controller's §4.3 step 1 and ``maxim.devices.resolve`` share it (#1806 PR 1d-ii).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import logging
 from typing import Any
 
 from maxim.exceptions import DeviceConfigRefused, DeviceConnectRefused, DeviceUnreachable
+from maxim.hardware import device_state
 from maxim.hardware.devices_types import DevicePin
 from maxim.hardware.reachy import probe as reachy_probe
 from maxim.utils import http as maxim_http
@@ -149,6 +152,129 @@ def pinned_refusal(
     return None
 
 
+def first_candidate(*, host: object, hostname: object, local_link: bool, robot_id: str) -> reachy_probe.DialTarget:
+    """A pinned entry's first §4.2 candidate: 127.0.0.1 over a local link (a tunnel or ``localhost_only``), else
+    ``host:``, else ``hostname:`` (``probe.dial_target``). Neither is :class:`DeviceConfigRefused`: the daemon name
+    never chooses where a pinned robot is looked for. The controller (after it starts any tunnel) and
+    ``maxim.devices.resolve`` share it (#1806 PR 1d-ii review A3)."""
+    if local_link:
+        return reachy_probe.DialTarget(LOOPBACK, False)
+    dial = reachy_probe.dial_target(host=host, hostname=hostname, daemon_name=None, pinned=True)
+    if dial is None:
+        raise DeviceConfigRefused(
+            f"pinned robot {robot_id!r} has no address: add host: <robot-ip> (or hostname:) to its robots.yaml entry. "
+            "A pinned entry is never looked for at a <name>.local derived from its daemon name."
+        )
+    return dial
+
+
+def unpinned_first_candidate(
+    *, host: object, hostname: object, daemon_name: object, local_link: bool
+) -> reachy_probe.DialTarget | None:
+    """An UNPINNED entry's one address: 127.0.0.1 over ``localhost_only``, else ``host:``, else ``hostname:``, else
+    ``<daemon name>.local`` (``probe.dial_target``), or ``None``. Shared by the controller's unpinned pre-check and
+    ``maxim.devices.resolve`` (#1806 PR 1d-ii delta review N-D1)."""
+    if local_link:
+        return reachy_probe.DialTarget(LOOPBACK, False)
+    return reachy_probe.dial_target(host=host, hostname=hostname, daemon_name=daemon_name, pinned=False)
+
+
+def onboard_media(pin: DevicePin, media_backend: str) -> tuple[bool, DeviceConfigRefused | None]:
+    """For a pinned ``localhost_only`` entry: ``(proven onboard, refusal)`` (§4.2 media allowlist, §4.3 step 1, G2).
+
+    Only the onboard proof (:func:`onboard_proven`) lets a LOCAL media backend read this host's camera; without it a
+    ``localhost_only`` entry is a tunnel and LOCAL is refused. A static check that dials nothing, shared by the
+    controller and ``maxim.devices.resolve`` (#1806 PR 1d-ii review W1)."""
+    from maxim.hardware.config import REACHY_LOCAL_MEDIA
+
+    proven = onboard_proven(pin)
+    if not proven and media_backend in REACHY_LOCAL_MEDIA:
+        return proven, DeviceConfigRefused(
+            f"media_backend {media_backend!r} reads THIS host's camera, and this host is not provably the robot "
+            f"pinned {pin} (its local hardware_id differs): a localhost_only entry without that proof is a tunnel. "
+            "Use media_backend: default or no_media"
+        )
+    return proven, None
+
+
+def pinned_probe(
+    pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, robot_id: str, timeout: float
+) -> reachy_probe.ProbeOutcome:
+    """§4.3 step 1: the REST pre-filter at ``dial``, before any ``ReachyMini(``. Raises; nothing is touched.
+
+    The probe resolves the target once to an IPv4 literal, and :func:`pinned_refusal` (transport, identity, dial
+    hygiene; the reading doctor shares) must return ``None``.
+    """
+    outcome = reachy_probe.probe_daemon(
+        dial.target, deadline_s=min(timeout, 5.0), explicit_host=dial.explicit_host and not local_link
+    )
+    refused = pinned_refusal(outcome, pin, local_link=local_link, robot_id=robot_id)
+    if refused is not None:
+        raise refused
+    return outcome
+
+
+def probe_candidates(
+    pin: DevicePin,
+    dial: reachy_probe.DialTarget,
+    *,
+    local_link: bool,
+    robot_id: str,
+    timeout: float,
+    first: reachy_probe.ProbeOutcome | None = None,
+    quiet: bool = False,
+) -> reachy_probe.ProbeOutcome:
+    """§4.2's candidates in order: ``host:``/``hostname:``, then the identity's last verified address.
+
+    The second candidate (``device_state.json``) is tried only when the first is UNREACHABLE; an identity,
+    sim-flag or config refusal at the first is final (D6), so a robot that answers as someone else is never
+    routed around. A tunnel or ``localhost_only`` link has no second candidate. A cached address passes the
+    same REST pre-filter, and later the same session re-check, as any other. When both fail, the error names
+    each candidate and why it failed. Reads the cache, never writes it: only a session-verified connect records.
+    ``first`` is a probe of ``dial`` the caller already took (doctor), judged instead of probing it again;
+    ``quiet`` logs the fallback at DEBUG (doctor reports it in its row instead).
+    """
+    try:
+        if first is None:
+            return pinned_probe(pin, dial, local_link=local_link, robot_id=robot_id, timeout=timeout)
+        refused = pinned_refusal(first, pin, local_link=local_link, robot_id=robot_id)
+        if refused is not None:
+            raise refused
+        return first
+    except DeviceUnreachable as first_error:
+        cached = None if local_link else device_state.last_good_address(pin)
+        if cached is None or cached == dial.target:
+            raise
+        logger.log(
+            logging.DEBUG if quiet else logging.WARNING,
+            "Pinned robot %s unreachable at %s (%s); trying its last verified address %s",
+            robot_id,
+            dial.target,
+            first_error,
+            cached,
+        )
+        try:
+            return pinned_probe(
+                pin, reachy_probe.DialTarget(cached, False), local_link=False, robot_id=robot_id, timeout=timeout
+            )
+        except DeviceUnreachable as second:
+            raise DeviceUnreachable(
+                f"pinned robot {robot_id!r}: {dial.target}: {first_error}; last verified address {cached}: {second}"
+            ) from second
+        except DeviceConnectRefused:
+            # An identity, sim-flag or config refusal at the cached address stays typed: §4.5 never retries an
+            # identity failure, and a config refusal keeps its exit code and fix hint (review 1d-i E1).
+            logger.log(
+                logging.DEBUG if quiet else logging.ERROR,
+                "Pinned robot %s: %s was unreachable (%s), and its last verified address %s refused",
+                robot_id,
+                dial.target,
+                first_error,
+                cached,
+            )
+            raise
+
+
 def same_daemon(session: reachy_probe.ProbeOutcome, rest: reachy_probe.ProbeOutcome) -> bool:
     """Whether a session that reported NO identity is plausibly the daemon REST verified (§4.3 step 3, D2).
 
@@ -161,9 +287,14 @@ def same_daemon(session: reachy_probe.ProbeOutcome, rest: reachy_probe.ProbeOutc
 __all__ = [
     "LOOPBACK",
     "dial_address_refusal",
+    "first_candidate",
+    "unpinned_first_candidate",
+    "onboard_media",
     "onboard_proven",
     "media_proxy_reason",
+    "pinned_probe",
     "pinned_refusal",
+    "probe_candidates",
     "proxy_refusal",
     "same_daemon",
     "session_outcome",

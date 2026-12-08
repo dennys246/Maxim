@@ -63,7 +63,10 @@ class ReachyEnv(Environment):
         self._done = False
         return self.observe()
 
-    def observe(self) -> dict[str, Any]:
+    def observe(self, *, consume_input: bool = True) -> dict[str, Any]:
+        """The data directory's latest artifacts. ``consume_input`` (default) reads the cli log's new last line as
+        ``cli_input`` and advances the tail; ``consume_input=False`` neither reads nor peeks at the tail and omits the
+        ``cli_input`` key (``step``'s follow-up, #1928: the next ``observe()`` delivers the line)."""
         base = self.data_dir
         videos = sorted((base / "videos").glob("*.mp4")) if (base / "videos").exists() else []
         audio = sorted((base / "audio").glob("*.wav")) if (base / "audio").exists() else []
@@ -109,7 +112,7 @@ class ReachyEnv(Environment):
 
         # Check for new CLI input
         cli_input = None
-        if latest_cli_log:
+        if latest_cli_log and consume_input:
             try:
                 cli_path = Path(latest_cli_log)
                 cli_mtime = cli_path.stat().st_mtime
@@ -136,7 +139,7 @@ class ReachyEnv(Environment):
             except Exception:
                 return path
 
-        return {
+        observation: dict[str, Any] = {
             "repo_root": self.repo_root.as_posix(),
             "data_dir": self.data_dir.as_posix(),
             "latest_transcript": rel(latest_transcript),
@@ -149,7 +152,6 @@ class ReachyEnv(Environment):
             "latest_training": rel(latest_training),
             "latest_video": rel(latest_video),
             "latest_audio": rel(latest_audio),
-            "cli_input": cli_input,  # New CLI input if any
             "counts": {
                 "videos": len(videos),
                 "audio": len(audio),
@@ -160,9 +162,15 @@ class ReachyEnv(Environment):
                 "vision_events": len(vision_events),
             },
         }
+        if consume_input:
+            observation["cli_input"] = cli_input  # New CLI input if any
+        return observation
 
     def step(self, event: Any) -> dict[str, Any]:
-        return self.observe()
+        """The world after a tool ran, WITHOUT consuming the cli-log tail (#1928): a line typed during the tool is
+        left for the next tick's ``observe()``, which delivers it as operator input (a follow-up is not an input
+        channel, and the agentic loop strips one: ``loop_perception.followup_without_input``)."""
+        return self.observe(consume_input=False)
 
     def is_done(self) -> bool:
         return bool(self._done)

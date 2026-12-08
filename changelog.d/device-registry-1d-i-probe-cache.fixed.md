@@ -1,0 +1,1 @@
+- A probe-cache entry (`util/last_probe_status.json`) stamped in the future is no longer fresh forever (#1806). Before, one planted entry could strip a remote route on every start.

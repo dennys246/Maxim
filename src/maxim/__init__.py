@@ -65,6 +65,7 @@ _API_VERBS = frozenset(
 # Sub-module namespaces — lazy-loaded as ``maxim.create``, ``maxim.load``.
 _API_SUBMODULES = {
     "create": "maxim.create",
+    "devices": "maxim.devices",  # #1806 §3b: a namespace, not a verb (the README verb count does not change)
     "load": "maxim.load",
 }
 
@@ -170,6 +171,7 @@ __all__ = [
     "RobotController",
     # Sub-module namespaces
     "create",
+    "devices",
     "load",
 ]
 

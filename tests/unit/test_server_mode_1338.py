@@ -170,6 +170,12 @@ def test_ping_payload_carries_the_server_llm_verdict(monkeypatch: pytest.MonkeyP
         def _probe_upstream_ready(self) -> bool:
             return False
 
+        def upstream_in_flight(self) -> int:
+            return 0
+
+        def upstream_in_flight_idle_s(self) -> float | None:
+            return None
+
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
             sent.update(code=code, payload=payload)
 
