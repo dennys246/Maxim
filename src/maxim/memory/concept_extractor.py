@@ -24,6 +24,8 @@ import queue
 import threading
 import time as _time
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from typing import Any, TYPE_CHECKING
 
@@ -113,14 +115,28 @@ class ConceptExtractor:
         self._queue: queue.Queue[tuple[str, EpisodicMemory]] = queue.Queue(
             maxsize=queue_size,
         )
-        self._stop = threading.Event()
-        self._worker = threading.Thread(
+        # One consumer at a time (#1866 PR 1b, X3): held around each item, and by ``paused()`` across a reload.
+        # The ATL's own lock is per call, and ``_reverse_index`` has none. Lock order: consumer -> ATL. Nothing the
+        # consume path calls takes it again, so it stays a plain Lock (a re-entry fails loudly as a deadlock in
+        # test_paused_section_never_reenters_the_consumer_lock, never silently).
+        self._consume_lock = threading.Lock()
+        # Each worker thread has its own stop Event (#1866 PR 1b, B1), as CaptureWorker does: a restart after a
+        # shutdown whose join timed out must not revive the old thread by clearing a shared flag.
+        # Guards the (worker, stop Event) pair, swapped by restart_worker and read by shutdown (executor review): a
+        # shutdown that read the old Event and the new thread would leave the new worker unstopped. A leaf lock.
+        self._lifecycle_lock = threading.Lock()
+        self._worker_stop = threading.Event()
+        self._worker = self._new_worker(self._worker_stop)
+        if start_worker:
+            self._worker.start()
+
+    def _new_worker(self, stop: threading.Event) -> threading.Thread:
+        return threading.Thread(
             target=self._worker_loop,
+            args=(stop,),
             name="concept-extractor-worker",
             daemon=True,
         )
-        if start_worker:
-            self._worker.start()
 
     # ------------------------------------------------------------------
     # Capture callback (enqueue — non-blocking)
@@ -139,15 +155,20 @@ class ConceptExtractor:
     # Worker thread
     # ------------------------------------------------------------------
 
-    def _worker_loop(self) -> None:
-        """Background worker: drain queue, register concepts."""
-        while not self._stop.is_set():
+    def _worker_loop(self, stop: threading.Event) -> None:
+        """Background worker: drain queue, register concepts, until ITS OWN ``stop`` is set.
+
+        An item taken is processed under the consumer lock, never re-queued: a stale worker (told to stop while
+        it waited on ``get``) lands its item once, after a ``paused()`` reload if one is running, then exits.
+        """
+        while not stop.is_set():
             try:
                 memory_id, record = self._queue.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                self._process_capture(memory_id, record)
+                with self._consume_lock:
+                    self._process_capture(memory_id, record)
             except Exception as e:
                 logger.warning("ConceptExtractor failed for %s: %s", memory_id[:8], e)
             finally:
@@ -237,7 +258,7 @@ class ConceptExtractor:
                 self._pool.submit(
                     lane="small",
                     job_id=f"rel-formation-{memory_id}-{_time.monotonic_ns()}",
-                    fn=partial(self._form_inline_relationships, list(concept_ids)),
+                    fn=partial(self._form_inline_relationships_consuming, list(concept_ids)),
                     priority=8,  # Lower priority than concept grounding reviews
                 )
             except Exception as e:
@@ -405,27 +426,11 @@ class ConceptExtractor:
 
                 rel_type = self._infer_relationship_type(cat_a, cat_b)
 
-                # Check if relationship already exists
-                existing = self._atl.find_by_relationship(cid_a, rel_type=rel_type, direction="outgoing", limit=20)
-                already_linked = any(oid == cid_b for oid, _ in existing)
-
-                if already_linked:
-                    # Reinforce existing relationship — bump confidence
-                    self._atl.semantics.update_edge(
-                        cid_a,
-                        cid_b,
-                        rel_type,
-                        confidence_delta=0.05,
-                    )
-                else:
-                    # New tentative relationship — low confidence
-                    self._atl.define_relationship(
-                        cid_a,
-                        cid_b,
-                        rel_type,
-                        weight=0.3,
-                        confidence=0.3,
-                    )
+                # Reinforce the edge if it exists (confidence +0.05), else define a tentative one (low confidence):
+                # one ATL write section, so two episodes on the worker pool cannot both add it (#1866 PR 1b, Y4).
+                if self._atl.find_or_define_relationship(
+                    cid_a, cid_b, rel_type, weight=0.3, confidence=0.3, reinforce_delta=0.05
+                ):
                     # Phrase-level alias for new relationships (A7.3)
                     compound = f"{name_a} {name_b}"
                     alias_id, alias_created = self._atl.find_or_create(
@@ -448,6 +453,17 @@ class ConceptExtractor:
                             weight=0.8,
                         )
                 formed += 1
+
+    def _form_inline_relationships_consuming(self, concept_ids: list[tuple[str, str, str]]) -> None:
+        """The pool job's form: under the consumer lock, like the item that queued it (#1866 PR 1b, bio review).
+
+        Off the lock it could interleave with the reload's clear-and-load; under it, it runs wholly before or after a
+        pause. It does not drain the job at a session end: a job that runs between the end's ATL save and the next
+        reload is still lost, as before (a residual; no ``src/`` caller passes a worker pool today). No deadlock:
+        the worker that submits never waits on the pool (``submit`` is ``put_nowait``, and a full lane runs the job
+        inline, already under the worker's lock)."""
+        with self._consume_lock:
+            self._form_inline_relationships(concept_ids)
 
     @staticmethod
     def _infer_relationship_type(cat_a: str, cat_b: str) -> str:
@@ -531,13 +547,25 @@ class ConceptExtractor:
 
     def shutdown(self, timeout: float = 5.0) -> None:
         """Stop the worker thread, joining it for at most ``timeout`` (the session end passes its share)."""
-        self._stop.set()
-        if self._worker.is_alive():
-            self._worker.join(timeout=max(0.0, timeout))
+        with self._lifecycle_lock:
+            worker, stop = self._worker, self._worker_stop
+            stop.set()
+        if worker.is_alive():
+            worker.join(timeout=max(0.0, timeout))
 
     def is_running(self) -> bool:
-        """Whether the worker thread is alive (a stopped one drains nothing: a flush would only wait out its timeout)."""
-        return self._worker.is_alive()
+        """Whether a worker is draining: alive and not told to stop (#1866 PR 1b, X6). A worker told to stop drains
+        at most the item it holds, so a flush on it would only wait out its timeout."""
+        return self._worker.is_alive() and not self._worker_stop.is_set()
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Hold the consumer lock: no item is in progress inside, and none starts until it exits (#1866 PR 1b, X3).
+
+        ``MemoryHub._reload_concept_stores`` reloads the ATL inside it, so no capture lands in the store being cleared.
+        Nothing inside may take the consumer lock again (it is not re-entrant)."""
+        with self._consume_lock:
+            yield
 
     def restart_worker(self) -> bool:
         """Revive the worker after a ``shutdown()`` (repeated-session support).
@@ -550,18 +578,17 @@ class ConceptExtractor:
         registered on the hippocampus — they are bound methods of THIS object,
         so no re-wiring (and no double-registration) is needed.
 
-        Returns True if a new worker was started, False if one was alive.
+        Returns True if a new worker was started, False if one is running (alive and not told to stop). A worker
+        told to stop whose join timed out is left to finish its item and exit on its own Event, beside the new one
+        (#1866 PR 1b, B1): the consumer lock keeps them to one item at a time.
         """
-        if self._worker.is_alive():
-            return False
-        self._stop.clear()
-        self._worker = threading.Thread(
-            target=self._worker_loop,
-            name="concept-extractor-worker",
-            daemon=True,
-        )
-        self._worker.start()
-        return True
+        with self._lifecycle_lock:
+            if self._worker.is_alive() and not self._worker_stop.is_set():
+                return False
+            self._worker_stop = threading.Event()
+            self._worker = self._new_worker(self._worker_stop)
+            self._worker.start()
+            return True
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Block until the extraction queue is drained.

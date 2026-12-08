@@ -46,6 +46,7 @@ from maxim.hardware.controller import (
 from maxim.hardware.reachy import motion_path as mp
 from maxim.hardware.config import REACHY_LOCAL_MEDIA as _LOCAL_MEDIA
 from maxim.hardware.config import check_reachy_media
+from maxim.hardware import device_state
 from maxim.hardware.devices_types import DevicePin
 from maxim.hardware.reachy import identity as reachy_identity
 from maxim.hardware.reachy import probe as reachy_probe
@@ -861,7 +862,7 @@ class ReachyMiniController(RobotController):
         if era is not None:
             raise DeviceConfigRefused(era)
         dial, local_link, dial_mode = self._pinned_link(pin, timeout)
-        outcome = self._pinned_probe(pin, dial, local_link=local_link, timeout=timeout)
+        outcome = self._probe_candidates(pin, dial, local_link=local_link, timeout=timeout)
         proxy = reachy_identity.proxy_refusal(str(outcome.address))
         if proxy is not None:
             raise proxy
@@ -890,6 +891,8 @@ class ReachyMiniController(RobotController):
         self._media_released_by_connect = self._connect_released_media(outcome.media_released)
         self._verify_session(pin, outcome, snapshot=snapshot, timeout=timeout, local_link=local_link)  # step 3
         self._verified_identity = pin
+        if not local_link:  # the session-verified literal becomes this identity's second candidate (§4.2)
+            device_state.record_last_good(pin, str(outcome.address))
         self._refuse_lost_streams(media)  # D19: before the latch clears, so nothing moves on a blind reconnect
         self._assert_auto_yaw_off()
         self._probe_state_shape()
@@ -931,6 +934,50 @@ class ReachyMiniController(RobotController):
                 "robots.yaml entry. A pinned entry is never looked for at a <name>.local derived from its daemon name."
             )
         return dial, False, "network"
+
+    def _probe_candidates(
+        self, pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, timeout: float
+    ) -> reachy_probe.ProbeOutcome:
+        """§4.2's candidates in order: ``host:``/``hostname:``, then the identity's last verified address.
+
+        The second candidate (``device_state.json``) is tried only when the first is UNREACHABLE; an identity,
+        sim-flag or config refusal at the first is final (D6), so a robot that answers as someone else is never
+        routed around. A tunnel or ``localhost_only`` link has no second candidate. A cached address passes the
+        same REST pre-filter, and later the same session re-check, as any other. When both fail, the error names
+        each candidate and why it failed.
+        """
+        try:
+            return self._pinned_probe(pin, dial, local_link=local_link, timeout=timeout)
+        except DeviceUnreachable as first:
+            cached = None if local_link else device_state.last_good_address(pin)
+            if cached is None or cached == dial.target:
+                raise
+            logger.warning(
+                "Pinned robot %s unreachable at %s (%s); trying its last verified address %s",
+                self._robot_id,
+                dial.target,
+                first,
+                cached,
+            )
+            try:
+                return self._pinned_probe(
+                    pin, reachy_probe.DialTarget(cached, False), local_link=False, timeout=timeout
+                )
+            except DeviceUnreachable as second:
+                raise DeviceUnreachable(
+                    f"pinned robot {self._robot_id!r}: {dial.target}: {first}; last verified address {cached}: {second}"
+                ) from second
+            except DeviceConnectRefused:
+                # An identity, sim-flag or config refusal at the cached address stays typed: §4.5 never retries an
+                # identity failure, and a config refusal keeps its exit code and fix hint (review 1d-i E1).
+                logger.error(
+                    "Pinned robot %s: %s was unreachable (%s), and its last verified address %s refused",
+                    self._robot_id,
+                    dial.target,
+                    first,
+                    cached,
+                )
+                raise
 
     def _pinned_probe(
         self, pin: DevicePin, dial: reachy_probe.DialTarget, *, local_link: bool, timeout: float
