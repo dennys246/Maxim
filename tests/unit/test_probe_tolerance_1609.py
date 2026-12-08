@@ -847,6 +847,46 @@ def test_the_admin_swap_drains_on_the_proxy_count_and_clears_the_cache_even_on_f
     _reset_caches()
 
 
+@pytest.mark.parametrize(
+    "outcome, code",
+    [
+        ({"status": "swapped"}, 200),
+        (ValueError("bad model"), 400),
+        (FileNotFoundError("missing"), 404),
+        ("refused", 409),
+        (RuntimeError("boom"), 500),
+    ],
+)
+def test_the_swap_clears_the_models_cache_before_its_response_is_sent(monkeypatch, outcome, code):
+    """The cache is already empty when the admin answer goes out, on every path: a client that reads /v1/models
+    right after the swap answer must never be served the old model's list (the clear used to run after the send)."""
+    from maxim.exceptions import LLMSwapRefused
+    from maxim.runtime import lane_backends
+    from maxim.runtime.leader_proxy import _ProxyHandler, _UpstreamModelsCache
+
+    if outcome == "refused":
+        outcome = LLMSwapRefused("no server of ours to swap")
+    cache = _UpstreamModelsCache()
+    cache.store(b'{"data": [{"id": "old-model"}]}', generation=cache.begin_read())
+    h = object.__new__(_ProxyHandler)
+    h.models_cache = cache
+    h.client_address = ("127.0.0.1", 1)
+    h.upstream_in_flight_counter = None
+    h._admin_refused = lambda action: False
+    h._read_body = lambda max_size=None: b'{"model": "new"}'
+    sent: list[tuple[int, bytes | None]] = []
+    h._send_json = lambda status, body, **kw: sent.append((status, cache.get()))
+
+    def _swap(model, logger=None, *, in_flight=None):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(lane_backends, "swap_llm_server", _swap)
+    h._handle_admin_llm_swap()
+    assert sent == [(code, None)]
+
+
 def test_lane_metrics_count_a_proxied_completion_while_it_runs(stack):
     from maxim.models.language.lane_metrics import get_metrics_registry
 
