@@ -56,7 +56,7 @@
       "missing": 1068
     },
     "maxim/doctor": {
-      "percent": 76.7,
+      "percent": 76.9,
       "missing": 453
     },
     "maxim/embodied_runtime": {
@@ -72,8 +72,8 @@
       "missing": 96
     },
     "maxim/hardware": {
-      "percent": 90.6,
-      "missing": 294
+      "percent": 91.7,
+      "missing": 291
     },
     "maxim/harm": {
       "percent": 40.2,
