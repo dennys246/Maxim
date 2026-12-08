@@ -42,6 +42,7 @@ from maxim.runtime.loop_perception import (
     bind_agent_loop_input,
     bound_origin,
     context_pool_percept,
+    followup_without_input,
     perceive,
     percept_enrichment_context,
     percept_text,
@@ -1615,9 +1616,7 @@ def _run_agentic_loop_body(
 
                                     # Process result
                                     try:
-                                        followup = environment.step(result)
-                                        if followup:
-                                            state.update(followup)
+                                        state.update(followup_without_input(environment.step(result), environment))
                                     except Exception as e:
                                         log_swallowed_exception(e, operation="environment.step_followup")
 

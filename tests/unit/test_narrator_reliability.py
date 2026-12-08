@@ -296,8 +296,8 @@ def test_an_input_held_behind_a_job_in_flight_rides_the_next_follow_up() -> None
     checkpoint = "DIVERSITY CHECKPOINT (turn 3): vary your probes"
     context = SimpleNamespace(cli_inputs=[FOLLOWUP, checkpoint])
     processed: list[str] = []  # the loop's processed_cli_inputs is an append-only deque
-    assert _take_deferred_inputs(context, processed, liveness_on=False) == [], "the AUT is unaffected"
-    assert _take_deferred_inputs(context, processed, liveness_on=True) == [checkpoint]
+    assert _take_deferred_inputs(context, processed, liveness_on=False, waiting=()) == [], "the AUT is unaffected"
+    assert _take_deferred_inputs(context, processed, liveness_on=True, waiting=()) == [checkpoint]
     assert checkpoint in processed
     request = _narrator_request(followup=True)
     request.deferred_inputs = [checkpoint]
@@ -322,7 +322,7 @@ def test_the_loop_folds_held_inputs_into_the_follow_up_it_submits() -> None:
 
     src = "".join(loop_source().split())  # whitespace-insensitive (ruff wraps); the loop's modules
     for line in (
-        "_deferred_inputs=_take_deferred_inputs(context,processed_cli_inputs,_planning_liveness_on)",
+        "_deferred_inputs=_take_deferred_inputs(context,processed_cli_inputs,_planning_liveness_on,waiting=waiting)",
         "new_cli_input=Noneif_deferred_inputselsenew_cli_input",  # the follow-up keeps its original query
         "_release_unsent_deferred_inputs(processed_cli_inputs,_deferred_inputs,submitted)",
     ):

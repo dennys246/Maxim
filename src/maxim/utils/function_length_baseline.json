@@ -121,7 +121,7 @@
     {
       "file": "src/maxim/runtime/agent_loop.py",
       "qualname": "_run_agentic_loop_body",
-      "lines": 867
+      "lines": 865
     },
     {
       "file": "src/maxim/runtime/bio_stack.py",
@@ -151,7 +151,7 @@
     {
       "file": "src/maxim/runtime/tool_dispatch.py",
       "qualname": "execute_and_learn",
-      "lines": 304
+      "lines": 302
     },
     {
       "file": "src/maxim/runtime/tool_dispatch.py",

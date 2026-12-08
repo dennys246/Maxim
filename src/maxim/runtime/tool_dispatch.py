@@ -21,6 +21,7 @@ from typing import Any
 from maxim.decisions.causal_link import Valence as _V
 from maxim.modes.definitions import get_tool_followup_type
 from maxim.runtime.bio_integration import capture_loop_action, record_plan_outcome as _record_plan_outcome
+from maxim.runtime.loop_perception import followup_without_input
 from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_gate_message, tool_to_run
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
@@ -1839,9 +1840,7 @@ def execute_and_learn(
 
         # Process result
         try:
-            followup = environment.step(result)
-            if followup:
-                state.update(followup)
+            state.update(followup_without_input(environment.step(result), environment))
         except Exception as e:
             log_swallowed_exception(e, operation="environment.step_followup")
 

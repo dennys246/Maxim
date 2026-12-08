@@ -73,7 +73,7 @@ from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import take_replan_inputs
 from maxim.runtime.loop_external import planning_submit_shared_kwargs, submit_tick_context
 from maxim.runtime.loop_intake import IntakeOutcome, accept_llm_proposal, answers_a_fresh_input
-from maxim.runtime.loop_perception import is_tool_followup
+from maxim.runtime.loop_perception import is_tool_followup, waiting_input_texts
 from maxim.runtime.loop_planning import annotate_tool_variance
 from maxim.runtime.loop_state import operational_mode
 from maxim.runtime.loop_submit import prepare_submission
@@ -649,7 +649,9 @@ def _submit_request(
         is_sleeping=is_sleeping,
         protocol_context=_protocol_context,
     )
-    _carried_inputs = _deferred_inputs or take_replan_inputs(ctrl, memory, _planning_liveness_on)
+    _carried_inputs = _deferred_inputs or take_replan_inputs(
+        ctrl, memory, _planning_liveness_on, waiting=waiting_input_texts(state)
+    )
     submitted = submit_tick_context(
         llm_worker,
         context=context,

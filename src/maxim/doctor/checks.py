@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Literal
 
 from maxim.doctor.platform_detect import PlatformInfo, detect_wsl_ip
@@ -3706,6 +3707,12 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
     target = dial.target
     # per stage, as the old checks (review E2); the IPv6 lookup only for a typed address, as the run (review D1)
     outcome = reachy_probe.probe_daemon(target, deadline_s=2.0, explicit_host=dial.explicit_host)
+    cache_note = None
+    if pin.is_pinned:  # §4.2's second candidate, as the run tries it (#1806 PR 1d-ii review W2)
+        outcome, cache_note, cache_refused = _pinned_candidates(robot, dial, outcome)
+        if cache_refused is not None:  # host: unreachable, and the last verified address refused (review W-N1)
+            return CheckResult(name, "fail", str(cache_refused), fix=cache_refused.fix_hint, retry_id="robot")
+        target = outcome.target
 
     transport = reachy_probe.transport_refusal(outcome)
     if pin.is_pinned and (reachy_probe.connects_as_given(outcome) or transport is None):
@@ -3716,11 +3723,47 @@ def _check_one_robot(info: PlatformInfo, robot: Any) -> CheckResult:
             return pinned
     field = "host:" if dial.explicit_host else "hostname:"  # the field the operator wrote (delta review D2)
     row = _graded_robot_row(info, name, robot, host, target, outcome, field=field)
+    if cache_note is not None:
+        row = replace(row, message=f"{row.message} ({cache_note})")
     if pin.is_pinned and transport is not None and row.status == "warn":
         # The run refuses this daemon at step 1 (era drift, no SDK, not running, an unreadable status), so a pinned
         # entry fails, keeping doctor's own specific fix (reviews DE2, DW2, DW5, D2A4).
         return replace(row, status="fail")
     return row
+
+
+def _pinned_candidates(robot: Any, dial: Any, first: Any) -> tuple[Any, str | None, Any]:
+    """A pinned entry's outcome through the run's own candidate walk (``identity.probe_candidates``, quiet: the row
+    reports it), judging the probe doctor already took at ``dial`` first: ``(outcome, row note or None, cache
+    refusal or None)``.
+
+    When the first candidate itself refuses, the first probe is returned and graded below with doctor's own fix
+    hints, exactly as before the cache existed; if the cached address was also tried and unreachable, the note says
+    so. When the first was unreachable and the CACHED address refused (it answered as another robot, say), that typed
+    refusal is returned for the row, as the connect would raise it. A cache hit's note names the first candidate's
+    own refusal (review 1d-ii D1)."""
+    from maxim.exceptions import DeviceConnectRefused, DeviceUnreachable
+    from maxim.hardware.reachy import identity as reachy_identity
+
+    try:
+        verified = reachy_identity.probe_candidates(
+            robot.hardware_id, dial, local_link=False, robot_id=robot.robot_id, timeout=2.0, first=first, quiet=True
+        )
+    except DeviceConnectRefused as e:
+        logger.debug("robot %s: the candidate walk refused (%s)", robot.robot_id, e)
+        first_refused = reachy_identity.pinned_refusal(
+            first, robot.hardware_id, local_link=False, robot_id=robot.robot_id
+        )
+        if not isinstance(first_refused, DeviceUnreachable):
+            return first, None, None
+        if not isinstance(e, DeviceUnreachable):
+            return first, None, e  # the cached address refused: another robot, a sim, a config refusal
+        # both unreachable: the walk chains the cached address's failure as the cause
+        return first, ("its last verified address was also unreachable" if e.__cause__ is not None else None), None
+    if verified.target == dial.target:
+        return verified, None, None
+    first_refused = reachy_identity.pinned_refusal(first, robot.hardware_id, local_link=False, robot_id=robot.robot_id)
+    return verified, f"at its last verified address; {dial.target}: {first_refused}", None
 
 
 def _no_address_row(name: str, *, pinned: bool) -> CheckResult:
@@ -3982,7 +4025,12 @@ def check_robot_reachable(info: PlatformInfo) -> list[CheckResult]:
                 f"no robots configured — skipping robot checks (add {_robots_yaml_path_text()} to enable)",
             )
         ]
-    return [_check_one_robot_never_raises(info, robot) for robot in cfg.robots]
+    return check_robot_entries(info, cfg.robots)
+
+
+def check_robot_entries(info: PlatformInfo, robots: Iterable[Any]) -> list[CheckResult]:
+    """One row per robots.yaml entry in ``robots``, each never raising; ``maxim device check`` shares it (#1806 PR 1d)."""
+    return [_check_one_robot_never_raises(info, robot) for robot in robots]
 
 
 def _check_one_robot_never_raises(info: PlatformInfo, robot: Any) -> CheckResult:
