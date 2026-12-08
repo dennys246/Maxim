@@ -120,8 +120,8 @@
       "missing": 59
     },
     "maxim/peer": {
-      "percent": 73.3,
-      "missing": 663
+      "percent": 74.3,
+      "missing": 646
     },
     "maxim/planning": {
       "percent": 81.0,
@@ -176,8 +176,8 @@
       "missing": 184
     },
     "maxim/utils": {
-      "percent": 73.1,
-      "missing": 1888
+      "percent": 74.1,
+      "missing": 1877
     }
   },
   "files": {
