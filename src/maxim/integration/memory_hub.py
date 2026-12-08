@@ -694,8 +694,8 @@ class MemoryHub:
                     "the next session",
                     extractor.queued(),
                 )
-            except Exception as e:
-                logger.warning("ConceptExtractor stop on abandon failed: %s", e)
+            except Exception:
+                log_swallowed_exception(site="memory_hub.py:_stop_workers_unflushed")
 
     def wait_session_ended(self, *, deadline_s: float | None = None) -> bool:
         """For a non-owner closer: wait until no session is open or ending, within ``deadline_s`` (else a 60 s cap)."""

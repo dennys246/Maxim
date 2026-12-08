@@ -249,6 +249,9 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_teardown.py", "aut_live_settle"): "#1866 PR 3: waits for an agent's owed walk (MaximHandle.stop)",
     ("sim_teardown.py", "aut_live_record_missed"): "#1866 PR 3: fails closed on a lease restore a run missed (H)",
     ("sim_teardown.py", "_write_aut_state_owed"): "#1867: the marker a deferred session snapshot leaves until it lands",
+    ("sim_teardown.py", "read_aut_state_owed"): "#1867: the stores a session's owed marker names (the resume reads it)",
+    ("sim_teardown.py", "_session_save_lock"): "#1867: one lock per session dir, so a save and its marker run as one",
+    ("sim_teardown.py", "_save_and_mark"): "#1867: the session snapshot's save and its owed-marker update",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``

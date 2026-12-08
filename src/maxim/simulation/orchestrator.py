@@ -440,8 +440,8 @@ def _restore_aut_from_session(
     warns, because the post-sim prompt promised it.
 
     ``None`` when the run is not a resume. Otherwise ``{"requested", "state_dir", "stores"}``, one outcome per
-    store: ``loaded``; ``owed`` (its snapshot was deferred to its AUT's exit and never completed, #1867: nothing is
-    loaded); ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
+    store: ``loaded``; ``owed`` (the session's owed marker names it: deferred to its AUT's exit and never written, or
+    a failed save, #1867; not loaded); ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
     (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. The directory is
     the EXACT name given; the resume prompt resolves the name separately and also accepts a prefix (#1009),
     which :func:`maxim.simulation.report.resume_stamp` checks. Restores exactly as before: stamping only. A carry adds
@@ -460,18 +460,19 @@ def _restore_aut_from_session(
     if carry_from:
         record["via"] = "/new"
     stores = record["stores"]
-    if _aut_state_owed(prev_dir, resume_session, stores, paths):
-        return record
+    owed = _aut_state_owed(prev_dir, resume_session)
     # HANDLE seam (a), branch 2: gated on persistent_agent is None — an
     # adopted agent already restored its live state via auto_load at handle
     # construction; re-loading a session AUT file here would CLOBBER it.
+    # An owed store is stamped ``owed`` on every branch (#1867, delta round 5): never ``absent``, which a resume
+    # stamp reads as "never written" and so as loaded.
     if persistent_agent is not None:
         for name, path in paths.items():
-            stores[name] = "skipped_persistent_agent" if path.exists() else "absent"
+            stores[name] = "owed" if name in owed else ("skipped_persistent_agent" if path.exists() else "absent")
         return record
     if aut_hippocampus is None and aut_nac is None:
         for name, path in paths.items():
-            stores[name] = "not_restored" if path.exists() else "absent"
+            stores[name] = "owed" if name in owed else ("not_restored" if path.exists() else "absent")
         return record
 
     # The log lines keep their old spelling: operators grep them (e.g. "Restored AUT EC", Roy 5a protocol).
@@ -479,7 +480,9 @@ def _restore_aut_from_session(
 
     def _restore(name: str, store: Any, load: Any, describe: Any) -> None:
         path = paths[name]
-        if not path.exists():
+        if name in owed:
+            stores[name] = "owed"
+        elif not path.exists():
             stores[name] = "missing" if carry_from and store is not None else "absent"
         elif store is None:
             stores[name] = "no_store_in_run"
@@ -512,27 +515,26 @@ def _restore_aut_from_session(
     _restore("ec", aut_ec, lambda p: aut_ec.load(p), lambda: f" ({len(aut_ec._substrate_nodes)} substrate nodes)")
     aut_atl = aut_memory_hub.atl if aut_memory_hub is not None else None
     _restore("atl", aut_atl, lambda p: aut_atl.load(p), lambda: "")
-    if carry_from and any(outcome.startswith(("failed", "missing")) for outcome in stores.values()):
+    if carry_from and any(outcome.startswith(("failed", "missing", "owed")) for outcome in stores.values()):
         logger.warning("/new did not carry all of the AUT's memory from %s: %s", carry_from, stores)
     return record
 
 
-def _aut_state_owed(prev_dir: Any, session: str, stores: dict[str, Any], paths: dict[str, Any]) -> bool:
-    """The session's AUT snapshot was deferred to its AUT's exit and never completed (the process exited first, or
-    the late save failed; #1867): stamp every store ``owed`` and load none, so a missing or partial set is never read
-    as "never written". True when it was owed."""
-    from maxim.simulation.sim_teardown import AUT_STATE_OWED_FILE
+def _aut_state_owed(prev_dir: Any, session: str) -> frozenset[str]:
+    """The stores the session's AUT snapshot still owes (#1867; ``sim_teardown.read_aut_state_owed``), logged once
+    at WARNING when there are any."""
+    from maxim.simulation.sim_teardown import read_aut_state_owed
 
-    if not (prev_dir / AUT_STATE_OWED_FILE).exists():
-        return False
-    for name in paths:
-        stores[name] = "owed"
-    logger.warning(
-        "Session %s's AUT state was owed to its AUT's exit and never completed (the process exited first, or the "
-        "late save failed): this run starts without it",
-        session,
-    )
-    return True
+    owed = read_aut_state_owed(prev_dir)
+    if owed:
+        logger.warning(
+            "Session %s's AUT state still owes %s (deferred to its AUT's exit, which this process did not see, or a "
+            "store failed to save): this run starts without %s",
+            session,
+            ", ".join(sorted(owed)),
+            "them" if len(owed) > 1 else "it",
+        )
+    return owed
 
 
 def _register_narrator_sim_tools(

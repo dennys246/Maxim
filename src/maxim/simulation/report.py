@@ -824,9 +824,10 @@ def save_aut_state(
     ec: Any | None = None,
     atl: Any | None = None,
     scn: Any | None = None,
-) -> bool:
-    """Persist AUT hippocampus, NAc, EC, ATL and SCN state for post-hoc analysis; True when every store given was
-    written (a failure is logged and the others are still written).
+) -> tuple[str, ...]:
+    """Persist AUT hippocampus, NAc, EC, ATL and SCN state for post-hoc analysis; returns the stores given that were
+    NOT written (``"hippocampus"``, ``"nac"``, ...; empty: all of them landed). A failure is logged and the others
+    are still written.
 
     ``ec``, ``atl`` and ``scn`` are keyword-only with a None default for
     back-compat with existing callers; pass the live instances
@@ -849,13 +850,13 @@ def save_aut_state(
     session_dir = Path(base_dir) / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     stores = (("hippocampus", hippocampus), ("NAc", nac), ("EC", ec), ("ATL", atl), ("SCN", scn))
-    saved = [_save_aut_store(name, store, session_dir) for name, store in stores if store is not None]  # every store
-    return all(saved)
+    saved = {name.lower(): _save_aut_store(name, store, session_dir) for name, store in stores if store is not None}
+    return tuple(name for name, ok in saved.items() if not ok)  # every store was attempted
 
 
 def _save_aut_store(name: str, store: Any, session_dir: Path) -> bool:
-    """Save one AUT store as ``aut_<name>.json``; False (logged) when it was not written (#1867: a deferred session
-    snapshot's owed marker is cleared only when every store landed)."""
+    """Save one AUT store as ``aut_<name>.json``; False (logged) when it was not written (#1867: the session's owed
+    marker then names it)."""
     path = session_dir / f"aut_{name.lower()}.json"
     try:
         store.save(str(path))

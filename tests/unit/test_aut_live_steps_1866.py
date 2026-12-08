@@ -11,6 +11,7 @@ only reports (H, X8), and ``MaximHandle.stop()`` returns False while the walk is
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import threading
 from pathlib import Path
@@ -467,11 +468,14 @@ class TestConsole409:
 
 
 def _snapshot_tail(
-    writers: td.RunWriters, order: list[str], monkeypatch: pytest.MonkeyPatch, complete: tuple[bool] = (True,)
+    writers: td.RunWriters,
+    order: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    not_written: tuple[tuple[str, ...]] = ((),),
 ) -> Any:
     import maxim.simulation.report as report_mod
 
-    monkeypatch.setattr(report_mod, "save_aut_state", lambda **k: order.append("snapshot") or complete[0])
+    monkeypatch.setattr(report_mod, "save_aut_state", lambda **k: order.append("snapshot") or not_written[0])
     nac = MagicMock()
     nac.tag_imagined_links.side_effect = lambda refs: order.append("tag") or 1
     nac.decay_imagined_links.side_effect = lambda f: order.append("decay") or 1
@@ -769,7 +773,7 @@ def test_a_resume_of_an_owed_session_loads_nothing_and_says_so(
     monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
     session = tmp_path / "s1"
     session.mkdir()
-    (session / td.AUT_STATE_OWED_FILE).write_text("{}")
+    (session / td.AUT_STATE_OWED_FILE).write_text("{}")  # unreadable as a store list: every store owed
     (session / "aut_hippocampus.json").write_text("{}")  # a torn set: the exit cut the late save mid-way
     hippo = MagicMock()
     with caplog.at_level(logging.WARNING):
@@ -778,7 +782,7 @@ def test_a_resume_of_an_owed_session_loads_nothing_and_says_so(
         )
     assert record is not None and set(record["stores"].values()) == {"owed"}
     hippo.load.assert_not_called()
-    assert "owed to its AUT's exit" in caplog.text
+    assert "still owes" in caplog.text
     assert (
         resume_stamp({**record, "context_loaded": True, "context_dir": record["state_dir"]})["resume_loaded"] is False
     )
@@ -792,7 +796,7 @@ def test_a_partial_late_save_keeps_the_owed_marker(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(sim_logger, "display_status", lambda *a, **k: None)
     writers = td.RunWriters()
     order: list[str] = []
-    tail = _snapshot_tail(writers, order, monkeypatch, complete=(False,))
+    tail = _snapshot_tail(writers, order, monkeypatch, not_written=(("ec",),))
     gate, aut = _gated_writer(writers)
     marker = tmp_path / "s1" / td.AUT_STATE_OWED_FILE
     assert td.save_session_aut_state(tail, "s1", str(tmp_path)) is False
@@ -800,6 +804,7 @@ def test_a_partial_late_save_keeps_the_owed_marker(tmp_path: Path, monkeypatch: 
     aut.join(5.0)
     assert writers.wait_settled(5.0)
     assert order == ["snapshot"] and marker.exists()
+    assert json.loads(marker.read_text())["owed"] == ["ec"], "the marker names only the store still owed"
 
 
 def test_save_aut_state_reports_a_store_it_could_not_write(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -807,12 +812,11 @@ def test_save_aut_state_reports_a_store_it_could_not_write(tmp_path: Path, caplo
 
     good, bad = MagicMock(), MagicMock()
     bad.save.side_effect = OSError("disk full")
-    good.__len__ = lambda self: 0
     with caplog.at_level(logging.WARNING):
-        assert save_aut_state(hippocampus=None, nac=good, ec=bad, base_dir=str(tmp_path), session_id="s") is False
+        assert save_aut_state(hippocampus=None, nac=good, ec=bad, base_dir=str(tmp_path), session_id="s") == ("ec",)
     good.save.assert_called_once()
     assert "AUT EC not saved" in caplog.text
-    assert save_aut_state(hippocampus=None, nac=good, base_dir=str(tmp_path), session_id="s") is True
+    assert save_aut_state(hippocampus=None, nac=good, base_dir=str(tmp_path), session_id="s") == ()
 
 
 def test_a_partial_save_still_carries_what_landed_to_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -823,9 +827,90 @@ def test_a_partial_save_still_carries_what_landed_to_new(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(sim_logger, "display_status", lambda *a, **k: None)
     order: list[str] = []
-    tail = _snapshot_tail(td.RunWriters(), order, monkeypatch, complete=(False,))
+    tail = _snapshot_tail(td.RunWriters(), order, monkeypatch, not_written=(("ec",),))
     tail.persistent_agent = None
     tail.aut_memory_hub = None
     report = SimpleNamespace(session_id="s1")
     assert _save_for_new(tail, report, str(tmp_path)) == "s1"
     assert order == ["snapshot"]
+
+
+def test_a_resume_loads_the_stores_a_partial_save_wrote_and_owes_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delta round 4, one rule: the marker names exactly the stores still owed. /new and --resume-sim load the stores
+    that landed and stamp the named one owed (the carry-shortfall warning fires), never all-or-nothing."""
+    import maxim.utils.paths as paths
+    from maxim.simulation.orchestrator import _restore_aut_from_session
+
+    monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
+    session = tmp_path / "s1"
+    session.mkdir()
+    td._write_aut_state_owed(session / td.AUT_STATE_OWED_FILE, ("ec",))
+    (session / "aut_hippocampus.json").write_text("{}")
+    (session / "aut_nac.json").write_text("{}")
+    hippo, nac = MagicMock(), MagicMock()
+    nac._links = {}
+    hippo.__len__ = lambda self: 0
+    hub = SimpleNamespace(ec=MagicMock(), atl=None)
+    record = _restore_aut_from_session(
+        None, persistent_agent=None, aut_hippocampus=hippo, aut_nac=nac, aut_memory_hub=hub, carry_from="s1"
+    )
+    assert record is not None
+    assert record["stores"]["hippocampus"] == "loaded" and record["stores"]["nac"] == "loaded"
+    assert record["stores"]["ec"] == "owed"
+    hub.ec.load.assert_not_called()
+
+
+def test_the_inline_race_and_a_partial_save_end_with_a_marker_owing_only_what_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delta round 4, scenario A: the writers exit between the liveness check and after_walk, so the late save runs
+    inline; a partial save leaves a marker naming only the failed store, never one owing everything."""
+    import maxim.simulation.sim_logger as sim_logger
+
+    monkeypatch.setattr(sim_logger, "display_status", lambda *a, **k: None)
+    writers = td.RunWriters()
+    order: list[str] = []
+    tail = _snapshot_tail(writers, order, monkeypatch, not_written=(("ec",),))
+    checks = iter([True])  # alive at the first check only; after_walk then finds none alive and runs it inline
+    monkeypatch.setattr(td, "_writers_alive", lambda t: next(checks, False))
+    assert td.save_session_aut_state(tail, "s1", str(tmp_path)) is True
+    marker = tmp_path / "s1" / td.AUT_STATE_OWED_FILE
+    assert json.loads(marker.read_text())["owed"] == ["ec"]
+
+
+@pytest.mark.parametrize("branch", ["persistent_agent", "no_aut_stores"])
+def test_owed_stores_are_owed_on_every_restore_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branch: str
+) -> None:
+    """Delta round 5: the two early branches (an adopted agent; a run with no AUT hippocampus or NAc) stamp an owed
+    store ``owed`` too, never ``absent``, which the resume stamp would read as loaded."""
+    import maxim.utils.paths as paths
+    from maxim.simulation.orchestrator import _restore_aut_from_session
+    from maxim.simulation.report import resume_stamp
+
+    monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
+    session = tmp_path / "s1"
+    session.mkdir()
+    td._write_aut_state_owed(session / td.AUT_STATE_OWED_FILE, td.AUT_STATE_STORES)
+    kwargs: dict[str, Any] = {
+        "persistent_agent": None,
+        "aut_hippocampus": None,
+        "aut_nac": None,
+        "aut_memory_hub": None,
+    }
+    if branch == "persistent_agent":
+        kwargs.update(persistent_agent=object(), aut_hippocampus=MagicMock(), aut_nac=MagicMock())
+    record = _restore_aut_from_session("s1", **kwargs)
+    assert record is not None and set(record["stores"].values()) == {"owed"}
+    assert (
+        resume_stamp({**record, "context_loaded": True, "context_dir": record["state_dir"]})["resume_loaded"] is False
+    )
+
+
+@pytest.mark.parametrize("owed", ['"nac"', '["nac", "bogus"]', "null"])
+def test_a_malformed_marker_owes_every_store(tmp_path: Path, owed: str) -> None:
+    """Delta round 5: a string, an unknown store name or a null fails closed (every store owed), never open."""
+    (tmp_path / td.AUT_STATE_OWED_FILE).write_text('{"_format_version": "1.0", "owed": ' + owed + "}")
+    assert td.read_aut_state_owed(tmp_path) == frozenset(td.AUT_STATE_STORES)

@@ -1439,10 +1439,11 @@ def save_run_report(
 
 def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str, *, announce: bool = False) -> bool:
     """Snapshot the AUT's stores into the session directory, for ``--resume-sim`` and ``/new`` to read back; returns
-    whether it did. Never while a writer of the run still runs (#1866 PR 1a: the stopped tail's late save, a stop or an
-    interrupt seen mid-join, the unattended ceiling), which reads its stores mid-write: then it is taken at the last
-    writer's exit, after the deferred AUT-live walk (#1866 PR 3, #1867), and this call returns False. ``announce``: the report
-    save's status line with the stores' sizes."""
+    whether it was taken (even if a store failed: the owed marker then names it). Never while a writer of the run still
+    runs (#1866 PR 1a: the stopped tail's late save, a stop or an interrupt seen mid-join, the unattended ceiling),
+    which reads its stores mid-write: then it is taken at the last writer's exit, after the deferred AUT-live walk
+    (#1866 PR 3, #1867), and this call returns False. ``announce``: the report save's status line with the stores'
+    sizes."""
     from maxim.simulation.report import save_aut_state
     from maxim.simulation.sim_logger import display_status
 
@@ -1457,10 +1458,10 @@ def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str, *, a
         taken: list[bool] = []
         owed = Path(report_dir) / session_id / AUT_STATE_OWED_FILE
 
-        def _late() -> None:  # a complete save clears the marker; a partial one leaves it (save_session_aut_state)
+        def _late() -> None:  # the late save rewrites the marker to what is still owed (save_session_aut_state)
             taken.append(save_session_aut_state(tail, session_id, report_dir))
 
-        _write_aut_state_owed(owed)
+        _write_aut_state_owed(owed, AUT_STATE_STORES)
         if tail.writers.after_walk(_late, key=f"session snapshot {session_id}"):
             logger.warning(
                 "AUT state snapshot deferred: the AUT (or DM) thread is still running; taken at its exit if this "
@@ -1474,7 +1475,12 @@ def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str, *, a
         aut_links = sum(len(v) for v in tail.aut_nac._links.values()) if tail.aut_nac else 0
         display_status(f"Saving AUT state ({aut_mem} memories, {aut_links} causal links)...")
     hub = tail.aut_memory_hub
-    complete = save_aut_state(
+    with _session_save_lock(report_dir, session_id):  # a late save and /new's never interleave their marker updates
+        return _save_and_mark(tail, session_id, report_dir, hub, save_aut_state)
+
+
+def _save_and_mark(tail: SimTail, session_id: str, report_dir: str, hub: Any, save_aut_state: Any) -> bool:
+    not_written = save_aut_state(
         hippocampus=tail.aut_hippocampus,
         nac=tail.aut_nac,
         base_dir=report_dir,
@@ -1483,27 +1489,68 @@ def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str, *, a
         atl=hub.atl if hub is not None else None,
         scn=hub.scn if hub is not None else None,
     )
-    if complete:  # any earlier owed marker is stale once a full set landed (delta round 2)
-        (Path(report_dir) / session_id / AUT_STATE_OWED_FILE).unlink(missing_ok=True)
-    # Taken, even when a store failed (logged): /new still carries what landed, and its restore stamps the store that
-    # did not as missing and warns. A partial late save leaves the owed marker (delta round 3).
+    # One rule for the owed marker (#1867, delta round 4): it names exactly the stores still owed. A complete save
+    # removes it; a partial one rewrites it with the stores that did not land, so a resume or /new loads the rest and
+    # stamps those owed. The save is taken either way.
+    marker = Path(report_dir) / session_id / AUT_STATE_OWED_FILE
+    if not_written:
+        _write_aut_state_owed(marker, not_written)
+    else:
+        marker.unlink(missing_ok=True)
     return True
 
 
-# The marker a deferred session snapshot leaves in its session directory until the late save completes (#1867):
-# ``orchestrator._restore_aut_from_session`` reads it and reports the AUT state as owed, never as "never written".
+_SESSION_SAVE_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_SAVE_LOCKS_GUARD = threading.Lock()
+
+
+def _session_save_lock(report_dir: str, session_id: str) -> threading.Lock:
+    """One lock per session directory: a save and its owed-marker update run as one, so a late save at the AUT's exit
+    and ``/new``'s save never leave a marker naming a store that landed (delta round 5)."""
+    key = str(Path(report_dir) / session_id)
+    with _SESSION_SAVE_LOCKS_GUARD:
+        return _SESSION_SAVE_LOCKS.setdefault(key, threading.Lock())
+
+
+# The marker a session snapshot leaves in its session directory while stores are owed (#1867): written naming every
+# store when the snapshot is deferred to the AUT's exit, rewritten naming the stores a partial save did not write,
+# removed by a complete save. ``orchestrator._restore_aut_from_session`` stamps the named stores ``owed`` (never read
+# as "never written") and loads the rest.
 AUT_STATE_OWED_FILE = "aut_state_owed.json"
+AUT_STATE_STORES: tuple[str, ...] = ("hippocampus", "nac", "ec", "atl", "scn")
 
 
-def _write_aut_state_owed(path: Path) -> None:
+def _write_aut_state_owed(path: Path, stores: tuple[str, ...]) -> None:
     from maxim.utils.atomic_io import atomic_write_json
     from maxim.utils.format_version import with_format_version
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, with_format_version({"owed_since": time.time(), "issue": 1867}))
+        atomic_write_json(path, with_format_version({"owed": list(stores), "since": time.time(), "issue": 1867}))
     except OSError as e:
         logger.warning("Could not write the owed-snapshot marker %s: %s", path, e)
+
+
+def read_aut_state_owed(session_dir: Path) -> frozenset[str]:
+    """The stores a session's AUT snapshot still owes, named by its ``aut_state_owed.json`` marker (#1867). A marker
+    that cannot be read owes every store (fail closed). Empty: none owed (no marker)."""
+    import json
+
+    from maxim.utils.format_version import check_format_version
+
+    path = Path(session_dir) / AUT_STATE_OWED_FILE
+    if not path.exists():
+        return frozenset()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        check_format_version(data, "aut_state_owed", log=logger)
+        owed = data["owed"]
+        if not isinstance(owed, list) or not set(owed) <= set(AUT_STATE_STORES):
+            raise TypeError(f"'owed' must list store names from {AUT_STATE_STORES}, not {owed!r}")
+        return frozenset(owed)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning("The owed-state marker %s is unreadable (%s): every store is treated as owed", path, e)
+        return frozenset(AUT_STATE_STORES)
 
 
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:

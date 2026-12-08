@@ -10,8 +10,9 @@
   - The unattended 300 s join ceiling now applies to a persistent agent's run too.
   - A simulation's session snapshot (what `--resume-sim` and `/new` read) is never taken while the AUT still runs:
     it is taken when the AUT exits, after imagination's decay, so resumed runs no longer carry imagined links at full
-    strength (#1867). If the process exits before the AUT does, the session is marked owed and `--resume-sim` starts
-    without it, saying so, instead of reading a missing or partial set.
+    strength (#1867). A session whose snapshot is still owed (the process exited before the AUT did, or a store failed
+    to save) names the owed stores, and `--resume-sim` and `/new` start without those, saying so, instead of reading
+    a missing store as "never written".
   - An abandoned memory session now stops the concept extractor without a flush while it is still ending, so a new
     session's extractor is never stopped by an old session's abandon. `SessionOwnership.abandon` is removed; the one
     abandon is `MemoryHub.abandon_session`.

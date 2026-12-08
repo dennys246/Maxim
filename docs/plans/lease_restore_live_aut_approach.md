@@ -26,9 +26,11 @@
 >     - #1867, decided 2026-12-07 (owner, strict, "fix every path"): the review found option 1's NAc save unreachable
 >       (an adopted run never builds an imagination trigger: it needs `entity_ref`, which adoption refuses) and the
 >       real exposure in a throwaway's session snapshot. A snapshot skipped beside a live AUT is now taken at the last
->       writer's exit, after the deferred walk (`RunWriters.after_walk`), if the process outlives the AUT; until then
->       `aut_state_owed.json` in the session directory marks it owed, and `--resume-sim` stamps every store `owed` and
->       loads none. The tail's liveness read counts an owed walk as alive. No NAc save in the imagination step.
+>       writer's exit, after the deferred walk (`RunWriters.after_walk`), if the process outlives the AUT.
+>       `aut_state_owed.json` in the session directory names exactly the stores still owed (all while deferred; the
+>       ones a partial save did not write; removed by a complete save), and `--resume-sim` and `/new` stamp those
+>       `owed` and load the rest (one rule, after delta rounds 2-4 found all-or-nothing edges). The tail's liveness
+>       read counts an owed walk as alive. No NAc save in the imagination step.
 >     - The robot's DN, decided 2026-12-07 (owner, "close at runtime teardown"), amending Q5 (a): the robot's body uses
 >       its DN's pain bridge for the whole runtime, so its loop session ends with `stop()` and the terminal close stays
 >       in `_stop_agentic_runtime`; each DN owner declares which close its session gets (`closed_by=`).
