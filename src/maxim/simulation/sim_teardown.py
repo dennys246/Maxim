@@ -1526,7 +1526,7 @@ def _write_aut_state_owed(path: Path, stores: tuple[str, ...]) -> None:
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, with_format_version({"owed": list(stores), "since": time.time(), "issue": 1867}))
+        atomic_write_json(str(path), with_format_version({"owed": list(stores), "since": time.time(), "issue": 1867}))
     except OSError as e:
         logger.warning("Could not write the owed-snapshot marker %s: %s", path, e)
 
