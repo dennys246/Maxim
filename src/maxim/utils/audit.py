@@ -183,9 +183,21 @@ LAYER_RULES: dict[str, dict[str, list[str]]] = {
         "must_not_import": ["devices"],
     },
     # #1806 §3b (c): the device library depends on no CLI, console or agent layer, so the library is usable without
-    # the CLI. embodied_runtime is left off for #1808; the transitive half is test_devices_import_closure (PR 1d-ii).
+    # the CLI. embodied_runtime is left off for #1808. Rules match the first segment exactly, so every cli* module is
+    # named (review 1d-ii A1); the transitive half, lazy imports included, is test_1806_devices_import_closure.py.
     "devices": {
-        "must_not_import": ["runtime", "tools", "agents", "planning", "console", "cli", "cli_parser", "cli_utils"],
+        "must_not_import": [
+            "runtime",
+            "tools",
+            "agents",
+            "planning",
+            "console",
+            "cli",
+            "cli_parser",
+            "cli_utils",
+            "cli_device",
+            "cli_signals",
+        ],
     },
     # #1315 §1A.3: the observer (maxim.advisor) composes a sealed executor and a closed backend, never the agent,
     # memory or network layers. runtime.agent_loop cannot be fenced here (the observer needs runtime.executor, and

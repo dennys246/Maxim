@@ -2,16 +2,21 @@
 
 They live in ``hardware/`` so the runtime and ``embodied_runtime`` can import them without importing the
 ``maxim.devices`` write verbs (approach note §3b). PR 1a ships :class:`DevicePin`, the typed robots.yaml
-``hardware_id:`` field; the resolution and identity types arrive with the PRs that use them. PR 1d adds
-:func:`sanitise_reported`, the one sanitiser for device-reported text (§6).
+``hardware_id:`` field. PR 1d-i adds :func:`sanitise_reported`, the one sanitiser for device-reported text (§6);
+PR 1d-ii adds :class:`DeviceEntry` (a read-only copy of a robots.yaml entry) and :class:`ResolvedDevice` (what
+``maxim.devices.resolve`` verified).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
+
+if TYPE_CHECKING:
+    from maxim.hardware.config import RobotConfig
 
 # The daemon's ``hardware_id`` (``reachy_mini.utils.hardware_id.get_hardware_id``): 16 lowercase hex characters.
 HARDWARE_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
@@ -29,7 +34,7 @@ class _ReadOnlyDict(dict[str, Any]):
     """
 
     def _refuse(self, *_args: Any, **_kwargs: Any) -> Any:
-        raise TypeError("DevicePin.extra is read-only")
+        raise TypeError("this mapping is read-only (a DevicePin.extra, or a DeviceEntry's config/launch/extra)")
 
     __setitem__ = __delitem__ = __ior__ = _refuse
     clear = pop = popitem = setdefault = update = _refuse
@@ -79,6 +84,97 @@ class DevicePin:
 
 
 DevicePin.UNPINNED = DevicePin()
+
+
+def _check_extra(owner: Any, extra: Mapping[str, Any]) -> None:
+    clash = set(extra) & {f.name for f in fields(owner)}
+    if clash:
+        raise ValueError(f"{type(owner).__name__}.extra keys collide with declared fields: {sorted(clash)}")
+
+
+@dataclass(frozen=True)
+class DeviceEntry:
+    """A robots.yaml entry as ``maxim.devices`` reports it: a read-only COPY, never a view (§3b, architecture N11).
+
+    Built by :meth:`from_robot_config`, the one copying constructor. ``config`` and ``launch`` are deep copies whose
+    top level is read-only (the module's read-only dict rather than ``MappingProxyType``, so ``deepcopy``/``pickle``
+    keep working, as for :class:`DevicePin`); a nested value can still be mutated, but only in this copy. ``host`` and ``daemon_name`` are ``config.host`` and ``config.robot_name``;
+    ``link`` is how the entry reaches its daemon: ``"network"``, ``"localhost_only"`` or ``"tunnel"``.
+
+    Forward-compat (CC3): path (a), defaults on every field plus a read-only ``extra`` escape hatch excluded from
+    equality and hashing; ``extra`` keys may not collide with field names.
+    """
+
+    name: str = ""
+    robot_type: str = ""
+    kind: str = "robot"
+    primary: bool = False
+    pin: DevicePin = field(default_factory=lambda: DevicePin.UNPINNED)
+    host: str | None = None
+    hostname: str | None = None
+    daemon_name: str | None = None
+    link: str = "network"
+    config: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    launch: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    extra: Mapping[str, Any] = field(default_factory=dict, hash=False, compare=False)
+
+    def __post_init__(self) -> None:
+        _check_extra(self, self.extra)
+        for name in ("config", "launch", "extra"):
+            object.__setattr__(self, name, _ReadOnlyDict(copy.deepcopy(dict(getattr(self, name)))))
+
+    @classmethod
+    def from_robot_config(cls, entry: RobotConfig) -> DeviceEntry:
+        """The one copying constructor from a loaded :class:`~maxim.hardware.config.RobotConfig`."""
+        config = entry.config
+        if config.get("tunnel") is True:
+            link = "tunnel"
+        elif str(config.get("connection_mode", "")).lower() == "localhost_only":
+            link = "localhost_only"
+        else:
+            link = "network"
+        host, daemon_name = config.get("host"), config.get("robot_name")
+        return cls(
+            name=entry.robot_id,
+            robot_type=entry.robot_type,
+            kind=entry.kind,
+            primary=entry.primary,
+            pin=entry.hardware_id,
+            host=str(host) if host else None,
+            hostname=entry.hostname,
+            daemon_name=str(daemon_name) if daemon_name else None,
+            link=link,
+            config=config,
+            launch=entry.launch,
+        )
+
+
+@dataclass(frozen=True)
+class ResolvedDevice:
+    """What ``maxim.devices.resolve`` found for one entry; it changes nothing (§3b, §4.2).
+
+    ``via`` says how far it got: ``"host"`` or ``"cache"`` (the §4.2 candidate that answered, identity verified over
+    REST for a pinned entry), ``"local"`` (a ``localhost_only`` entry at 127.0.0.1), ``"unpinned"`` (reachable, no
+    identity to check), ``"tunnel"`` (not probed: a read verb never opens the SSH tunnel, so it is checked at
+    connect) or ``"not_probed"`` (a non-Reachy type). ``address`` is the IPv4 literal that answered, ``None`` when
+    nothing was dialled. ``verified`` is True only when a pinned identity matched. ``outcome`` is the probe's
+    ``ProbeOutcome`` (sanitised daemon text), ``None`` when nothing was dialled. REST is a pre-filter: the check that
+    counts is the SDK session's (§4.3), which only ``open_controller`` opens.
+
+    Forward-compat (CC3): path (a), defaults on every field plus a read-only ``extra`` escape hatch excluded from
+    equality and hashing.
+    """
+
+    entry: DeviceEntry = field(default_factory=DeviceEntry)
+    via: str = "not_probed"
+    address: str | None = None
+    verified: bool = False
+    outcome: Any = field(default=None, hash=False, compare=False)
+    extra: Mapping[str, Any] = field(default_factory=dict, hash=False, compare=False)
+
+    def __post_init__(self) -> None:
+        _check_extra(self, self.extra)
+        object.__setattr__(self, "extra", _ReadOnlyDict(copy.deepcopy(dict(self.extra))))
 
 
 # ─── device-reported text (§6, adversarial A12) ───
