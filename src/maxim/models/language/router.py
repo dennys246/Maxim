@@ -392,7 +392,7 @@ class LLMRouter:
         """Base URL that served the most recent successful call.
 
         E.g., ``"https://api.anthropic.com/v1"`` (Anthropic direct) or
-        ``"https://maxim.big-mac-mini.org/v1"`` (leader-proxied) — lets
+        ``"https://maxim.example.org/v1"`` (leader-proxied) — lets
         the report distinguish cloud-direct from leader-proxied even
         when both serve the same model name. Empty when the provider's
         cfg has no base_url (most cloud providers use the SDK's default).
