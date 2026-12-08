@@ -186,11 +186,11 @@
       "missing": 0
     },
     "src/maxim/console/handle.py": {
-      "percent": 90.0,
+      "percent": 91.1,
       "missing": 29
     },
     "src/maxim/default_network/network.py": {
-      "percent": 49.6,
+      "percent": 55.3,
       "missing": 310
     },
     "src/maxim/models/language/call_accounting.py": {
