@@ -72,15 +72,15 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 | Exception | Issue | What repays it | Line | Needs first |
 |---|---|---|---|---|
 | silent-wrong-1866 | #1866 | #1866 PR 3 (lease restore), after PR 1a (#1883) and PR 1b | 3 (orchestrator) | #1883 merges; PR 3 follows [lease_restore_live_aut_approach.md](lease_restore_live_aut_approach.md) |
-| silent-wrong-1811 | #1811 | the mode filesystem policy wired into the file tools | 7 (moved from 5, Q2) | its approach note (decided 2026-12-01: wire it) |
+| silent-wrong-1811 | #1811 | the mode filesystem policy wired into the file tools. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 (moved from 5, Q2) | its approach note (decided 2026-12-01: wire it) |
 | silent-wrong-1867 | #1867 | option 1, the strict one: save the NAc after the imagination step on every path (Q2), folded into #1866 PR 3 | 3 (orchestrator) | none |
-| security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry | 7 | none (known cause) |
-| security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7); draft #1888 is flag-only and must not merge alone | 5 | the tolerance build |
+| security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (known cause) |
+| security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7). **Repaid** by #1888 (merged 2026-12-08; #1609 closed); row removed from the JSON | 5 | done |
 | security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it). **Renewed to 1.3.7** (owner, 2026-12-07; §Later decisions) | 5, after #1609 | design pass converged 2026-12-07; #1932 and a prerequisite fix first |
 | security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)) | 1, after #1912 and the polish | its approach note's review; >80 `src/` lines |
-| security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5) | 5 | #1886 to the owner |
+| security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5). **Repaid** by #1925 (merged 2026-12-09; #1753 closed); row removed from the JSON | 5 | done |
 | security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features | 2 | none for 1d; the robot check after repair is not on this path |
-| security-1825 | #1825 | response and whisper config move to the data home | 7 | none (the decision it waited on is taken) |
+| security-1825 | #1825 | response and whisper config move to the data home. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (the decision it waited on is taken) |
 
 **Owners (owner decision 2026-12-05, Q2).** #1342, #1825 and #1811 form a new line 7, because #1342's fix runs
 through the same file-write policy #1811 wires; it also takes #1811 off line 5's load. #1632 goes to line 5 after
@@ -276,6 +276,13 @@ names it.
   prerequisite fix, then #1632 PR 1 and PR 2) cannot land by the 18 December cut. The committed exception is
   `security-1632` in [silent_wrong_exceptions.json](silent_wrong_exceptions.json) (line 5). The other line-5 rows
   need no renewal if their PRs merge before the cut: security-1609 with #1888, security-1753 with #1925.
+
+### Later decisions (2026-12-09)
+
+- **Line 7's three rows renewed to 1.3.7:** silent-wrong-1811, security-1342 and security-1825. Line 7 had no
+  session before the cut. The committed renewals are in [silent_wrong_exceptions.json](silent_wrong_exceptions.json).
+- **Repaid:** security-1609 (#1888) and security-1753 (#1925); their rows are removed from the JSON. silent-wrong-1866
+  and silent-wrong-1867 were removed by #1940 itself.
 
 ## Housekeeping with the release
 
