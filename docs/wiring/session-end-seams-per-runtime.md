@@ -25,12 +25,26 @@ the HANDLE stops mid-campaign.
 
 Two rules learned building it (PR 1a's wire-integrity round):
 - **An abandon is a session end too.** Anything attached to a generation (`SessionOwnership.defer_until_ended`) is
-  reached by `abandon()` as well as by a normal end; an abandon drops handed-over steps (logged), because they persist
-  and its bound is spent.
+  reached by an abandon (`MemoryHub.abandon_session`; the ledger itself has no abandon method since #1866 PR 3) as
+  well as by a normal end; an abandon drops handed-over steps (logged), because they persist and its bound is spent.
   - **Since #1866 PR 1b (S2), the closer learns which.** It hands over through
     `MemoryHub.run_after_session_end_ticket` and waits on that generation's own `end_done`, not on whatever generation
     is current when it looks. It then reads the ticket's `after_steps_dropped`: an abandoned generation makes
     `AgentInstance.shutdown` log `session_after_steps_dropped` and report False.
+  - **Since #1866 PR 3 (S1, owner decision Q4 (a)), the abandon stops the hub's workers itself, with no flush, while
+    still ENDING.** Both abandon sites, `MemoryHub.abandon_session` and the open-failure abandon in
+    `on_session_start` (whose `_restore_on_open` may already have restarted the extractor), go through one helper,
+    `MemoryHub._abandon_ending`: `begin_end`, then, only if that succeeded, `_stop_workers_unflushed()`, then
+    `finish_end(run_after_steps=False)`. A stale ticket stops nothing.
+    - The stop comes before CLOSED and `end_done`, so a claimer waiting on `end_done` (a persistent agent's talk loop)
+      opens after it and keeps the fresh extractor its own open restarted.
+    - It stops the ConceptExtractor, and nothing else: the capture workers stay (`bio_session` owns the stop of the
+      shared `Hippocampus._capture_queue`), the semantic embedder is not drained, and the grounder/completer are left
+      running, as a normal session end leaves them (their shutdown is `MemoryHub.shutdown`'s terminal step, and no
+      open restarts them on the hub that lives on). No queue is dropped: the extractor's queue outlives the stop (its
+      length is logged at WARNING) and the next session's restart drains it into the reloaded ATL.
+    - Before S1 an abandoned hub's extractor kept draining into live stores.
+    - **Residual, named (bio N3):** a second `shutdown()` after an abandon redoes the dropped saves.
 - **The ConceptExtractor restarts after the reload, never before it (#1866 PR 1b, B1, X3, S-1).** A persistent agent's
   next session restarts the extractor inside `MemoryHub._reload_concept_stores`, after the ATL reload, the reverse-index
   rebuild and the prune, all under `ConceptExtractor.paused()`.

@@ -66,6 +66,7 @@ from maxim.agents.llm_fallback import (  # noqa: F401
     evaluate_unary_math,
     generate_llm_fallback,
 )
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.agents.prompt_builder import (  # noqa: F401
     PLANNING_CORRECTIONS,
     PromptBuilder,
@@ -359,7 +360,10 @@ class LLMWorker:
         session_id: str | None = None,
         *,
         role: "CallRole",
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ):
+        """``port`` is the perceived-time port every prompt this worker builds renders its date and time from (I1); the
+        default is the host's, today's local calendar (world clock A-pre PR 2, D-WC7)."""
         from maxim.utils.call_identity import CallRole
 
         if not isinstance(role, CallRole):
@@ -513,6 +517,7 @@ class LLMWorker:
             n_ctx=self._n_ctx,
             token_counter=self._token_counter,
             tool_index=self._tool_index,
+            port=port,
         )
 
     def _get_provider_hint(
@@ -1510,15 +1515,6 @@ class LLMWorker:
 
     def _build_followup_prompt(self, followup_input: str) -> str:
         return self._prompt_builder._build_followup_prompt(followup_input)
-
-    def _build_tool_aware_prompt(
-        self,
-        request: LLMRequest,
-        question_text: str,
-        date_str: str,
-        time_str: str,
-    ) -> str:
-        return self._prompt_builder._build_tool_aware_prompt(request, question_text, date_str, time_str)
 
     # ── Metrics ──────────────────────────────────────────────────────────
 

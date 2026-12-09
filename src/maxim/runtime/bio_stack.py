@@ -104,18 +104,56 @@ class BioStack:
     def on_session_end(self) -> None:
         """Centralized session-end cleanup.
 
-        Calls ``save_cerebellum()`` + ``distributor.cleanup_session()``.
+        Calls ``save_cerebellum()`` + ``distributor.cleanup_session()`` + the DefaultNetwork's terminal ``close()``
+        (#1866 Q5 (a)), so a stack-built DN never leaves its pain bridge subscribed to ``pain_bus``. The stack builds
+        its DN ``closed_by="owner"``, so a loop that ran it only stopped it and this is its close. End-of-stack, not per
+        episode: the DN cannot start again after it. HONESTY NOTE: no production caller builds a stack with
+        ``with_default_network=True`` today, so this close has only test callers; it is the owner's close the moment
+        one does. A raise from the close is logged (WARNING), never propagated out of this cleanup.
         Single call site prevents the N-sites-forget-to-call bug class.
         Idempotent — safe to call multiple times.
         """
         try:
             self.save_cerebellum()
         finally:  # even a defect in the save must not skip the distributor's cleanup (#908 review)
-            if self.distributor is not None:
-                try:
-                    self.distributor.cleanup_session()
-                except Exception as e:
-                    logger.debug("distributor.cleanup_session failed: %s", e)
+            try:
+                if self.distributor is not None:
+                    try:
+                        self.distributor.cleanup_session()
+                    except Exception as e:
+                        logger.debug("distributor.cleanup_session failed: %s", e)
+            finally:  # nor the DN's close (#1866)
+                if self.default_network is not None:
+                    try:
+                        self.default_network.close()
+                    except Exception as e:
+                        logger.warning("DefaultNetwork.close() failed at BioStack.on_session_end: %s", e)
+
+
+def _build_stack_default_network(
+    *,
+    nac: Any,
+    maxim: object | None,
+    bus: Any | None,
+    pain_bus: Any,
+    fear_agent: Any | None,
+    config: "DefaultNetworkConfig | None",
+    frame_size: tuple[int, int],
+) -> Any:
+    """Step 5 of ``build_bio_stack`` (moved out for #1866's ``closed_by``, rule T): the stack's DefaultNetwork. The stack
+    owns it, so a loop session only ``stop()``s it (``closed_by="owner"``) and ``BioStack.on_session_end`` closes it."""
+    from maxim.runtime.bootstrap import build_default_network
+
+    return build_default_network(
+        nac=nac,
+        maxim=maxim,
+        bus=bus,
+        pain_bus=pain_bus,
+        fear_agent=fear_agent,
+        config=config,
+        frame_size=frame_size,
+        closed_by="owner",
+    )
 
 
 def _build_cerebellum(p: Path, *, load_persisted: bool) -> "Cerebellum | None":
@@ -635,9 +673,7 @@ def build_bio_stack(
     # -- Step 5: DefaultNetwork (optional) ---------------------------------
     default_network = None
     if with_default_network:
-        from maxim.runtime.bootstrap import build_default_network
-
-        default_network = build_default_network(
+        default_network = _build_stack_default_network(
             nac=nac,
             maxim=dn_maxim,
             bus=dn_bus,

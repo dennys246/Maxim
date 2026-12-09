@@ -11,13 +11,13 @@ import json as _json
 import logging
 import functools
 import re
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.llm_context import _load_foundational_context
 from maxim.agents.llm_fallback import ReasoningCarryover
 from maxim.agents.llm_types import LLMRequest, ModeInfo
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.agents.prompt_budgeter import (
     PromptBudgeter,
     SectionPriority,
@@ -36,6 +36,8 @@ from maxim.utils.content_safety import (
     frame_spans,
     frame_tool_output,
     framed_section,
+    neutralize_section_body,
+    outside_tool_output,
     render_headed_section,
     safe_tool_name,
 )
@@ -87,6 +89,16 @@ INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
 # a deliberation continuation's ``carried_request``), which is not a private section.
 HEARD_NOW_HEADER = "=== What you heard just now ==="
 INPUT_NOW_HEADER = "=== The input you just received ==="
+# Data sections no redaction rule matches, rendered by identity too (#1753, owner decision G5(a)): the header is always
+# the section's first line, the frame rule sits under it, and the body is neutralized, so a line break in a stored
+# field (an agent's goal, a protocol, an auto-sense reading) cannot forge a section line.
+USER_REQUEST_HEADER = "=== User Request ==="
+NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
+ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
+OBSERVATION_HEADER = "=== Current Observation ==="
+AGENT_STATES_HEADER = "=== Agent States ==="
+AUTO_SENSE_HEADER = "=== What you perceive right now ==="
+BODY_STATE_HEADER = "=== Body State ==="  # the default; the producer names the pain-relevant one
 
 
 # Static block injected when sim mode is active. Extracted to a module
@@ -178,7 +190,8 @@ def build_modification_section(mod: dict[str, Any]) -> str:
         "ORIGINAL ACTION:",
         f"  Tool: {mod.get('original_tool_name', 'unknown')}",
         f"  Parameters: {_json.dumps(mod.get('original_action', {}).get('params', {}), indent=4)}",
-        f"  Original reasoning: {mod.get('original_reasoning', 'not provided')}",
+        # The model's own earlier reasoning may quote what it read: neutralized, so it cannot forge a line (#1753).
+        f"  Original reasoning: {neutralize_section_body(str(mod.get('original_reasoning', 'not provided')))}",
         "",
         "USER'S MODIFICATION REQUEST:",
         f'  "{mod.get("user_modification", "")}"',
@@ -195,7 +208,7 @@ def build_modification_section(mod: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def build_identity_section(mode: ModeInfo, request: LLMRequest, date_str: str, time_str: str) -> str:
+def build_identity_section(mode: ModeInfo, request: LLMRequest) -> str:
     """Build the system identity and operational state section."""
     # When the AUT has an embodied body, use an exploration-focused identity
     # instead of "robot assistant". This prevents 14B models from falling
@@ -266,6 +279,19 @@ def build_identity_section(mode: ModeInfo, request: LLMRequest, date_str: str, t
         pass
 
     return "\n".join(lines)
+
+
+# What ANSWER_ONLY sends in place of its clock line when the port declares no calendar (owner, PR 2, 2026-11-29): the
+# router splits the payload at its first blank line, so a time-free line keeps that split right for every question.
+NO_CALENDAR_ANSWER_CONTEXT = "No calendar date or time is available."
+
+
+def calendar_strings(port: PerceivedTime) -> tuple[str, str] | None:
+    """Today's date and time as every prompt renders them, read from *port*; None when it declares no calendar (I1)."""
+    now = port.now()
+    if now is None:
+        return None
+    return now.strftime("%A, %B %d, %Y"), now.strftime("%I:%M %p")
 
 
 def build_datetime_section(date_str: str, time_str: str) -> str:
@@ -844,8 +870,9 @@ def build_tool_guidance_extended(
     return gate_on_roster("\n".join(lines), tools)
 
 
-def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
-    """Build a strategy summary from an SEM entity spec.
+def build_entity_context_section(entity_spec: dict[str, Any]) -> tuple[str, str]:
+    """Build a strategy summary from an SEM entity spec, as ``(header, body)``: the header is passed apart
+    (``PromptBudgeter.add(header=...)``, #1753), so a spec's text cannot forge a section line.
 
     Auto-composes sensor names, affordance descriptions, and failure
     trigger conditions into a compact reference block the AUT can use
@@ -856,7 +883,7 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
             failure_modes).
 
     Returns:
-        Formatted string or empty string if the spec is too sparse to
+        ``(header, body)``, or ``("", "")`` if the spec is too sparse to
         be useful.
     """
     name = entity_spec.get("name", "entity")
@@ -866,9 +893,10 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
     failure_modes = entity_spec.get("failure_modes", [])
 
     if not sensors and not modulators:
-        return ""
+        return "", ""
 
-    lines = [f"=== Entity: {name} ({etype}) ===" if etype else f"=== Entity: {name} ==="]
+    header = _header_safe(f"=== Entity: {name} ({etype}) ===" if etype else f"=== Entity: {name} ===")
+    lines: list[str] = []
 
     # Affordance summary — grouped by modulator
     for _mod_name, mod_spec in modulators.items():
@@ -901,17 +929,17 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
         if risk_parts:
             lines.append("Failure risk: " + "; ".join(risk_parts) + ".")
 
-    return "\n".join(lines) if len(lines) > 1 else ""
+    return (header, "\n".join(lines)) if lines else ("", "")
 
 
 def build_observation_section(percept: Any) -> str:
-    """Build the current observation section: what is seen. The percept's words are private sections of their own
-    (``heard_now_body``, ``input_now_body``), never this one, which no redaction rule matches."""
-    lines = ["=== Current Observation ==="]
-    if percept.detections:
-        objects = [d.get("label", "?") for d in percept.detections[:5]]
-        lines.append(f"Visible objects: {', '.join(objects)}")
-    return "\n".join(lines) if len(lines) > 1 else ""
+    """The body of ``OBSERVATION_HEADER`` (#1753: the header is passed apart): what is seen, or ''. The percept's
+    words are private sections of their own (``heard_now_body``, ``input_now_body``), never this one, which no
+    redaction rule matches."""
+    if not percept.detections:
+        return ""
+    objects = [d.get("label", "?") for d in percept.detections[:5]]
+    return f"Visible objects: {', '.join(objects)}"
 
 
 def heard_now_body(percept: Any) -> str:
@@ -1138,10 +1166,10 @@ def _outcome_result(outcome: dict[str, Any], result: str) -> str:
 
 
 def _deferred_section(request: Any) -> str:
-    """The inputs a request carries that arrived while the previous planning job was in flight: a follow-up's
-    (#1048) and a re-plan's (#1451), defanged, under one heading; empty when it carries none."""
+    """The body of ``NEW_INSTRUCTIONS_HEADER``: the inputs a request carries that arrived while the previous planning
+    job was in flight, a follow-up's (#1048) and a re-plan's (#1451), defanged; empty when it carries none."""
     held = getattr(request, "deferred_inputs", None) or []
-    return "=== New Instructions ===\n" + "\n".join(_defanged(d) for d in held) if held else ""
+    return "\n".join(_defanged(d) for d in held)
 
 
 def _defanged(text: str) -> str:
@@ -1152,6 +1180,17 @@ def _defanged(text: str) -> str:
     from maxim.utils.content_safety import defang_frame_markers
 
     return defang_frame_markers(text)[0]
+
+
+def _prefetch_priority(prefetch: str) -> SectionPriority:
+    """CRITICAL when prefetch carries a discovery plan, else IMPORTANT.
+
+    Reads only the text outside tool-output frames (#823's rule for prompt-text decisions; #1753): prefetch frames
+    workspace file contents, so a file that contains "DISCOVERY PLAN" must not raise the section's priority.
+    """
+    builder_text = outside_tool_output(prefetch)
+    has_discovery = "DISCOVERY PLAN" in builder_text or "FILE DISCOVERY" in builder_text
+    return SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
 
 
 class PromptBuilder:
@@ -1167,7 +1206,10 @@ class PromptBuilder:
         n_ctx: int,
         token_counter: Any,
         tool_index: Any = None,
+        *,
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ) -> None:
+        self._port = port  # the only calendar a prompt renders (I1, world clock A-pre PR 2)
         self._llm = llm
         self._reasoning_carryover = reasoning_carryover
         self._n_ctx = n_ctx
@@ -1194,6 +1236,7 @@ class PromptBuilder:
             prompt = self._build_followup_prompt(action_followup_input, tools=set(request.available_tools))
             # Inputs held back while the previous planning request was in flight (#1048) follow the result.
             deferred = _deferred_section(request)
+            deferred = render_headed_section(NEW_INSTRUCTIONS_HEADER, deferred) if deferred.strip() else ""
             correction = build_followup_retry_correction(request)
             inbound = self._inbound_text(request)  # #1481: the follow-up bypasses the budgeter, so it states its rule
             inbound = (
@@ -1228,12 +1271,11 @@ class PromptBuilder:
             if question_text.endswith("?"):
                 question_text = question_text[:-1].strip()
 
-        now = datetime.now()
-        date_str = now.strftime("%A, %B %d, %Y")
-        time_str = now.strftime("%I:%M %p")
+        clock = calendar_strings(self._port)
 
         # No canned answer here (#1689): every input with a question reaches the model. Both prompts carry the date and
-        # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line.
+        # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line. Under
+        # a port that declares no calendar neither does (I1): the section is left out, and ANSWER_ONLY's block says so.
         if not request.use_tool_prompting or not request.available_tools:
             if request.deferred_inputs:  # only a planning-liveness loop carries them, and it prompts with tools
                 logger.warning(
@@ -1244,11 +1286,12 @@ class PromptBuilder:
             if question_text:
                 # The router splits the payload at its FIRST blank line: this builder's clock line, then the question.
                 label = _request_source_label(request)  # a voice question is labelled here too (#1519)
-                answer_only = f"ANSWER_ONLY|Today is {date_str}. The time is {time_str}.\n\n{label}{question_text}"
+                clock_block = f"Today is {clock[0]}. The time is {clock[1]}." if clock else NO_CALENDAR_ANSWER_CONTEXT
+                answer_only = f"ANSWER_ONLY|{clock_block}\n\n{label}{question_text}"
                 return _no_segment_delimiter(answer_only)
             return ""
 
-        return self._build_tool_aware_prompt(request, question_text, date_str, time_str)
+        return self._build_tool_aware_prompt(request, question_text, clock)
 
     def build_budget_context(self) -> str:
         if not hasattr(self._llm, "get_cost_tracker"):
@@ -1327,8 +1370,7 @@ class PromptBuilder:
         self,
         request: LLMRequest,
         question_text: str,
-        date_str: str,
-        time_str: str,
+        clock: tuple[str, str] | None,
     ) -> str:
         """Build a comprehensive tool-aware prompt for complex reasoning."""
         from maxim.utils.filesystem_policy import get_effective_cwd
@@ -1352,13 +1394,13 @@ class PromptBuilder:
         # Add sections by category. Each helper appends to ``budgeter`` in-place
         # so this orchestrator stays a flat sequence — easy to read and reorder.
         self._add_mandatory_sections(budgeter, request, question_text)
-        self._add_critical_sections(budgeter, request, question_text, date_str, time_str, effective_cwd, is_rt)
+        self._add_critical_sections(budgeter, request, question_text, effective_cwd, is_rt)
         self._add_pfc_preamble_section(budgeter, request)
         self._add_acting_coach_section(budgeter, request, counter=self._token_counter)
         self._add_entity_context_section(budgeter, request)
         self._add_cluster_bias_annotation_section(budgeter, request)
         self._add_grayscale_tools_section(budgeter, request)
-        self._add_guidance_sections(budgeter, request, date_str, time_str)
+        self._add_guidance_sections(budgeter, request, clock)
         self._add_context_sections(budgeter, request, question_text)
         self._add_perception_sections(budgeter, request)
         budgeter.add(  # #1481: inbound comms, framed; dropped whole under pressure, and then not acknowledged
@@ -1371,7 +1413,13 @@ class PromptBuilder:
         )
         # #1451: a re-plan carries every input held behind the answer it set aside. CRITICAL: the operator's words
         # are why the request exists, and they are already marked read.
-        budgeter.add("held_inputs", _deferred_section(request), SectionPriority.CRITICAL, source="data", header=None)
+        budgeter.add(
+            "held_inputs",
+            _deferred_section(request),
+            SectionPriority.CRITICAL,
+            source="data",
+            header=NEW_INSTRUCTIONS_HEADER,
+        )
         self._add_deliberation_transcript_section(budgeter, request.context, response_reserve)
         self._add_working_memory_section(budgeter, request.context)
         self._add_memory_sections(
@@ -1471,10 +1519,10 @@ class PromptBuilder:
         if question_text:
             budgeter.add(
                 "user_request",
-                f'=== User Request ===\n{_request_source_label(request)}"{_defanged(question_text)}"',
+                f'{_request_source_label(request)}"{_defanged(question_text)}"',
                 SectionPriority.MANDATORY,
                 source="data",
-                header=None,
+                header=USER_REQUEST_HEADER,
             )
 
     def _add_critical_sections(
@@ -1482,8 +1530,6 @@ class PromptBuilder:
         budgeter: PromptBudgeter,
         request: LLMRequest,
         question_text: str,
-        date_str: str,
-        time_str: str,
         effective_cwd: str,
         is_rt: bool,
     ) -> None:
@@ -1509,7 +1555,7 @@ class PromptBuilder:
             )
         budgeter.add(
             "identity",
-            build_identity_section(mode, request, date_str, time_str),
+            build_identity_section(mode, request),
             SectionPriority.CRITICAL,
             cacheable=True,
             source="builder",
@@ -1745,7 +1791,7 @@ class PromptBuilder:
         if entity_spec is None:
             return
 
-        text = build_entity_context_section(entity_spec)
+        header, text = build_entity_context_section(entity_spec)
         if text:
             # Composed from the session-fixed entity_spec → stable prefix.
             budgeter.add(
@@ -1754,7 +1800,7 @@ class PromptBuilder:
                 SectionPriority.IMPORTANT,
                 cacheable=True,
                 source="data",
-                header=None,
+                header=header,
             )
 
     @staticmethod
@@ -1845,8 +1891,7 @@ class PromptBuilder:
         self,
         budgeter: PromptBudgeter,
         request: LLMRequest,
-        date_str: str,
-        time_str: str,
+        clock: tuple[str, str] | None,
     ) -> None:
         """Tool guidance + datetime + cost budget. Mostly IMPORTANT priority."""
         mode_name = request.mode.name
@@ -1869,9 +1914,8 @@ class PromptBuilder:
             cacheable=True,
             source="builder",
         )
-        budgeter.add(
-            "datetime", build_datetime_section(date_str, time_str), SectionPriority.IMPORTANT, source="builder"
-        )
+        if clock is not None:  # a port that declares no calendar renders no datetime section (I1)
+            budgeter.add("datetime", build_datetime_section(*clock), SectionPriority.IMPORTANT, source="builder")
 
         budget_context = self.build_budget_context()
         if budget_context:
@@ -1924,10 +1968,10 @@ class PromptBuilder:
         if request.protocol_context:
             budgeter.add(
                 "active_protocols",
-                "=== Active Protocols ===\n" + request.protocol_context,
+                request.protocol_context,
                 SectionPriority.IMPORTANT,
                 source="data",
-                header=None,
+                header=ACTIVE_PROTOCOLS_HEADER,
             )
 
         carryover_text = self._reasoning_carryover.get_prompt_body()
@@ -1958,8 +2002,7 @@ class PromptBuilder:
                     + "\n\nYour response should be the write_file action, NOT exploration.",
                     set(request.available_tools),
                 )
-            has_discovery = "DISCOVERY PLAN" in prefetch or "FILE DISCOVERY" in prefetch
-            priority = SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
+            priority = _prefetch_priority(prefetch)
             budgeter.add(
                 "prefetch_context",
                 prefetch,
@@ -2016,7 +2059,9 @@ class PromptBuilder:
             percept = context.current_percept
             obs_text = build_observation_section(percept)
             if obs_text:
-                budgeter.add("observation", obs_text, SectionPriority.IMPORTANT, source="data", header=None)
+                budgeter.add(
+                    "observation", obs_text, SectionPriority.IMPORTANT, source="data", header=OBSERVATION_HEADER
+                )
             budgeter.add(
                 "heard_now", heard_now_body(percept), SectionPriority.IMPORTANT, source="data", header=HEARD_NOW_HEADER
             )
@@ -2031,14 +2076,18 @@ class PromptBuilder:
             )
 
         if request.agent_states:
-            state_lines = ["=== Agent States ==="]
+            state_lines: list[str] = []  # the body; AGENT_STATES_HEADER is passed apart
             for state in request.agent_states[-5:]:
                 agent_name = state.get("agent", "unknown")
                 agent_state = state.get("state", "unknown")
                 goal = state.get("goal", "")
                 state_lines.append(f"- {agent_name}: {agent_state}" + (f" (goal: {goal})" if goal else ""))
             budgeter.add(
-                "agent_states", "\n".join(state_lines), SectionPriority.NICE_TO_HAVE, source="data", header=None
+                "agent_states",
+                "\n".join(state_lines),
+                SectionPriority.NICE_TO_HAVE,
+                source="data",
+                header=AGENT_STATES_HEADER,
             )
 
         if request.recent_outcomes:
@@ -2060,7 +2109,14 @@ class PromptBuilder:
 
         # Body state (interoception — always present when embodied)
         if context.body_state:
-            budgeter.add("body_state", context.body_state, SectionPriority.CRITICAL, source="data", header=None)
+            header = getattr(context, "body_state_header", "")  # the producer's, passed apart (#1753)
+            budgeter.add(
+                "body_state",
+                context.body_state,
+                SectionPriority.CRITICAL,
+                source="data",
+                header=header if isinstance(header, str) and header else BODY_STATE_HEADER,
+            )
 
         # Bio-enrichment (L1): focused bio-system associations for current percept.
         # Suppressed when a deliberation transcript is present — the current
@@ -2085,13 +2141,13 @@ class PromptBuilder:
         if _auto_sense:
             budgeter.add(
                 "auto_sense",
-                f"=== What you perceive right now ===\n{_auto_sense}",
+                _auto_sense,
                 SectionPriority.IMPORTANT,
                 truncatable=True,
                 min_tokens=30,
-                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(2, m // 15)]),
+                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(1, m // 15 - 1)]),
                 source="data",
-                header=None,
+                header=AUTO_SENSE_HEADER,
             )
 
     def _add_deliberation_transcript_section(
@@ -2248,16 +2304,12 @@ class PromptBuilder:
                 )
 
         if context.statistical_context and context.active_pattern_count > 0:
-            stat_lines = [
-                f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
-                context.statistical_context,
-            ]
+            stat_lines = [context.statistical_context]  # the body; its header is passed apart (#1753)
             # A suggestion names a tool call: only ones the agent has (#1042).
             suggestions = [
                 sg for sg in getattr(context, "statistical_suggestions", []) if sg.get("tool_call", "math") in tools
             ]
             if suggestions:
-                stat_lines.append("")
                 stat_lines.append("Recommended analyses (ranked by priority):")
                 for i, s in enumerate(suggestions[:3], 1):
                     stat_lines.append(
@@ -2273,7 +2325,11 @@ class PromptBuilder:
                 stat_lines.append("Use 'internet_search' to research unfamiliar patterns or analysis techniques.")
             # Data (the patterns) with builder lines gated inline above.
             budgeter.add(
-                "statistical_patterns", "\n".join(stat_lines), SectionPriority.NICE_TO_HAVE, source="data", header=None
+                "statistical_patterns",
+                "\n".join(stat_lines),
+                SectionPriority.NICE_TO_HAVE,
+                source="data",
+                header=f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
             )
 
     def _build_followup_prompt(self, followup_input: str, *, tools: set[str] | None = None) -> str:
@@ -2453,9 +2509,14 @@ Your response (use tool_name "respond"):"""
         return f"TOOL_PROMPT|{prompt}"
 
     def _build_engage_prompt(self, tool_name: str, query: str, section: str, mode_name: str) -> str:
-        now = datetime.now()
-        date_str = now.strftime("%A, %B %d, %Y")
-        time_str = now.strftime("%I:%M %p")
+        clock = calendar_strings(self._port)
+        # Under a port that declares no calendar the date block is left out whole (I1).
+        date_block = (
+            f'CURRENT DATE: {clock[0]} at {clock[1]}\n(Use this date context when interpreting results about "today" or'
+            " recent events)\n\n"
+            if clock
+            else ""
+        )
 
         if mode_name == "active-assistance":
             engagement_instruction = (
@@ -2470,10 +2531,7 @@ Your response (use tool_name "respond"):"""
 
         prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
 
-CURRENT DATE: {date_str} at {time_str}
-(Use this date context when interpreting results about "today" or recent events)
-
-Original user request: "{query}"
+{date_block}Original user request: "{query}"
 
 Search Results:
 {section}
@@ -2607,7 +2665,7 @@ def _truncate_whole_entries(content: str, max_tok: int, counter: Any) -> str:
     ``- `` is not an entry start. Returns ``""`` when no entry fits, so the budgeter drops the section rather than
     rendering its header over nothing."""
     lines = content.split("\n")
-    spans = frame_spans(content)[0]
+    spans = frame_spans(content).spans
     starts, offset = [], 0
     for i, line in enumerate(lines):
         if line.startswith("- ") and not any(a < offset < b for a, b in spans):

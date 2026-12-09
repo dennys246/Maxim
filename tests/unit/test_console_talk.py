@@ -54,6 +54,9 @@ def _bare_handle(bridge=None):
     h._talk_worker = None
     h._talk_bound = None  # #1536: set in __init__, so a __new__ handle sets it too
     h._ending_talk_loops = []
+    # talk() and rest() read the adoption gate by the agent's tool registry (#1866 PR 3); weak-referenceable, as the
+    # real ToolRegistry is.
+    h.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
     return h
 
 
@@ -216,16 +219,7 @@ class TestTalkLifecycle:
             lambda **kw: "result",
         )
 
-        class _Lease:
-            @staticmethod
-            def snapshot(reg):
-                return _Lease()
-
-            def restore(self, reg):
-                return [], []
-
-        monkeypatch.setattr("maxim.simulation.orchestrator._CampaignToolLease", _Lease)
-        h.instance = type("I", (), {"tool_registry": object()})()
+        h.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
         assert h._run_sim(goal="g") == "result"
         assert stopped == [True]
 
@@ -374,7 +368,7 @@ class TestRestMode:
 
     def _handle_with_hippo(self, hippo):
         h = _bare_handle()
-        h.instance = type("I", (), {"hippocampus": hippo})()
+        h.instance = type("I", (), {"hippocampus": hippo, "tool_registry": type("Registry", (), {})()})()
         return h
 
     def test_uses_clustering_when_scn_is_wired(self, sim_logging):

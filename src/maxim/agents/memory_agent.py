@@ -61,6 +61,18 @@ from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
 
 
+def _formation_observations(percept: Any) -> dict[str, Any]:
+    """A forming episode's ``Perception.observations``: the percept's metadata, plus its ``content`` as
+    ``observations["text"]`` for a non-addressed observation text published at arrival (``Percept.observed_arrival``,
+    #1928) only; never for a comms, telemetry or interoception percept. ``EpisodicMemory.input_text`` and
+    ``text_fields`` read it, so recall and search find the words, while consolidation's ``had_user_input``
+    (``cli_input`` or ``transcript``) does not count them as user input."""
+    observations = percept.metadata or {}
+    if percept.observed_arrival is True and percept.content:
+        observations = {**observations, "text": percept.content}
+    return observations
+
+
 def _percept_encoding(percept: Any) -> EncodingSignals:
     """What a MemoryAgent capture was encoded with (memory-strength Phase 2b).
 
@@ -285,7 +297,7 @@ class MemoryAgent(Agent, AgentOutputMixin):
                 salience=percept.salience,
                 novelty=percept.novelty,
                 cli_input=percept.cli_input or percept.raw_transcript_text,
-                observations=percept.metadata or {},
+                observations=_formation_observations(percept),
             ),
             context=context,
             # Decision, Action, Outcome left as defaults (empty)
@@ -1330,9 +1342,10 @@ class MemoryAgent(Agent, AgentOutputMixin):
         try:
             embodiment = getattr(self._memory_hub, "embodiment", None) if self._memory_hub else None
             if embodiment is not None:
-                body_str = embodiment.format_body_state_for_prompt()
+                header, body_str = embodiment.body_state_prompt_parts()  # the header passed apart (#1753)
                 if body_str:
                     sync_fields["body_state"] = body_str
+                    sync_fields["body_state_header"] = header
                     # Exp 44 smoke observability: with MAXIM_LOG_FILE (root
                     # at DEBUG) this line proves body_state was enriched and
                     # — via the content hash — that values CHANGE between

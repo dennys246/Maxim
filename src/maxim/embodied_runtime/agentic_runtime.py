@@ -389,7 +389,17 @@ class AgenticRuntimeMixin:
     def _build_robot_default_network(self, *, nac: Any, agent_bus: Any, bio: Any, fear_agent: Any) -> Any:
         """The robot's DefaultNetwork, or None when its build fails (warned). Moved out of ``_start_agentic_runtime``
         (rule T for #1858, paying for the loop thread's ``bio``); its body is unchanged. ``run_loop_stack`` states it
-        ``optional`` and records a failed build's absence in the run state (R4)."""
+        ``optional`` and records a failed build's absence in the run state (R4).
+
+        Built ``closed_by="owner"`` (#1866, owner decision 2026-12-07): the movement code (``movement.py``'s
+        ``sync_head_position``, ``_record_pain_action_start``, the pain-risk restrictions, ``_maybe_turn_around``) reads
+        this DN's pain bridge for the whole runtime, so the loop's session end only ``stop()``s it and
+        ``_close_robot_default_network`` closes it at the runtime's teardown. A previous wake's DN still held here (its
+        loop died before the teardown ran) is closed first, so its bridge does not stay on ``bio.pain_bus``."""
+        previous = getattr(self, "_default_network", None)
+        if previous is not None and not getattr(previous, "is_closed", False):
+            self._close_robot_default_network(previous)
+        self._default_network = None
         # Build Default Network for reactive behaviors.
         # PainBus is already constructed inside build_bio_stack (Wave 3) —
         # use bio.pain_bus directly. This replaces the separate build_pain_bus
@@ -411,6 +421,7 @@ class AgenticRuntimeMixin:
                 # Capability truth: no camera → no idle visual exploration
                 # (the phantom look_at generator; 2026-08-01 fold).
                 has_vision=bool(getattr(getattr(self, "_capabilities", None), "has_vision", True)),
+                closed_by="owner",
             )
             if default_network is not None:
                 self._default_network = default_network
@@ -1288,6 +1299,21 @@ class AgenticRuntimeMixin:
         os.environ["MAXIM_LLM_PROFILE"] = "smollm-1.7b-instruct"
         self.log.info("Using CPU-friendly LLM: smollm-1.7b-instruct")
 
+    def _close_robot_default_network(self, default_network: Any) -> None:
+        """The robot DefaultNetwork's terminal close (#1866 Q5 (a)), its owner's close: the DN is built
+        ``closed_by="owner"``, so the loop's ``bio_session`` only stops it and this is the one close, run by
+        ``_stop_agentic_runtime`` and, for a wake whose teardown never ran, by the next wake's
+        ``_build_robot_default_network`` before it replaces the DN. Without it the bridge would stay subscribed to
+        ``bio.pain_bus`` for the rest of the process. ``close()`` is idempotent and commands no motion (it stops the
+        tick thread and drops the subscription). It used to be ``stop()`` under a silent ``except: pass``; a failure
+        now warns."""
+        if default_network is None:
+            return
+        try:
+            default_network.close()
+        except Exception as e:
+            warn("Failed to close DefaultNetwork: %s", e, logger=self.log)
+
     def _stop_agentic_runtime(self, *, timeout: float = 10.0) -> None:
         """Stop the agentic runtime with graceful shutdown and force-kill fallback.
 
@@ -1432,12 +1458,7 @@ class AgenticRuntimeMixin:
             except Exception:
                 pass
 
-        # Stop Default Network (will be fast since threads already stopped/terminated)
-        if default_network is not None:
-            try:
-                default_network.stop()
-            except Exception:
-                pass
+        self._close_robot_default_network(default_network)  # fast: its threads already stopped or terminated
         self._default_network = None
         self._capture_manager = None
 
