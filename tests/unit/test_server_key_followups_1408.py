@@ -22,6 +22,8 @@ from unittest.mock import patch
 
 import pytest
 
+from maxim.runtime.llm_server import ProbeResult
+
 _KEY = "server-key-0123456789abcdef"
 
 
@@ -158,7 +160,10 @@ def test_doctor_probes_n_ctx_through_the_one_shared_probe_with_the_accepted_key(
 
     with (
         patch.object(checks, "_accepted_server_key", return_value=("llm_server_key", _KEY, "accepted")),
-        patch("maxim.models.language.maxim_peer_backend._MaximPeerBackend.health_check", return_value=True),
+        patch(
+            "maxim.models.language.maxim_peer_backend._MaximPeerBackend.health_check",
+            return_value=ProbeResult("http://127.0.0.1:8100/v1", "ok", "HTTP 200"),
+        ),
         patch("maxim.runtime.local_server_spawner.served_n_ctx", return_value=16384) as probe,
     ):
         result = checks.check_context_window(8100)

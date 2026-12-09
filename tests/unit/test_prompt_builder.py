@@ -120,21 +120,19 @@ class TestBuildIdentitySection:
         return req
 
     def test_basic_identity(self):
-        result = build_identity_section(self._make_mode(), self._make_request(), "Monday", "10:00 AM")
+        result = build_identity_section(self._make_mode(), self._make_request())
         assert "Maxim" in result
         assert "PASSIVE" in result
         assert "AWAKE" in result
 
     def test_sleeping_state(self):
-        result = build_identity_section(self._make_mode(), self._make_request(sleeping=True), "Monday", "10:00 AM")
+        result = build_identity_section(self._make_mode(), self._make_request(sleeping=True))
         assert "SLEEP" in result
 
     def test_mode_goal_included(self):
         result = build_identity_section(
             self._make_mode(goal="explore the environment"),
             self._make_request(),
-            "Monday",
-            "10:00 AM",
         )
         assert "explore the environment" in result
 
@@ -144,7 +142,7 @@ class TestBuildIdentitySection:
         directive. Prevents 14B models from interpreting the agent as a
         chatbot and looping on the (now-suppressed) `respond` tool.
         """
-        result = build_identity_section(self._make_mode(), self._make_request(is_embodied=True), "Monday", "10:00 AM")
+        result = build_identity_section(self._make_mode(), self._make_request(is_embodied=True))
         assert "body in a world" in result
         assert "physical tools" in result
         assert "robot assistant" not in result
@@ -346,7 +344,7 @@ class TestBuildObservationSection:
         from maxim.agents.prompt_builder import heard_now_body, input_now_body
 
         percept = self._make_percept(transcript="hi", detections=[{"label": "cup"}], cli_input="test")
-        assert build_observation_section(percept) == "=== Current Observation ===\nVisible objects: cup"
+        assert build_observation_section(percept) == "Visible objects: cup"  # OBSERVATION_HEADER passed apart
         assert heard_now_body(percept) == 'Heard: "hi"' and input_now_body(percept) == 'User input: "test"'
 
 

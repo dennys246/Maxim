@@ -60,6 +60,18 @@ class _FakeThread:
         return self.waited < self.life
 
 
+def _stand_in_writers(*threads: Any) -> Any:
+    """The run's ``RunWriters`` (#1866 PR 3) whose liveness is the stand-in threads': a stand-in has no target for
+    ``writer_thread`` to wrap, so its exit never runs the deferred walk (the tests here read what ran at the release)."""
+    import maxim.simulation.sim_teardown as teardown
+
+    class _StandInWriters(teardown.RunWriters):
+        def _alive_locked(self) -> list[str]:
+            return [t.name for t in threads if t is not None and t.is_alive()]
+
+    return _StandInWriters()
+
+
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     """SimTails over stand-ins, every report writer recorded into one ordered event log (as test_bounded_stop_sim_1438's
@@ -115,6 +127,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
             aut_thread=aut_thread,
             adopted=lease_holder if adopted else None,
             dm_error=[],
+            writers=_stand_in_writers(aut_thread),
             orch_instance=orch_instance,
             aut_imagination_trigger=trigger,
             aut_introspector=MagicMock(),
@@ -383,20 +396,28 @@ def test_a_ceiling_hit_reads_no_live_aut_state(run: Any, live_aut: Any) -> None:
     assert result.subsystem_snapshot == {} and result.campaign_analysis == {}
 
 
-def test_unattended_run_is_ignored_for_an_adopted_agent_before_pr3(run: Any, caplog: pytest.LogCaptureFixture) -> None:
-    """Until PR 3's deferred walk, a ceiling hit on an adopted agent would skip its lease restore with nothing left
-    to run it, leaving the persistent registry in campaign shape: the adopted run joins to exit, and says so."""
+def test_unattended_run_bounds_an_adopted_agents_join_and_defers_its_walk(run: Any) -> None:
+    """PR 3 lifts PR 1a's exemption: the ceiling bounds an adopted agent's join too, and its hit leaves the AUT
+    running, so the lease restore is deferred to the AUT's exit (a real writer here), never run beside it nor
+    dropped. The run ends as the typed abort ``aut_join_ceiling``."""
     import maxim.simulation.sim_teardown as teardown
 
-    aut = threading.Thread(target=time.sleep, args=(0.6,), name="sim.aut", daemon=True)
-    aut.start()
+    writers = teardown.RunWriters()
+    gate = threading.Event()
+    aut = writers.start_writer(writers.writer_thread("sim.aut", gate.wait))
     tail = run.make(aut_thread=aut, adopted=True)
-    with caplog.at_level(logging.WARNING, logger="maxim.simulation.sim_teardown"):
+    tail.writers = writers
+    try:
         with teardown.unattended_run(ceiling_s=0.1):
             *_, finish_reason = run.end_run(tail)
-    assert "unattended_run() ignored for an adopted agent" in caplog.text
-    assert not tail.join_ceiling_hit and finish_reason == "completed"
-    assert [a for name, a in run.events if name == "lease_restore"] == [False]
+        assert tail.join_ceiling_hit and finish_reason == "aut_join_ceiling"
+        assert [a for name, a in run.events if name == "lease_restore"] == [], "restored beside the live AUT"
+    finally:
+        gate.set()
+    aut.join(5.0)
+    assert writers.wait_settled(5.0)
+    # X runs in the writer's own finally (its target has returned), so the thread object still reads alive there.
+    assert len([a for name, a in run.events if name == "lease_restore"]) == 1, "the walk ran once, after the exit"
 
 
 # ── A KeyboardInterrupt in a join slice is run-local ──────────────────────────────────────────────────────────────
@@ -701,17 +722,18 @@ def test_every_unattended_entry_point_runs_inside_the_scope(
 
 
 def _expected_run_stop_members() -> list[type[BaseException]]:
-    from maxim.exceptions import RUN_REFUSALS, StopStillPending
+    from maxim.exceptions import EXPECTED_RUN_STOPS
 
-    return [*RUN_REFUSALS, StopStillPending]
+    return list(EXPECTED_RUN_STOPS)  # every member, AdventureStillEnding included (#1866 PR 3, Y3)
 
 
-def test_expected_run_stops_is_run_refusals_and_stop_still_pending() -> None:
-    """``AdventureStillEnding`` joins it in PR 3, which creates the type (§5, §11)."""
-    from maxim.exceptions import EXPECTED_RUN_STOPS, RUN_REFUSALS, StopStillPending
+def test_expected_run_stops_is_run_refusals_stop_still_pending_and_adventure_still_ending() -> None:
+    """``AdventureStillEnding`` joins it in PR 3, which creates the type (§5, §11); ``RUN_REFUSALS`` is unchanged (X7)."""
+    from maxim.exceptions import EXPECTED_RUN_STOPS, RUN_REFUSALS, AdventureStillEnding, StopStillPending
 
-    assert set(EXPECTED_RUN_STOPS) == {*RUN_REFUSALS, StopStillPending}
+    assert set(EXPECTED_RUN_STOPS) == {*RUN_REFUSALS, StopStillPending, AdventureStillEnding}
     assert StopStillPending not in RUN_REFUSALS, "RUN_REFUSALS is unchanged: SECURITY ∪ CONFIG"
+    assert AdventureStillEnding not in RUN_REFUSALS, "an adventure still ending is expected, not an operator refusal"
 
 
 @pytest.mark.parametrize("stop", _expected_run_stop_members(), ids=lambda c: c.__name__)
@@ -781,12 +803,19 @@ def test_a_stopped_runs_late_save_takes_no_aut_state_snapshot_of_a_live_aut(run:
 
 
 def test_a_live_dm_thread_counts_as_a_live_writer(run: Any) -> None:
+    """The DM thread is a registry writer too (#1866 F4): started through the run's RunWriters, it keeps the run's
+    writers alive until it exits (#1866 PR 3)."""
     import maxim.simulation.sim_teardown as teardown
 
     tail = run.make(aut_thread=_FakeThread(life=0.0))
+    tail.writers = teardown.RunWriters()
     assert not teardown._writers_alive(tail)
-    tail.dm_thread = _FakeThread()
+    gate = threading.Event()
+    dm = tail.writers.start_writer(tail.writers.writer_thread("sim.dm", gate.wait))
     assert teardown._writers_alive(tail)
+    gate.set()
+    dm.join(5.0)
+    assert not teardown._writers_alive(tail)
 
 
 # ── A stop during the release (executor SF-2) ───────────────────────────────────────────────────────────────────────
@@ -859,7 +888,7 @@ def test_a_join_step_armed_without_its_run_wait_escapes_the_walk(step: str) -> N
 
     resource = (_FakeThread(life=0.0), None) if step == "join_aut_thread" else (_FakeThread(), [], None)
     with pytest.raises(teardown.TeardownArmError):
-        teardown.walk_steps((step,), lambda _s: [resource], bound=None, aut_running=False)
+        teardown.walk_steps((step,), lambda _s: [resource], bound=None, writers=teardown.RunWriters())
 
 
 def test_a_console_run_is_attended_inside_an_inherited_unattended_scope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -876,13 +905,13 @@ def test_a_console_run_is_attended_inside_an_inherited_unattended_scope(monkeypa
         raise _Reached
 
     monkeypatch.setattr(orchestrator, "start_simulation_mode", _spy)
-    monkeypatch.setattr("maxim.console.handle._restore_campaign_lease", lambda *a, **k: None)
+    monkeypatch.setattr("maxim.console.handle._report_aut_live", lambda *a, **k: None)
     monkeypatch.setattr(orchestrator._CampaignToolLease, "snapshot", classmethod(lambda cls, reg: None))
     handle = MaximHandle.__new__(MaximHandle)
     handle._campaign_lock = threading.Lock()
     handle._stopped = False
     handle._stop_talk_loop = lambda **_k: None  # type: ignore[method-assign]
-    handle.instance = SimpleNamespace(tool_registry=object())
+    handle.instance = SimpleNamespace(tool_registry=type("Registry", (), {})())
     with teardown.unattended_run(only_if=lambda: True), pytest.raises(_Reached):
         handle._run_sim()
     assert seen == [None]
@@ -898,7 +927,7 @@ def test_a_tail_less_walker_records_an_interrupt_and_finishes_its_join() -> None
 
     aut = _FakeThread(life=5.0, on_join=_interrupt)
     wait = teardown._RunWait(None, adopted=False)
-    teardown.join_aut_thread(aut, wait, bound=None, aut_running=False)
+    teardown.join_aut_thread(aut, wait, bound=None)
     assert wait.interrupted and wait.bound is not None and not aut.is_alive()
     assert current_stop() is None
 
@@ -917,7 +946,7 @@ def test_the_ceiling_is_read_with_or_without_a_tail() -> None:
 
     with teardown.unattended_run(ceiling_s=7.0):
         assert teardown._RunWait(None, adopted=False)._ceiling_s == 7.0
-        assert teardown._RunWait(None, adopted=True)._ceiling_s is None
+        assert teardown._RunWait(None, adopted=True)._ceiling_s == 7.0, "#1866 PR 3: an adopted join is bounded too"
 
 
 @pytest.mark.parametrize("mode, expected", [("off", 300.0), ("on", None)])

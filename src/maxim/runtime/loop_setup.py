@@ -58,6 +58,7 @@ from maxim.runtime.tool_dispatch import (
     execute_and_learn,
 )
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.structured_logging import log_agentic
 
 # The setup logs as the agent loop always has: the SAME logger object as ``agent_loop.logger`` (logging
 # returns one logger per name), so records keep the ``maxim.runtime.agent_loop`` name.
@@ -549,16 +550,29 @@ def _bind_book_hard_rejection(
     )
 
 
+def _end_default_network_session(default_network: Any) -> None:
+    """The session's end for the loop's Default Network (#1866): ``DefaultNetwork.end_session()``, the close its owner
+    chose at build (``closed_by``): the terminal ``close()`` for ``"session"`` (the sim AUT), ``stop()`` only for
+    ``"owner"`` (the robot, whose runtime teardown closes it). A raise propagates to ``bio_integration._close_session``,
+    which logs it."""
+    status = default_network.end_session()
+    log_agentic("default_network", "shutdown", {"status": status}, level="INFO")
+
+
 def _start_default_network(ctrl: LoopController, session: BioSession, sim: Any) -> bool:
-    """Start the Default Network the controller holds and hand its stop to the session (#1438 PR 0), which stops it on
-    every exit path and resolves the consolidation flavor from the sim flag at exit. Returns whether it started."""
+    """Start the Default Network the controller holds and hand the session its session end (#1438 PR 0, #1866), which
+    runs once on every exit path, abandon included, on the loop's thread, and resolves the consolidation flavor from the
+    sim flag at exit. The session end is the close the DN's owner chose (``_end_default_network_session``). ``ctrl.dn_ctrl``
+    wraps ``ctrl.default_network`` (both are the one ``default_network`` ``LoopController`` was built with). The per-tick
+    mode toggle keeps calling ``stop()`` and ``start()``, which leave the pain bridge subscribed. Returns whether it
+    started (a closed or config-disabled DN does not)."""
     dn_enabled = ctrl.dn_enabled
     if dn_enabled and not ctrl.dn_ctrl.start():
         dn_enabled = False
         ctrl.dn_enabled = False
     session.is_sim_mode = bool(sim.is_sim_mode)
     if dn_enabled:
-        session.stop_default_network = ctrl.dn_ctrl.stop
+        session.stop_default_network = functools.partial(_end_default_network_session, ctrl.default_network)
     return dn_enabled
 
 

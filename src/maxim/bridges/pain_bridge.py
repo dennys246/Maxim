@@ -140,7 +140,10 @@ class PainCircuitBridge:
         self._learned_gates = 0
         self._gated_actions = 0
 
-        # Subscribe to pain signals via bus (preferred) or detector (legacy)
+        # Subscribe to pain signals via bus (preferred) or detector (legacy). ``close()`` undoes whichever this made.
+        self._pain_bus = pain_bus
+        self._closed = False
+        self._close_lock = threading.Lock()
         if pain_bus is not None:
             pain_bus.subscribe(self._on_pain)
         else:
@@ -182,6 +185,23 @@ class PainCircuitBridge:
                 )
 
         logger.info("PainCircuitBridge initialized")
+
+    def close(self) -> None:
+        """Undo the subscription the constructor made (#1866 Q5 (a)): whoever subscribed unsubscribes.
+
+        ``pain_bus.unsubscribe`` on the bus branch, ``detector.remove_pain_callback`` on the legacy no-bus branch.
+        Idempotent. Called by ``DefaultNetwork.close()`` and by the sim AUT's ``UNSUBSCRIBE_DN_PAIN_BRIDGE`` backstop.
+
+        On the legacy branch a close may race a pain dispatch on another thread: ``PainDetector`` locks its callback
+        list and dispatches over a copy, so the removal never skips another callback (#1866 PR 3)."""
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        if self._pain_bus is not None:
+            self._pain_bus.unsubscribe(self._on_pain)
+        else:
+            self._detector.remove_pain_callback(self._on_pain)
 
     def record_action_start(
         self,

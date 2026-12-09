@@ -1008,6 +1008,32 @@ class AgentLoopError(MaximRuntimeError):
     pass
 
 
+class AdventureStillEnding(MaximRuntimeError):
+    """A persistent agent's previous adventure still owes its AUT-live walk (#1866 PR 3, Q3 (a)): its AUT loop has not
+    exited yet, so the steps that act on its live state (the tool-lease restore, the DN pain-bridge backstop,
+    imagination's tag/decay) wait for that exit (``sim_teardown.RunWriters``). Raised by the adoption, ``talk()`` and
+    ``rest()``; the console maps it to 409. The gate opens when the loop exits. ``failed_step`` names the lease restore
+    when it failed or was missed, which keeps it shut: a new handle (a new registry) is the way out, and
+    ``MaximHandle.stop()`` returns False meanwhile.
+
+    Expected, not a refusal the operator must act on: in :data:`EXPECTED_RUN_STOPS`, never in :data:`RUN_REFUSALS`."""
+
+    def __init__(self, agent_id: str, *, failed_step: str | None = None) -> None:
+        self.agent_id = agent_id
+        self.failed_step = failed_step
+        if failed_step is not None:
+            message = (
+                f"agent {agent_id!r}: its previous adventure's {failed_step} step failed, so its registry may still be "
+                "in campaign shape; build a new handle to recover"
+            )
+        else:
+            message = (
+                f"agent {agent_id!r}: its previous adventure is still ending (its AUT loop has not exited); "
+                "try again when it has"
+            )
+        super().__init__(message)
+
+
 CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid)
 """A model config that cannot be applied as written (#1601). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
@@ -1018,12 +1044,13 @@ RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REF
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
 review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
 
-EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending)
+EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending, AdventureStillEnding)
 """Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
-act) and :class:`StopStillPending` (a process stop is in progress). Its one consumer today is ``cli._run_menu_sim``'s
-campaign branch, which re-raises it instead of printing "Failed to load campaign"; #1839 PR B's ledger summary will
-log it at WARNING. ``RUN_REFUSALS`` itself is unchanged. #1866 PR 3 adds ``AdventureStillEnding`` (an adopted
-agent's deferred walk still pending), which that PR creates; it is not here yet."""
+act), :class:`StopStillPending` (a process stop is in progress) and :class:`AdventureStillEnding`. Two consumers: ``cli._run_menu_sim``'s campaign
+branch, which re-raises it instead of printing "Failed to load campaign", and ``simulation/sim_abort.py``'s setup-refusal
+set (``setup_refusals()``: this plus the two model-build refusals), which the setup-abort ledger summarises at WARNING
+and ``orchestrator._build_run_llms`` releases on (#1839 PR B). ``RUN_REFUSALS`` itself is unchanged. :class:`AdventureStillEnding` (an adopted agent's
+deferred AUT-live walk still pending, #1866 PR 3) is the third member."""
 
 
 __all__ = [
@@ -1109,6 +1136,7 @@ __all__ = [
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
     "EXPECTED_RUN_STOPS",
+    "AdventureStillEnding",
     "InvalidAgentIdError",
     "AgentConfigContradiction",
     # Hardware

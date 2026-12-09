@@ -15,7 +15,7 @@ from maxim.utils.content_safety import (
     PLAIN_BOUNDARY_LINES,
     frame_spans,
     is_blank_line,
-    is_section_boundary_line,
+    is_prompt_boundary_line,
     split_lines,
 )
 from maxim.utils.seeding import stable_hash_32
@@ -262,7 +262,7 @@ def note_dispatch(result: RedactionResult | None) -> None:
 # first, or to the end of the text. An unknown ``=== X ===`` line never ends it: that errs toward over-redaction.
 # Every producer of these sections renders them by identity (``PromptBudgeter.add(header=...)`` or
 # ``content_safety.render_headed_section``), so a body holds neither a blank line nor a boundary line; the renderer
-# and this filter share ``content_safety.is_blank_line`` and ``is_section_boundary_line``.
+# and this filter share ``content_safety.is_blank_line`` and ``is_prompt_boundary_line`` (THE prompt line grammar, #1753).
 _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     (re.compile(r"^=== Conversation History ===$"), "conversation_history", DataSensitivity.PRIVATE),
     (re.compile(r"^=== Recent Action Outcomes ===$"), "tool_outputs", DataSensitivity.PRIVATE),
@@ -470,17 +470,19 @@ def _opening_rule(line: str, start: int, spans: list[tuple[int, int]]) -> tuple[
 
 
 def _section_openings(text: str) -> tuple[list[str], list[tuple[str, DataSensitivity, str] | None], list[bool]]:
-    """``text``'s ``\n``-lines, the private section each opens (``_opening_rule``, or None), and whether each lies
-    wholly inside a complete frame (``_in_frame``): the one reading the redactor, the prefix gate
-    (``has_private_section``) and the sent-categories report all use (#1519)."""
+    """``text``'s ``\n``-lines, the private section each opens (``_opening_rule``, or None), and whether each is
+    framed body that can never END a section (``_touches_frame``): the one reading the redactor, the prefix gate
+    (``has_private_section``) and the sent-categories report all use (#1519). Openings read the strict spans; the
+    end test reads every frame region, refused pairs included (#1753)."""
     lines = text.split("\n")
-    spans, _, _ = frame_spans(text)
+    scan = frame_spans(text)
+    spans, regions = scan.spans, scan.regions
     openings: list[tuple[str, DataSensitivity, str] | None] = []
     inside: list[bool] = []
     offset = 0
     for line in lines:
         openings.append(_opening_rule(line, offset, spans))
-        inside.append(_in_frame(spans, offset, offset + len(line)))
+        inside.append(_touches_frame(regions, offset, offset + len(line)))
         offset += len(line) + 1
     return lines, openings, inside
 
@@ -498,9 +500,10 @@ def _ends_at_blank(header_line: str) -> bool:
 
 
 def _ends_section(line: str) -> bool:
-    """Whether ``line`` is a known section boundary. Only a line ``is_section_boundary_line`` accepts can be one, so
-    a neutralized body line never is."""
-    if not is_section_boundary_line(line):
+    """Whether ``line`` is a known section boundary. Only a line ``is_prompt_boundary_line`` accepts can be one, so
+    a neutralized body line never is; of those, only a KNOWN one ends a section (every ``NAME:``-shaped rule is in
+    ``PLAIN_BOUNDARY_LINES``, so the union predicate adds candidates but no new ends)."""
+    if not is_prompt_boundary_line(line):
         return False
     stripped = line.strip()
     return (
@@ -513,20 +516,30 @@ def _ends_section(line: str) -> bool:
 
 def _in_frame(spans: list[tuple[int, int]], start: int, end: int) -> bool:
     """Whether the text at ``[start, end)`` lies wholly inside a COMPLETE untrusted-content frame (#1519), by the one
-    pairing rule (``content_safety.frame_spans``), past its opener. Such text is framed external data, so it is body
-    whatever it says: a framed blank line never ends a PRIVATE section early, and a framed private-shaped header is
-    not itself redacted. Defense in depth: ``frame_tool_output`` already quotes every body line that reads as a
-    header or a boundary, so a real frame's body holds neither. Fail-closed: an opener whose closer never comes (a
-    cut), one repeated before its closer, and a pair whose span crosses a section header (``content_safety.
-    is_section_header``, which every header in ``_SECTION_RULES`` satisfies: an opener forged in unframed text with
-    a live id) give no span, and text only partly inside a frame (the rest of a closer's line) is outside."""
+    pairing rule (``content_safety.frame_spans``), past its opener: what an OPENING reads. Such text is framed
+    external data, so a framed private-shaped header is not itself redacted. Defense in depth: ``frame_tool_output``
+    already quotes every body line that reads as a boundary, so a real frame's body holds none. Fail-closed: an
+    opener whose closer never comes (a cut), one repeated before its closer, and a pair whose span crosses a prompt
+    boundary (``content_safety.is_prompt_boundary_line``, which every line ``_SECTION_RULES`` matches satisfies: an
+    opener forged in unframed text with a live id) give no span, and text only partly inside a frame (the rest of a
+    closer's line) is outside, so it can still open a section."""
     return any(span_start < start and end <= span_end for span_start, span_end in spans)
+
+
+def _touches_frame(regions: list[tuple[int, int]], start: int, end: int) -> bool:
+    """Whether the ``\n``-line at ``[start, end)`` overlaps a frame REGION (``content_safety.frame_spans``: an opener
+    to the next closer of its id, refused pairs included), so it is framed body and never ENDS a section (#1753). A
+    line that starts inside a frame and runs past its closer overlaps it. A blank line (``start == end``) overlaps a
+    region when it lies strictly inside it; it can never sit exactly at an edge, because a region starts at an opener
+    and ends at a closer, and a blank line touches neither. Fail-closed: a forged marker can only lengthen a redaction,
+    never cut one short."""
+    return any(r_start < end and start < r_end for r_start, r_end in regions)
 
 
 def _section_end(lines: list[str], i: int, *, at_blank: bool, inside: list[bool]) -> int:
     """The index past a redacted section's body starting at ``i``: the first known boundary (``_ends_section``)
-    or, for a section that ends at one (``_ends_at_blank``), blank line, that is not inside a complete frame
-    (``_in_frame``, #1519); the end of the text otherwise. A framed line never ends a section early."""
+    or, for a section that ends at one (``_ends_at_blank``), blank line, that touches no frame region
+    (``_touches_frame``, #1519/#1753); the end of the text otherwise. A framed line never ends a section early."""
     while i < len(lines):
         if not inside[i] and (_ends_section(lines[i]) or (at_blank and is_blank_line(lines[i]))):
             break
