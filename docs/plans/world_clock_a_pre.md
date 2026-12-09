@@ -169,6 +169,13 @@ cognition"** (npcs_and_sem.md §3.1), with Overdrive declaring no calendar. Maxi
     - the port: `LLMWorker` → `PromptBuilder`;
     - `ContextPool`'s render, from its constructor, built in `runtime/loop_setup.py::build_loop_run`. That builder
       keeps the default in A-pre (D-WC7);
+    - the two raw-epoch tools, from their constructors (PR 2): `MemoryRecallTool`, built in
+      `simulation/orchestrator.py` (fenced) and `embodied_runtime/agentic_runtime.py`, and `SceneSummaryTool`, built
+      in `embodied_runtime/agentic_runtime.py`. Each keeps the default in A-pre;
+    - **one port, four constructors.** `LLMWorker`, `ContextPool` and the two tools each take the port separately, and
+      all of them feed one prompt. An embedder that misses one sees `[HH:MM:SS]` stamps or raw epochs reach a
+      `NO_CALENDAR` prompt with no error, so OD-A10 passes them from one source, and A-post's flip to required covers
+      all four;
     - the SCN-render consumers, from their constructors;
     - the machinery clock, through `Hippocampus.__init__`, whose 8 production construction sites keep the default.
   - `runtime/bio_stack.py::build_bio_stack` (pinned at 475 lines) is not edited in A-pre.
@@ -204,7 +211,7 @@ each entry has one category, the exact number of reads in its function, and a re
 | `process` | heartbeat, stall detector, LLM timeouts, TTFT keepalive, the driver's stall cap |
 | `scheduling` | `idle_sleep_s`, `target_period`, `llm_submit_interval` (OD-H6), the 120 s `_submitted_recently` window |
 | `motor-io` | motor and IO rate limits; `PainDetector`'s cooldown for motion pain types (`MOVEMENT_FAILURE`, `EXCESSIVE_VELOCITY`, `DIRECTION_THRASHING`, `EXCESSIVE_ACCELERATION`) |
-| `real-world-io` | `HttpFetchTool.execute`'s `accessed_at`, `exec_agent.py::_build_llm_context`'s workspace mtimes, `FocusOnSoundTool.execute`'s "faded …s ago" (robot-only). None is on the embedded roster (OD-A11, OD-A17). |
+| `real-world-io` | `HttpFetchTool.execute`'s `accessed_at`, `exec_agent.py::_build_llm_context`'s workspace mtimes, `FocusOnSoundTool.execute`'s "faded …s ago" (robot-only), `SceneSummaryTool.execute`'s scene epoch (vision only; omitted under `NO_CALENDAR` since PR 2). None is on the embedded roster (OD-A11, OD-A17). |
 | `cost` | `CostTracker` (D-WC5) |
 | `pending:<where>` | a site this plan places elsewhere. It names where it moves, and it leaves the allowlist in that PR. |
 
@@ -261,6 +268,11 @@ Sizes: **S** is under about 150 changed lines, **M** about 150–600.
    decline covers SCN registration and NAc anchor similarity, not this. Binning world-time stamps with host-local
    `datetime.fromtimestamp` mixes clocks, and `NO_CALENDAR` leaves nothing to bin on. The hash is persisted (EC), so a
    re-bin needs a migration or a `hash_scheme`-style stamp.
+
+3. **A `ContextPool` summary rendered under the host default and loaded under `NO_CALENDAR`** (found at PR 2's
+   review). The shipped summarizer joins entry content only, so no stamp is in it today. An embedder-supplied LLM
+   summarizer could echo the `[HH:MM:SS]` lines it was fed, and those would persist as content. Content carrying time
+   text is outside I1, as percept content is; OD-A10 inherits it named here.
 
 **#1305, checked as line 2 asks.** #1305 (`1305.owned-rng`, a 1.4.0 gate item, milestone 1.3.5) keeps the seeded-run
 half: the process-global `random` / `np.random` draws. **OD-I13** belongs on #1305's side too: seeded runs need a seed
@@ -362,6 +374,25 @@ PR 0's precondition tests found two premises of this plan false on main:
 - The census places every counted in-scope site by the allowlist, so the JSON is the one source for them; its rules
   place the rest, and the stamp readers and SCN callers it used to print `UNPLACED` are placed.
 
+**Decided at PR 2's start (owner, 2026-11-29):**
+- **ANSWER_ONLY keeps a time-free first block under `NO_CALENDAR`:** "No calendar date or time is available.", then
+  the question. The router (`models/language/router.py`, a hot file) splits that payload at its first blank line, so
+  sending the bare question would mis-split one that itself holds a blank line.
+
+**Taken at PR 2's start (no owner decision needed):**
+- `SceneSummaryTool.execute`'s raw epoch stays `time.time()` under a declared calendar, as robots see it, and is
+  re-placed `real-world-io` (a vision-only tool, like `FocusOnSoundTool`'s). `port.now().timestamp()` was rejected: a
+  naive local `datetime` gives an epoch an hour off in the repeated DST hour.
+- PR 2 is stacked on PR 1b, because it deletes four of 1b's `pending:PR 2` entries.
+
+**Decided at PR 2's review (owner, 2026-11-29):**
+- **The search tools' text no longer demands "the CURRENT DATE"**, which under `NO_CALENDAR` asked the model to
+  invent one. `internet_search`'s description and query parameter and `web_search`'s description and parameter now
+  ask for "the date given in this prompt, when there is one", and both examples drop their fixed "January 25 2025"
+  (the datetime section, rendered from the port, still gives a dated example). These tool-list strings are A-pre's one
+  host-prompt text change: WC5's byte identity holds for every rendered date and time, with them as the stated
+  exception. Folded at the delta round, which found the first fix covered one of three sentences.
+
 **Exit tests chosen from OD-WC1 to OD-WC7:**
 - **WC5, robots unchanged, is mandatory.** It lands green in PR 0 as characterization:
   - the existing suite on host defaults;
@@ -372,7 +403,8 @@ PR 0's precondition tests found two premises of this plan false on main:
     (#1789), so the re-saved file must equal the original with that index sorted, exact for every byte;
   - the shipped dispatch seam handing NAc no tool duration: no energy cost, a 0.0 s `tool_result` delay (#1788);
   - a prompt built under a pinned `TZ` with `maxim.agents.prompt_builder.datetime` patched, byte-identical to
-    today's. From PR 2 it is patched at the port, with the patch target named per PR.
+    today's. From PR 2 it is patched at the port (`maxim.time.agent_time.datetime`, the host default's), with the
+    patch target named per PR.
 - **WC6** is G-tz. **WC2** is G-pace. **WC4**, in its static form, is M72 at zero outside the allowlist on A-pre's
   families, with an absolute per-file pin once a family reaches zero, plus G-long.
 - **Not in A-pre:** WC1 (ids, by D-WC1), WC3 (pause) and WC7 (step size), the latter two being #1361's decay and drift.

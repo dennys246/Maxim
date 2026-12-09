@@ -119,7 +119,7 @@ def _capture_system_strings(monkeypatch, n_turns: int = 12, deliberation=lambda 
             def now(cls, tz=None):  # type: ignore[override]
                 return fake_now
 
-        monkeypatch.setattr("maxim.agents.prompt_builder.datetime", _FixedDateTime)
+        monkeypatch.setattr("maxim.time.agent_time.datetime", _FixedDateTime)
         prompt = builder.build_prompt(_turn_request(turn, deliberation(turn)))
         assert prompt.startswith("TOOL_PROMPT|")
         tool_prompt = prompt[len("TOOL_PROMPT|") :].strip()
