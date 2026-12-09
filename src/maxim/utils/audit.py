@@ -378,6 +378,76 @@ def _devices_access_violations(
     return found
 
 
+ROBOTS_WRITER = "write_robots_config"
+# The only src/ modules that may name the robots.yaml writer (#1806 D10, approach note §3b (a)): the operator verbs and
+# this rule. Its definition in hardware/config.py is not a reference (a ``def`` is not flagged), so that file is NOT
+# allowed: select_robot and resolve_robot_connection live beside it (review 2-i delta D1). Paths are relative to
+# src/maxim/.
+ROBOTS_WRITER_ALLOWED = frozenset({"devices/_write.py", "utils/audit.py"})
+
+
+def robots_writer_violations(src_root: str | Path | None = None) -> list[AuditViolation]:
+    """Every reference to ``write_robots_config`` in ``src/maxim`` outside :data:`ROBOTS_WRITER_ALLOWED`.
+
+    C2 for robots.yaml (#1806 PR 2-i): the writer lives in ``hardware/``, which the agent-reachable layers may
+    import, so this is what keeps runtime code from writing the operator's registry. An AST rule, not a grep, so no
+    spelling escapes it: a call, a bare or attribute reference (``f = config.write_robots_config``,
+    ``partial(config.write_robots_config, ...)``), an import of the name (aliased, multi-line, relative), or a string
+    naming it (``getattr``; docstrings are prose, not references). A computed name stays a stated residual. Scans
+    every module, not only the ``LAYER_RULES`` layers.
+    """
+    if src_root is None:
+        src_root = Path(__file__).resolve().parent.parent
+    src_root = Path(src_root)
+    found: list[AuditViolation] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(src_root).as_posix()
+        if rel in ROBOTS_WRITER_ALLOWED:
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError, UnicodeDecodeError) as e:
+            found.append(AuditViolation(rel, 0, "robots_writer", "?", f"unparseable, so unaudited ({e})"))
+            continue
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if id(node) in docstrings:
+                continue
+            hit = (
+                (isinstance(node, ast.Name) and node.id == ROBOTS_WRITER)
+                or (isinstance(node, ast.Attribute) and node.attr == ROBOTS_WRITER)
+                or (isinstance(node, ast.alias) and node.name.split(".")[-1] == ROBOTS_WRITER)
+                or (isinstance(node, ast.Constant) and isinstance(node.value, str) and ROBOTS_WRITER in node.value)
+            )
+            if hit:
+                found.append(
+                    AuditViolation(
+                        file=rel,
+                        line=getattr(node, "lineno", 0),
+                        layer=rel.split("/")[0],
+                        imported_module="maxim.hardware.config",
+                        rule=f"only {sorted(ROBOTS_WRITER_ALLOWED)} may name {ROBOTS_WRITER} (#1806 D10)",
+                        names=(ROBOTS_WRITER,),
+                    )
+                )
+    return found
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    """``id()`` of every module, class and function docstring constant in ``tree``."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                found.add(id(first.value))
+    return found
+
+
 def _resolve_from_module(node: ast.ImportFrom, package_parts: list[str]) -> str:
     """Absolute dotted module for an ``ImportFrom``, relative to the maxim package root.
 

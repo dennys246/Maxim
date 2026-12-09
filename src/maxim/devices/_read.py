@@ -59,6 +59,24 @@ def _entry(name: str) -> RobotConfig:
     return entry
 
 
+def bare_run_entry() -> tuple[str | None, str | None]:
+    """What a run with no robot named would select in THIS environment: ``(entry name or None, refusal or None)``.
+
+    The live run's own rule (``robot_request`` + ``select_robot``, the request a bare CLI run builds), so ``maxim
+    connect`` can say when ``primary:`` is not what such a run uses (#1806 PR 2-i review W1): ``$MAXIM_DEVICE``,
+    ``$MAXIM_ROBOT_NAME`` and an entry keyed ``reachy_mini`` all come before the primary. ``(None, None)``: no entry
+    (a headless run); ``(None, reason)``: the run would be refused, e.g. in a registry that pins robots.
+    """
+    from maxim.exceptions import DeviceConnectRefused, RobotsConfigError
+    from maxim.hardware.config import robot_request
+
+    try:
+        selection = select_robot(load_robots_config(), robot_request(log=logger))
+    except (DeviceConnectRefused, RobotsConfigError) as e:
+        return None, str(e)
+    return (selection.entry.robot_id if selection.entry is not None else None), None
+
+
 def resolve(name: str, *, unpinned: bool = False, timeout: float = _RESOLVE_TIMEOUT_S) -> ResolvedDevice:
     """Find and verify ``name`` over REST without connecting; changes nothing (§3b, §4.2).
 

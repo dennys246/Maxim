@@ -26,7 +26,7 @@ ROLE = "{}"  # a role-scoped name's replacement field, expanded over runtime.rol
 # Denied (tools/base.py::_CONTROL_PLANE_DATA_FILES), with a role field where the name is role-scoped.
 DENIED: dict[str, str] = {
     "robots.yaml": "the robot registry: which robot (and pinned identity) a run may move",
-    "robots.yaml.bak": "the registry's one-time backup; restoring it is the same act (its writer lands in PR 2)",
+    "robots.yaml.bak": "the registry's one-time backup (write_robots_config); restoring it is the same act",
     "util/device_state.json": "each pinned identity's last verified address, a connect candidate",
     "util/internet_access.json": "the operator's internet on/off (#1345)",
     "util/internet_policy.json": "the operator's frozen network rules (#832)",
@@ -39,7 +39,7 @@ DENIED: dict[str, str] = {
 }
 
 # Deny-list entries no scanned site builds today, and why that is not drift.
-DENIED_NOT_YET_BUILT = {"robots.yaml.bak": "#1806 PR 2's writer takes the backup"}
+DENIED_NOT_YET_BUILT: dict[str, str] = {}  # robots.yaml.bak's writer landed in #1806 PR 2-i
 
 PENDING_1825 = "pending #1825: an owner decision on the data-home location of the launch-directory configs"
 

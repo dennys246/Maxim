@@ -811,7 +811,7 @@ def _dispatch_hivemind_cli(raw_argv: list[str]) -> int | None:
 
 
 def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
-    """Route the serve / tunnel / doctor / device / bench / roy / model / llm subcommands; None if not one of them.
+    """Route the serve / tunnel / doctor / device / connect / bench / roy / model / llm subcommands; None if not one of them.
 
     Moved verbatim out of ``_main_impl`` (#1344 PR 3b, rule T) when ``llm`` was added: the same lazy imports per branch.
     """
@@ -831,6 +831,10 @@ def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
         from maxim.cli_device import run_device_subcommand
 
         return run_device_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "connect":
+        from maxim.cli_device import run_connect_subcommand
+
+        return run_connect_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "bench":
         # Plan 4 B: recovery-time (and future) benchmark harnesses.
         # Entry point lives in maxim.bench.cli — no CUDA imports,
@@ -2014,7 +2018,21 @@ def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref:
 # The positional subcommands that run no simulation. `roy run` runs sims in-process, and a subcommand not listed here
 # stays unknown, so a stop exits 4: a new one is strict until someone declares it (#1344).
 _NON_SIM_SUBCOMMANDS = frozenset(
-    {"serve", "tunnel", "doctor", "device", "bench", "model", "config", "peer", "oasis", "hive", "substrate", "llm"}
+    {
+        "serve",
+        "tunnel",
+        "doctor",
+        "device",
+        "connect",
+        "bench",
+        "model",
+        "config",
+        "peer",
+        "oasis",
+        "hive",
+        "substrate",
+        "llm",
+    }
 )
 
 

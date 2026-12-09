@@ -147,4 +147,35 @@ def record_last_good(pin: DevicePin, address: str) -> None:
         logger.warning("Could not cache %s's address (%s: %s)", pin, type(e).__name__, e)
 
 
-__all__ = ["DEVICE_STATE_FILE_TYPE", "device_state_path", "last_good_address", "record_last_good"]
+def forget_identity(pin: DevicePin) -> None:
+    """Drop ``pin``'s row (``maxim device forget``, after its robots.yaml write; §7). Logs and skips when it cannot.
+
+    Same lock and writer as :func:`record_last_good`. A missing row or file is nothing to do; a newer file is never
+    rewritten. The two files are not one transaction: a crash between them leaves a harmless stale row (§7, N9).
+    """
+    from filelock import FileLock, Timeout
+
+    from maxim.utils.atomic_io import atomic_write_json
+    from maxim.utils.format_version import with_format_version
+
+    if not pin.is_pinned:
+        return
+    try:
+        target = device_state_path()
+        if not target.exists():
+            return
+        with FileLock(str(target) + ".lock", timeout=_LOCK_TIMEOUT_S):
+            try:
+                rows = _read(target)
+            except _Unusable as e:
+                logger.warning("%s is %s: not removing %s's row", target, e, pin)
+                return
+            if rows.pop(str(pin.hardware_id), None) is None:
+                return
+            payload: dict[str, Any] = {"identities": rows}
+            atomic_write_json(str(target), with_format_version(payload, DEVICE_STATE_FORMAT_VERSION))
+    except (OSError, Timeout, RobotsConfigError) as e:
+        logger.warning("Could not remove %s's cached address (%s: %s)", pin, type(e).__name__, e)
+
+
+__all__ = ["DEVICE_STATE_FILE_TYPE", "device_state_path", "forget_identity", "last_good_address", "record_last_good"]
