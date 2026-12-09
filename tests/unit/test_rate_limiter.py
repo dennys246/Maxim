@@ -119,10 +119,13 @@ class TestLeaderProxyAdmission:
         handler.lane_metrics = None
         handler.client_address = ("127.0.0.1", 12345)
         handler._sent = []
-        handler._send_json = lambda code, body: handler._sent.append((code, body))
+        handler._send_json = lambda code, body, headers=None: handler._sent.append((code, body, headers))
 
         assert handler._check_admission() is False
-        assert handler._sent == [(429, {"error": "Too many concurrent requests", "queue_depth": 0})]
+        # #1609: the 429 also carries X-Maxim-Queue-Depth, which the peer backend reads.
+        assert handler._sent == [
+            (429, {"error": "Too many concurrent requests", "queue_depth": 0}, {"X-Maxim-Queue-Depth": "0"})
+        ]
 
         semaphore.release()
         assert handler._check_admission() is True

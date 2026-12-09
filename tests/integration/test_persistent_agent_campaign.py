@@ -519,17 +519,18 @@ class TestRepeatedSessions:
             maxim=None,
             pain_bus=bus,
             config=DefaultNetworkConfig(enabled=True, publish_actions=False, fear_gate_enabled=False),
+            closed_by="session",
         )
         if dn is None or dn.pain_bridge is None:
             pytest.skip("DefaultNetwork unavailable in this environment")
         assert len(bus._pain_signal_subs) > before, "DN bridge subscribes to the persistent bus"
 
-        bus.unsubscribe(dn.pain_bridge._on_pain)
-        assert len(bus._pain_signal_subs) == before, "unsubscribe must fully un-pin the sim DN"
+        dn.pain_bridge.close()  # the terminal close undoes the constructor's subscription (#1866 PR 3, Q5 (a))
+        assert len(bus._pain_signal_subs) == before, "close must fully un-pin the sim DN"
 
-        # Wiring pin: the orchestrator's adopted teardown performs this.
+        # Wiring pin: the orchestrator's adopted teardown backstop performs this.
         src = orchestrator_source()  # start_simulation_mode, wherever its code lives (1.3.2 decomposition)
-        assert "aut_pain_bus.unsubscribe(_dn_bridge._on_pain)" in src
+        assert "_dn_bridge.close()" in src
 
 
 # ─────────────────────────────────────────────────────────────────────────

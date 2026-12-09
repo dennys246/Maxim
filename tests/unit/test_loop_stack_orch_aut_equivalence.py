@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -325,7 +326,10 @@ def test_a_dn_build_failure_warns_at_the_failure(
 
     monkeypatch.setattr(bootstrap, "build_default_network", _boom)
     with caplog.at_level(logging.WARNING, logger=orch.logger.name):
-        assert orch._build_aut_default_network(aut_nac=None, aut_pain_bus=None) is None
+        assert (
+            orch._build_aut_default_network(setup_abort=MagicMock(), adopted=None, aut_nac=None, aut_pain_bus=None)
+            is None
+        )
     [rec] = [r for r in caplog.records if "AUT DefaultNetwork creation failed" in r.getMessage()]
     assert rec.levelno == logging.WARNING and "dn exploded" in rec.getMessage()
 

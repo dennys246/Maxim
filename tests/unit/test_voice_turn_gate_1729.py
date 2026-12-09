@@ -154,7 +154,7 @@ class _Agent:
     def __init__(self, intents: dict[int, dict[str, Any]] | None = None, obs: Any = None) -> None:
         self.intents, self.obs, self.arrivals = dict(intents or {}), obs, []
 
-    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource) -> None:
+    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource, addressed: bool) -> None:
         self.arrivals.append((text, source, origin))
         return None
 
@@ -550,8 +550,8 @@ class _Pipeline:
         self.memory.check_startup()  # the startup intent is not under test
         self.obs = None
 
-    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource) -> Any:
-        published = self.perception.publish_arrival(state, text, source=source, origin=origin)
+    def publish_arrival(self, state: Any, text: str, *, source: str, origin: InputSource, addressed: bool) -> Any:
+        published = self.perception.publish_arrival(state, text, source=source, origin=origin, addressed=addressed)
         # ExecAgent's worker, woken by the arrival percept (``_on_percept`` -> ``_trigger_proposal``), run inline
         ctx = self.memory.build_context()
         if ctx.current_percept is not None and ctx.current_percept.hard_override:
@@ -792,30 +792,29 @@ def test_the_observation_cli_input_binds_by_the_table(sim_mode, clean_sim, field
     assert agent.arrivals[0][2] is expected
 
 
-def test_a_non_addressed_observation_input_keeps_its_bound_origin_for_section_3():
-    user, state, _agent = _bind(
+def test_a_non_addressed_observation_input_is_published_at_arrival_with_its_bound_origin():
+    user, state, agent = _bind(
         {"cli_input": "minecraft chat", "source": "minecraft", "cli_input_field": "content"},
         sim_mode=True,
         clean_sim=False,
     )
-    assert state.data["cli_input"] == "minecraft chat"  # not addressed: it waits for §3 (#1414)
-    assert state.data["cli_input_origin"] == "unknown"
+    assert agent.arrivals == [("minecraft chat", "minecraft", InputSource.UNKNOWN)]  # at arrival, not at §3 (#1928)
+    for key in ("cli_input", "cli_input_field", "cli_input_origin"):  # nothing waits for §3
+        assert key not in state.data, key
 
 
-def test_a_clean_sim_transcript_that_waits_keeps_its_field_across_idle_ticks():
+def test_a_clean_sim_transcript_is_published_voice_at_arrival_and_never_waits():
     from maxim.runtime.state import RuntimeState
 
     state = RuntimeState()
-    _bind(
+    _user, _state, agent = _bind(
         {"cli_input": "heard on tv", "source": "minecraft", "cli_input_field": "transcript_chunk"},
         sim_mode=True,
         clean_sim=True,
         state=state,
     )
-    for _ in range(3):  # idle ticks: no observation key in between
-        state.update({})
-    assert state.data["cli_input_field"] == "transcript_chunk"
-    assert state.data["cli_input_origin"] == "voice"
+    assert agent.arrivals == [("heard on tv", "minecraft", InputSource.VOICE)]
+    assert "cli_input_field" not in state.data and "cli_input_origin" not in state.data
 
 
 def test_a_clean_sims_transcript_percept_binds_voice_through_the_adapter():
@@ -875,43 +874,46 @@ def test_a_new_text_merged_mid_tick_carries_no_stale_origin():
     assert "cli_input_origin" not in state.data and "cli_input_field" not in state.data
 
 
-def test_an_operator_mailbox_input_never_relabels_a_waiting_voice_transcript():
+def test_an_operator_mailbox_input_never_relabels_an_earlier_voice_transcript():
     from maxim.runtime.state import RuntimeState
 
     state = RuntimeState()
-    _bind(
+    _user, _state, first = _bind(
         {"cli_input": "heard on tv", "source": "minecraft", "cli_input_field": "transcript_chunk"},
         sim_mode=True,
         clean_sim=True,
         state=state,
     )
     state.data["pending_cli_input"] = "typed hello"
-    _bind({}, sim_mode=True, clean_sim=True, state=state)  # a tick with no observation key
-    assert state.data["cli_input_origin"] == "voice"
+    _user, _state, second = _bind({}, sim_mode=True, clean_sim=True, state=state)  # a tick with no observation key
+    assert first.arrivals == [("heard on tv", "minecraft", InputSource.VOICE)]
+    assert second.arrivals == [("typed hello", "cli", InputSource.OPERATOR)]
 
 
-def test_a_non_addressed_input_waiting_behind_a_pending_proposal_is_published_later(monkeypatch, tmp_path):
-    """#1414: a non-addressed ``cli_input`` stays in ``state.data`` across idle ticks and is published at §3 on a
-    later tick, with its bound origin."""
+def test_section_3_never_republishes_a_non_addressed_input_published_at_arrival():
+    """#1928 (was #1414's "waits for §3"): the non-addressed text is published at arrival, with its bound origin, as
+    observed content; §3 on a later tick finds no waiting text and publishes only its own (idle) percept."""
     from maxim.agents.bus import AgentBus, Percept
     from maxim.agents.perception_agent import PerceptionAgent
+    from maxim.runtime.loop_perception import take_user_input
     from maxim.runtime.state import RuntimeState
 
-    state = RuntimeState()
-    _bind(
-        {"cli_input": "chat line", "source": "minecraft", "cli_input_field": "content"},
-        sim_mode=True,
-        clean_sim=False,
-        state=state,
-    )
-    for _ in range(2):
-        state.update({})
     bus = AgentBus()
     seen: list[Any] = []
     bus.subscribe(Percept, seen.append)
-    PerceptionAgent(bus).propose_intent(state, None)
-    assert seen and seen[0].cli_input == "chat line" and seen[0].origin is InputSource.UNKNOWN
-    for key in ("cli_input", "cli_input_field", "cli_input_origin"):  # consumed as one set
+    agent = PerceptionAgent(bus)
+    state = RuntimeState()
+    observation = {"cli_input": "chat line", "source": "minecraft", "cli_input_field": "content"}
+    state.update(observation)
+    take_user_input(observation, state, agent, sim_mode=True, clean_sim=False)
+    for _ in range(2):
+        state.update({})
+    agent.propose_intent(state, None)
+    assert [(p.source, p.content, p.cli_input, p.origin) for p in seen] == [
+        ("minecraft", "chat line", None, InputSource.UNKNOWN),
+        ("idle", None, None, InputSource.UNKNOWN),
+    ]
+    for key in ("cli_input", "cli_input_field", "cli_input_origin"):
         assert key not in state.data, key
 
 
@@ -1031,7 +1033,35 @@ def test_only_the_binders_write_cli_input_origin():
     writers = sorted(
         str(path.relative_to(SRC)) for path in SRC.rglob("*.py") if pattern.search(path.read_text(encoding="utf-8"))
     )
-    assert writers == ["runtime/loop_perception.py"], writers  # take_user_input and run_agent_loop's binder
+    assert writers == ["runtime/loop_perception.py"], writers
+    # #1928: the agentic loop keeps no waiting text, so run_agent_loop's binder is the ONLY writer
+    tree = ast.parse((SRC / "runtime" / "loop_perception.py").read_text(encoding="utf-8"))
+    owners = [
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, ast.Store)
+        and isinstance(node.slice, ast.Constant)
+        and node.slice.value == "cli_input_origin"
+    ]
+    assert owners == ["bind_agent_loop_input"], owners
+
+
+def test_the_cli_input_origin_pop_sites_are_known():
+    """Who pops ``cli_input_origin`` (#1928): ``take_user_input`` (the observation's set, at arrival, by identity),
+    ``PerceptionAgent.propose_intent`` (§3, ``run_agent_loop`` only), and ``RuntimeState``'s merge and load."""
+    pattern = re.compile(r"""pop\(\s*["']cli_input_origin["']""")
+    loop_tuple = re.compile(
+        r"""\(\s*["']cli_input["']\s*,\s*["']cli_input_field["']\s*,\s*["']cli_input_origin["']\s*\)"""
+    )
+    sites = sorted(
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        if pattern.search(text := path.read_text(encoding="utf-8")) or loop_tuple.search(text)
+    )
+    assert sites == ["agents/perception_agent.py", "runtime/loop_perception.py", "runtime/state.py"], sites
 
 
 def test_a_non_clean_sim_binds_its_narrator_unknown_and_gates_it(monkeypatch, tmp_path):

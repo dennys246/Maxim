@@ -295,6 +295,12 @@ class Percept:
     # by default. Never on the wire and never persisted: a peer or a stored file cannot claim an operator.
     origin: InputSource = InputSource.UNKNOWN
 
+    # A non-addressed observation text published at arrival (#1928: ``PerceptionAgent.publish_arrival(addressed=False)``
+    # sets it, and nothing else): its words, in ``content``, are what the episode heard (MemoryAgent's staged formation
+    # keeps them as ``observations["text"]``). Every other content percept (comms, telemetry, interoception) is not.
+    # Never on the wire and never persisted, so a peer or a stored file cannot make a percept read as one.
+    observed_arrival: bool = False
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize for session persistence. Omits large/internal fields."""
         return {
@@ -324,6 +330,7 @@ class Percept:
 
         data = dict(data)
         data.pop("origin", None)  # never restored: a stored file cannot claim an operator (#1729)
+        data.pop("observed_arrival", None)  # never restored either (#1928)
         ctx_raw = data.pop("context", None)
         if ctx_raw is not None and not isinstance(ctx_raw, PerceptContext):
             data["context"] = PerceptContext.from_dict(ctx_raw)

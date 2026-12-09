@@ -45,7 +45,9 @@ class RuntimeState:
         origin, so a new text never inherits an old field or origin. An incoming ``cli_input_origin`` is ALWAYS
         dropped: only the binders (``loop_perception.take_user_input``, ``agent_loop.run_agent_loop``) write it,
         directly, after the merge; a carried one (an unfiltered follow-up merge) would otherwise reach §3 as trusted.
-        Nothing else about the merge changes (a None ``cli_input`` still clears a waiting one: #1928, scoped out).
+        Nothing else about the merge changes. A merge can still replace a stored ``cli_input``, but the agentic loop
+        keeps none waiting (#1928): ``take_user_input`` pops the set at arrival and its follow-up merges strip it
+        (``loop_perception.followup_without_input``); only ``run_agent_loop`` (§3 every tick) leaves it for §3.
         """
         if not observation:
             return
@@ -90,6 +92,9 @@ class RuntimeState:
         if not isinstance(data, dict):
             data = {}
         _forget_origins(data)
+        # A stored observation text is never restored either (#1928): it would be published as new.
+        data.pop("cli_input", None)
+        data.pop("cli_input_field", None)
 
         raw_max_steps = payload.get("max_steps", 100)
         try:

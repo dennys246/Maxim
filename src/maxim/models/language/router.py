@@ -397,7 +397,7 @@ class LLMRouter:
         """Base URL that served the most recent successful call.
 
         E.g., ``"https://api.anthropic.com/v1"`` (Anthropic direct) or
-        ``"https://maxim.big-mac-mini.org/v1"`` (leader-proxied) — lets
+        ``"https://maxim.example.org/v1"`` (leader-proxied) — lets
         the report distinguish cloud-direct from leader-proxied even
         when both serve the same model name. Empty when the provider's
         cfg has no base_url (most cloud providers use the SDK's default).
@@ -1362,7 +1362,11 @@ class LLMRouter:
 
     def serving_probes(self) -> list[dict[str, Any]]:
         """For each peer backend this router has built: its configured base URL, the served id cached at first
-        use, a fresh ``/v1/models`` read, and the leader's on-disk git HEAD (baseline floors B0; best effort)."""
+        use, a fresh ``/v1/models`` read, and the leader's on-disk git HEAD (baseline floors B0; best effort).
+
+        Through a LeaderProxy ``fresh_served_id`` is fresh from the proxy, not from llama: since #1609 the proxy
+        answers ``/v1/models`` from its cached list, which can be stale (a model swapped by another process while
+        the proxy never saw its server go down)."""
         from maxim.models.language.maxim_peer_backend import _MaximPeerBackend
 
         out = []

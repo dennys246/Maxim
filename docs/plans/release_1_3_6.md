@@ -66,9 +66,9 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 
 | Exception | Issue | What repays it | Line | Needs first |
 |---|---|---|---|---|
-| silent-wrong-1866 | #1866 | #1866 PR 3 (lease restore), after PR 1a (#1883) and PR 1b | 3 (orchestrator) | #1883 merges; PR 3 follows [lease_restore_live_aut_approach.md](lease_restore_live_aut_approach.md) |
+| silent-wrong-1866 | #1866 | **Repaid by #1866 PR 3** (the deferred AUT-live walk; `Closes #1866`), after PR 1a (#1883) and PR 1b (#1938); its row left `silent_wrong_exceptions.json` in that PR | 3 (orchestrator) | #1885 merges (PR 3 is stacked on it) |
 | silent-wrong-1811 | #1811 | the mode filesystem policy wired into the file tools | 7 (moved from 5, Q2) | its approach note (decided 2026-12-01: wire it) |
-| silent-wrong-1867 | #1867 | option 1, the strict one: save the NAc after the imagination step on every path (Q2), folded into #1866 PR 3 | 3 (orchestrator) | none |
+| silent-wrong-1867 | #1867 | **Repaid by #1866 PR 3** (option 1: the imagination step saves the NAc it decayed; `Closes #1867`); its row left `silent_wrong_exceptions.json` in that PR | 3 (orchestrator) | #1885 merges (PR 3 is stacked on it) |
 | security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry | 7 | none (known cause) |
 | security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7); draft #1888 is flag-only and must not merge alone | 5 | the tolerance build |
 | security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it) | 5, after #1609 | its design pass |
