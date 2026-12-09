@@ -40,8 +40,8 @@
       "missing": 120
     },
     "maxim/console": {
-      "percent": 95.3,
-      "missing": 101
+      "percent": 96.3,
+      "missing": 91
     },
     "maxim/data": {
       "percent": 11.1,
@@ -156,8 +156,8 @@
       "missing": 292
     },
     "maxim/simulation": {
-      "percent": 84.1,
-      "missing": 1855
+      "percent": 84.2,
+      "missing": 1844
     },
     "maxim/spatial": {
       "percent": 40.1,
@@ -190,8 +190,8 @@
       "missing": 29
     },
     "src/maxim/default_network/network.py": {
-      "percent": 55.3,
-      "missing": 310
+      "percent": 58.0,
+      "missing": 306
     },
     "src/maxim/models/language/call_accounting.py": {
       "percent": 100.0,
@@ -218,8 +218,8 @@
       "missing": 142
     },
     "src/maxim/simulation/sim_teardown.py": {
-      "percent": 93.5,
-      "missing": 39
+      "percent": 95.7,
+      "missing": 37
     },
     "src/maxim/simulation/stall_detector.py": {
       "percent": 84.2,
