@@ -35,6 +35,7 @@ from maxim.hardware.devices_types import DevicePin
 from maxim.hardware.reachy import identity as reachy_identity
 from maxim.hardware.reachy import probe as reachy_probe
 from maxim.hardware.reachy.controller import ReachyMiniController
+from maxim.hardware.simulation import SimulatedController
 from maxim.hardware.registry import RobotRegistry
 from maxim.utils import http as maxim_http
 
@@ -1250,13 +1251,14 @@ def test_doctor_in_a_fresh_process_gives_a_pinned_simulated_entry_the_runs_own_r
     assert row.fix == DeviceIdentityUnverified.fix_hint
 
 
-def test_register_builtin_types_keeps_a_type_already_registered():
+def test_register_builtin_types_replaces_a_type_already_registered():
+    """D18 (owner 2026-11-30; landed in 1d-i): built-ins always win; this re-points the pre-D18 'keeps' pin."""
     RobotRegistry.reset_instance()
     try:
         reg = RobotRegistry()
-        reg.register_controller_type("simulated", _Plain)
+        reg._controller_types["simulated"] = _Plain  # a pre-D18 caller's leftover (the public path now refuses)
         reg.register_builtin_types()
-        assert reg._controller_types["simulated"] is _Plain
+        assert reg._controller_types["simulated"] is SimulatedController
         assert reg._controller_types["reachy_mini"] is ReachyMiniController
     finally:
         RobotRegistry.reset_instance()

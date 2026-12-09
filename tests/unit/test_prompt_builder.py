@@ -344,7 +344,7 @@ class TestBuildObservationSection:
         from maxim.agents.prompt_builder import heard_now_body, input_now_body
 
         percept = self._make_percept(transcript="hi", detections=[{"label": "cup"}], cli_input="test")
-        assert build_observation_section(percept) == "=== Current Observation ===\nVisible objects: cup"
+        assert build_observation_section(percept) == "Visible objects: cup"  # OBSERVATION_HEADER passed apart
         assert heard_now_body(percept) == 'Heard: "hi"' and input_now_body(percept) == 'User input: "test"'
 
 

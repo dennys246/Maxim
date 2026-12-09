@@ -80,7 +80,7 @@ def _make_router() -> LLMRouter:
 def _turn_request(turn: int, deliberation_available: bool | None = None) -> LLMRequest:
     ctx = StructuredContext(timestamp=1_700_000_000.0 + turn)
     # Per-turn dynamic state — must NOT perturb the system block.
-    ctx.body_state = f"=== Body State ===\nstamina: {max(0.0, 1.0 - turn * 0.08):.2f}"
+    ctx.body_state = f"stamina: {max(0.0, 1.0 - turn * 0.08):.2f}"
     ctx.current_percept = SimpleNamespace(transcript_chunk="", detections=[{"label": f"obj_{turn}"}], cli_input="")
     ctx.relevant_memories = [
         {"content": {"action": f"touch obj_{i}", "success": i % 2 == 0}, "source": "episodic", "salience": 0.5}

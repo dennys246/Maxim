@@ -111,6 +111,9 @@ maxim --mode agentic --language-model mistral-7b
 ```
 
 ## Running Diagnostics
+
+`maxim device list` shows the robots.yaml entries and which ones are pinned. `maxim device check [<name>]` diagnoses one entry, or all of them, with the same rows as `maxim doctor` (name resolution, TCP :8000, daemon status, identity, era, state, proxy; a pinned robot is also tried at its last verified address) without moving the robot. A `tunnel:` or `localhost_only` entry is reported as checked at connect. Both are experimental ([cli-reference.md](cli-reference.md)).
+
 ```bash
 # Built-in diagnostic tool
 maxim-diagnostics --host <REACHY_IP>
@@ -210,6 +213,8 @@ Reachy Mini was the first robot Maxim supported, but the architecture was always
    ```
 
    `RobotRegistry` auto-discovers it on next startup. No core code changes needed.
+
+   **Reserved names (#1806 D18, owner 2026-11-30).** `reachy_mini` and `simulated` are built-in controller types, and built-ins always win: an entry point under either name is not loaded (one WARNING), and `RobotRegistry.register_controller_type` raises `BuiltinControllerTypeTaken` for any other class under it, so a plugin can never replace the Reachy controller and its motion-safety clamps. Register yours under its own name.
 
 3. **(Optional) Ship a SEM template** so the agent has a body model:
 

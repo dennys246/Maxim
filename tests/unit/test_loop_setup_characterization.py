@@ -119,13 +119,21 @@ class _DN:
         self.fails = fails
         self.stops = 0
 
-    def start(self) -> None:
+    def start(self) -> bool:
         self.events.append("dn.start")
         if self.fails:
             raise RuntimeError("dn start failed")
+        return True
 
     def stop(self) -> None:
         self.stops += 1
+
+    def close(self) -> None:  # the terminal close (#1866 Q5 (a)): stop, then unsubscribe
+        self.stop()
+
+    def end_session(self) -> str:  # the session's end: a "session" DN's close (#1866, owner decision 2026-12-07)
+        self.close()
+        return "closed"
 
 
 class _Run(SimpleNamespace):

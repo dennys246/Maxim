@@ -25,6 +25,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -2720,6 +2721,10 @@ _PROBE_FIX_HINTS: dict[str, str] = {
     "timeout": "Leader did not respond in time — is it cold-loading a model?",
     "http_5xx": "Leader returned a server error — check `maxim peer logs`",
     "other": "Unexpected error — check `maxim peer logs`",
+    "inference_broken": "Leader is up but its chat endpoint failed — check `maxim peer logs`",
+    # #1609: ``busy`` keeps the lane (no failure is logged); ``loading`` drops it until the model is up.
+    "busy": "Leader is generating for other requests; readiness was not probed",
+    "loading": "Leader proxy is up but its LLM server is not ready — wait, then check `maxim peer llm --status`",
 }
 
 
@@ -2743,6 +2748,16 @@ def _log_probe_failure(
     )
 
 
+def _probe_freshness_s(outcome: str, ttl_s: float) -> float:
+    """How long a cached probe outcome is trusted (#1609): the operator's ``ttl_s`` for ``ok`` and ``auth_rejected``,
+    else ``min(ttl_s, probe_cache.ttl_for_outcome(outcome))``."""
+    from maxim.runtime import probe_cache
+
+    if outcome in ("ok", "auth_rejected"):
+        return ttl_s
+    return min(ttl_s, probe_cache.ttl_for_outcome(outcome))
+
+
 def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> dict[str, Any]:
     """Probe each lane's remote_url and drop unreachable ones.
 
@@ -2757,11 +2772,14 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
       * Empty remote_url → skip.
       * ``MAXIM_SKIP_REMOTE_PROBE=1`` → skip entirely (CI escape hatch).
       * Cache hit fresher than ``MAXIM_REMOTE_PROBE_CACHE_TTL_S`` (default
-        60 s) → use cached outcome.
+        60 s; ``_probe_freshness_s``: a failure or transient outcome is
+        capped by its own shorter window, #1609) → use cached outcome.
       * Otherwise probe with two-attempt retry, persist the result.
-      * ``ok`` / ``auth_rejected`` → keep the lane wired. ``auth_rejected``
+      * ``ok`` / ``auth_rejected`` / ``busy`` → keep the lane wired. ``auth_rejected``
         emits a warning so the user knows to rotate the key, but the
-        leader is still alive so we don't fall back locally.
+        leader is still alive so we don't fall back locally. ``busy``
+        (#1609): the leader proxy reported requests in flight, so no
+        readiness completion was sent; ``loading`` is dropped like a failure.
       * Anything else → log a structured warning + drop ``remote_url`` so
         auto-spawn or local fallback takes over.
 
@@ -2806,7 +2824,11 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
             continue
 
         cached = cache.get(url)
-        if cached and probe_cache.is_fresh(cached, ttl_s):
+        # #1609: the per-outcome table only SHORTENS the operator's window, and never for the lane-keeping steady
+        # outcomes: ``ok`` and ``auth_rejected`` keep MAXIM_REMOTE_PROBE_CACHE_TTL_S (0-600 s); every other outcome
+        # is re-probed after min(ttl_s, its own window), 15 s for inference_broken, busy and loading.
+        fresh_s = _probe_freshness_s(str(cached.get("outcome", "other")), ttl_s) if cached else 0.0
+        if cached and probe_cache.is_fresh(cached, fresh_s):
             result = ProbeResult(
                 url=url,
                 outcome=cached.get("outcome", "other"),
@@ -2841,6 +2863,12 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
                 )
             continue
         if result.outcome == "ok":
+            continue
+        if result.outcome == "busy":
+            # #1609 (owner decision 3): the leader answered and its proxy reported requests in flight, so stage 2 was
+            # not sent. A busy leader keeps its lane; only a timeout with nothing in flight drops it.
+            if logger is not None:
+                logger.info("Lane '%s': leader at %s is busy (%s); keeping the lane", name, url, result.detail)
             continue
 
         _log_probe_failure(logger, name, url, result)
@@ -3420,22 +3448,19 @@ def _check_vram_spillover_risk(
     )
 
 
-def _drain_in_flight_requests(deadline_s: float = 5.0) -> None:
-    """Wait up to ``deadline_s`` seconds for in-flight large-lane requests to finish.
+def _drain_in_flight_requests(deadline_s: float = 5.0, *, in_flight: Callable[[], int] | None = None) -> None:
+    """Wait up to ``deadline_s`` seconds while ``in_flight()`` reports requests still being served.
 
-    Best-effort: silently no-ops if the metrics registry is unavailable.
+    #1609: this polled the large lane's ``LaneMetrics.current_in_flight``, which nothing maintained, so it never
+    waited. The caller now hands the count it owns (the LeaderProxy's); ``None`` waits for nothing.
     """
     import time as _time
 
-    try:
-        from maxim.models.language.lane_metrics import get_metrics_registry
-
-        metrics = get_metrics_registry().get("large")
-        deadline = _time.time() + deadline_s
-        while metrics.current_in_flight > 0 and _time.time() < deadline:
-            _time.sleep(0.25)
-    except Exception as e:
-        logger.debug("In-flight drain skipped (metrics unavailable): %s", e)
+    if in_flight is None:
+        return
+    deadline = _time.monotonic() + deadline_s
+    while in_flight() > 0 and _time.monotonic() < deadline:
+        _time.sleep(0.25)
 
 
 def _stop_active_server(logger_obj: Any | None) -> None:
@@ -3524,12 +3549,18 @@ def _start_swap_server(
     return spawner, startup_s, n_ctx
 
 
-def swap_llm_server(profile: str, logger: Any | None = None) -> dict[str, Any]:
+def swap_llm_server(
+    profile: str, logger: Any | None = None, *, in_flight: Callable[[], int] | None = None
+) -> dict[str, Any]:
     """Hot-swap the llama-cpp-server to a different model.
 
     Called by LeaderProxy's /v1/admin/llm-swap endpoint.  Stops the current
     server, resolves the new profile to a GGUF path, and starts a fresh
     LocalServerSpawner.
+
+    ``in_flight`` (#1609): how many requests are still being served on the old server, polled before it is
+    stopped (the LeaderProxy passes ``_ProxyHandler.upstream_in_flight``). ``None`` is no evidence: nothing is
+    waited for.
 
     Returns a result dict consumed by the admin endpoint.
     Raises ValueError for client errors (400-level), ``maxim.exceptions.LLMSwapRefused`` (and its
@@ -3567,7 +3598,7 @@ def swap_llm_server(profile: str, logger: Any | None = None) -> dict[str, Any]:
 
         previous_model = _server_mod._active_model or "none"
 
-        _drain_in_flight_requests(deadline_s=5.0)
+        _drain_in_flight_requests(deadline_s=5.0, in_flight=in_flight)
         _stop_active_server(logger)
 
         spawner, startup_s, n_ctx = _start_swap_server(

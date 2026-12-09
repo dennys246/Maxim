@@ -129,10 +129,10 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"copy_context": 1, "Context.run": 1},
         "the abandonable helper's copy: the cancel event and the bound identity ride into its one thread",
     ),
-    # the LLMWorker: its role-scoped copy (run once by its executor), the pool job's re-entry, the one dict bridge
+    # the LLMWorker: its role-scoped copy (run once on its own call thread, #1902), the pool job's re-entry, the one dict bridge
     (_W, "LLMWorker._call_llm_with_timeout"): (
         {"copy_context": 1, "Context.run": 1},
-        "the worker's role_scope'd copy, run once by its executor (note §3.2, §3.4)",
+        "the worker's role_scope'd copy, run once on its own call thread (note §3.2, §3.4; #1902)",
     ),
     (_W, "LLMWorker._run_request"): (
         {"context_scope": 1},

@@ -148,34 +148,56 @@ def baseline_key(file: str, imported_module: str, scope: str) -> str:
 
 LAYER_RULES: dict[str, dict[str, list[str]]] = {
     "agents": {
-        "must_not_import": ["tools", "environment", "hardware", "conscience", "runtime"],
+        "must_not_import": ["tools", "environment", "hardware", "conscience", "runtime", "devices"],
     },
     "planning": {
-        "must_not_import": ["tools", "environment", "hardware", "runtime"],
+        "must_not_import": ["tools", "environment", "hardware", "runtime", "devices"],
     },
     "environment": {
         "must_not_import": ["tools", "hardware"],
     },
     "tools": {
-        "must_not_import": ["agents", "planning", "environment", "runtime", "conscience"],
+        "must_not_import": ["agents", "planning", "environment", "runtime", "conscience", "devices"],
     },
     "memory": {
-        "must_not_import": ["agents", "planning", "tools", "environment", "runtime"],
+        "must_not_import": ["agents", "planning", "tools", "environment", "runtime", "devices"],
     },
     "runtime": {
-        "must_not_import": ["conscience"],
+        "must_not_import": ["conscience", "devices"],
     },
     "skills": {
         "must_not_import": ["agents", "planning", "runtime", "conscience"],
     },
     "bridges": {
-        "must_not_import": ["agents", "planning", "tools", "runtime", "conscience"],
+        "must_not_import": ["agents", "planning", "tools", "runtime", "conscience", "devices"],
     },
     # #1499 (Architecture scoped S1): the motion types (MotionOutcome, and PR 2's
     # MotionTicket) live in hardware/, so the controller never reaches up into
     # the runtime that drives it.
     "hardware": {
-        "must_not_import": ["embodied_runtime", "tools", "runtime", "agents", "planning"],
+        "must_not_import": ["embodied_runtime", "tools", "runtime", "agents", "planning", "devices"],
+    },
+    # #1806 §3b (b): the embodied runtime may use hardware/, never the operator verbs in maxim.devices (its write
+    # verbs are operator writers, D10). #1808 will add devices -> embodied_runtime, never the reverse.
+    "embodied_runtime": {
+        "must_not_import": ["devices"],
+    },
+    # #1806 §3b (c): the device library depends on no CLI, console or agent layer, so the library is usable without
+    # the CLI. embodied_runtime is left off for #1808. Rules match the first segment exactly, so every cli* module is
+    # named (review 1d-ii A1); the transitive half, lazy imports included, is test_1806_devices_import_closure.py.
+    "devices": {
+        "must_not_import": [
+            "runtime",
+            "tools",
+            "agents",
+            "planning",
+            "console",
+            "cli",
+            "cli_parser",
+            "cli_utils",
+            "cli_device",
+            "cli_signals",
+        ],
     },
     # #1315 §1A.3: the observer (maxim.advisor) composes a sealed executor and a closed backend, never the agent,
     # memory or network layers. runtime.agent_loop cannot be fenced here (the observer needs runtime.executor, and
@@ -307,8 +329,53 @@ def _check_file(
                 if violation:
                     violations.append(violation)
 
+    if DEVICES_LAYER in forbidden_layers:
+        violations.extend(_devices_access_violations(tree, layer, rel_path, package_parts))
     violations.sort(key=lambda v: v.line)
     return violations
+
+
+# #1806 §3b (d): the paths into maxim.devices that are not a static import, flagged receiver-agnostically in every
+# layer that bans it (v6 D4-1, delta-5 D5-1..D5-3). No alias table, so no scope tracking to get wrong. Residual,
+# stated: a COMPUTED name (``getattr(maxim, "dev" + "ices")``).
+DEVICES_LAYER = "devices"
+DEVICES_ACCESS_MARKER = "lazy access"
+
+
+def _names_devices(text: str) -> bool:
+    return text in ("devices", ".devices") or text.startswith(("maxim.devices", ".devices"))
+
+
+def _devices_access_violations(
+    tree: ast.AST, layer: str, rel_path: str, package_parts: list[str]
+) -> list[AuditViolation]:
+    """``<any>.devices`` loaded, ``from maxim import *`` (any spelling), and any string naming ``maxim.devices``."""
+    found: list[AuditViolation] = []
+    for node in ast.walk(tree):
+        what = None
+        if isinstance(node, ast.Attribute) and node.attr == DEVICES_LAYER and isinstance(node.ctx, ast.Load):
+            what = ".devices"
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and any(alias.name == "*" for alias in node.names)
+            and _resolve_from_module(node, package_parts) == "maxim"
+        ):
+            what = "*"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and _names_devices(node.value):
+            what = node.value
+        if what is not None:
+            found.append(
+                AuditViolation(
+                    file=rel_path,
+                    line=getattr(node, "lineno", 0),
+                    layer=layer,
+                    imported_module="maxim.devices",
+                    rule=f"{layer} must_not_import {DEVICES_LAYER} ({DEVICES_ACCESS_MARKER})",
+                    scope=SCOPE_MODULE,
+                    names=(what,),
+                )
+            )
+    return found
 
 
 def _resolve_from_module(node: ast.ImportFrom, package_parts: list[str]) -> str:

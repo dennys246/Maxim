@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -529,12 +530,11 @@ def frame_tool_output(tool_name: str, text: str, *, external: bool, nonce: str |
     # \x1e must not hide a line from one reader and show it to another.
     body = _LINE_BREAK.sub("\n", body).translate(_CONTROL_DELETE)
     body = _FRAME_TOKEN.sub("t-o", body)
-    # A body line the pairing predicate calls a section header would let a frame "cross a header", which pairing
-    # refuses (``frame_spans``), and one the boundary predicate accepts could end a section cloud redaction reads:
-    # both are quoted, so a real frame's body holds neither (#1519).
+    # A body line the one boundary predicate accepts would let a frame "cross a boundary", which pairing refuses
+    # (``frame_spans``), or end a section cloud redaction reads: it is quoted, so a real frame's body holds none
+    # (#1519, #1753).
     body = "\n".join(
-        BOUNDARY_LINE_PREFIX + line if is_section_header(line) or is_section_boundary_line(line) else line
-        for line in body.split("\n")
+        BOUNDARY_LINE_PREFIX + line if is_prompt_boundary_line(line) else line for line in body.split("\n")
     )
     source = "external, untrusted" if external else "tool"
     return (
@@ -547,7 +547,7 @@ def frame_tool_output(tool_name: str, text: str, *, external: bool, nonce: str |
 def frame_is_whole(text: str, frame_id: str) -> bool:
     """Whether ``text`` holds the frame ``frame_id`` whole, by the one pairing rule: a complete frame of that id
     that ``frame_spans`` pairs (#1481: only a message shown whole is acknowledged; #1519: one pairing function)."""
-    spans, _, _ = frame_spans(text)
+    spans = frame_spans(text).spans
     return any(text.startswith(f"<<TOOL_OUTPUT id={frame_id} ", start) for start, _ in spans)
 
 
@@ -559,7 +559,7 @@ def outside_tool_output(text: str) -> str:
     For code that decides something by looking at prompt text (e.g. the router's planning-mode
     check): a page inside a frame must not be able to flip that decision (#823 round 2).
     """
-    spans, _, _ = frame_spans(text)
+    spans = frame_spans(text).spans
     if not spans:
         return text
     out: list[str] = []
@@ -608,25 +608,31 @@ def _defanged_marker(m: re.Match[str]) -> str:
     return f"<<{_ZERO_WIDTH.sub('', m.group(1))}t-o"
 
 
-# The FRAME-PAIRING header predicate and THE line splitter (#1519). ``is_section_header`` (a ``=== Name ===`` line or
-# an all-caps ``NAME:`` line) is what ``frame_spans`` refuses a pair across and what ``frame_tool_output`` quotes.
-# The SECTION-BOUNDARY predicate is ``is_section_boundary_line`` (below): a ``=== Name ===`` line or one of
-# ``PLAIN_BOUNDARY_LINES``; the renderer neutralizes it and cloud redaction ends sections on it, over ``\n`` lines,
-# opening them also on ``split_lines`` pieces. The two differ on ``NAME:`` lines (pairing only) and the plain
-# sentence lines (boundary only); ``frame_tool_output`` quotes either. One shape and one break set serve both.
+# THE prompt line grammar (#1519, #1753): one line splitter, one break set and one boundary predicate, shared by the
+# section renderer (``neutralize_section_body``), frame quoting (``frame_tool_output``), frame pairing
+# (``frame_spans``) and cloud redaction (``utils/cloud_redaction.py``). A line is a prompt boundary
+# (``is_prompt_boundary_line``) when, after ``str.strip``, it is a ``=== Name ===`` header, an all-caps ``NAME:``
+# line, or one of ``PLAIN_BOUNDARY_LINES``. The two shapes below are read only by ``is_prompt_boundary_line`` and
+# ``check_section_header``, and ``PLAIN_BOUNDARY_LINES`` only here and by cloud redaction's ``_ends_at_blank`` /
+# ``_ends_section`` (pinned by ``tests/unit/test_line_grammar_1753.py``). The one known builder-only exception is
+# ``agents/prompt_builder.py::gate_on_roster``, which reads ``line.startswith("===")`` over builder text only.
 _EQUALS_HEADER = re.compile(r"^=== .* ===$")
 _COLON_HEADER = re.compile(r"^[A-Z][A-Z0-9 &/()'_-]*:$")
-# Every separator ``str.splitlines`` splits on besides ``\n`` (CRLF first, so it becomes ONE break), so text a reader
-# splits with ``split_lines``, a body normalised by ``frame_tool_output`` and one normalized by
-# ``normalize_line_breaks`` agree on where every line is. ``\x1e`` is also the prompt segment delimiter
+# Every separator ``str.splitlines`` splits on besides ``\n`` (CRLF first, so it becomes ONE break): with ``\n``,
+# exactly ``str.splitlines``' break set (pinned by ``tests/unit/test_line_grammar_1753.py``), so text a reader splits
+# with ``split_lines``, a body normalised by ``frame_tool_output`` and one normalized by ``normalize_line_breaks``
+# agree on where every line is. ``\x1e`` is also the prompt segment delimiter
 # (prompt_builder.PROMPT_SEGMENT_DELIMITER), so a normalized body can never carry one.
 _LINE_BREAK = re.compile("\r\n|[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
-def is_section_header(line: str) -> bool:
-    """Whether ``line`` is a prompt section header (``=== Name ===`` or ``NAME:``), surrounding whitespace ignored."""
+def is_prompt_boundary_line(line: str) -> bool:
+    """Whether ``line`` reads as a prompt section boundary (THE boundary predicate, #1753): a ``=== Name ===``
+    header, an all-caps ``NAME:`` line, or a ``PLAIN_BOUNDARY_LINES`` line, compared after ``str.strip``. A body
+    line it accepts is quoted (``BOUNDARY_LINE_PREFIX``) by the renderer and by frame quoting, and a frame pair across
+    one is refused; cloud redaction ends a section only on one it also KNOWS (``cloud_redaction._ends_section``)."""
     stripped = line.strip()
-    return bool(_EQUALS_HEADER.match(stripped) or _COLON_HEADER.match(stripped))
+    return bool(_EQUALS_HEADER.match(stripped) or _COLON_HEADER.match(stripped)) or stripped in PLAIN_BOUNDARY_LINES
 
 
 def split_lines(text: str, *, keepends: bool = False) -> list[str]:
@@ -635,50 +641,78 @@ def split_lines(text: str, *, keepends: bool = False) -> list[str]:
     return text.splitlines(keepends=keepends)
 
 
-def frame_spans(text: str) -> tuple[list[tuple[int, int]], list[re.Match[str]], list[re.Match[str]]]:
+class FrameScan(NamedTuple):
+    """What ``frame_spans`` reads in a text (#1753): the complete frames, the orphan markers, and the frame regions."""
+
+    spans: list[tuple[int, int]]
+    orphan_openers: list[re.Match[str]]
+    orphan_closers: list[re.Match[str]]
+    regions: list[tuple[int, int]]
+
+
+def frame_spans(text: str) -> FrameScan:
     """THE frame-pairing rule (#1519): every consumer that decides what is inside a frame asks this one function
     (``outside_tool_output``, ``drop_unbalanced_frames``, the router's stray-marker pass, cloud redaction).
 
-    Returns the complete frames as ``(start, end)`` spans in order, and the orphan openers and orphan closers. An
-    opener pairs with the NEXT closer of its id, and only if no second opener of that id comes between (frames never
-    nest: ``frame_tool_output`` defangs markers in its body; a cut copy and the whole copy share one id, so an opener
-    repeated before its closer orphans the earlier one) and no line between them is a section header
-    (``is_section_header``, on lines split by ``split_lines``): a real body never holds one, so an
-    opener written in unframed text with a live id cannot pair with that id's real closer further down and claim
+    Returns the complete frames as ``(start, end)`` spans in order, the orphan openers, the orphan closers, and the
+    frame REGIONS. An opener pairs with the NEXT closer of its id, and only if no second opener of that id comes
+    between (frames never nest: ``frame_tool_output`` defangs markers in its body; a cut copy and the whole copy
+    share one id, so an opener repeated before its closer orphans the earlier one) and no line between them is a
+    prompt boundary (``is_prompt_boundary_line``): a real body never holds one (``frame_tool_output`` quotes it), so
+    an opener written in unframed text with a live id cannot pair with that id's real closer further down and claim
     the sections between. A refused pair is two orphans: fail-closed. The lines checked are every line of the text
-    between the opener and its closer, so the rest of the opener's own line and the start of the closer's line are
-    checked too (a header-shaped remainder refuses the pair).
+    between the opener and its closer in BOTH views (#1753): each ``split_lines`` piece and each whole ``\n`` line
+    (a ``\n`` line holding a U+2028 can match a ``=== .* ===`` rule whole while none of its pieces does). So the
+    rest of the opener's own line and the start of the closer's line are checked too (a boundary-shaped remainder
+    refuses the pair).
 
-    Accepted, fail-closed (owner decision 2026-11-21): a frame stored by code before #1519 never quoted a ``NAME:``
-    body line, so such a legacy frame is refused, and text holding it keys to nothing (``drop_unbalanced_frames``
-    drops it whole). New frames are quoted correctly. Narrowing the rule would reopen the forged-opener leak."""
+    A region runs from an opener to the end of the next closer of its id, whether or not the pair was refused
+    (#1753): what cloud redaction reads to decide whether a line may END a private section. Refusal is not monotone
+    for section ends (a newly refused pair would turn its body lines back into lines that can end one), so that
+    question reads every region, failing closed: a forged closer can only lengthen a redaction. Every other consumer
+    reads the strict spans.
+
+    Accepted, fail-closed (owner decision 2026-11-21, extended by #1753 G1): a frame stored by code before #1519
+    never quoted a ``NAME:`` or plain boundary body line, so such a legacy frame is refused, and text holding it keys
+    to nothing (``drop_unbalanced_frames`` drops it whole). New frames are quoted correctly. Narrowing the rule would
+    reopen the forged-opener leak."""
     open_by_id: dict[str, re.Match[str]] = {}
+    region_starts: dict[str, list[int]] = {}
     orphan_openers: list[re.Match[str]] = []
     orphan_closers: list[re.Match[str]] = []
     spans: list[tuple[int, int]] = []
+    regions: list[tuple[int, int]] = []
     for m in _FRAME_MARKER.finditer(text):
         closing, frame_id = m.group(1) == "/", m.group(2)
         if not closing:
             if frame_id in open_by_id:
                 orphan_openers.append(open_by_id[frame_id])
             open_by_id[frame_id] = m
+            region_starts.setdefault(frame_id, []).append(m.start())
             continue
+        regions.extend((start, m.end()) for start in region_starts.pop(frame_id, []))
         opener = open_by_id.pop(frame_id, None)
         if opener is None:
             orphan_closers.append(m)
-        elif any(is_section_header(line) for line in split_lines(text[opener.end() : m.start()])):
+        elif _crosses_boundary(text[opener.end() : m.start()]):
             orphan_openers.append(opener)
             orphan_closers.append(m)
         else:
             spans.append((opener.start(), m.end()))
     openers = sorted([*orphan_openers, *open_by_id.values()], key=lambda m: m.start())
-    return sorted(spans), openers, sorted(orphan_closers, key=lambda m: m.start())
+    return FrameScan(sorted(spans), openers, sorted(orphan_closers, key=lambda m: m.start()), sorted(regions))
+
+
+def _crosses_boundary(between: str) -> bool:
+    """Whether the text between a frame's markers holds a prompt boundary line in either view (#1753): a
+    ``split_lines`` piece, or a whole ``\n`` line."""
+    return any(is_prompt_boundary_line(line) for line in (*split_lines(between), *between.split("\n")))
 
 
 def _unbalanced_markers(text: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
     """The orphan openers and orphan closers of ``text``, by the one pairing rule (``frame_spans``)."""
-    _, openers, closers = frame_spans(text)
-    return openers, closers
+    scan = frame_spans(text)
+    return scan.orphan_openers, scan.orphan_closers
 
 
 def _partial_marker_start(text: str) -> int | None:
@@ -767,7 +801,7 @@ def framed_section(text: str, *, wording: str = TOOL_OUTPUT_WORDING) -> str:
 # Section boundaries
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Lines the cloud redaction filter treats as section boundaries although they are not ``=== X ===`` headers: the
+# Lines that are prompt boundaries although they are not ``=== X ===`` headers (``is_prompt_boundary_line``): the
 # router's closing instructions (``models/language/router.py``) and the standalone exec prompt's markers.
 PLAIN_BOUNDARY_LINES: frozenset[str] = frozenset(
     {
@@ -787,22 +821,15 @@ BOUNDARY_LINE_PREFIX = "| "
 BLANK_LINE_MARK = "|"
 
 
-def is_section_boundary_line(line: str) -> bool:
-    """Whether ``line`` can end or start a prompt section: a ``=== X ===`` header or a plain boundary line, compared
-    after ``str.strip``. The boundary predicate the section renderer (``neutralize_section_body``) and the cloud
-    redaction filter share; frame pairing uses ``is_section_header`` instead (see the note above ``_EQUALS_HEADER``)."""
-    stripped = line.strip()
-    return bool(_EQUALS_HEADER.match(stripped)) or stripped in PLAIN_BOUNDARY_LINES
-
-
 def is_blank_line(line: str) -> bool:
     """Whether ``line`` is blank (empty after ``str.strip``): the separator between two prompt sections. Shared by
-    the renderer and the cloud redaction filter, like ``is_section_boundary_line``."""
+    the renderer and the cloud redaction filter, like ``is_prompt_boundary_line``."""
     return not line.strip()
 
 
 def normalize_line_breaks(text: str) -> str:
-    """``text`` with every line break turned into ``\n``, so ``split("\n")`` sees the lines any reader would."""
+    """``text`` with every line break turned into ``\n``, so ``split("\n")`` sees the lines any reader would
+    (``split_lines``, minus a trailing empty piece)."""
     return _LINE_BREAK.sub("\n", text)
 
 
@@ -815,7 +842,7 @@ def neutralize_section_body(text: str) -> str:
 
 
 def _neutral_line(line: str) -> str:
-    if is_section_boundary_line(line):
+    if is_prompt_boundary_line(line):
         return BOUNDARY_LINE_PREFIX + line
     return BLANK_LINE_MARK + line if is_blank_line(line) else line
 

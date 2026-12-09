@@ -970,6 +970,10 @@ def git_dir_write_refusal(path: str) -> str | None:
         current = parent
 
 
+# The node roles a role-scoped util file is suffixed with (``runtime/role.py::Role``; ``tools`` may not import
+# ``runtime``, so tests/unit/test_1806_control_plane_completeness.py pins the two equal).
+_ROLES: tuple[str, ...] = ("leader", "peer", "solo")
+
 # Maxim's own control-plane files (#1806 D14): the files that hold its trust anchors. An agent's FILE tools never write
 # them, in any mode; the code-execution tools (bash, execute_file, opted-in run_tests) still can (a stated residual).
 _CONTROL_PLANE_DATA_FILES: tuple[tuple[str, ...], ...] = (
@@ -985,6 +989,11 @@ _CONTROL_PLANE_DATA_FILES: tuple[tuple[str, ...], ...] = (
     # the LLM config: its ``routing`` holds the spend caps and ``cost_state_path``, plus ``cloud_enabled`` and each
     # provider's ``base_url`` (#1806 PR 0 round 3 D1); the env override and repo-root fallbacks are a stated residual
     ("config", "llm.json"),
+    # D22 (owner 2026-12-05): which LLM the next start loads (legacy unsuffixed + one per role), and which peers
+    # serve this node's calls; rewriting either lets an agent choose its own model or its own machines
+    ("util", "active_llm_model.txt"),
+    *(("util", f"active_llm_model.{role}.txt") for role in _ROLES),
+    *(("util", f"drained_nodes.{role}.txt") for role in _ROLES),
 )
 # The env-independent name rule: realpath components (folded) that END with one of these, or CONTAIN the pair.
 _CONTROL_PLANE_NAME_SUFFIXES: tuple[tuple[str, ...], ...] = tuple((".maxim", *f) for f in _CONTROL_PLANE_DATA_FILES)

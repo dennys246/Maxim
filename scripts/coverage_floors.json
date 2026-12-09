@@ -40,8 +40,8 @@
       "missing": 120
     },
     "maxim/console": {
-      "percent": 95.3,
-      "missing": 101
+      "percent": 96.3,
+      "missing": 91
     },
     "maxim/data": {
       "percent": 11.1,
@@ -56,7 +56,7 @@
       "missing": 1068
     },
     "maxim/doctor": {
-      "percent": 76.7,
+      "percent": 76.9,
       "missing": 453
     },
     "maxim/embodied_runtime": {
@@ -64,16 +64,16 @@
       "missing": 1368
     },
     "maxim/embodiment": {
-      "percent": 84.7,
-      "missing": 600
+      "percent": 85.8,
+      "missing": 584
     },
     "maxim/energy": {
       "percent": 65.8,
       "missing": 96
     },
     "maxim/hardware": {
-      "percent": 90.6,
-      "missing": 294
+      "percent": 91.7,
+      "missing": 291
     },
     "maxim/harm": {
       "percent": 40.2,
@@ -96,8 +96,8 @@
       "missing": 377
     },
     "maxim/interactive": {
-      "percent": 39.7,
-      "missing": 446
+      "percent": 44.3,
+      "missing": 412
     },
     "maxim/math": {
       "percent": 45.1,
@@ -108,8 +108,8 @@
       "missing": 737
     },
     "maxim/models": {
-      "percent": 69.4,
-      "missing": 2036
+      "percent": 70.4,
+      "missing": 2007
     },
     "maxim/modes": {
       "percent": 80.6,
@@ -120,8 +120,8 @@
       "missing": 59
     },
     "maxim/peer": {
-      "percent": 73.3,
-      "missing": 663
+      "percent": 74.3,
+      "missing": 646
     },
     "maxim/planning": {
       "percent": 81.0,
@@ -144,8 +144,8 @@
       "missing": 54
     },
     "maxim/runtime": {
-      "percent": 84.1,
-      "missing": 2464
+      "percent": 85.1,
+      "missing": 2401
     },
     "maxim/salience": {
       "percent": 71.0,
@@ -156,8 +156,8 @@
       "missing": 292
     },
     "maxim/simulation": {
-      "percent": 82.9,
-      "missing": 1912
+      "percent": 84.2,
+      "missing": 1844
     },
     "maxim/spatial": {
       "percent": 40.1,
@@ -176,14 +176,22 @@
       "missing": 184
     },
     "maxim/utils": {
-      "percent": 73.1,
-      "missing": 1888
+      "percent": 74.1,
+      "missing": 1877
     }
   },
   "files": {
     "src/maxim/agents/exec_agent_router.py": {
       "percent": 100.0,
       "missing": 0
+    },
+    "src/maxim/console/handle.py": {
+      "percent": 91.1,
+      "missing": 29
+    },
+    "src/maxim/default_network/network.py": {
+      "percent": 58.0,
+      "missing": 306
     },
     "src/maxim/models/language/call_accounting.py": {
       "percent": 100.0,
@@ -197,13 +205,21 @@
       "percent": 100.0,
       "missing": 0
     },
+    "src/maxim/simulation/operator_input.py": {
+      "percent": 98.5,
+      "missing": 2
+    },
+    "src/maxim/simulation/sim_abort.py": {
+      "percent": 98.6,
+      "missing": 2
+    },
     "src/maxim/simulation/orchestrator.py": {
-      "percent": 82.4,
-      "missing": 193
+      "percent": 85.8,
+      "missing": 142
     },
     "src/maxim/simulation/sim_teardown.py": {
-      "percent": 93.5,
-      "missing": 39
+      "percent": 95.7,
+      "missing": 37
     },
     "src/maxim/simulation/stall_detector.py": {
       "percent": 84.2,
