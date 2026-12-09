@@ -786,14 +786,18 @@ class Embodiment:
         return summary
 
     def format_body_state_for_prompt(self) -> str:
-        """Format body state as a string for LLM prompt injection."""
-        summary = self.body_state_summary()
-        if not summary:
-            return ""
+        """Format body state as a string for LLM prompt injection: its header line, then its body
+        (``body_state_prompt_parts``), or ''."""
+        header, body = self.body_state_prompt_parts()
+        return f"{header}\n{body}" if body else ""
 
-        lines = ["=== Body State ==="]
+    def body_state_prompt_parts(self) -> tuple[str, str]:
+        """The Body State section as ``(header, body)``: ``=== Body State ===``, or ``=== Body State (pain-relevant)
+        ===`` when a sensor carries a warning, and one line per sensor; ``("", "")`` when there is none. The prompt
+        builder passes the header apart from the body (#1753), so a sensor's text cannot forge a section line."""
+        lines: list[str] = []
         has_warnings = False
-        for ent_state in summary:
+        for ent_state in self.body_state_summary():
             for sname, sinfo in ent_state["sensors"].items():
                 unit = sinfo.get("unit", "")
                 val = sinfo["value"]
@@ -807,10 +811,10 @@ class Embodiment:
                     has_warnings = True
                 lines.append(" ".join(parts))
 
-        if has_warnings:
-            lines[0] = "=== Body State (pain-relevant) ==="
-
-        return "\n".join(lines)
+        if not lines:
+            return "", ""
+        header = "=== Body State (pain-relevant) ===" if has_warnings else "=== Body State ==="
+        return header, "\n".join(lines)
 
     # -- stats --------------------------------------------------------------
 

@@ -37,6 +37,44 @@ class _Unset(Enum):
 
 _UNSET = _Unset.UNSET
 
+# The header=None data sections allowed to open with a line that reads as a section boundary (#1753): builder-written
+# headers over the agent's own roster and learned annotations of it (the tool rosters, the hallucinated-tools hint,
+# the cluster-bias and grayscale annotations, whose lines are tool names and bands), the acting coach (several builder
+# headers), the foundational text (the packaged Constitution preamble, quoted verbatim, never a workspace file), and
+# prefetch (a builder banner over file contents and summaries that are framed, and file names, topics and patterns
+# each flattened to one line, ``runtime/prefetch.py::_one_line``). None carries outside text that can span a line
+# outside a frame. Every other data section that names its own header passes it as ``header=``, so its body is neutralized
+# and cannot forge a section line; ``PromptBudgeter.add`` refuses one that does not.
+SELF_HEADED_SECTIONS: frozenset[str] = frozenset(
+    {
+        "tools",
+        "tools_background",
+        "failed_tools",
+        "cluster_bias_annotations",
+        "grayscale_tools",
+        "acting_coach",
+        "foundational",
+        "prefetch_context",
+    }
+)
+
+
+def _normalized_data(name: str, content: str, *, headed: bool) -> str:
+    """A data section's ``content`` with every line break any reader honours turned into ``\n`` (#1753): the segment
+    delimiter (``\x1e``) included, so pairing and every whole-prompt reader see the same lines (it can only remove
+    frame markers). A header-less section whose first line reads as a section boundary is refused (``ValueError``)
+    unless it is one of ``SELF_HEADED_SECTIONS``: a data section that names its own header passes it as ``header=``."""
+    from maxim.utils.content_safety import is_prompt_boundary_line, normalize_line_breaks
+
+    content = normalize_line_breaks(content)
+    if not headed and name not in SELF_HEADED_SECTIONS:
+        first = next((line for line in content.split("\n") if line.strip()), "")
+        if is_prompt_boundary_line(first):
+            raise ValueError(
+                f"prompt section {name!r} opens with its own header {first.strip()!r}: pass it as header= (#1753)"
+            )
+    return content
+
 
 class SectionPriority(IntEnum):
     """Priority tiers for prompt sections. Lower = higher priority."""
@@ -146,8 +184,10 @@ class PromptBudgeter:
         body, and every rewrite (frame cleanup, truncation) acts on the body, which is neutralized
         (``content_safety.neutralize_section_body``) so it holds neither a section boundary nor a blank line. The
         header line is therefore always the section's first line. Every private section (the ones
-        ``utils/cloud_redaction.py::_SECTION_RULES`` redact) is added this way. Every data section also loses any
-        ``\x1e`` (the prompt segment delimiter, ``prompt_builder.PROMPT_SEGMENT_DELIMITER``) to a line break.
+        ``utils/cloud_redaction.py::_SECTION_RULES`` redact) is added this way. Every data section also has every
+        line break turned into ``\n`` (``content_safety.normalize_line_breaks``, #1753), so it never carries ``\x1e``
+        (the prompt segment delimiter, ``prompt_builder.PROMPT_SEGMENT_DELIMITER``) or a break one reader honours and
+        another does not.
         """
         if phase_scoped and not cacheable:
             raise ValueError(f"prompt section {name!r}: phase_scoped=True requires cacheable=True")
@@ -164,7 +204,7 @@ class PromptBudgeter:
                 raise ValueError(f"prompt section {name!r}: a header-separate section is source='data'")
             check_section_header(header)
         if source == "data" and content:
-            content = content.replace("\x1e", "\n")  # never the segment delimiter, cacheable or not
+            content = _normalized_data(name, content, headed=header is not None)
         if source == "builder" and self._builder_gate is not None and content:
             content = self._builder_gate(content)
         if content and "TOOL_OUTPUT" in content:
@@ -520,7 +560,7 @@ def _truncate_manifest(content: str, max_tokens: int, counter: Any) -> str:
     rest = (head.rstrip("\n") + tail).strip("\n")
     from maxim.utils.content_safety import TOOL_OUTPUT_RULE, frame_spans
 
-    if not frame_spans(rest)[0]:  # the frame rule the budgeter stated above the listing has no frame left under it
+    if not frame_spans(rest).spans:  # the frame rule the budgeter stated above the listing has no frame left under it
         rest = "\n".join(line for line in rest.split("\n") if line != TOOL_OUTPUT_RULE)
     return _truncate_unframed_manifest(rest, max_tokens, counter)
 

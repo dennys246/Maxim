@@ -775,8 +775,10 @@ class StructuredContext:
     # Provenance: compact trace markdown for LLM context (P7)
     provenance_context: str = ""
 
-    # Body state from Embodiment (interoception — always present when embodied)
+    # Body state from Embodiment (interoception — always present when embodied): the body (one line per sensor), and
+    # its ``=== X ===`` header apart (``Embodiment.body_state_prompt_parts``, #1753; empty means the plain one).
     body_state: str = ""
+    body_state_header: str = ""
 
     # Bio-enrichment context (L1): focused bio-system associations for the
     # current percept — memories, predictions, concepts, affordances.
