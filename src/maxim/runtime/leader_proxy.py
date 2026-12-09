@@ -2998,17 +2998,26 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
         logger.info("admin/llm-swap: peer=%s model=%s", self.client_address[0], model)
 
+        try:
+            code, payload = self._run_llm_swap(model)
+        finally:
+            # #1609: the cached list named the old model; a failed swap may have stopped it too. Cleared BEFORE any
+            # response goes out, so a client that reads /v1/models after the swap answer never gets the old list.
+            if self.models_cache is not None:
+                self.models_cache.clear()
+        self._send_json(code, payload)
+
+    def _run_llm_swap(self, model: str) -> tuple[int, dict[str, Any]]:
+        """Run the swap and map its outcome to the admin response ``(status, body)``; sends nothing itself."""
         from maxim.exceptions import LLMSwapRefused
+        from maxim.runtime.lane_backends import swap_llm_server
 
         try:
-            from maxim.runtime.lane_backends import swap_llm_server
-
             # #1609: the drain waits on this proxy's own in-flight count, every forwarded path (LaneMetrics' counts
             # chat completions only).
-            result = swap_llm_server(model, logger=logger, in_flight=self.upstream_in_flight)
-            self._send_json(200, result)
+            return 200, swap_llm_server(model, logger=logger, in_flight=self.upstream_in_flight)
         except ValueError as e:
-            self._send_json(400, {"error": str(e)})
+            return 400, {"error": str(e)}
         except FileNotFoundError as e:
             msg = redact_urls(str(e))  # reduce, then split (#1801)
             parts = msg.split("|", 1)
@@ -3017,18 +3026,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             resp: dict[str, Any] = {"error": safe_error}
             if len(parts) > 1:
                 resp["hint"] = re.sub(r"/[\w./-]{5,}", "<path>", parts[1])
-            self._send_json(404, resp)
+            return 404, resp
         except LLMSwapRefused as e:
             # A refusal the operator can act on (#1408; LLMSwapInProgress included): its message and fix_hint are
             # static, so both are safe to return.
-            self._send_json(409, {"error": e.message, "hint": e.fix_hint})
+            return 409, {"error": e.message, "hint": e.fix_hint}
         except RuntimeError as e:
             logger.error("LLM swap failed: %s", e)
-            self._send_json(500, {"error": "LLM swap failed. Check server logs."})
-        finally:
-            # #1609: the cached list named the old model; a failed swap may have stopped it too.
-            if self.models_cache is not None:
-                self.models_cache.clear()
+            return 500, {"error": "LLM swap failed. Check server logs."}
 
     # ─── HTTP method dispatchers ──────────────────────────────────────
 
