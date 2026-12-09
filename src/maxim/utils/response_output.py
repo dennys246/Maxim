@@ -163,7 +163,7 @@ class ResponseOutput:
         elif output_mode == "file":
             use_cli = False
         else:  # auto
-            use_cli = self._is_simple(text)
+            use_cli = self.is_simple(text)
 
         # Output to appropriate destination
         if use_cli:
@@ -178,8 +178,12 @@ class ResponseOutput:
 
         return file_path
 
-    def _is_simple(self, text: str) -> bool:
+    def is_simple(self, text: str) -> bool:
         """Determine if response is simple enough for CLI.
+
+        Public (#1729): ``output_response``'s ``"auto"`` routing and ``tools/response.py::RespondTool.effect_for``
+        (whether an ``"auto"`` reply would be saved to a file, so whether a voice turn may run it) read this ONE
+        predicate, so the gate and the routing can never disagree.
 
         A response is considered simple if:
         - Length is under SIMPLE_THRESHOLD characters

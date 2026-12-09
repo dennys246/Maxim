@@ -201,7 +201,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
 
-    def publish_arrival(self, state: Any, text: str, *, source: str) -> None:
+    def publish_arrival(self, state: Any, text: str, *, source: str, origin: Any = None) -> None:
         self.calls.append((text, source))
 
 
@@ -624,7 +624,9 @@ def test_arrival_returns_the_record_the_real_memory_agent_made_of_it(tmp_path: P
     memory = MemoryAgent(bus)
     memory.connect_hippocampus(h)
     memory.on_start()
-    capture_id = PerceptionAgent(bus).publish_arrival(SimpleNamespace(data={}), _QUESTION, source="cli")
+    capture_id = PerceptionAgent(bus).publish_arrival(
+        SimpleNamespace(data={}), _QUESTION, source="cli", origin=InputSource.OPERATOR, addressed=True
+    )
     assert capture_id in h._memories and h._memories[capture_id].input_text == _QUESTION
 
 
@@ -745,7 +747,7 @@ def test_arrival_returns_the_record_memory_made_of_it(tmp_path: Path) -> None:
     from maxim.runtime.loop_perception import percept_enrichment_context, take_user_input
 
     class _Agent:
-        def publish_arrival(self, state: Any, text: str, *, source: str) -> str:
+        def publish_arrival(self, state: Any, text: str, *, source: str, origin: Any = None) -> str:
             percept = Percept(timestamp=1.0, source=source, cli_input=text)
             bus = AgentBus()
             bus.subscribe(Percept, lambda p: setattr(p, "capture_id", "the-record"))

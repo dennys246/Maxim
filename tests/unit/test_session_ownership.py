@@ -140,8 +140,9 @@ def test_claim_reporting_says_whether_this_call_opened_the_generation() -> None:
 def test_an_abandoned_open_leaves_no_orphaned_session() -> None:
     own = _ownership()
     ticket = own.claim(owner=object())
-    own.abandon(ticket)
-    assert own.state == "CLOSED" and ticket.end_done.is_set()
+    assert own.begin_end(ticket)
+    own.finish_end(ticket, run_after_steps=False)  # the ledger half of ``MemoryHub._abandon_ending``
+    assert own.state == "CLOSED" and ticket.end_done.is_set() and ticket.after_steps_dropped
 
 
 def test_the_hub_restores_only_on_a_fresh_open_and_abandons_a_failed_one() -> None:

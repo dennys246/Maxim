@@ -166,7 +166,7 @@ DBG 200 OK connIndex=2 content-length=138
 
 **If you see the request + `ERR connection refused` →** port 8099 (the LeaderProxy, the tunnel's origin) isn't listening:
 - Start `maxim` on the leader
-- Or start the server manually, the way maxim does (loopback only, key in the env, never argv): `API_KEY="$(cat ~/.config/maxim/api_key)" python -m llama_cpp.server --model ~/.maxim/models/LLM/mistral-7b-instruct-v0.2.Q4_K_M.gguf --n_gpu_layers -1 --host 127.0.0.1 --port 8100 --n_ctx 8192`. Peers reach it through the LeaderProxy (:8099), never :8100 directly.
+- Or start the server manually, the way maxim does (loopback only, key in the env, never argv): `API_KEY="$(cat ~/.config/maxim/api_key)" python -m llama_cpp.server --model ~/.maxim/models/LLM/mistral-7b-instruct-v0.2.Q4_K_M.gguf --n_gpu_layers -1 --host 127.0.0.1 --port 8100 --n_ctx 8192 --interrupt_requests false` (#1609: without the last flag a second request cuts a running stream short; a server started without it must be restarted). Peers reach it through the LeaderProxy (:8099), never :8100 directly.
 
 **If you see the request + `ERR 401` →** auth mismatch. Jump to Rung 4.
 

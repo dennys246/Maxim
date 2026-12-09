@@ -467,8 +467,15 @@ class TestExecuteParallelActions:
         return pool
 
     def _make_autonomy(self, allow=True):
+        # The batch asks the typed check (``action_verdict``, #1185/#1729), so the mock answers it with a real verdict:
+        # a bare MagicMock verdict is truthy and would run a rejected action.
+        from maxim.agents.autonomy import VERDICT_ALLOW, VERDICT_REFUSE, ActionVerdict
+
         ac = MagicMock()
         ac.can_execute_action.return_value = (allow, "" if allow else "rejected")
+        ac.action_verdict.return_value = (
+            ActionVerdict(VERDICT_ALLOW) if allow else ActionVerdict(VERDICT_REFUSE, "rejected")
+        )
         return ac
 
     def _make_executor(self, success=True):
@@ -700,8 +707,15 @@ class TestExecuteParallelActiveGoal:
         return pool
 
     def _make_autonomy(self, allow=True):
+        # The batch asks the typed check (``action_verdict``, #1185/#1729), so the mock answers it with a real verdict:
+        # a bare MagicMock verdict is truthy and would run a rejected action.
+        from maxim.agents.autonomy import VERDICT_ALLOW, VERDICT_REFUSE, ActionVerdict
+
         ac = MagicMock()
         ac.can_execute_action.return_value = (allow, "" if allow else "rejected")
+        ac.action_verdict.return_value = (
+            ActionVerdict(VERDICT_ALLOW) if allow else ActionVerdict(VERDICT_REFUSE, "rejected")
+        )
         return ac
 
     def _make_executor(self, success=True):

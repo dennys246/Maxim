@@ -20,6 +20,12 @@ INFERENCE_BROKEN_BACKOFF_S: float = 15.0
 ``probe_cache.CACHE_TTL_BY_OUTCOME`` imports this; Plan 3's router
 integration must import it too. Do not duplicate the value."""
 
+BUSY_MAX_PROGRESS_IDLE_S: float = 120.0
+"""The wedge rule (owner decision 2026-12-05, #1609): a leader whose proxy reports requests in flight is ``busy``
+only while its upstream made progress (a header or body byte, or a completion) within this many seconds
+(``in_flight_idle_s`` on ``/v1/debug/ping``). Past it the peer reads ``inference_broken`` without sending its
+readiness completion, so an abandoned probe held by a wedged upstream cannot keep the wedge looking busy."""
+
 
 @dataclass(slots=True)
 class LLMResponse:

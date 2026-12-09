@@ -40,13 +40,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from maxim.agents.autonomy import AutonomyLevel
+from maxim.agents.autonomy import ActionVerdict, AutonomyLevel
+from maxim.agents.llm_types import LLMProposal
 from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import note_system_outcome, set_aside_run_end
+from maxim.runtime.loop_perception import waiting_input_texts
 from maxim.runtime.tool_dispatch import batch_followup
 from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_parallel
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
+from maxim.utils.input_source import InputSource, as_input_source, gated_origin_label
 from maxim.utils.structured_logging import log_agentic
 
 # Module reference, not a name import: a test that patches the leaf also reaches §4's call.
@@ -69,6 +72,206 @@ class ExecuteOutcome:
     consecutive_same_tool: str  # the cap's counters, which the next pass's §4 reads
     consecutive_same_tool_count: int
     consecutive_same_content_hash: int
+
+
+def refuse_voice_gated(
+    ctrl: Any,
+    proposal: Any,
+    *,
+    reason: str,
+    detail: str,
+    executor: Any,
+    sim: Any,
+    book_machine_refusal: Callable[..., Any],
+) -> None:
+    """Refuse a voice-gated action (#1729, O2): typed (``plan_refused``, the audit entry, the person told), booked as a
+    MACHINE refusal (no NAc, no situation), and the refusal spoken through the reply's speech path."""
+    from maxim.runtime.loop_planning import refuse_plan, refusal_message
+
+    refuse_plan(
+        proposal,
+        reason=reason,
+        detail=detail,
+        autonomy_controller=ctrl.autonomy_controller,
+        book_machine_refusal=book_machine_refusal,
+        executor=executor,
+        state=ctrl.state,
+        sim=sim,
+    )
+    if ctrl.pending_proposal is proposal:
+        ctrl.pending_proposal = None
+    tool = safe_tool_name(str((proposal.action or {}).get("tool_name") or "unknown"))
+    _lstate.speak_gate_message(executor, refusal_message(tool, reason, detail))
+
+
+def gate_voice_confirm(
+    ctrl: Any, proposal: Any, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+) -> None:
+    """A voice-ceiling confirm on the main path (#1729, owner decisions O2 and 4): with a typed channel attached
+    (``loop_state.typed_channel_attached``) the action parks behind the confirmation prompt, where only an
+    OPERATOR "yes" satisfies it, and the person is told it needs a typed confirmation; without one it is refused at
+    once (``refused_no_operator_channel``, ``refuse_voice_gated``). Never left waiting, never the loop's auto-yes."""
+    from maxim.runtime.loop_planning import REFUSED_NO_OPERATOR_CHANNEL
+
+    tool = safe_tool_name(str((proposal.action or {}).get("tool_name") or "unknown"))
+    label = gated_origin_label(getattr(proposal, "origin", InputSource.UNKNOWN))  # names the real origin
+    if _lstate.typed_channel_attached():
+        ctrl.pending_proposal = proposal
+        ctrl.park_confirmation(proposal.action or {}, sim=sim)
+        _lstate.speak_gate_message(executor, f"I need a typed confirmation to run {tool}: {label} cannot approve it.")
+        return
+    refuse_voice_gated(
+        ctrl,
+        proposal,
+        reason=REFUSED_NO_OPERATOR_CHANNEL,
+        detail=f"{label} asked for {tool}, and no typed channel is attached to confirm it",
+        executor=executor,
+        sim=sim,
+        book_machine_refusal=book_machine_refusal,
+    )
+
+
+def refuse_voice_rate_capped(
+    ctrl: Any, proposal: Any, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+) -> None:
+    """A voice rate-cap refusal (#1729, review fold Executor 7): a machine refusal, spoken, never a hard rejection
+    (no NAc negative: the cap judges the moment, not the action)."""
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL
+
+    refuse_voice_gated(
+        ctrl,
+        proposal,
+        reason=REFUSED_VOICE_RATE_CAP,
+        detail=VOICE_RATE_CAP_DETAIL,
+        executor=executor,
+        sim=sim,
+        book_machine_refusal=book_machine_refusal,
+    )
+
+
+def refuse_voice_up_front(
+    ctrl: Any, verdict: ActionVerdict, *, executor: Any, sim: Any, book_machine_refusal: Callable[..., Any]
+) -> bool:
+    """§4's voice refusals that come BEFORE the plan gate (#1729, O2), so neither is parked behind the plan-approval
+    prompt nor auto-approved at PLANNING: a rate-capped voice action (delta round 1; a machine refusal, spoken, no
+    NAc negative, no follow-up) and a voice-ceiling confirm with no typed channel attached. True when it refused (the
+    caller ends the pass). A ceiling confirm WITH a typed channel is left to §4, which parks it for a typed "yes"."""
+    if verdict.voice_rate_cap:
+        refuse_voice_rate_capped(
+            ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=book_machine_refusal
+        )
+        return True
+    if verdict.voice_ceiling and not _lstate.typed_channel_attached():
+        gate_voice_confirm(
+            ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=book_machine_refusal
+        )
+        return True
+    return False
+
+
+@dataclass(frozen=True)
+class FallbackVerdict:
+    """The agent fallback's action and its autonomy verdict (#1729: moved out of ``_run_agentic_loop_body`` with the
+    new ``origin`` keyword, rule T). Runtime-ephemeral (built and read in one pass), so CC3 does not apply."""
+
+    action: dict[str, Any]
+    confidence: float
+    origin: InputSource
+    verdict: ActionVerdict
+
+    @property
+    def can_execute(self) -> bool:
+        return self.verdict.allowed
+
+    @property
+    def reason(self) -> str | None:
+        return self.verdict.reason
+
+
+def fallback_action_verdict(intent: Any, goal: Any, *, autonomy_controller: Any) -> FallbackVerdict:
+    """§3's agent-fallback action and its autonomy check (#1147; D-F of #1729): the goal dict as an action, its
+    confidence, and ``action_verdict`` with the intent's ``origin``. The fallback has no request: the intent's origin
+    is the one its producer copied (``ExecAgent`` / the goal agents), and an intent with none is UNKNOWN (gated like
+    voice, fail-closed). Logs the ``autonomy_check`` event as the body did."""
+    # Convert goal dict to action format
+    action = {
+        "tool_name": goal["tool_name"],
+        "params": goal.get("params", {}),
+    }
+    confidence = float(intent.get("confidence", 0.5))
+    origin = as_input_source(intent.get("origin", InputSource.UNKNOWN))
+
+    # Check if autonomy allows this action
+    verdict = autonomy_controller.action_verdict(action, confidence=confidence, origin=origin)
+
+    # Log autonomy check
+    log_agentic(
+        "agent_loop",
+        "autonomy_check",
+        {
+            "tool": action["tool_name"],
+            "can_execute": verdict.allowed,
+            "reason": verdict.reason if not verdict.allowed else None,
+            "confidence": confidence,
+        },
+    )
+    return FallbackVerdict(action=action, confidence=confidence, origin=origin, verdict=verdict)
+
+
+# The agent fallback's reflexes (ExecAgent's own intents): a voice-gated one is dropped SILENTLY (#1729, owner
+# decision, review fold Executor 5): a DEBUG line, no speech, no park, no NAc, no booking. ``focus_interests`` stays
+# gated on voice (owner Q1): the robot just does not focus on a wake word.
+REFLEX_INTENT_SOURCES: frozenset[str] = frozenset({"default_focus", "default_track", "startup", "file_change"})
+
+
+def refuse_fallback(
+    fallback: FallbackVerdict,
+    intent: Any,
+    *,
+    reject: Callable[[], Any],
+    ctrl: Any,
+    executor: Any,
+    sim: Any,
+    book_machine_refusal: Callable[..., Any],
+) -> None:
+    """The agent fallback's refusal (#1147; #1729 D-F and the owner decisions on review folds Executor 3-5).
+    ``reject`` is the body's ``_fallback_rejected`` (logged, and the goal agent's call closed as REFUSED, so nothing
+    runs it later). The fallback cannot ask a typed confirmation, so a voice-gated verdict (a voice-ceiling confirm,
+    the rate cap) is REFUSED, never parked: a reflex's (``REFLEX_INTENT_SOURCES``) silently, with only a DEBUG line;
+    any other through ``reject`` and then as a machine refusal, spoken, carrying the intent's origin."""
+    tool = safe_tool_name(str(fallback.action.get("tool_name") or "unknown"))
+    source = str(intent.get("source", "agent_fallback"))
+    if fallback.verdict.voice_gated and source in REFLEX_INTENT_SOURCES:
+        logger.debug("Voice gate: reflex %s dropped %s (%s)", source, tool, fallback.verdict.reason)
+        return
+    reject()
+    if not fallback.verdict.voice_gated:
+        return
+    from maxim.runtime.loop_planning import REFUSED_VOICE_CEILING, REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL
+
+    proposal = LLMProposal(
+        request_id=f"fallback-{source}",
+        action=dict(fallback.action),
+        reasoning=source,
+        strategy_used="agent_fallback",
+        confidence=fallback.confidence,
+        mode_goal_achieved=False,
+        origin=fallback.origin,
+    )
+    if fallback.verdict.voice_rate_cap:
+        reason, detail = REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL
+    else:
+        label = gated_origin_label(fallback.origin)
+        reason, detail = REFUSED_VOICE_CEILING, f"{label} asked for {tool}, which needs a typed request"
+    refuse_voice_gated(
+        ctrl,
+        proposal,
+        reason=reason,
+        detail=detail,
+        executor=executor,
+        sim=sim,
+        book_machine_refusal=book_machine_refusal,
+    )
 
 
 def _log_goal_proposed(*, tool: Any, confidence: Any, reasoning: str | None) -> None:
@@ -209,7 +412,9 @@ def execute_pending_tick(
     _consecutive_same_content_hash: int,
 ) -> ExecuteOutcome:
     """§4 of one pass: the #1451 re-plan rule, then the pending proposal's action (module docstring)."""
-    set_aside_run_end(ctrl, memory, executor, sim, _planning_liveness_on)  # re-plan once (#1451)
+    set_aside_run_end(  # re-plan once (#1451)
+        ctrl, memory, executor, sim, _planning_liveness_on, waiting=waiting_input_texts(state)
+    )
     if ctrl.pending_proposal and ctrl.pending_proposal.action:
         action = ctrl.pending_proposal.action
         confidence = ctrl.pending_proposal.confidence
@@ -290,6 +495,22 @@ def execute_pending_tick(
                 consecutive_same_content_hash=_consecutive_same_content_hash,
             )  # Skip normal execution flow
 
+        # Typed (#1185), with where the action came from (#1729): read once, before the plan gate, so a voice-ceiling
+        # confirm with no typed channel, or a rate-capped voice action, is refused at once, a plan included (O2:
+        # never parked, never auto-approved)
+        _verdict = autonomy_controller.action_verdict(
+            action, confidence=confidence, origin=ctrl.pending_proposal.origin
+        )
+        if refuse_voice_up_front(
+            ctrl, _verdict, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
+        ):
+            return ExecuteOutcome(
+                skip_rest_of_pass=True,
+                consecutive_same_tool=_consecutive_same_tool,
+                consecutive_same_tool_count=_consecutive_same_tool_count,
+                consecutive_same_content_hash=_consecutive_same_content_hash,
+            )
+
         # ───────────────────────────────────────────────────────────────
         # PLANNING MODE: Check if this proposal requires user approval
         # ───────────────────────────────────────────────────────────────
@@ -312,7 +533,6 @@ def execute_pending_tick(
             tool=action.get("tool_name"), confidence=confidence, reasoning=ctrl.pending_proposal.reasoning
         )
 
-        _verdict = autonomy_controller.action_verdict(action, confidence=confidence)  # typed (#1185)
         can_execute, reason = _verdict.allowed, _verdict.reason
 
         _log_autonomy_check(action, can_execute, reason, confidence)  # moved out (rule T, #1185)
@@ -331,6 +551,11 @@ def execute_pending_tick(
                 ctrl.pending_action_followup = _outcome.followup
 
             ctrl.pending_proposal = None
+
+        elif _verdict.voice_ceiling:  # a typed channel is attached (checked above): parked for a typed "yes" (#1729)
+            gate_voice_confirm(
+                ctrl, ctrl.pending_proposal, executor=executor, sim=sim, book_machine_refusal=_book_machine_refusal
+            )
 
         elif autonomy_controller.current_level == AutonomyLevel.PLANNING:
             ctrl.queue_for_approval(action, confidence=confidence, sim=sim)  # Queue for human approval

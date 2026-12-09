@@ -102,7 +102,7 @@ from maxim.console.ui_bundle import (
     packaged_ui_dist,
     resolve_ui_dist,
 )
-from maxim.exceptions import StopStillPending
+from maxim.exceptions import AdventureStillEnding, StopStillPending
 from maxim.utils.cancellation import clear_stop_request, current_stop, request_stop
 from maxim.utils.deadline import Deadline
 from maxim.utils.net import redact_urls, url_scrubbed
@@ -1543,6 +1543,16 @@ _TALK_RUN_ID = "talk"
 _REST_RUN_ID = "rest"
 
 
+def _still_ending_detail(e: AdventureStillEnding, what: str) -> str:
+    """The 409 body for a talk, rest or adventure refused while the previous adventure still ends (#1866 PR 3)."""
+    if e.failed_step is not None:
+        return (
+            f"The previous adventure's {e.failed_step} step failed — {what} is unavailable. "
+            "Restart the console to recover."
+        )
+    return f"The previous adventure is still ending — {what} is unavailable until its loop exits."
+
+
 def _post_run_talk(body: RunRequest) -> RunAccepted:
     """HANDLE talk mode — one conversational turn against the live loop.
 
@@ -1576,6 +1586,8 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
             _event_hub.set_run(prev_run)
     except HTTPException:
         raise
+    except AdventureStillEnding as e:
+        raise HTTPException(status_code=409, detail=_still_ending_detail(e, "talk")) from e
     except Exception as e:
         logger.exception("talk turn failed")
         raise HTTPException(status_code=500, detail=_error_detail(e)) from e
@@ -1628,6 +1640,8 @@ def _post_run_rest() -> RunAccepted:
         results = _get_handle().rest()
     except HTTPException:
         raise
+    except AdventureStillEnding as e:
+        raise HTTPException(status_code=409, detail=_still_ending_detail(e, "rest")) from e
     except Exception as e:
         logger.exception("rest failed")
         raise HTTPException(status_code=500, detail=_error_detail(e)) from e
@@ -1730,6 +1744,10 @@ def post_run(body: RunRequest, request: Request) -> RunAccepted:
                 status="rejected",
                 detail="A run is already active on this handle (one campaign at a time).",
             )
+        try:  # before a thread exists: a run is never "started", then "failed" (wire SF-2, #1866 PR 3)
+            handle.raise_if_adventure_still_ending()
+        except AdventureStillEnding as e:
+            raise HTTPException(status_code=409, detail=_still_ending_detail(e, "a new adventure")) from e
         # The sim generates its own internal session_id after boot; this run
         # id is the console-side tracking handle returned at accept time.
         run_id = time.strftime("%Y%m%d_%H%M%S")
@@ -2127,7 +2145,12 @@ def _drain_and_stop_handle(
         if finished:
             clear_stop_request(expected=request)
         else:
-            logger.error("Console stop overran (%s): a run, campaign or session end is still running", request.reason)
+            logger.error(
+                "Console stop overran (%s): a run, campaign or session end is still running, a session end was "
+                "abandoned and dropped the stop's after-steps (session_after_steps_dropped), or an adventure's "
+                "AUT-live walk is still owed or its lease restore failed (#1866 PR 3)",
+                request.reason,
+            )
     return finished
 
 

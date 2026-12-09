@@ -273,6 +273,169 @@ def test_an_abandoned_sdk_call_never_resends_its_request() -> None:
         server.close()
 
 
+def _sdk_transports(client: Any) -> list[Any]:
+    return [t for t in (client._transport, *client._mounts.values()) if t is not None]  # noqa: SLF001
+
+
+def _proxy_env(monkeypatch: pytest.MonkeyPatch, proxy_port: int) -> None:
+    for var in ("ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
+
+
+def test_the_sdk_clients_carry_the_deadline_stream_on_every_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two OpenAI-SDK transports #1902 first missed: the strict "any" client (``_proxyless_client``) and the
+    proxy mounts of a checked client (``_proxy_mounts``)."""
+    strict_any = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=True)
+    plain_any = mhttp.address_checked_client("any", timeout=30.0, base_url=None)  # the default endpoint's
+    _proxy_env(monkeypatch, 9)
+    proxied = mhttp.address_checked_client("private", timeout=30.0, base_url=None)
+    try:
+        assert proxied._mounts, "no proxy mount was built: the test checks nothing"  # noqa: SLF001
+        for client in (strict_any, plain_any, proxied):
+            for transport in _sdk_transports(client):
+                assert isinstance(transport._pool._network_backend, mhttp._DeadlineBackend)  # noqa: SLF001
+    finally:
+        for client in (strict_any, plain_any, proxied):
+            client.close()
+
+
+@pytest.mark.parametrize("route", ["strict-any", "plain-any", "env-proxy"])
+def test_an_abandoned_sdk_call_ends_its_read_on_every_transport(route: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The behaviour, not just the wiring: an abandoned OpenAI-SDK call on either transport drops its blocked read
+    within a slice. Before #1902's follow-up both read to the SDK's own timeout (30 s here)."""
+    openai = pytest.importorskip("openai")
+    server = _ScriptedServer(lambda conn, stop: stop.wait(10.0))
+    if route in ("strict-any", "plain-any"):
+        http_client = mhttp.address_checked_client("any", timeout=30.0, base_url=None, strict=route == "strict-any")
+        base_url = f"http://127.0.0.1:{server.port}/v1"
+    else:  # the server is the proxy: it receives the request for an upstream it never forwards to
+        _proxy_env(monkeypatch, server.port)
+        http_client = mhttp.address_checked_client("private", timeout=30.0, base_url=None)
+        base_url = "http://upstream.test/v1"
+    assert http_client is not None
+    client = openai.OpenAI(base_url=base_url, api_key="k", http_client=http_client, max_retries=0)
+    t, event, outcome = _in_cancel_scope(
+        lambda: client.chat.completions.create(model="m", messages=[{"role": "user", "content": "hi"}])
+    )
+    try:
+        t.start()
+        assert server.seen.wait(5.0), "the request never reached the server"
+        time.sleep(0.3)  # the read is now blocked on the reply
+        cancelled_at = time.monotonic()
+        event.set()
+        t.join(5.0)
+        assert not t.is_alive(), f"{route}: the read did not end on the cancel event"
+        assert time.monotonic() - cancelled_at < 1.5
+        assert outcome and outcome[0][0] == "raised"
+    finally:
+        event.set()
+        http_client.close()
+        server.close()
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_both_backends_hand_their_sdk_a_deadline_client_on_the_default_endpoint(provider, monkeypatch) -> None:
+    """The default endpoint (no base_url) was the SDK's own client, which no cancel reaches (#1902 review): both
+    backends now hand theirs a client carrying the deadline backend."""
+    import types
+
+    from maxim.models.language.config import LLMConfig
+
+    seen: list[dict[str, Any]] = []
+
+    class _FakeSDK:
+        def __init__(self, **kwargs: Any) -> None:
+            seen.append(kwargs)
+
+    monkeypatch.setenv("TEST_PROVIDER_KEY", "k")
+    entry = {"type": provider, "api_key_env": "TEST_PROVIDER_KEY"}
+    if provider == "openai":
+        from maxim.models.language import openai_backend as mod
+
+        monkeypatch.setattr(mod, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(OpenAI=_FakeSDK))
+        backend = mod._OpenAIBackend(LLMConfig(providers={"p": entry}), provider_key="p")
+    else:
+        from maxim.models.language import anthropic_backend as mod
+
+        monkeypatch.setattr(
+            mod, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(Anthropic=_FakeSDK)
+        )
+        backend = mod._AnthropicBackend(LLMConfig(providers={"p": entry}), provider_key="p")
+    try:
+        assert backend._ensure_client() is not None
+        client = seen[0]["http_client"]
+        for transport in _sdk_transports(client):
+            assert isinstance(transport._pool._network_backend, mhttp._DeadlineBackend)  # noqa: SLF001
+    finally:
+        backend.unload()
+
+
+@pytest.mark.parametrize(("policy", "strict"), [("any", False), ("any", True), ("private", False)])
+def test_every_sdk_client_sets_the_sdk_tcp_keepalive(policy: str, strict: bool, monkeypatch) -> None:
+    """Delta review: the Anthropic SDK's own client sets TCP keepalive, so an idle long call behind a NAT cutoff fails
+    when the OS notices; the client we hand it instead must too. Read off the real connected socket."""
+    import http.server
+
+    for var in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    class _Ok(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:  # noqa: N802 - the stdlib's name
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = mhttp.address_checked_client(policy, timeout=5.0, base_url=None, strict=strict)
+    try:
+        client.get(f"http://127.0.0.1:{server.server_address[1]}/").read()
+        connection = client._transport._pool.connections[0]._connection  # noqa: SLF001
+        sock = connection._network_stream.get_extra_info("socket")  # noqa: SLF001
+        for level, option, value in mhttp._sdk_keepalive_socket_options():
+            got = sock.getsockopt(level, option)
+            assert bool(got) if value is True else got == value, (level, option, got)
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_anthropic_client_is_rebuilt_when_its_endpoint_policy_moves(monkeypatch) -> None:
+    """Delta review: the Anthropic transport was built once, so a backend whose endpoint or address policy changed
+    handed the SDK the new base_url over the old transport (an unchecked "any" client for a new private endpoint).
+    It is rebuilt per (endpoint, policy); the old one is retired, never reused, and closed at unload."""
+    import types
+
+    from maxim.models.language import anthropic_backend as mod
+    from maxim.models.language.config import LLMConfig
+
+    monkeypatch.setattr(mod, "require_optional_dependency", lambda *a, **k: types.SimpleNamespace(Anthropic=object))
+    monkeypatch.setattr("maxim.utils.net.validate_base_url", lambda url, *a, **k: url)
+    monkeypatch.setenv("TEST_PROVIDER_KEY", "k")
+    entry: dict[str, Any] = {"type": "anthropic", "api_key_env": "TEST_PROVIDER_KEY"}
+    backend = mod._AnthropicBackend(LLMConfig(providers={"p": entry}), provider_key="p")
+    try:
+        first = backend._client_endpoint_kwargs()["http_client"]
+        assert backend._client_endpoint_kwargs()["http_client"] is first  # unchanged policy: reused
+        entry.update(base_url="http://10.0.0.5:8080", allow_local_endpoints=True)
+        second = backend._client_endpoint_kwargs()["http_client"]
+        assert second is not first
+        assert isinstance(second._transport._pool._network_backend, mhttp._PrivateOnlyBackend)  # noqa: SLF001
+        assert backend._retired_http_clients == [first]
+    finally:
+        backend.unload()
+    assert first.is_closed and second.is_closed
+
+
 def test_a_cancel_mid_stream_raises_a_typed_error() -> None:
     """Review W2: a read error while iterating a stream escaped as a raw httpx error (counted as a backend error
     outside the typed taxonomy); it is classified like every other failure."""

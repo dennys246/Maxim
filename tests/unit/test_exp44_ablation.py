@@ -46,7 +46,7 @@ class _CarryoverStub:
         return ""
 
 
-_BODY_STATE = "=== Body State ===\nstamina: 0.40\nwarmth: 0.70\nhunger: 0.30"
+_BODY_STATE = "stamina: 0.40\nwarmth: 0.70\nhunger: 0.30"
 
 
 def _make_builder() -> PromptBuilder:
