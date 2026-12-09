@@ -282,12 +282,17 @@ class _AdoptedAgent:
         self.lease = _CampaignToolLease.snapshot(self.registry)
 
 
-def _adopt_persistent_agent(persistent_agent: Any) -> _AdoptedAgent:
+def _adopt_persistent_agent(persistent_agent: Any, writers: Any = None) -> _AdoptedAgent:
     """Validate + adopt a live persistent AgentInstance for a campaign run.
 
     Fail-fast (not silent mis-route): an under-built instance would
     otherwise route episodes into a half-wired stack — the exact failure
     mode this seam exists to kill is SILENT, so validation is loud.
+
+    Refuses with ``AdventureStillEnding`` while the agent's previous run still owes its AUT-live walk, or a step of
+    that walk failed (#1866 PR 3, the gate): the lease is snapshotted only from a registry that walk has restored.
+    ``writers`` (the run's ``sim_teardown.RunWriters``) is then registered under the agent's tool registry, which is
+    what the gate and the handle's report read.
     """
     agent_id = getattr(persistent_agent, "agent_id", "") or ""
     if not agent_id.strip():
@@ -323,7 +328,13 @@ def _adopt_persistent_agent(persistent_agent: Any) -> _AdoptedAgent:
             f"persistent_agent.agent_id={agent_id!r} disagrees with its "
             f"memory_hub.agent_id={hub_agent_id!r} — attribution would silently split across two keys"
         )
-    return _AdoptedAgent(persistent_agent)
+    from maxim.simulation.sim_teardown import refuse_while_adventure_ending, register_run_writers
+
+    refuse_while_adventure_ending(agent_id, persistent_agent.tool_registry)
+    adopted = _AdoptedAgent(persistent_agent)
+    if writers is not None:
+        register_run_writers(adopted.registry, writers)
+    return adopted
 
 
 def _arm_sandboxed_aut_subprocess_tools() -> None:
@@ -429,7 +440,8 @@ def _restore_aut_from_session(
     warns, because the post-sim prompt promised it.
 
     ``None`` when the run is not a resume. Otherwise ``{"requested", "state_dir", "stores"}``, one outcome per
-    store: ``loaded``; ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
+    store: ``loaded``; ``owed`` (the session's owed marker names it: deferred to its AUT's exit and never written, or
+    a failed save, #1867; not loaded); ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
     (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. The directory is
     the EXACT name given; the resume prompt resolves the name separately and also accepts a prefix (#1009),
     which :func:`maxim.simulation.report.resume_stamp` checks. Restores exactly as before: stamping only. A carry adds
@@ -448,16 +460,19 @@ def _restore_aut_from_session(
     if carry_from:
         record["via"] = "/new"
     stores = record["stores"]
+    owed = _aut_state_owed(prev_dir, resume_session)
     # HANDLE seam (a), branch 2: gated on persistent_agent is None — an
     # adopted agent already restored its live state via auto_load at handle
     # construction; re-loading a session AUT file here would CLOBBER it.
+    # An owed store is stamped ``owed`` on every branch (#1867, delta round 5): never ``absent``, which a resume
+    # stamp reads as "never written" and so as loaded.
     if persistent_agent is not None:
         for name, path in paths.items():
-            stores[name] = "skipped_persistent_agent" if path.exists() else "absent"
+            stores[name] = "owed" if name in owed else ("skipped_persistent_agent" if path.exists() else "absent")
         return record
     if aut_hippocampus is None and aut_nac is None:
         for name, path in paths.items():
-            stores[name] = "not_restored" if path.exists() else "absent"
+            stores[name] = "owed" if name in owed else ("not_restored" if path.exists() else "absent")
         return record
 
     # The log lines keep their old spelling: operators grep them (e.g. "Restored AUT EC", Roy 5a protocol).
@@ -465,7 +480,9 @@ def _restore_aut_from_session(
 
     def _restore(name: str, store: Any, load: Any, describe: Any) -> None:
         path = paths[name]
-        if not path.exists():
+        if name in owed:
+            stores[name] = "owed"
+        elif not path.exists():
             stores[name] = "missing" if carry_from and store is not None else "absent"
         elif store is None:
             stores[name] = "no_store_in_run"
@@ -498,9 +515,26 @@ def _restore_aut_from_session(
     _restore("ec", aut_ec, lambda p: aut_ec.load(p), lambda: f" ({len(aut_ec._substrate_nodes)} substrate nodes)")
     aut_atl = aut_memory_hub.atl if aut_memory_hub is not None else None
     _restore("atl", aut_atl, lambda p: aut_atl.load(p), lambda: "")
-    if carry_from and any(outcome.startswith(("failed", "missing")) for outcome in stores.values()):
+    if carry_from and any(outcome.startswith(("failed", "missing", "owed")) for outcome in stores.values()):
         logger.warning("/new did not carry all of the AUT's memory from %s: %s", carry_from, stores)
     return record
+
+
+def _aut_state_owed(prev_dir: Any, session: str) -> frozenset[str]:
+    """The stores the session's AUT snapshot still owes (#1867; ``sim_teardown.read_aut_state_owed``), logged once
+    at WARNING when there are any."""
+    from maxim.simulation.sim_teardown import read_aut_state_owed
+
+    owed = read_aut_state_owed(prev_dir)
+    if owed:
+        logger.warning(
+            "Session %s's AUT state still owes %s (deferred to its AUT's exit, which this process did not see, or a "
+            "store failed to save): this run starts without %s",
+            session,
+            ", ".join(sorted(owed)),
+            "them" if len(owed) > 1 else "it",
+        )
+    return owed
 
 
 def _register_narrator_sim_tools(
@@ -1414,7 +1448,7 @@ def start_simulation_mode(
                 "entity_ref is incompatible with persistent_agent — a persistent agent owns its "
                 "embodiment (declare it at AgentConfig.embodiment_ref when building the handle)"
             )
-        _adopted = _adopt_persistent_agent(persistent_agent)
+        _adopted = _adopt_persistent_agent(persistent_agent, setup_abort.writers)
     _aut_agent_id = _adopted.agent_id if _adopted is not None else "sim_aut"
     if _adopted is not None:
         setup_abort.arm(RESTORE_ADOPTED_LEASE, _adopted, _adopted.registry, _aut_agent_id)
@@ -2071,8 +2105,7 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("AUT PainDetector creation failed: %s", e)
 
-    aut_default_network = _build_aut_default_network(aut_nac=aut_nac, aut_pain_bus=aut_pain_bus)
-    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, _adopted, aut_default_network, aut_pain_bus)
+    aut_default_network = _build_aut_default_network(aut_nac, aut_pain_bus, setup_abort=setup_abort, adopted=_adopted)
 
     # ── Orchestrator executor via AgentFactory (F3 migration) ───────────
     # The orch gets its own isolated bio-stack with a separate NAc for
@@ -2393,9 +2426,7 @@ def start_simulation_mode(
             entity_ref=entity_ref,
         )
 
-    aut_thread = threading.Thread(target=_aut_worker, name="sim.aut", daemon=True)
-    aut_thread.start()
-    setup_abort.arm_aut_thread(aut_thread, _adopted)
+    aut_thread = setup_abort.start_aut_thread(_aut_worker, _adopted)
 
     # ── Generative campaign mode — narrator drives multi-turn story ──────
     if generative:
@@ -2451,9 +2482,7 @@ def start_simulation_mode(
                 finally:
                     _finish_runner(bridge, stop_event, "dm_runner", dm_rollup, errors=_dm_error)
 
-            _dm_thread = threading.Thread(
-                target=_as_sim_orchestrator, args=(session_id, _dm_worker), name="sim.dm", daemon=True
-            )
+            _dm_thread = setup_abort.writers.writer_thread("sim.dm", _as_sim_orchestrator, session_id, _dm_worker)
             # Thread started AFTER stdin reader — see below
         else:
             # Non-interactive: run synchronously (original behavior)
@@ -2666,7 +2695,7 @@ def start_simulation_mode(
         campaign_analysis=campaign_analysis,
         dm_rollup=dm_rollup,
     )
-    setup_abort.handoff()
+    setup_abort.handoff(_tail)
     report, report_dir, duration, finish_reason = end_run(_tail)
 
     _new_goal = ""
@@ -2740,11 +2769,12 @@ def _aut_percept_source_for(bridge: Any, agent_id: Any) -> Any:
     return _aut_percept_source
 
 
-def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
+def _build_aut_default_network(aut_nac: Any, aut_pain_bus: Any, *, setup_abort: Any, adopted: Any) -> Any:
     """The sim AUT's DefaultNetwork, or None when its build fails (moved out of ``start_simulation_mode``, rule T for
     #1858, paying for the AUT loop's ``bio=`` and the tail's ``aut_state=``). A failure now WARNS (it logged at DEBUG):
     the loop states this DN ``optional`` and records its absence in the report (``loop_components_absent``), so the
-    warning belongs here, at the failure (#1858 note, R4)."""
+    warning belongs here, at the failure (#1858 note, R4). Its ``UNSUBSCRIBE_DN_PAIN_BRIDGE`` backstop is armed on
+    ``setup_abort`` here, with the build (moved in, rule T for #1866 PR 3), so the DN never exists unarmed."""
     # ── DefaultNetwork (Phase 0b — bio-stack activation) ──────────────
     # Migrated to build_default_network per
     # docs/plans/archive/default_network_unification.md Gap C.
@@ -2766,6 +2796,7 @@ def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
                 publish_actions=False,  # no bus in sim
                 fear_gate_enabled=False,  # FearAgent wired separately
             ),
+            closed_by="session",  # one DN per run, for one loop: its session's end closes it (#1866 PR 3, Q5 (a))
         )
         if aut_default_network is not None:
             logger.info(
@@ -2773,6 +2804,7 @@ def _build_aut_default_network(*, aut_nac: Any, aut_pain_bus: Any) -> Any:
             )
     except Exception as e:
         logger.warning("AUT DefaultNetwork creation failed (the AUT runs without one): %s", e)
+    setup_abort.arm(UNSUBSCRIBE_DN_PAIN_BRIDGE, adopted, aut_default_network)
     return aut_default_network
 
 

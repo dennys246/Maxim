@@ -660,7 +660,42 @@ class MemoryHub:
     def abandon_session(self, ticket: SessionTicket) -> None:
         """Close ``ticket``'s generation WITHOUT persisting: a closer whose stop bound expired before its persist could
         start (``bio_session``). The session must not stay OPEN with nobody able to end it."""
-        self._ownership.abandon(ticket)
+        self._abandon_ending(ticket)
+
+    def _abandon_ending(self, ticket: SessionTicket) -> None:
+        """The abandon (#1866 PR 3, S1; owner decision Q4 (a)): ``begin_end``, then the workers' stop with NO flush,
+        then ``finish_end`` dropping the after-steps.
+
+        The stop runs while ENDING, before CLOSED and ``end_done``: a claimer waiting on ``end_done`` (a persistent
+        agent's talk loop) opens only after it, so the fresh extractor its open restarts is never stopped by this
+        abandon. A ticket ``begin_end`` refuses (stale, or the session is not OPEN) stops nothing. Both abandon sites
+        call this: ``abandon_session`` and the open-failure abandon in ``on_session_start``."""
+        if not self._ownership.begin_end(ticket):
+            return
+        try:
+            self._stop_workers_unflushed()
+        finally:
+            self._ownership.finish_end(ticket, run_after_steps=False)
+
+    def _stop_workers_unflushed(self) -> None:
+        """An abandon's worker stop: the ConceptExtractor, with no flush (S1, bio S-2).
+
+        Not "an end minus the flush": the capture workers stay (``bio_session`` owns the stop of the shared
+        ``Hippocampus._capture_queue``), and the semantic embedder is not drained. The grounder/completer are left
+        alone, as a normal session end leaves them: ``_shutdown_grounder_completer`` is ``shutdown()``'s terminal step,
+        and no open restarts them on this hub, which lives on. No queue is dropped: the extractor's queue outlives the
+        stop, and the next session's restart drains it into the reloaded ATL."""
+        extractor = self._concept_extractor
+        if extractor is not None:
+            try:
+                extractor.shutdown(timeout=0)
+                logger.warning(
+                    "memory session abandoned: ConceptExtractor stopped unflushed, %d queued capture(s) held for "
+                    "the next session",
+                    extractor.queued(),
+                )
+            except Exception:
+                log_swallowed_exception(site="memory_hub.py:_stop_workers_unflushed")
 
     def wait_session_ended(self, *, deadline_s: float | None = None) -> bool:
         """For a non-owner closer: wait until no session is open or ending, within ``deadline_s`` (else a 60 s cap)."""
@@ -695,7 +730,9 @@ class MemoryHub:
         try:
             ticket.start_stats = self._restore_on_open()
         except BaseException:
-            self._ownership.abandon(ticket)  # never leave an OPEN session nobody holds a ticket to
+            # Never leave an OPEN session nobody holds a ticket to; the restore may already have restarted the
+            # extractor, which the abandon stops (S1).
+            self._abandon_ending(ticket)
             raise
         return ticket
 
@@ -904,10 +941,15 @@ class MemoryHub:
                 self._concept_extractor.shutdown()
             except Exception as e:
                 logger.warning("ConceptExtractor shutdown failed: %s", e)
+        self._shutdown_grounder_completer()
 
-        # Defensive shutdown for grounder/completer (no-op today — they share
-        # the LLMWorker's pool and own no threads — but future background work
-        # should not leak if someone adds threads here).
+    def _shutdown_grounder_completer(self) -> None:
+        """Defensive shutdown for grounder/completer (no-op today — they share
+        the LLMWorker's pool and own no threads — but future background work
+        should not leak if someone adds threads here).
+
+        ``shutdown()``'s terminal step only: neither a session end nor an abandon calls it (#1866 PR 3), since no
+        open restarts these components."""
         for name, component in (
             ("ConceptGrounder", self._concept_grounder),
             ("PatternCompleter", self._pattern_completer),

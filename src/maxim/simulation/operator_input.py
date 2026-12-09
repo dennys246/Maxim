@@ -220,8 +220,7 @@ def start_operator_input(
     # Start the DM campaign thread AFTER the stdin reader is running
     # so SimPromptHandler.prompt() can receive deliver_response() calls.
     if _dm_thread is not None:
-        _dm_thread.start()
-        setup_abort.arm_dm_thread(_dm_thread, _dm_error)
+        setup_abort.start_dm_thread(_dm_thread, _dm_error)
 
     # Show input hint when interactive mode is on
     if _is_interactive:

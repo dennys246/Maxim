@@ -257,7 +257,7 @@ def test_a_second_ctrl_c_cuts_the_waits_and_keeps_the_releases(
         # are the accepted residual (§8.4), released here so they do not outlive the test.
         seen["threads"] = _new_threads_alive(view.threads_before, timeout_s=10.0)
         cut = (td.STOP_LLM_WORKER, td.SHUT_DOWN_ORCH_INSTANCE, td.SHUT_DOWN_AUT_INSTANCE, td.STOP_PLAN_THREADS)
-        td.walk_steps(cut, lambda s: ledgers[0]._armed.get(s, []), bound=None, aut_running=False)
+        td.walk_steps(cut, lambda s: ledgers[0]._armed.get(s, []), bound=None, writers=ledgers[0].writers)
         seen["after_cleanup"] = _new_threads_alive(view.threads_before)
 
     before = _serving_registrations()

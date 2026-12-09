@@ -363,7 +363,8 @@ class _HandOverHub:
         else:  # the pre-S2 ledger, so the red run exercises main's real wait path
             handed_to = self.ownership.current if self.ownership.defer_until_ended(name, step) else None
         if self._abandon:
-            self.ownership.abandon(self.loop_ticket)
+            assert self.ownership.begin_end(self.loop_ticket)  # the ledger half of ``MemoryHub._abandon_ending``
+            self.ownership.finish_end(self.loop_ticket, run_after_steps=False)
         else:
             assert self.ownership.begin_end(self.loop_ticket)
             self.ownership.finish_end(self.loop_ticket)
@@ -423,7 +424,8 @@ def test_finish_end_marks_dropped_steps_only_for_an_abandon() -> None:
     own.finish_end(ended)
     assert ended.after_steps_dropped is False
     abandoned = own.claim(owner="b", live=True)
-    own.abandon(abandoned)
+    assert own.begin_end(abandoned)
+    own.finish_end(abandoned, run_after_steps=False)
     assert abandoned.after_steps_dropped is True
     stale = own.claim(owner="c", live=True)
     own.finish_end(stale, run_after_steps=False)  # never began its end: nothing changes (bio N1)

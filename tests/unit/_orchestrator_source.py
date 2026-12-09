@@ -93,6 +93,9 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("orchestrator.py", "_warm_aut_router"),
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
+    # #1858 PR A (rule T): the sim AUT's DefaultNetwork build; #1866 PR 3 (rule T) moved its UNSUBSCRIBE_DN_PAIN_BRIDGE
+    # arm in with it, so it is a builder the run hands its ledger to (setup_abort=setup_abort)
+    ("orchestrator.py", "_build_aut_default_network"),
     # the §11 slice (2026-10-30): the stall detector, from a nested closure to stall_detector.py::StallDetector (its
     # methods, by BARE name: ``_function`` requires exactly one def of that name in the file, so a second ``run`` or
     # ``__init__`` there fails loudly, never silently picks one) and the nudge-example builder nested beside it
@@ -238,6 +241,20 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_abort.py", "_armed_as"): "#1839 PR B: walk_steps' resource lookup over the ledger's arms",
     ("sim_abort.py", "current_setup_abort"): "#1839 PR B: the run's one read of its ledger (a ContextVar)",
     ("sim_abort.py", "setup_abort_guarded"): "#1839 PR B: the decorator that runs start_simulation_mode under a ledger",
+    ("sim_teardown.py", "_run_aut_live_step"): "#1866 PR 3: runs one AUT-live step, recording a fault on RunWriters",
+    ("sim_teardown.py", "register_run_writers"): "#1866 PR 3: the adoption records the run's RunWriters by registry",
+    ("sim_teardown.py", "run_writers_for"): "#1866 PR 3: the latest run's RunWriters for an agent's registry",
+    ("sim_teardown.py", "aut_live_pending"): "#1866 PR 3: whether an agent's AUT-live walk is still owed (the gate)",
+    ("sim_teardown.py", "aut_live_failed"): "#1866 PR 3: the AUT-live step that failed for an agent (the gate)",
+    ("sim_teardown.py", "refuse_while_adventure_ending"): "#1866 PR 3: the gate the adoption, talk and rest read",
+    ("sim_teardown.py", "_run_after_walk"): "#1866 PR 3: runs a callback RunWriters.after_walk stored, logging a fault",
+    ("sim_teardown.py", "aut_live_outcome"): "#1866 PR 3: what the run that adopted a registry owes (the handle's H)",
+    ("sim_teardown.py", "aut_live_settle"): "#1866 PR 3: waits for an agent's owed walk (MaximHandle.stop)",
+    ("sim_teardown.py", "aut_live_record_missed"): "#1866 PR 3: fails closed on a lease restore a run missed (H)",
+    ("sim_teardown.py", "_write_aut_state_owed"): "#1867: the marker a deferred session snapshot leaves until it lands",
+    ("sim_teardown.py", "read_aut_state_owed"): "#1867: the stores a session's owed marker names (the resume reads it)",
+    ("sim_teardown.py", "_session_save_lock"): "#1867: one lock per session dir, so a save and its marker run as one",
+    ("sim_teardown.py", "_save_and_mark"): "#1867: the session snapshot's save and its owed-marker update",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``
@@ -272,6 +289,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("report.py", "_save_aut_store"): (
+        "#1867 (#1866 PR 3): save_aut_state's per-store save, which reports whether each store was written; "
+        "report persistence, not orchestrator run code"
+    ),
     ("sim_logger.py", "current_agent_id"): (
         "#1227 (owner decision I4): the sim log's agent_id read from the raw bound RequestContext, one carrier; "
         "log identity, not orchestrator run code"
