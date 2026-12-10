@@ -609,6 +609,24 @@ def _isolate_internal_lane_key_env():
         _reset_ignored_key_env_warnings()
 
 
+def _cloud_lane_env_names() -> list[str]:
+    return [n for n in os.environ if n.startswith("MAXIM_CLOUD_LANE_") and n.endswith("_MODEL")]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cloud_lane_env():
+    """Scrub the ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` family (``--cloud-lane``'s env alias): ``build_primary_router``
+    refuses any tier but large first thing (#1781), so one test's leaked export would refuse every later build.
+    Saves and restores ``os.environ`` itself, not through ``monkeypatch`` (see ``_isolate_internal_lane_key_env``)."""
+    saved = {n: os.environ.pop(n) for n in _cloud_lane_env_names()}
+    try:
+        yield
+    finally:
+        for n in _cloud_lane_env_names():
+            os.environ.pop(n, None)
+        os.environ.update(saved)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_maxim_role_env():
     """Scrub ``MAXIM_ROLE`` across every test (Plan 2 R2a).

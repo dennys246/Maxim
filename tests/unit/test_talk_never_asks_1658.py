@@ -262,7 +262,7 @@ def test_only_the_large_lanes_preflight_declines_count_as_the_routers_model(monk
     declined: set[str] = set()
     large: set[str] = set()
     LB._ensure_lane_profiles_available(lanes, None, None, declined_out=declined, large_declined_out=large)
-    assert declined == {"big-1658", "small-1658"}
+    assert declined == {"big-1658"}  # the small lane serves no call, so it is never checked or declined (#1781)
     assert large == {"big-1658"}
 
 

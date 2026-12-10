@@ -96,6 +96,24 @@ LANE_TIER_NAMES: tuple[str, ...] = ("large", "medium", "small")
 """The lane tiers, largest first. FROZEN (the removed ``infer``/``review``/``record`` names stay removed). Defined in
 this leaf module, which ``runtime/lane_models.py`` (the llm.json ``tiers`` validation) imports it from (#1601)."""
 _VALID_TIER_NAMES: frozenset[str] = frozenset(LANE_TIER_NAMES)
+PRIMARY_LANE_TIER: str = "large"
+"""The lane tier whose router ``runtime/lane_backends.py::build_primary_router`` returns (#1781)."""
+SERVED_LANE_TIERS: frozenset[str] = frozenset({PRIMARY_LANE_TIER})
+"""The lane tiers a consumer resolves, which today is the primary tier alone (#1781, owner decisions 2026-11-23 and
+2026-12-01). ``build_primary_router`` returns ``manager.get_backend(PRIMARY_LANE_TIER)``, and nothing in ``src/`` or
+``scripts/`` calls ``LaneBackendManager.get_backend_for_function``, ``WorkerPool.submit_function`` or
+``set_function_router``, so the medium and small lanes serve no model call. So the router build checks, downloads and
+probes only these tiers (``lane_backends._ensure_lane_profiles_available``, ``_validate_remote_urls``), ``--cloud-lane``
+and ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` are refused for any other tier (``exceptions.CloudLaneUnserved``), and
+``maxim doctor`` judges readiness by them. The medium and small config entries stay valid; giving those tiers a real
+consumer is a later design question, and wiring one means adding its tier here.
+
+The asymmetry, named on purpose: ``config.json`` ``lanes.medium|small`` with a ``placement`` (CLOUD, PEER
+or LOCAL) or a ``remote_url`` is still accepted (the entries stay valid) and never called, while ``--cloud-lane medium|small`` is
+refused. Such a placement takes no ``MAXIM_MAX_CLOUD_LANES`` slot (``lane_backends._apply_config_placements``), counts
+for no billing (``LaneBackendManager.has_cloud_billing_surface``, which checks the fallback router's model instead when
+the primary lane has none: ``lane_backends.fallback_router_profile``), and ``maxim doctor`` shows a WARN row for it
+("configured with no consumer", ``doctor/checks.py::_unserved_lane_rows``)."""
 
 # C-2 fold: canonical truthy/falsy sets. Match the existing
 # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION parser + the leader-UX PR's
