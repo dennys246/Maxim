@@ -94,8 +94,8 @@ def _read(target: Path) -> dict[str, dict[str, str]]:
     return rows
 
 
-def last_good_address(pin: DevicePin) -> str | None:
-    """The address ``pin`` was last verified at, or ``None`` (unpinned, no row, or an unusable file, logged)."""
+def _row(pin: DevicePin) -> dict[str, str] | None:
+    """``pin``'s row (``address``, ``last_seen``), or ``None`` (unpinned, no row, or an unusable file, logged)."""
     if not pin.is_pinned:
         return None
     try:
@@ -104,11 +104,28 @@ def last_good_address(pin: DevicePin) -> str | None:
         logger.warning("No cached address for %s: %s", pin, e)
         return None
     try:
-        row = _read(target).get(str(pin.hardware_id))
+        return _read(target).get(str(pin.hardware_id))
     except _Unusable as e:
         logger.warning("%s is %s: no cached address for %s", target, e, pin)
         return None
+
+
+def last_good_address(pin: DevicePin) -> str | None:
+    """The address ``pin`` was last verified at, or ``None`` (unpinned, no row, or an unusable file, logged)."""
+    row = _row(pin)
     return row["address"] if row else None
+
+
+def last_seen(pin: DevicePin) -> str | None:
+    """When ``pin`` was last session-verified (an ISO-8601 UTC stamp), or ``None``; what ``maxim device repin``
+    shows for the identity it replaces (§4.2)."""
+    row = _row(pin)
+    stamp = row["last_seen"] if row else ""
+    try:  # the file is data, not trusted text: only a real timestamp is shown, canonicalised
+        return datetime.fromisoformat(stamp).isoformat(timespec="seconds") if stamp else None
+    except ValueError:
+        logger.warning("Ignoring a malformed last_seen for %s", pin)
+        return None
 
 
 def record_last_good(pin: DevicePin, address: str) -> None:
@@ -148,7 +165,8 @@ def record_last_good(pin: DevicePin, address: str) -> None:
 
 
 def forget_identity(pin: DevicePin) -> None:
-    """Drop ``pin``'s row (``maxim device forget``, after its robots.yaml write; §7). Logs and skips when it cannot.
+    """Drop ``pin``'s row (``maxim device forget``, or ``repin`` for the identity it replaced, after the robots.yaml
+    write; §7). Logs and skips when it cannot.
 
     Same lock and writer as :func:`record_last_good`. A missing row or file is nothing to do; a newer file is never
     rewritten. The two files are not one transaction: a crash between them leaves a harmless stale row (§7, N9).
@@ -178,4 +196,11 @@ def forget_identity(pin: DevicePin) -> None:
         logger.warning("Could not remove %s's cached address (%s: %s)", pin, type(e).__name__, e)
 
 
-__all__ = ["DEVICE_STATE_FILE_TYPE", "device_state_path", "forget_identity", "last_good_address", "record_last_good"]
+__all__ = [
+    "DEVICE_STATE_FILE_TYPE",
+    "device_state_path",
+    "forget_identity",
+    "last_good_address",
+    "last_seen",
+    "record_last_good",
+]

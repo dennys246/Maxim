@@ -49,6 +49,11 @@ try:
     pkg.use("rosie")
 except Exception as e:
     print("USE", type(e).__name__)
+for verb, call in (("ADD", lambda: pkg.add("newbie", "192.0.2.20")), ("REPIN", lambda: pkg.repin("rosie", confirm=bool))):
+    try:
+        call()
+    except Exception as e:
+        print(verb, type(e).__name__)
 pkg.rename("rosie", "rosa"); pkg.forget("rosa"); pkg.validate_name("x")
 banned = ("maxim.cli", "maxim.console", "maxim.peer.cli")
 loaded = sorted(m for m in sys.modules if m.startswith(banned))
@@ -71,6 +76,7 @@ def test_devices_imports_no_cli_or_console_module_even_when_called() -> None:
     assert "IMPORTED " in stdout and "IMPORTED 0" not in stdout  # it walked the package's submodules
     assert "RESOLVE DeviceUnreachable" in stdout  # resolve ran to its (faked) network outcome
     assert "USE DeviceUnreachable" in stdout  # so did use, through the same resolve
+    assert "ADD DeviceUnreachable" in stdout and "REPIN DeviceUnreachable" in stdout  # PR 2-ii's identity reads
     assert stdout.rstrip().endswith("BANNED"), stdout
 
 

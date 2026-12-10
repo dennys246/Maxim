@@ -84,18 +84,6 @@
     "date": "2026-12-03"
   },
   {
-    "id": "security-1806",
-    "kind": "security",
-    "issue": 1806,
-    "owner": "Denny Schaedig (owner decision 2026-12-03)",
-    "reason": "The device registry (maxim discover / device add|check / connect / embody) is a feature line labelled security because it governs which device the agent attaches to. PRs 0, 1a, 1b-i, 1b-ii and 1c (#1889) have merged; 1d, 2, 2b and 3 follow. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
-    "fixed_by": "#1806's PR ladder from PR 1d, by the 1.3.6 cut",
-    "ref": "https://github.com/dennys246/Maxim/issues/1806",
-    "filed": "2026-11-25",
-    "exception_from": "2026-12-02",
-    "date": "2026-12-03"
-  },
-  {
     "id": "security-1825",
     "kind": "security",
     "issue": 1825,

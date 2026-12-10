@@ -8,7 +8,7 @@
   },
   "packages": {
     "maxim/<root>": {
-      "percent": 77.0,
+      "percent": 78.1,
       "missing": 983
     },
     "maxim/advisor": {
@@ -54,6 +54,10 @@
     "maxim/default_network": {
       "percent": 52.4,
       "missing": 1068
+    },
+    "maxim/devices": {
+      "percent": 98.2,
+      "missing": 5
     },
     "maxim/doctor": {
       "percent": 76.9,

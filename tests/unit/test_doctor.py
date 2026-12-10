@@ -2169,6 +2169,7 @@ class TestCheckRobotReachable:
         ):
             (r,) = self._run()
         assert r.status == "fail" and "no address" in r.message and "hostname:" in r.fix
+        assert "`maxim device repin reachy <robot-ip>`" in r.fix  # the entry name, not the row label (#1806 2-ii)
         lookup.assert_not_called()  # a pinned robot is never looked for at its daemon name's .local
 
     def test_hostname_is_the_address_when_host_is_absent(self):
