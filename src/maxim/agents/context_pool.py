@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.utils.net import redact_urls
 
 if TYPE_CHECKING:
@@ -222,7 +223,12 @@ class ContextPool:
         self,
         config: ContextPoolConfig | None = None,
         summarizer: Callable[[str], str] | None = None,
+        *,
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ):
+        # The calendar an entry's stamp renders in (I1, world clock A-pre PR 2). Only the render moves: the stamps
+        # themselves stay on the wall until the stamp half (D-WC6).
+        self._port = port
         self.config = config or ContextPoolConfig()
         self._summarizer = summarizer
         self._entries: list[ContextEntry] = []
@@ -463,12 +469,16 @@ class ContextPool:
 
         return " | ".join(parts)
 
+    def _stamp_prefix(self, entry: ContextEntry) -> str:
+        """``[HH:MM:SS] `` for *entry*'s stamp as the port perceives it; nothing when the port declares no calendar."""
+        perceived = self._port.perceive(entry.timestamp)
+        return "" if perceived is None else f"[{perceived.strftime('%H:%M:%S')}] "
+
     def _entries_to_text(self, entries: list[ContextEntry]) -> str:
         """Convert entries to plain text for summarization."""
         lines = []
         for entry in entries:
-            timestamp_str = time.strftime("%H:%M:%S", time.localtime(entry.timestamp))
-            lines.append(f"[{timestamp_str}] {entry.content}")
+            lines.append(f"{self._stamp_prefix(entry)}{entry.content}")
         return "\n".join(lines)
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -492,8 +502,7 @@ class ContextPool:
             if self._entries:
                 parts.append("=== Recent Observations ===")
                 for entry in self._entries:
-                    timestamp_str = time.strftime("%H:%M:%S", time.localtime(entry.timestamp))
-                    parts.append(f"[{timestamp_str}] {entry.content}")
+                    parts.append(f"{self._stamp_prefix(entry)}{entry.content}")
 
             text = "\n".join(parts)
 

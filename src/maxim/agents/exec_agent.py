@@ -28,8 +28,10 @@ from maxim.agents.bus import (
     ProposedGoal,
     StructuredContext,
     SubGoal,
+    context_origin,
 )
 from maxim.default_network.messages import FilteredPercept
+from maxim.utils.input_source import InputSource
 from maxim.agents.exec_agent_router import (
     BUILD_OWN,
     _BuildOwn,
@@ -50,6 +52,7 @@ from maxim.agents.llm_agent import ChatLLMAgent, LLMAgentConfig
 from maxim.agents.llm_worker import LLMWorker
 from maxim.exceptions import SECURITY_REFUSALS
 from maxim.models.download import LLM_DISABLED, consent_interactive, consented_router
+from maxim.models.language.cloud_dispatch import ANTHROPIC_TYPES
 from maxim.models.language.router import LLMRouter, load_llm_config
 from maxim.prompts.prompt_profiles import ExecutivePrompt, load_prompt_profile
 from maxim.agents.memory_agent import MemoryAgent
@@ -86,6 +89,10 @@ def _voice_command_text(percept: Any) -> str:
     return (
         f"[heard on the room microphone: unverified speaker, not typed by the operator] {defang_frame_markers(text)[0]}"
     )
+
+
+# How many of the newest CLI inputs ``_build_llm_context`` renders, and so how many a goal's origin counts (#1729).
+_LLM_CONTEXT_CLI_WINDOW = 3
 
 
 def _comms_body(messages: list[dict[str, Any]]) -> str:
@@ -366,7 +373,7 @@ class ExecAgent(Agent):
             providers = router.get_provider_configs()
             provider_cfg = providers.get(provider_key, {})
             provider_type = str(provider_cfg.get("type", "")).strip().lower()
-            if provider_type in ("anthropic", "claude"):
+            if provider_type in ANTHROPIC_TYPES:
                 from maxim.models.language.anthropic_backend import PROPOSED_GOAL_TOOL
 
                 return [PROPOSED_GOAL_TOOL]
@@ -380,7 +387,7 @@ class ExecAgent(Agent):
             providers = router.get_provider_configs()
             for cfg in providers.values():
                 provider_type = str(cfg.get("type", "")).strip().lower()
-                if provider_type in ("anthropic", "claude"):
+                if provider_type in ANTHROPIC_TYPES:
                     thinking = cfg.get("thinking")
                     if isinstance(thinking, dict) and thinking.get("enabled"):
                         budget = int(thinking.get("budget_tokens", 5000))
@@ -1233,7 +1240,11 @@ class ExecAgent(Agent):
         mem_str = "\n".join(mem_lines) if mem_lines else "  (none)"
 
         # CLI inputs
-        cli_str = neutralize_section_body("\n  ".join(ctx.cli_inputs[-3:])) if ctx.cli_inputs else "(none)"
+        cli_str = (  # the window ``context_origin`` counts (#1729)
+            neutralize_section_body("\n  ".join(ctx.cli_inputs[-_LLM_CONTEXT_CLI_WINDOW:]))
+            if ctx.cli_inputs
+            else "(none)"
+        )
 
         comms_str = _comms_body(ctx.comms_messages)  # comms messages (inbound SMS/voice)
 
@@ -1386,9 +1397,9 @@ Based on this context, what goal should be proposed?"""
         This is the thalamus → PFC path: salient stimuli get automatic
         retrieval of bio-system associations before the executive decision.
         """
-        # Handle hard overrides without LLM
+        # Handle hard overrides without LLM; the goal takes the override percept's origin (#1729)
         if ctx.current_percept and ctx.current_percept.hard_override:
-            return self._build_override_goal(ctx.current_percept.hard_override)
+            return self._build_override_goal(ctx.current_percept.hard_override, origin=ctx.current_percept.origin)
 
         # Handle sleep mode
         if ctx.mode == "sleep":
@@ -1417,6 +1428,10 @@ Based on this context, what goal should be proposed?"""
             response, contemplated, refined = self._maybe_contemplate(response, ctx, thinking_cfg)
 
             goal = self._build_proposed_goal_from_response(response)
+            # #1729 (D-F): no percept triggers a goal, and several may have folded into ``ctx``: the goal's origin is
+            # the least-trusted of everything ``_build_llm_context`` rendered as an instruction (the current percept,
+            # the detected speech, ``cli_inputs[-3:]``, the inbound comms).
+            goal.origin = context_origin(ctx, cli_window=_LLM_CONTEXT_CLI_WINDOW)
             self._record_contemplation_meta(goal.id, contemplated, refined)
             log_structured(
                 self.log,
@@ -1580,8 +1595,9 @@ Based on this context, what goal should be proposed?"""
         return ""
 
     @staticmethod
-    def _build_override_goal(override: str) -> ProposedGoal:
-        """Build a critical-priority ProposedGoal directly from a hard-override percept."""
+    def _build_override_goal(override: str, *, origin: InputSource) -> ProposedGoal:
+        """Build a critical-priority ProposedGoal directly from a hard-override percept, with that percept's origin
+        (#1729: required, so a voice override's ``maxim_command`` is gated like any voice action)."""
         return ProposedGoal(
             id=str(uuid.uuid4()),
             description=f"Execute hard override: {override}",
@@ -1590,6 +1606,7 @@ Based on this context, what goal should be proposed?"""
             tool_params={"command": override},
             reasoning="User explicitly requested mode change",
             confidence=1.0,
+            origin=origin,
         )
 
     def _enforce_rate_limit(self) -> None:
@@ -1890,6 +1907,7 @@ Based on this context, what goal should be proposed?"""
                 "goal": "read_readme",
                 "confidence": 0.5,
                 "source": "startup",
+                "origin": InputSource.SELF,  # the agent's own (#1729)
             }
 
         # Check for file changes
@@ -1899,6 +1917,7 @@ Based on this context, what goal should be proposed?"""
                 "goal": "read_latest_transcript",
                 "confidence": 1.0,
                 "source": "file_change",
+                "origin": InputSource.SELF,  # the agent's own (#1729)
             }
 
         # Trigger proposal if needed
@@ -1918,6 +1937,7 @@ Based on this context, what goal should be proposed?"""
                 "goal": {"tool_name": proposal.tool_name, "params": proposal.tool_params},
                 "confidence": proposal.confidence,
                 "source": "exec_agent",
+                "origin": proposal.origin,  # copied, never recomputed (#1729): the fallback's verdict reads it
             }
 
         # Reflection mode: introspective, minimal external activity
@@ -1944,6 +1964,7 @@ Based on this context, what goal should be proposed?"""
                     },
                     "confidence": 0.6,
                     "source": "default_track",
+                    "origin": InputSource.SELF,  # a reflex on what it sees (#1729)
                 }
 
             if has_high_novelty or has_user_address:
@@ -1951,6 +1972,14 @@ Based on this context, what goal should be proposed?"""
                     "goal": {"tool_name": "focus_interests", "params": {}},
                     "confidence": 0.5,
                     "source": "default_focus",
+                    # A reflex on novelty is the agent's own; one a person's address triggered is theirs (#1729,
+                    # owner Q1: focus_interests stays gated on voice). has_user_address implies a percept; the
+                    # UNKNOWN arm only lets the type checker narrow it, and fails closed if that ever stops holding.
+                    "origin": (
+                        (ctx.current_percept.origin if ctx.current_percept is not None else InputSource.UNKNOWN)
+                        if has_user_address
+                        else InputSource.SELF
+                    ),
                 }
 
             # Otherwise, no action needed - let the system idle

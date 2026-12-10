@@ -8,7 +8,7 @@ LLMs (especially small ones like Mistral-7B) hallucinate tool names from their t
 
 ## Where it lives
 
-- **Alias map:** `src/maxim/runtime/executor.py` — `TOOL_ALIASES` dict at module level
+- **Alias map:** `src/maxim/tools/registry.py` — `TOOL_ALIASES` dict at module level (re-exported by `runtime/executor.py`), resolved by `resolve_tool_alias`, the one rule the executor and the autonomy controller's tool resolver share (#1729)
 - **Thread safety:** `_TOOL_ALIASES_LOCK` (RLock) guards mutations (`register_aliases`, `remove_aliases`). Single-key reads in `execute()` are atomic under CPython's GIL.
 - **Resolution logic:** `Executor.execute()` — checks aliases before falling through to "did you mean?" errors
 - **Tracking:** `executor.alias_redirects` — list of `(original_name, target_name)` tuples for experiment analysis
@@ -29,7 +29,7 @@ LLMs (especially small ones like Mistral-7B) hallucinate tool names from their t
 
 1. Run a simulation and look for `Tool not registered: '<name>'.` in the logs
 2. Determine which registered tool the model was trying to use (what did it want to accomplish?)
-3. Add the mapping to `TOOL_ALIASES` in `src/maxim/runtime/executor.py`:
+3. Add the mapping to `TOOL_ALIASES` in `src/maxim/tools/registry.py`:
    ```python
    TOOL_ALIASES: dict[str, str] = {
        # ... existing entries ...

@@ -30,7 +30,7 @@ python -c "import reachy_mini; print(reachy_mini.__version__)"
 ```
 
 Match the minor line (`pip install "reachy_mini==<daemon version>"`).
-Maxim's `reachy` extra pins `>=1.8.3,<2.0`. **Watch for stale venvs**: a
+Maxim's `reachy` extra pins `reachy-mini>=1.8.3,<1.9` (= `probe.SDK_REQUIREMENT`), the minor line of the daemon it is tested against; a pinned robot refuses any other minor. **Watch for stale venvs**: a
 second environment (e.g. a repo-local `.venv`) with an old SDK will
 silently resurrect the dead zenoh transport if you run scripts with the
 wrong interpreter.

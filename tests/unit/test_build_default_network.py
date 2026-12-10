@@ -23,11 +23,11 @@ class TestBuildDefaultNetworkLayerUpgrade:
     def test_missing_nac_raises_type_error(self):
         """Forgetting nac= is a TypeError, not a silent None."""
         with pytest.raises(TypeError):
-            build_default_network()  # type: ignore[call-arg]
+            build_default_network(closed_by="session")  # type: ignore[call-arg]
 
     def test_nac_none_explicit_opt_out(self):
         """Passing nac=None is a legitimate explicit opt-out."""
-        dn = build_default_network(nac=None)
+        dn = build_default_network(closed_by="session", nac=None)
         # DN constructs but pain circuit is skipped (nac is None)
         if dn is not None:
             assert dn._pain_bridge is None
@@ -45,7 +45,7 @@ class TestBuildDefaultNetworkHeadless:
     def test_maxim_none_returns_dn_not_none(self):
         """Headless mode: DN still provides pain detection + novelty tracking."""
         nac = MagicMock()
-        dn = build_default_network(nac=nac, maxim=None)
+        dn = build_default_network(closed_by="session", nac=nac, maxim=None)
         # Should NOT return None just because maxim is None.
         # May return None if default_network package isn't installed,
         # but on this codebase it should be available.
@@ -54,7 +54,7 @@ class TestBuildDefaultNetworkHeadless:
     def test_maxim_none_pain_circuit_still_wires(self):
         """With nac provided and maxim=None, pain detection still wires."""
         nac = MagicMock()
-        dn = build_default_network(nac=nac, maxim=None)
+        dn = build_default_network(closed_by="session", nac=nac, maxim=None)
         if dn is not None:
             # Pain circuit should be active (nac provided, pain_detection_enabled=True by default)
             assert dn._pain_bus is not None
@@ -69,7 +69,7 @@ class TestBuildDefaultNetworkPainBusInjection:
 
         nac = MagicMock()
         injected_bus = PainBus(_allow_raw=True)
-        dn = build_default_network(nac=nac, pain_bus=injected_bus)
+        dn = build_default_network(closed_by="session", nac=nac, pain_bus=injected_bus)
         if dn is not None:
             assert dn._pain_bus is injected_bus
 
@@ -78,7 +78,7 @@ class TestBuildDefaultNetworkPainBusInjection:
         from maxim.proprioception.pain_bus import PainBus
 
         nac = MagicMock()
-        dn = build_default_network(nac=nac, pain_bus=None)
+        dn = build_default_network(closed_by="session", nac=nac, pain_bus=None)
         if dn is not None and dn._pain_bus is not None:
             assert isinstance(dn._pain_bus, PainBus)
 
@@ -100,7 +100,7 @@ class TestBuildDefaultNetworkPainBusInjection:
         assert isinstance(bus, PainBus)
 
         # Inject into DN
-        dn = build_default_network(nac=nac, pain_bus=bus)
+        dn = build_default_network(closed_by="session", nac=nac, pain_bus=bus)
         if dn is not None:
             assert dn._pain_bus is bus
             # DN's pain_bus is the SAME object — subscribers wired by
@@ -123,7 +123,7 @@ class TestBuildDefaultNetworkConfig:
             fear_gate_enabled=False,
         )
         nac = MagicMock()
-        dn = build_default_network(nac=nac, config=custom_config)
+        dn = build_default_network(closed_by="session", nac=nac, config=custom_config)
         if dn is not None:
             assert dn._config.publish_actions is False
             assert dn._config.fear_gate_enabled is False
@@ -135,7 +135,7 @@ class TestBuildDefaultNetworkImportFailure:
     def test_import_failure_returns_none(self):
         """If default_network package is missing, returns None gracefully."""
         with patch.dict("sys.modules", {"maxim.default_network": None}):
-            dn = build_default_network(nac=MagicMock())
+            dn = build_default_network(closed_by="session", nac=MagicMock())
             assert dn is None
 
 

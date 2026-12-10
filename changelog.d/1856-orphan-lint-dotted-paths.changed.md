@@ -1,0 +1,1 @@
+- **The orphan-module lint keys modules on dotted paths and matches references as whole tokens** (#1856); `maxim.memory.spatial` (`SpatialContext`, never imported) is marked dormant.

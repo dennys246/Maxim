@@ -8,6 +8,10 @@ the acknowledgement at dispatch. The unit tests below pin each piece and the rev
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import logging
 import re
 import threading
@@ -187,7 +191,12 @@ def _run_inbound_loop(
             build_decision_engine(),
             build_executor(_respond_registry(), pain_bus=None, policy=TEST_POLICY),
             autonomy_controller=autonomy
-            or AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints()),
+            or AutonomyController(
+                tool_resolver=UNBOUND_TOOL_RESOLVER,
+                initial_level=AutonomyLevel.AUTONOMOUS,
+                safety_constraints=SafetyConstraints(),
+                voice_max_actions_per_minute=6,
+            ),
             llm_worker=worker,
             bio_enrichment_pipeline=bio_enrichment_pipeline,
             max_steps=1_000_000,
@@ -252,7 +261,9 @@ def test_a_turn_that_is_never_acted_on_acknowledges_nothing(monkeypatch, tmp_pat
 def _percept(text: str, *, source: str = "comms:api", sender: str = "api_user", sid: str = "") -> Any:
     from maxim.agents.percept_factory import make_text_percept
 
-    return make_text_percept(text, source=source, sender=sender, metadata={"message_sid": sid} if sid else None)
+    return make_text_percept(
+        text, source=source, sender=sender, metadata={"message_sid": sid} if sid else None, origin=InputSource.UNKNOWN
+    )
 
 
 def test_the_inbox_keeps_comms_only_aliases_senders_and_drops_retries():
@@ -600,7 +611,12 @@ def test_deliberation_cycles_carry_the_messages_count_once_and_read_autonomy_per
 
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
-    autonomy = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints())
+    autonomy = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        safety_constraints=SafetyConstraints(),
+        voice_max_actions_per_minute=6,
+    )
     llm = _RecordingLLM()
     act = dict(llm.answer)
     calls = {"n": 0}
@@ -713,7 +729,10 @@ def _run_parallel_batch(proposal: Any, *, raises: bool = False, escapes: bool = 
         ],
         executor=_Executor(),
         autonomy_controller=AutonomyController(
-            initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints()
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
+            initial_level=AutonomyLevel.AUTONOMOUS,
+            safety_constraints=SafetyConstraints(),
+            voice_max_actions_per_minute=6,
         ),
         confidence=0.9,
         reasoning="",

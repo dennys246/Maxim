@@ -44,6 +44,9 @@ from maxim.models.language.types import (
     BackendContextOverflow,
 )
 from maxim.models.language.cloud_dispatch import (
+    ANTHROPIC_TYPES,
+    OPENAI_COMPATIBLE_TYPES,
+    OPENAI_TYPES,
     MODEL_DOWNGRADE_MAP as _MODEL_DOWNGRADE_MAP,
     SYSTEM_TOOL_RESPONSE as _SYSTEM_TOOL_RESPONSE,
     SYSTEM_JSON_ONLY as _SYSTEM_JSON_ONLY,
@@ -138,12 +141,15 @@ _stray_frame_markers = 0
 _prompt_guard_lock = threading.Lock()  # guards both process counters here (#1749)
 
 
-def _neutralize_stray_frame_markers(text: str) -> tuple[str, int]:
+def _neutralize_stray_frame_markers(text: str, *, record: bool = True) -> tuple[str, int]:
     """The last line of the untrusted-content frame (Session R, rule 2 backstop): every router call's system and user
     text, each on its own, with an UNBALANCED frame marker neutralized in place, never deleted (a deletion here could
     remove instructions; balanced frames are untouched). The prompt builders drop partial frames before this; a
     marker that reaches here is a cut site they missed, so the first one is logged and the rest counted. Returns
-    ``(text, markers neutralized)``; the router adds the count to its session record (``prompt_guard_counts``, #1749)."""
+    ``(text, markers neutralized)``; the router adds the count to its session record (``prompt_guard_counts``, #1749).
+    It runs on what an attempt SENDS, after cloud redaction (#1753): run first, it turned a pair refused for crossing a
+    boundary into two defanged orphans, so redaction no longer saw the frame region that keeps its lines from ending a
+    private section. ``record=False`` (a fallback attempt re-sending the same call) neutralizes without counting."""
     global _stray_frame_markers
     from maxim.utils.content_safety import defang_frame_markers, may_hold_marker
 
@@ -151,7 +157,7 @@ def _neutralize_stray_frame_markers(text: str) -> tuple[str, int]:
         return text, 0
 
     text, n = defang_frame_markers(text, unbalanced_only=True)
-    if n:
+    if n and record:
         with _prompt_guard_lock:  # a router serves several threads (#1749): an unlocked += loses counts
             _stray_frame_markers += n
             first = _stray_frame_markers == n
@@ -229,6 +235,8 @@ class LLMRouter:
         self.call_serial = call_accounting.register_router()
         # The served call of the dispatch in progress, set by the successful attempt (under _inference_lock).
         self._dispatch_served: call_accounting.ServedCall | None = None
+        # Whether the dispatch in progress has counted its stray frame markers (one count per call, #1749/#1753).
+        self._dispatch_strays_counted = False
         self._backend: Any | None = None
         self._backends: dict[str, Any] = {}
         self._backend_lock = threading.Lock()
@@ -389,7 +397,7 @@ class LLMRouter:
         """Base URL that served the most recent successful call.
 
         E.g., ``"https://api.anthropic.com/v1"`` (Anthropic direct) or
-        ``"https://maxim.big-mac-mini.org/v1"`` (leader-proxied) — lets
+        ``"https://maxim.example.org/v1"`` (leader-proxied) — lets
         the report distinguish cloud-direct from leader-proxied even
         when both serve the same model name. Empty when the provider's
         cfg has no base_url (most cloud providers use the SDK's default).
@@ -454,7 +462,7 @@ class LLMRouter:
 
     def _provider_is_cloud(self, provider_cfg: dict[str, Any]) -> bool:
         provider_type = self._provider_type(provider_cfg)
-        return provider_type in ("anthropic", "claude", "openai", "openai_compatible", "openai_compat")
+        return provider_type in ANTHROPIC_TYPES or provider_type in OPENAI_TYPES
 
     def _provider_in_process(self, provider_cfg: dict[str, Any]) -> bool:
         return self._provider_type(provider_cfg) in _IN_PROCESS_TYPES
@@ -523,15 +531,15 @@ class LLMRouter:
             cfg = self._build_provider_config(provider_cfg)
             backend = _PyTorchTransformersBackend(cfg)
         # Cloud backends
-        elif provider_type in ("anthropic", "claude"):
+        elif provider_type in ANTHROPIC_TYPES:
             from maxim.models.language.anthropic_backend import _AnthropicBackend
 
             backend = _AnthropicBackend(self.cfg, provider_key=provider_key)
-        elif provider_type in ("openai", "gpt"):
+        elif provider_type in OPENAI_TYPES - OPENAI_COMPATIBLE_TYPES:
             from maxim.models.language.openai_backend import _OpenAIBackend
 
             backend = _OpenAIBackend(self.cfg, provider_key=provider_key)
-        elif provider_type in ("openai_compatible", "openai_compat"):
+        elif provider_type in OPENAI_COMPATIBLE_TYPES:
             from maxim.models.language.openai_backend import _OpenAIBackend
 
             # the backend refuses with no base_url on THIS type, the one dispatched on (not its raw "type" field)
@@ -1178,11 +1186,7 @@ class LLMRouter:
     ) -> tuple[str, dict[str, Any] | None]:
         if not self.enabled():
             return "", None
-        (system, n_system), (user, n_user) = (
-            _neutralize_stray_frame_markers(system),
-            _neutralize_stray_frame_markers(user),
-        )
-        self._count_prompt_guard("stray_frame_markers", n_system + n_user)
+        # The stray-marker pass runs per attempt, on what is sent, AFTER cloud redaction (_try_provider, #1753).
 
         # Hard session cost ceiling — once exceeded, ALL requests rejected
         policy = self._routing_policy
@@ -1358,7 +1362,11 @@ class LLMRouter:
 
     def serving_probes(self) -> list[dict[str, Any]]:
         """For each peer backend this router has built: its configured base URL, the served id cached at first
-        use, a fresh ``/v1/models`` read, and the leader's on-disk git HEAD (baseline floors B0; best effort)."""
+        use, a fresh ``/v1/models`` read, and the leader's on-disk git HEAD (baseline floors B0; best effort).
+
+        Through a LeaderProxy ``fresh_served_id`` is fresh from the proxy, not from llama: since #1609 the proxy
+        answers ``/v1/models`` from its cached list, which can be stale (a model swapped by another process while
+        the proxy never saw its server go down)."""
         from maxim.models.language.maxim_peer_backend import _MaximPeerBackend
 
         out = []
@@ -1391,6 +1399,7 @@ class LLMRouter:
         prompt_tokens = self._estimate_prompt_tokens(system, user)
         now = time.time()
         self._dispatch_served = None
+        self._dispatch_strays_counted = False
 
         providers, budget_tier, _totals = self._candidate_providers(prompt_tokens, max_tokens, now)
         if provider_hint and provider_hint in providers:
@@ -1558,11 +1567,8 @@ class LLMRouter:
         if budget_status == "reject":
             return "", None, "budget_reject"
 
-        redacted_system, redacted_user, redaction_result = self._redact_for_provider(
-            system=system,
-            user=user,
-            provider_cfg=provider_cfg,
-            treat_as_cloud=treat_as_cloud,
+        redacted_system, redacted_user, redaction_result = self._attempt_text(
+            system, user, provider_cfg, treat_as_cloud
         )
 
         # Plan 3 R2.5: typed exception handlers BEFORE the generic
@@ -1787,6 +1793,38 @@ class LLMRouter:
                 return "reject"
             return "skip"
         return "ok"
+
+    def _attempt_text(
+        self, system: str, user: str, provider_cfg: dict[str, Any], treat_as_cloud: bool
+    ) -> tuple[str, str, RedactionResult | None]:
+        """What one provider attempt sends: redacted for a cloud provider (``_redact_for_provider``), THEN with its
+        unbalanced frame markers neutralized (``_neutralize_sent_markers``, #1753)."""
+        system, user, redaction_result = self._redact_for_provider(
+            system=system, user=user, provider_cfg=provider_cfg, treat_as_cloud=treat_as_cloud
+        )
+        system, user = self._neutralize_sent_markers(system, user, redaction_result)
+        return system, user, redaction_result
+
+    def _neutralize_sent_markers(
+        self, system: str, user: str, redaction_result: RedactionResult | None
+    ) -> tuple[str, str]:
+        """What an attempt sends, with every unbalanced frame marker neutralized (``_neutralize_stray_frame_markers``),
+        AFTER redaction on a cloud attempt and on the unredacted text otherwise, so every path is covered (#1753). The
+        count is taken on the dispatch's FIRST attempt's sent text (a cloud attempt's redacted text, a local one's
+        whole text); a fallback attempt re-sending the call neutralizes its markers but does not count them, so a later
+        provider whose redaction differs never changes the count. ``redaction_result``
+        is updated to what is sent (``note_dispatch`` and the cloud audit read it)."""
+        record = not self._dispatch_strays_counted
+        self._dispatch_strays_counted = True
+        (system, n_system), (user, n_user) = (
+            _neutralize_stray_frame_markers(system, record=record),
+            _neutralize_stray_frame_markers(user, record=record),
+        )
+        if record:
+            self._count_prompt_guard("stray_frame_markers", n_system + n_user)
+        if redaction_result is not None:
+            redaction_result.system, redaction_result.user = system, user
+        return system, user
 
     def _redact_for_provider(
         self,

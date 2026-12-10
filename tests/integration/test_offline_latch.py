@@ -1080,7 +1080,7 @@ def test_a_client_pooled_before_engage_cannot_send_after(tmp_path: Path) -> None
     send after it: the next request raises or records ``OfflineRefusal`` and the listener receives nothing more.
     ``send``/``sendall`` raise no audit event, so only ``engage()``'s ``on_engage`` callback (``close_all``) can stop
     that socket. Scope, stated: this covers ``utils.http``'s registry pools only. The pools outside it
-    (``openai_backend``'s ``address_checked_client``, and the Anthropic and OpenAI SDKs' own clients) are not closed
+    (``address_checked_client``'s, which the OpenAI and Anthropic backends hand their SDKs) are not closed
     by ``close_all``; the notes cover them by another layer (the router predicate refuses at dispatch, and cloud SDKs
     are never built after the latch), gated by ``test_router_refuses_a_pre_engage_lane_at_dispatch``. Also pins the
     seam: ``maxim._offline.on_engage`` exists, and ``maxim._offline.engage_callbacks()``

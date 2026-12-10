@@ -80,7 +80,7 @@ def _make_router() -> LLMRouter:
 def _turn_request(turn: int, deliberation_available: bool | None = None) -> LLMRequest:
     ctx = StructuredContext(timestamp=1_700_000_000.0 + turn)
     # Per-turn dynamic state — must NOT perturb the system block.
-    ctx.body_state = f"=== Body State ===\nstamina: {max(0.0, 1.0 - turn * 0.08):.2f}"
+    ctx.body_state = f"stamina: {max(0.0, 1.0 - turn * 0.08):.2f}"
     ctx.current_percept = SimpleNamespace(transcript_chunk="", detections=[{"label": f"obj_{turn}"}], cli_input="")
     ctx.relevant_memories = [
         {"content": {"action": f"touch obj_{i}", "success": i % 2 == 0}, "source": "episodic", "salience": 0.5}
@@ -119,7 +119,7 @@ def _capture_system_strings(monkeypatch, n_turns: int = 12, deliberation=lambda 
             def now(cls, tz=None):  # type: ignore[override]
                 return fake_now
 
-        monkeypatch.setattr("maxim.agents.prompt_builder.datetime", _FixedDateTime)
+        monkeypatch.setattr("maxim.time.agent_time.datetime", _FixedDateTime)
         prompt = builder.build_prompt(_turn_request(turn, deliberation(turn)))
         assert prompt.startswith("TOOL_PROMPT|")
         tool_prompt = prompt[len("TOOL_PROMPT|") :].strip()

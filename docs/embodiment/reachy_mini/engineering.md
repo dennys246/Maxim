@@ -91,7 +91,7 @@ Facts that bit us, in order of pain:
 
 | Surface | File | 1.8.x status |
 |---|---|---|
-| SDK pin | `pyproject.toml` `reachy` extra | `reachy-mini[gstreamer]>=1.8.3,<2.0` |
+| SDK pin | `pyproject.toml` `reachy` extra | `reachy-mini>=1.8.3,<1.9` (= `probe.SDK_REQUIREMENT`) |
 | Connection controller | `src/maxim/hardware/reachy/controller.py` (+ `~/.maxim/robots.yaml`) | probes :8000 + `/api/daemon/status`; resolved host passed to the constructor; `tunnel:` retargeted to forward :8000 (useful only for loopback-bound Lite daemons — zenoh-era :7447 tunnels are obsolete) |
 | Legacy connection config | `src/maxim/embodied_runtime/connection.py` | `connection_mode="network"`, `spawn_daemon=False` |
 | DoA → azimuth | `src/maxim/embodiment/audio_localization.py` | convention unchanged across the pivot; feed it from `GET /api/state/doa` |
