@@ -77,9 +77,9 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 | security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (known cause) |
 | security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7). **Repaid** by #1888 (merged 2026-12-08; #1609 closed); row removed from the JSON | 5 | done |
 | security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it). **Renewed to 1.3.7** (owner, 2026-12-07; §Later decisions) | 5, after #1609 | design pass converged 2026-12-07; #1932 and a prerequisite fix first |
-| security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)) | 1, after #1912 and the polish | its approach note's review; >80 `src/` lines |
+| security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)). **Repaid** by #1936 (#1729 closed 2026-12-09); its PR 2 defect (unlabelled voice renders) is now #1943, `security-1943`, renewed to 1.3.7 | 1, after #1912 and the polish | done |
 | security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5). **Repaid** by #1925 (merged 2026-12-09; #1753 closed); row removed from the JSON | 5 | done |
-| security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features | 2 | none for 1d; the robot check after repair is not on this path |
+| security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features. **Repaid** by #1930 (1d) and PR 2 as #1931 + #1937 (merged 2026-12-09); #1937 removed the row from the JSON; #1806 stays open for 2b and 3 | 2 | done |
 | security-1825 | #1825 | response and whisper config move to the data home. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (the decision it waited on is taken) |
 
 **Owners (owner decision 2026-12-05, Q2).** #1342, #1825 and #1811 form a new line 7, because #1342's fix runs
@@ -283,6 +283,9 @@ names it.
   session before the cut. The committed renewals are in [silent_wrong_exceptions.json](silent_wrong_exceptions.json).
 - **Repaid:** security-1609 (#1888) and security-1753 (#1925); their rows are removed from the JSON. silent-wrong-1866
   and silent-wrong-1867 were removed by #1940 itself.
+- **security-1729 split (owner, option A):** #1936 fixed the defect the row named, so the row is repaid and #1729 is
+  closed. Its PR 2 (voice-origin text unlabelled on five render paths) is a different class and is now #1943, with a
+  committed exception `security-1943` to the 1.3.7 cut (Deferred because: design-pass). Line 1 writes its approach note.
 
 ## Housekeeping with the release
 
