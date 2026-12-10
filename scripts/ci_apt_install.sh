@@ -3,12 +3,17 @@
 #
 #   bash scripts/ci_apt_install.sh libportaudio2 pulseaudio
 #
-# Why (2026-12-09): the ubuntu-26.04 image 20261207.23 shipped with no Ubuntu archive source; `apt-get update`
-# fetched only packages.microsoft.com and every `apt-get install` died with "Unable to locate package" (run
-# 48467118560). The check reads apt's OWN view after an update (`apt-cache policy`: an `o=Ubuntu` release for this
-# release pocket (a=<codename>, not only -security) carrying both main and universe), not a guess at the image's file
-# layout. When it is missing, a deb822 source for the runner's codename is written once and the update is repeated;
-# still missing (or no Ubuntu keyring to sign it with) is a hard failure, exit 4: it never installs without the archive. Every hosted-runner apt site in the workflows goes through here
+# Why (2026-12-09): on one runner of the ubuntu-26.04 image 20261207.23 (Cloud: AWS, us-west-2, per its "Set up job"
+# log), `apt-get update` read no Ubuntu source and fetched only packages.microsoft.com, so the install died with
+# "Unable to locate package" (run 48467118560, job 148881850385). An Azure runner of the same image, about an hour
+# later, read the mirror list its ubuntu.sources points at (mirror+file:/etc/apt/apt-mirrors.txt) and installed
+# normally (#1945's run); every passing job was on Azure. AWS-vs-Azure fits that one failure but is a hypothesis from
+# n=1, and the failing runner's files were never logged. The check therefore runs on every runner and reads apt's OWN view after an update (`apt-cache policy`: an `o=Ubuntu`
+# release for this release pocket, a=<codename> and not only -security, carrying both main and universe), not a
+# guess at the file layout. When it is missing, a deb822 source for the runner's codename is written once and the
+# update is repeated; still missing (or no Ubuntu keyring to sign it with) is a hard failure, exit 4: it never
+# installs without the archive. The sources and the mirror list are logged first, so a bad runner records its state.
+# Every hosted-runner apt site in the workflows goes through here
 # (tests/unit/test_ci_workflow_shape.py::test_every_hosted_runner_apt_install_goes_through_the_archive_check).
 #
 # --root PREFIX (tests only) prefixes every filesystem path the script reads or writes.
@@ -43,6 +48,13 @@ for f in "$ROOT/etc/apt/sources.list" "$SOURCES_DIR"/*; do
   echo "== $f"
   grep -E '^[[:space:]]*(deb |URIs:|Suites:|Components:|Enabled:)' "$f" || echo "   (no source entries)"
 done
+MIRRORS="$ROOT/etc/apt/apt-mirrors.txt"
+if [ -f "$MIRRORS" ]; then
+  echo "== $MIRRORS"
+  cat "$MIRRORS" || echo "   (unreadable)"
+else
+  echo "== $MIRRORS: absent"
+fi
 echo "::endgroup::"
 
 # One line per fetched index, e.g. "release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=universe,b=amd64".

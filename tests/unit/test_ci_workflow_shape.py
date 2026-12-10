@@ -678,7 +678,7 @@ def test_a_runtime_dir_that_cannot_be_listed_stops_the_run_closed(tmp_path):
     assert r.returncode == 4 and "cannot list" in r.stderr and "ran" not in r.stdout
 
 
-# ── 2026-12-09: the ubuntu-26.04 image 20261207.23 shipped with no Ubuntu archive source ────────────────────────────
+# ── 2026-12-09: a runner of the ubuntu-26.04 image 20261207.23 saw no Ubuntu archive source at update time ─────────
 
 
 def _hosted_runner_steps() -> list[tuple[str, dict]]:
@@ -791,6 +791,16 @@ def test_the_archive_check_adds_the_ubuntu_archive_when_only_microsoft_is_config
     assert "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" in body  # the --root prefix is stripped
     assert sudo_log.count(" update") == 2 and "install -y libportaudio2 pulseaudio" in sudo_log
     assert "microsoft-prod.list" in r.stdout  # the image's layout is logged
+    assert "apt-mirrors.txt: absent" in r.stdout  # and the mirror list ubuntu.sources reads (absent in this stub)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_logs_the_mirror_list_it_finds(tmp_path):
+    (tmp_path / "root/etc/apt").mkdir(parents=True)
+    (tmp_path / "root/etc/apt/apt-mirrors.txt").write_text("http://mirror.example/ubuntu/\tpriority:1\n")
+    r, _added, _ = _stub_apt(tmp_path, _MS_ONLY + _ARCHIVE)
+    assert r.returncode == 0, r.stderr
+    assert "http://mirror.example/ubuntu/" in r.stdout
 
 
 @pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
