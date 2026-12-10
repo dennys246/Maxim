@@ -63,6 +63,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from maxim.runtime.config_loader import SECRET_REDACTED
+
 logger = logging.getLogger(__name__)
 
 HEALTH_LOG_FORMAT_VERSION = "1.0"
@@ -84,7 +86,7 @@ _SCRUBS = (
     (re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@", re.I), r"\1<credentials>@"),
     (re.compile(r"(https?://[^\s?#]+)\?[^\s#]*", re.I), r"\1?<query>"),
     (re.compile(r"\b(mxc|sk|pk|rk|ghp|gho|xox[abpr])[-_][A-Za-z0-9_-]{12,}"), "<token>"),
-    (re.compile(r"(?i)\b(bearer|token|api[_-]?key|password|secret)(\s*[=:]\s*|\s+)\S+"), r"\1\2<redacted>"),
+    (re.compile(r"(?i)\b(bearer|token|api[_-]?key|password|secret)(\s*[=:]\s*|\s+)\S+"), rf"\1\2{SECRET_REDACTED}"),
 )
 
 

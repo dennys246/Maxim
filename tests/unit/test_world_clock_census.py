@@ -244,7 +244,12 @@ def test_temporal_callers_record_input_and_output_use() -> None:
         # Ids and randomness are OD-A7's wherever they sit, even inside a fenced file (D-WC1).
         ("src/maxim/runtime/agent_loop.py", "run", "id", "OD-A7, after the 1.4.0 cut (D-WC1)"),
         ("src/maxim/runtime/agent_loop.py", "run", "wall", "A-post: fenced file (OD-A8)"),
-        ("src/maxim/agents/prompt_builder.py", "PromptBuilder.build_prompt", "calendar", "allowlist: pending:PR 2"),
+        (
+            "src/maxim/agents/statistician_agent.py",
+            "StatisticianAgent._assess_with_temporal_context",
+            "calendar",
+            "allowlist: pending:PR 3",
+        ),
         ("src/maxim/memory/hippocampus.py", "Hippocampus.store_observation", "wall", "allowlist: pending:PR 4"),
         ("src/maxim/proprioception/pain.py", "PainDetector._check_for_pain", "wall", "allowlist: motor-io"),
         (
@@ -374,8 +379,14 @@ def test_the_census_of_this_checkout_sees_the_named_families() -> None:
     def has(path: str, function: str, placement_prefix: str) -> bool:
         return any(p == path and f == function and pl.startswith(placement_prefix) for p, f, pl in placed)
 
-    assert has("src/maxim/agents/prompt_builder.py", "PromptBuilder.build_prompt", "allowlist: pending:PR 2")
-    assert has("src/maxim/agents/prompt_builder.py", "PromptBuilder._build_engage_prompt", "allowlist: pending:PR 2")
+    # PR 2 moved the prompt's calendar to the port: the builder and the context pool's render read no clock.
+    assert not any(p == "src/maxim/agents/prompt_builder.py" for p, _, _ in placed)
+    assert not any(
+        p == "src/maxim/agents/context_pool.py"
+        and f in ("ContextPool._entries_to_text", "ContextPool.get_context_text")
+        for p, f, _ in placed
+    )
+    assert has("src/maxim/tools/introspection.py", "SceneSummaryTool.execute", "allowlist: real-world-io")
     assert has("src/maxim/memory/hippocampus.py", "Hippocampus.store_observation", "allowlist: pending:PR 4")
     assert has("src/maxim/runtime/tool_dispatch.py", "execute_and_learn", "A-post with B2")
     assert has("src/maxim/proprioception/pain_bus.py", "PainBus.publish", "allowlist: pending:PR 5")

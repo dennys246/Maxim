@@ -25,6 +25,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -219,31 +220,45 @@ _lane_env_lock = threading.RLock()
 
 
 def _reset_lane_env_applied() -> None:
-    """Test-only helper: clear the lane-env once-per-startup flag.
+    """Test-only helper: clear the lane-env once-per-startup flag and the peer.yml key-export warn-once flag.
 
     Pairs with :func:`maxim.runtime.config_loader.reset_config_cache`
     in the ``_isolate_config_json_env`` autouse fixture.
     """
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
+    from maxim.runtime.config_loader import forget_derived_env
+
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
+    _peer_yml_key_warned = False
+    for name in _lane_env_written:  # only this module's marks: it is their one writer
+        forget_derived_env(name)
     _lane_env_written.clear()
 
 
-def _project_env(name: str, value: str, *, unset_only: bool = False, overwrite: bool = False) -> None:
+def _project_env(
+    name: str, value: str, *, unset_only: bool = False, overwrite: bool = False, derived: bool = False
+) -> bool:
     """Write ``value`` to env var ``name`` as state derived from config.json, unless a value is already there (env
     wins), and record it so a later config write can undo exactly this write (#1411). ``unset_only`` keeps
     ``setdefault``'s meaning (an empty value counts as set); otherwise an empty value counts as unset, as the
     projection always did. ``overwrite`` writes regardless (a cap raised to admit config.json's CLOUD placements); the
-    undo then restores the value it replaced."""
+    undo then restores the value it replaced. ``derived`` marks the value as config.json's own (a resolved key ref),
+    BEFORE the write, so no reader ever sees it as an operator export (``config_loader.mark_env_derived``). True when
+    it wrote."""
+    from maxim.runtime.config_loader import mark_env_derived
+
     with _lane_env_lock:
         current = os.environ.get(name)
         if not overwrite and ((current is not None) if unset_only else bool((current or "").strip())):
-            return
+            return False
         prior = _lane_env_written[name][0] if name in _lane_env_written else current
+        if derived:  # an unwritten mark is inert: _env_is_derived compares it with the env's value
+            mark_env_derived(name, value)
         os.environ[name] = value
         _lane_env_written[name] = (prior, value)
+        return True
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
@@ -257,13 +272,14 @@ def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **
     with _lane_env_lock:
         if derived_at is not None and derived_at != config_generation():
             return False
-        _project_env(name, value, **kwargs)
-        return True
+        return _project_env(name, value, **kwargs)
 
 
 def _undo_lane_env_projection() -> None:
     """Restore every env var the projection wrote whose value is still the one it wrote; one changed since (an
     operator export, another component) is left alone and forgotten (#1411)."""
+    from maxim.runtime.config_loader import forget_derived_env
+
     with _lane_env_lock:
         for name, (prior, written) in list(_lane_env_written.items()):
             if os.environ.get(name) == written:
@@ -271,6 +287,7 @@ def _undo_lane_env_projection() -> None:
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = prior
+            forget_derived_env(name)  # after the restore: no reader sees our value unmarked
         _lane_env_written.clear()
 
 
@@ -301,14 +318,15 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
     # (operator explicitly configured) so backend defaults remain in
     # play for unconfigured tiers.
     if timeout_s is not None and timeout_source != "default":
-        _project_env(env_timeout, str(float(timeout_s)))
+        _project_env(env_timeout, str(float(timeout_s)), derived=True)
 
     if url:
         # Set env var only if not already populated — preserves the
         # "env wins" precedence for downstream code.
-        _project_env(env_url, url)
+        # every write here is a copy of a config.json setting, never an operator export: marked derived
+        _project_env(env_url, url, derived=True)
         if model:
-            _project_env(env_model, model)
+            _project_env(env_model, model, derived=True)
         if key_ref:
             # I-1 / I-2 fold: resolve the api_key_ref lazily here.
             # File path / keyring lookup. If unresolvable, leave the
@@ -316,7 +334,8 @@ def _project_lane_tier(tier: str, cfg: Any, logger_obj: Any | None) -> bool:
             # surface BackendAuthFailed if the lane is actually used.
             resolved_key = resolve_api_key_ref(key_ref)
             if resolved_key:
-                _project_env(env_key, resolved_key)
+                # config.json's key, not an operator export: resolve_setting keeps reporting the ref (the self-shadow)
+                _project_env(env_key, resolved_key, derived=True)
         has_remote = True
 
         # Self-hosted classification (IM5 audit note)
@@ -343,6 +362,29 @@ def _project_lane_env_for_build(logger_obj: Any | None, *, restore_persisted: bo
     a value derived from an older config into a newer config's state (#1411 delta review)."""
     with _lane_env_lock:
         return _apply_lane_config_to_env(logger_obj, restore_persisted=restore_persisted), _lane_env_generation
+
+
+def _load_config_at_a_generation(load_config: Any, logger_obj: Any | None) -> tuple[Any, int]:
+    """``load_config()`` and the config generation it really reflects. The peer.yml migration inside it writes
+    config.json, which moves the generation, and a writer on ANOTHER thread can move it too (``config_writer``
+    invalidates outside ``_lane_env_lock``). So: read the generation, load, and repeat while it moved; the stamp is
+    the generation read before the last load, never a newer one, so a concurrent write always forces the next
+    re-projection (#1411). Bounded: after three moves the stamp stays the older generation, which re-projects."""
+    from maxim.runtime.config_loader import config_generation
+
+    cfg: Any = None
+    generation = config_generation()
+    for _ in range(3):
+        generation = config_generation()
+        try:
+            cfg = load_config()
+        except Exception as e:
+            if logger_obj is not None:
+                logger_obj.warning("Failed to load config.json: %s", e)
+            cfg = None
+        if config_generation() == generation:
+            break
+    return cfg, generation
 
 
 def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
@@ -423,12 +465,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # auto-migration shim fires inside load_config() if peer.yml →
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
-    try:
-        cfg = load_config()
-    except Exception as e:
-        if logger_obj is not None:
-            logger_obj.warning("Failed to load config.json: %s", e)
-        cfg = None
+    cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -479,52 +516,86 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     for tier in ("large", "medium", "small"):
         has_remote = _project_lane_tier(tier, cfg, logger_obj) or has_remote
 
-    # peer.yml fallback (deprecated compat-read): if no lane resolved
-    # a URL via env or config.json, AND peer.yml is still present on
-    # disk (e.g., cloudflared-present case where IM5 auto-migration
-    # didn't fire), populate from peer.yml with a once-per-startup
-    # INFO deprecation log. Keeps the leader-with-stale-peer.yml case
-    # working while the operator migrates.
-    #
-    # Post-implementation Executor C2 fold: replicate the controlled
-    # in-function env-population pattern instead of calling the legacy
-    # ``apply_peer_config_to_env`` shim. The shim writes env vars +
-    # ``MAXIM_MAX_CLOUD_LANES=1`` via ``_setdefault_nonempty`` (which
-    # is functionally equivalent), but routing through it makes the
-    # idempotency contract harder to reason about and re-creates the
-    # source-attribution corruption pattern this function's own gate
-    # guards against. Doing the work inline keeps the contract local.
+    # peer.yml fallback (deprecated compat-read): only when no lane resolved a URL via env or config.json.
     if not has_remote:
-        try:
-            from maxim.peer.config import read_peer_config, register_leader_endpoint
-
-            peer_cfg = read_peer_config()
-            if peer_cfg is not None:
-                if peer_cfg.url:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_URL", peer_cfg.url)
-                if peer_cfg.api_key:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_API_KEY", peer_cfg.api_key)
-                if peer_cfg.model:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_MODEL", peer_cfg.model)
-                # peer.yml URL is self-hosted infrastructure by definition
-                _project_env("MAXIM_MAX_CLOUD_LANES", "1", unset_only=True)
-                # Preserve the legacy register_leader_endpoint side
-                # effect so downstream http callers can resolve the
-                # "leader" named endpoint.
-                register_leader_endpoint(peer_cfg.url)
-                if logger_obj is not None:
-                    logger_obj.info(
-                        "config: lanes.large.* resolved from peer.yml "
-                        "(deprecated — run `maxim peer connect <url>` to "
-                        "migrate to config.json)."
-                    )
-                has_remote = True
-        except Exception as e:
-            if logger_obj is not None:
-                logger_obj.warning("Failed to load peer.yml fallback: %s", e)
+        has_remote = _project_peer_yml_fallback(logger_obj)
 
     _lane_env_has_remote = has_remote
     return has_remote
+
+
+_peer_yml_key_warned = False
+
+
+def _peer_yml_key_export_fix() -> str:
+    """The remedy for the peer.yml key export, by case. ``maxim peer connect`` sets ``role=peer`` in config.json,
+    which outranks cloudflared in role detection, so on a box with a cloudflared config (the leader-with-stale-peer.yml
+    case the migration skips) it would turn a leader into a peer: there the stale peer.yml is the thing to remove."""
+    from maxim.peer.config import peer_config_path
+    from maxim.runtime.role import _cloudflared_config_exists
+
+    peer_connect = "`maxim peer connect <url>` moves the URL and key into config.json and a mode-0600 key file."
+    if _cloudflared_config_exists() is not None:
+        return (
+            f"This machine has a cloudflared config, so it may be a leader: if it is, delete the stale "
+            f"{peer_config_path()}. If it is a peer, {peer_connect}"
+        )
+    return peer_connect
+
+
+def _project_peer_yml_fallback(logger_obj: Any | None) -> bool:
+    """Project ``lanes.large.*`` from a still-present ``peer.yml`` (deprecated compat-read; the IM5 auto-migration
+    did not fire, e.g. cloudflared present), with a deprecation log. Keeps the leader-with-stale-peer.yml case working
+    while the operator migrates. True when peer.yml supplied the lane.
+
+    Post-implementation Executor C2 fold: this replicates the controlled env-population pattern instead of calling
+    the legacy ``apply_peer_config_to_env`` shim, so the #1411 undo records every write.
+
+    The first key export per process WARNS with the migration command (1.3.6 redaction item 6, option A;
+    ``docs/plans/peer_yml_key_export_approach.md``). No write here is marked derived (``mark_env_derived`` means "a
+    copy of config.json's own setting", and peer.yml is not config.json): marking the key alone split the URL from
+    its key in ``resolve_setting`` and dropped the key from doctor's migration script (owner, 2026-12-06, after
+    review). The key still reaches ``os.environ``, so child processes inherit it: option B is its own PR."""
+    global _peer_yml_key_warned
+    try:
+        from maxim.peer.config import read_peer_config, register_leader_endpoint
+
+        peer_cfg = read_peer_config()
+        if peer_cfg is None:
+            return False
+        if peer_cfg.url:
+            _project_env("MAXIM_LANE_LARGE_REMOTE_URL", peer_cfg.url)
+        if peer_cfg.api_key and _project_env("MAXIM_LANE_LARGE_REMOTE_API_KEY", peer_cfg.api_key):
+            with _lane_env_lock:
+                first = not _peer_yml_key_warned
+                _peer_yml_key_warned = True
+            if first:  # _lane_env_lock is an RLock: the build already holds it here
+                from maxim.utils.logging import user_warn
+
+                user_warn(
+                    "The leader key comes from the deprecated peer.yml and is exported to "
+                    "MAXIM_LANE_LARGE_REMOTE_API_KEY, which child processes inherit.",
+                    fix=_peer_yml_key_export_fix(),
+                    source="config",
+                    event="peer_yml_key_export",
+                )
+        if peer_cfg.model:
+            _project_env("MAXIM_LANE_LARGE_REMOTE_MODEL", peer_cfg.model)
+        # peer.yml URL is self-hosted infrastructure by definition
+        _project_env("MAXIM_MAX_CLOUD_LANES", "1", unset_only=True)
+        # Preserve the legacy register_leader_endpoint side effect so downstream http callers can resolve the
+        # "leader" named endpoint.
+        register_leader_endpoint(peer_cfg.url)
+        if logger_obj is not None:
+            logger_obj.info(
+                "config: lanes.large.* resolved from peer.yml (deprecated — run `maxim peer connect <url>` to "
+                "migrate to config.json)."
+            )
+        return True
+    except Exception as e:
+        if logger_obj is not None:
+            logger_obj.warning("Failed to load peer.yml fallback: %s", e)
+        return False
 
 
 def _maybe_pin_pre_upgrade_profile(
@@ -2765,6 +2836,10 @@ _PROBE_FIX_HINTS: dict[str, str] = {
     "timeout": "Leader did not respond in time — is it cold-loading a model?",
     "http_5xx": "Leader returned a server error — check `maxim peer logs`",
     "other": "Unexpected error — check `maxim peer logs`",
+    "inference_broken": "Leader is up but its chat endpoint failed — check `maxim peer logs`",
+    # #1609: ``busy`` keeps the lane (no failure is logged); ``loading`` drops it until the model is up.
+    "busy": "Leader is generating for other requests; readiness was not probed",
+    "loading": "Leader proxy is up but its LLM server is not ready — wait, then check `maxim peer llm --status`",
 }
 
 
@@ -2788,6 +2863,16 @@ def _log_probe_failure(
     )
 
 
+def _probe_freshness_s(outcome: str, ttl_s: float) -> float:
+    """How long a cached probe outcome is trusted (#1609): the operator's ``ttl_s`` for ``ok`` and ``auth_rejected``,
+    else ``min(ttl_s, probe_cache.ttl_for_outcome(outcome))``."""
+    from maxim.runtime import probe_cache
+
+    if outcome in ("ok", "auth_rejected"):
+        return ttl_s
+    return min(ttl_s, probe_cache.ttl_for_outcome(outcome))
+
+
 def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> dict[str, Any]:
     """Probe each lane's remote_url and drop unreachable ones.
 
@@ -2802,11 +2887,14 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
       * Empty remote_url, or a lane no consumer resolves (``SERVED_LANE_TIERS``, #1781) → skip.
       * ``MAXIM_SKIP_REMOTE_PROBE=1`` → skip entirely (CI escape hatch).
       * Cache hit fresher than ``MAXIM_REMOTE_PROBE_CACHE_TTL_S`` (default
-        60 s) → use cached outcome.
+        60 s; ``_probe_freshness_s``: a failure or transient outcome is
+        capped by its own shorter window, #1609) → use cached outcome.
       * Otherwise probe with two-attempt retry, persist the result.
-      * ``ok`` / ``auth_rejected`` → keep the lane wired. ``auth_rejected``
+      * ``ok`` / ``auth_rejected`` / ``busy`` → keep the lane wired. ``auth_rejected``
         emits a warning so the user knows to rotate the key, but the
-        leader is still alive so we don't fall back locally.
+        leader is still alive so we don't fall back locally. ``busy``
+        (#1609): the leader proxy reported requests in flight, so no
+        readiness completion was sent; ``loading`` is dropped like a failure.
       * Anything else → log a structured warning + drop ``remote_url`` so
         auto-spawn or local fallback takes over.
 
@@ -2851,7 +2939,11 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
             continue
 
         cached = cache.get(url)
-        if cached and probe_cache.is_fresh(cached, ttl_s):
+        # #1609: the per-outcome table only SHORTENS the operator's window, and never for the lane-keeping steady
+        # outcomes: ``ok`` and ``auth_rejected`` keep MAXIM_REMOTE_PROBE_CACHE_TTL_S (0-600 s); every other outcome
+        # is re-probed after min(ttl_s, its own window), 15 s for inference_broken, busy and loading.
+        fresh_s = _probe_freshness_s(str(cached.get("outcome", "other")), ttl_s) if cached else 0.0
+        if cached and probe_cache.is_fresh(cached, fresh_s):
             result = ProbeResult(
                 url=url,
                 outcome=cached.get("outcome", "other"),
@@ -2886,6 +2978,12 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
                 )
             continue
         if result.outcome == "ok":
+            continue
+        if result.outcome == "busy":
+            # #1609 (owner decision 3): the leader answered and its proxy reported requests in flight, so stage 2 was
+            # not sent. A busy leader keeps its lane; only a timeout with nothing in flight drops it.
+            if logger is not None:
+                logger.info("Lane '%s': leader at %s is busy (%s); keeping the lane", name, url, result.detail)
             continue
 
         _log_probe_failure(logger, name, url, result)
@@ -3465,22 +3563,19 @@ def _check_vram_spillover_risk(
     )
 
 
-def _drain_in_flight_requests(deadline_s: float = 5.0) -> None:
-    """Wait up to ``deadline_s`` seconds for in-flight large-lane requests to finish.
+def _drain_in_flight_requests(deadline_s: float = 5.0, *, in_flight: Callable[[], int] | None = None) -> None:
+    """Wait up to ``deadline_s`` seconds while ``in_flight()`` reports requests still being served.
 
-    Best-effort: silently no-ops if the metrics registry is unavailable.
+    #1609: this polled the large lane's ``LaneMetrics.current_in_flight``, which nothing maintained, so it never
+    waited. The caller now hands the count it owns (the LeaderProxy's); ``None`` waits for nothing.
     """
     import time as _time
 
-    try:
-        from maxim.models.language.lane_metrics import get_metrics_registry
-
-        metrics = get_metrics_registry().get("large")
-        deadline = _time.time() + deadline_s
-        while metrics.current_in_flight > 0 and _time.time() < deadline:
-            _time.sleep(0.25)
-    except Exception as e:
-        logger.debug("In-flight drain skipped (metrics unavailable): %s", e)
+    if in_flight is None:
+        return
+    deadline = _time.monotonic() + deadline_s
+    while in_flight() > 0 and _time.monotonic() < deadline:
+        _time.sleep(0.25)
 
 
 def _stop_active_server(logger_obj: Any | None) -> None:
@@ -3569,12 +3664,18 @@ def _start_swap_server(
     return spawner, startup_s, n_ctx
 
 
-def swap_llm_server(profile: str, logger: Any | None = None) -> dict[str, Any]:
+def swap_llm_server(
+    profile: str, logger: Any | None = None, *, in_flight: Callable[[], int] | None = None
+) -> dict[str, Any]:
     """Hot-swap the llama-cpp-server to a different model.
 
     Called by LeaderProxy's /v1/admin/llm-swap endpoint.  Stops the current
     server, resolves the new profile to a GGUF path, and starts a fresh
     LocalServerSpawner.
+
+    ``in_flight`` (#1609): how many requests are still being served on the old server, polled before it is
+    stopped (the LeaderProxy passes ``_ProxyHandler.upstream_in_flight``). ``None`` is no evidence: nothing is
+    waited for.
 
     Returns a result dict consumed by the admin endpoint.
     Raises ValueError for client errors (400-level), ``maxim.exceptions.LLMSwapRefused`` (and its
@@ -3612,7 +3713,7 @@ def swap_llm_server(profile: str, logger: Any | None = None) -> dict[str, Any]:
 
         previous_model = _server_mod._active_model or "none"
 
-        _drain_in_flight_requests(deadline_s=5.0)
+        _drain_in_flight_requests(deadline_s=5.0, in_flight=in_flight)
         _stop_active_server(logger)
 
         spawner, startup_s, n_ctx = _start_swap_server(

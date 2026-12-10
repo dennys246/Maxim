@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_env import isolation_env
+
 from maxim.runtime.config_loader import (
     LaneTierConfig,
     LanesConfigSection,
@@ -81,6 +83,44 @@ class TestAutoMigration:
         assert (fake_home / "maxim" / "peer.yml").is_file()
         # INFO log fired
         assert any("auto-migrated peer.yml" in r.getMessage() for r in caplog.records)
+
+    def test_the_first_get_config_survives_its_own_migration(self, fake_home):
+        """The router build's first config read runs the peer.yml migration, whose write_config invalidates the config
+        cache from INSIDE get_config's lock. With a plain
+        Lock that re-entry hung the process forever (a peer.yml-only peer's first run); the existing tests called
+        load_config, which takes no lock. A child process, so a regression fails on the timeout instead of hanging
+        the suite (the stuck thread would hold the lock the fixture's teardown needs). The projection then stamps the
+        generation AFTER the migration's write, so the build's generation-gated writers still write."""
+        import os
+        import subprocess
+        import sys
+
+        import maxim
+
+        _write_peer_yml(fake_home)
+        env = {
+            "HOME": str(fake_home),
+            "XDG_CONFIG_HOME": str(fake_home),
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(Path(maxim.__file__).resolve().parents[1]),  # this checkout's maxim, not an install
+            **isolation_env(),  # beside HOME: the host's cloudflared config never reaches the child
+        }
+        code = (
+            "from maxim.runtime import lane_backends\n"
+            "from maxim.runtime.config_loader import config_generation, get_config\n"
+            "has, derived_at = lane_backends._project_lane_env_for_build(None)\n"
+            "assert derived_at == config_generation(), (derived_at, config_generation())\n"
+            "print(get_config().lanes.large.remote_url)"
+        )
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60, check=False
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("get_config deadlocked inside the peer.yml migration")
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip().endswith("http://leader.example.com/v1"), done.stdout
 
     def test_migration_idempotent_when_config_exists(self, fake_home):
         # Pre-seed config.json
@@ -478,6 +518,71 @@ class TestApplyLaneConfigToEnv:
         has = _apply_lane_config_to_env(None)
         assert has is True
         assert os.environ.get("MAXIM_LANE_LARGE_REMOTE_URL", "").startswith("http://")
+
+    def test_a_peer_yml_key_export_warns_once(self, fake_home, monkeypatch, caplog):
+        """1.3.6 redaction item 6, option A: the peer.yml fallback's key export WARNS once per process with the
+        migration command, never the key. The write stays unmarked, so resolve_setting reports the URL and the key
+        from the same layer (a derived mark on the key alone split them, review 2026-12-06)."""
+        import logging
+        import os
+
+        from maxim.runtime import lane_backends
+        from maxim.runtime.config_loader import resolve_setting
+
+        for var in ("MAXIM_LANE_LARGE_REMOTE_API_KEY", "MAXIM_LANE_LARGE_REMOTE_URL", "MAXIM_MAX_CLOUD_LANES"):
+            monkeypatch.delenv(var, raising=False)
+        _write_peer_yml(fake_home, key="peer-yml-test-key-0123456789")
+        _write_cloudflared(fake_home)  # blocks the migration, so the fallback runs
+        reset_config_cache()
+        with caplog.at_level(logging.WARNING, logger="maxim"):
+            assert lane_backends._apply_lane_config_to_env(None) is True
+            assert os.environ.get("MAXIM_LANE_LARGE_REMOTE_API_KEY") == "peer-yml-test-key-0123456789"
+            lane_backends._undo_lane_env_projection()  # a config write: the next build projects again
+            lane_backends._lane_env_applied = False
+            assert lane_backends._apply_lane_config_to_env(None) is True
+        warnings = [r.getMessage() for r in caplog.records if "deprecated peer.yml" in r.getMessage()]
+        assert len(warnings) == 1, warnings
+        assert "maxim peer connect" in warnings[0]  # setting only the key ref keeps the export (no URL)
+        assert "may be a leader" in warnings[0]  # cloudflared present: peer connect would flip role to peer
+        assert "peer-yml-test-key" not in warnings[0]
+
+        assert resolve_setting("lanes.large.remote_api_key_ref")[1] == resolve_setting("lanes.large.remote_url")[1]
+
+
+def test_the_key_export_fix_never_tells_a_leader_to_peer_connect_alone(monkeypatch, tmp_path):
+    """Delta review: ``maxim peer connect`` sets role=peer, which outranks cloudflared, so on a box with a cloudflared
+    config the hint names the stale peer.yml first; elsewhere it is ``maxim peer connect``."""
+    from maxim.runtime import lane_backends, role
+
+    monkeypatch.setattr(role, "_cloudflared_config_exists", lambda: tmp_path / "config.yml")
+    leader = lane_backends._peer_yml_key_export_fix()
+    assert leader.startswith("This machine has a cloudflared config") and "peer.yml" in leader
+    monkeypatch.setattr(role, "_cloudflared_config_exists", lambda: None)
+    assert lane_backends._peer_yml_key_export_fix().startswith("`maxim peer connect <url>`")
+
+
+@pytest.mark.parametrize("moves", [1, 5])
+def test_a_config_write_during_the_load_is_never_absorbed_into_the_stamp(moves):
+    """Delta review (#1411 class): a write on another thread between the generation read and load_config() must not
+    be stamped as seen. One move (the migration's own write) re-loads and stamps the generation that load reflects;
+    constant moves stop after three loads and keep an OLDER stamp, so the next build re-projects."""
+    from maxim.runtime import lane_backends
+    from maxim.runtime.config_loader import config_generation, invalidate_config_cache
+
+    calls: list[int] = []  # the generation each load started at
+
+    def _load():
+        calls.append(config_generation())
+        if len(calls) <= moves:
+            invalidate_config_cache()  # another thread's write landing mid-load
+        return "cfg"
+
+    cfg, stamped = lane_backends._load_config_at_a_generation(_load, None)
+    assert cfg == "cfg"
+    if moves == 1:
+        assert len(calls) == 2 and stamped == config_generation()
+    else:
+        assert len(calls) == 3 and stamped == calls[-1] < config_generation()  # read before the LAST load
 
 
 # ─────────────────────────────────────────────────────────────────────────────

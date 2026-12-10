@@ -11,6 +11,22 @@ from maxim.utils.atomic_io import atomic_write_json
 from maxim.utils.net import redact_urls
 
 
+def _forget_origins(data: dict[str, Any]) -> None:
+    """An origin is never restored from disk (#1729, review fold Wire 3): a stored file cannot claim an operator. The
+    waiting text's origin and the stored input's are dropped, and every input held in the deferred slot comes back
+    UNKNOWN (gated like voice) rather than with the source it was saved with. The loop reply's approver
+    (``pending_loop_reply_source``, which ``loop_perception.take_user_input`` turns into the reply's input origin) is
+    dropped too (delta round 1), so a restored reply is the loop's own (``LOOP``, a machine approval)."""
+    data.pop("cli_input_origin", None)
+    data.pop("pending_user_input_origin", None)
+    data.pop("pending_loop_reply_source", None)
+    held = data.get("pending_deferred_input")
+    if isinstance(held, list):
+        data["pending_deferred_input"] = [
+            {**entry, "source": "unknown"} if isinstance(entry, dict) else entry for entry in held
+        ]
+
+
 @dataclass
 class RuntimeState:
     max_steps: int = 100
@@ -21,10 +37,27 @@ class RuntimeState:
     data: dict[str, Any] = field(default_factory=dict)
 
     def update(self, observation: dict[str, Any] | None) -> None:
+        """Merge ``observation`` into ``data``, keeping the waiting input's set coherent (#1729, the ONE seam every
+        merge passes: the loop's observation, the ``environment.step`` follow-ups, ``run_agent_loop``'s merges).
+
+        ``cli_input``, ``cli_input_field`` and ``cli_input_origin`` travel as one set. An incoming ``cli_input`` key
+        of ANY value (None included) replaces the stored field with the incoming one, or pops it, and pops the stored
+        origin, so a new text never inherits an old field or origin. An incoming ``cli_input_origin`` is ALWAYS
+        dropped: only the binders (``loop_perception.take_user_input``, ``agent_loop.run_agent_loop``) write it,
+        directly, after the merge; a carried one (an unfiltered follow-up merge) would otherwise reach §3 as trusted.
+        Nothing else about the merge changes. A merge can still replace a stored ``cli_input``, but the agentic loop
+        keeps none waiting (#1928): ``take_user_input`` pops the set at arrival and its follow-up merges strip it
+        (``loop_perception.followup_without_input``); only ``run_agent_loop`` (§3 every tick) leaves it for §3.
+        """
         if not observation:
             return
         if isinstance(observation, dict):
-            self.data.update(observation)
+            incoming = {k: v for k, v in observation.items() if k != "cli_input_origin"}
+            if "cli_input" in incoming:
+                self.data.pop("cli_input_origin", None)
+                if "cli_input_field" not in incoming:
+                    self.data.pop("cli_input_field", None)
+            self.data.update(incoming)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -58,6 +91,10 @@ class RuntimeState:
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
             data = {}
+        _forget_origins(data)
+        # A stored observation text is never restored either (#1928): it would be published as new.
+        data.pop("cli_input", None)
+        data.pop("cli_input_field", None)
 
         raw_max_steps = payload.get("max_steps", 100)
         try:

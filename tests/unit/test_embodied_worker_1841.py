@@ -121,6 +121,6 @@ def test_the_reason_the_embodied_prompt_forbids_generic_respond() -> None:
 
     def identity(embodied: bool) -> str:
         req = _request(is_embodied=embodied)
-        return build_identity_section(req.mode, req, "2026-11-29", "12:00")
+        return build_identity_section(req.mode, req)
 
     assert "You do NOT talk" in identity(True) and "You do NOT talk" not in identity(False)

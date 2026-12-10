@@ -102,7 +102,7 @@ from maxim.console.ui_bundle import (
     packaged_ui_dist,
     resolve_ui_dist,
 )
-from maxim.exceptions import StopStillPending
+from maxim.exceptions import AdventureStillEnding, StopStillPending
 from maxim.utils.cancellation import clear_stop_request, current_stop, request_stop
 from maxim.utils.deadline import Deadline
 from maxim.utils.net import redact_urls, url_scrubbed
@@ -1543,6 +1543,16 @@ _TALK_RUN_ID = "talk"
 _REST_RUN_ID = "rest"
 
 
+def _still_ending_detail(e: AdventureStillEnding, what: str) -> str:
+    """The 409 body for a talk, rest or adventure refused while the previous adventure still ends (#1866 PR 3)."""
+    if e.failed_step is not None:
+        return (
+            f"The previous adventure's {e.failed_step} step failed — {what} is unavailable. "
+            "Restart the console to recover."
+        )
+    return f"The previous adventure is still ending — {what} is unavailable until its loop exits."
+
+
 def _post_run_talk(body: RunRequest) -> RunAccepted:
     """HANDLE talk mode — one conversational turn against the live loop.
 
@@ -1576,6 +1586,8 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
             _event_hub.set_run(prev_run)
     except HTTPException:
         raise
+    except AdventureStillEnding as e:
+        raise HTTPException(status_code=409, detail=_still_ending_detail(e, "talk")) from e
     except Exception as e:
         logger.exception("talk turn failed")
         raise HTTPException(status_code=500, detail=_error_detail(e)) from e
@@ -1628,6 +1640,8 @@ def _post_run_rest() -> RunAccepted:
         results = _get_handle().rest()
     except HTTPException:
         raise
+    except AdventureStillEnding as e:
+        raise HTTPException(status_code=409, detail=_still_ending_detail(e, "rest")) from e
     except Exception as e:
         logger.exception("rest failed")
         raise HTTPException(status_code=500, detail=_error_detail(e)) from e
@@ -1730,6 +1744,10 @@ def post_run(body: RunRequest, request: Request) -> RunAccepted:
                 status="rejected",
                 detail="A run is already active on this handle (one campaign at a time).",
             )
+        try:  # before a thread exists: a run is never "started", then "failed" (wire SF-2, #1866 PR 3)
+            handle.raise_if_adventure_still_ending()
+        except AdventureStillEnding as e:
+            raise HTTPException(status_code=409, detail=_still_ending_detail(e, "a new adventure")) from e
         # The sim generates its own internal session_id after boot; this run
         # id is the console-side tracking handle returned at accept time.
         run_id = time.strftime("%Y%m%d_%H%M%S")
@@ -2127,7 +2145,12 @@ def _drain_and_stop_handle(
         if finished:
             clear_stop_request(expected=request)
         else:
-            logger.error("Console stop overran (%s): a run, campaign or session end is still running", request.reason)
+            logger.error(
+                "Console stop overran (%s): a run, campaign or session end is still running, a session end was "
+                "abandoned and dropped the stop's after-steps (session_after_steps_dropped), or an adventure's "
+                "AUT-live walk is still owed or its lease restore failed (#1866 PR 3)",
+                request.reason,
+            )
     return finished
 
 
@@ -2506,7 +2529,9 @@ class ConsoleHandoff:
     origin: str
 
     def __repr__(self) -> str:  # tokens must not leak through debug output
-        return f"ConsoleHandoff(url='{self.origin}/#token=<redacted>', origin={self.origin!r})"
+        from maxim.runtime.config_loader import SECRET_REDACTED
+
+        return f"ConsoleHandoff(url='{self.origin}/#token={SECRET_REDACTED}', origin={self.origin!r})"
 
     __str__ = __repr__
 
@@ -2661,11 +2686,16 @@ def _serve(app: FastAPI, *, port: int, stop_budget_s: float) -> int:
     return 0
 
 
-_TOKEN_NOT_SHOWN = (
-    "maxim serve → the console token is not printed here: stdout is not a terminal, so this line may be kept in a "
-    "log (on a robot, the journal its daemon serves on the LAN). Get it with `maxim serve --show-token` in a terminal, "
-    "or read ~/.config/maxim/console_token (0600)."
-)
+def _token_not_shown() -> str:
+    """Where to read the token instead. The path is the token file's real one (``maxim_config_dir``: XDG_CONFIG_HOME,
+    APPDATA), never a hardcoded ``~/.config``; ``--show-token`` prints to any stdout, so it is not called terminal-only."""
+    from maxim.tunnel.keys import CONSOLE_KEY_NAME, key_file_path
+
+    return (
+        "maxim serve → the console token is not printed here: stdout is not a terminal, so this line may be kept in a "
+        "log (on a robot, the journal its daemon serves on the LAN). Get it with `maxim serve --show-token`, or read "
+        f"{key_file_path(CONSOLE_KEY_NAME)} (0600)."
+    )
 
 
 def _print_serve_banner(*, port: int, token: str | None, ui_dist: Path | None) -> None:
@@ -2674,7 +2704,7 @@ def _print_serve_banner(*, port: int, token: str | None, ui_dist: Path | None) -
     the LAN) gets the URL without it and where to read it."""
     if token is not None and not sys.stdout.isatty():
         print(f"maxim serve → http://127.0.0.1:{port}  (sign in with the console token)", flush=True)
-        print(_TOKEN_NOT_SHOWN, flush=True)
+        print(_token_not_shown(), flush=True)
         return
     if token is not None and ui_dist is not None:
         # FRAGMENT, not query: a #token never reaches the server, so it cannot

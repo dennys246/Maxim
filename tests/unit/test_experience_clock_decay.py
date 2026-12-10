@@ -20,6 +20,8 @@ path the plan's Risk 5 names.
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import math
 import sys
 import threading
@@ -343,7 +345,9 @@ def _drive_in(
     state = RuntimeState()
     state.data["mode"] = "active"
     run.state = state
-    controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    controller = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+    )
     run.controller = controller
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
