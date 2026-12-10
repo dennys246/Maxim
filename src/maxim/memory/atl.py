@@ -163,29 +163,34 @@ class ATL(StoreFileOwnership, MemoryLayer):
     def store(self, record: SemanticMemory, **kwargs: Any) -> str:
         """Store a semantic concept. Returns its ID."""
         with self._rwlock.write():
-            # Capacity check — evict before insert
-            if len(self._concepts) >= self.config.max_concepts:
-                self._evict_one()
+            self._store_locked(record)
+        self._fire_captured(record)  # outside the lock
+        return record.id
 
-            self._concepts[record.id] = record
+    def _store_locked(self, record: SemanticMemory) -> None:
+        """``store``'s write section, for a caller already holding the write lock (the RWLock is not re-entrant)."""
+        # Capacity check — evict before insert
+        if len(self._concepts) >= self.config.max_concepts:
+            self._evict_one()
 
-            # Build index entries
-            self._index_concept(record.id, record)
+        self._concepts[record.id] = record
 
-            # Add graph node
-            self._graph.add_node(record.id, record.id)
+        # Build index entries
+        self._index_concept(record.id, record)
 
-            with self._stats_lock:
-                self._stats["concepts_stored"] += 1
+        # Add graph node (lock order: this RWLock -> the graph's leaf lock)
+        self._graph.add_node(record.id, record.id)
 
-        # Fire callbacks outside lock
+        with self._stats_lock:
+            self._stats["concepts_stored"] += 1
+
+    def _fire_captured(self, record: SemanticMemory) -> None:
+        """Run the capture callbacks, never under the write lock."""
         for cb in self._on_concept_captured:
             try:
                 cb(record.id, record)
             except Exception as e:
                 logger.warning("ATL capture callback failed: %s", e)
-
-        return record.id
 
     def get(self, record_id: str) -> SemanticMemory | CompressedSemantic | None:
         """Retrieve a concept by ID. Updates access tracking."""
@@ -334,7 +339,11 @@ class ATL(StoreFileOwnership, MemoryLayer):
         """
         with self._stats_lock:
             self._stats["queries"] = self._stats.get("queries", 0) + 1
+        with self._rwlock.read():
+            return self._recall_locked(limit, **filters)
 
+    def _recall_locked(self, limit: int = 10, **filters: Any) -> list[SemanticMemory | CompressedSemantic]:
+        """``recall``'s body, for a caller already holding the lock (read or write); counts no query."""
         name = filters.get("name")
         name_token = filters.get("name_token")
         category = filters.get("category")
@@ -344,53 +353,52 @@ class ATL(StoreFileOwnership, MemoryLayer):
         include_compressed = filters.get("include_compressed", True)
         substrate_modality = filters.get("substrate_modality")
 
-        with self._rwlock.read():
-            # Use index if we have a specific filter
-            if name is not None:
-                candidate_ids = self._context_index.get(f"name:{name}", set())
-            elif name_token is not None:
-                candidate_ids = self._context_index.get(f"name_token:{name_token}", set())
-            elif category is not None:
-                candidate_ids = self._context_index.get(f"category:{category}", set())
-            elif substrate_modality is not None:
-                candidate_ids = self._modality_index.get(substrate_modality, set())
-            else:
-                candidate_ids = set(self._concepts.keys())
+        # Use index if we have a specific filter
+        if name is not None:
+            candidate_ids = self._context_index.get(f"name:{name}", set())
+        elif name_token is not None:
+            candidate_ids = self._context_index.get(f"name_token:{name_token}", set())
+        elif category is not None:
+            candidate_ids = self._context_index.get(f"category:{category}", set())
+        elif substrate_modality is not None:
+            candidate_ids = self._modality_index.get(substrate_modality, set())
+        else:
+            candidate_ids = set(self._concepts.keys())
 
-            results: list[SemanticMemory | CompressedSemantic] = []
-            for cid in candidate_ids:
-                concept = self._concepts.get(cid)
-                if concept is None:
-                    continue
+        results: list[SemanticMemory | CompressedSemantic] = []
+        for cid in candidate_ids:
+            concept = self._concepts.get(cid)
+            if concept is None:
+                continue
 
-                if not include_compressed and isinstance(concept, CompressedSemantic):
-                    continue
+            if not include_compressed and isinstance(concept, CompressedSemantic):
+                continue
 
-                # Apply filters
-                if name is not None and concept.name != name:
-                    continue
-                if category is not None and concept.category != category:
-                    continue
-                if min_confidence is not None and concept.confidence < min_confidence:
-                    continue
-                if (
-                    substrate_modality is not None
-                    and isinstance(concept, SemanticMemory)
-                    and concept.substrate_modality != substrate_modality
-                ):
-                    continue
-                if prop_key is not None and isinstance(concept, SemanticMemory):
-                    if prop_value is not None:
-                        if concept.properties.get(prop_key) != prop_value:
-                            continue
-                    elif prop_key not in concept.properties:
+            # Apply filters
+            if name is not None and concept.name != name:
+                continue
+            if category is not None and concept.category != category:
+                continue
+            if min_confidence is not None and concept.confidence < min_confidence:
+                continue
+            if (
+                substrate_modality is not None
+                and isinstance(concept, SemanticMemory)
+                and concept.substrate_modality != substrate_modality
+            ):
+                continue
+            if prop_key is not None and isinstance(concept, SemanticMemory):
+                if prop_value is not None:
+                    if concept.properties.get(prop_key) != prop_value:
                         continue
+                elif prop_key not in concept.properties:
+                    continue
 
-                results.append(concept)
+            results.append(concept)
 
-            # Sort by access time (most recent first) and limit
-            results.sort(key=lambda c: c.accessed_at, reverse=True)
-            return results[:limit]
+        # Sort by access time (most recent first) and limit
+        results.sort(key=lambda c: c.accessed_at, reverse=True)
+        return results[:limit]
 
     def recall_associated(
         self,
@@ -668,27 +676,33 @@ class ATL(StoreFileOwnership, MemoryLayer):
     ) -> tuple[str, bool]:
         """Find existing concept by name or create a new one.
 
-        Returns (concept_id, was_created).
+        Returns (concept_id, was_created). One write section (#1866 PR 1b, Y4): the lookup, the reinforce and the
+        store happen under the write lock together, so two threads naming the same concept make ONE (a lookup and a
+        store in two sections let both miss and both create). The lookup is the exact-name index, not a scan. The
+        capture callbacks fire after the lock is released, as ``store``'s do.
         """
-        # Try exact match first
-        existing = self.recall(limit=1, name=name, category=category)
-        if existing:
-            concept = existing[0]
-            if isinstance(concept, SemanticMemory) and source_episode_id:
-                self.reinforce_concept(concept.id, source_episode_id)  # under the write lock (#1438)
-            return concept.id, False
+        with self._stats_lock:
+            self._stats["queries"] = self._stats.get("queries", 0) + 1
+        with self._rwlock.write():
+            existing = self._recall_locked(limit=1, name=name, category=category)
+            if existing:
+                found = existing[0]
+                if isinstance(found, SemanticMemory) and source_episode_id:
+                    found.reinforce(source_episode_id)  # under the write lock (#1438), as reinforce_concept does
+                return found.id, False
 
-        # Create new Concept (extends SemanticMemory with memory_refs)
-        concept = Concept(
-            id=str(uuid4()),
-            timestamp=time.time(),
-            name=name,
-            category=category,
-            definition=definition,
-            provenance=provenance,
-            source_episode_ids=[source_episode_id] if source_episode_id else [],
-        )
-        self.store(concept)
+            # Create new Concept (extends SemanticMemory with memory_refs)
+            concept = Concept(
+                id=str(uuid4()),
+                timestamp=time.time(),
+                name=name,
+                category=category,
+                definition=definition,
+                provenance=provenance,
+                source_episode_ids=[source_episode_id] if source_episode_id else [],
+            )
+            self._store_locked(concept)
+        self._fire_captured(concept)
         return concept.id, True
 
     def activate_substrate_node(
@@ -708,23 +722,28 @@ class ATL(StoreFileOwnership, MemoryLayer):
         Returns:
             The concept ID (same as ``node_id`` for new nodes).
         """
-        existing = self.get(node_id)
-        if existing is not None:
-            if isinstance(existing, SemanticMemory):
-                self.reinforce_concept(existing.id, node_id)  # under the write lock (#1438)
-            return existing.id
+        # One write section (#1866 PR 1b, bio review: the Y4 pattern): a get and a store in two sections let two
+        # percept threads both miss, and the second store replaced the first's concept (and its refs).
+        with self._rwlock.write():
+            existing = self._concepts.get(node_id)
+            if existing is not None:
+                existing.touch()  # get()'s access tracking
+                if isinstance(existing, SemanticMemory):
+                    existing.reinforce(node_id)  # under the write lock (#1438), as reinforce_concept does
+                return existing.id
 
-        concept = Concept(
-            id=node_id,
-            timestamp=time.time(),
-            name=text[:80],
-            category="substrate",
-            definition=text,
-            provenance=ConceptProvenance.AGENT_INFERENCE,
-            embedding_text=embedding_text or text,
-            substrate_modality=substrate_modality,
-        )
-        self.store(concept)
+            concept = Concept(
+                id=node_id,
+                timestamp=time.time(),
+                name=text[:80],
+                category="substrate",
+                definition=text,
+                provenance=ConceptProvenance.AGENT_INFERENCE,
+                embedding_text=embedding_text or text,
+                substrate_modality=substrate_modality,
+            )
+            self._store_locked(concept)
+        self._fire_captured(concept)
         return concept.id
 
     def get_by_modality(
@@ -761,6 +780,32 @@ class ATL(StoreFileOwnership, MemoryLayer):
             confidence,
             metadata,
         )
+
+    def find_or_define_relationship(
+        self,
+        source_id: str,
+        target_id: str,
+        rel_type: str,
+        *,
+        weight: float = 1.0,
+        confidence: float = 0.5,
+        reinforce_delta: float = 0.05,
+    ) -> bool:
+        """Reinforce the ``source -> target`` edge of ``rel_type`` if it exists, else define it; True when it did not
+        exist (a define ran; ``Semantics.define`` itself refuses an unregistered ``rel_type``).
+
+        One ATL write section (#1866 PR 1b, Y4): a find and a define in two sections let two threads both miss and
+        both add the edge. The graph's own lock is a plain Lock that ``find`` and ``define`` each take, so it cannot
+        be held across both; this RWLock serialises the pair instead. Lock order: this RWLock -> the graph lock.
+        A caller that finds and defines through ``semantics`` directly is not covered (the residual the note names).
+        """
+        with self._rwlock.write():
+            # update_edge finds the edge by (source, target, type) with no result limit (architecture review: a
+            # find(..., limit=20) misses a target past the 20th edge of that type and defines a duplicate).
+            if self._semantics.update_edge(source_id, target_id, rel_type, confidence_delta=reinforce_delta):
+                return False
+            self._semantics.define(source_id, target_id, rel_type, weight, confidence, None)
+            return True
 
     def find_by_relationship(
         self,

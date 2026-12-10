@@ -164,7 +164,7 @@ adds a verdict / prereg field `requires_aut_attribution: {"identity": <sha256 or
 ...}`, judged in `scripts/_evidence_records.py::judge_verdict`: every sim the verdict cites must stamp `established`
 (recomputed, §3), and the AUT serial's single distinct model (AT2) must equal the claimed one. B4's prereg uses it
 (OB4): PR 1b carries B4's prereg amendment adding the field, and mechanization-backlog row
-[M104](outstanding.md) (refuse an AUT-model claim that does not set the field) makes it enforced rather than
+[M107](outstanding.md) (refuse an AUT-model claim that does not set the field) makes it enforced rather than
 attended [R2-N-d]. It is its own PR because it touches the pass-table and prereg formats; it lands before any run that cites
 B0b.
 
@@ -203,7 +203,7 @@ cannot be `established`, and the record says so instead of over-claiming.
   `GenerateScenarioTool` routing, golden regen, docs, G1–G10. About 260–340 `src/` lines, 150–220 `scripts/`
   lines, 450–600 test lines. One PR because the defect lives in the composition of writer and gate (D43/#590).
 - **PR 1b, the consumer** (`requires_aut_attribution` in `judge_verdict` and the prereg format, plus B4's prereg
-  amendment, §5; M104 tracks refusing its absence). About 80–150
+  amendment, §5; M107 tracks refusing its absence). About 80–150
   `scripts/` lines. Lands before any run cites B0b.
 - **PR 2, OB4 (under AT1 (a)):** its own approach note and adversarial pass, then the leader endpoint, probe and
   `leader_attested` source, schema 3 → 4 with the gate's explicit dispatch. About 300–450 `src/` lines. Starts after
@@ -307,7 +307,7 @@ it), as v2's fold note said; the routing fix stays in PR 1.
   AT2, AT6 and the balance; `finish_ok` is already in `judge_sim_fields`; G3's corpus varies each (§3, §5, G3, AT3).
 - [R2-N-a] only `True` from `_served_model_matches` joins, its alias branch excluded. [R2-N-b] load digests per
   backend instance; differing digests for one path refuse. [R2-N-c] AT4's hash salted with a per-record nonce, and
-  the evidence wording made honest. [R2-N-d] mechanization-backlog row M104 added in `outstanding.md`, and B4's prereg
+  the evidence wording made honest. [R2-N-d] mechanization-backlog row M107 added in `outstanding.md`, and B4's prereg
   amendment made part of PR 1b. [R2-N-e] `cli.py`'s `generate_scenario` caller added to §5 (`CallRole.AGENT`).
 
 **Round 3 (delta round on the round-2 folds, 2026-12-05): converging; 1 SHOULD-FIX, 2 NIT, 1 cost line. All folded.**

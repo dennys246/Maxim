@@ -26,6 +26,7 @@ def create_stub_tool(
     always_allowed: bool = False,
     *,
     effect: Effect,
+    bounded_actuation: bool = False,
 ) -> type[Tool]:
     """Factory to create no-op stub tool classes.
 
@@ -37,16 +38,20 @@ def create_stub_tool(
         always_allowed: Whether this tool is always allowed (for safety tools).
         effect: The REAL tool's effect, required (#1315 V14): a stub stands for the tool whose name it takes, so a
             ceiling refuses that name whether or not a robot is attached, and the mode gate's name sets agree.
+        bounded_actuation: The real tool's ``bounded_actuation`` (#1729), set in the class BODY so it is recorded at
+            class creation (a later assignment would not count).
 
     Returns:
         A Tool subclass configured as a no-op stub.
     """
     extra_output = output_fields or {}
     stub_effect = effect
+    stub_bounded = bounded_actuation is True
 
     class StubTool(Tool):
         __doc__ = f"No-op stub for {name} when no live Maxim instance is available."
         effect = stub_effect  # the real tool's effect (#1315 V14), not the no-op's own
+        bounded_actuation = stub_bounded  # the real tool's (#1729), recorded at class creation
 
         def execute(self, **kwargs: Any) -> ToolResult:
             output = {
@@ -88,6 +93,7 @@ NoOpFocusInterestsTool = create_stub_tool(
 # TrackTargetTool stub
 NoOpTrackTargetTool = create_stub_tool(
     effect=Effect.READ | Effect.ACTUATE,
+    bounded_actuation=True,
     name="track_target",
     description="Track and center on a detected object (observation-only mode - no robot connected).",
     input_schema={
@@ -105,6 +111,7 @@ NoOpTrackTargetTool = create_stub_tool(
 # deep dive found for move (cross-confirmed by both pre-merge review lenses).
 NoOpFocusOnSoundTool = create_stub_tool(
     effect=Effect.READ | Effect.ACTUATE,
+    bounded_actuation=True,
     name="focus_on_sound",
     description="Turn the head to face the currently heard sound (observation-only mode - no robot connected).",
     input_schema={
@@ -117,6 +124,7 @@ NoOpFocusOnSoundTool = create_stub_tool(
 # MoveTool stub (always_allowed to match real MoveTool)
 NoOpMoveTool = create_stub_tool(
     effect=Effect.READ | Effect.ACTUATE,
+    bounded_actuation=True,
     name="move",
     description="Move Maxim's head to a target position (observation-only mode - no robot connected).",
     input_schema={
@@ -190,6 +198,7 @@ class NoOpNoveltyTrackTool(Tool):
 
     name = "novelty_track"
     effect = Effect.READ | Effect.ACTUATE  # the real novelty_track's effect (#1315 V14)
+    bounded_actuation = True  # the real novelty_track's (#1729)
     description = "Track novel objects and center vision (observation-only mode - no robot connected)."
 
     input_schema = {

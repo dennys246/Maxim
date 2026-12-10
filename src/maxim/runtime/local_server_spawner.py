@@ -505,6 +505,11 @@ class LocalServerSpawner:
             str(self._n_ctx),
             "--chat_format",
             self._chat_format,
+            # llama-cpp-server's default (`interrupt_requests: True`) ends a running stream as soon as any request
+            # takes its lock, a keyed GET /v1/models health check included, so one peer's probe cut another peer's
+            # completion short (#1609). The flag and its bool parser exist from 0.3.8, our floor.
+            "--interrupt_requests",
+            "false",
         ]
         # The key travels in the child's env (API_KEY), never argv: argv is
         # world-readable through `ps` on a shared host.

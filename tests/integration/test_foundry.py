@@ -526,8 +526,8 @@ class TestEntityContextSection:
         """Produces strategy text from a complete entity spec."""
         from maxim.agents.prompt_builder import build_entity_context_section
 
-        text = build_entity_context_section(_MOCK_LLM_ENTITY)
-        assert "=== Entity: plasma_lance (weapon) ===" in text
+        header, text = build_entity_context_section(_MOCK_LLM_ENTITY)
+        assert header == "=== Entity: plasma_lance (weapon) ==="
         assert "plasma_thrust" in text
         assert "heat_vent" in text
         assert "Failure risk:" in text
@@ -538,14 +538,13 @@ class TestEntityContextSection:
         """Returns empty string for spec with no sensors or modulators."""
         from maxim.agents.prompt_builder import build_entity_context_section
 
-        text = build_entity_context_section({"name": "empty"})
-        assert text == ""
+        assert build_entity_context_section({"name": "empty"}) == ("", "")
 
     def test_params_included(self):
         """Affordance params appear in the output."""
         from maxim.agents.prompt_builder import build_entity_context_section
 
-        text = build_entity_context_section(_MOCK_LLM_ENTITY)
+        _header, text = build_entity_context_section(_MOCK_LLM_ENTITY)
         assert "target: str" in text
 
     def test_no_failure_modes_ok(self):
@@ -558,7 +557,7 @@ class TestEntityContextSection:
             "sensors": {"charge": {"unit": "ratio", "range": [0, 1], "initial": 1.0}},
             "modulators": {"use": {"affordances": {"activate": {"description": "Turn on"}}}},
         }
-        text = build_entity_context_section(spec)
+        _header, text = build_entity_context_section(spec)
         assert "activate: Turn on" in text
         assert "Failure risk" not in text
 

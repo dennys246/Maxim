@@ -175,8 +175,8 @@ class ProbeRequest(BaseModel):
 class ProbeResult(BaseModel):
     # Traffic-light — mirrors ProbeClassification.Status (the internal classifier).
     status: Literal["ok", "warn", "fail"]
-    # Granular probe outcome: ok / auth_rejected / inference_broken / timeout /
-    # connection_refused / dns_fail / tls_error / http_5xx / other.
+    # Granular probe outcome: ok / auth_rejected / inference_broken / busy / loading (#1609) /
+    # timeout / connection_refused / dns_fail / tls_error / http_5xx / other.
     outcome: str
     message: str
     fix_hint: str | None = None

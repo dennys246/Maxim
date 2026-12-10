@@ -79,6 +79,7 @@ def test_the_run_end_joins_the_reader_first_within_the_stops_bound(
         stdin_thread=_Joinable("sim.stdin", log),
         dm_error=[],
         orch_instance=MagicMock(),
+        writers=teardown.RunWriters(),  # the ledger's, handed over at handoff (#1866 PR 3)
     )
     bound = Deadline.after(0.25) if bounded else None
     teardown._wait_for_run(teardown.SimTail(**fields), bound=bound)
