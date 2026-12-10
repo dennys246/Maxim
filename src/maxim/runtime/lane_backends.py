@@ -34,6 +34,7 @@ from maxim.models.language.types import RESOLVED_KEY_MARKER
 logger = logging.getLogger(__name__)
 
 from maxim import _offline
+from maxim.runtime.config_loader import PRIMARY_LANE_TIER, SERVED_LANE_TIERS
 from maxim.runtime.worker_pool import LaneConfig, Origin, ProviderPlacement
 
 # ─── Plan 3 R2.5: backend-class dispatch table ─────────────────────────
@@ -997,6 +998,15 @@ class LaneBackendManager:
             for entry in derive_placement(cfg, peer_owned=self._peer_owned)
         )
 
+    def serves_through_fallback(self) -> bool:
+        """Whether the run's model calls go to the fallback router rather than the primary lane (#1781).
+
+        True when no primary-lane backend was built: no primary lane, one with no model, or one whose backend build
+        returned None. ``build_run_router`` builds the fallback (``fallback_router_profile``'s model) in every such
+        case. Meaningful only after ``get_backend(PRIMARY_LANE_TIER)`` ran: before it, nothing is built and this says
+        True, which errs toward checking the fallback (the fail-closed direction for billing)."""
+        return PRIMARY_LANE_TIER not in self._backends
+
     def has_cloud_billing_surface(self) -> bool:
         """True if ANYTHING in this manager's config could bill a cloud call.
 
@@ -1019,21 +1029,30 @@ class LaneBackendManager:
            MAXIM_LLM_CLOUD_ENABLED / llm.json) — a user llm.json
            ``providers`` table can carry cloud entries in
            ``provider_priority`` that the lane placement view can't see.
+
+        Surfaces 1 and 2 read only the lanes a consumer resolves (``SERVED_LANE_TIERS``, #1781): a medium or small
+        cloud placement is never built, so it bills nothing.
         """
-        if self.has_cloud_placement():
+        served = [cfg for lane, cfg in self._configs.items() if lane in SERVED_LANE_TIERS]
+        if any(e.origin is Origin.CLOUD for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)):
             return True
         try:
             from maxim.models.language.config import get_profile, normalize_llm_profile
 
-            for cfg in self._configs.values():
-                for entry in derive_placement(cfg, peer_owned=self._peer_owned):
-                    # Normalize first: the lane may carry an alias
-                    # ("claude-sonnet") rather than the canonical profile
-                    # key ("claude-sonnet-4-6") depending on which path
-                    # populated model_profile.
-                    key = normalize_llm_profile(entry.model or "") or (entry.model or "")
-                    if (get_profile(key) or {}).get("cloud"):
-                        return True
+            models = [e.model or "" for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)]
+            if self.serves_through_fallback():
+                # The run's model calls go to the fallback router, which may serve a metered cloud profile: a GPU-less
+                # box with --llm claude-sonnet (the tier table put it on the unserved medium lane), or a large lane
+                # whose backend build returned None (#1781).
+                models.append(fallback_router_profile(self.profile_override) or "")
+            for model in models:
+                # Normalize first: the lane may carry an alias
+                # ("claude-sonnet") rather than the canonical profile
+                # key ("claude-sonnet-4-6") depending on which path
+                # populated model_profile.
+                key = normalize_llm_profile(model) or model
+                if (get_profile(key) or {}).get("cloud"):
+                    return True
         except Exception:
             return True  # can't inspect → don't claim cost tracking is inert
         try:
@@ -1604,8 +1623,8 @@ def _apply_config_placements(
             existing = LaneConfig(name=tier, max_workers=1, requires_gpu=False)
         out[tier] = dataclasses.replace(existing, placement=placement)
         # A CLOUD *primary* consumes a MAX_CLOUD_LANES slot (placement_kind keys
-        # off placement[0]); a cloud *fallback* does not.
-        if placement[0].origin is Origin.CLOUD:
+        # off placement[0]); a cloud *fallback* does not, nor does a tier no consumer builds (#1781).
+        if placement[0].origin is Origin.CLOUD and tier in SERVED_LANE_TIERS:
             cloud_primary_count += 1
         if logger is not None:
             origins = ", ".join(p.origin.value for p in placement)
@@ -1860,6 +1879,23 @@ def _inject_placement_tail(
     )
 
 
+def _refuse_unserved_cloud_lane_env() -> None:
+    """Raise ``CloudLaneUnserved`` for a set ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` whose tier no consumer resolves (#1781).
+
+    Any ``<TIER>`` outside ``SERVED_LANE_TIERS`` counts (medium, small, or a removed name): none of them is applied to
+    a lane a call uses, so honouring the variable silently would be the bug the flag's refusal closes. It is
+    ``build_primary_router``'s first statement, before anything spawns, writes a pin marker or projects env."""
+    from maxim.exceptions import CloudLaneUnserved
+
+    prefix, suffix = "MAXIM_CLOUD_LANE_", "_MODEL"
+    for name in sorted(os.environ):
+        if not (name.startswith(prefix) and name.endswith(suffix)) or not os.environ[name].strip():
+            continue
+        tier = name[len(prefix) : -len(suffix)].lower()
+        if tier and tier not in SERVED_LANE_TIERS:
+            raise CloudLaneUnserved(tier, source=name)
+
+
 def _apply_cloud_cli_overrides(
     lane_configs: dict[str, Any],
     logger: Any | None,
@@ -1875,6 +1911,9 @@ def _apply_cloud_cli_overrides(
     fields are cleared so the placement is unambiguous. ``MAXIM_CLOUD_LANE_*``
     stays a deprecated-but-working alias through 1.x. The model name is already
     normalized to its canonical cloud-profile key by ``cli_utils``.
+
+    The env alias for a tier outside ``SERVED_LANE_TIERS`` was refused already, as the build's first statement
+    (:func:`_refuse_unserved_cloud_lane_env`, #1781); ``cli_utils`` refuses the flag itself at parse time.
     """
     out = dict(lane_configs)
     for lane_name, cfg in list(out.items()):
@@ -1968,10 +2007,11 @@ def _ensure_lane_profiles_available(
     interactive: Literal[False] | None = None,
     large_declined_out: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Make sure each local lane's GGUF is on disk; auto-download if missing.
+    """Make sure each served local lane's GGUF is on disk; auto-download if missing.
 
-    For each lane that runs locally (no ``remote_url``, profile is a
-    llama_cpp profile), call :func:`maxim.models.download.ensure_available`.
+    For each lane a consumer resolves (``config_loader.SERVED_LANE_TIERS``, the large lane today, #1781) that runs
+    locally (no ``remote_url``, profile is a llama_cpp profile), call :func:`maxim.models.download.ensure_available`.
+    Every other lane is left as it is: nothing loads its model, so it is never checked, asked about or downloaded.
     On failure, re-walk the tier table with the missing profile filtered
     out so we land on the next-smaller model the user already has, rather
     than failing startup with a cryptic load error.
@@ -2011,7 +2051,8 @@ def _ensure_lane_profiles_available(
     excluded: set[str] = set()
 
     for lane_name, cfg in list(out.items()):
-        if cfg.remote_url:
+        # A lane no consumer builds has nothing to ready (#1781); a remote lane has no file here.
+        if lane_name not in SERVED_LANE_TIERS or cfg.remote_url:
             continue
         # Its own name: ``profile`` is the build's, which the re-walk below is handed (#1396 bullet 2; the loop used
         # to reassign it, so the re-walk was handed the very lane profile just declined).
@@ -2485,6 +2526,7 @@ def build_primary_router(
         detect_tiers,
     )
 
+    _refuse_unserved_cloud_lane_env()  # before anything spawns, pins or projects env (#1781)
     _router_build_preflight(logger)  # offline engage, then the leader owner's tunnel + heartbeat (#1610), profiles
     profile = _normalized_build_profile(profile)
 
@@ -2694,6 +2736,23 @@ def _config_profile(cfg: Any) -> str:
     return str(getattr(cfg, "profile", "") or getattr(cfg, "model_base", "") or "").strip()
 
 
+def fallback_router_profile(profile_override: str | None = None) -> str | None:
+    """The model the run sites' fallback router loads when the primary lane has no model (a GPU-less box, #1781).
+
+    The ONE answer to that question, read the way :func:`build_run_router` builds the fallback: ``load_llm_config``
+    (with the build's ``profile_override``), its profile through :func:`_config_profile`, and ``None`` when that config
+    is disabled (``consented_router`` then builds nothing) or names no model. Reads config only: nothing is downloaded
+    or loaded. An unreadable config RAISES, so each caller picks its own failure: doctor and the banner say
+    "unresolved", the billing check fails closed. Callers: ``doctor/checks.py`` (tier rows), :func:`_fallback_banner_line`,
+    :meth:`LaneBackendManager.has_cloud_billing_surface`."""
+    from maxim.models.language.config import load_llm_config
+
+    cfg = load_llm_config(profile_override=profile_override)
+    if not getattr(cfg, "enabled", True):
+        return None
+    return _config_profile(cfg) or None
+
+
 def _normalized_build_profile(profile: str | None) -> str | None:
     """The profile a build was handed, normalized once before anything reads it, or None.
 
@@ -2742,17 +2801,20 @@ def _primary_router_and_manager(
 
     manager.unusable_models = dict.fromkeys(sorted(large_declined), LocalModelUnavailable.NOT_DOWNLOADED)
 
+    # The decision record first: it reads only lane_configs, and a build that raises below (BackendGateError, an
+    # OfflineRefusal) must still leave this run's record for `maxim doctor --last-decision` (#1781 review).
+    _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
+
+    # Primary inference backend: the primary tier, the one lane a consumer resolves (#1781). Built before the banner, so
+    # the banner and its billing line know whether model calls go to the fallback router (serves_through_fallback).
+    router = manager.get_backend(PRIMARY_LANE_TIER)
+    if router is not None and hasattr(router, "update_provider_n_ctx"):
+        register_router(router)
+
     if logger is not None:
         logger.info("Lane assignments: %s", manager.describe())
 
     _print_lane_banner(manager)
-
-    _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
-
-    # Primary inference backend: "large" tier.
-    router = manager.get_backend("large")
-    if router is not None and hasattr(router, "update_provider_n_ctx"):
-        register_router(router)
     return router, manager
 
 
@@ -2822,7 +2884,7 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
     real request.
 
     Behavior:
-      * Empty remote_url → skip.
+      * Empty remote_url, or a lane no consumer resolves (``SERVED_LANE_TIERS``, #1781) → skip.
       * ``MAXIM_SKIP_REMOTE_PROBE=1`` → skip entirely (CI escape hatch).
       * Cache hit fresher than ``MAXIM_REMOTE_PROBE_CACHE_TTL_S`` (default
         60 s; ``_probe_freshness_s``: a failure or transient outcome is
@@ -2873,7 +2935,7 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
 
     for name, cfg in lane_configs.items():
         url = getattr(cfg, "remote_url", None)
-        if not url:
+        if not url or name not in SERVED_LANE_TIERS:  # an unserved lane's URL is never dialled (#1781)
             continue
 
         cached = cache.get(url)
@@ -3721,6 +3783,20 @@ def _server_key_for_role() -> str:
     return require_leader_key()
 
 
+def _fallback_banner_line(manager: "LaneBackendManager") -> str:
+    """What serves model calls when the primary lane has no model (a GPU-less box, #1781): the run sites' fallback
+    router (``build_run_router`` through ``consented_router``), whose model ``load_llm_config`` names. Reads config
+    only; ``api``/``create``/server mode build no fallback and refuse instead."""
+    try:
+        model = fallback_router_profile(manager.profile_override)
+    except Exception as e:  # noqa: BLE001 -- a banner line must not fail the build; the router build reports it
+        logger.debug("fallback model unresolved for the lane banner: %s", e)
+        return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router (model unresolved)"
+    if model is None:
+        return f"no {PRIMARY_LANE_TIER} lane and the LLM is disabled: no model serves calls"
+    return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router ({model})"
+
+
 def _print_lane_banner(manager: "LaneBackendManager") -> None:
     """Emit a compact banner showing per-lane backend assignments.
 
@@ -3741,7 +3817,11 @@ def _print_lane_banner(manager: "LaneBackendManager") -> None:
             url = data["remote_url"] or "?"
             profile = data["profile"] or data.get("remote_url", "")
             descr = f"{kind:<7} {url}"
+        if lane not in SERVED_LANE_TIERS:  # configured, but no call uses it, so its model is never readied (#1781)
+            descr += "  [unused: no consumer]"
         lines.append(f"  {lane:<7} {descr}")
+    if manager.serves_through_fallback():  # no primary backend was built: the run's fallback router serves (#1781)
+        lines.append(f"  {_fallback_banner_line(manager)}")
     # Owner-requested startup truth (2026-08-03): when NOTHING in the config
     # can bill a cloud call, say once that cost tracking is inert — instead
     # of a "Missing pricing" WARNING on every local call. MUST use the

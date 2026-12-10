@@ -65,7 +65,7 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--cloud-fallback` | str | None | Cloud model to use when self-hosted fails (e.g., `claude-sonnet`) |
-| `--cloud-lane` | str str | None | Dedicated cloud model for a specific tier (e.g., `--cloud-lane medium claude-haiku`) |
+| `--cloud-lane` | str str | None | Serve the large lane from a cloud model (e.g., `--cloud-lane large claude-haiku`). Only `large` is accepted: the medium and small lanes serve no model call, so `--cloud-lane medium` or `small` is refused before the run starts (`CloudLaneUnserved`, exit 2; also `MAXIM_CLOUD_LANE_MEDIUM_MODEL`/`_SMALL_MODEL`) (#1781) |
 | `--cloud-budget` | float | `5.00` | Max session cost for cloud providers |
 
 ## Autonomy and Safety

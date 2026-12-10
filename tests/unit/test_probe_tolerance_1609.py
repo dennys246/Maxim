@@ -546,10 +546,12 @@ def test_validate_remote_urls_keeps_a_busy_lane_and_drops_a_loading_one(monkeypa
         url = self._raw_base_url()
         return ProbeResult(url, outcomes[url], "d")
 
+    # Each URL on the large lane, the one lane a consumer resolves: an unserved lane is never dialled (#1781).
     with patch.object(_MaximPeerBackend, "health_check", _hc):
-        out = lane_backends._validate_remote_urls({"large": cfg, "small": other}, None)
-    assert out["large"].remote_url == "http://a/v1"
-    assert out["small"].remote_url is None
+        kept = lane_backends._validate_remote_urls({"large": cfg}, None)
+        dropped = lane_backends._validate_remote_urls({"large": other}, None)
+    assert kept["large"].remote_url == "http://a/v1"
+    assert dropped["large"].remote_url is None
 
 
 def test_roy_preflight_passes_busy_softly_and_fails_loading(monkeypatch):
@@ -800,8 +802,11 @@ def test_validate_remote_urls_reprobes_a_20_second_old_loading_entry(monkeypatch
         probed.append(self._raw_base_url())
         return ProbeResult(self._raw_base_url(), "ok", "d")
 
+    # Each URL on the large lane, the one lane a consumer resolves: an unserved lane is never dialled (#1781), so
+    # "b was not probed" would hold for that reason alone.
     with patch.object(_MaximPeerBackend, "health_check", _hc):
-        lane_backends._validate_remote_urls({"large": _Lane("http://a/v1"), "small": _Lane("http://b/v1")}, None)
+        lane_backends._validate_remote_urls({"large": _Lane("http://a/v1")}, None)
+        lane_backends._validate_remote_urls({"large": _Lane("http://b/v1")}, None)
     assert probed == ["http://a/v1"]  # the 15 s loading window expired; ok's 600 s did not
     _reset_caches()
 

@@ -104,27 +104,79 @@ def check_tier_detection(caps=None) -> CheckResult:
             message=f"Tier detection failed: {e}",
         )
 
+    from maxim.runtime.config_loader import PRIMARY_LANE_TIER
+
     tier_names = sorted(tiers.keys())
     profiles = {name: cfg.model_profile for name, cfg in tiers.items()}
+    unused = _unused_tiers_note(tiers)
 
-    if "large" in tiers or "medium" in tiers:
+    # Only the primary tier serves model calls (#1781); with none, the run sites' fallback router does.
+    if PRIMARY_LANE_TIER in tiers:
         return CheckResult(
             name="LLM Tiers",
             status="ok",
-            message=f"Tiers: {', '.join(tier_names)}. Profiles: {profiles}",
+            message=f"Tiers: {', '.join(tier_names)}. Profiles: {profiles}. "
+            f"Model calls use the {PRIMARY_LANE_TIER} lane ({profiles[PRIMARY_LANE_TIER]}){unused}",
+        )
+    fallback = _fallback_router_profile()
+    if fallback is None:  # the LLM is disabled, names no model, or its config is unreadable: nothing serves
+        return CheckResult(
+            name="LLM Tiers",
+            status="info",
+            message=f"No {PRIMARY_LANE_TIER} lane on this hardware and the fallback router has no model (LLM disabled "
+            f"or unresolved): no model serves calls. Tiers: {', '.join(tier_names)}{unused}",
+        )
+    serves = f"model calls use the fallback router's model ({fallback})"
+    # A medium tier only says the hardware has room for a mid-size model; what serves is the fallback router's own
+    # model (``load_llm_config``'s), not the medium lane's.
+    if "medium" in tiers:
+        return CheckResult(
+            name="LLM Tiers",
+            status="ok",
+            message=f"No {PRIMARY_LANE_TIER} lane on this hardware: {serves}{unused}",
         )
     return CheckResult(
         name="LLM Tiers",
         status="warn",
-        message=f"Only 'small' tier detected ({caps.ram_gb:.0f}GB RAM, GPU: {caps.gpu_type or 'none'})",
+        message=(
+            f"No {PRIMARY_LANE_TIER} lane and only a 'small' tier detected ({caps.ram_gb:.0f}GB RAM, GPU: "
+            f"{caps.gpu_type or 'none'}): {serves}"
+        ),
         fix=(
-            "Agent inference needs a large or medium tier. Options:\n"
+            "Agent inference wants a larger model than this hardware's tier table picks. Options:\n"
             "  --language-model mistral-7b          # if you have 8+ GB RAM\n"
             "  --cloud-fallback claude-sonnet       # use cloud for inference\n"
             "  --tier-model large=<remote-url>      # point to a remote leader"
         ),
         retry_id="tier_detection",
     )
+
+
+def _served_tiers() -> list[str]:
+    """The tiers a consumer resolves (``SERVED_LANE_TIERS``, #1781), in ``LANE_TIER_NAMES`` order."""
+    from maxim.runtime.config_loader import LANE_TIER_NAMES, SERVED_LANE_TIERS
+
+    return [t for t in LANE_TIER_NAMES if t in SERVED_LANE_TIERS]
+
+
+def _unused_tiers_note(tiers: dict) -> str:
+    """``"; configured but unused: medium, small"`` for the detected tiers no consumer resolves (#1781), or ``""``."""
+    from maxim.runtime.config_loader import LANE_TIER_NAMES, SERVED_LANE_TIERS
+
+    unused = [t for t in LANE_TIER_NAMES if t in tiers and t not in SERVED_LANE_TIERS]
+    return f"; configured but unused (no consumer, #1781): {', '.join(unused)}" if unused else ""
+
+
+def _fallback_router_profile() -> str | None:
+    """``lane_backends.fallback_router_profile`` (the one answer, #1781), or None when the LLM is disabled, names no
+    model, or its config cannot be read (a doctor row must not crash; the config checks report the cause)."""
+    from maxim.runtime.lane_backends import fallback_router_profile
+
+    try:
+        return fallback_router_profile()
+    except Exception as e:  # noqa: BLE001 -- a doctor row must not crash; the config checks report the cause
+        logger.debug("fallback router profile unresolved: %s", e)
+        return None
 
 
 def _configured_cloud_key_env() -> str | None:
@@ -150,18 +202,19 @@ def _configured_remote_lane() -> str | None:
     """A lane pointed at a remote/leader URL, or None.
 
     A leader/solo box whose large lane is remote does not need to spawn
-    anything locally.
+    anything locally. Only a lane a consumer resolves counts (``SERVED_LANE_TIERS``, #1781): a medium or small
+    remote URL serves no model call, so it is no route to inference.
     """
     import os as _os
 
-    for tier in ("large", "medium", "small"):
+    for tier in _served_tiers():
         if _os.environ.get(f"MAXIM_LANE_{tier.upper()}_REMOTE_URL", "").strip():
             return f"lanes.{tier}.remote_url (env)"
     try:
         from maxim.runtime.config_loader import load_config
 
         cfg = load_config()
-        for tier in ("large", "medium", "small"):
+        for tier in _served_tiers():
             tier_cfg = getattr(getattr(cfg, "lanes", None), tier, None)
             if tier_cfg is not None and str(getattr(tier_cfg, "remote_url", "") or "").strip():
                 return f"lanes.{tier}.remote_url"
@@ -533,6 +586,14 @@ def check_resolved_config() -> list["CheckResult"]:
     # Answers "will this config fit?" rather than "is VRAM full now?".
     results.extend(_check_vram_context_pressure())
 
+    results.extend(_unserved_lane_rows(cfg))  # a placement or URL on a lane no call uses (#1781)
+    results.extend(_lane_placement_rows(cfg))
+    return results
+
+
+def _lane_placement_rows(cfg) -> list["CheckResult"]:
+    """``check_resolved_config``'s per-tier placement rows (moved verbatim for rule T, #1781)."""
+    results: list[CheckResult] = []
     # lane_capability_placement_split.md Phase 3c: surface the per-tier
     # capability × placement axis. For each tier with an explicit config.json
     # placement, show the ordered origins; WARN on legacy remote_* + placement
@@ -846,6 +907,41 @@ def _read_config_for_doctor(cfg, field_path: str):
     from maxim.runtime.config_loader import _read_from_config
 
     return _read_from_config(cfg, field_path)
+
+
+def _unserved_lane_rows(cfg) -> list["CheckResult"]:
+    """A WARN row per tier no consumer resolves that names a placement or a remote URL (#1781).
+
+    ``lanes.medium|small`` with any ``placement`` (cloud, peer or local) or a ``remote_url`` (``config.json``, or the
+    env-only ``MAXIM_LANE_<TIER>_REMOTE_URL``) is accepted (the config entries stay valid) but never called: only the
+    tiers in ``SERVED_LANE_TIERS`` serve model calls, and ``--cloud-lane`` refuses the same intent. Any URL counts,
+    cloud or self-hosted, so no hostname is resolved to tell them apart."""
+    import os
+
+    from maxim.runtime.config_loader import LANE_TIER_NAMES, SERVED_LANE_TIERS
+
+    rows: list[CheckResult] = []
+    for tier in [t for t in LANE_TIER_NAMES if t not in SERVED_LANE_TIERS]:
+        tier_cfg = getattr(getattr(cfg, "lanes", None), tier, None)
+        origins = sorted({str(getattr(p, "origin", "") or "?") for p in getattr(tier_cfg, "placement", ()) or ()})
+        url = os.environ.get(f"MAXIM_LANE_{tier.upper()}_REMOTE_URL", "").strip()
+        source = f"MAXIM_LANE_{tier.upper()}_REMOTE_URL" if url else f"lanes.{tier}.remote_url"
+        url = url or str(getattr(tier_cfg, "remote_url", "") or "").strip()
+        named = [f"a placement ({', '.join(origins)})"] if origins else []
+        named += [f"a remote URL ({source})"] if url else []
+        if not named:
+            continue
+        rows.append(
+            CheckResult(
+                name=f"lanes.{tier}",
+                status="warn",
+                message=f"lanes.{tier} names {' and '.join(named)}, but it is configured with no consumer: "
+                "no model call uses that lane, so it is never called (#1781)",
+                fix="Put the model on the large lane (`--cloud-lane large <model>`, lanes.large.placement or "
+                "lanes.large.remote_url), or `--cloud-fallback <model>`; the entry can stay.",
+            )
+        )
+    return rows
 
 
 def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
@@ -2173,7 +2269,8 @@ def check_loopback_lane_auth() -> CheckResult:
 
     Every spawned server holds a key; a lane pointed at it by hand gets none attached automatically (owner decision
     2026-10-20), so the operator sets ``MAXIM_LANE_<TIER>_REMOTE_API_KEY``. A 401 here prints that fix with the key
-    FILE to read it from, never the key itself (doctor output is pasted into issues).
+    FILE to read it from, never the key itself (doctor output is pasted into issues). Only a lane a consumer
+    resolves is checked (``SERVED_LANE_TIERS``, the large lane today, #1781).
     """
     import os
     from urllib.parse import urlsplit
@@ -2191,7 +2288,7 @@ def check_loopback_lane_auth() -> CheckResult:
         cfg_lanes = getattr(load_config(), "lanes", None)
     except Exception as e:  # noqa: BLE001 -- config is optional here; the env still decides
         logger.debug("loopback lane auth: config unreadable (%s)", type(e).__name__)
-    for tier in ("large", "medium", "small"):
+    for tier in _served_tiers():  # a lane no call uses cannot fail a run by its key (#1781)
         tier_cfg = getattr(cfg_lanes, tier, None)
         url = os.environ.get(f"MAXIM_LANE_{tier.upper()}_REMOTE_URL", "").strip()
         url = url or str(getattr(tier_cfg, "remote_url", "") or "").strip()
@@ -3023,13 +3120,18 @@ def check_tier_effectiveness(caps=None) -> CheckResult:
             message=f"Tier walk failed: {e}",
         )
 
-    actual_large = actual_tiers.get("large") or actual_tiers.get("medium")
-    ideal_large = ideal_tiers.get("large") or ideal_tiers.get("medium")
+    from maxim.runtime.config_loader import PRIMARY_LANE_TIER
+
+    # Only the primary tier's model is loaded (#1781): a medium model nothing loads is no headroom to download.
+    actual_large = actual_tiers.get(PRIMARY_LANE_TIER)
+    ideal_large = ideal_tiers.get(PRIMARY_LANE_TIER)
     if actual_large is None or ideal_large is None:
+        fallback = _fallback_router_profile()
+        serves = f"model calls use the fallback router's model ({fallback})" if fallback else "no model serves calls"
         return CheckResult(
             name="LLM Tier headroom",
             status="info",
-            message="No large/medium tier detected",
+            message=f"No {PRIMARY_LANE_TIER} lane detected: {serves}",
         )
     actual_profile = actual_large.model_profile or "(none)"
     ideal_profile = ideal_large.model_profile or "(none)"
