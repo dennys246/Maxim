@@ -264,6 +264,8 @@ def submit_tick_context(
     _failed_tools: Any,
     triggering_input: str,
     triggering_input_source: str,
+    triggering_input_origin: Any,
+    followup: Any,
     pending_modification: Any,
     prefetch_context_text: str,
     skip_exploration: bool,
@@ -284,6 +286,8 @@ def submit_tick_context(
             failed_tools=_failed_tools,
             triggering_input=triggering_input,
             triggering_input_source=triggering_input_source,
+            triggering_input_origin=triggering_input_origin,  # who said it: the label reads this (#1943)
+            followup=followup,  # the follow-up the request answers, carried structurally (#1943, P3)
             pending_modification=pending_modification,
             prefetch_context=prefetch_context_text,
             skip_exploration=skip_exploration,

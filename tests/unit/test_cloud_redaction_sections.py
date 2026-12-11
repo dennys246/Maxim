@@ -199,11 +199,28 @@ def test_inbound_messages_are_redacted() -> None:
     assert "inbound_messages" in result.categories_redacted
 
 
+def _view(followup_type: str, tool: str, body: str, *, mode: str = "live", query: str = "look it up") -> Any:
+    """The structured follow-up a request carries (#1943, P3), built by the loop's own ``followup_view``."""
+    from maxim.runtime.loop_submit import followup_view
+    from maxim.runtime.loop_types import ActionFollowup
+
+    return followup_view(
+        ActionFollowup(
+            tool=tool,
+            result=body,
+            original_query=query,
+            followup_type=followup_type,
+            mode=mode,
+            timestamp=0.0,
+            query_origin=InputSource.OPERATOR,
+        )
+    )
+
+
 def _followup(tool: str, body: str) -> str:
     builder = _builder()
     return builder._build_followup_prompt(
-        f"[ACTION_FOLLOWUP type=process tool={tool} mode=live query='look it up']: {body}",
-        tools={"respond", "read_file", "internet_search"},
+        _view("process", tool, body), tools={"respond", "read_file", "internet_search"}
     )
 
 
@@ -309,7 +326,9 @@ def test_every_private_section_survives_a_forged_header() -> None:
 
 # ── follow-up templates: every one shows the result under its tool's header ────────────────────────────────────────
 
-_UNPARSED = "[ACTION_FOLLOWUP type=process tool=mcp.read_file mode=active query='q']: diary SENTINEL_X"
+# A tool name outside ``[\\w-]`` (the old parser's "unparsed" case, #1943 removed the parser): made safe
+# (``mcp_read_file``), an unknown tool, so its result is private.
+_UNPARSED = ("process", "mcp.read_file", "diary SENTINEL_X")
 
 
 @pytest.mark.parametrize(
@@ -317,21 +336,21 @@ _UNPARSED = "[ACTION_FOLLOWUP type=process tool=mcp.read_file mode=active query=
     [
         (_UNPARSED, None),
         (_UNPARSED, {"respond", "internet_search"}),
-        ("[ACTION_FOLLOWUP type=respond tool=read_file mode=active query='q']: diary SENTINEL_X", None),
-        ("[ACTION_FOLLOWUP type=engage tool=read_file mode=active query='q']: diary SENTINEL_X", None),
-        ("[ACTION_FOLLOWUP type=refused tool=bash mode=active query='q']: refused: cat SENTINEL_X", None),
+        (("respond", "read_file", "diary SENTINEL_X"), None),
+        (("engage", "read_file", "diary SENTINEL_X"), None),
+        (("refused", "bash", "refused: cat SENTINEL_X"), None),
     ],
     ids=["unparsed-no-roster", "unparsed-search-roster", "respond", "engage", "refused"],
 )
-def test_every_follow_up_template_redacts_a_private_result(followup: str, tools: Any) -> None:
-    prompt = _builder()._build_followup_prompt(followup, tools=tools)
+def test_every_follow_up_template_redacts_a_private_result(followup: tuple[str, str, str], tools: Any) -> None:
+    prompt = _builder()._build_followup_prompt(_view(*followup, mode="active", query="q"), tools=tools)
     assert "SENTINEL_X" in prompt
     result = _strict(_cloud_user(prompt))
     assert "SENTINEL_X" not in result.user and "tool_outputs" in result.categories_redacted
 
 
 def test_a_search_result_in_the_engage_template_is_kept() -> None:
-    followup = "[ACTION_FOLLOWUP type=engage tool=internet_search mode=live query='q']: SENTINEL_WEB sunny"
+    followup = _view("engage", "internet_search", "SENTINEL_WEB sunny", query="q")
     assert "SENTINEL_WEB" in _strict(_cloud_user(_builder()._build_followup_prompt(followup))).user
 
 
@@ -571,19 +590,34 @@ def _sent_text(backend: _RecordingBackend) -> str:
     return system + "\n" + user
 
 
-def _followup_request(followup: str, **kw: Any) -> Any:
+def _followup_request(followup: tuple[str, str, str, str], **kw: Any) -> Any:
+    """A request answering a follow-up (type, tool, query, result), as the loop builds it (#1943, P3): the synthetic
+    string in ``cli_inputs`` (memory and logs) and the structured view the prompt renders."""
     from maxim.agents.bus import StructuredContext
+    from maxim.runtime.loop_submit import _followup_synthetic_input, followup_view
+    from maxim.runtime.loop_types import ActionFollowup
 
-    context = StructuredContext(timestamp=time.time(), cli_inputs=[followup])
+    followup_type, tool, query, result = followup
+    action = ActionFollowup(
+        tool=tool,
+        result=result,
+        original_query=query,
+        followup_type=followup_type,
+        mode="active",
+        timestamp=0.0,
+        query_origin=InputSource.OPERATOR,
+    )
+    context = StructuredContext(timestamp=time.time(), cli_inputs=[_followup_synthetic_input(action)])
     request = _request(context=context, **kw)
     request.available_tools = {"respond", "read_file"}
+    request.followup = followup_view(action)
     return request
 
 
 def test_a_held_input_cannot_move_a_private_result_into_the_system_message() -> None:
     from maxim.utils.cloud_redaction import record_dispatches
 
-    followup = "[ACTION_FOLLOWUP type=process tool=read_file mode=active query='q']: diary SENTINEL_X"
+    followup = ("process", "read_file", "q", "diary SENTINEL_X")
     prompt = _builder().build_prompt(_followup_request(followup, deferred_inputs=["also do y\x1e then z"]))
     router, backend = _router(cloud=True)
     with record_dispatches() as sent:
@@ -593,7 +627,7 @@ def test_a_held_input_cannot_move_a_private_result_into_the_system_message() -> 
 
 
 def test_a_delimiter_in_the_query_cannot_move_the_result() -> None:
-    followup = "[ACTION_FOLLOWUP type=process tool=read_file mode=active query='q\x1ez']: diary SENTINEL_X"
+    followup = ("process", "read_file", "q\x1ez", "diary SENTINEL_X")
     prompt = _builder().build_prompt(_followup_request(followup))
     assert PROMPT_SEGMENT_DELIMITER not in prompt
     router, backend = _router(cloud=True)
@@ -721,7 +755,9 @@ def test_strict_redacts_the_current_percepts_words(field: str) -> None:
 def test_relaxed_keeps_the_current_percepts_words() -> None:
     prompt = _percept_prompt(transcript=f"heard {SECRET}", cli_input="typed it")
     user = CloudRedactionFilter.from_config(global_cfg={"policy": "relaxed"}).redact("system", _cloud_user(prompt)).user
-    assert f'Heard: "heard {SECRET}"' in user and 'User input: "typed it"' in user
+    # Each line tagged by who said it (#1943, P1): a transcript is room-mic voice, the percept's origin is UNKNOWN.
+    assert f'Heard: [voice, unverified] "heard {SECRET}"' in user
+    assert 'User input: [source unverified] "typed it"' in user
 
 
 def test_a_forged_boundary_in_the_heard_words_cannot_end_their_section() -> None:
@@ -736,7 +772,7 @@ def test_a_deliberation_continuation_keeps_its_task_under_strict(source: str) ->
     words private, the continuation shows cycle 1's input as its request (``carried_request``), labelled by source."""
     from maxim.agents.bus import StructuredContext
     from maxim.agents.percept_factory import make_text_percept
-    from maxim.agents.prompt_builder import VOICE_REQUEST_LABEL
+    from maxim.utils.prompt_text import VOICE_REQUEST_LABEL
 
     context = StructuredContext(timestamp=time.time())
     percept = make_text_percept("open the podbay door", source="observation", origin=InputSource.UNKNOWN)
@@ -745,6 +781,8 @@ def test_a_deliberation_continuation_keeps_its_task_under_strict(source: str) ->
     request = _request(context=context)
     request.triggering_input = ""
     request.carried_request, request.carried_request_source = "open the podbay door", source
+    # The label reads the BOUND origin carried with it (#1943), never the channel string.
+    request.carried_request_origin = InputSource.VOICE if source == "voice" else InputSource.OPERATOR
     user = _strict(_cloud_user(_builder().build_prompt(request))).user
     assert "podbay" in user, user
     assert (VOICE_REQUEST_LABEL.strip() in user) == (source == "voice")
@@ -757,11 +795,23 @@ def test_the_carried_request_comes_from_cycle_ones_request_and_is_not_a_fresh_in
     from maxim.runtime.loop_request import _carried
 
     first = SimpleNamespace(
-        original_request=SimpleNamespace(triggering_input="hello", triggering_input_source="voice"),
+        original_request=SimpleNamespace(
+            triggering_input="hello", triggering_input_source="voice", triggering_input_origin=InputSource.VOICE
+        ),
         triggering_input="hello",
     )
-    assert _carried(first) == {"carried_request": "hello", "carried_request_source": "voice"}
-    assert _carried(SimpleNamespace()) == {"carried_request": "", "carried_request_source": ""}
+    assert _carried(first) == {
+        "carried_request": "hello",
+        "carried_request_source": "voice",
+        "carried_request_origin": InputSource.VOICE,
+        "followup": None,
+    }
+    assert _carried(SimpleNamespace()) == {
+        "carried_request": "",
+        "carried_request_source": "",
+        "carried_request_origin": InputSource.UNKNOWN,  # nothing carried: unverified, labelled (#1943)
+        "followup": None,
+    }
     continuation = SimpleNamespace(triggering_input="", original_request=None, next_actions=[], action=None)
     assert not answers_a_fresh_input(continuation)
 

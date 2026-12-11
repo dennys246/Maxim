@@ -85,6 +85,17 @@ Core retains the three session-killing bullets (`--interactive false` from scrip
 
 ## 5. Live gotchas / known gaps
 
+- **[engineering] A non-clean sim's words are labelled unverified in the request and the current-turn prompt lines
+  (#1943, owner decision Q4, 2026-12-09).** A `--sim` scenario line or game chat in a run that is not a clean sim has
+  no known origin (`loop_perception.bind_observation_input` binds it UNKNOWN), so the User Request and a follow-up's
+  `=== Original Request ===` get the long unverified label, the current input, Heard, Recent Speech and a requested
+  change carry `[source unverified]`, and working memory frames it as external (held inputs, the deferred
+  instructions, history and summaries follow in #1943 part 2).
+  A clean sim's typed narrator line binds SIM and is unchanged; a `transcript` percept binds VOICE in any sim, so
+  its lines and the User Request it triggers carry the voice tag or label. Prompts under the experiment baselines (BF2) therefore differ
+  between a clean and a non-clean run of the same scenario, and for a scenario with transcripts: compare like with like, and say which a record is.
+  Regression guard: [tests/unit/test_voice_render_labels_1943.py](../../tests/unit/test_voice_render_labels_1943.py)
+  (`test_the_current_input_is_tagged_by_the_origin_its_observation_bound`).
 - **[engineering] A timing test's failure message is written for a QUIET box — read contention
   first.** 2026-09-22, a full-suite run on big-mac-mini while a sim was live: `test_water_trial_smoke`
   and `test_r3_pilot` failed with `bridge state cadence 0.1539s > 0.15s — restart the bridge with
