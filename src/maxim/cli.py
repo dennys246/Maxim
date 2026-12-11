@@ -871,6 +871,8 @@ _RUNTIME_SWITCHABLE_MODES = ("sleep", "live", "agentic", "passive", "active")
 
 # one-shot actions that exit before any agent is built, so a grant alongside them would be ignored
 _NO_AGENT_ACTIONS = ("list_models", "delete_model", "clear_memory", "generate_simulation", "audit_architecture")
+# runs whose agent is not this process's robot runtime: a launch grant (--operational-mode, --require-media) is refused
+_ELSEWHERE_RUNS = ("sim", "research", "benchmark", "foundry")
 
 
 def _explicit_mode_flag(raw_argv: Sequence[str] | None) -> bool:
@@ -933,6 +935,7 @@ def _robot_request_from_args(args: Any) -> Any:
         device=getattr(args, "device", None),
         typed_name=getattr(args, "robot_name", None),
         unpinned=getattr(args, "unpinned", False) is True,
+        media_required=getattr(args, "require_media", False) is True,
         log=logging.getLogger("maxim"),
     )
     args._robot_request = built
@@ -992,7 +995,7 @@ def _validate_operational_grant(args: Any, raw_argv: Sequence[str] | None) -> in
     granted = getattr(args, "operational_mode", None)
     if not granted:
         return None
-    ignoring = [flag for flag in ("sim", "research", "benchmark", "foundry") if getattr(args, flag, None)]
+    ignoring = [flag for flag in _ELSEWHERE_RUNS if getattr(args, flag, None)]
     no_agent = [flag for flag in _NO_AGENT_ACTIONS if getattr(args, flag, None)]
     reason = None
     if ignoring:
@@ -1011,6 +1014,50 @@ def _validate_operational_grant(args: Any, raw_argv: Sequence[str] | None) -> in
         )
         logging.getLogger(__name__).warning(message)
         print(f"maxim: warning: {message}", file=sys.stderr)
+    return None
+
+
+def _validate_media_requirement(args: Any, raw_argv: Sequence[str] | None) -> int | None:
+    """Refuse ``--require-media`` where no robot connect would honour it (#1806 PR 2b-i), as the grant is refused.
+
+    Only a robot run connects the camera: an explicit ``--mode`` that is an embodied run mode
+    (``modes/definitions.py::EMBODIED_RUN_MODES``), with no ``--sim``/``--research``/``--benchmark``/``--foundry`` and
+    no one-shot action. The camera is then required only in a perception mode (``selfy.Maxim._camera_required``);
+    another embodied mode carries the grant for a later switch (D28 as amended). Returns an exit code to stop with,
+    or None to continue.
+    """
+    if getattr(args, "require_media", False) is not True:
+        return None
+    from maxim.modes.definitions import EMBODIED_RUN_MODES
+
+    elsewhere = [flag for flag in _ELSEWHERE_RUNS if getattr(args, flag, None)]
+    no_agent = [flag for flag in _NO_AGENT_ACTIONS if getattr(args, flag, None)]
+    mode = str(getattr(args, "mode", "") or "")
+    reason = None
+    if elsewhere:
+        reason = f"--require-media has no robot camera to require with --{elsewhere[0]}"
+    elif no_agent:
+        reason = f"--require-media has nothing to require with --{no_agent[0].replace('_', '-')} (it runs no robot)"
+    elif not _explicit_mode_flag(raw_argv) or mode not in EMBODIED_RUN_MODES:
+        reason = f"--require-media needs an explicit embodied --mode ({', '.join(sorted(EMBODIED_RUN_MODES))})"
+    if reason is None:
+        return None
+    print(f"maxim: error: {reason}", file=sys.stderr)
+    return 2
+
+
+def _preflight_args(args: Any, raw_argv: Sequence[str] | None) -> int | None:
+    """The parsed launch's refusals, then deterministic seeding (moved out of ``_main_impl``, #1806 PR 2b-i, the
+    touch rule): the operational grant (#829) and ``--require-media`` exit 2 where nothing would honour them; the
+    seed (S4) must run before heavy imports. Returns an exit code to stop with, or None to continue."""
+    if (grant_exit := _validate_operational_grant(args, raw_argv)) is not None:
+        return grant_exit
+    if (media_exit := _validate_media_requirement(args, raw_argv)) is not None:
+        return media_exit
+    if getattr(args, "seed", None) is not None:
+        from maxim.utils.seeding import seed_all
+
+        seed_all(args.seed)
     return None
 
 
@@ -2364,14 +2411,8 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
     parser = _build_parser()
     args = parser.parse_args(raw_argv)
-    if (_grant_exit := _validate_operational_grant(args, raw_argv)) is not None:
-        return _grant_exit
-
-    # ── Deterministic seeding (S4) — must run before heavy imports ───
-    if getattr(args, "seed", None) is not None:
-        from maxim.utils.seeding import seed_all
-
-        seed_all(args.seed)
+    if (_launch_exit := _preflight_args(args, raw_argv)) is not None:
+        return _launch_exit
 
     _declare_run_mode(args)  # the signal handling's exit codes (#1344); the handler itself is cli.main's
 

@@ -281,15 +281,23 @@ class SimulatedController(RobotController):
     # Connection Management
     # ─────────────────────────────────────────────────────────────────────────
 
-    def connect(self, timeout: float = 30.0) -> bool:
-        """Connect to the simulated robot (always succeeds).
+    def connect(self, timeout: float = 30.0, *, media_required: bool = False) -> bool:
+        """Connect to the simulated robot (always succeeds, unless ``media_required`` meets a disabled video stream).
 
         Args:
             timeout: Ignored in simulation.
+            media_required: The run needs a camera (#1806 PR 2b-i): with video disabled this raises
+                :class:`~maxim.exceptions.DeviceMediaUnavailable` before anything connects.
 
         Returns:
             True.
         """
+        if media_required and not self._video_enabled:
+            from maxim.exceptions import DeviceMediaUnavailable
+
+            raise DeviceMediaUnavailable(
+                f"simulated robot {self._robot_id!r} has its video stream disabled, and this run needs a camera"
+            )
         self._update_state(connection_state=RobotConnectionState.CONNECTING)
 
         if self._simulate_delays:

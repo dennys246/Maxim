@@ -573,11 +573,15 @@ class RobotController(ABC):
     # ─────────────────────────────────────────────────────────────────────────
 
     @abstractmethod
-    def connect(self, timeout: float = 30.0) -> bool:
+    def connect(self, timeout: float = 30.0, *, media_required: bool = False) -> bool:
         """Connect to the robot.
 
         Args:
             timeout: Connection timeout in seconds.
+            media_required: The run needs this robot's camera (#1806 PR 2b-i, approach note §3a): a controller that
+                would connect without a live camera raises :class:`~maxim.exceptions.DeviceMediaUnavailable`
+                instead of returning. It holds for this call only; :meth:`reconnect` never passes it. A controller
+                whose ``connect`` does not take this keyword cannot be connected with it (``RobotRegistry`` refuses).
 
         Returns:
             True if connection successful, False otherwise.

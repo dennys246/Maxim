@@ -663,6 +663,15 @@ def _add_hardware_args(parser: argparse.ArgumentParser) -> None:
         "non-pinned robot when robots.yaml pins one.",
     )
     hw.add_argument(
+        "--require-media",
+        action="store_true",
+        default=False,
+        help="Refuse to start unless the robot's camera is live at connect (a frame within 5 s), rather than run "
+        "without it or headless. Camera only; the microphone is not checked. Needs an explicit embodied --mode; "
+        "enforced in exploration and live, and carried through sleep, train and reflection so a later switch back "
+        "stays strict. [experimental]",
+    )
+    hw.add_argument(
         "--timeout",
         type=float,
         default=30.0,

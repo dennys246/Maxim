@@ -289,8 +289,13 @@ class DeviceConfigRefused(DeviceConnectRefused):
 
 
 class DeviceMediaUnavailable(DeviceConnectRefused):
-    """A reconnect of a pinned robot would come back WITHOUT a camera or microphone stream its previous connection
-    had. Two cases, never retried, and the run stops at its next safe point rather than continue blind or deaf:
+    """A connect would leave the run WITHOUT the robot media it needs. Never retried; the run stops (exit 2) rather
+    than continue blind or deaf. Three cases:
+
+    - §3a (#1806 PR 2b-i): a connect that requires the camera (``--require-media``,
+      ``connect(media_required=True)``, pinned or not) would go without it: a ``no_media`` backend (configured, or
+      forced before ``ReachyMini(`` so nothing is released), a session without a camera, a camera that gives no frame
+      in time, or a controller type that cannot take the requirement.
 
     - D16 (#1806 PR 1b-ii): the media target can no longer be shown to be the pinned robot (its ``wlan_ip`` changed
       or stopped answering with the pin, a proxy appeared, a carried media release could not be undone). Raised
@@ -301,9 +306,10 @@ class DeviceMediaUnavailable(DeviceConnectRefused):
     """
 
     fix_hint = (
-        "The robot's camera or microphone could not be verified on reconnect. Check that the robot's wlan_ip is "
-        "reachable from this machine (and not through a proxy) and that its media is not held by another client, "
-        "then start the run again."
+        "The robot's camera (or, on a reconnect, its microphone) could not be verified. Check that the robot's "
+        "wlan_ip is reachable from this machine (and not through a proxy), that its robots.yaml entry does not set "
+        "media_backend: no_media, and that its media is not held by another client, then start the run again; or "
+        "run without the camera by dropping --require-media."
     )
 
 
