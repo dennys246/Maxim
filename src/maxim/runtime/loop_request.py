@@ -607,7 +607,7 @@ def _submit_request(
     bio_enrichment_pipeline: Any,
     _pfc_gate_passed: bool,
     processed_cli_inputs: Any,
-    _deferred_inputs: list[str],
+    _deferred_inputs: list[tuple[str, InputSource]],
     _planning_liveness_on: bool,
     inbound_inbox: Any,
     now: float,
@@ -898,13 +898,17 @@ def _triggering(new_cli_input: Any, gate: SubmitGate, pending_modification: Any,
 
 
 def request_origin(
-    context: Any, state: Any, new_cli_input: Any, pending_modification: Any, deferred_inputs: list[str]
+    context: Any,
+    state: Any,
+    new_cli_input: Any,
+    pending_modification: Any,
+    deferred_inputs: list[tuple[str, InputSource]],
 ) -> InputSource:
     """Where a §6 request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it
     renders as an instruction. The triggering input (the origin ``store_user_input`` recorded for that same text;
     UNKNOWN when the text is not the stored input), a requested change (who asked for it), every input held in
     ``DEFERRED_INPUT_SLOT`` (each carries its source since #1185), every ``=== New Instructions ===`` deferred input
-    (no source until PR 2 carries one: UNKNOWN), and everything the context renders (``StructuredContext.
+    (its own origin, carried with its text since #1943 PR B: B3), and everything the context renders (``StructuredContext.
     instruction_origins``: its inputs, a folded follow-up's parent, speech, the percept, comms). Nothing human
     rendered is SELF."""
     data = state.data
@@ -915,7 +919,7 @@ def request_origin(
         origins.append(pending_modification.get("origin", InputSource.UNKNOWN))
     for held in data.get("pending_deferred_input") or ():  # DEFERRED_INPUT_SLOT
         origins.append(held.get("source") if isinstance(held, dict) else InputSource.UNKNOWN)
-    origins += [InputSource.UNKNOWN] * len(deferred_inputs or ())
+    origins += [origin for _text, origin in deferred_inputs or ()]
     return context_origin(context, *origins)
 
 

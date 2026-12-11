@@ -89,8 +89,10 @@ Core retains the three session-killing bullets (`--interactive false` from scrip
   (#1943, owner decision Q4, 2026-12-09).** A `--sim` scenario line or game chat in a run that is not a clean sim has
   no known origin (`loop_perception.bind_observation_input` binds it UNKNOWN), so the User Request and a follow-up's
   `=== Original Request ===` get the long unverified label, the current input, Heard, Recent Speech and a requested
-  change carry `[source unverified]`, and working memory frames it as external (held inputs, the deferred
-  instructions, history and summaries follow in #1943 part 2).
+  change carry `[source unverified]`, and working memory frames it as external. Held inputs (`=== New
+  Instructions ===`), conversation history and the context pool carry the same tags (#1943 part 2); a summary line
+  carries `[summary, may include unverified speech]`, and anything read back from a saved context pool
+  `[restored, unverified]`.
   A clean sim's typed narrator line binds SIM and is unchanged; a `transcript` percept binds VOICE in any sim, so
   its lines and the User Request it triggers carry the voice tag or label. Prompts under the experiment baselines (BF2) therefore differ
   between a clean and a non-clean run of the same scenario, and for a scenario with transcripts: compare like with like, and say which a record is.

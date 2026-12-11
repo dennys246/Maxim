@@ -1248,15 +1248,24 @@ def is_unread_input(line: Any, processed_cli_inputs: Any, *, waiting: Collection
     )
 
 
-def _unread_inputs(memory: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> list[str]:
-    """The inputs ``memory`` heard that the loop has not yet submitted (``is_unread_input``), oldest first. A memory
-    that cannot list what it heard (``recent_cli_inputs``: ``InMemoryMemory``, the narrator's, and ``MemoryAgent``)
-    reads as none, with one WARNING per type: the re-plan is then off for that loop, said aloud."""
-    recent = getattr(memory, "recent_cli_inputs", None)
-    if not callable(recent):
-        _warn_replan_off_once(memory, "recent_cli_inputs()")
-        return []
-    return [c for c in recent() if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
+def _unread_inputs(
+    memory: Any, processed_cli_inputs: Any, *, waiting: Collection[str]
+) -> list[tuple[str, InputSource]]:
+    """The inputs ``memory`` heard that the loop has not yet submitted (``is_unread_input``), oldest first, each with
+    its origin (#1943, point 5): ``recent_cli_input_entries()`` pairs them by position; a memory with only
+    ``recent_cli_inputs()`` gives UNKNOWN for each (fail-closed). A memory that cannot list what it heard at all
+    (``InMemoryMemory``, the narrator's, and ``MemoryAgent`` can) reads as none, with one WARNING per type: the
+    re-plan is then off for that loop, said aloud."""
+    entries = getattr(memory, "recent_cli_input_entries", None)
+    if callable(entries):
+        heard = [(text, as_input_source(origin)) for text, origin in entries()]
+    else:
+        recent = getattr(memory, "recent_cli_inputs", None)
+        if not callable(recent):
+            _warn_replan_off_once(memory, "recent_cli_inputs()")
+            return []
+        heard = [(text, InputSource.UNKNOWN) for text in recent()]
+    return [(c, o) for c, o in heard if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
 
 
 def set_aside_run_end(
@@ -1298,7 +1307,7 @@ def set_aside_run_end(
                 "%s runs with %d input(s) it was not shown, held behind its re-plan; unread at finish: %s (#1451)",
                 tool_name,
                 len(unread),
-                [c[:80] for c in unread],
+                [c[:80] for c, _origin in unread],
             )
         ctrl.run_end_set_aside = False  # let through: the next run-ending answer may be set aside again
         return
@@ -1316,15 +1325,18 @@ def set_aside_run_end(
     sim.log("EXEC", f"SET ASIDE: {tool_name} ({len(unread)} input(s) held behind it; re-planning once, #1451)")
 
 
-def take_replan_inputs(ctrl: Any, memory: Any, liveness_on: bool, *, waiting: Collection[str]) -> list[str]:
+def take_replan_inputs(
+    ctrl: Any, memory: Any, liveness_on: bool, *, waiting: Collection[str]
+) -> list[tuple[str, InputSource]]:
     """The re-plan's submit carries EVERY input held behind the set-aside answer (#1451): the scan made the oldest
     unread one this submit's request and marked it processed; the rest ride as the request's held inputs, the way a
     follow-up carries them (#1048), and are marked processed (a refused submit releases them:
-    ``loop_external._release_unsent_deferred_inputs``). Empty unless a run-ending answer was just set aside."""
+    ``loop_external._release_unsent_deferred_inputs``). Empty unless a run-ending answer was just set aside. Each
+    comes with its origin (#1943, point 5), as the follow-up's fold's do."""
     if not liveness_on or not ctrl.run_end_set_aside:
         return []
     taken = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
-    ctrl.processed_cli_inputs.extend(taken)
+    ctrl.processed_cli_inputs.extend(text for text, _origin in taken)
     return taken
 
 

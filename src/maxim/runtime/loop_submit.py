@@ -65,7 +65,9 @@ class SubmitGate:
     new_cli_input: str | None
     followup_original_query: str
     is_sleeping: bool
-    deferred_inputs: list[str]
+    # Inputs held while a planning job was in flight, each WITH its origin (#1943, point 5): text and origin travel as
+    # one pair until the request is built, so they can never come from different reads.
+    deferred_inputs: list[tuple[str, InputSource]]
     # The follow-up this submission answers (#1943, P3): set only when the follow-up IS the request (no new input
     # came in the same tick, whose request then wins, as before: R6). None otherwise.
     followup: FollowupView | None = None
@@ -81,25 +83,27 @@ class _ContextScan:
     new_cli_input: str | None
     has_meaningful_input: bool
     followup_original_query: str
-    deferred_inputs: list[str]
+    deferred_inputs: list[tuple[str, InputSource]]  # as ``SubmitGate.deferred_inputs``
     followup: FollowupView | None = None  # as ``SubmitGate.followup``
     new_cli_input_origin: InputSource | None = None  # as ``SubmitGate.new_cli_input_origin``
 
 
 def _take_deferred_inputs(
     context: Any, processed_cli_inputs: Any, liveness_on: bool, *, waiting: Collection[str]
-) -> list[str]:
+) -> list[tuple[str, InputSource]]:
     """The inputs held back while a planning job was in flight, taken alongside the follow-up that is now being
     submitted (#1048): without this the follow-up branch would drop them, or they would preempt the follow-up.
     Marks them processed. Empty for a loop without planning liveness. A text still waiting in the deferred slot
-    (``waiting``) is not taken: it is submitted when the loop takes it (#1928)."""
+    (``waiting``) is not taken: it is submitted when the loop takes it (#1928). Each comes with the origin at its own
+    position in ``cli_input_origins`` (#1943, point 5; ``with_origins``: UNKNOWN where none was recorded)."""
     if not liveness_on or context is None:
         return []
-    taken = [c for c in (context.cli_inputs or []) if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
-    for c in taken:
+    paired = with_origins(context.cli_inputs, getattr(context, "cli_input_origins", None))
+    taken = [(c, o) for c, o in paired if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
+    for c, _origin in taken:
         processed_cli_inputs.append(c)
     if taken:
-        logger.debug("Deferred inputs ride the follow-up: %s", [c[:60] for c in taken])
+        logger.debug("Deferred inputs ride the follow-up: %s", [c[:60] for c, _origin in taken])
     return taken
 
 
@@ -397,7 +401,7 @@ def gate_submission(
     is_sleeping = state.data.get("processing_state", "awake") == "sleep"
     has_meaningful_input = False
     new_cli_input = None
-    _deferred_inputs: list[str] = []
+    _deferred_inputs: list[tuple[str, InputSource]] = []
 
     # If a fresh percept arrived THIS iteration (cli_input from
     # observation), it must be processed even if the same text was
@@ -488,7 +492,7 @@ def _scan_context_inputs(
     new_cli_input: str | None,
     has_meaningful_input: bool,
     followup_original_query: str,
-    _deferred_inputs: list[str],
+    _deferred_inputs: list[tuple[str, InputSource]],
 ) -> _ContextScan:
     """The gate's ``if context:`` block (module docstring): it reads the context's inputs, speech, percept and the
     pending follow-up, and may rebind the four gate locals it takes and returns."""

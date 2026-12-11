@@ -58,17 +58,5 @@
     "filed": "2026-11-26",
     "exception_from": "2026-12-03",
     "date": "2026-12-09"
-  },
-  {
-    "id": "security-1943",
-    "kind": "security",
-    "issue": 1943,
-    "owner": "Denny Schaedig (owner decision 2026-12-09)",
-    "reason": "Voice-origin text reaches the LLM without its voice label on five render paths: held inputs, deliberation re-prompts, follow-up prompts, the deferred New Instructions inputs, and conversation history. Split from #1729 on 2026-12-09: #1729's own defect (voice turns acting above the voice ceiling without typed confirmation) was fixed by #1936, and this is a different class (untrusted text reaching a prompt unlabelled). It touches a security boundary, so it needs its approach note and an adversarial design pass first (Deferred because: design-pass:docs/plans/voice_render_labels_approach.md).",
-    "fixed_by": "#1729 PR 2 (the voice render labels), after its approach note, by the 1.3.7 cut",
-    "ref": "https://github.com/dennys246/Maxim/issues/1943",
-    "filed": "2026-12-09",
-    "exception_from": "2026-12-09",
-    "date": "2026-12-09"
   }
 ]
