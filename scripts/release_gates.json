@@ -427,8 +427,16 @@
           "id": "1288.console-talk-tools",
           "ref": "#1288",
           "scope": "console/handle.py::TALK_CONVERSATIONAL_TOOLS no longer names the speech tools in a literal list: talk()'s speech tools are derived from Tool.speech_params. modes/definitions.py::CORE_TOOLS is exempt: it is a mode-membership list that gates which tools a mode offers, not a reader of what was said (owner decision 2026-10-15).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_talk_speech_tools_1288.py::test_talk_allows_every_registered_speech_tool_and_nothing_else_new",
+            "tests/unit/test_talk_speech_tools_1288.py::test_the_console_handle_names_no_speech_tool_in_a_literal",
+            "tests/unit/test_talk_speech_tools_1288.py::test_talk_with_no_registry_allows_only_the_read_tools",
+            "tests/unit/test_talk_speech_tools_1288.py::test_a_body_speech_affordance_stays_forbidden_in_talk"
+          ],
+          "red_gate": {
+            "commit": "b3dc8c3f787fe233f281b5af8953427e6a037fc4",
+            "nodeid": "tests/unit/test_talk_speech_tools_1288.py::test_talk_allows_every_registered_speech_tool_and_nothing_else_new"
+          }
         },
         {
           "id": "835",

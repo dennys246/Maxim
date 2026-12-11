@@ -12,7 +12,6 @@ import ast
 from pathlib import Path
 from typing import Any
 
-import pytest
 
 from maxim.tools.base import Tool, ToolResult
 from maxim.utils.input_source import InputSource
@@ -20,12 +19,11 @@ from maxim.utils.input_source import InputSource
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class _BodySpeak(Tool):
-    """A body's speech affordance as the tool bridge builds one: speech declared by ``speech_params``, named by no
-    list (``embodiment/tool_bridge.py`` copies the YAML's ``speech_param`` onto the generated tool)."""
+class _Announce(Tool):
+    """A core tool that declares speech and is named by no list: a speech tool added later is speech too."""
 
-    name = "base_humanoid_speak"
-    description = "Speak aloud through the body."
+    name = "announce"
+    description = "Announce something aloud."
     input_schema = {"message": str}
     speech_params = ("message",)
 
@@ -45,7 +43,7 @@ class _NotSpeech(Tool):
 
 
 def _talk_registry(tmp_path: Path) -> Any:
-    """Talk's own registry (console/handle.py builds it this way), plus ``say`` and a body's speech affordance."""
+    """Talk's own registry (console/handle.py builds it this way), plus ``say`` and a core speech tool no list names."""
     from maxim.runtime.bootstrap import build_tool_registry
     from maxim.tools.narrative import SayTool
     from maxim.utils.response_output import ResponseOutput
@@ -56,7 +54,7 @@ def _talk_registry(tmp_path: Path) -> Any:
         response_output=ResponseOutput(sandbox_path=str(tmp_path)),
         allowed_dirs_override=[str(tmp_path)],
     )
-    for tool in (SayTool(), _BodySpeak(), _NotSpeech()):
+    for tool in (SayTool(), _Announce(), _NotSpeech()):
         if registry.find(tool.name) is None:
             registry.register(tool)
     return registry
@@ -66,15 +64,12 @@ def _allowed(autonomy: Any, tool: str) -> bool:
     return autonomy.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)[0]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#1288 console-talk-tools: TALK_CONVERSATIONAL_TOOLS still names the speech tools"
-)
 def test_talk_allows_every_registered_speech_tool_and_nothing_else_new(tmp_path: Path) -> None:
     from maxim.console.handle import talk_autonomy
 
     registry = _talk_registry(tmp_path)
     autonomy = talk_autonomy(registry)
-    for tool in ("respond", "speak", "say", "base_humanoid_speak"):
+    for tool in ("respond", "speak", "say", "announce"):
         assert registry.find(tool) is not None and registry.find(tool).speech_params, tool
         assert _allowed(autonomy, tool), f"{tool} declares speech but Talk forbids it"
     for tool in ("read_file", "glob"):
@@ -97,12 +92,10 @@ def _literal_strings(node: ast.AST) -> set[str]:
     return {e.value for e in elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#1288 console-talk-tools: TALK_CONVERSATIONAL_TOOLS still names the speech tools"
-)
 def test_the_console_handle_names_no_speech_tool_in_a_literal() -> None:
     """The structural half: no set/list/tuple literal in console/handle.py spells a speech tool's name, so a new
-    speech tool (or a body's) cannot be missed by a copied list again."""
+    speech tool cannot be missed by a copied list again. Scoped to the gate item's file and to collection literals; the
+    repo-wide lint (with `==` comparisons and a gate allowlist) is M54's own row, not this test."""
     speech = _speech_tool_names()
     assert {"respond", "speak", "say"} <= speech
     tree = ast.parse((ROOT / "src/maxim/console/handle.py").read_text())
@@ -112,3 +105,29 @@ def test_the_console_handle_names_no_speech_tool_in_a_literal() -> None:
         if _literal_strings(node) & speech
     ]
     assert not offenders, offenders
+
+
+def test_talk_with_no_registry_allows_only_the_read_tools() -> None:
+    """No registry, no speech tool to derive: the allowlist is the read tools alone."""
+    from maxim.console.handle import TALK_READ_TOOLS, talk_conversational_tools
+
+    assert talk_conversational_tools(None) == TALK_READ_TOOLS
+
+
+def test_a_body_speech_affordance_stays_forbidden_in_talk(tmp_path: Path) -> None:
+    """Talk is disembodied (#1841): a body's speech affordance, generated the real way from a body YAML that declares
+    ``speech_param``, is not a Talk tool. Declaring speech is a permission grant, and an affordance's modulator may
+    also move or reach the network (#1288 review)."""
+    from maxim.console.handle import talk_autonomy, talk_conversational_tools
+    from maxim.embodiment.component_registry import ComponentRegistry
+    from maxim.embodiment.tool_bridge import generate_tools_for_entity
+
+    registry = _talk_registry(tmp_path)
+    generated = generate_tools_for_entity(ComponentRegistry().instantiate("bodies/base_humanoid"), registry)
+    body_speech = [t.name for t in generated if t.speech_params]
+    assert body_speech, "base_humanoid declares a speech affordance (communication.speak, speech_param: message)"
+    assert not set(body_speech) & talk_conversational_tools(registry)
+    autonomy = talk_autonomy(registry)
+    for name in body_speech:
+        assert not _allowed(autonomy, name), name
+    assert _allowed(autonomy, "respond") and _allowed(autonomy, "announce")
