@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -391,6 +392,27 @@ def test_sigterm_under_the_cli_install_restores_the_sim_terminal_1267(monkeypatc
         assert signal.getsignal(signal.SIGTERM) is cli_signals._handler
         cli_signals._last_words("stopped by SIGTERM")
     assert restored == [True]
+
+
+def test_an_ordinary_exit_puts_the_saved_terminal_settings_back_once_1267(tmp_path: Path) -> None:
+    """#1267, the graceful half: an ordinary interpreter exit runs ``tty_stdin._restore_terminal`` from atexit, which
+    hands the settings the raw reader saved back to ``termios.tcsetattr`` once. A cooperative SIGTERM ends in such an
+    exit: ``cli_signals._handler`` only records it, ``cli.main`` returns ``cli_signals.exit_code(...)`` and the
+    console script raises ``SystemExit`` (the exit-code tests in ``test_bounded_stop_cli_1344.py`` drive that path);
+    ``os._exit`` is only ``_die``'s forced path, whose last words restore (the install test above). This test pins
+    the atexit half only. Run in a child process so the real atexit runs (``termios.tcsetattr`` is replaced there,
+    so no terminal is touched)."""
+    code = (
+        "import sys, termios\n"
+        "termios.tcsetattr = lambda fd, when, s: print('restored', fd, when == termios.TCSADRAIN, s, flush=True)\n"
+        "from maxim.simulation import tty_stdin\n"
+        "tty_stdin._termios_restore = (7, ['saved'])\n"
+        "sys.exit(0)\n"
+    )
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(Path(cli_signals.__file__).resolve().parents[1])}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "restored 7 True ['saved']\n", (done.stdout, done.stderr)
 
 
 def _sleeper() -> subprocess.Popen:

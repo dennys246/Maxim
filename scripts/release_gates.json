@@ -285,7 +285,8 @@
           "evidence": [
             "tests/unit/test_finish_ends_run_1259.py::test_the_narrators_finish_ends_the_run_without_an_operator_stop_1259",
             "tests/unit/test_simulation_agent.py::TestSimulationTools::test_finish_simulation_tool_requires_the_runs_stop_event_1259",
-            "tests/unit/test_simulation_agent.py::TestSimulationTools::test_finish_simulation_stops_the_run_even_when_a_signal_raises_1259"
+            "tests/unit/test_simulation_agent.py::TestSimulationTools::test_finish_simulation_stops_the_run_even_when_a_signal_raises_1259",
+            "tests/unit/test_stall_detector_clock.py::test_the_narrators_finish_leaves_the_detector_nothing_to_nudge_1259"
           ],
           "red_gate": {
             "commit": "30c83a5ae883c2d8c1e8b5c8fd3e5b5823910ea7",
@@ -388,7 +389,8 @@
           "scope": "The interactive sim's SIGTERM terminal-restore handler is actually installed (from a thread that can install it), and SIGTERM restores the saved terminal settings.",
           "evidence": [
             "tests/unit/test_cli_signals_unit_1344.py::test_sigterm_under_the_cli_install_restores_the_sim_terminal_1267",
-            "tests/unit/test_cli_signals_unit_1344.py::test_last_words_restore_the_terminal_then_write"
+            "tests/unit/test_cli_signals_unit_1344.py::test_last_words_restore_the_terminal_then_write",
+            "tests/unit/test_cli_signals_unit_1344.py::test_an_ordinary_exit_puts_the_saved_terminal_settings_back_once_1267"
           ],
           "red_gate": {
             "commit": "15d5673a3988abdaa0899d50a7a1463ab054000d",
