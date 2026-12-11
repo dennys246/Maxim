@@ -1273,7 +1273,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -2214,7 +2214,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -3115,7 +3115,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -3139,7 +3139,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check what the agent says next\n\nyou are a simulation orchestrator testing an ai agent. you must use onl"
+     "request": "simulation goal: check what the agent says next\n|\nyou are a simulation orchestrator testing an ai agent. you must use on"
     },
     {
      "answer": {
@@ -4184,7 +4184,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -6184,7 +6184,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -7300,7 +7300,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -7965,5 +7965,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "cff43d8e2ea4"
+ "generated_at_commit": "15d1fd1ac86c"
 }
