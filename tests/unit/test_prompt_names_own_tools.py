@@ -32,7 +32,10 @@ from maxim.agents.prompt_builder import (
     build_tool_guidance_extended,
     is_realtime_request,
 )
+from maxim.runtime.loop_submit import _followup_synthetic_input, followup_view
+from maxim.runtime.loop_types import ActionFollowup
 from maxim.simulation.stall_detector import stall_nudge_text
+from maxim.utils.input_source import InputSource
 from tests.policy_helpers import TEST_POLICY
 
 NARRATOR_TOOLS = {"send_message", "observe_actions", "check_completion"}
@@ -47,9 +50,14 @@ STALL = stall_nudge_text(
     last_blocked=False,
     example="What do you see?",
 )
-FOLLOWUP = (
-    "[ACTION_FOLLOWUP type=process tool=send_message mode=live query='talk to the agent']: "
-    "{'actions': [{'tool': 'sense_tools', 'output': 'Your capabilities: look, listen'}]}"
+FOLLOWUP = ActionFollowup(
+    tool="send_message",
+    result="{'actions': [{'tool': 'sense_tools', 'output': 'Your capabilities: look, listen'}]}",
+    original_query="talk to the agent",
+    followup_type="process",
+    mode="live",
+    timestamp=0.0,
+    query_origin=InputSource.OPERATOR,
 )
 
 
@@ -74,9 +82,12 @@ def _request(
     mode: ModeInfo | None = None,
     autonomy: AutonomyLevel = AutonomyLevel.AUTONOMOUS,
     context: StructuredContext | None = None,
+    followup: ActionFollowup | None = None,
 ) -> LLMRequest:
+    """``followup``: the request answers that tool follow-up, carried as the loop carries it (#1943, P3): its
+    structured view on the request, its synthetic string in ``cli_inputs`` (memory and logs)."""
     ctx = context or StructuredContext(timestamp=1_700_000_000.0)
-    ctx.cli_inputs = list(cli_inputs or [])
+    ctx.cli_inputs = list(cli_inputs or []) + ([_followup_synthetic_input(followup)] if followup else [])
     return LLMRequest(
         request_id="r1",
         context=ctx,
@@ -87,6 +98,8 @@ def _request(
         available_tools=set(tools),
         triggering_input=triggering_input,
         use_tool_prompting=True,  # the narrator's planning calls use the full tool-aware prompt
+        triggering_input_origin=InputSource.OPERATOR,
+        followup=followup_view(followup) if followup else None,
     )
 
 
@@ -113,7 +126,7 @@ def test_a_stall_nudge_is_not_a_real_time_request() -> None:
 
 
 def test_a_first_follow_up_lists_the_agents_own_tools() -> None:
-    prompt = _builder().build_prompt(_request(NARRATOR_TOOLS, cli_inputs=[FOLLOWUP]))
+    prompt = _builder().build_prompt(_request(NARRATOR_TOOLS, followup=FOLLOWUP))
     assert all(f"'{t}'" in prompt for t in NARRATOR_TOOLS), prompt[-400:]
     assert not _named(prompt, "respond"), "the narrator has no 'respond'"
 
@@ -247,13 +260,15 @@ def test_a_tool_registry_advertises_all_but_its_decoys() -> None:
     assert registry.list() == ["respond"] and registry.advertised() == []
 
 
+# Every follow-up shape (#1943 removed the text parser: the legacy ``[SEARCH RESULT`` and "unparseable" strings no
+# longer exist as follow-ups; a search engage and a tool name the old parser could not read take their places).
 _FOLLOWUPS = (
     FOLLOWUP,
-    FOLLOWUP.replace("type=process", "type=respond"),
-    FOLLOWUP.replace("type=process", "type=engage"),
-    FOLLOWUP.replace("tool=send_message", "tool=batched_exploration"),
-    "[SEARCH RESULT for 'cats']: cats are mammals",
-    "an unparseable follow-up",
+    replace(FOLLOWUP, followup_type="respond"),
+    replace(FOLLOWUP, followup_type="engage"),
+    replace(FOLLOWUP, tool="batched_exploration"),
+    replace(FOLLOWUP, tool="internet_search", followup_type="engage", result="cats are mammals", original_query="cats"),
+    replace(FOLLOWUP, tool="mcp.read_file", result="an opaque result"),
 )
 
 
@@ -348,13 +363,15 @@ def test_no_prompt_names_a_known_tool_outside_the_agents_roster(
         mode = ModeInfo(name=mode_name, goal=definition.goal, context_prompt=definition.context_prompt)
         executor = SimpleNamespace(registry=narrator_registry)
         descriptions = _describe_tools_for_prompt(roster, executor, overlay=narrator_registry.tool_descriptions())
-        cases = [(autonomy, "what is the score now?", stats, []) for autonomy in AutonomyLevel]
-        cases += [(AutonomyLevel.AUTONOMOUS, "", {}, [])]
-        cases += [(AutonomyLevel.AUTONOMOUS, "", {}, [f]) for f in _FOLLOWUPS]
-        for autonomy, trigger, extra, cli in cases:
+        cases: list[tuple[AutonomyLevel, str, dict, ActionFollowup | None]]
+        cases = [(autonomy, "what is the score now?", stats, None) for autonomy in AutonomyLevel]
+        cases += [(AutonomyLevel.AUTONOMOUS, "", {}, None)]
+        cases += [(AutonomyLevel.AUTONOMOUS, "", {}, f) for f in _FOLLOWUPS]
+        for autonomy, trigger, extra, followup in cases:
             data.clear()
             context = replace(StructuredContext(timestamp=1_700_000_000.0), **extra)
-            request = _request(roster, triggering_input=trigger, cli_inputs=cli, mode=mode, autonomy=autonomy)
+            request = _request(roster, triggering_input=trigger, followup=followup, mode=mode, autonomy=autonomy)
+            cli = list(request.context.cli_inputs)
             request = replace(
                 request,
                 context=context,
@@ -364,13 +381,13 @@ def test_no_prompt_names_a_known_tool_outside_the_agents_roster(
             )
             request.context.cli_inputs = list(cli)
             prompt = _builder().build_prompt(request)
-            # The follow-up's result and the tool it reports on are data too.
-            for text in [
-                *data,
-                *(f.split("]: ", 1)[-1] for f in _FOLLOWUPS),
-                "You just executed 'send_message'",
-                "Results from send_message:",
-            ]:
+            # The follow-up's result and the tool it reports on are data too (the view's own framed result: its
+            # frame nonce is per build).
+            view = request.followup
+            reported = (
+                [view.framed_result, f"You just executed '{view.tool}'", f"Results from {view.tool}:"] if view else []
+            )
+            for text in [*data, *reported]:
                 prompt = prompt.replace(text, "")
             if bad := _mentions(prompt, roster):
                 leaks[f"{mode_name} {sorted(roster)[:3]} {autonomy.name} rt={bool(trigger)} cli={cli[:1]}"] = bad
@@ -416,7 +433,7 @@ def test_the_statistics_section_names_only_the_agents_tools() -> None:
             template_overhead=100,
             builder_gate=None,
         )
-        PromptBuilder._add_memory_sections(b, ctx, tools=tools)
+        PromptBuilder._add_memory_sections(b, ctx, tools=tools, counter=b._counter)
         return next(s.content for s in b._sections if s.name == "statistical_patterns")
 
     narrator = section(NARRATOR_TOOLS)
@@ -480,21 +497,25 @@ def test_the_interactive_identity_names_only_the_agents_tools(monkeypatch: pytes
     from maxim.agents.prompt_builder import build_identity_section, names_tool_outside
 
     _sim_session(monkeypatch, interactive=True)
-    narrator = build_identity_section(
-        ModeInfo(name="live", goal="g", context_prompt=""), _request(NARRATOR_TOOLS), "d", "t"
-    )
+    narrator = build_identity_section(ModeInfo(name="live", goal="g", context_prompt=""), _request(NARRATOR_TOOLS))
     assert "INTERACTIVE MODE" in narrator and names_tool_outside(narrator, NARRATOR_TOOLS) == []
     full = build_identity_section(
-        ModeInfo(name="live", goal="g", context_prompt=""), _request({"request_interaction", "set_scene"}), "d", "t"
+        ModeInfo(name="live", goal="g", context_prompt=""), _request({"request_interaction", "set_scene"})
     )
     assert "Only use request_interaction when" in full and "Use set_scene to describe" in full
 
 
-def test_an_unparseable_follow_up_is_not_called_a_search_for_an_agent_without_one() -> None:
-    prompt = _builder()._build_followup_prompt("an unparseable follow-up", tools=NARRATOR_TOOLS)
+def test_a_follow_up_not_known_to_be_a_search_is_not_called_one() -> None:
+    """Re-pointed by #1943 (the "unparseable" text path is gone): a follow-up whose tool is not a search is never
+    described as one, and a respond / engage follow-up is not, to an agent without 'respond' (the process template)."""
+    opaque = followup_view(replace(FOLLOWUP, tool="mcp.read_file", result="an opaque result"))
+    prompt = _builder()._build_followup_prompt(opaque, tools=NARRATOR_TOOLS)
     assert "internet_search" not in prompt and "internet search" not in prompt
-    # Not known to be a search for any agent: it is "your last tool", and its result is private.
-    assert "internet search" not in _builder()._build_followup_prompt("an unparseable follow-up")
+    assert "internet search" not in _builder()._build_followup_prompt(opaque)
+    for kind in ("respond", "engage"):
+        view = followup_view(replace(FOLLOWUP, followup_type=kind))
+        prompt = _builder()._build_followup_prompt(view, tools=NARRATOR_TOOLS)
+        assert "internet_search" not in prompt and "internet search" not in prompt
 
 
 def test_a_budgeter_section_must_say_who_wrote_it() -> None:

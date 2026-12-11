@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 import platform
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from maxim.utils.paths import maxim_config_dir
@@ -35,7 +35,7 @@ def peer_config_path() -> Path:
 @dataclass(frozen=True)
 class PeerConfig:
     url: str
-    api_key: str
+    api_key: str = field(repr=False)  # a credential: never in a repr (logs, tracebacks)
     model: str | None = None
     is_cloud: bool = False
 
@@ -203,10 +203,20 @@ def register_leader_endpoint(base_url: str) -> None:
     )
 
 
-def truncate_key(key: str, *, keep: int = 6) -> str:
-    if len(key) <= keep * 2 + 1:
-        return key
-    return f"{key[:keep]}…{key[-keep:]}"
+_MIN_KEY_LEN_FOR_TAIL = 12
+
+
+def truncate_key(key: str, *, keep: int = 4) -> str:
+    """The key as an operator may see it: ``…`` and its last ``keep`` characters, enough to tell two keys apart.
+
+    Never its head, and never the whole key: it printed the first and last 6 characters, and a key of 13 characters or
+    fewer in full. A key needs at least ``max(12, 3 * keep)`` characters to show a tail, so the tail is at most a
+    third of it: at the default ``keep=4``, a key of 11 characters or fewer shows only ``…``, and a key of exactly 12
+    shows its last 4.
+    """
+    if len(key) < max(_MIN_KEY_LEN_FOR_TAIL, keep * 3):
+        return "…"
+    return f"…{key[-keep:]}"
 
 
 __all__ = [

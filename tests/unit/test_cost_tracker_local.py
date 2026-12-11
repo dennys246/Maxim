@@ -100,10 +100,10 @@ class TestHasCloudPlacement:
 
     def test_self_hosted_remote_is_still_not_cloud(self):
         # peer_owned=True is the production condition for a peer.yml-derived
-        # tunnel lane (the big-mac-mini topology): PEER origin, not CLOUD.
+        # tunnel lane (a tunnel-lane topology): PEER origin, not CLOUD.
         # (Without peer_owned, a public-host URL legitimately derives CLOUD.)
         mgr = self._manager(
-            {"large": self._lane(remote_url="https://maxim.big-mac-mini.org/v1", remote_model="qwen")},
+            {"large": self._lane(remote_url="https://maxim.example.org/v1", remote_model="qwen")},
             peer_owned=True,
         )
         assert mgr.get_lane_kind("large") == "self-hosted"
@@ -160,7 +160,7 @@ class TestHasCloudBillingSurface:
 
     def test_peer_tunnel_is_false(self):
         mgr = self._manager(
-            {"large": self._lane(remote_url="https://maxim.big-mac-mini.org/v1", remote_model="qwen")},
+            {"large": self._lane(remote_url="https://maxim.example.org/v1", remote_model="qwen")},
             peer_owned=True,
         )
         assert mgr.has_cloud_billing_surface() is False
@@ -344,3 +344,31 @@ class TestRecordMeteringDecision:
         src = inspect.getsource(router_mod.LLMRouter._invoke_backend)
         assert "pricing_required=treat_as_cloud" in src
         assert "pricing_required=self._provider_pricing_required(" not in src
+
+
+class TestSpendSurvivesARestart:
+    """A tracker on the same state file starts from the spend the last one persisted, per window, per provider.
+
+    Before every test got an empty default ledger (tests/conftest.py ``_fresh_cost_ledger_per_test``), this reload
+    path ran only when a test happened to inherit another test's spend; this pins it on purpose."""
+
+    def test_a_new_tracker_on_the_same_file_reads_the_persisted_spend(self, tmp_path):
+        config = CostTrackerConfig(state_path=str(tmp_path / "cost_state.json"))
+        pricing = {"m": ModelPricing(3.0, 15.0, 0.3)}
+        first = CostTracker(pricing=pricing, config=config)
+        cost = first.record(provider="anthropic", model="m", input_tokens=1_000_000, output_tokens=0)
+        assert cost == pytest.approx(3.0)  # the first record persists at once
+
+        second = CostTracker(pricing=pricing, config=config)
+        totals = second.get_totals()
+        assert totals["hourly"] == totals["daily"] == totals["monthly"] == totals["lifetime"] == pytest.approx(3.0)
+        assert second.to_dict()["lifetime"]["total_requests"] == 1
+        assert second.get_per_provider_totals("anthropic")["daily"] == pytest.approx(3.0)
+        assert second.to_dict()["spend_rates"] == first.to_dict()["spend_rates"]
+
+    def test_a_state_file_of_another_version_is_set_aside(self, tmp_path):
+        path = tmp_path / "cost_state.json"
+        path.write_text('{"version": 999, "daily": {"events": [[1.0, 50.0]]}}')
+        tracker = CostTracker(pricing={}, config=CostTrackerConfig(state_path=str(path)))
+        assert tracker.get_totals()["lifetime"] == 0.0
+        assert not path.exists() and list(tmp_path.glob("cost_state.json.corrupt.*"))

@@ -51,6 +51,10 @@ its whole roster whether or not those tools are registered, and not the run's ow
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import logging
 import threading
 import time
@@ -73,6 +77,7 @@ def _proposal(*, ready: bool = True, reasoning: str = "", tool: str | None = Non
     from maxim.agents.llm_types import LLMProposal
 
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id="p-7b",
         action={"tool_name": tool, "params": {}} if tool else {},
         reasoning=reasoning,
@@ -109,7 +114,13 @@ class _Worker:
         if n < len(self.answers) and self.answers[n] is not None:
             answer = self.answers[n]
             if getattr(answer, "original_request", None) is None:  # as the real worker stamps it (D13), same object
-                request = SimpleNamespace(triggering_input=kw.get("triggering_input", ""), context=ctx)
+                request = SimpleNamespace(
+                    triggering_input=kw.get("triggering_input", ""),
+                    triggering_input_source=kw.get("triggering_input_source", ""),
+                    triggering_input_origin=kw.get("triggering_input_origin", InputSource.UNKNOWN),  # #1943
+                    followup=kw.get("followup"),
+                    context=ctx,
+                )
                 object.__setattr__(answer, "original_request", request)
             self._owed.append(answer)
         if self.stop is not None:  # the run stops while the submit is in flight
@@ -407,7 +418,10 @@ def _run(
         build_decision_engine(),
         executor,
         llm_worker=obs.worker,
-        autonomy_controller=autonomy or AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=autonomy
+        or AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         max_steps=steps,
         target_hz=1e6,
         idle_sleep_s=0.0,
@@ -494,6 +508,7 @@ def test_only_the_new_input_rides_the_context(monkeypatch, tmp_path):
 
 def _followup_hook(obs: Any) -> None:
     from maxim.runtime.loop_types import ActionFollowup
+    from maxim.utils.input_source import InputSource
 
     obs.ctrl.pending_action_followup = ActionFollowup(
         mode="active",
@@ -502,6 +517,7 @@ def _followup_hook(obs: Any) -> None:
         result="the result",
         original_query="what was asked",
         followup_type="process",
+        query_origin=InputSource.OPERATOR,
     )
 
 
@@ -657,6 +673,31 @@ SAL_3 = 0.3 * (1 / 5) + 0.3 * (3 / 4) + 0.4  # one section, three memories: 0.68
 
 def _cycle1(obs: Any) -> list[tuple[str, Any]]:
     return [(text, kw.get("salience")) for text, kw in obs.delib_updates if kw.get("cycle") == 1]
+
+
+class _ClosedGate(_Gate):
+    """``thought_gate``: always rejects (refractory, low salience, ...)."""
+
+    def should_think(self, **kw: Any) -> Any:
+        return SimpleNamespace(passed=False, score=SimpleNamespace(combined=0.1), threshold_used=0.5, reason="closed")
+
+
+def test_a_gate_rejected_turn_is_not_offered_think_first(monkeypatch, tmp_path):
+    """#1054 (owner 2026-11-29): "think first" is offered per TURN, only when ``_deliberate`` could continue it. A
+    loop with a pipeline whose gate rejected this turn runs no cycle 2, so its prompt must not invite one: a not-ready
+    answer there had nothing to continue it and was dropped."""
+    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, pipeline=_Pipeline(), gate=_ClosedGate(), steps=1)
+    assert _kw(obs)["deliberation_available"] is False
+
+
+def test_a_mailbox_input_with_no_percept_text_is_not_offered_think_first(monkeypatch, tmp_path):
+    """``maxim.run``'s and the CLI's goal arrive through ``pending_cli_input``, which the gate never reads
+    (``percept_text`` reads the observation), so the gate never passes and no cycle 2 can run (#1844 review)."""
+    obs = _run(
+        monkeypatch, tmp_path, state_data={"pending_cli_input": "hi"}, pipeline=_Pipeline(), gate=_Gate(), steps=1
+    )
+    assert obs.worker.submits, "the mailbox input never reached the worker"
+    assert _kw(obs)["deliberation_available"] is False
 
 
 def test_ready_on_cycle_1_installs_the_answer_and_closes_the_deliberation(monkeypatch, tmp_path):
@@ -1096,13 +1137,22 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     assert {k: v for k, v in second_kw.items() if k not in shared and k != "context"} == {
         "autonomy_level": first_kw["autonomy_level"],
         "triggering_input": "",
+        # cycle 1's input, shown as cycle 2's request (never a fresh input): the current percept's words are private
+        "carried_request": first_kw["triggering_input"],
+        "carried_request_source": first_kw.get("triggering_input_source", ""),
+        "carried_request_origin": first_kw["triggering_input_origin"],  # who said it, carried with it (#1943)
+        "followup": None,  # cycle 1 answered no follow-up
         "pending_modification": None,
         "prefetch_context": "",
         "skip_exploration": False,
         "deliberation_available": True,
         "deferred_inputs": [],
         "inbound_feed": None,
+        "origin": InputSource.OPERATOR,  # cycle 1's answer's origin, carried: a continuation is the same turn (#1729)
     }
+    assert first_kw["origin"] is InputSource.OPERATOR  # the typed input's, stored with it (#1729)
+    assert first_kw["triggering_input_origin"] is InputSource.OPERATOR  # the shown request's own origin (#1943)
+    assert first_kw["triggering_input"], "cycle 1 answered no input: the carried request would pin nothing"
     assert second_kw["context"] is first_kw["context"]
     assert ("DELIBERATION", "multi-cycle deliberation yielded proposal: tool=probe_submit") in obs.adapter_logs
 
@@ -1236,8 +1286,10 @@ def test_a_hard_forbidden_tool_is_not_advertised(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     autonomy = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE2})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, extra_tools=(PROBE2,), autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [PROBE] and PROBE2 not in _kw(obs)["tool_descriptions"]
@@ -1248,7 +1300,10 @@ def test_no_advertised_tool_turns_tool_prompting_off(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE}))
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [] and _kw(obs)["use_tool_prompting"] is False

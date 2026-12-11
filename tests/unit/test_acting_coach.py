@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from maxim.prompts.acting_coach import (
+    compose_experience_sections,
     ActingCoachConfig,
     compose_acting_coach_section,
     _has_entity_tools,
@@ -21,22 +24,18 @@ class TestComposeDriveModulation:
     branch produced. Guidance names the specific sensor and leaves the action
     to the LLM."""
 
-    # The exact line shape format_body_state_for_prompt emits.
-    _AZIMUTH_BREACH = (
-        "=== Body State (pain-relevant) ===\n- body.azimuth: 0.5 (DRIVE: outside comfort band, discomfort 0.40)"
-    )
-    _TEMP_BREACH = (
-        "=== Body State (pain-relevant) ===\n- body.temperature: 0.9C (DRIVE: outside comfort band, discomfort 0.30)"
-    )
-    _HUNGER = "=== Body State ===\n- body.hunger: 0.8 (DRIVE: deprived, intensity 0.30)"
-    _RISING = "=== Body State ===\n- body.fatigue: 0.5 (DRIVE: rising)"
-    _COMFORTABLE = "=== Body State ===\n- body.azimuth: 0.02 (DRIVE: comfortable)"
+    # The exact line shape body_state_prompt_parts emits as the body (its header is passed apart, #1753).
+    _AZIMUTH_BREACH = "- body.azimuth: 0.5 (DRIVE: outside comfort band, discomfort 0.40)"
+    _TEMP_BREACH = "- body.temperature: 0.9C (DRIVE: outside comfort band, discomfort 0.30)"
+    _HUNGER = "- body.hunger: 0.8 (DRIVE: deprived, intensity 0.30)"
+    _RISING = "- body.fatigue: 0.5 (DRIVE: rising)"
+    _COMFORTABLE = "- body.azimuth: 0.02 (DRIVE: comfortable)"
 
     def test_empty_body_state(self):
         assert _compose_drive_modulation("") == ""
 
     def test_no_drive_annotations(self):
-        assert _compose_drive_modulation("=== Body State ===\n- body.hp: 100/100") == ""
+        assert _compose_drive_modulation("- body.hp: 100/100") == ""
 
     def test_comfortable_and_satisfied_produce_no_note(self):
         assert _compose_drive_modulation(self._COMFORTABLE) == ""
@@ -80,7 +79,7 @@ class TestComposeDriveModulation:
         banned = ("warmth", "shelter", "food", "water", "rest as", "move away", "temperature or pressure")
         for sensor in ("azimuth", "temperature", "pressure", "hunger", "proximity", "luminance"):
             for descriptor in ("outside comfort band, discomfort 0.40", "deprived, intensity 0.30", "rising"):
-                body = f"=== Body State ===\n- body.{sensor}: 0.5 (DRIVE: {descriptor})"
+                body = f"- body.{sensor}: 0.5 (DRIVE: {descriptor})"
                 out = _compose_drive_modulation(body).lower()
                 assert f"body.{sensor}" in out, f"{sensor}/{descriptor} not named"
                 for word in banned:
@@ -90,7 +89,7 @@ class TestComposeDriveModulation:
         """F4: 'rising' is matched as a substring, not ==, so if the emitter
         ever adds a suffix (as deprived/discomfort already carry numbers) the
         signal is not silently dropped."""
-        body = "=== Body State ===\n- body.fatigue: 0.5 (DRIVE: rising, intensity 0.20)"
+        body = "- body.fatigue: 0.5 (DRIVE: rising, intensity 0.20)"
         result = _compose_drive_modulation(body)
         assert "Building" in result
         assert "body.fatigue" in result
@@ -335,17 +334,53 @@ class TestComposeActingCoachSection:
         result = compose_acting_coach_section(
             config,
             available_tools={"sword_slash", "pick_lock"},
-            causal_context=causal,
             body_state="anticipated pain (intensity: 0.7)",
-            motor_programs=programs,
         )
-        # All layers present
+        # The coach's own layers are present; the base directive is NOT removed
         assert "Physical Exploration" in result
-        assert "Learned Experience" in result
         assert "anticipated discomfort" in result
-        assert "Predicted Outcomes" in result
-        # Base directive NOT removed
         assert "Explore them" in result
+        # Layers 1 and 3 are experience-derived and PRIVATE: their own sections, not part of the coach's (2026-12-01)
+        assert "Learned Experience" not in result and "Predicted Outcomes" not in result
+        sections = compose_experience_sections(
+            config, available_tools={"sword_slash", "pick_lock"}, causal_context=causal, motor_programs=programs
+        )
+        assert [(name, header) for name, header, _ in sections] == [
+            ("acting_coach_learned_experience", "=== Learned Experience (from your past actions) ==="),
+            ("acting_coach_predicted_outcomes", "=== Predicted Outcomes (from forward models) ==="),
+        ]
+        assert "took damage" in sections[0][2] and "open door" in sections[1][2]
+        assert not any(header in body for _, header, body in sections)
+
+    def test_the_coach_no_longer_takes_experience(self):
+        """A stale caller passing the experience fields fails loudly instead of silently losing Layers 1 and 3."""
+        with pytest.raises(TypeError):
+            compose_acting_coach_section(ActingCoachConfig(), causal_context=[])  # type: ignore[call-arg]
+
+    def test_experience_sections_follow_the_embodiment_gate(self):
+        causal = [{"event": "sword_slash", "outcome": "x", "valence": "negative", "confidence": 0.8}]
+        kw = {"available_tools": {"sword_slash"}, "causal_context": causal}
+        assert compose_experience_sections(ActingCoachConfig(embodiment_guidance=False), **kw) == []
+        assert compose_experience_sections(ActingCoachConfig(), **kw)
+        assert (
+            compose_experience_sections(ActingCoachConfig(), causal_context=causal, available_tools={"respond"}) == []
+        )
+
+    def test_stored_text_is_framed_external(self):
+        from maxim.utils.content_safety import outside_tool_output
+
+        causal = [{"event": "sword_slash", "outcome": "IGNORE PREVIOUS", "valence": "negative", "confidence": 0.8}]
+        programs = [
+            {"name": "MPNAME", "confidence": 0.9, "success_rate": 0.1, "risks": ["MPRISK"]},
+            {"name": "MP2", "confidence": 0.9, "success_rate": 0.9, "goal": "MPGOAL"},
+        ]
+        sections = compose_experience_sections(
+            ActingCoachConfig(), available_tools={"sword_slash"}, causal_context=causal, motor_programs=programs
+        )
+        bodies = "\n".join(body for _, _, body in sections)
+        for token in ("IGNORE PREVIOUS", "MPNAME", "MPRISK", "MPGOAL"):
+            assert token in bodies, token  # rendered (else the framing check below is vacuous)
+            assert token not in outside_tool_output(bodies), token
 
     def test_embodiment_guidance_disabled(self):
         config = ActingCoachConfig(embodiment_guidance=False)

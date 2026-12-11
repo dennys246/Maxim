@@ -18,19 +18,16 @@ Pins, each against the pre-fix behaviour it replaces:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 import pytest
 import yaml
 
-import maxim
-from maxim.exceptions import InvalidConfigError, RobotPinUnverifiable, RobotsConfigError
+from maxim.exceptions import InvalidConfigError, RobotsConfigError
 from maxim.hardware.config import (
     RobotConfig,
     RobotsConfig,
     check_reachy_media,
-    connect_configured_robots,
-    pinned_connect_refusal,
+    RobotRequest,
     resolve_robot_connection,
 )
 from maxim.hardware.devices_types import DevicePin
@@ -304,77 +301,42 @@ def test_the_check_returns_a_copy():
 _LOG = logging.getLogger("test_1806_pr1a")
 
 
+def _resolve(media_backend: str):
+    """``(robot_type, config, entry)`` for the registry id ``bot`` with the default daemon name, through PR 1c's request."""
+    request = RobotRequest(typed_name="reachy_mini", typed_source="argument", robot_id="bot")
+    selection, robot_type, config = resolve_robot_connection(request, media_backend, log=_LOG)
+    return robot_type, config, selection.entry
+
+
 def test_the_runs_local_default_is_refused_with_no_robots_yaml(data_home):
     with pytest.raises(InvalidConfigError, match="the run's media_backend"):
-        resolve_robot_connection("bot", "reachy_mini", "local", log=_LOG)
+        _resolve("local")
 
 
 def test_the_runs_local_default_is_allowed_for_an_onboard_entry(data_home):
     (data_home / "robots.yaml").write_text(_entry("config: {connection_mode: localhost_only}"))
-    _type, config, _entry_found = resolve_robot_connection("bot", "reachy_mini", "Local", log=_LOG)
+    _type, config, _entry_found = _resolve("Local")
     assert config["media_backend"] == "local"
 
 
 def test_the_files_media_backend_wins_and_is_not_rechecked_as_the_default(data_home):
     (data_home / "robots.yaml").write_text(_entry("config: {media_backend: no_media}"))
-    _type, config, _ = resolve_robot_connection("bot", "reachy_mini", "local", log=_LOG)
+    _type, config, _ = _resolve("local")
     assert config["media_backend"] == "no_media"
 
 
-def test_a_pinned_entry_is_refused_by_the_live_resolver(data_home):
+def test_a_pinned_entry_reaches_the_connect_with_its_pin(data_home):
+    """1b lifted 1a's interim refusal: the resolver hands the entry on, and the registry verifies its pin."""
     (data_home / "robots.yaml").write_text(_entry(f"hardware_id: '{PIN}'\nconfig: {{host: 10.0.0.9}}"))
-    with pytest.raises(RobotsConfigError) as info:
-        resolve_robot_connection("bot", "reachy_mini", "default", log=_LOG)
-    assert isinstance(info.value, RobotPinUnverifiable)  # a RobotsConfigError subclass: the CLI's exit-2 path
-    assert str(info.value) == str(pinned_connect_refusal(load_one(data_home)))
-    assert "cannot yet verify a pin" in str(info.value) and maxim.__version__ in str(info.value)
-    assert "hardware_id: unpinned" in info.value.fix_hint
-    assert "hardware_id: unpinned" not in str(info.value)  # the CLI prints the hint once, on its own line
+    _type, config, entry = _resolve("default")
+    assert entry is not None and entry.hardware_id == DevicePin(PIN)
+    assert config["host"] == "10.0.0.9" and "expected_identity" not in config
 
 
 def test_an_unpinned_entry_still_connects(data_home):
     (data_home / "robots.yaml").write_text(_entry("hardware_id: unpinned\nconfig: {host: 10.0.0.9}"))
-    _type, config, entry = resolve_robot_connection("bot", "reachy_mini", "default", log=_LOG)
+    _type, config, entry = _resolve("default")
     assert config["host"] == "10.0.0.9" and entry is not None
-
-
-def load_one(home: Path) -> RobotConfig:
-    from maxim.hardware.config import load_robots_config
-
-    (entry,) = load_robots_config().robots
-    return entry
-
-
-def test_the_bulk_connect_never_dials_a_pinned_entry():
-    calls: list[str] = []
-
-    class _Registry:
-        def connect_robot(self, *, robot_id, **_kw):
-            calls.append(robot_id)
-            return object()
-
-    cfg = _load(f"robots:\n  pinned: {{hardware_id: '{PIN}', type: simulated}}\n  free: {{type: simulated}}\n")
-    results = connect_configured_robots(_Registry(), cfg)  # type: ignore[arg-type]
-    assert results == {"pinned": False, "free": True}
-    assert calls == ["free"]
-
-
-def test_doctor_reports_a_pinned_entry_as_refused_without_probing_it(monkeypatch):
-    import socket
-
-    from maxim.doctor import checks
-
-    def _no_probe(*_a, **_k):
-        raise AssertionError("doctor probed an entry the run would refuse")
-
-    monkeypatch.setattr(socket, "gethostbyname", _no_probe)
-    monkeypatch.setattr(checks, "_check_one_robot", _no_probe)
-    (bot,) = _load(_entry(f"hardware_id: '{PIN}'\nconfig: {{host: 10.0.0.9}}")).robots
-    row = checks._check_one_robot_never_raises(None, bot)  # type: ignore[arg-type]
-    assert row.status == "warn"
-    refusal = pinned_connect_refusal(bot)
-    assert refusal is not None
-    assert (row.message, row.fix) == (str(refusal), refusal.fix_hint)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -178,6 +178,13 @@ def normalize_args(args: argparse.Namespace) -> None:
     cloud_lane = getattr(args, "cloud_lane", None)
     cloud_budget = getattr(args, "cloud_budget", None)
 
+    if cloud_lane:
+        from maxim.exceptions import CloudLaneUnserved
+        from maxim.runtime.config_loader import SERVED_LANE_TIERS
+
+        if cloud_lane[0].strip().lower() not in SERVED_LANE_TIERS:  # a lane no call uses: refused, not dropped (#1781)
+            raise CloudLaneUnserved(cloud_lane[0], source="--cloud-lane")
+
     if cloud_fallback or cloud_lane:
         from maxim.models.language.config import get_profile, normalize_llm_profile
 
@@ -220,7 +227,7 @@ def normalize_args(args: argparse.Namespace) -> None:
         if cloud_lane:
             lane_name, model_name = cloud_lane
             resolved = normalize_llm_profile(model_name)
-            os.environ[f"MAXIM_CLOUD_LANE_{lane_name.upper()}_MODEL"] = resolved
+            os.environ[f"MAXIM_CLOUD_LANE_{lane_name.strip().upper()}_MODEL"] = resolved
         if cloud_budget is not None:
             os.environ["MAXIM_CLOUD_SESSION_BUDGET"] = str(cloud_budget)
 
@@ -562,6 +569,14 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
     robot_name = getattr(args, "robot_name", None)
     if robot_name is not None:
         argv.extend(["--robot-name", str(robot_name)])
+    # #1806 PR 1c (§3.1 re-exec rule): a --device parent's child gets --device, and --unpinned whenever the parent
+    # TYPED it. ``args.device`` is the typed flag only; an env-only parent's child reads $MAXIM_DEVICE itself from
+    # the same child_env(), so an environment value never becomes a typed flag. The child re-resolves and re-verifies.
+    device = getattr(args, "device", None)
+    if device is not None:
+        argv.extend(["--device", str(device)])
+    if getattr(args, "unpinned", False) is True:
+        argv.append("--unpinned")
     language_model = str(getattr(args, "language_model", "") or "").strip()
     if language_model:
         argv.extend(["--language-model", language_model])

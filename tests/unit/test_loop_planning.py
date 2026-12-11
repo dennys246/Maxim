@@ -15,6 +15,9 @@ The loop-level behaviour is pinned through the real loop in ``test_approved_path
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+from maxim.utils.input_source import InputSource
+
 from types import SimpleNamespace
 from typing import Any
 
@@ -46,7 +49,9 @@ def _proposal(pid: str, tool: str | None = "probe", **kw: Any) -> Proposal:
 def test_can_execute_action_takes_its_non_level_refusal_from_approval_blocker(monkeypatch):
     """Structural: ``can_execute_action`` returns whatever ``approval_blocker`` says, so a non-level check that
     lived only in ``can_execute_action`` would not be seen at drain time. Deleting the call fails this."""
-    ctrl = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    ctrl = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+    )
     seen: list[Any] = []
 
     def _blocker(action: dict[str, Any], *, level: AutonomyLevel | None = None) -> str | None:
@@ -54,34 +59,46 @@ def test_can_execute_action_takes_its_non_level_refusal_from_approval_blocker(mo
         return "probe: blocked"
 
     monkeypatch.setattr(ctrl, "approval_blocker", _blocker)
-    assert ctrl.can_execute_action({"tool_name": "respond"}) == (False, "probe: blocked")
+    assert ctrl.can_execute_action({"tool_name": "respond"}, origin=InputSource.OPERATOR) == (False, "probe: blocked")
     assert seen == [AutonomyLevel.AUTONOMOUS]  # the level it read, passed through
 
 
 def test_a_halted_controller_blocks_until_resumed():
     """``emergency_halt`` (PLANNING + paused) is the in-tree pause: an approval does not run through it."""
-    ctrl = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+    ctrl = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+    )
     ctrl.emergency_halt("probe")
     assert ctrl.approval_blocker({"tool_name": "respond"}) == "Execution is paused"
-    assert ctrl.can_execute_action({"tool_name": "respond"}) == (False, "Execution is paused")
+    assert ctrl.can_execute_action({"tool_name": "respond"}, origin=InputSource.OPERATOR) == (
+        False,
+        "Execution is paused",
+    )
     ctrl.resume()
     assert ctrl.approval_blocker({"tool_name": "respond"}) is None
 
 
 def test_a_forbidden_tool_is_blocked_even_when_always_allowed():
     ctrl = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.PLANNING,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({"search_code"})),
+        voice_max_actions_per_minute=6,
     )
     assert "search_code" in AutonomyController.ALWAYS_ALLOWED_TOOLS
     assert ctrl.approval_blocker({"tool_name": "search_code"}) == "Tool 'search_code' is forbidden"
-    assert ctrl.can_execute_action({"tool_name": "search_code"}) == (False, "Tool 'search_code' is forbidden")
+    assert ctrl.can_execute_action({"tool_name": "search_code"}, origin=InputSource.OPERATOR) == (
+        False,
+        "Tool 'search_code' is forbidden",
+    )
 
 
 def test_approval_lifts_only_the_planning_level():
     """At PLANNING an unforbidden tool is refused for its LEVEL only: ``approval_blocker`` has nothing against it."""
-    ctrl = AutonomyController(initial_level=AutonomyLevel.PLANNING)
-    can, reason = ctrl.can_execute_action({"tool_name": "probe"})
+    ctrl = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.PLANNING, voice_max_actions_per_minute=6
+    )
+    can, reason = ctrl.can_execute_action({"tool_name": "probe"}, origin=InputSource.OPERATOR)
     assert (can, reason) == (False, "PLANNING mode requires human approval for all actions")
     assert ctrl.approval_blocker({"tool_name": "probe"}) is None
 
@@ -131,18 +148,31 @@ def _drain(ctrl: AutonomyController, eal: Any, booked: list[dict[str, Any]]) -> 
 
 def _fu(tool: str) -> ActionFollowup:
     return ActionFollowup(
-        tool=tool, result="r", original_query="q", followup_type="process", mode="active", timestamp=0
+        tool=tool,
+        result="r",
+        original_query="q",
+        followup_type="process",
+        mode="active",
+        timestamp=0,
+        query_origin=InputSource.OPERATOR,
     )
 
 
 def test_an_empty_queue_drains_nothing():
     calls: list[Any] = []
-    assert _drain(AutonomyController(), lambda **kw: calls.append(kw), []) is None
+    assert (
+        _drain(
+            AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6),
+            lambda **kw: calls.append(kw),
+            [],
+        )
+        is None
+    )
     assert calls == []
 
 
 def test_an_approved_entry_with_no_action_is_refused_typed_and_not_booked():
-    ctrl = AutonomyController()
+    ctrl = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     p = _proposal("x", tool=None)
     ctrl.proposal_queue.submit(p)
     ctrl.proposal_queue.approve("x")
@@ -157,7 +187,7 @@ def test_an_approved_entry_with_no_action_is_refused_typed_and_not_booked():
 
 def test_a_proposal_with_no_source_is_its_own_record():
     """Built outside the loop (no ``LLMProposal`` behind it): it executes, keyed to no situation."""
-    ctrl = AutonomyController()
+    ctrl = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     p = _proposal("x")
     ctrl.proposal_queue.submit(p)
     ctrl.proposal_queue.approve("x")
@@ -174,7 +204,7 @@ def test_a_proposal_with_no_source_is_its_own_record():
 
 
 def test_the_drain_returns_the_last_follow_up_and_keys_each_to_its_source():
-    ctrl = AutonomyController()
+    ctrl = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     sources = {pid: SimpleNamespace(name=f"src-{pid}") for pid in ("a", "b", "c")}
     for pid in ("a", "b", "c"):
         ctrl.proposal_queue.submit(_proposal(pid, tool=f"t_{pid}", source=sources[pid]))
@@ -235,7 +265,12 @@ def test_can_execute_takes_its_hard_denials_from_hard_deny(monkeypatch):
 
 
 def test_an_approved_action_is_blocked_by_hard_denials_but_not_by_needs_approval_checks():
-    ctrl = AutonomyController(initial_level=AutonomyLevel.PLANNING, supervision_policy=SupervisionPolicy(**_POLICY))
+    ctrl = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.PLANNING,
+        supervision_policy=SupervisionPolicy(**_POLICY),
+        voice_max_actions_per_minute=6,
+    )
     blocked = {a["tool_name"]: ctrl.approved_action_blocker(a) for a, _, _ in _MATRIX}
     assert blocked == {
         "probe": None,
@@ -255,14 +290,19 @@ def test_an_approved_action_is_blocked_by_hard_denials_but_not_by_needs_approval
 
 def test_can_execute_action_ignores_the_policy_outside_supervised():
     """The S7 fold does not move ``can_execute_action``: at AUTONOMOUS the policy's denials do not apply."""
-    ctrl = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS, supervision_policy=SupervisionPolicy(**_POLICY))
-    assert ctrl.can_execute_action({"tool_name": "banned"}) == (True, None)
+    ctrl = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        supervision_policy=SupervisionPolicy(**_POLICY),
+        voice_max_actions_per_minute=6,
+    )
+    assert ctrl.can_execute_action({"tool_name": "banned"}, origin=InputSource.OPERATOR) == (True, None)
 
 
 def test_a_raise_anywhere_in_an_entry_aborts_the_drain_and_keeps_the_original(monkeypatch):
     """Executor S1: the blocker itself raising (not only the execution) aborts the drain: the rest are rejected
     ``drain_aborted`` even when reporting them raises, and the ORIGINAL exception propagates."""
-    ctrl = AutonomyController()
+    ctrl = AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     entries = [_proposal(pid, tool=f"t_{pid}") for pid in ("a", "b", "c")]
     for p in entries:
         ctrl.proposal_queue.submit(p)

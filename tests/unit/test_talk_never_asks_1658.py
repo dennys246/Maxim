@@ -262,7 +262,7 @@ def test_only_the_large_lanes_preflight_declines_count_as_the_routers_model(monk
     declined: set[str] = set()
     large: set[str] = set()
     LB._ensure_lane_profiles_available(lanes, None, None, declined_out=declined, large_declined_out=large)
-    assert declined == {"big-1658", "small-1658"}
+    assert declined == {"big-1658"}  # the small lane serves no call, so it is never checked or declined (#1781)
     assert large == {"big-1658"}
 
 
@@ -549,7 +549,8 @@ _MAY_ASK = {
     ("src/maxim/simulation/orchestrator.py", "_build_shared_router"),
     ("src/maxim/simulation/orchestrator.py", "_build_aut_router"),
     ("src/maxim/simulation/research_orchestrator.py", "_build_research_llm"),
-    ("src/maxim/embodied_runtime/agentic_runtime.py", "AgenticRuntimeMixin._start_agentic_runtime"),
+    # the robot's worker build, moved out of _start_agentic_runtime (#1227 rule T)
+    ("src/maxim/embodied_runtime/agentic_runtime.py", "AgenticRuntimeMixin._build_agentic_llm_worker"),
     ("scripts/smoke_test_remote_lane.py", "<module>"),  # an operator's script, run from a terminal
 }
 

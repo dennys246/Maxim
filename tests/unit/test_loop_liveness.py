@@ -12,6 +12,7 @@ import threading
 import time
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 
 class _Worker:
@@ -123,7 +124,7 @@ def test_a_real_worker_reports_its_planning_turn_only_while_the_provider_works()
     from maxim.agents.llm_worker import LLMWorker
     from tests.unit.test_llm_worker_pool import FakeLLM, _submit_test_context
 
-    worker = LLMWorker(llm=FakeLLM(delay=0.3), stale_threshold_s=30.0)
+    worker = LLMWorker(llm=FakeLLM(delay=0.3), stale_threshold_s=30.0, role=CallRole.AUT)
     worker.start()
     try:
         assert worker.outstanding_attempt_s() is None

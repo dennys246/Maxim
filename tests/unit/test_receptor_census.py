@@ -81,12 +81,14 @@ CENSUS: dict[str, dict[str, tuple[str, str, frozenset[str]]]] = {
             "dormant",
             _T({"loop"}),
         ),
-        "maxim/runtime/agent_loop.py::_run_agentic_loop_body": (
+        # §1.5's context-pool percept, moved out of _run_agentic_loop_body with its origin (#1729)
+        "maxim/runtime/loop_perception.py::context_pool_percept": (
             "Observation text (CLI / voice / environment) as an ABSTRACT percept",
             "live",
             _T({"loop"}),
         ),
-        "maxim/runtime/agent_pool.py::AgentPool.run_turn": (
+        # the turn body, under the NPC's bound identity since #1227 (AgentPool.run_turn binds the scope)
+        "maxim/runtime/agent_pool.py::AgentPool._run_turn_in_scope": (
             "AgentPool turn text",
             "live",
             _T({"caller", "pool-worker"}),

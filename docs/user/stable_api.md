@@ -16,7 +16,7 @@ This page lists what is **stable** in pymaxim 1.0 and what is **experimental**. 
 | `maxim.configure(...)` | ✅ | Logging + display settings. Keyword-only. |
 | `maxim.run(...)` | ✅ | Blocking agentic-cycle entry point. `goal` seeds canonical ingress but does not auto-stop the loop; `goal=None` installs no stdin reader. One call may be active per process. `robot` wakes the selected controller for direct motion and requires `headless=False`; full capture/vision/DoA remain on the CLI runtime. Its path-taking file tools (`read_file`, `write_file`, `edit_file`, `glob`, `search_code`, the git tools) refuse any path outside the run's workspace, `<home>/.maxim_workspace` (`home_dir`, default `~/.maxim`): not the process working directory, not the home's own stores and config (#1342). `bash` and `execute_file` are confined only by their working directory (a shell command, or the file's code, can reach any absolute path), and `maxim.run`'s passive mode refuses both. |
 | `maxim.imagine(...) -> Session` | ✅ | Generative simulation. Returns persistent Session. |
-| `maxim.connect(robot_type, ...) -> RobotController` | ✅ | Robot registry connection. |
+| `maxim.connect(robot_type, ...) -> RobotController` | ✅ | Robot registry connection. **Unpinned**: robots.yaml and its `hardware_id:` pins are not read, so no identity check runs, and the log says so (#1806). |
 | `maxim.diagnose(...) -> DiagnosticReport` | ✅ | Local + peer diagnostics. |
 | `maxim.observe(subsystem, ...)` | ✅ | Cognitive subsystem inspection. |
 | `maxim.introspect(...)` | ✅ | Alias for `observe`. |
@@ -37,6 +37,7 @@ This page lists what is **stable** in pymaxim 1.0 and what is **experimental**. 
 | Symbol | Stable | Notes |
 |---|---|---|
 | `maxim.research(...) -> ResearchResult` | ⚠️ Experimental | Research orchestrator surface still evolving. Prompt templates, paper structure, and reviewer logic may change. |
+| `maxim.devices` (`entries`, `get`, `resolve`, `check`, `bare_run_entry`, `open_controller`, `add`, `rename`, `forget`, `repin`, `use`, `validate_name`, `RepinContext`) | ⚠️ Experimental | The device registry as a library (#1806). A namespace, not a verb. `resolve`, `use` and `open_controller` are strict: an unpinned entry needs `unpinned=True`. `open_controller` has daemon side effects (a live SDK session). `add`/`rename`/`forget`/`repin`/`use` write robots.yaml through its one writer (operator verbs); `repin` needs a `confirm=` callback, which receives the `RepinContext` the CLI prints. `maxim.connect(...)` and `maxim.run(robot=...)` stay unpinned paths. |
 | `maxim.on(event_name, callback) -> EventHandle` | ⚠️ Experimental | Event names + payload fields may grow. Subscription mechanism may evolve to support filters or async callbacks. |
 | `maxim.register_persona(...)` | ⛔ REMOVED in 1.1 | Raises `RuntimeError` (the promised 1.1 removal — the symbol survives one cycle so old code fails loudly with a pointer, not an `AttributeError`; dropped entirely in 1.2). The persona system was hard-deleted; use `--sim-mode` / `imagine(mode=...)` for the report label plus bio-emergent disposition mechanics. See [`docs/plans/archive/persona_cleanup_and_mode_transition.md`](../plans/archive/persona_cleanup_and_mode_transition.md). |
 

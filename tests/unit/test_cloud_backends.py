@@ -706,11 +706,18 @@ class TestPromptCacheConfigWiring:
         backend = _OpenAIBackend(cfg, provider_key="local")
         # This test guards config wiring, not DNS. Keep SSRF validation in the
         # call path while making its network-dependent resolver deterministic.
-        with patch(
-            "maxim.models.language.openai_backend._validate_base_url",
-            side_effect=lambda url, allow_local: url,
-        ) as validate:
-            assert backend._get_base_url() == "https://api.deepseek.com/v1"
+        assert backend._configured_base_url() == "https://api.deepseek.com/v1"
+        with patch("maxim.utils.net.validate_base_url", side_effect=lambda url, allow_local: url) as validate:
+            from maxim.models.language.cloud_dispatch import OPENAI_BASE_URL_ENV, OPENAI_DEFAULT_BASE_URL, sdk_endpoint
+
+            endpoint, _why = sdk_endpoint(
+                backend._configured_base_url(),
+                allow_local=False,
+                requires_base_url=False,
+                default=OPENAI_DEFAULT_BASE_URL,
+                env_name=OPENAI_BASE_URL_ENV,
+            )
+        assert endpoint == "https://api.deepseek.com/v1"
         validate.assert_called_once_with("https://api.deepseek.com/v1", False)
 
     def test_normalize_providers_surfaces_prompt_cache(self):
@@ -790,6 +797,21 @@ class TestPromptCacheConfigWiring:
         assert router._routing_policy.max_cost_per_hour == 0.0
         status, _ = router._budget_status(1000.0)
         assert status == "normal"
+
+    def test_spend_at_the_daily_cap_blocks(self, monkeypatch):
+        """The other end of the gate: spend at or over a cap is ``blocked`` (the router then offers no cloud
+        provider). Recorded on the router's own tracker, so the test does not lean on another test's spend."""
+        import dataclasses
+        from maxim.models.language.config import LLMConfig
+        from maxim.models.language.cost_tracker import ModelPricing
+        from maxim.models.language.router import LLMRouter
+
+        monkeypatch.setenv("MAXIM_LLM_MAX_COST_PER_DAY", "1")
+        router = LLMRouter(dataclasses.replace(LLMConfig(), enabled=True))
+        router._cost_tracker._pricing["m"] = ModelPricing(3.0, 15.0, 0.3)
+        router._cost_tracker.record(provider="anthropic", model="m", input_tokens=1_000_000, output_tokens=0)
+        status, totals = router._budget_status(0.0)
+        assert status == "blocked" and totals["daily"] >= 1.0
 
     def test_all_zero_caps_disable_cloud_dispatch(self, monkeypatch):
         """SAFETY GUARD: all-zero cost caps make _validate_cloud_config refuse

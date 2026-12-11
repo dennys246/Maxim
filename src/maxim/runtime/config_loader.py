@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 # Schema constants (FROZEN at 1.0)
 # ─────────────────────────────────────────────────────────────────────────────
 
-CONFIG_FORMAT_VERSION: str = "1.5"
+CONFIG_FORMAT_VERSION: str = "1.6"
 """The config.json format version. Bumped per CC1 on shape changes AND on changes
 to what a key means: minor for additive fields or meanings (an older build reading
 a future minor tolerates the keys it does not know, with a warning), major (2.0)
@@ -75,7 +75,8 @@ read by "value != default" until it is rewritten (see
 :func:`explicit_paths_of`); 1.3 (2026-10-14) adds ``proxy.allow_remote_update``
 (remote update stopped being on by default for leaders); 1.4 (2026-10-30) adds ``console.stop_budget_s`` (the
 console's bounded stop, #1438); 1.5 (2026-11-03) adds ``llm.offline`` (the atonia gate's offline latch, #1315
-item 10). Every field path is pinned per version in
+item 10); 1.6 (2026-12-06) adds the ``voice`` section, ``voice.max_actions_per_minute`` (the voice-turn gate's rate
+cap, #1729). Every field path is pinned per version in
 ``tests/fixtures/config_schema_by_version.json``, and how each version
 resolves in ``tests/fixtures/config_resolution_by_version.json``; a change
 of either without a bump fails ``tests/unit/test_config_format_version_856.py``."""
@@ -95,6 +96,24 @@ LANE_TIER_NAMES: tuple[str, ...] = ("large", "medium", "small")
 """The lane tiers, largest first. FROZEN (the removed ``infer``/``review``/``record`` names stay removed). Defined in
 this leaf module, which ``runtime/lane_models.py`` (the llm.json ``tiers`` validation) imports it from (#1601)."""
 _VALID_TIER_NAMES: frozenset[str] = frozenset(LANE_TIER_NAMES)
+PRIMARY_LANE_TIER: str = "large"
+"""The lane tier whose router ``runtime/lane_backends.py::build_primary_router`` returns (#1781)."""
+SERVED_LANE_TIERS: frozenset[str] = frozenset({PRIMARY_LANE_TIER})
+"""The lane tiers a consumer resolves, which today is the primary tier alone (#1781, owner decisions 2026-11-23 and
+2026-12-01). ``build_primary_router`` returns ``manager.get_backend(PRIMARY_LANE_TIER)``, and nothing in ``src/`` or
+``scripts/`` calls ``LaneBackendManager.get_backend_for_function``, ``WorkerPool.submit_function`` or
+``set_function_router``, so the medium and small lanes serve no model call. So the router build checks, downloads and
+probes only these tiers (``lane_backends._ensure_lane_profiles_available``, ``_validate_remote_urls``), ``--cloud-lane``
+and ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` are refused for any other tier (``exceptions.CloudLaneUnserved``), and
+``maxim doctor`` judges readiness by them. The medium and small config entries stay valid; giving those tiers a real
+consumer is a later design question, and wiring one means adding its tier here.
+
+The asymmetry, named on purpose: ``config.json`` ``lanes.medium|small`` with a ``placement`` (CLOUD, PEER
+or LOCAL) or a ``remote_url`` is still accepted (the entries stay valid) and never called, while ``--cloud-lane medium|small`` is
+refused. Such a placement takes no ``MAXIM_MAX_CLOUD_LANES`` slot (``lane_backends._apply_config_placements``), counts
+for no billing (``LaneBackendManager.has_cloud_billing_surface``, which checks the fallback router's model instead when
+the primary lane has none: ``lane_backends.fallback_router_profile``), and ``maxim doctor`` shows a WARN row for it
+("configured with no consumer", ``doctor/checks.py::_unserved_lane_rows``)."""
 
 # C-2 fold: canonical truthy/falsy sets. Match the existing
 # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION parser + the leader-UX PR's
@@ -496,12 +515,29 @@ class ToolsConfigSection:
 
 
 @dataclass(frozen=True)
+class VoiceConfigSection:
+    """The voice-turn gate's settings (#1729, config 1.6).
+
+    SHAPE-FROZEN at 1.0 (CC3) — path (b), like the other config sections: the shape is the schema
+    contract, a new field bumps ``CONFIG_FORMAT_VERSION``'s minor.
+
+    ``max_actions_per_minute`` — how many voice-origin actions (VOICE or UNKNOWN origin, follow-ups included) one
+    autonomy controller dispatches in any 60 s on a monotonic clock; the next is refused ("voice rate cap"). At
+    least 1: there is no "0 = unlimited", a voice turn is always capped. Resets on restart. Sits on top of
+    ``SafetyConstraints.max_actions_per_minute``.
+    """
+
+    max_actions_per_minute: int = 6
+
+
+@dataclass(frozen=True)
 class MaximConfig:
     """Top-level Maxim instance config.
 
     SHAPE-FROZEN at 1.0 (CC3) — path (b) per config_unification.md IM1
-    fold. Top-level shape is the schema contract; section additions
-    go inside section types, not at root. Adding ANY field or section, in
+    fold. Top-level shape is the schema contract; field additions go
+    inside section types, and a NEW root section is allowed with a minor
+    format bump (``voice`` in 1.6, #1729). Adding ANY field or section, in
     any section, bumps CONFIG_FORMAT_VERSION's minor -- an older build
     tolerates unknown keys only in a NEWER-minor file (#856; guarded by
     tests/unit/test_config_format_version_856.py). Removing or renaming one
@@ -534,6 +570,7 @@ class MaximConfig:
     console: ConsoleConfigSection = field(default_factory=ConsoleConfigSection)
     tools: ToolsConfigSection = field(default_factory=ToolsConfigSection)
     memory: MemoryConfigSection = field(default_factory=MemoryConfigSection)
+    voice: VoiceConfigSection = field(default_factory=VoiceConfigSection)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -593,6 +630,7 @@ _FIELD_TO_ENV: dict[str, str] = {
     "sim.drive_gate_enabled": "MAXIM_SIM_DRIVE_GATE_ENABLED",
     "tools.allow": "MAXIM_TOOLS_ALLOW",
     "tools.deny": "MAXIM_TOOLS_DENY",
+    "voice.max_actions_per_minute": "MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE",
 }
 
 _CONFIG_ONLY_FIELDS: frozenset[str] = frozenset({"llm.offline"})
@@ -767,13 +805,16 @@ def _validate_api_key_ref(value: str, field_path: str) -> str:
     if value.startswith("keyring:"):
         if value.count(":") < 2:
             raise ConfigurationError(
-                f"config: {field_path}: keyring URI must be 'keyring:<service>:<account>', got {value!r}"
+                # Never echo the value: a key pasted after `keyring:` is key material.
+                f"config: {field_path}: keyring URI must be 'keyring:<service>:<account>' (the value is not shown)"
             )
         return value
     raise ConfigurationError(
         f"config: {field_path}: must be a file path (starting with '/' or '~') "
         f"or a keyring URI ('keyring:<service>:<account>'). "
-        f"Inline plaintext API keys are NOT supported — got {value!r}. "
+        # Never echo the value: it is key material, and this message reaches doctor's rows, which ``GET /api/diagnose``
+        # hands to every caller, and any log of the error.
+        f"Inline plaintext API keys are NOT supported — got an inline value (not shown). "
         f"Fix: write the key to a mode-0600 file (e.g., ~/.config/maxim/api_key) "
         f"and reference it by path."
     )
@@ -853,7 +894,7 @@ def _coerce_for_field(raw: str, field_path: str) -> Any:
         return coerce_agent_id(raw, field_path)
     if field_path == "llm.n_ctx":
         return _coerce_int(raw, field_path, min_val=256)
-    if field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles"}:
+    if field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles", "voice.max_actions_per_minute"}:
         return _coerce_int(raw, field_path, min_val=1)
     if field_path in {"cloud.max_lanes", "proxy.max_concurrent", "proxy.rate_limit_rpm"}:
         return _coerce_int(raw, field_path, min_val=0)
@@ -1068,6 +1109,16 @@ def resolve_memory_strategy(config: MaximConfig | None = None) -> str:
     return str(value)
 
 
+def resolve_voice_max_actions_per_minute(config: MaximConfig | None = None) -> int:
+    """The voice-turn gate's rate cap, ``voice.max_actions_per_minute``, through the normal chain (#1729).
+
+    ``agents/`` may not import ``runtime/`` (LAYER_RULES), so the value is passed INTO each ``AutonomyController``
+    (``voice_max_actions_per_minute=``) by the builder that constructs it, as :func:`resolve_memory_strategy`'s value
+    is passed into the stores."""
+    value, _source = resolve_setting("voice.max_actions_per_minute", config=config)
+    return int(value)
+
+
 def resolve_hippocampus_memory_kwargs(config: MaximConfig | None = None) -> dict[str, Any]:
     """Every ``memory.*`` setting a ``HippocampusConfig`` takes, as ONE splat (2c-3).
 
@@ -1092,6 +1143,114 @@ def resolve_hippocampus_memory_kwargs(config: MaximConfig | None = None) -> dict
     return kwargs
 
 
+# A resolved value that IS a credential must never be rendered verbatim — not in a log line (the robot's journal is
+# persistent and its daemon serves it on the LAN), not in a doctor row (``GET /api/diagnose`` hands those to every
+# caller). The one rule for both; ``doctor/checks.py`` imports it. Same marker as
+# ``runtime/decision_log.py::_capture_env_snapshot``.
+SECRET_REDACTED = "<redacted>"
+# "key" also covers `*_api_key`; no settable field today ends in one of the newer three, so they only protect the next.
+_SECRET_FIELD_SUFFIXES: tuple[str, ...] = (
+    "api_key",
+    "api_key_ref",
+    "key",
+    "token",
+    "secret",
+    "password",
+    "credential",
+)
+
+
+def is_secret_field(field_path: str) -> bool:
+    """True when the LAST segment of a dotted field path names a credential.
+
+    A predicate, not a list, so a future ``x.y.token`` or ``x.secret`` field inherits redaction without anyone
+    remembering to list it.
+    """
+    leaf = field_path.rsplit(".", 1)[-1]
+    return any(leaf == suffix or leaf.endswith("_" + suffix) for suffix in _SECRET_FIELD_SUFFIXES)
+
+
+def is_secret_reference(value: object) -> bool:
+    """True when a secret-field value is a REFERENCE — a file path or a ``keyring:<service>:<account>`` URI — rather
+    than the credential itself.
+
+    Narrower than :func:`_validate_api_key_ref` on purpose: that decides what may be STORED (any ``/``/``~`` path,
+    any two-colon keyring URI); this decides what may be PRINTED, so a path counts only when its file exists and a
+    keyring URI only when it is exactly ``keyring:<service>:<account>`` with each part a short name and neither
+    key-shaped (#1912). References are safe to print; anything else in a secret field is inline key material (the loader deliberately lets
+    ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` hold one — see :func:`_coerce_for_field`, and ``peer/config.py`` exports
+    ``peer.yml``'s key into it).
+    """
+    if not isinstance(value, str):
+        return False
+    if value.startswith(("/", "~")):
+        # Only a file that EXISTS is a printable path (#1912 A): a key pasted where a path belongs also starts with
+        # `/` or `~`, and a missing "file" is exactly what it then looks like. os.path never raises here.
+        return os.path.isfile(os.path.expanduser(value))
+    if value.startswith("keyring:"):
+        # `keyring:<service>:<account>` (#1912 B): a key pasted into either slot still has two colons. Split on EVERY
+        # colon, unlike resolve_api_key_ref's split(":", 2): a third colon fails closed here.
+        # An allow-list, like the path half: exactly two parts, each a conservative name (#1912 executor review: a
+        # deny-list alone printed keys with a space, a `~` or extra colons in them)
+        parts = value.split(":")
+        return (
+            len(parts) == 3
+            and all(_KEYRING_PART.fullmatch(p) for p in parts[1:])
+            and not any(_looks_key_shaped(p) for p in parts[1:])
+        )
+    return False
+
+
+_KEYRING_PART = re.compile(r"[A-Za-z0-9._@-]{1,64}")
+
+
+# A run of 16+ token characters. A URI has exactly two parts, so any key of 32+ characters (every provider key)
+# leaves a key-shaped part even when split across the two by a colon. Fail-closed by design: a long keyring service
+# or account name (a UUID, a long hostname) is redacted too, which costs only its display. The residual: a key
+# shorter than 16 characters per part inside a well-formed URI still prints.
+_KEY_SHAPED_SEGMENT = re.compile(r"[A-Za-z0-9_\-+/=.]{16,}")
+
+
+def _looks_key_shaped(segment: str) -> bool:
+    return _KEY_SHAPED_SEGMENT.fullmatch(segment) is not None
+
+
+# Env values a component DERIVED from config.json and wrote back: ``lane_backends`` projects
+# ``lanes.<tier>.remote_api_key_ref``'s resolved key into ``MAXIM_LANE_<TIER>_REMOTE_API_KEY`` for its backends.
+# :func:`resolve_setting` skips such a value while it is still the one written: it is config.json's own setting, so
+# it must not read as ``source=env``, shadow the ref it came from, or be reported as a legacy inline key. The mark is
+# PROCESS-LOCAL: a child process inherits the env value but not the mark, so there it reads as an inline env key
+# (still redacted). ``lane_backends._project_env(derived=True)`` is the one writer today. An operator who exports the
+# SAME value while the mark is live is read as the derived copy (same key, reported as the ref): benign.
+_derived_env: dict[str, str] = {}
+_derived_env_lock = threading.Lock()
+
+
+def mark_env_derived(name: str, value: str) -> None:
+    """Record that ``name`` now holds ``value`` because it was derived from config.json (not an operator export)."""
+    with _derived_env_lock:
+        _derived_env[name] = value
+
+
+def forget_derived_env(name: str) -> None:
+    """Drop ``name``'s derived mark: its writer undid the write."""
+    with _derived_env_lock:
+        _derived_env.pop(name, None)
+
+
+def _env_is_derived(name: str) -> bool:
+    with _derived_env_lock:
+        return name in _derived_env and os.environ.get(name) == _derived_env[name]
+
+
+def printable_setting(field_path: str, value: object) -> object:
+    """``value`` as it may be printed: unchanged unless ``field_path`` is a secret field holding inline key material,
+    which becomes :data:`SECRET_REDACTED`. Unset and empty values, and references, print as themselves."""
+    if not is_secret_field(field_path) or value is None or value == "" or is_secret_reference(value):
+        return value
+    return SECRET_REDACTED
+
+
 def resolve_setting(
     field_path: str,
     cli_value: Any | None = None,
@@ -1112,6 +1271,9 @@ def resolve_setting(
       (CR3 fold).
     - **Divergence** (env set AND config sets different value): WARNING
       log naming both values (CR3 fold).
+
+    Both name a value through :func:`printable_setting`, so inline key material in a secret field logs as
+    ``<redacted>`` (the raw key reached the robot's journal on every ``/api/diagnose``).
     - **Deprecation** (env set for an absorbed var): INFO log
       suggesting migration, fired exactly once per env var per startup
       via the module-level :data:`_warned_envs` set (I-4 fold).
@@ -1148,7 +1310,12 @@ def resolve_setting(
     env_name = _FIELD_TO_ENV.get(field_path)  # None: a config-only field has no env layer
     config_value = _read_from_config(config, field_path)
 
-    if env_name is not None and _env_is_set(env_name) and not _env_is_blank_list(env_name, field_path):
+    if (
+        env_name is not None
+        and _env_is_set(env_name)
+        and not _env_is_blank_list(env_name, field_path)
+        and not _env_is_derived(env_name)
+    ):
         env_raw = os.environ[env_name]
         env_value = _coerce_for_field(env_raw, field_path)
 
@@ -1159,14 +1326,14 @@ def resolve_setting(
                     "config: %s has source=env AND config.json sets the same "
                     "value (%r). config.json is ignored until env var is unset.",
                     field_path,
-                    env_value,
+                    printable_setting(field_path, env_value),
                 )
             else:
                 logger.warning(
                     "config override: %s=%r (env) shadows %r (config.json)",
                     field_path,
-                    env_value,
-                    config_value,
+                    printable_setting(field_path, env_value),
+                    printable_setting(field_path, config_value),
                 )
 
         # I-4 fold: once-per-startup deprecation INFO.
@@ -1224,7 +1391,7 @@ def resolve_api_key_ref(ref: str | None) -> str | None:
         return None
     if ref.startswith("/") or ref.startswith("~"):
         try:
-            expanded = Path(ref).expanduser()
+            expanded = Path(os.path.expanduser(ref))  # never raises: Path.expanduser does for an unknown ~user
             if not expanded.is_file():
                 return None
             return expanded.read_text(encoding="utf-8").strip() or None
@@ -1641,7 +1808,10 @@ def _range_check_int(value: int, field_path: str) -> int:
         raise ConfigurationError(f"config.json: {field_path}={value} below minimum 1")
     if field_path == "console.max_input_chars" and value < 1:
         raise ConfigurationError(f"config.json: {field_path}={value} below minimum 1")
-    if field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles"} and value < 1:
+    if (
+        field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles", "voice.max_actions_per_minute"}
+        and value < 1
+    ):
         raise ConfigurationError(f"config.json: {field_path}={value} below minimum 1")
     return value
 
@@ -1806,6 +1976,7 @@ def _parse_config_dict(data: dict[str, Any]) -> MaximConfig:
     )
     tools = _parse_typed_section(data.get("tools"), "tools", ToolsConfigSection, tolerate_unknown=is_future_minor)
     memory = _parse_typed_section(data.get("memory"), "memory", MemoryConfigSection, tolerate_unknown=is_future_minor)
+    voice = _parse_typed_section(data.get("voice"), "voice", VoiceConfigSection, tolerate_unknown=is_future_minor)
 
     return MaximConfig(
         _format_version=version,
@@ -1820,6 +1991,7 @@ def _parse_config_dict(data: dict[str, Any]) -> MaximConfig:
         console=console,
         tools=tools,
         memory=memory,
+        voice=voice,
     )
 
 
@@ -1832,7 +2004,9 @@ _loaded_config: MaximConfig | None = None
 # Bumped by every invalidate_config_cache(): a consumer that derived state from config.json (the lane env
 # projection, lane_backends._apply_lane_config_to_env) re-derives it when the generation it used has moved (#1411).
 _config_generation: int = 0
-_loaded_config_lock = threading.Lock()
+# Re-entrant: get_config's first load can run the peer.yml migration, whose write_config calls
+# invalidate_config_cache on this same thread; a plain Lock hung that process forever.
+_loaded_config_lock = threading.RLock()
 _loaded_config_path: Path | None = None
 
 # IM5 fold: track whether the peer.yml → config.json migration has been

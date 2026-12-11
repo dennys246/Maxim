@@ -251,6 +251,169 @@ class ReconnectionFailedError(MaximConnectionError):
     pass
 
 
+class DeviceConnectRefused(MaximConnectionError):
+    """A connect to a robots.yaml entry that pins ``hardware_id:`` was refused or failed (#1806 PR 1b), or the run's
+    robot selection was refused before any connect (:class:`DeviceSelectionRefused`, PR 1c).
+
+    A pinned connect never falls back to headless mode: ``ReachyMiniController.connect`` and the registry raise one
+    of the subclasses below instead of returning ``False``, and the robot run renders the message and ``fix_hint``
+    and exits 2 (``cli._run_error_exit``, plan D13'). Each subclass names one cause, so a caller (the §4.5 reconnect)
+    can tell "retry later" from "a different robot answers here".
+    """
+
+    fix_hint = "Run `maxim doctor` to see which check failed."
+
+
+class DeviceUnreachable(DeviceConnectRefused):
+    """The pinned robot could not be reached or connected: resolution, TCP, the daemon status, its version or state,
+    or an SDK failure during the connect. Retryable: the §4.5 reconnect keeps its retry and backoff for this one,
+    and only this one."""
+
+    fix_hint = (
+        "Check that the robot is on and reachable, then run `maxim doctor`. A pinned entry never falls back to "
+        "headless mode."
+    )
+
+
+class DeviceConfigRefused(DeviceConnectRefused):
+    """A local setting refuses the connect, whatever the robot does: a proxy the SDK would route the robot connection
+    through (or an SDK client that cannot be asked), a dial address that is not
+    the robot's (loopback, link-local, multicast), LOCAL media on an entry not proven to run on the robot, a
+    ``tunnel: true`` entry without ``host:`` or whose local port is taken, a missing or mismatched local SDK. Raised
+    by a pinned connect, and by any controller's ``reconnect`` whose SDK vanished mid-run. Not retryable: the §4.5
+    reconnect ends the run on it, as on an identity failure (reviews A2, D2A3)."""
+
+    fix_hint = (
+        "Fix the setting the message names (robots.yaml, the proxy environment or the SDK), then run `maxim doctor`."
+    )
+
+
+class DeviceMediaUnavailable(DeviceConnectRefused):
+    """A reconnect of a pinned robot would come back WITHOUT a camera or microphone stream its previous connection
+    had. Two cases, never retried, and the run stops at its next safe point rather than continue blind or deaf:
+
+    - D16 (#1806 PR 1b-ii): the media target can no longer be shown to be the pinned robot (its ``wlan_ip`` changed
+      or stopped answering with the pin, a proxy appeared, a carried media release could not be undone). Raised
+      before ``ReachyMini(``, so the daemon's media is not released by it.
+    - D19 (#1806 PR 1c): the reconnect connected with media, but the SDK came back without a stream the run had.
+      Raised after the session's identity check and before the motion latch clears; the connect's cleanup
+      (``_fail_connect``) re-acquires any media this connect released.
+    """
+
+    fix_hint = (
+        "The robot's camera or microphone could not be verified on reconnect. Check that the robot's wlan_ip is "
+        "reachable from this machine (and not through a proxy) and that its media is not held by another client, "
+        "then start the run again."
+    )
+
+
+class DeviceSelectionRefused(DeviceConnectRefused):
+    """The robot a run asked for is refused (#1806 PR 1c, approach note §3.1). The subclasses name the cause, each
+    with its own ``fix_hint``: :class:`DeviceSelectionConflict`, :class:`DeviceNotFound`, :class:`DeviceUnpinned`,
+    :class:`DeviceAddressless`; this class itself is raised for a strict selection whose connect then failed
+    (D13′: no headless fallback). The robot run renders the message and ``fix_hint`` and exits 2, as for every refused
+    pinned connect. A ``DeviceConnectRefused`` (a ``MaximConnectionError``) rather than the plan's
+    ``ConfigurationError``, so the run's existing exit-2 routing covers it (review A1)."""
+
+    fix_hint = (
+        "Check that the robot is on and reachable (`maxim doctor`); a robot chosen by --device/$MAXIM_DEVICE, or in "
+        "a robots.yaml that pins robots, never runs headless."
+    )
+
+
+class DeviceSelectionConflict(DeviceSelectionRefused):
+    """``--device`` was given together with a typed ``--robot``/``--robot-name`` (§3.1: the whole definition of a
+    conflict, whatever the values)."""
+
+    fix_hint = "Keep one: --device <entry name> (a robots.yaml entry) or --robot-name <daemon name>, not both."
+
+
+class DeviceNotFound(DeviceSelectionRefused):
+    """An explicit device name (``--device``, ``$MAXIM_DEVICE``, a ``maxim.devices`` verb or ``maxim device``) names no
+    robots.yaml entry (it matches exactly, with no fallback to the primary), or a typed ``--device`` is empty."""
+
+    fix_hint = "Use an entry name exactly as robots.yaml spells it (`maxim device list` lists them)."
+
+
+class DeviceUnpinned(DeviceSelectionRefused):
+    """The selection lands on a robot without an identity pin where that needs the typed ``--unpinned`` grant: an
+    unpinned entry named by ``--device``/``$MAXIM_DEVICE`` (any registry), or, in a registry that pins any robot, a
+    legacy resolution that does not land on a pinned entry."""
+
+    fix_hint = (
+        "Add --unpinned to run this robot without an identity check, or pin its entry (`maxim device repin <name> "
+        "<robot-ip>`; a tunnel entry's hardware_id is set by hand), or name a pinned entry with --device <name>."
+    )
+
+
+class DeviceNameClaimed(DeviceSelectionRefused):
+    """An explicit device name is also a mesh node's name (``~/.config/maxim/mesh.yml``): one namespace, so the name
+    is refused rather than meaning a robot here and a machine there (#1806 §1). The read-time twin of
+    :class:`DeviceNameRefused` (raised by ``select_robot``: ``--device``, ``$MAXIM_DEVICE``, ``maxim.devices.resolve``,
+    ``use`` and ``open_controller``); reading the entry (``get``, ``list``, ``check``, ``forget``) is not refused."""
+
+    fix_hint = "Rename the robots.yaml entry (`maxim device rename <old> <new>`) or the mesh node, so the names differ."
+
+
+class DeviceAddressless(DeviceSelectionRefused):
+    """A Reachy entry has nowhere to be looked for: an unpinned entry chosen by a non-legacy surface with no
+    ``host:``, ``hostname:`` or ``config.robot_name`` (it would be dialled at a guessed ``<name>.local`` that could be
+    another robot; ``--unpinned`` does not lift it), or an entry ``maxim device repin`` would pin that has no
+    ``host:``/``hostname:``, the only places a pinned robot is looked for (PR 2-ii)."""
+
+    fix_hint = (
+        "Give the entry an address: `maxim device repin <name> <robot-ip>` reads its hardware_id there and saves both, "
+        "or add host: <robot-ip> to it in robots.yaml (an unpinned entry may use hostname: or config.robot_name)."
+    )
+
+
+class DeviceIdentityError(DeviceConnectRefused):
+    """The daemon that answered is not provably the pinned robot. Never retried: on a mid-run reconnect the
+    controller latches its stop (``stop_motion``) and the run ends (§4.5)."""
+
+    fix_hint = (
+        "Check your network or DHCP first: another robot (or a simulator) may now answer at this address. Only if "
+        "this robot's audio board was replaced is the pin itself stale: then `maxim device repin <name>` saves the "
+        "new one after showing it."
+    )
+
+
+class DeviceIdentityMismatch(DeviceIdentityError):
+    """The daemon's ``/api/daemon/status`` reports a different ``hardware_id`` than the entry pins, or reports a
+    simulation (``simulation_enabled``/``mockup_sim_enabled`` not ``false``). Raised before ``ReachyMini(``: nothing
+    on that daemon was touched."""
+
+
+class DeviceIdentityUnreported(DeviceIdentityError):
+    """The daemon reports no ``hardware_id`` at all (off Linux, an older daemon, or the SDK session's status left it
+    out). A null identity never matches a pin."""
+
+    fix_hint = (
+        "The daemon does not report a hardware_id (it is null off Linux and on older daemons), so a pin cannot be "
+        "checked: update the robot's daemon, or set 'hardware_id: unpinned' for this entry."
+    )
+
+
+class DeviceIdentityDivergence(DeviceIdentityError):
+    """REST (``/api/daemon/status``) and the SDK session reached DIFFERENT daemons: REST reported the pin, the
+    session did not. Raised after ``ReachyMini(``; the session's daemon received the SDK's connect-time commands
+    (``SetAutomaticBodyYaw(False)``, and for ``no_media`` a media release), which the ERROR log names. Its media
+    ownership is never touched (plan §4.3 step 4)."""
+
+    fix_hint = (
+        "Two daemons answer for this address (an IP conflict, a proxy, or a listener on the tunnel port). Find the "
+        "other one before reconnecting; the log names it and how to restore its camera."
+    )
+
+
+class DeviceIdentityUnverified(DeviceIdentityError):
+    """The registry connected a pinned entry, but the controller did not verify the pin (its constructor takes no
+    ``expected_identity``, or its ``verified_identity()`` is not the pin, e.g. a plugin ``connect()`` override that
+    skips the check), or an already-connected controller was never verified for this pin (plan §4.1)."""
+
+    fix_hint = "This controller cannot verify a pin: set 'hardware_id: unpinned' for this entry to connect it."
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Tool Execution Errors
 # ─────────────────────────────────────────────────────────────────────────────
@@ -545,6 +708,14 @@ class ConfigurationError(MaximError):
     pass
 
 
+class BuiltinControllerTypeTaken(ConfigurationError):
+    """A non-built-in class was registered under a built-in controller type name (D18, #1806).
+
+    Built-in types (``reachy_mini``, ``simulated``) always win, so a plugin or embedder can never replace the Reachy
+    controller and its motion-safety clamps. Register the class under its own ``robot_type``.
+    """
+
+
 class ConfigDirUnreadable(ConfigurationError):
     """The operator config directory (``~/.config/maxim``) cannot be read, so no command can know its config.
 
@@ -563,6 +734,7 @@ class UserProfilesInvalid(ConfigurationError):
     """
 
     fix_hint = "Fix the file, or move it aside, then run `maxim doctor` to check it."
+    event = "user_profiles_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
 class RobotsConfigError(ConfigurationError):
@@ -572,23 +744,43 @@ class RobotsConfigError(ConfigurationError):
     Raised by ``hardware/config.py``: a YAML parse error or a duplicate key, a top level or entry that is not a
     mapping, ``config: null``, a data home that cannot be resolved, or a relative ``MAXIM_DATA_HOME`` (PR 0); an
     unknown root or entry key, a mistyped value, more than one primary, a malformed or newer ``_format_version``, or
-    a LOCAL media backend on a networked Reachy entry (PR 1a). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
+    a LOCAL media backend on a networked Reachy entry (PR 1a). Its subclasses are the write verbs' refusals, which leave
+    the file unchanged: :class:`DeviceNameRefused` (PR 2-i), :class:`DevicePinTaken` and :class:`DeviceRepinDeclined`
+    (PR 2-ii). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
     fails instead of running headless or connecting with defaults. ``maxim doctor`` reports it as a warning.
     """
 
     fix_hint = "Fix robots.yaml (or move it aside), then run `maxim doctor` to check it."
 
 
-class RobotPinUnverifiable(RobotsConfigError):
-    """A robots.yaml entry pins ``hardware_id:``, and this build cannot yet verify a pin on connect (#1806 PR 1a).
+class DeviceNameRefused(RobotsConfigError):
+    """A name ``maxim device rename``/``add`` would write is not a valid device name (``[a-z0-9][a-z0-9_-]{0,62}``,
+    lowercase), is already an entry (compared casefolded; the loader itself accepts names differing only in case, a
+    hand-written legacy shape), or is a mesh node's name (#1806 §1, PR 2-i). Nothing is written. The write-time twin
+    of :class:`DeviceNameClaimed`."""
 
-    Interim, fail-closed: PR 1a parses the pin and PR 1b verifies it, so until then a pinned entry is refused rather
-    than connected unverified. The file itself is valid, which is why ``fix_hint`` differs from the parent's. A
-    subclass of :class:`RobotsConfigError`, so the CLI's exit-2 path and doctor's row handle it unchanged. PR 1b
-    deletes this class.
-    """
+    fix_hint = "Pick a lowercase name of letters, digits, '-' and '_' (at most 63) that no entry or mesh node uses."
 
-    fix_hint = "Set 'hardware_id: unpinned' (or remove the line) to connect without the check, or upgrade Maxim."
+
+class DevicePinTaken(RobotsConfigError):
+    """``maxim device add``/``repin`` read a ``hardware_id`` that another robots.yaml entry already pins (#1806 PR
+    2-ii, §4.2, adversarial delta-2 N1). One robot is one entry, so nothing is written."""
+
+    fix_hint = (
+        "Check your network or DHCP first: the address may now reach the robot the other entry names. If it is that "
+        "robot, use that entry (`maxim device list`), or remove it (`maxim device forget <other>`) first."
+    )
+
+
+class DeviceRepinDeclined(RobotsConfigError):
+    """``maxim device repin`` was not confirmed: the operator (or the ``confirm=`` callback) declined, or the CLI had
+    no terminal to ask at and no ``--yes`` (#1806 PR 2-ii, §3b). Nothing is written. An id other than
+    ``expected_new=`` is a :class:`DeviceIdentityMismatch` instead."""
+
+    fix_hint = (
+        "Run it again and confirm after checking the identity it shows (at a terminal, or with --yes; in Python, a "
+        "confirm= callback that returns True)."
+    )
 
 
 class CampaignUnloadable(MaximError, ValueError):
@@ -678,6 +870,36 @@ class LLMRoutingConfigInvalid(InvalidConfigError):
     """
 
     fix_hint = "Fix llm.json (or move it aside), then run `maxim doctor` to check it."
+    event = "llm_routing_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
+class CloudLaneUnserved(InvalidConfigError):
+    """``--cloud-lane <tier> <model>`` (or ``MAXIM_CLOUD_LANE_<TIER>_MODEL``) names a tier no model call uses (#1781).
+
+    Only the tiers in ``runtime/config_loader.py::SERVED_LANE_TIERS`` (the large tier today) have a consumer, so a cloud
+    model put on another tier would be accepted and never called. Raised by ``cli_utils.normalize_args`` for the flag
+    (the CLI exits 2) and by ``runtime/lane_backends.py::_apply_cloud_cli_overrides`` for the env alias. In
+    :data:`CONFIG_REFUSALS`, so no broad handler turns it into a run without the LLM.
+    """
+
+    fix_hint = (
+        "Use `--cloud-lane large <model>` (or `--llm <cloud-model>`), or `--cloud-fallback <model>` for a cloud "
+        "fallback; the medium and small lanes serve no model call yet (#1781)."
+    )
+    event = "cloud_lane_unserved"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+    def __init__(self, tier: str, *, source: str) -> None:
+        # ``tier`` is operator text: shown repr-quoted in the message, never in fix_hint (which stays static).
+        super().__init__(
+            f"{source} names the {tier!r} lane, which no model call uses: only the large lane serves model calls, "
+            "so a cloud model there would never be called"
+        )
+        self.tier = tier
+        self.source = source
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Keyword-only source: rebuilt from state, so pickle and copy round-trip (the CliOptionsRefused pattern).
+        return (_rebuild_with_state, (type(self), self.args, dict(self.__dict__)))
 
 
 class InvalidAgentIdError(InvalidConfigError, ValueError):
@@ -817,8 +1039,35 @@ class AgentLoopError(MaximRuntimeError):
     pass
 
 
-CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid)
-"""A model config that cannot be applied as written (#1601). It is not an outage, so it never degrades to "run
+class AdventureStillEnding(MaximRuntimeError):
+    """A persistent agent's previous adventure still owes its AUT-live walk (#1866 PR 3, Q3 (a)): its AUT loop has not
+    exited yet, so the steps that act on its live state (the tool-lease restore, the DN pain-bridge backstop,
+    imagination's tag/decay) wait for that exit (``sim_teardown.RunWriters``). Raised by the adoption, ``talk()`` and
+    ``rest()``; the console maps it to 409. The gate opens when the loop exits. ``failed_step`` names the lease restore
+    when it failed or was missed, which keeps it shut: a new handle (a new registry) is the way out, and
+    ``MaximHandle.stop()`` returns False meanwhile.
+
+    Expected, not a refusal the operator must act on: in :data:`EXPECTED_RUN_STOPS`, never in :data:`RUN_REFUSALS`."""
+
+    def __init__(self, agent_id: str, *, failed_step: str | None = None) -> None:
+        self.agent_id = agent_id
+        self.failed_step = failed_step
+        if failed_step is not None:
+            message = (
+                f"agent {agent_id!r}: its previous adventure's {failed_step} step failed, so its registry may still be "
+                "in campaign shape; build a new handle to recover"
+            )
+        else:
+            message = (
+                f"agent {agent_id!r}: its previous adventure is still ending (its AUT loop has not exited); "
+                "try again when it has"
+            )
+        super().__init__(message)
+
+
+CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid, CloudLaneUnserved)
+"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781). Each class carries a
+static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
 RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REFUSALS)
@@ -826,6 +1075,14 @@ RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REF
 (:data:`SECURITY_REFUSALS`) and every model config that cannot be applied as written (:data:`CONFIG_REFUSALS`). A
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
 review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
+
+EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending, AdventureStillEnding)
+"""Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
+act), :class:`StopStillPending` (a process stop is in progress) and :class:`AdventureStillEnding`. Two consumers: ``cli._run_menu_sim``'s campaign
+branch, which re-raises it instead of printing "Failed to load campaign", and ``simulation/sim_abort.py``'s setup-refusal
+set (``setup_refusals()``: this plus the two model-build refusals), which the setup-abort ledger summarises at WARNING
+and ``orchestrator._build_run_llms`` releases on (#1839 PR B). ``RUN_REFUSALS`` itself is unchanged. :class:`AdventureStillEnding` (an adopted agent's
+deferred AUT-live walk still pending, #1866 PR 3) is the third member."""
 
 
 __all__ = [
@@ -850,6 +1107,24 @@ __all__ = [
     "ConnectionTimeoutError",
     "ConnectionLostError",
     "ReconnectionFailedError",
+    "DeviceConnectRefused",
+    "DeviceUnreachable",
+    "DeviceConfigRefused",
+    "DeviceMediaUnavailable",
+    "DeviceSelectionRefused",
+    "DeviceSelectionConflict",
+    "DeviceNotFound",
+    "DeviceUnpinned",
+    "DeviceAddressless",
+    "DeviceNameClaimed",
+    "DeviceNameRefused",
+    "DevicePinTaken",
+    "DeviceRepinDeclined",
+    "DeviceIdentityError",
+    "DeviceIdentityMismatch",
+    "DeviceIdentityUnreported",
+    "DeviceIdentityDivergence",
+    "DeviceIdentityUnverified",
     # Tools
     "ToolExecutionError",
     "ToolNotFoundError",
@@ -880,18 +1155,21 @@ __all__ = [
     "ConstraintViolation",
     "NoValidPlanError",
     # Configuration
+    "BuiltinControllerTypeTaken",
     "ConfigurationError",
     "ConfigDirUnreadable",
     "UserProfilesInvalid",
     "RobotsConfigError",
-    "RobotPinUnverifiable",
     "CliOptionsRefused",
     "ComponentNotFoundError",
     "MissingConfigError",
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
+    "CloudLaneUnserved",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
+    "EXPECTED_RUN_STOPS",
+    "AdventureStillEnding",
     "InvalidAgentIdError",
     "AgentConfigContradiction",
     # Hardware

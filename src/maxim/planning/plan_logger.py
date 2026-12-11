@@ -4,7 +4,8 @@ Subscribes to plan bus events and logs each transition as a timestamped
 single-line entry. Uses an async write queue (background thread) to avoid
 blocking PlanManager's RLock during synchronous bus dispatch.
 
-Rolls at 500 lines, archiving old entries.
+Rolls at 500 lines, archiving old entries. :meth:`PlanLogger.stop` unsubscribes, flushes what is queued and ends the
+writer thread (#1263); a run that builds a ``MaximAgent`` per run stops it at the run's end.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import queue
 import threading
 import time
 
+from maxim.planning.plan_events import join_writer, subscribe_plan_events, unsubscribe_plan_events
 from maxim.agents.bus import (
     AgentBus,
     PhaseCompleted,
@@ -38,7 +40,10 @@ class PlanLogger:
     def __init__(self, workspace_path: str, bus: AgentBus) -> None:
         self._workspace_path = workspace_path
         self._bus = bus
-        self._queue: queue.Queue[str] = queue.Queue()
+        # None is the stop sentinel (stop()); nothing is queued after it, see _enqueue.
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
 
         # Track phase counts per plan for summary lines
         self._plan_phases: dict[str, int] = {}
@@ -48,12 +53,24 @@ class PlanLogger:
         self._writer_thread.start()
 
         # Subscribe to plan events
-        self._bus.subscribe(PlanCreated, self._on_plan_created)
-        self._bus.subscribe(PhaseStarted, self._on_phase_started)
-        self._bus.subscribe(PhaseCompleted, self._on_phase_completed)
-        self._bus.subscribe(PlanCompleted, self._on_plan_completed)
-        self._bus.subscribe(PlanReplanRequested, self._on_replan)
-        self._bus.subscribe(PlanRestored, self._on_plan_restored)
+        subscribe_plan_events(self, self._bus)
+
+    def stop(self, *, timeout: float | None = 5.0) -> bool:
+        """Unsubscribe from the bus, write what is queued, and end the writer thread (#1263). Idempotent.
+
+        The handlers go first, so a bus that outlives this logger stops calling it; the sentinel is queued under the
+        lock :meth:`_enqueue` takes, so no entry lands behind it. Joins for up to ``timeout`` seconds (None: no
+        bound). Returns whether the writer has ended; one that has not is logged."""
+        unsubscribe_plan_events(self, self._bus)
+        with self._stop_lock:
+            if not self._stopped:
+                self._stopped = True
+                self._queue.put(None)
+        return join_writer(
+            self._writer_thread,
+            timeout,
+            "plan-logger writer did not end within %ss; its queued history may be unwritten",
+        )
 
     @property
     def _history_path(self) -> str:
@@ -115,20 +132,32 @@ class PlanLogger:
     def _enqueue(self, timestamp: float, message: str) -> None:
         t = time.localtime(timestamp)
         line = f"[{t.tm_year}-{t.tm_mon:02d}-{t.tm_mday:02d} {t.tm_hour:02d}:{t.tm_min:02d}] {message}\n"
-        self._queue.put(line)
+        with self._stop_lock:
+            if self._stopped:
+                # A handler the bus called before stop() unsubscribed it, finishing after: the writer is ending.
+                logger.debug("plan-logger stopped; history entry not written: %s", message)
+                return
+            self._queue.put(line)
 
     def _writer_loop(self) -> None:
         """Background thread: drains queue and appends to history file."""
-        while True:
+        stopping = False
+        while not stopping:
             # Block until at least one entry
             line = self._queue.get()
-            # Drain any additional queued entries
-            lines = [line]
-            while not self._queue.empty():
+            # Drain any additional queued entries; the sentinel (None) ends the loop after this write
+            lines: list[str] = []
+            while True:
+                if line is None:
+                    stopping = True
+                else:
+                    lines.append(line)
                 try:
-                    lines.append(self._queue.get_nowait())
+                    line = self._queue.get_nowait()
                 except queue.Empty:
                     break
+            if not lines:
+                continue
 
             try:
                 plans_dir = os.path.join(self._workspace_path, "plans")

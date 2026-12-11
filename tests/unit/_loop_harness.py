@@ -81,6 +81,8 @@ _PREIMPORT: tuple[str, ...] = (
     "maxim.embodiment.component_registry",
     "maxim.tools.registry",
     # lazily imported during a run (measured 2026-10-05)
+    "maxim.models.language.mesh_trace",  # #1227: the normalized identity generates a request id (2026-11-29)
+    "maxim.utils.http",  # #1227: a component's bound identity reads the request context (2026-11-30, CI fear_water)
     "maxim.agents.percept_factory",
     "maxim.agents.permissions",
     "maxim.decisions.temporal_credit",
@@ -385,10 +387,10 @@ def minecraft_loop_kwargs(
             aut,
             types.SimpleNamespace(memory_hub=aut.bio.memory_hub),  # run_loop_stack's hub check reads only this
             None,
+            types.SimpleNamespace(data={}),  # run_loop_stack records its absent components here (#1858 R4)
             None,
             None,
-            None,
-            autonomy_controller=MH._harness_autonomy_controller()
+            autonomy_controller=MH._harness_autonomy_controller(aut.executor.registry)
             if autonomy_controller is None
             else autonomy_controller,
             max_steps=max_steps,
@@ -406,6 +408,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     assert_this_checkout()
     preimport_loop_graph()
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.decisions import nac as nac_mod
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import loop_setup as LS
@@ -546,7 +549,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
         aut.executor.execute = _execute
         workspace = home / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        agent = MaximAgent(shared_router=None)
+        agent = MaximAgent(shared_router=None, role=CallRole.AUT)
         agent.wire_memory_hub(hub)
         state = RuntimeState()
         state.data["mode"] = "active"
@@ -559,7 +562,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
             state,
             build_memory(),
             build_decision_engine(),
-            autonomy_controller=_harness_autonomy_controller(),
+            autonomy_controller=_harness_autonomy_controller(aut.executor.registry),
             max_steps=spec["max_steps"],
             stop_event=threading.Event(),
             target_hz=4.0,

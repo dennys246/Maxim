@@ -37,6 +37,44 @@ class _Unset(Enum):
 
 _UNSET = _Unset.UNSET
 
+# The header=None data sections allowed to open with a line that reads as a section boundary (#1753): builder-written
+# headers over the agent's own roster and learned annotations of it (the tool rosters, the hallucinated-tools hint,
+# the cluster-bias and grayscale annotations, whose lines are tool names and bands), the acting coach (several builder
+# headers), the foundational text (the packaged Constitution preamble, quoted verbatim, never a workspace file), and
+# prefetch (a builder banner over file contents and summaries that are framed, and file names, topics and patterns
+# each flattened to one line, ``runtime/prefetch.py::_one_line``). None carries outside text that can span a line
+# outside a frame. Every other data section that names its own header passes it as ``header=``, so its body is neutralized
+# and cannot forge a section line; ``PromptBudgeter.add`` refuses one that does not.
+SELF_HEADED_SECTIONS: frozenset[str] = frozenset(
+    {
+        "tools",
+        "tools_background",
+        "failed_tools",
+        "cluster_bias_annotations",
+        "grayscale_tools",
+        "acting_coach",
+        "foundational",
+        "prefetch_context",
+    }
+)
+
+
+def _normalized_data(name: str, content: str, *, headed: bool) -> str:
+    """A data section's ``content`` with every line break any reader honours turned into ``\n`` (#1753): the segment
+    delimiter (``\x1e``) included, so pairing and every whole-prompt reader see the same lines (it can only remove
+    frame markers). A header-less section whose first line reads as a section boundary is refused (``ValueError``)
+    unless it is one of ``SELF_HEADED_SECTIONS``: a data section that names its own header passes it as ``header=``."""
+    from maxim.utils.content_safety import is_prompt_boundary_line, normalize_line_breaks
+
+    content = normalize_line_breaks(content)
+    if not headed and name not in SELF_HEADED_SECTIONS:
+        first = next((line for line in content.split("\n") if line.strip()), "")
+        if is_prompt_boundary_line(first):
+            raise ValueError(
+                f"prompt section {name!r} opens with its own header {first.strip()!r}: pass it as header= (#1753)"
+            )
+    return content
+
 
 class SectionPriority(IntEnum):
     """Priority tiers for prompt sections. Lower = higher priority."""
@@ -146,8 +184,10 @@ class PromptBudgeter:
         body, and every rewrite (frame cleanup, truncation) acts on the body, which is neutralized
         (``content_safety.neutralize_section_body``) so it holds neither a section boundary nor a blank line. The
         header line is therefore always the section's first line. Every private section (the ones
-        ``utils/cloud_redaction.py::_SECTION_RULES`` redact) is added this way. Every data section also loses any
-        ``\x1e`` (the prompt segment delimiter, ``prompt_builder.PROMPT_SEGMENT_DELIMITER``) to a line break.
+        ``utils/cloud_redaction.py::_SECTION_RULES`` redact) is added this way. Every data section also has every
+        line break turned into ``\n`` (``content_safety.normalize_line_breaks``, #1753), so it never carries ``\x1e``
+        (the prompt segment delimiter, ``prompt_builder.PROMPT_SEGMENT_DELIMITER``) or a break one reader honours and
+        another does not.
         """
         if phase_scoped and not cacheable:
             raise ValueError(f"prompt section {name!r}: phase_scoped=True requires cacheable=True")
@@ -164,7 +204,7 @@ class PromptBudgeter:
                 raise ValueError(f"prompt section {name!r}: a header-separate section is source='data'")
             check_section_header(header)
         if source == "data" and content:
-            content = content.replace("\x1e", "\n")  # never the segment delimiter, cacheable or not
+            content = _normalized_data(name, content, headed=header is not None)
         if source == "builder" and self._builder_gate is not None and content:
             content = self._builder_gate(content)
         if content and "TOOL_OUTPUT" in content:
@@ -244,15 +284,48 @@ class PromptBudgeter:
     def _truncated(self, section: PromptSection, remaining: int) -> PromptSection:
         """``section`` with its body cut to fit ``remaining`` tokens, header included. A truncator may cut a frame,
         front or back (Session R, rule 2); a header-separate body stays neutralized whatever the truncator returns,
-        and its header is never offered to the truncator, so it cannot be cut."""
+        and its header is never offered to the truncator, so it cannot be cut. A body cut to nothing (or to a stub that
+        is only whitespace once its partial frames go) stays empty, so ``_fit`` drops the section: neutralizing an
+        empty body yields a mark, and the header would render over it. The truncator is offered the body's share of
+        ``remaining``, but the rendered section is counted whole (header, join and neutralization marks), and a
+        truncator with a floor (a last line, a last turn, a minimum line count) returns more than its budget. When the
+        cut overruns, it is retried once at a budget smaller by the overrun, then the largest budget whose cut fits is
+        bisected for: a section is dropped only when no cut fits, never at one budget between two that keep it, in at
+        most ``floor(log2(remaining)) + 3`` truncator calls (a walk down by the overrun could take one per token). This
+        assumes a truncator's output does not shrink as its budget grows (the budgets whose cut fits run 0..k), which
+        every truncator in prompt_builder.py meets; a truncator that counts internally adds its own counts per call."""
         assert section.truncate_fn is not None
         header_tokens = 0 if section.header is None else self._counter.count_tokens(section.header + "\n")
-        body = section.truncate_fn(section.content, max(0, remaining - header_tokens))
+        budget = max(0, remaining - header_tokens)
+        cut = self._cut(section, budget)
+        if cut.token_count <= remaining or not cut.content or budget == 0:
+            return cut
+        budget = max(0, budget - (cut.token_count - remaining))
+        cut = self._cut(section, budget)
+        if cut.token_count <= remaining or not cut.content or budget == 0:
+            return cut
+        lo, hi, best = 0, budget - 1, cut  # ``budget`` overruns: the largest budget below it whose cut fits
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            tried = self._cut(section, mid)
+            if tried.token_count <= remaining:
+                best, lo = tried, mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def _cut(self, section: PromptSection, budget: int) -> PromptSection:
+        """``section`` with its body cut by its truncator to ``budget`` tokens, partial frames dropped and a
+        header-separate body neutralized (``_truncated``)."""
+        assert section.truncate_fn is not None
+        body = section.truncate_fn(section.content, budget)
         if "TOOL_OUTPUT" in body:
             from maxim.utils.content_safety import drop_unbalanced_frames
 
             body = drop_unbalanced_frames(body)[0]
-        if section.header is not None:
+        if not body.strip():
+            body = ""
+        elif section.header is not None:
             from maxim.utils.content_safety import neutralize_section_body
 
             body = neutralize_section_body(body)
@@ -487,7 +560,7 @@ def _truncate_manifest(content: str, max_tokens: int, counter: Any) -> str:
     rest = (head.rstrip("\n") + tail).strip("\n")
     from maxim.utils.content_safety import TOOL_OUTPUT_RULE, frame_spans
 
-    if not frame_spans(rest)[0]:  # the frame rule the budgeter stated above the listing has no frame left under it
+    if not frame_spans(rest).spans:  # the frame rule the budgeter stated above the listing has no frame left under it
         rest = "\n".join(line for line in rest.split("\n") if line != TOOL_OUTPUT_RULE)
     return _truncate_unframed_manifest(rest, max_tokens, counter)
 

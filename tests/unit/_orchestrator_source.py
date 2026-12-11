@@ -50,7 +50,7 @@ end updates them consciously:
     (two multi-line pins that carry the function body's indentation; §2-§3).
   - ``test_stdin_reader_stops_1541.py::test_the_run_hands_its_reader_to_the_tail_and_ends_before_the_post_sim_prompt``
     (the ``SimTail(..., stdin_thread=stdin_thread)`` keyword, and ``end_run(`` before
-    ``_show_report_and_post_sim_prompt(``; §13). The join itself is ``sim_teardown.py::_wait_for_run``'s first wait,
+    ``_show_report_and_post_sim_prompt(``; §13). The join itself is ``sim_teardown.py::_wait_for_run``'s first step (``join_stdin_reader``, #1839 PR A),
     driven by its neighbour. A slice that moves the post-sim prompt keeps that order in its new home and re-points
     the pin there.
 
@@ -91,6 +91,11 @@ PARTS: tuple[tuple[str, str], ...] = (
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_warm_aut_router"),
+    # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
+    ("orchestrator.py", "_run_sim_aut"),
+    # #1858 PR A (rule T): the sim AUT's DefaultNetwork build; #1866 PR 3 (rule T) moved its UNSUBSCRIBE_DN_PAIN_BRIDGE
+    # arm in with it, so it is a builder the run hands its ledger to (setup_abort=setup_abort)
+    ("orchestrator.py", "_build_aut_default_network"),
     # the §11 slice (2026-10-30): the stall detector, from a nested closure to stall_detector.py::StallDetector (its
     # methods, by BARE name: ``_function`` requires exactly one def of that name in the file, so a second ``run`` or
     # ``__init__`` there fails loudly, never silently picks one) and the nudge-example builder nested beside it
@@ -122,9 +127,41 @@ PARTS: tuple[tuple[str, str], ...] = (
     # The stop behaviour on the tail slice (#1438 PR 1c): split out of the moved phases, plus the stop branch.
     ("sim_teardown.py", "_signal_shutdown"),
     ("sim_teardown.py", "_wait_for_run"),
+    # #1839 PR A (2026-11-29): the teardown's steps, one function per resource over TEARDOWN_STEPS, which
+    # _wait_for_run and release_run_resources now walk (their text moved verbatim into these)
+    ("sim_teardown.py", "join_stdin_reader"),
+    ("sim_teardown.py", "join_aut_thread"),
+    ("sim_teardown.py", "join_dm_thread"),
+    ("sim_teardown.py", "stop_llm_worker"),
+    ("sim_teardown.py", "shut_down_orch_instance"),
+    ("sim_teardown.py", "stop_plan_threads"),
+    ("sim_teardown.py", "restore_adopted_lease"),
+    ("sim_teardown.py", "unsubscribe_dn_pain_bridge"),
+    ("sim_teardown.py", "cleanup_sandbox"),
+    ("sim_teardown.py", "end_imagination_session"),
+    ("sim_teardown.py", "stop_sim_logging"),
+    ("sim_teardown.py", "tear_down_sub_simulation"),
+    ("sim_teardown.py", "reset_llm_cancellation"),
+    ("sim_teardown.py", "walk_steps"),
     ("sim_teardown.py", "emit_requested_report"),
     ("sim_teardown.py", "_end_stopped_run"),
     ("sim_teardown.py", "print_run_report"),
+    # #1866 PR 1a (2026-11-30): join to exit. The unattended ceiling's scope, the wait steps' bound provider (its join
+    # slice catches the run-local KeyboardInterrupt, which sets the operator stop through _stop_by_operator), the
+    # writers' liveness the release reads, and end_run's split: the late-stop branch and the stop re-read.
+    ("sim_teardown.py", "unattended_run"),
+    ("sim_teardown.py", "unattended_ceiling"),
+    ("sim_teardown.py", "attended_run"),  # delta round 1: the handle's run is attended whatever it inherited
+    ("sim_teardown.py", "_join_once"),
+    ("sim_teardown.py", "_writers_alive"),
+    ("sim_teardown.py", "_checked_run_wait"),
+    # #1866 PR 1a round 1 (rule T): pre-campaign turn delivery, moved verbatim to pay for the post-sim prompt's guard,
+    # which moved with it into _prompt_unless_stopped (no prompt after a stop or an unattended-ceiling hit)
+    ("orchestrator.py", "_run_pre_campaign"),
+    ("orchestrator.py", "_prompt_unless_stopped"),
+    ("sim_teardown.py", "_end_run"),
+    ("sim_teardown.py", "_reread_stop"),
+    ("sim_teardown.py", "_end_late_stopped_run"),
     # #1259 (2026-10-30, rule T): the narrator's simulation-tool registrations, the finish tool's stop_event with them
     ("orchestrator.py", "_register_narrator_sim_tools"),
     # #1541 in #1259 (2026-10-30, rule T): the line reader's loop, from the nested _stdin_reader_line to
@@ -137,14 +174,27 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("stdin_lines.py", "_blocking_line"),
     ("stdin_lines.py", "read_operator_lines"),
     ("stdin_lines.py", "stop_reader"),
-    # #1185 (2026-11-21, rule T): the /status counts, the AUT percept source, and the narrator's liveness abort
-    ("orchestrator.py", "_display_status_counts"),
+    # #1185 (2026-11-21, rule T): the AUT percept source, and the narrator's liveness abort (its /status counts moved
+    # with the stdin phase, #1839 PR B: a MOVED_MODULE_HELPERS entry)
     ("orchestrator.py", "_aut_percept_source_for"),
     ("orchestrator.py", "_record_liveness_abort"),
     # #863 step 2 (#1838, rule T): the SEM discovery trace and the unwrapped SEM_TRACE emit (P1 and P2b; both move
     # with build_aut / wire_aut_late to sim_aut_build.py, docs/plans/orchestrator_simrun_approach.md §5)
     ("orchestrator.py", "_trace_sem_tools"),
     ("orchestrator.py", "_sem_trace"),
+    # #1227 (rule T): the scene manifest pre-trigger and the generative campaign, moved verbatim, each under the main
+    # thread's own agent_id="sim_orchestrator" scope (maxim-e6's option 1a)
+    ("orchestrator.py", "_scene_manifest_pre_trigger"),
+    ("orchestrator.py", "_generative_campaign"),
+    # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
+    # operator command parser and the line reader stay nested in it)
+    ("operator_input.py", "start_operator_input"),
+    # #1839 PR B (2026-11-30): the setup-abort ledger's stop stage, factored out of _signal_shutdown (which calls it),
+    # and the three abort-only release steps (new code: the ledger walks them, end_run never does)
+    ("sim_teardown.py", "signal_run_stop"),
+    ("sim_teardown.py", "stop_spinner"),
+    ("sim_teardown.py", "shut_down_aut_instance"),
+    ("sim_teardown.py", "release_start_provenance"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -155,6 +205,8 @@ EXTRACTION_MODULES: tuple[str, ...] = (
     "maxim.simulation.stall_detector",
     "maxim.simulation.sim_teardown",
     "maxim.simulation.stdin_lines",
+    "maxim.simulation.operator_input",
+    "maxim.simulation.sim_abort",
 )
 
 # Top-level functions of an extraction module that are NOT the run's code, with the reason: module-level
@@ -167,6 +219,42 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
     "priority, #1002), moved with the tail, its only caller",
     ("sim_teardown.py", "_sim_provenance"): "module level in orchestrator.py (the report's M1 provenance), moved with "
     "the tail, its only caller",
+    ("operator_input.py", "_display_status_counts"): "module level in orchestrator.py (the /status counts, #1185), "
+    "moved with the stdin phase, its only caller (#1839 PR B)",
+    ("operator_input.py", "_emit_help"): "module level in orchestrator.py (the /help text, #1839 PR A), moved with the "
+    "stdin phase, its only caller (#1839 PR B)",
+    ("sim_teardown.py", "_stop_by_operator"): "module level in orchestrator.py (the only setter of operator_stop, "
+    "#1002), moved below it for the tail's join slice (#1866 PR 1a); the orchestrator imports it back",
+}
+
+# Top-level functions of an extraction module that are NEW support for the run, neither its moved code nor a moved
+# helper, with the reason. Like MOVED_MODULE_HELPERS they stay out of ``PARTS`` (so out of ``orchestrator_source()``):
+# a string pin on the run must not be satisfied by their text (round-1 review of #1839 PR B, architecture N1).
+NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
+    ("sim_abort.py", "_merge"): "#1839 PR B: builds ABORT_ORDER from the tail's table and the abort-only steps",
+    ("sim_abort.py", "setup_refusals"): "#1839 PR B: the one setup-refusal set, built on first use",
+    ("sim_teardown.py", "run_wait_for_abort"): "#1839 PR B delta 1: the public factory of a SimTail-less walker's "
+    "_RunWait (the setup-abort ledger; #1866 PR 3's deferred walk)",
+    ("sim_abort.py", "summary_level"): "#1839 PR B: the setup-abort summary's log level",
+    ("sim_abort.py", "_describe"): "#1839 PR B: renders the original exception for the summary, never raising",
+    ("sim_abort.py", "_has_work"): "#1839 PR B: whether an aborted step had anything to release",
+    ("sim_abort.py", "_armed_as"): "#1839 PR B: walk_steps' resource lookup over the ledger's arms",
+    ("sim_abort.py", "current_setup_abort"): "#1839 PR B: the run's one read of its ledger (a ContextVar)",
+    ("sim_abort.py", "setup_abort_guarded"): "#1839 PR B: the decorator that runs start_simulation_mode under a ledger",
+    ("sim_teardown.py", "_run_aut_live_step"): "#1866 PR 3: runs one AUT-live step, recording a fault on RunWriters",
+    ("sim_teardown.py", "register_run_writers"): "#1866 PR 3: the adoption records the run's RunWriters by registry",
+    ("sim_teardown.py", "run_writers_for"): "#1866 PR 3: the latest run's RunWriters for an agent's registry",
+    ("sim_teardown.py", "aut_live_pending"): "#1866 PR 3: whether an agent's AUT-live walk is still owed (the gate)",
+    ("sim_teardown.py", "aut_live_failed"): "#1866 PR 3: the AUT-live step that failed for an agent (the gate)",
+    ("sim_teardown.py", "refuse_while_adventure_ending"): "#1866 PR 3: the gate the adoption, talk and rest read",
+    ("sim_teardown.py", "_run_after_walk"): "#1866 PR 3: runs a callback RunWriters.after_walk stored, logging a fault",
+    ("sim_teardown.py", "aut_live_outcome"): "#1866 PR 3: what the run that adopted a registry owes (the handle's H)",
+    ("sim_teardown.py", "aut_live_settle"): "#1866 PR 3: waits for an agent's owed walk (MaximHandle.stop)",
+    ("sim_teardown.py", "aut_live_record_missed"): "#1866 PR 3: fails closed on a lease restore a run missed (H)",
+    ("sim_teardown.py", "_write_aut_state_owed"): "#1867: the marker a deferred session snapshot leaves until it lands",
+    ("sim_teardown.py", "read_aut_state_owed"): "#1867: the stores a session's owed marker names (the resume reads it)",
+    ("sim_teardown.py", "_session_save_lock"): "#1867: one lock per session dir, so a save and its marker run as one",
+    ("sim_teardown.py", "_save_and_mark"): "#1867: the session snapshot's save and its owed-marker update",
 }
 
 # What ``orchestrator.py`` looked like at main 17710609, before any extraction slice, frozen: every ``maxim``
@@ -187,12 +275,32 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.models.language.types": "#1396 bullet 2: _build_aut_router lets LocalModelUnavailable (a declined "
     "--aut-model) past its broad except, so the run refuses instead of measuring the shared model; a new "
     "dependency, not run code moved out",
+    "maxim.models.language.call_accounting": "#1227: _stamp_aut_agent_id reserves the stamped AUT id "
+    "(call_accounting.reserve_agent_id) so the per-identity counts B0b reads always keep its own key; a new "
+    "dependency, not run code moved out",
+    "maxim.utils.call_identity": "#1227: the components the orchestrator builds bind their required CallRole (the AUT's and the narrator's, "
+    "CallRole.AUT / NARRATOR) from the dependency-free identity primitives; a new dependency, not run "
+    "code moved out",
+    "maxim.runtime.config_loader": "#1729: the AUT's and the narrator's AutonomyController take the configured voice "
+    "rate cap (resolve_voice_max_actions_per_minute); a new dependency, not run code moved out",
 }
 
 # A new top-level function in a pre-slice ``maxim.simulation`` module that is NOT code moved out of the run
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("report.py", "_save_aut_store"): (
+        "#1867 (#1866 PR 3): save_aut_state's per-store save, which reports whether each store was written; "
+        "report persistence, not orchestrator run code"
+    ),
+    ("sim_logger.py", "current_agent_id"): (
+        "#1227 (owner decision I4): the sim log's agent_id read from the raw bound RequestContext, one carrier; "
+        "log identity, not orchestrator run code"
+    ),
+    ("sim_logger.py", "_identity_tag"): (
+        "#1227 (owner decision I4): sim_log's [AUT]/[ORCH] tag derived from the raw bound RequestContext, not the "
+        "thread name; log identity, not orchestrator run code"
+    ),
     ("sim_logger.py", "_bridge_to_log_file"): (
         "#1775: sim_log's MAXIM_LOG_FILE mirror moved out so a reply subsystem's text is logged by shape only; "
         "log redaction, not orchestrator run code"

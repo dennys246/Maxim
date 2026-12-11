@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from maxim.utils.call_identity import CallRole
 
 URL = "https://user:SECRET@host.test/private/path?key=SECRET"
 # A token-as-username URL whose ``@`` lies past a head cut: cutting first leaves ``https://tok_SECRET...`` with no
@@ -552,8 +553,13 @@ def test_parallel_results_reduce() -> None:
             raise ConnectionError(f"GET {URL}")
 
     class _Auto:
-        def can_execute_action(self, action: dict[str, Any], confidence: float) -> tuple[bool, str]:
-            return True, ""
+        def action_verdict(self, action: dict[str, Any], confidence: float, *, origin: Any = None) -> Any:
+            from maxim.agents.autonomy import VERDICT_ALLOW, ActionVerdict
+
+            return ActionVerdict(VERDICT_ALLOW)
+
+        def book_voice_dispatch(self, origin: Any) -> None:  # the voice rate cap's booking (#1729)
+            return None
 
     recent: list[dict[str, Any]] = []
     results, combined = execute_parallel_actions(
@@ -606,7 +612,7 @@ def test_mark_failure_reduces() -> None:
 def test_sub_simulation_error_reduced(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from maxim.simulation import tools as sim_tools
 
-    tool = sim_tools.SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path))
+    tool = sim_tools.SpawnSubSimulationTool(llm_router=None, sim_tmpdir=str(tmp_path), role=CallRole.AUT)
     monkeypatch.setattr(sim_tools, "current_policy", lambda: SimpleNamespace(narrowed=lambda: None))
 
     def _boom(goal: str, policy: Any) -> dict[str, Any]:

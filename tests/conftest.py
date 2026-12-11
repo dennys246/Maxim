@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 from unittest.mock import Mock
 
 import pytest
@@ -39,6 +39,10 @@ _TEST_HOME = _TEST_ISOLATION_ROOT / "home"
 _TEST_HOME.mkdir(parents=True)
 
 os.environ["HOME"] = str(_TEST_HOME)
+# ...and an INHERITED MAXIM_DATA_HOME is dropped for the same reason: the per-test fixtures below unlink files under
+# the data home (cost_state.json, device_state.json), so an operator who ran pytest with it exported to a real home
+# lost their real ledger and device cache; tests that need the override set it themselves (#1806 PR 1d-i review W4).
+os.environ.pop("MAXIM_DATA_HOME", None)
 os.environ["XDG_CONFIG_HOME"] = str(_TEST_ISOLATION_ROOT / "xdg-config")
 os.environ["XDG_CACHE_HOME"] = str(_TEST_ISOLATION_ROOT / "xdg-cache")
 # /etc is not under HOME: a leader dev box's real /etc/cloudflared/config.yml made every role-dependent test resolve
@@ -166,7 +170,7 @@ _EXTRA_SKIP_REASONS: dict[str, tuple[str, ...]] = {
 }
 
 # A requirement whose distribution name is not its import name (``extra_import_names``, ``core_import_names``).
-_DIST_IMPORT_NAMES: dict[str, str] = {"piper_tts": "piper", "pyyaml": "yaml"}
+_DIST_IMPORT_NAMES: dict[str, str] = {"opentelemetry_api": "opentelemetry", "piper_tts": "piper", "pyyaml": "yaml"}
 
 
 @functools.cache
@@ -515,6 +519,40 @@ def _reset_maxim_path_caches() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_cost_ledger_per_test() -> Iterator[None]:
+    """Give every test an empty default cost ledger.
+
+    HOME is redirected once per PROCESS, so the default ``CostTrackerConfig().state_path`` is one file the whole
+    session shares, and a tracker persists on its first ``record()`` (``_last_persist_time`` starts at 0). A test that
+    recorded $3 through a default-config tracker left it on disk, and every later ``LLMRouter`` loaded it, judged the
+    budget ``blocked`` and dispatched to no provider: 18 order-dependent failures in a serial full suite, invisible to
+    CI's sharded run. The path is resolved at setup, before the test can override ``MAXIM_DATA_HOME``.
+    """
+    ledger = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / "cost_state.json"
+    ledger.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        ledger.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_device_state_per_test() -> Iterator[None]:
+    """Give every test an empty default ``util/device_state.json`` (#1806 PR 1d).
+
+    Every pinned-connect test that verifies a session records the address as that identity's second candidate
+    (``hardware/device_state.py``). HOME is redirected once per PROCESS, so without this a cached address left by one
+    test would become a later test's fallback candidate: the cost-ledger fixture's order-dependent class above.
+    """
+    state = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / "device_state.json"
+    state.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        state.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_maxim_llm_profile_env():
     """Save and restore ``MAXIM_LLM_PROFILE`` across every test.
 
@@ -569,6 +607,24 @@ def _isolate_internal_lane_key_env():
             os.environ.pop(n, None)
         os.environ.update(saved)
         _reset_ignored_key_env_warnings()
+
+
+def _cloud_lane_env_names() -> list[str]:
+    return [n for n in os.environ if n.startswith("MAXIM_CLOUD_LANE_") and n.endswith("_MODEL")]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cloud_lane_env():
+    """Scrub the ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` family (``--cloud-lane``'s env alias): ``build_primary_router``
+    refuses any tier but large first thing (#1781), so one test's leaked export would refuse every later build.
+    Saves and restores ``os.environ`` itself, not through ``monkeypatch`` (see ``_isolate_internal_lane_key_env``)."""
+    saved = {n: os.environ.pop(n) for n in _cloud_lane_env_names()}
+    try:
+        yield
+    finally:
+        for n in _cloud_lane_env_names():
+            os.environ.pop(n, None)
+        os.environ.update(saved)
 
 
 @pytest.fixture(autouse=True)
@@ -675,14 +731,22 @@ def _scrub_ci_event_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _scrub_robot_selection_env(monkeypatch):
-    """A test never inherits the operator's robot-selection env (#1806 PR 0).
+def _scrub_sdk_base_url_env(monkeypatch):
+    """A test never inherits the developer's ``OPENAI_BASE_URL`` / ``ANTHROPIC_BASE_URL`` (#1913): the backends warn
+    once when one is set, and doctor's cloud-endpoint rows report it. Tests that want one set it themselves."""
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
 
-    ``MAXIM_ROBOT_NAME`` picks the daemon name (and, until PR 1, the robots.yaml entry) on every robot run,
-    ``MAXIM_REACHY_HOST`` is ``maxim-diagnostics``' default host and ``MAXIM_ROBOT_TIMEOUT`` overrides the connect
+
+@pytest.fixture(autouse=True)
+def _scrub_robot_selection_env(monkeypatch):
+    """A test never inherits the operator's robot-selection env (#1806 PR 0, PR 1c).
+
+    ``MAXIM_ROBOT_NAME`` picks the daemon name on every legacy robot run, ``MAXIM_DEVICE`` names the robots.yaml
+    entry exactly (``hardware/config.py::robot_request``), ``MAXIM_REACHY_HOST`` is ``maxim-diagnostics``' default host and ``MAXIM_ROBOT_TIMEOUT`` overrides the connect
     timeout. A leaked value from the developer's shell would make CLI-gate, selfy and diagnostics tests resolve a
     real robot name or host. Tests that want one set it themselves."""
-    for name in ("MAXIM_ROBOT_NAME", "MAXIM_REACHY_HOST", "MAXIM_ROBOT_TIMEOUT"):
+    for name in ("MAXIM_ROBOT_NAME", "MAXIM_DEVICE", "MAXIM_REACHY_HOST", "MAXIM_ROBOT_TIMEOUT"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -2283,6 +2347,23 @@ def _isolate_maxim_console_sandbox_env():
             os.environ.pop(name, None)
             if value is not None:
                 os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _isolate_maxim_voice_rate_cap_env():
+    """Scrub the voice-turn gate's rate cap across every test (#1729).
+
+    ``MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`` (env form of ``voice.max_actions_per_minute``) is resolved by every
+    production ``AutonomyController`` builder (``config_loader.resolve_voice_max_actions_per_minute``); a leaked
+    value would change how many voice-origin actions every later test's controller dispatches before refusing.
+    """
+    saved = os.environ.pop("MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE", None)
+    try:
+        yield
+    finally:
+        os.environ.pop("MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE", None)
+        if saved is not None:
+            os.environ["MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE"] = saved
 
 
 @pytest.fixture(autouse=True)

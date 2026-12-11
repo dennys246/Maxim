@@ -15,6 +15,8 @@ called.
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import functools
 import logging
 import time
@@ -33,6 +35,7 @@ from maxim.runtime.sim_adapter import NullSimulationAdapter
 from maxim.runtime.tool_policy import ToolPolicy
 from maxim.tools.base import Tool, ToolOutput
 from maxim.tools.registry import ToolRegistry
+from maxim.utils.call_identity import CallRole
 
 AGENT_ID = "fallback_1691"
 GOAL = "help the user"
@@ -114,7 +117,7 @@ def _worker_proposal(llm: Any) -> Any:
         triggering_input="can you look to your left",
         deliberation_available=False,
     )
-    worker = LLMWorker(llm=llm, n_ctx=8192)
+    worker = LLMWorker(llm=llm, n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
         proposal = worker._process_request(request)
@@ -166,7 +169,9 @@ def _run(proposal: Any, *, run_id: str = "run_1691") -> dict[str, Any]:
         hippocampus=None,
         memory_hub=memory_hub,
         result_cache=MagicMock(),
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         rec_outcome=functools.partial(tool_dispatch.record_outcome, drive_relief_only=False),
         recent_outcomes=recent,
         max_recent=10,

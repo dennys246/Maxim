@@ -11,10 +11,11 @@ from enum import Enum
 from typing import Any
 
 from maxim.utils.content_safety import (
+    MARKER_TAIL_PATTERN,
     PLAIN_BOUNDARY_LINES,
     frame_spans,
     is_blank_line,
-    is_section_boundary_line,
+    is_prompt_boundary_line,
     split_lines,
 )
 from maxim.utils.seeding import stable_hash_32
@@ -33,6 +34,47 @@ _PUBLIC, _INTERNAL, _PRIVATE, _SECRET = (
     DataSensitivity.PRIVATE,
     DataSensitivity.SECRET,
 )
+
+# What each ``maxim_command`` command's result is (#1752): one entry per command ``MaximCommandTool._ALLOWED`` admits
+# (pinned by tests/unit/test_cloud_redaction_headers.py). A follow-up and every log site know only the tool's name, not
+# the command it ran, so the tool is classified as its STRICTEST command (``_strictest``). Owner decision 2026-12-01:
+# the ceiling is PRIVATE, not SECRET (SECRET is redacted under every policy, relaxed included, so a relaxed cloud lane
+# could not see a motion refusal, #1499 5.6); PRIVATE is redacted under strict and standard and never logged.
+MAXIM_COMMAND_SENSITIVITY: dict[str, DataSensitivity] = {
+    "request_shutdown": DataSensitivity.PRIVATE,
+    "request_sleep": DataSensitivity.PRIVATE,
+    "request_observe": DataSensitivity.INTERNAL,
+    "goto_pose": DataSensitivity.PRIVATE,
+    "move": DataSensitivity.PRIVATE,
+    "look_at_image": DataSensitivity.PRIVATE,
+    "center_vision": DataSensitivity.PRIVATE,
+    "mark_trainable_moment": DataSensitivity.PRIVATE,
+    "move_antenna": DataSensitivity.PRIVATE,
+    "turn_around": DataSensitivity.PRIVATE,
+    "label_outcome": DataSensitivity.PRIVATE,
+    "update_interests": DataSensitivity.PRIVATE,
+}
+# What each ``inspect_aut`` query's result is: one entry per query ``simulation.introspection.Observer.ALLOWED_QUERIES``
+# admits (pinned by tests/unit/test_cloud_redaction_headers.py), each as its same-named tool. The orchestrator's narrator
+# reads the AUT's memories, causal links, concepts and predicted outcomes through this one tool, so, as with
+# ``maxim_command``, the tool is classified as its STRICTEST query.
+INSPECT_AUT_SENSITIVITY: dict[str, DataSensitivity] = {
+    "memory_recall": DataSensitivity.PRIVATE,
+    "causal_links": DataSensitivity.PRIVATE,
+    "predict_outcome": DataSensitivity.PRIVATE,
+    "concept_query": DataSensitivity.PRIVATE,
+    "temporal_patterns": DataSensitivity.PRIVATE,
+    "pain_history": DataSensitivity.INTERNAL,
+    "energy_status": DataSensitivity.INTERNAL,
+    "system_stats": DataSensitivity.INTERNAL,
+}
+_SENSITIVITY_RANK = (_PUBLIC, _INTERNAL, _PRIVATE, _SECRET)
+
+
+def _strictest(levels: Any) -> DataSensitivity:
+    """The strictest of ``levels`` (PUBLIC < INTERNAL < PRIVATE < SECRET); PRIVATE for none, failing closed."""
+    return max(levels, key=_SENSITIVITY_RANK.index, default=_PRIVATE)
+
 
 # What each tool's result is, for the follow-up prompt (``tool_result_header``). Every registered tool
 # (modes/definitions.py::REGISTERED_TOOL_NAMES) has an entry, pinned by tests/unit/test_cloud_redaction_headers.py, so
@@ -82,7 +124,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "think": _PRIVATE,
     # the agent's own state, controls and replies
     "respond": _INTERNAL,
-    "maxim_command": _INTERNAL,
+    "maxim_command": _strictest(MAXIM_COMMAND_SENSITIVITY.values()),  # its strictest command (#1752)
     "mode_switch": _INTERNAL,
     "autonomy_level": _INTERNAL,
     "display_mode": _INTERNAL,
@@ -96,7 +138,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "sense_tools": _INTERNAL,
     "focus_interests": _INTERNAL,
     "novelty_track": _INTERNAL,
-    "predict_outcome": _INTERNAL,
+    "predict_outcome": _PRIVATE,  # NAc predicted outcomes: the Causal Predictions class (owner 2026-12-01)
     # embodied and simulated actions and worlds
     "move": _INTERNAL,
     "sense": _INTERNAL,
@@ -110,7 +152,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "set_entity_sensor": _INTERNAL,
     "inject_pain": _INTERNAL,
     "damage_component": _INTERNAL,
-    "inspect_aut": _INTERNAL,
+    "inspect_aut": _strictest(INSPECT_AUT_SENSITIVITY.values()),  # its strictest query (the AUT's memories)
     "observe_actions": _INTERNAL,
     "design_entity": _INTERNAL,
     "browse_components": _INTERNAL,
@@ -128,20 +170,13 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "analyze_results": _INTERNAL,
 }
 
-MAXIM_COMMAND_SENSITIVITY: dict[str, DataSensitivity] = {
-    "request_shutdown": DataSensitivity.SECRET,
-    "request_sleep": DataSensitivity.PRIVATE,
-    "request_observe": DataSensitivity.INTERNAL,
-    "goto_pose": DataSensitivity.PRIVATE,
-    "move": DataSensitivity.SECRET,
-    "look_at_image": DataSensitivity.PRIVATE,
-}
-
 
 def tool_result_header(tool_name: str) -> str:
     """The header a follow-up prompt puts above a tool's result. It names the tool's sensitivity
     (``TOOL_SENSITIVITY``), so the filter redacts the result by the class its tool belongs to. A tool missing from
-    the table (or "" for an unparseable follow-up) is private: the filter fails closed."""
+    the table (or "", a follow-up that names no tool) is private: the filter fails closed. That includes, by intent
+    (owner decision 2026-11-30, #1752), the tools generated per entity at run time (``sense_<entity>``): they read a
+    person's or creature's state, the same class as ``sense_presence``."""
     sensitivity = TOOL_SENSITIVITY.get(tool_name, DataSensitivity.PRIVATE)
     return f"=== Tool Result ({sensitivity.value}) ==="
 
@@ -227,11 +262,15 @@ def note_dispatch(result: RedactionResult | None) -> None:
 # first, or to the end of the text. An unknown ``=== X ===`` line never ends it: that errs toward over-redaction.
 # Every producer of these sections renders them by identity (``PromptBudgeter.add(header=...)`` or
 # ``content_safety.render_headed_section``), so a body holds neither a blank line nor a boundary line; the renderer
-# and this filter share ``content_safety.is_blank_line`` and ``is_section_boundary_line``.
+# and this filter share ``content_safety.is_blank_line`` and ``is_prompt_boundary_line`` (THE prompt line grammar, #1753).
 _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     (re.compile(r"^=== Conversation History ===$"), "conversation_history", DataSensitivity.PRIVATE),
     (re.compile(r"^=== Recent Action Outcomes ===$"), "tool_outputs", DataSensitivity.PRIVATE),
     (re.compile(r"^=== Recent Speech ===$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    # The current percept's words (prompt_builder.HEARD_NOW_HEADER / INPUT_NOW_HEADER): the same classes as the
+    # Recent Speech history and the exec prompt's RECENT CLI INPUTS. Heard speech may be a bystander's.
+    (re.compile(r"^=== What you heard just now ===$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    (re.compile(r"^=== The input you just received ===$"), "cli_inputs", DataSensitivity.PRIVATE),
     # workspace_manifest: legacy static header + the live parameterized
     # headers from build_workspace_manifest_sections (the CWD listing is
     # the same file-listing class as the workspace one).
@@ -251,15 +290,45 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     # gap), + legacy exec_agent prompt marker (still emitted by the
     # standalone-agent path).
     (re.compile(r"^=== Relevant Memories ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    # The experience-derived sections (owner decision 2026-12-01): what the agent learned from its own experience
+    # (concepts, knowledge, causal predictions, associations, motor programs) is the recalls' class. PromptBuilder
+    # renders each by identity (prompt_builder.CONCEPTS_HEADER and its siblings).
+    (re.compile(r"^=== Active Concepts ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    (re.compile(r"^=== Semantic Knowledge ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    (
+        re.compile(r"^=== Causal Predictions \(learned from experience\) ===$"),
+        "memory_contents",
+        DataSensitivity.PRIVATE,
+    ),
+    (re.compile(r"^=== Learned Associations \(from experience\) ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    (re.compile(r"^=== Available Motor Programs ===$"), "memory_contents", DataSensitivity.PRIVATE),
+    # The same class in the Acting Coach (prompts/acting_coach.py::compose_experience_sections).
+    (
+        re.compile(r"^=== Learned Experience \(from your past actions\) ===$"),
+        "memory_contents",
+        DataSensitivity.PRIVATE,
+    ),
+    (re.compile(r"^=== Predicted Outcomes \(from forward models\) ===$"), "memory_contents", DataSensitivity.PRIVATE),
     (
         re.compile(r"^=== What your experience tells you about this situation ===$"),
         "memory_contents",
         DataSensitivity.PRIVATE,
     ),
-    # The standalone exec prompt's markers (agents/exec_agent.py::_build_llm_context, an f-string that does not
-    # neutralize what it interpolates). A blank line does not end them; a known boundary or the end of the text does.
+    # The standalone exec prompt's markers (agents/exec_agent.py::_build_llm_context). A blank line does not end them;
+    # a known boundary or the end of the text does, so RELEVANT MEMORIES runs to the end, and the producer must
+    # neutralize every body it interpolates after the first private marker, CURRENT PERCEPT TEXT (it renders its whole tail through
+    # content_safety.neutralize_section_body, #1752).
     (re.compile(r"^RELEVANT MEMORIES:$"), "memory_contents", DataSensitivity.PRIVATE),
     (re.compile(r"^RECENT CLI INPUTS:$"), "cli_inputs", DataSensitivity.PRIVATE),
+    # #1752: the same prompt's speech, comms and outcomes, classified as PromptBuilder's ``=== Recent Speech ===``,
+    # ``=== Inbound Messages ... ===`` and ``=== Recent Action Outcomes ===`` are.
+    (re.compile(r"^RECENT SPEECH:$"), "speech_transcripts", DataSensitivity.PRIVATE),
+    # The current percept's voice command and message (owner decision 2026-12-01): someone's words, their own section
+    # so the percept's metadata (CURRENT PERCEPT) still ships under strict. One section holds a voice command and a
+    # source-dependent message, so no single existing category fits; ``percept_text`` names it on purpose.
+    (re.compile(r"^CURRENT PERCEPT TEXT:$"), "percept_text", DataSensitivity.PRIVATE),
+    (re.compile(r"^COMMS MESSAGES \(SMS/Voice\):$"), "inbound_messages", DataSensitivity.PRIVATE),
+    (re.compile(r"^RECENT OUTCOMES:$"), "tool_outputs", DataSensitivity.PRIVATE),
     # inner_deliberation: the header itself classifies the section as
     # private, and the content is the LLM's own verbatim reasoning —
     # the exact leak class the hivemind bundle scrub closes on the
@@ -298,11 +367,9 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
     f"=== {name} ==="
     for name in (
         "Acting Coach",
-        "Active Concepts",
         "Active Protocols",
         "Additional Tools",
         "Agent States",
-        "Available Motor Programs",
         "Available Tools",
         "BASH SCRIPTING BEST PRACTICES",
         "BATCHED EXPLORATION RESULTS",
@@ -317,7 +384,6 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
         "CORRECT FORMAT EXAMPLE 1",
         "CORRECT FORMAT EXAMPLE 2",
         "CURRENT DATE/TIME (IMPORTANT)",
-        "Causal Predictions (learned from experience)",
         "Correction",
         "Current Observation",
         "DOCKER BEST PRACTICES",
@@ -331,20 +397,17 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
         "Instructions",
         "JAVASCRIPT BEST PRACTICES",
         "JSON BEST PRACTICES",
-        "Learned Associations (from experience)",
-        "Learned Experience (from your past actions)",
         "MARKDOWN & RESEARCH DOCUMENT GUIDELINES",
         "New Instructions",
         "OPERATIONAL STATE",
+        "Original Request",
         "PYTHON BEST PRACTICES",
         "Physical Exploration",
         "Planning Rule",
-        "Predicted Outcomes (from forward models)",
         "RESEARCH DOCUMENT STRUCTURE",
         "Recent Observations",
         "SQL BEST PRACTICES",
         "Scene",
-        "Semantic Knowledge",
         "Substrate associations from prior experience",
         "Tool Parameters",
         "Tool Selection",
@@ -364,11 +427,15 @@ _KNOWN_HEADER_PATTERNS: tuple[re.Pattern, ...] = (
     re.compile(r"^=== Statistical Patterns \(\d+ active\) ===$"),
 )
 
-# A frame's closer (``<</TOOL_OUTPUT id=…>>``, ``utils/content_safety.py::frame_tool_output``) is not a path: redacting it
-# left every framed body unclosed (#1519). Frame bodies have their own marker lookalikes defanged, so only a real
-# closer reads this way.
-_PATH_PATTERN = re.compile(r"(?:(?:[A-Za-z]:\\)|/(?!TOOL_OUTPUT id=[0-9a-f]+>>))[^ \n\t\r]+")
-_SECRET_PATTERN = re.compile(r"(?i)(api[_-]?key|secret|token|bearer)\s*[:=]\s*[^ \n\t\r]+")
+# Neither rule rewrites a frame marker (``content_safety.MARKER_TAIL_PATTERN``, the one shape both share): a redacted
+# closer left every framed body unclosed (#1519), a secret rule whose value took the next line's real closer (a body
+# ending ``token:``) left the frame unclosed so the cloud model read the rest of the prompt as framed data, and the
+# frame rule's literal ``<</TOOL_OUTPUT id=...>>`` redacted as a path stated a rule naming a marker no frame carries.
+# A secret's value may still sit on the line after its key (``api_key:`` then the key).
+_PATH_PATTERN = re.compile(rf"(?:(?:[A-Za-z]:\\)|/(?!{MARKER_TAIL_PATTERN}))[^ \n\t\r]+")
+_SECRET_PATTERN = re.compile(
+    rf"(?i)(api[_-]?key|secret|token|bearer)\s*[:=]\s*(?!<</?{MARKER_TAIL_PATTERN})[^ \n\t\r]+"
+)
 
 
 def _rule_for(line: str) -> tuple[str, DataSensitivity] | None:
@@ -404,17 +471,19 @@ def _opening_rule(line: str, start: int, spans: list[tuple[int, int]]) -> tuple[
 
 
 def _section_openings(text: str) -> tuple[list[str], list[tuple[str, DataSensitivity, str] | None], list[bool]]:
-    """``text``'s ``\n``-lines, the private section each opens (``_opening_rule``, or None), and whether each lies
-    wholly inside a complete frame (``_in_frame``): the one reading the redactor, the prefix gate
-    (``has_private_section``) and the sent-categories report all use (#1519)."""
+    """``text``'s ``\n``-lines, the private section each opens (``_opening_rule``, or None), and whether each is
+    framed body that can never END a section (``_touches_frame``): the one reading the redactor, the prefix gate
+    (``has_private_section``) and the sent-categories report all use (#1519). Openings read the strict spans; the
+    end test reads every frame region, refused pairs included (#1753)."""
     lines = text.split("\n")
-    spans, _, _ = frame_spans(text)
+    scan = frame_spans(text)
+    spans, regions = scan.spans, scan.regions
     openings: list[tuple[str, DataSensitivity, str] | None] = []
     inside: list[bool] = []
     offset = 0
     for line in lines:
         openings.append(_opening_rule(line, offset, spans))
-        inside.append(_in_frame(spans, offset, offset + len(line)))
+        inside.append(_touches_frame(regions, offset, offset + len(line)))
         offset += len(line) + 1
     return lines, openings, inside
 
@@ -432,9 +501,10 @@ def _ends_at_blank(header_line: str) -> bool:
 
 
 def _ends_section(line: str) -> bool:
-    """Whether ``line`` is a known section boundary. Only a line ``is_section_boundary_line`` accepts can be one, so
-    a neutralized body line never is."""
-    if not is_section_boundary_line(line):
+    """Whether ``line`` is a known section boundary. Only a line ``is_prompt_boundary_line`` accepts can be one, so
+    a neutralized body line never is; of those, only a KNOWN one ends a section (every ``NAME:``-shaped rule is in
+    ``PLAIN_BOUNDARY_LINES``, so the union predicate adds candidates but no new ends)."""
+    if not is_prompt_boundary_line(line):
         return False
     stripped = line.strip()
     return (
@@ -447,20 +517,30 @@ def _ends_section(line: str) -> bool:
 
 def _in_frame(spans: list[tuple[int, int]], start: int, end: int) -> bool:
     """Whether the text at ``[start, end)`` lies wholly inside a COMPLETE untrusted-content frame (#1519), by the one
-    pairing rule (``content_safety.frame_spans``), past its opener. Such text is framed external data, so it is body
-    whatever it says: a framed blank line never ends a PRIVATE section early, and a framed private-shaped header is
-    not itself redacted. Defense in depth: ``frame_tool_output`` already quotes every body line that reads as a
-    header or a boundary, so a real frame's body holds neither. Fail-closed: an opener whose closer never comes (a
-    cut), one repeated before its closer, and a pair whose span crosses a section header (``content_safety.
-    is_section_header``, which every header in ``_SECTION_RULES`` satisfies: an opener forged in unframed text with
-    a live id) give no span, and text only partly inside a frame (the rest of a closer's line) is outside."""
+    pairing rule (``content_safety.frame_spans``), past its opener: what an OPENING reads. Such text is framed
+    external data, so a framed private-shaped header is not itself redacted. Defense in depth: ``frame_tool_output``
+    already quotes every body line that reads as a boundary, so a real frame's body holds none. Fail-closed: an
+    opener whose closer never comes (a cut), one repeated before its closer, and a pair whose span crosses a prompt
+    boundary (``content_safety.is_prompt_boundary_line``, which every line ``_SECTION_RULES`` matches satisfies: an
+    opener forged in unframed text with a live id) give no span, and text only partly inside a frame (the rest of a
+    closer's line) is outside, so it can still open a section."""
     return any(span_start < start and end <= span_end for span_start, span_end in spans)
+
+
+def _touches_frame(regions: list[tuple[int, int]], start: int, end: int) -> bool:
+    """Whether the ``\n``-line at ``[start, end)`` overlaps a frame REGION (``content_safety.frame_spans``: an opener
+    to the next closer of its id, refused pairs included), so it is framed body and never ENDS a section (#1753). A
+    line that starts inside a frame and runs past its closer overlaps it. A blank line (``start == end``) overlaps a
+    region when it lies strictly inside it; it can never sit exactly at an edge, because a region starts at an opener
+    and ends at a closer, and a blank line touches neither. Fail-closed: a forged marker can only lengthen a redaction,
+    never cut one short."""
+    return any(r_start < end and start < r_end for r_start, r_end in regions)
 
 
 def _section_end(lines: list[str], i: int, *, at_blank: bool, inside: list[bool]) -> int:
     """The index past a redacted section's body starting at ``i``: the first known boundary (``_ends_section``)
-    or, for a section that ends at one (``_ends_at_blank``), blank line, that is not inside a complete frame
-    (``_in_frame``, #1519); the end of the text otherwise. A framed line never ends a section early."""
+    or, for a section that ends at one (``_ends_at_blank``), blank line, that touches no frame region
+    (``_touches_frame``, #1519/#1753); the end of the text otherwise. A framed line never ends a section early."""
     while i < len(lines):
         if not inside[i] and (_ends_section(lines[i]) or (at_blank and is_blank_line(lines[i]))):
             break

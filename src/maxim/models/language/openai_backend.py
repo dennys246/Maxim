@@ -13,14 +13,15 @@ from maxim.utils.structured_logging import log_structured
 
 log = logging.getLogger(__name__)
 from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
+from maxim.utils.cancellation import is_cancelled
 from maxim.models.language.config import LLMConfig
-from maxim.models.language.types import LLMResponse, resolved_entry_key
+from maxim.models.language.types import LLMResponse, profile_field, resolved_entry_key
 
 # Fix #6 (R2 review): Plan 2 R2d moved the SSRF check from this module
 # to maxim.utils.net. The alias preserves backward compatibility for
 # anyone importing _validate_base_url from openai_backend. Moved to the
 # imports block so the E402 noqa suppression is no longer needed.
-from maxim.utils.net import validate_base_url as _validate_base_url
+from maxim.utils.net import validate_base_url as _validate_base_url  # noqa: F401 - the back-compat re-export
 from maxim.utils.net import redact_urls
 
 # Stall-detector integration: warn-once shim around the registry import.
@@ -138,13 +139,32 @@ def _address_refusal(exc: BaseException) -> str | None:
     return None
 
 
+def _wait_unless_abandoned(seconds: float) -> bool:
+    """Sleep ``seconds`` between retries; True when cut short by a process shutdown OR the call's own cancel (its
+    caller abandoned it: a timeout, a worker stop). ``shutdown_wait`` alone woke only on the shutdown, so an abandoned
+    call slept out a gateway backoff of up to 20 s under the router's lock (#1902 delta review)."""
+    end = time.monotonic() + seconds
+    while True:
+        if is_cancelled():
+            return True
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        if shutdown_wait(min(0.25, left)):
+            return True
+
+
 class _OpenAIBackend:
     """OpenAI backend using the official SDK."""
 
-    def __init__(self, cfg: LLMConfig, provider_key: str = "openai") -> None:
+    def __init__(self, cfg: LLMConfig, provider_key: str = "openai", *, requires_base_url: bool = False) -> None:
         self.cfg = cfg
         self._provider_key = provider_key
+        # The router passes its own normalized dispatch type here (LLMRouter._provider_type), so this backend
+        # cannot disagree with the router about whether the provider has a default endpoint to fall back to.
+        self._requires_base_url_by_type = requires_base_url
         self._client: Any | None = None
+        self._configured_endpoint = ""  # set by _ensure_client: the validated configured base_url, "" for the default
         self.requires_prompt_formatting = False
         self.supports_model_override = True
         self.supports_streaming = True
@@ -153,6 +173,10 @@ class _OpenAIBackend:
         providers = getattr(self.cfg, "providers", {}) or {}
         raw = providers.get(self._provider_key, {})
         return raw if isinstance(raw, dict) else {}
+
+    def _profile_value(self, name: str) -> str:
+        """The profile's top-level field for the profile's own provider only (types.py::profile_field)."""
+        return profile_field(self.cfg, self._provider_key, name)
 
     def _get_api_key(self) -> str:
         cfg = self._provider_cfg()
@@ -166,17 +190,19 @@ class _OpenAIBackend:
         # Provider entry wins; fall back to the top-level LLMConfig.api_key_env
         # (set from the active profile by load_llm_config) for the default cloud
         # path where the provider entry is synthesized in the router and the
-        # backend's cfg.providers is empty — same fallback shape as model /
-        # prompt_cache. Without this, an OpenAI-compatible profile with a custom
-        # key env (e.g. DeepSeek → DEEPSEEK_API_KEY) silently reads OPENAI_API_KEY.
-        env_key = str(cfg.get("api_key_env") or getattr(self.cfg, "api_key_env", "") or "OPENAI_API_KEY")
+        # backend's cfg.providers is empty (_profile_value). Without this, an
+        # OpenAI-compatible profile with a custom key env (e.g. DeepSeek →
+        # DEEPSEEK_API_KEY) silently reads OPENAI_API_KEY. An explicit entry never
+        # takes the profile's key: with its own endpoint, that would send another
+        # provider's key to it.
+        env_key = str(cfg.get("api_key_env") or self._profile_value("api_key_env") or "OPENAI_API_KEY")
         env_val = str(os.getenv(env_key, "")).strip()
         if env_val:
             return env_val
         # Config-carried key (placement api_key_ref resolved at lane build) —
         # read directly so the build never mutates os.environ (Exec #3).
         # Env-first keeps the CLI > env > config precedence invariant.
-        return str(cfg.get("api_key") or getattr(self.cfg, "api_key", "") or "").strip()
+        return str(cfg.get("api_key") or self._profile_value("api_key") or "").strip()
 
     def _prompt_cache_enabled(self) -> bool:
         """Whether to emit ``openai_cache`` instrumentation for this provider.
@@ -229,19 +255,18 @@ class _OpenAIBackend:
             },
         )
 
-    def _get_base_url(self) -> str | None:
-        cfg = self._provider_cfg()
-        # Provider entry wins; fall back to the top-level LLMConfig.base_url (set
-        # from the active profile) for the default cloud path — see _get_api_key.
-        base_url = cfg.get("base_url") or getattr(self.cfg, "base_url", "")
-        if not base_url:
-            return None
-        allow_local = bool(cfg.get("allow_local_endpoints", False))
-        validated = _validate_base_url(str(base_url).strip(), allow_local)
-        if not validated:
-            warn("Blocked base_url for provider %s (SSRF protection)", self._provider_key)
-            return None
-        return validated
+    def _configured_base_url(self) -> str:
+        """The base_url this provider was configured with, before validation ("" when none was set)."""
+        # Provider entry wins; the top-level LLMConfig.base_url (the active profile's) only for the profile's own,
+        # router-synthesized provider (_profile_value), never for an explicit entry.
+        return str(self._provider_cfg().get("base_url") or self._profile_value("base_url") or "").strip()
+
+    def _requires_base_url(self) -> bool:
+        """An OpenAI-compatible provider has no default endpoint to fall back to: the router's normalized dispatch
+        type says so (passed at construction), or, for a backend built outside the router, its key does."""
+        from maxim.models.language.cloud_dispatch import openai_requires_base_url
+
+        return self._requires_base_url_by_type or openai_requires_base_url("", self._provider_key)
 
     def _get_timeout(self) -> float:
         cfg = self._provider_cfg()
@@ -270,47 +295,69 @@ class _OpenAIBackend:
             warn("OpenAI API key missing. Fix: export OPENAI_API_KEY=<your-key>")
             return None
         try:
-            base_url = self._get_base_url()
-            if self._provider_key in ("openai_compatible", "openai_compat") and not base_url:
-                warn("OpenAI-compatible provider requires a valid base_url")
-                return None
-            client_kwargs: dict[str, Any] = {
-                "api_key": api_key,
-                "base_url": base_url,
-                "timeout": self._get_timeout(),
-            }
+            from maxim.models.language.cloud_dispatch import (
+                OPENAI_BASE_URL_ENV,
+                OPENAI_DEFAULT_BASE_URL,
+                sdk_endpoint,
+                warn_if_env_base_url_ignored,
+            )
             from maxim.utils import http as _http
 
             provider_cfg = self._provider_cfg()
+            allow_local = bool(provider_cfg.get("allow_local_endpoints", False))
+            configured = self._configured_base_url()
+            # The one rule doctor shows too (#1913). A refusal never builds a client: base_url=None would let the SDK
+            # fall back to OPENAI_BASE_URL or api.openai.com (GHSA-rjg9-f5r9-7x7p). Keyed on the configured URL and
+            # the router's dispatch type, never on the provider's name.
+            endpoint, why = sdk_endpoint(
+                configured,
+                allow_local=allow_local,
+                requires_base_url=self._requires_base_url(),
+                default=OPENAI_DEFAULT_BASE_URL,
+                env_name=OPENAI_BASE_URL_ENV,
+            )
+            if endpoint is None:
+                warn("Provider %s: no client is built: %s", self._provider_key, why)
+                return None
+            if not configured:
+                warn_if_env_base_url_ignored(OPENAI_BASE_URL_ENV, OPENAI_DEFAULT_BASE_URL)
+            # an explicit base_url always: the SDK never reads OPENAI_BASE_URL (#1913)
+            client_kwargs: dict[str, Any] = {
+                "api_key": api_key,
+                "base_url": endpoint,
+                "timeout": self._get_timeout(),
+            }
+            base_url = endpoint if configured else None  # the address check applies to a CONFIGURED endpoint
+            # the request trace's base_url, read from the client's own build (never re-validated per call): "" for the
+            # SDK default, so the leader-status enrichment never probes api.openai.com with the key
+            self._configured_endpoint = base_url or ""
             # #1782: a provider entry may refuse every env proxy (NO_PROXY is honoured without it, D16), with or
-            # without a base_url (none: the SDK's default host, which would read HTTPS_PROXY itself)
+            # without a base_url. Every client the SDK gets is ours (#1902): a configured endpoint's is address-checked
+            # (#921, validate_base_url's rules on the address actually dialled); the default endpoint's reads the env
+            # as the SDK's own would. Both carry the deadline backend, so an abandoned call drops its read.
             strict = _http.provider_strict_address_check(provider_cfg)
-            if base_url or strict:
-                from maxim.utils.net import base_url_address_policy
+            from maxim.utils.net import base_url_address_policy
 
-                # #921: validate_base_url's rules, enforced on the address the SDK actually dials
-                allow_local = bool(provider_cfg.get("allow_local_endpoints", False))
-                checked = _http.address_checked_client(
-                    base_url_address_policy(base_url, allow_local) if base_url else "any",
-                    timeout=self._get_timeout(),
-                    base_url=base_url,
-                    strict=strict,
-                )
-                if checked is not None:
-                    client_kwargs["http_client"] = checked
-                    # a client replaced after an auth reset may still serve an in-flight request:
-                    # retire it, and close every retired client at unload
-                    retired = getattr(self, "_retired_http_clients", [])
-                    previous = getattr(self, "_checked_http_client", None)
-                    if previous is not None:
-                        # keep ONE retired client (it may serve the call that just failed); a client
-                        # retired two resets ago has no in-flight caller, so close it -- a persistent
-                        # 401 must not accumulate clients
-                        while retired:
-                            retired.pop().close()
-                        retired.append(previous)
-                    self._retired_http_clients = retired
-                    self._checked_http_client = checked
+            checked = _http.address_checked_client(
+                base_url_address_policy(base_url, allow_local) if base_url else "any",
+                timeout=self._get_timeout(),
+                base_url=base_url,
+                strict=strict,
+            )
+            client_kwargs["http_client"] = checked
+            # a client replaced after an auth reset may still serve an in-flight request:
+            # retire it, and close every retired client at unload
+            retired = getattr(self, "_retired_http_clients", [])
+            previous = getattr(self, "_checked_http_client", None)
+            if previous is not None:
+                # keep ONE retired client (it may serve the call that just failed); a client
+                # retired two resets ago has no in-flight caller, so close it -- a persistent
+                # 401 must not accumulate clients
+                while retired:
+                    retired.pop().close()
+                retired.append(previous)
+            self._retired_http_clients = retired
+            self._checked_http_client = checked
             self._client = OpenAI(**client_kwargs)
             return self._client
         except Exception as e:
@@ -388,7 +435,7 @@ class _OpenAIBackend:
         )
 
         request_id = generate_request_id()
-        base_url = self._get_base_url() or ""
+        base_url = self._configured_endpoint
         extra_headers = {REQUEST_ID_HEADER: request_id}
 
         last_err: Exception | None = None
@@ -410,6 +457,10 @@ class _OpenAIBackend:
             if is_shutdown_requested():
                 log.warning("OpenAI call aborted: shutdown requested during retry loop [req=%s]", request_id)
                 last_err = last_err or RuntimeError("shutdown requested")
+                break
+            if is_cancelled():  # the caller abandoned it (its timeout, a worker stop): retry for nobody (#1902)
+                log.info("OpenAI call abandoned by its caller during the retry loop [req=%s]", request_id)
+                last_err = last_err or RuntimeError("call abandoned by its caller")
                 break
             try:
                 if stream:
@@ -472,10 +523,9 @@ class _OpenAIBackend:
                         backoff,
                         request_id,
                     )
-                    # shutdown_wait returns early when shutdown fires; the
-                    # next iteration's is_shutdown_requested() check then
-                    # exits the loop cleanly.
-                    if shutdown_wait(backoff):
+                    # The wait returns early when shutdown fires or the call is
+                    # abandoned (#1902); either way the loop exits here.
+                    if _wait_unless_abandoned(backoff):
                         log.warning("OpenAI call aborted during gateway backoff [req=%s]", request_id)
                         break
                     # Don't consume a normal retry for gateway errors
@@ -485,7 +535,7 @@ class _OpenAIBackend:
                     backoff = 0.5 * (attempt + 1)
                     if _is_rate_limit_error(e):
                         backoff = min(backoff * 4, 30.0)
-                    if shutdown_wait(backoff):
+                    if _wait_unless_abandoned(backoff):
                         log.warning(
                             "OpenAI call aborted during rate-limit backoff [req=%s]",
                             request_id,

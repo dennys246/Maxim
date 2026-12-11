@@ -40,6 +40,7 @@ from maxim.runtime.config_loader import (
     SETTABLE_FIELDS,
     config_path,
     load_config,
+    printable_setting,
     resolve_setting,
 )
 from maxim.utils.child_env import child_env
@@ -133,7 +134,7 @@ def _cmd_get(argv: list[str]) -> int:
         print(f"✗ {e}", file=sys.stderr)
         return 2
 
-    print(f"{field_path}: {_format_value(value)}  [source={source}]")
+    print(f"{field_path}: {_format_value(printable_setting(field_path, value))}  [source={source}]")
     return 0
 
 
@@ -159,7 +160,9 @@ def _print_all_fields(config: MaximConfig, *, as_json: bool) -> int:
             rows.append((field_path, f"ERROR: {e}", "error"))
             error_count += 1
             continue
-        rows.append((field_path, value, source))
+        # An inline key (the legacy MAXIM_LANE_<TIER>_REMOTE_API_KEY form) prints as <redacted>, like doctor's rows:
+        # a terminal's scrollback, a pasted bug report or a script's log is not a place for it.
+        rows.append((field_path, printable_setting(field_path, value), source))
 
     if as_json:
         payload = {
@@ -257,7 +260,8 @@ def _cmd_set(argv: list[str]) -> int:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
         return 1
 
-    print(f"✓ set {field_path} = {raw_value}")
+    # printable_setting, like get/list: a key stored where a reference belongs is never echoed (#1912 review)
+    print(f"✓ set {field_path} = {printable_setting(field_path, raw_value)}")
     return 0
 
 

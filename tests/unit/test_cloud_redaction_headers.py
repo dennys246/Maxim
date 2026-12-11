@@ -25,16 +25,19 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 import maxim.agents.prompt_builder as prompt_builder_mod
 from maxim.utils.cloud_redaction import (
     _KNOWN_HEADER_LITERALS,
     _KNOWN_HEADER_PATTERNS,
     _SECTION_RULES,
     CloudRedactionFilter,
+    DataSensitivity,
     _ends_section,
     _rule_for,
 )
-from maxim.utils.content_safety import PLAIN_BOUNDARY_LINES, is_section_boundary_line
+from maxim.utils.content_safety import PLAIN_BOUNDARY_LINES, is_prompt_boundary_line
 
 _SRC = Path(prompt_builder_mod.__file__).resolve().parents[1]
 
@@ -65,6 +68,14 @@ _LIVE_SENSITIVE_HEADERS = [
     "=== Inbound Messages (held until you act on them) ===",
     "=== Tool Result (private) ===",
     "=== Tool Result (secret) ===",
+    # The experience-derived sections (owner decision 2026-12-01), PromptBuilder's and the Acting Coach's.
+    "=== Active Concepts ===",
+    "=== Semantic Knowledge ===",
+    "=== Causal Predictions (learned from experience) ===",
+    "=== Learned Associations (from experience) ===",
+    "=== Available Motor Programs ===",
+    "=== Learned Experience (from your past actions) ===",
+    "=== Predicted Outcomes (from forward models) ===",
 ]
 
 # Source substrings the rules are pinned against (quote-agnostic so a
@@ -85,6 +96,13 @@ _PINNED_SOURCE_LITERALS = [
     "=== Your inner deliberation (private — not speech) ===",
     "=== Your prior reasoning ===",
     "=== Inbound Messages (held until you act on them) ===",
+    "=== What you heard just now ===",
+    "=== The input you just received ===",
+    "=== Active Concepts ===",
+    "=== Semantic Knowledge ===",
+    "=== Causal Predictions (learned from experience) ===",
+    "=== Learned Associations (from experience) ===",
+    "=== Available Motor Programs ===",
 ]
 
 # budgeter.add section names for every rule-matched section. Each must be added header-separate
@@ -103,6 +121,8 @@ _SENSITIVE_SECTION_NAMES = frozenset(
         "working_memory_thoughts",
         "reasoning_carryover",
         "inbound_messages",
+        "heard_now",
+        "input_now",
     }
 )
 
@@ -143,6 +163,14 @@ def _constant_header(node: ast.expr | None) -> str | None:
     return None
 
 
+def _fstring_value(node: ast.expr | None) -> str | None:
+    """A ``header=`` f-string's value with each field as ``1`` (``=== Statistical Patterns (1 active) ===``), so a
+    parameterized header is checked against the boundary patterns; None for anything else."""
+    if not isinstance(node, ast.JoinedStr):
+        return None
+    return "".join(str(v.value) if isinstance(v, ast.Constant) else "1" for v in node.values)
+
+
 def _string_lines(source: str) -> set[str]:
     """Every line of every string literal in ``source``. An f-string's value fields become ``1`` and a conditional
     one (a plural ``s``) becomes empty."""
@@ -178,6 +206,18 @@ class TestSectionRulesPinnedToPromptBuilder:
                 f"update _SECTION_RULES in cloud_redaction.py and this pin together"
             )
 
+    def test_the_acting_coach_experience_headers_are_rules(self) -> None:
+        from maxim.prompts import acting_coach
+
+        for header in (acting_coach.LEARNED_EXPERIENCE_HEADER, acting_coach.PREDICTED_OUTCOMES_HEADER):
+            assert _rules_match(header), header
+
+    def test_predict_outcome_is_private_like_its_siblings(self) -> None:
+        from maxim.utils.cloud_redaction import TOOL_SENSITIVITY, DataSensitivity
+
+        for tool in ("predict_outcome", "causal_links", "concept_query"):
+            assert TOOL_SENSITIVITY[tool] == DataSensitivity.PRIVATE, tool
+
     def test_reasoning_carryover_header_pinned_in_llm_fallback(self) -> None:
         """The ReasoningCarryover header lives in llm_fallback.py, not
         PromptBuilder — pin it separately so a rename there also forces
@@ -191,14 +231,18 @@ class TestSectionRulesPinnedToPromptBuilder:
     def test_every_private_section_is_added_header_separate_and_dynamic(self) -> None:
         """Every rule-matched section passes its header apart (``header=``) as ``source="data"``, so no rewrite of
         its body (truncation, frame cleanup) can cut, move or delete the header, and the body cannot forge one. And
-        it is never cacheable (the system message is not redacted)."""
+        it is never cacheable (the system message is not redacted). Private implies header-separate, not the
+        reverse (#1753 G5): a public data section rendered by identity names a header the filter knows as a
+        boundary, so it ends a private section before it."""
         tree = ast.parse(Path(prompt_builder_mod.__file__).read_text(encoding="utf-8"))
         seen: set[str] = set()
         for name, kws in _add_calls(tree):
             header = kws.get("header")
             given = header is not None and not (isinstance(header, ast.Constant) and header.value is None)
-            if given:
-                assert name in _SENSITIVE_SECTION_NAMES, f"{name!r} is added header-separate but is not pinned here"
+            value = _constant_header(header) if given else None
+            shown = value if value is not None else _fstring_value(header)
+            if shown is not None:
+                assert _ends_section(shown), f"{name!r}: its header {shown!r} is no known boundary"
             if name not in _SENSITIVE_SECTION_NAMES:
                 continue
             seen.add(name)
@@ -210,7 +254,6 @@ class TestSectionRulesPinnedToPromptBuilder:
                 f"section {name!r} is redaction-matched but tagged cacheable=True — "
                 f"it would move into the system message where _redact_sections never runs"
             )
-            value = _constant_header(header)
             if value is not None:  # a loop variable (the manifest) is pinned by its own test below
                 assert _rules_match(value), f"{name!r}: its header {value!r} matches no rule"
         assert seen == set(_SENSITIVE_SECTION_NAMES), (
@@ -252,14 +295,15 @@ class TestSectionRulesPinnedToPromptBuilder:
             assert trailer in PLAIN_BOUNDARY_LINES and _ends_section(trailer)
 
     def test_every_boundary_is_neutralized_inside_a_body(self) -> None:
-        """The renderer prefixes every line ``is_section_boundary_line`` accepts; every boundary the filter knows
+        """The renderer prefixes every line ``is_prompt_boundary_line`` accepts; every boundary the filter knows
         must be one of those, or a body could carry it."""
         samples = [*_KNOWN_HEADER_LITERALS, *PLAIN_BOUNDARY_LINES, *_LIVE_SENSITIVE_HEADERS]
         for pattern in (*_KNOWN_HEADER_PATTERNS, *(rule[0] for rule in _SECTION_RULES)):
             header_shaped = pattern.pattern.startswith("^=== ") and pattern.pattern.endswith(" ===$")
-            assert header_shaped or pattern.pattern[1:-1] in PLAIN_BOUNDARY_LINES, pattern.pattern
+            # a plain marker's rule must MATCH a plain boundary line (its source may escape parentheses, #1752)
+            assert header_shaped or any(pattern.match(line) for line in PLAIN_BOUNDARY_LINES), pattern.pattern
         for line in samples:
-            assert is_section_boundary_line(line), line
+            assert is_prompt_boundary_line(line), line
 
 
 class TestToolSensitivity:
@@ -330,3 +374,92 @@ class TestRedactionBehaviorOnLiveFormat:
         result = _make_filter("relaxed").redact("system prompt", self._USER_PROMPT)
         assert "SENTINEL_MEMORY" in result.user
         assert "SENTINEL_DELIBERATION" in result.user
+
+
+# ── #1752: the owner's three classification decisions (2026-11-30) ──────────────────────────────────────────────────
+
+
+def test_maxim_command_is_classified_as_its_strictest_command() -> None:
+    """``MAXIM_COMMAND_SENSITIVITY`` is read: a follow-up and the log sites know only the tool's name, so the tool is
+    its strictest command's class, PRIVATE (owner 2026-12-01), never the INTERNAL it was while the table sat unread."""
+    from maxim.utils.cloud_redaction import (
+        MAXIM_COMMAND_SENSITIVITY,
+        TOOL_SENSITIVITY,
+        _strictest,
+        tool_result_header,
+        tool_text_is_loggable,
+    )
+
+    assert (
+        TOOL_SENSITIVITY["maxim_command"] == _strictest(MAXIM_COMMAND_SENSITIVITY.values()) == DataSensitivity.PRIVATE
+    )
+    assert tool_result_header("maxim_command") == "=== Tool Result (private) ==="
+    assert not tool_text_is_loggable("maxim_command")
+    assert _strictest([]) == DataSensitivity.PRIVATE
+    assert _strictest([DataSensitivity.INTERNAL, DataSensitivity.PUBLIC]) == DataSensitivity.INTERNAL
+
+
+def test_maxim_command_result_is_redacted_under_strict() -> None:
+    from maxim.utils.cloud_redaction import CloudRedactionFilter, tool_result_header
+
+    text = f"{tool_result_header('maxim_command')}\nshutdown requested by operator at desk 4\n\nRespond with ONLY a valid JSON object. No text before or after the JSON."
+    sent = CloudRedactionFilter.from_config().redact("", text).user
+    assert "desk 4" not in sent, sent
+    # PRIVATE, not SECRET: a relaxed cloud lane still sees the result (a motion refusal, #1499 5.6).
+    relaxed = CloudRedactionFilter.from_config(global_cfg={"policy": "relaxed"}).redact("", text).user
+    assert "desk 4" in relaxed, relaxed
+
+
+@pytest.mark.parametrize("name", ["sense_alice", "sense_goblin_7", "sense_"])
+def test_a_tool_generated_per_entity_is_private_by_intent(name: str) -> None:
+    """Run-time ``sense_<entity>`` tools stay PRIVATE (owner decision 2026-11-30): unlisted, so they fail closed."""
+    from maxim.utils.cloud_redaction import TOOL_SENSITIVITY, tool_result_header
+
+    assert name not in TOOL_SENSITIVITY
+    assert tool_result_header(name) == "=== Tool Result (private) ==="
+
+
+def test_the_foundational_section_holds_only_the_packaged_preamble(tmp_path, monkeypatch) -> None:
+    """A WORKSPACE AGENTS.md or CONSTITUTION is classified private (owner decision 2026-11-30); the foundational
+    section is cacheable and unredacted, so it must never carry one. It reads only the packaged preamble (D32): a
+    workspace file with a sentinel never reaches it. A change that starts reading workspace files must classify
+    them first, and this goes red."""
+    import maxim.agents.llm_context as llm_context
+    from maxim.agents.llm_context import _load_foundational_context
+
+    for name in ("AGENTS.md", "CONSTITUTION.md", "CONSTITUTION"):
+        (tmp_path / name).write_text("WORKSPACE_FOUNDATIONAL_SENTINEL\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(llm_context, "_foundational_context_cache", None)
+    text = _load_foundational_context()
+    assert text and "WORKSPACE_FOUNDATIONAL_SENTINEL" not in text
+    # Not only the working directory: the section is exactly the packaged preamble, so no other source was added.
+    from importlib import resources
+
+    from maxim.agents.llm_context import extract_runtime_preamble
+
+    packaged = resources.files("maxim").joinpath("_data").joinpath("CONSTITUTION.md").read_text(encoding="utf-8")
+    assert text == extract_runtime_preamble(packaged)
+
+
+def test_every_maxim_command_is_classified() -> None:
+    """One entry per command the tool admits, so a new command is classified on purpose (the table is not a stale
+    copy whose only effect is its maximum)."""
+    from maxim.tools.reachy import MaximCommandTool
+    from maxim.tools.reachy_stubs import NoOpMaximCommandTool
+    from maxim.utils.cloud_redaction import MAXIM_COMMAND_SENSITIVITY
+
+    assert set(MAXIM_COMMAND_SENSITIVITY) == set(MaximCommandTool._ALLOWED)
+    assert set(MAXIM_COMMAND_SENSITIVITY) == set(NoOpMaximCommandTool._ALLOWED)  # the stub's own copy (delta round)
+
+
+def test_inspect_aut_is_its_strictest_query_and_every_query_is_classified() -> None:
+    """Wire review: the orchestrator's narrator reads the AUT's memories, causal links, concepts and predicted outcomes
+    through ``inspect_aut``, which was INTERNAL, so strict shipped what the same-named tools redact."""
+    from maxim.simulation.introspection import Observer
+    from maxim.utils.cloud_redaction import INSPECT_AUT_SENSITIVITY, TOOL_SENSITIVITY, _strictest
+
+    assert set(INSPECT_AUT_SENSITIVITY) == set(Observer.ALLOWED_QUERIES)
+    for query, level in INSPECT_AUT_SENSITIVITY.items():
+        assert level == TOOL_SENSITIVITY[query], query  # each query as its same-named tool
+    assert TOOL_SENSITIVITY["inspect_aut"] == _strictest(INSPECT_AUT_SENSITIVITY.values()) == DataSensitivity.PRIVATE

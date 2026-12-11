@@ -210,6 +210,10 @@ class _RunTestAgent:
     def wire_memory_hub(self, memory_hub):
         self.memory_hub = memory_hub
 
+    def stop_plan_threads(self, **_kw):  # run()'s teardown stops the agent's plan writers (#1263)
+        self.plan_threads_stopped = True
+        return True
+
 
 @pytest.fixture
 def mocked_run_runtime(monkeypatch):
@@ -662,15 +666,32 @@ def test_run_robot_wake_failure_reports_disconnect_retention():
         RobotRegistry.reset_instance()
 
 
-def test_run_shutdowns_bio_instance(tmp_path, mocked_run_runtime, monkeypatch):
-    """The stable facade persists and shuts down a learning-enabled instance."""
-    instance = SimpleNamespace(
-        executor=mocked_run_runtime.executor,
-        hippocampus=None,
-        memory_hub=None,
-        pain_bus=None,
+def _fake_learning_instance(executor: object) -> SimpleNamespace:
+    """A learning ``AgentInstance`` stand-in whose subsystems are its fake bio stack's own: ``run_loop_stack`` checks
+    each component handed to the loop IS the stack's (#1858), and a real stack always builds its enrichment pipeline
+    and thought gate (``run()`` reads both, #1844)."""
+    hub = SimpleNamespace(hippocampus=object())
+    stack = SimpleNamespace(
+        hippocampus=hub.hippocampus,
+        memory_hub=hub,
+        pain_bus=object(),
+        bio_enrichment_pipeline=object(),
+        thought_gate=object(),
+        default_network=None,
+    )
+    return SimpleNamespace(
+        executor=executor,
+        hippocampus=stack.hippocampus,
+        memory_hub=stack.memory_hub,
+        pain_bus=stack.pain_bus,
+        bio_stack=stack,
         shutdown=MagicMock(),
     )
+
+
+def test_run_shutdowns_bio_instance(tmp_path, mocked_run_runtime, monkeypatch):
+    """The stable facade persists and shuts down a learning-enabled instance."""
+    instance = _fake_learning_instance(mocked_run_runtime.executor)
 
     class FakeFactory:
         def __init__(self, **kwargs):
@@ -1034,9 +1055,7 @@ class _CapturingFactory:
 
     def create_full_agent(self, config, *, tool_registry):
         self.__class__.configs.append(config)
-        return SimpleNamespace(
-            executor=MagicMock(), hippocampus=None, memory_hub=None, pain_bus=None, shutdown=MagicMock()
-        )
+        return _fake_learning_instance(MagicMock())
 
 
 @pytest.fixture

@@ -38,6 +38,7 @@ from maxim.decisions.nac import require_agent_id
 from maxim.runtime.tool_policy import ToolPolicy
 
 from maxim.exceptions import AgentConfigContradiction, StoreOverwriteRefused
+from maxim.integration.session_ownership import ENDING_WAIT_CAP_S, SessionTicket
 from maxim.utils.deadline import Deadline
 
 log = logging.getLogger(__name__)
@@ -637,12 +638,13 @@ class AgentInstance:
         loop_wait: Deadline | None,
     ) -> bool:
         """End the session as owner, or hand the after-steps to the loop that took it over (#1438 PR 1a, #1520).
-        False when the end this call waited for was not reached (``session_end_not_reached``); True otherwise, including
-        when the hub's end raised (logged): nothing is still running.
+        False when the end this call waited for was not reached (``session_end_not_reached``), or was reached as an
+        abandon that dropped the handed-over steps (``session_after_steps_dropped``, #1866 PR 1b); True otherwise,
+        including when the hub's end raised (logged): nothing is still running.
 
-        A loop that holds the session runs the after-steps at its own end (``MemoryHub.run_after_session_end``); this
-        call then waits for that end within ``loop_wait`` (else a 60 s cap) and returns either way. With nothing
-        going to end the session (an OPEN session no loop holds, opened by someone else), it logs
+        A loop that holds the session runs the after-steps at its own end (``MemoryHub.run_after_session_end_ticket``);
+        this call then waits for THAT generation's end within ``loop_wait`` (else a 60 s cap) and returns either way.
+        With nothing going to end the session (an OPEN session no loop holds, opened by someone else), it logs
         ``session_end_not_reached`` and runs none of them. A session already running its after-steps (a second
         shutdown) is waited for, then this call runs its own. ``hub`` is ``self.memory_hub``, checked for None.
         """
@@ -653,15 +655,12 @@ class AgentInstance:
                     hub.on_session_end_lightweight(self._session_ticket, deadline=deadline)
                 else:
                     hub.on_session_end(self._session_ticket, deadline=deadline)
-            elif hub.run_after_session_end(f"agent-shutdown:{id(self)}", lambda: self._after_session_end(hub)):
-                if not hub.wait_session_ended(deadline_s=wait_s):
-                    log.warning(
-                        "Agent %s: session_end_not_reached — a running loop holds the memory session; its own end "
-                        "persists it and runs this shutdown's after-steps (hub workers, cerebellum)",
-                        self.agent_id,
-                    )
-                    return False
-                return True
+            elif (
+                handed_to := hub.run_after_session_end_ticket(
+                    f"agent-shutdown:{id(self)}", lambda: self._after_session_end(hub)
+                )
+            ) is not None:
+                return self._await_handed_over_end(handed_to, wait_s)
             elif not hub.wait_session_ended(deadline_s=wait_s):  # at once for an OPEN session no loop holds
                 log.warning(
                     "Agent %s: session_end_not_reached — the memory session is held by another opener (a harness "
@@ -673,6 +672,28 @@ class AgentInstance:
         except Exception as e:
             log.warning("Agent %s: memory_hub shutdown failed: %s", self.agent_id, e)
         self._after_session_end(hub)
+        return True
+
+    def _await_handed_over_end(self, handed_to: SessionTicket, wait_s: float | None) -> bool:
+        """Wait for the generation this shutdown handed its after-steps to, and learn whether they ran (#1866 PR 1b,
+        S2). False when its end was not reached within ``wait_s`` (else the 60 s cap), or when it was abandoned and
+        the steps were dropped; True when it ended and ran them. It waits on THAT generation's ticket, so a later
+        open cannot be mistaken for its end."""
+        cap = ENDING_WAIT_CAP_S if wait_s is None else max(0.0, min(wait_s, ENDING_WAIT_CAP_S))
+        if not handed_to.end_done.wait(cap):
+            log.warning(
+                "Agent %s: session_end_not_reached — a running loop holds the memory session; its own end "
+                "persists it and runs this shutdown's after-steps (hub workers, cerebellum)",
+                self.agent_id,
+            )
+            return False
+        if handed_to.after_steps_dropped:
+            log.warning(
+                "Agent %s: session_after_steps_dropped — the loop holding the memory session was abandoned (its stop "
+                "bound expired), so this shutdown's after-steps (hub workers, cerebellum) never ran",
+                self.agent_id,
+            )
+            return False
         return True
 
 
@@ -729,6 +750,31 @@ def _derive_nickname(config: AgentConfig) -> str:
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
+
+
+def _require_fear_role(fear_llm: Any, fear_role: Any) -> None:
+    """``create_full_agent``'s fear gate thinks with ``fear_llm`` only on behalf of a named ``CallRole`` (#1227)."""
+    from maxim.utils.call_identity import CallRole
+
+    if fear_llm is not None and not isinstance(fear_role, CallRole):
+        raise TypeError(f"create_full_agent: fear_role= must be a CallRole when fear_llm= is given, got {fear_role!r}")
+
+
+def _wrap_fear_gate(instance: Any, config: Any, fear_llm: Any, fear_role: Any) -> None:
+    """``create_full_agent``'s Step 4, moved out for rule T (#1227 pays for ``fear_role=``): wrap the executor with
+    ``FearGatedExecutor`` when the config asks for a fear gate."""
+    if config.with_fear_gate and instance.executor is not None:
+        try:
+            from maxim.agents.fear_agent import FearAgent
+            from maxim.runtime.fear_gate import FearGatedExecutor
+
+            # FearAgent gets the caller's LLM router for code analysis
+            # when fear_llm is provided (sim mode).  Otherwise falls
+            # back to pattern-matching only (headless, NPC).
+            fear_agent = FearAgent(llm=fear_llm, role=fear_role)
+            instance.executor = FearGatedExecutor(instance.executor, fear_agent)
+        except Exception as e:
+            log.warning("Agent %s: FearGatedExecutor failed: %s", config.agent_id, e)
 
 
 class AgentFactory:
@@ -989,6 +1035,7 @@ class AgentFactory:
         tool_registry: Any = None,
         pain_bus: Any = None,
         fear_llm: Any = None,
+        fear_role: Any = None,
         auto_load: bool = False,
     ) -> AgentInstance:
         """Create a fully wired agent with bio-stack, executor, and fear gating.
@@ -1014,6 +1061,9 @@ class AgentFactory:
                 ``None`` (default), FearAgent uses pattern-matching only.
                 Pass the agent's LLM router for full LLM-powered safety
                 review (sim mode uses this).
+            fear_role: The ``CallRole`` the FearAgent's LLM calls carry (#1227). Required when ``fear_llm``
+                is given; checked before any construction, so a missing role is a ``TypeError`` here rather
+                than a dropped fear gate inside Step 4's logged fallback.
             auto_load: Restore persisted state on the ``create_agent``
                 SKELETON subsystems only. When ``with_bio_stack=True``
                 those skeleton instances are discarded and replaced by
@@ -1032,6 +1082,7 @@ class AgentFactory:
         """
         if config.with_executor and tool_registry is None:
             raise ValueError("create_full_agent requires tool_registry when config.with_executor=True")
+        _require_fear_role(fear_llm, fear_role)
         config.refuse_contradictions()  # again: a flag set after construction skipped __post_init__ (#1225)
 
         # Step 1: Memory subsystems (hippocampus, NAc, ATL, MemoryHub)
@@ -1153,18 +1204,7 @@ class AgentFactory:
                 raise
 
         # Step 4: Fear gating (wraps executor with FearGatedExecutor)
-        if config.with_fear_gate and instance.executor is not None:
-            try:
-                from maxim.agents.fear_agent import FearAgent
-                from maxim.runtime.fear_gate import FearGatedExecutor
-
-                # FearAgent gets the caller's LLM router for code analysis
-                # when fear_llm is provided (sim mode).  Otherwise falls
-                # back to pattern-matching only (headless, NPC).
-                fear_agent = FearAgent(llm=fear_llm)
-                instance.executor = FearGatedExecutor(instance.executor, fear_agent)
-            except Exception as e:
-                log.warning("Agent %s: FearGatedExecutor failed: %s", config.agent_id, e)
+        _wrap_fear_gate(instance, config, fear_llm, fear_role)
 
         # Non-bio-stack construction keeps create_agent's hub, which deferred its
         # open; the bio-stack path already opened above, and start_session is

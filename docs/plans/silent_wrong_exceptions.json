@@ -10,5 +10,65 @@
     "filed": "2026-11-24",
     "exception_from": "2026-12-01",
     "date": "2026-11-24"
+  },
+  {
+    "id": "silent-wrong-1811",
+    "kind": "silent-wrong",
+    "issue": 1811,
+    "owner": "Denny Schaedig (owner decisions 2026-12-01 and 2026-12-03; renewed to 1.3.7 on 2026-12-09)",
+    "reason": "The mode filesystem policy is never wired: check_write_permission has no production caller, so the per-mode write limits are not enforced by the file tools. The agent-side approval in agents/autonomy.py covers both write_file and edit_file since #1806 PR 0, so only the mode policy is still open. Wiring the policy changes every mode's write behaviour, so it needs its approach note first (Deferred because: design-pass). The owner decided to wire it (2026-12-01) in 1.3.6, after that note, not inside the 1.3.5 merge freeze.",
+    "fixed_by": "the policy wiring (#1811), after its approach note, by the 1.3.7 cut (renewed 2026-12-09: line 7 had no session before the 1.3.6 cut)",
+    "ref": "https://github.com/dennys246/Maxim/issues/1811",
+    "filed": "2026-11-25",
+    "exception_from": "2026-12-02",
+    "date": "2026-12-09"
+  },
+  {
+    "id": "security-1342",
+    "kind": "security",
+    "issue": 1342,
+    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-09)",
+    "reason": "maxim.run() runs at AutonomyLevel.AUTONOMOUS in passive mode, whose allowed_dirs include the CWD, so its file tools can write and read anywhere under the working directory, and runtime/prefetch.py reads the CWD outside the tool registry on every input. It is in release_1_3_5.md line 5 (unsafe loads and stray writes), which does not gate the 1.3.5 cut. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
+    "fixed_by": "release_1_3_5.md line 5's stray-writes group, by the 1.3.7 cut (renewed 2026-12-09: line 7 had no session before the 1.3.6 cut)",
+    "ref": "https://github.com/dennys246/Maxim/issues/1342",
+    "filed": "2026-10-17",
+    "exception_from": "2026-10-24",
+    "date": "2026-12-09"
+  },
+  {
+    "id": "security-1632",
+    "kind": "security",
+    "issue": 1632,
+    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-07)",
+    "reason": "A leader's llama-cpp-server holds its own local key instead of the mesh key. The fix is release_1_3_5.md line 6 item 4 (the server holds the mesh key, then show and rotate, then the creation lock: #1632, #1633, #1478), which needs a design pass first. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
+    "fixed_by": "#1632 PR 1 then PR 2, after #1932 and a prerequisite fix, by the 1.3.7 cut (renewed 2026-12-07: the design pass converged that day, and the build order cannot land by the 1.3.6 cut)",
+    "ref": "https://github.com/dennys246/Maxim/issues/1632",
+    "filed": "2026-11-10",
+    "exception_from": "2026-11-17",
+    "date": "2026-12-07"
+  },
+  {
+    "id": "security-1825",
+    "kind": "security",
+    "issue": 1825,
+    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-09)",
+    "reason": "Response and whisper config are still read from the launch directory. The owner decision it waited on (the canonical data-home location) is taken, so it is a known-cause fix, held by the 1.3.5 merge freeze. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
+    "fixed_by": "the data-home move of response and whisper config, by the 1.3.7 cut (renewed 2026-12-09: line 7 had no session before the 1.3.6 cut)",
+    "ref": "https://github.com/dennys246/Maxim/issues/1825",
+    "filed": "2026-11-26",
+    "exception_from": "2026-12-03",
+    "date": "2026-12-09"
+  },
+  {
+    "id": "security-1943",
+    "kind": "security",
+    "issue": 1943,
+    "owner": "Denny Schaedig (owner decision 2026-12-09)",
+    "reason": "Voice-origin text reaches the LLM without its voice label on five render paths: held inputs, deliberation re-prompts, follow-up prompts, the deferred New Instructions inputs, and conversation history. Split from #1729 on 2026-12-09: #1729's own defect (voice turns acting above the voice ceiling without typed confirmation) was fixed by #1936, and this is a different class (untrusted text reaching a prompt unlabelled). It touches a security boundary, so it needs its approach note and an adversarial design pass first (Deferred because: design-pass:docs/plans/voice_render_labels_approach.md).",
+    "fixed_by": "#1729 PR 2 (the voice render labels), after its approach note, by the 1.3.7 cut",
+    "ref": "https://github.com/dennys246/Maxim/issues/1943",
+    "filed": "2026-12-09",
+    "exception_from": "2026-12-09",
+    "date": "2026-12-09"
   }
 ]

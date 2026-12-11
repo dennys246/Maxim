@@ -413,63 +413,66 @@ class TestStreaming:
 # ─── Multi-agent context propagation ───────────────────────────────────
 
 
+def _ok_capture(captured: dict[str, Any]):
+    def _capture(*args, **kwargs):
+        captured["context"] = kwargs.get("context")
+        return _make_response(
+            200,
+            {
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+
+    return _capture
+
+
 class TestRequestContext:
     def test_request_context_dict_is_normalized_and_threaded(self):
         """The backend delegates to
         ``agents.llm_worker._normalize_request_context`` — the canonical
         Plan 2 R2b shim. Verify the typed RequestContext lands on the
-        http.post call."""
+        http.post call: the BOUND agent_id (#1227), with the dict's routing
+        fields layered on and its ``agent_id`` key fed to ``component`` only."""
+        from maxim.utils.http import context_scope, new_request_context
+
         backend = _make_backend()
         captured: dict[str, Any] = {}
 
-        def _capture(*args, **kwargs):
-            captured["context"] = kwargs.get("context")
-            return _make_response(
-                200,
-                {
-                    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-                },
-            )
-
-        with patch.object(_http, "post", side_effect=_capture):
-            backend.complete_with_usage(
-                system="",
-                user="hi",
-                max_tokens=1,
-                temperature=0.0,
-                request_context={
-                    "agent_id": "npc-mother",
-                    "session_id": "sim-42",
-                    "request_id": "r-abc",
-                    "lane": "large",
-                },
-            )
+        with context_scope(new_request_context(agent_id="npc-mother")):
+            with patch.object(_http, "post", side_effect=_ok_capture(captured)):
+                backend.complete_with_usage(
+                    system="",
+                    user="hi",
+                    max_tokens=1,
+                    temperature=0.0,
+                    request_context={
+                        "agent_id": "dict-label",
+                        "session_id": "sim-42",
+                        "request_id": "r-abc",
+                        "lane": "large",
+                    },
+                )
         ctx = captured["context"]
         assert ctx is not None
         assert ctx.agent_id == "npc-mother"
+        assert ctx.component == "dict-label"
         assert ctx.session_id == "sim-42"
         assert ctx.request_id == "r-abc"
         assert ctx.lane == "large"
 
-    def test_legacy_agent_key_is_normalized_to_agent_id(self):
-        """The Plan 2 R2b shim bridges ``ctx["agent"]`` → ``agent_id``. This
-        test locks in the compat behavior so a future rename of the
-        legacy field gets caught."""
+    def test_legacy_agent_key_feeds_component_never_agent_id(self):
+        """#1227 (owner decision I1): the legacy ``ctx["agent"]`` key names the
+        CODE PATH. It lands in ``component`` and can never set ``agent_id``:
+        an unbound call stays ``unattributed`` whatever the dict says. This
+        locks in the compat read so a future rename of the legacy field gets
+        caught."""
+        from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID
+
         backend = _make_backend()
         captured: dict[str, Any] = {}
 
-        def _capture(*args, **kwargs):
-            captured["context"] = kwargs.get("context")
-            return _make_response(
-                200,
-                {
-                    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-                },
-            )
-
-        with patch.object(_http, "post", side_effect=_capture):
+        with patch.object(_http, "post", side_effect=_ok_capture(captured)):
             backend.complete_with_usage(
                 system="",
                 user="hi",
@@ -477,7 +480,8 @@ class TestRequestContext:
                 temperature=0.0,
                 request_context={"agent": "legacy-agent"},
             )
-        assert captured["context"].agent_id == "legacy-agent"
+        assert captured["context"].component == "legacy-agent"
+        assert captured["context"].agent_id == UNATTRIBUTED_AGENT_ID
 
     # ─── Plan 4 A.2: contextvar fallback when dict is None ────────────
 
@@ -533,32 +537,23 @@ class TestRequestContext:
         assert ctx.request_id == "r-from-contextvar"
         assert ctx.lane == "large"
 
-    def test_explicit_dict_still_wins_over_contextvar(self):
-        """Precedence: explicit non-None request_context dict beats the
-        bound ContextVar. The fallback only kicks in when the dict is
-        None."""
-        from maxim.utils.http import RequestContext, reset_context, set_context
+    def test_bound_scope_wins_over_explicit_dict(self):
+        """Precedence, inverted by #1227 (owner decision I1; it was
+        ``test_explicit_dict_still_wins_over_contextvar``, and that dict-wins
+        precedence was the defect): the boundary-bound agent_id beats the
+        request dict's ``agent_id``, which feeds ``component``. The dict's
+        non-None routing fields (``request_id``) still layer over the bound."""
+        from maxim.utils.http import RequestContext, context_scope
 
         backend = _make_backend()
         captured: dict[str, Any] = {}
-
-        def _capture(*args, **kwargs):
-            captured["context"] = kwargs.get("context")
-            return _make_response(
-                200,
-                {
-                    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-                },
-            )
 
         bound = RequestContext(
             request_id="r-contextvar",
             agent_id="from-contextvar",
         )
-        token = set_context(bound)
-        try:
-            with patch.object(_http, "post", side_effect=_capture):
+        with context_scope(bound):
+            with patch.object(_http, "post", side_effect=_ok_capture(captured)):
                 backend.complete_with_usage(
                     system="",
                     user="hi",
@@ -569,13 +564,38 @@ class TestRequestContext:
                         "request_id": "r-explicit",
                     },
                 )
-        finally:
-            reset_context(token)
 
         ctx = captured["context"]
-        # Explicit dict wins — precedence locked in
-        assert ctx.agent_id == "from-explicit-dict"
+        assert ctx.agent_id == "from-contextvar"
+        assert ctx.component == "from-explicit-dict"
         assert ctx.request_id == "r-explicit"
+
+    def test_peer_events_carry_agent_id_role_and_component(self):
+        """#1227 §3.8: ``peer_backend_call`` reads the normalized identity: the
+        bound agent_id, the dispatch's role (``unattributed`` outside a router
+        dispatch) and the dict's code-path component."""
+        from maxim.utils.http import context_scope, new_request_context
+
+        backend = _make_backend()
+        events: list[dict[str, Any]] = []
+
+        def _record(_logger, _level, *, event, data, **_kw):
+            events.append({"event": event, **data})
+
+        with context_scope(new_request_context(agent_id="npc-mother")):
+            with patch.object(_http, "post", side_effect=_ok_capture({})):
+                with patch("maxim.models.language.maxim_peer_backend.log_structured", side_effect=_record):
+                    backend.complete_with_usage(
+                        system="",
+                        user="hi",
+                        max_tokens=1,
+                        temperature=0.0,
+                        request_context={"agent": "llm_worker"},
+                    )
+        (call,) = [e for e in events if e["event"] == "peer_backend_call"]
+        assert call["agent_id"] == "npc-mother"
+        assert call["role"] == "unattributed"
+        assert call["component"] == "llm_worker"
 
     def test_supports_request_context_capability_flag_is_declared(self):
         """The router uses this flag to decide whether to forward the
@@ -728,7 +748,13 @@ class TestHealthCheck:
             # Second call is stage-2 readiness; raise 500
             raise HTTPServerError("probe", status=500, fix_hint="chat broken")
 
-        with patch.object(_http, "fetch_url", side_effect=stage1_ok_stage2_500):
+        # #1609: the leader-proxy ping between the stages is its own primitive; no evidence here.
+        from maxim.models.language import maxim_peer_backend as _mpb
+
+        with (
+            patch.object(_http, "fetch_url", side_effect=stage1_ok_stage2_500),
+            patch.object(_mpb, "_probe_leader_ping", return_value=_mpb._NO_PING_EVIDENCE),
+        ):
             result = backend.health_check(enable_stage2=True)
         assert call_count[0] == 2
         assert result.outcome == "inference_broken"

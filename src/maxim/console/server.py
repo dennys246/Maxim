@@ -102,7 +102,7 @@ from maxim.console.ui_bundle import (
     packaged_ui_dist,
     resolve_ui_dist,
 )
-from maxim.exceptions import StopStillPending
+from maxim.exceptions import AdventureStillEnding, StopStillPending
 from maxim.utils.cancellation import clear_stop_request, current_stop, request_stop
 from maxim.utils.deadline import Deadline
 from maxim.utils.net import redact_urls, url_scrubbed
@@ -547,6 +547,55 @@ class _GuardMiddleware:
         headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
         response = JSONResponse(status_code=status, content={"detail": detail}, headers=headers)
         await response(scope, receive, send)
+
+
+_SHUTDOWN_DETAIL = "The server is shutting down; this request was not completed. Try again once it is back."
+
+
+class _ShutdownMiddleware:
+    """Answer an HTTP request the server cancels before it responded with a 503, not uvicorn's bare 500 (#1902).
+
+    uvicorn's graceful shutdown cancels every request still open when its wait runs out (an embedder's stop arrives
+    mid-Talk-turn): the handler's await raises ``CancelledError``, which no exception handler sees, and uvicorn logged
+    it as an application error and sent 500. Here the cancel is answered with 503 and the request ends normally; the
+    turn's own thread carries on to the stop, which abandons its LLM call. A request that already started its response
+    is left to uvicorn, and a cancel delivered while sending the 503 still propagates.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def _send(message: dict[str, Any]) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except asyncio.CancelledError:
+            if started:
+                raise
+            task = asyncio.current_task()
+            if task is not None and hasattr(task, "uncancel"):  # 3.11+: this cancel is answered, not pending
+                task.uncancel()
+            stop = current_stop()
+            logger.info(
+                "Answered %s %s with 503: the request was cancelled before it responded (stop: %s)",
+                scope.get("method"),
+                scope.get("path"),
+                stop.reason if stop is not None else "none requested",
+            )
+            response = JSONResponse(
+                status_code=503, content={"detail": _SHUTDOWN_DETAIL}, headers={"Connection": "close"}
+            )
+            await response(scope, receive, send)
 
 
 # ── live verbs (wrap existing api.py facades) ───────────────────────────────
@@ -1494,6 +1543,16 @@ _TALK_RUN_ID = "talk"
 _REST_RUN_ID = "rest"
 
 
+def _still_ending_detail(e: AdventureStillEnding, what: str) -> str:
+    """The 409 body for a talk, rest or adventure refused while the previous adventure still ends (#1866 PR 3)."""
+    if e.failed_step is not None:
+        return (
+            f"The previous adventure's {e.failed_step} step failed — {what} is unavailable. "
+            "Restart the console to recover."
+        )
+    return f"The previous adventure is still ending — {what} is unavailable until its loop exits."
+
+
 def _post_run_talk(body: RunRequest) -> RunAccepted:
     """HANDLE talk mode — one conversational turn against the live loop.
 
@@ -1527,12 +1586,19 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
             _event_hub.set_run(prev_run)
     except HTTPException:
         raise
+    except AdventureStillEnding as e:
+        raise HTTPException(status_code=409, detail=_still_ending_detail(e, "talk")) from e
     except Exception as e:
         logger.exception("talk turn failed")
         raise HTTPException(status_code=500, detail=_error_detail(e)) from e
     finally:
         _talk_lock.release()
 
+    if current_stop() is not None and not result.get("response"):
+        # The process stop abandoned the turn's LLM call (`maxim serve` requests it before uvicorn waits on open
+        # requests): the turn did not time out, the server is going away (#1902). A heuristic: the turn dict carries
+        # no "stopped" flag, so a turn that ended empty for its own reason just as the stop landed also reads as 503.
+        raise HTTPException(status_code=503, detail=_SHUTDOWN_DETAIL)
     timed_out = bool(result.get("timed_out"))
     from maxim.console.handle import nothing_done_text  # the wording's one home (#1743)
 
@@ -1574,6 +1640,8 @@ def _post_run_rest() -> RunAccepted:
         results = _get_handle().rest()
     except HTTPException:
         raise
+    except AdventureStillEnding as e:
+        raise HTTPException(status_code=409, detail=_still_ending_detail(e, "rest")) from e
     except Exception as e:
         logger.exception("rest failed")
         raise HTTPException(status_code=500, detail=_error_detail(e)) from e
@@ -1676,6 +1744,10 @@ def post_run(body: RunRequest, request: Request) -> RunAccepted:
                 status="rejected",
                 detail="A run is already active on this handle (one campaign at a time).",
             )
+        try:  # before a thread exists: a run is never "started", then "failed" (wire SF-2, #1866 PR 3)
+            handle.raise_if_adventure_still_ending()
+        except AdventureStillEnding as e:
+            raise HTTPException(status_code=409, detail=_still_ending_detail(e, "a new adventure")) from e
         # The sim generates its own internal session_id after boot; this run
         # id is the console-side tracking handle returned at accept time.
         run_id = time.strftime("%Y%m%d_%H%M%S")
@@ -2073,7 +2145,12 @@ def _drain_and_stop_handle(
         if finished:
             clear_stop_request(expected=request)
         else:
-            logger.error("Console stop overran (%s): a run, campaign or session end is still running", request.reason)
+            logger.error(
+                "Console stop overran (%s): a run, campaign or session end is still running, a session end was "
+                "abandoned and dropped the stop's after-steps (session_after_steps_dropped), or an adventure's "
+                "AUT-live walk is still owed or its lease restore failed (#1866 PR 3)",
+                request.reason,
+            )
     return finished
 
 
@@ -2133,6 +2210,13 @@ def _make_lifespan(stop_budget_s: float) -> Callable[[FastAPI], Any]:
                 _event_hub.detach()
 
     return _lifespan
+
+
+def _install_middleware_and_api(app: FastAPI) -> None:
+    """The guard, the shutdown answer and the API router, in that order (extracted from ``build_app``, #1902)."""
+    app.add_middleware(_GuardMiddleware)
+    app.add_middleware(_ShutdownMiddleware)  # added last = outermost: a cancel anywhere inside is answered
+    app.include_router(api)
 
 
 async def _lifespan_shutdown(stop_budget_s: float) -> None:
@@ -2261,8 +2345,7 @@ def build_app(
     app.state.trust = _trust_with_extra_origins(extra_trusted_origins, sandbox)
     _install_pairing(app, pairing_announcer, pairing_ready, sandbox=sandbox, auth_token=auth_token)
     _install_auth_token(app, auth_token)
-    app.add_middleware(_GuardMiddleware)
-    app.include_router(api)
+    _install_middleware_and_api(app)
 
     @app.websocket("/ws")
     async def ws_events(websocket: WebSocket) -> None:
@@ -2446,7 +2529,9 @@ class ConsoleHandoff:
     origin: str
 
     def __repr__(self) -> str:  # tokens must not leak through debug output
-        return f"ConsoleHandoff(url='{self.origin}/#token=<redacted>', origin={self.origin!r})"
+        from maxim.runtime.config_loader import SECRET_REDACTED
+
+        return f"ConsoleHandoff(url='{self.origin}/#token={SECRET_REDACTED}', origin={self.origin!r})"
 
     __str__ = __repr__
 
@@ -2601,6 +2686,52 @@ def _serve(app: FastAPI, *, port: int, stop_budget_s: float) -> int:
     return 0
 
 
+def _token_not_shown() -> str:
+    """Where to read the token instead. The path is the token file's real one (``maxim_config_dir``: XDG_CONFIG_HOME,
+    APPDATA), never a hardcoded ``~/.config``; ``--show-token`` prints to any stdout, so it is not called terminal-only."""
+    from maxim.tunnel.keys import CONSOLE_KEY_NAME, key_file_path
+
+    return (
+        "maxim serve → the console token is not printed here: stdout is not a terminal, so this line may be kept in a "
+        "log (on a robot, the journal its daemon serves on the LAN). Get it with `maxim serve --show-token`, or read "
+        f"{key_file_path(CONSOLE_KEY_NAME)} (0600)."
+    )
+
+
+def _print_serve_banner(*, port: int, token: str | None, ui_dist: Path | None) -> None:
+    """``maxim serve``'s sign-in banner. The token is printed only to a terminal: a redirected
+    stdout (a log file, launchd, the Reachy app runner, whose stdout is the journal its daemon serves unauthenticated on
+    the LAN) gets the URL without it and where to read it."""
+    if token is not None and not sys.stdout.isatty():
+        print(f"maxim serve → http://127.0.0.1:{port}  (sign in with the console token)", flush=True)
+        print(_token_not_shown(), flush=True)
+        return
+    if token is not None and ui_dist is not None:
+        # FRAGMENT, not query: a #token never reaches the server, so it cannot
+        # land in access logs (design A5). The UI reads it, stores it, and
+        # strips it from the address bar; every later visit needs no token.
+        print(f"maxim serve → http://127.0.0.1:{port}/#token={token}", flush=True)
+        print(
+            "maxim serve → open the URL above (the token signs this browser in once; --show-token reprints)",
+            flush=True,
+        )
+        print(
+            "maxim serve → /docs and /openapi.json require the Bearer token (API clients, not browsers)",
+            flush=True,
+        )
+    elif token is not None:
+        # No UI bundle: a #token= URL would land on the static fallback page,
+        # which cannot consume it, and /docs 401s in a browser (review fold) —
+        # hand the operator the working form instead.
+        print(f"maxim serve → http://127.0.0.1:{port}  (no UI bundle; API is Bearer-authenticated)", flush=True)
+        print(
+            f'maxim serve → e.g.  curl -H "Authorization: Bearer {token}" http://127.0.0.1:{port}/api/identity',
+            flush=True,
+        )
+    else:
+        print(f"maxim serve → http://127.0.0.1:{port}  (API docs: /docs · schema: /openapi.json)", flush=True)
+
+
 def run_serve(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="maxim serve",
@@ -2688,32 +2819,11 @@ def run_serve(argv: list[str]) -> int:
     # immediately — the operator's one sign-in handoff, invisible exactly
     # when the console runs unattended. The token stays on STDOUT on
     # purpose (A7): the banner is the deliberate handoff; a logger is not.
+    # And only to a terminal (_print_serve_banner): a redirected stdout gets
+    # where to read it. `--show-token` and device_console_handoff are explicit asks and still return it.
     if ui_dist is not None:
         print(f"maxim serve → serving Console UI from {ui_dist}", flush=True)
-    if token is not None and ui_dist is not None:
-        # FRAGMENT, not query: a #token never reaches the server, so it cannot
-        # land in access logs (design A5). The UI reads it, stores it, and
-        # strips it from the address bar; every later visit needs no token.
-        print(f"maxim serve → http://127.0.0.1:{port}/#token={token}", flush=True)
-        print(
-            "maxim serve → open the URL above (the token signs this browser in once; --show-token reprints)",
-            flush=True,
-        )
-        print(
-            "maxim serve → /docs and /openapi.json require the Bearer token (API clients, not browsers)",
-            flush=True,
-        )
-    elif token is not None:
-        # No UI bundle: a #token= URL would land on the static fallback page,
-        # which cannot consume it, and /docs 401s in a browser (review fold) —
-        # hand the operator the working form instead.
-        print(f"maxim serve → http://127.0.0.1:{port}  (no UI bundle; API is Bearer-authenticated)", flush=True)
-        print(
-            f'maxim serve → e.g.  curl -H "Authorization: Bearer {token}" http://127.0.0.1:{port}/api/identity',
-            flush=True,
-        )
-    else:
-        print(f"maxim serve → http://127.0.0.1:{port}  (API docs: /docs · schema: /openapi.json)", flush=True)
+    _print_serve_banner(port=port, token=token, ui_dist=ui_dist)
     if agent_id != _DEFAULT_HANDLE_AGENT_ID:
         print(f"maxim serve → fronting agent {agent_id!r} (console.agent_id)", flush=True)
     if sandbox_on:

@@ -80,7 +80,7 @@ def test_serving_provenance_reduces_entry_endpoints_and_head_keys(monkeypatch) -
     serial = CA.register_router()
     token = SP.capture_serving_start()
     for kind, endpoint in (("other", SECRET_URL), ("peer", "http://u:p@127.0.0.1:8100/v1"), ("llama", "/m/x.gguf")):
-        CA.record_start(serial)
+        CA.record_start(serial, None)
         served = CA.ServedCall(
             provider_key=kind,
             model="m",
@@ -92,7 +92,7 @@ def test_serving_provenance_reduces_entry_endpoints_and_head_keys(monkeypatch) -
             seed_honoured=False,
             temp=0.3,
         )
-        CA.record_outcome(serial, "success", served)
+        CA.record_outcome(serial, "success", served, None)
     router = SimpleNamespace(
         call_serial=serial,
         wait_idle=lambda _t: True,

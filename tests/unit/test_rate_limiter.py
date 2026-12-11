@@ -119,10 +119,13 @@ class TestLeaderProxyAdmission:
         handler.lane_metrics = None
         handler.client_address = ("127.0.0.1", 12345)
         handler._sent = []
-        handler._send_json = lambda code, body: handler._sent.append((code, body))
+        handler._send_json = lambda code, body, headers=None: handler._sent.append((code, body, headers))
 
         assert handler._check_admission() is False
-        assert handler._sent == [(429, {"error": "Too many concurrent requests", "queue_depth": 0})]
+        # #1609: the 429 also carries X-Maxim-Queue-Depth, which the peer backend reads.
+        assert handler._sent == [
+            (429, {"error": "Too many concurrent requests", "queue_depth": 0}, {"X-Maxim-Queue-Depth": "0"})
+        ]
 
         semaphore.release()
         assert handler._check_admission() is True
@@ -130,12 +133,13 @@ class TestLeaderProxyAdmission:
 
     def test_queue_depth_header_present(self) -> None:
         """Proxied responses should include X-Maxim-Queue-Depth."""
-        from maxim.runtime.leader_proxy import _ProxyHandler
+        from maxim.runtime.leader_proxy import _parse_request_target, _ProxyHandler
 
         handler = object.__new__(_ProxyHandler)
         handler.headers = {}
         handler.client_address = ("127.0.0.1", 12345)
         handler.path = "/v1/chat/completions"
+        handler._request_target = _parse_request_target(handler.path)
         handler.upstream_url = "http://127.0.0.1:19998"
         handler.rfile = BytesIO()
         handler.wfile = BytesIO()

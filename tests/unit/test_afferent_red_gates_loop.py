@@ -49,6 +49,8 @@ as an expected failure. Only the final assertion -- the defect -- is the expecte
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import importlib
 import os
 import sys
@@ -267,7 +269,11 @@ def body_rig(
             pipeline._entity_root = emb.root
         kwargs: dict[str, Any] = {
             "aut_mode": "substrate-primary",
-            "autonomy_controller": AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+            "autonomy_controller": AutonomyController(
+                tool_resolver=UNBOUND_TOOL_RESOLVER,
+                initial_level=AutonomyLevel.AUTONOMOUS,
+                voice_max_actions_per_minute=6,
+            ),
             "pain_bus": bio.pain_bus,
             "memory_hub": bio.memory_hub,
             "hippocampus": bio.hippocampus,
@@ -310,6 +316,7 @@ def drive_loop(
     for name in _PREIMPORT_EXTRA:
         importlib.import_module(name)
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import agent_loop as AL
     from maxim.runtime.bootstrap import build_decision_engine, build_memory
@@ -432,7 +439,7 @@ def drive_loop(
 
         workspace = workdir / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        agent = MaximAgent(shared_router=None)
+        agent = MaximAgent(shared_router=None, role=CallRole.AUT)
         agent.wire_memory_hub(bio.memory_hub)
         state = RuntimeState()
         state.data["mode"] = "active"

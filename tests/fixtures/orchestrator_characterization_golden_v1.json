@@ -3,7 +3,7 @@
   "generative": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -437,6 +437,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -469,6 +470,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -881,12 +886,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -931,7 +931,7 @@
   "imagination": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -1266,7 +1266,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -1279,7 +1279,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     }
    ],
@@ -1383,6 +1383,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -1415,6 +1416,8 @@
        "entries": []
       }
      },
+     "loop_components_absent": [],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -1826,12 +1829,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -1858,7 +1856,7 @@
   "narrator": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -2202,7 +2200,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -2214,7 +2212,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     },
     {
@@ -2229,7 +2227,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 2
     }
    ],
@@ -2318,6 +2316,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": "orch-golden-aut",
@@ -2360,6 +2359,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -2766,12 +2769,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -2816,7 +2814,7 @@
   "new_goal": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -3096,7 +3094,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -3109,7 +3107,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     },
     {
@@ -3120,7 +3118,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check what the agent says next\n\nyou are a simulation orchestrator testing an ai agent. you must use onl"
+     "request": "simulation goal: check what the agent says next\n|\nyou are a simulation orchestrator testing an ai agent. you must use on"
     },
     {
      "answer": {
@@ -3133,7 +3131,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check what the agent says next\n\nYou are a simulation orchestrator testing an AI agent. You MUST use ONL",
+     "request": "SIMULATION GOAL: check what the agent says next\n|\nYou are a simulation orchestrator testing an AI agent. You MUST use ON",
      "turn": 1
     }
    ],
@@ -3223,6 +3221,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -3255,6 +3254,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -3755,16 +3758,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -3809,7 +3803,7 @@
   "persistent_agent": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -4161,7 +4155,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -4174,7 +4168,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     }
    ],
@@ -4257,6 +4251,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "console_agent",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -4289,6 +4284,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -4635,12 +4634,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -4667,7 +4661,7 @@
   "precampaign": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -5123,6 +5117,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -5155,6 +5150,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -5626,12 +5625,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -5694,7 +5688,7 @@
   "stall": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -6146,7 +6140,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -6158,7 +6152,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     },
     {
@@ -6171,7 +6165,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 2
     },
     {
@@ -6182,7 +6176,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 3
     },
     {
@@ -6193,7 +6187,7 @@
      "executed": "observe_actions",
      "held_inputs": "DIVERSITY CHECKPOINT (turn 3): the agent under test has taken 2 action(s) with 1 different tool(s); 0 of those tools wer",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": null
     },
     {
@@ -6208,7 +6202,7 @@
      "executed": "observe_actions",
      "held_inputs": "SYSTEM: Stall detected (<S>s idle, 3 AUT actions so far; its last action was not blocked). Your previous tool call may h",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": null
     }
    ],
@@ -6303,6 +6297,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -6335,6 +6330,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -6769,12 +6768,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -6837,7 +6831,7 @@
   "stdin": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -7255,7 +7249,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -7267,7 +7261,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     }
    ],
@@ -7362,6 +7356,7 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
      "aut_profile": null,
@@ -7394,6 +7389,10 @@
        "entries": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
      "provenance_schema": 2,
@@ -7853,12 +7852,7 @@
     }
    ],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -7912,5 +7906,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "31f03d4dfbe9"
+ "generated_at_commit": "8cf37f4c62f8"
 }

@@ -10,6 +10,8 @@ requests only lower; `--mode agentic` gets a definition and an unknown mode fail
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import argparse
 import os
 import logging
@@ -339,7 +341,9 @@ def test_the_mode_switch_tool_sees_the_grant() -> None:
     registry = build_tool_registry(
         internet_launch_enabled=False,
         maxim=robot,
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
     )
     result = registry.get("mode_switch").execute(mode="active")
     assert result.success is False and robot.requested_mode is None
@@ -365,7 +369,8 @@ def test_the_robot_runtime_carries_the_grant() -> None:
     assert '**({"operational_mode": _granted_mode} if _granted_mode else {})' in source
     from maxim.embodied_runtime import selfy
 
-    assert '"passive", "active")' in inspect.getsource(selfy)  # a capability request never parks the head
+    # a capability request never parks the head (#1806 PR 1c derived the no-park set from RUN_MODES; behaviour pin)
+    assert {"passive", "active"} <= selfy._NO_PARK_MODES and "singularity" not in selfy._NO_PARK_MODES
 
 
 def test_the_capability_predicate_and_dispatch_agree_on_an_unknown_mode() -> None:

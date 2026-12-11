@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from maxim import _offline
+from maxim.utils.call_identity import CallRole
 
 
 def _ledger_events() -> list[str]:
@@ -426,14 +427,14 @@ def test_a_pinned_missing_profile_refuses_and_an_auto_one_re_walks(monkeypatch: 
         lane_models,
         "detect_tiers",
         lambda caps, profile_available, profile=None: {
-            "medium": LaneConfig(name="medium", max_workers=1, model_profile="smollm-1.7b-instruct")
+            "large": LaneConfig(name="large", max_workers=1, model_profile="smollm-1.7b-instruct")
         },
     )
-    lanes = {"medium": LaneConfig(name="medium", max_workers=1, model_profile="phi-2")}
+    lanes = {"large": LaneConfig(name="large", max_workers=1, model_profile="phi-2")}
     caps = types.SimpleNamespace(has_gpu=False)
     _offline.engage("test")
     out = lane_backends._ensure_lane_profiles_available(dict(lanes), caps, None)  # auto-detected: re-walks
-    assert out["medium"].model_profile == "smollm-1.7b-instruct"
+    assert out["large"].model_profile == "smollm-1.7b-instruct"
     assert [d.site for d in _offline.degraded()] == ["lanes.model_profile"]
     assert "smollm-1.7b-instruct" in _offline.degraded()[0].reason
     # the build's own profile (api.run(model=), --aut-model, research's language_model; #1538 hands it to the build,
@@ -600,18 +601,18 @@ def test_a_re_walk_that_finds_no_model_on_disk_is_recorded_as_none(monkeypatch: 
     monkeypatch.setattr(download, "llm_models", lambda: {"phi-2": {}, "smollm-1.7b-instruct": {}})
     _offline.engage("test")
     caps = types.SimpleNamespace(has_gpu=False)
-    lanes = {"medium": LaneConfig(name="medium", max_workers=1, model_profile="phi-2")}
+    lanes = {"large": LaneConfig(name="large", max_workers=1, model_profile="phi-2")}
     for handed_back in ("phi-2", "smollm-1.7b-instruct"):  # the missing profile itself; another that is missing too
         monkeypatch.setattr(
             lane_models,
             "detect_tiers",
             lambda caps, profile_available, profile=None, _p=handed_back: {
-                "medium": LaneConfig(name="medium", max_workers=1, model_profile=_p)
+                "large": LaneConfig(name="large", max_workers=1, model_profile=_p)
             },
         )
         lane_backends._ensure_lane_profiles_available(dict(lanes), caps, None)
     reasons = {d.reason for d in _offline.degraded()}
-    assert reasons == {"phi-2 is not on disk; lane medium has no model on disk"}, reasons
+    assert reasons == {"phi-2 is not on disk; lane large has no model on disk"}, reasons
 
 
 def test_warmup_never_leaves_wait_ready_blocking_on_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -829,7 +830,7 @@ def test_a_refused_run_router_ends_the_proposal_worker_by_name(monkeypatch: pyte
     from maxim.agents import exec_agent as exec_mod
     from maxim.agents.maxim_agent import MaximAgent
 
-    exec_agent = MaximAgent(shared_router=MagicMock()).exec_agent
+    exec_agent = MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT).exec_agent
 
     def refused(_ctx: object) -> None:
         raise _offline.OfflineRefusal("router[dispatch] refused: lane-large")
@@ -848,7 +849,7 @@ def test_a_refused_run_router_ends_the_proposal_worker_by_name(monkeypatch: pyte
 def test_propose_goal_keeps_a_refusal_typed(monkeypatch: pytest.MonkeyPatch) -> None:
     from maxim.agents.maxim_agent import MaximAgent
 
-    exec_agent = MaximAgent(shared_router=MagicMock()).exec_agent
+    exec_agent = MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT).exec_agent
     exec_agent._run_pre_deliberation = lambda _ctx: ""  # type: ignore[method-assign]
 
     def refused(*_a: object) -> None:

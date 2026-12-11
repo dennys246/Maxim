@@ -13,6 +13,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
 from maxim.agents.autonomy import AutonomyLevel
+from maxim.utils.input_source import InputSource
 
 # The lane every planning call (the narrator's and the agent-under-test's) is dispatched on, and the lane the
 # simulation's stall detector asks the in-flight call registry about: ONE constant, so the two can never drift apart
@@ -130,6 +131,25 @@ class InboundFeed(Protocol):
     def ack(self, ids: list[int]) -> None: ...
 
 
+@dataclass(frozen=True)
+class FollowupView:
+    """A tool follow-up as a prompt renders it (#1943, P3): built ONCE by ``runtime.loop_submit.followup_view``, which
+    shares its framing step with the synthetic ``[ACTION_FOLLOWUP`` string kept for memory and logs. It carries the
+    ALREADY-FRAMED result and the SAFE tool name (``content_safety.safe_tool_name``), never the raw result or the raw
+    tool name, plus the query the follow-up answers and that query's bound origin, so the follow-up prompt's
+    ``=== Original Request ===`` section is labelled by who said it.
+
+    Runtime-ephemeral: built and consumed within one submit (and its deliberation continuations), never persisted
+    and never sent on a wire, so the CC3 forward-compat rule for frozen dataclasses does not apply."""
+
+    followup_type: str  # "process" | "respond" | "engage" | "refused"
+    tool: str  # safe_tool_name(...) of the tool that ran
+    mode: str
+    framed_result: str  # frame_tool_output(...) of the result
+    query: str
+    query_origin: InputSource
+
+
 @dataclass(order=True)
 class LLMRequest:
     """Request for LLM processing."""
@@ -167,9 +187,28 @@ class LLMRequest:
 
     # The user input that triggered this request (for conversation history)
     triggering_input: str = field(default="", compare=False)
-    # Where that input came from, as the loop stored it (``pending_user_input_source``: "CLI" or "voice"), "" when
-    # unknown. A "voice" request is labelled in the prompt as heard on the room mic (#1519, owner decision 2026-11-21).
+    # The channel that input arrived on, as the loop stored it (``pending_user_input_source``: "CLI" or "voice"), ""
+    # when unknown. A channel, not a trust: since #1943 ``src/`` reads it for no trust (the label reads
+    # ``triggering_input_origin`` below; a continuation only copies it through). It stays as embedder-visible data.
     triggering_input_source: str = field(default="", compare=False)
+    # A deliberation continuation's task: cycle 1's triggering input and its source, shown as the request but never a
+    # fresh input (no conversation turn, no ``answers_a_fresh_input``). Without it a continuation under strict cloud
+    # redaction saw no task: the current percept's words are a private section, the request is not.
+    carried_request: str = field(default="", compare=False)
+    carried_request_source: str = field(default="", compare=False)
+    # Who the shown request's words came from (#1943): the BOUND origin, never the channel strings above (read for no
+    # trust). The User Request label is chosen from these. UNKNOWN
+    # (labelled unverified) by default, so a path that forgets to set one fails closed.
+    triggering_input_origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
+    carried_request_origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
+    # The tool follow-up this request answers (#1943, P3), carried structurally: the prompt renders the follow-up from
+    # it and never re-finds one by a text prefix in ``context.cli_inputs``. None: the request answers no follow-up.
+    followup: FollowupView | None = field(default=None, compare=False)
+    # Where the request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it renders
+    # as an instruction (the triggering input, every held and deferred input, the context's inputs, a folded
+    # follow-up's parent). Copied onto every proposal built from it, never recomputed. UNKNOWN (gated like voice) by
+    # default.
+    origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
 
     # Lane hint for WorkerPool routing
     lane: str = field(default="", compare=False)
@@ -209,11 +248,11 @@ class LLMRequest:
     # (LLMWorker) at construction; consumers (prompt_builder) read it.
     is_embodied: bool = field(default=False, compare=False)
 
-    # Whether the loop that submitted this request can DELIBERATE: continue a ``ready_to_act: false`` answer with
-    # another enrichment cycle (#1052). Set by the planning loop from "has a bio-enrichment pipeline" (owner
-    # decision 2026-10-02: per loop). False: the prompt neither offers "keep thinking" nor carries the PFC
-    # preamble, since such an answer could only be dropped as a planning failure (the sim narrator). None (any
-    # other caller): today's behaviour.
+    # Whether this turn of the loop that submitted the request can DELIBERATE: continue a ``ready_to_act: false``
+    # answer with another enrichment cycle (#1052). Set by the planning loop from "has a bio-enrichment pipeline and
+    # this turn's PFC gate passed" (per loop 2026-10-02, per turn since #1054, owner 2026-11-29). False: the
+    # prompt neither offers "keep thinking" nor carries the PFC preamble, since such an answer could only be
+    # dropped (as a planning failure for the sim narrator). None (any other caller): today's behaviour.
     deliberation_available: bool | None = field(default=None, compare=False)
 
     # Names of tools the model called that don't exist for this agent. TWO producers:
@@ -246,6 +285,11 @@ class LLMRequest:
     inbound_rendered_ids: list[int] = field(default_factory=list, compare=False)
     inbound_counted: bool = field(default=False, compare=False)
 
+    # #1227: the RequestContext bound on the submitting thread (``LLMWorker.submit_context``), re-entered by the pool
+    # job (``LLMWorker._process_request``). A value, never a ``contextvars.Context``: a D13 requeue racing a hung
+    # original runs it twice at once, which a Context cannot do. None: nothing was bound (the call is unattributed).
+    identity: Any = field(default=None, compare=False)
+
     def __post_init__(self):
         # Sort by negative priority (higher priority first), then by timestamp
         self.sort_index = (-self.priority, self.timestamp)
@@ -275,6 +319,9 @@ class LLMProposal:
 
     # The user input that triggered this response (for conversation history)
     triggering_input: str = ""
+    # Where its request's instructions came from (#1729): ``LLMRequest.origin``, copied at construction, never
+    # recomputed; the autonomy check's ``origin=``. UNKNOWN (gated like voice) by default; substrate picks are SELF.
+    origin: InputSource = InputSource.UNKNOWN
 
     # Planning liveness (bugs ledger D13): the original LLMRequest so the
     # agent loop can retry the exact turn after any non-executable outcome.

@@ -24,7 +24,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from maxim.doctor.checks import CheckResult
@@ -300,6 +300,23 @@ def _unwind_failed_robot_acquisition(
     return slept, retained
 
 
+def _log_unpinned_connect(surface: str, robot_type: str) -> None:
+    """Say that a stable-API connect is unpinned (#1806 PR 1c; approach note §3b, PR 0 review W-4).
+
+    ``maxim.connect`` and ``maxim.run(robot=)`` read neither robots.yaml nor its ``hardware_id:`` pins: they connect
+    whatever answers at the ``config`` given, with no identity check. That is their documented contract, logged so a
+    reader of the run log is never told otherwise. A pinned connect from Python is ``maxim.devices.open_controller``
+    (PR 1d); from the CLI, ``maxim --device <name>``.
+    """
+    if robot_type == "simulated":  # no robot to identify (review W5)
+        return
+    logger.info(
+        "%s(%r): unpinned connect: robots.yaml and its hardware_id: pins are not read, so no identity check runs",
+        surface,
+        robot_type,
+    )
+
+
 def _connect_robot_for_run(robot_type: str) -> _RunRobotLease:
     """Atomically acquire and wake the selected controller for ``run()``."""
     from maxim.hardware.registry import RobotRegistry
@@ -308,6 +325,7 @@ def _connect_robot_for_run(robot_type: str) -> _RunRobotLease:
     if robot_type not in registry.get_controller_types():
         _discover_robot_plugins(registry)
 
+    _log_unpinned_connect("maxim.run(robot=)", robot_type)
     result = registry.connect_robot_with_status(
         robot_id=robot_type,
         robot_type=robot_type,
@@ -581,6 +599,7 @@ def _tear_down_run(
     *,
     stop_event: threading.Event,
     llm_worker: Any | None,
+    agent: Any | None,
     instance: Any | None,
     robot_lease: "_RunRobotLease | None",
     saved_env: dict[str, str | None] | None,
@@ -604,6 +623,14 @@ def _tear_down_run(
             except BaseException as e:
                 cleanup_error = cleanup_error or e
                 logger.warning("LLM worker shutdown failed: %s", e)
+        # The run's MaximAgent is built per call: its plan writers end with the run, their queued history written
+        # (#1263), so a library process calling run() repeatedly does not gain two threads per call.
+        if agent is not None:
+            try:
+                agent.stop_plan_threads()
+            except BaseException as e:
+                cleanup_error = cleanup_error or e
+                logger.warning("Plan writer shutdown failed: %s", e)
         # Persist bio-system state on shutdown. shutdown() ends the memory
         # session with its own ticket (consolidation + the saves, NAc beside EC),
         # or waits for the loop that took the session over; with no hub (an agent
@@ -681,6 +708,40 @@ def _build_run_executor(
     return _api_instance.executor, _api_instance
 
 
+# What :func:`run` never wires, stated for ``run_loop_stack`` (#1858's gate: every absent world component has a reason).
+_RUN_OMITTED = {
+    "default_network": "maxim.run is headless: no reactive behaviours are built (#1844)",
+    "imagination_trigger": "maxim.run builds no component registry or imagination designer (#1844)",
+}
+
+
+class _RunBioParts(NamedTuple):
+    """The learning instance's subsystems :func:`run` hands the loop; all None when ``learning=False``."""
+
+    hippocampus: Any
+    memory_hub: Any
+    pain_bus: Any
+    bio_enrichment_pipeline: Any
+    thought_gate: Any
+
+
+def _run_bio_parts(instance: Any | None, agent: Any) -> _RunBioParts:
+    """:func:`run`'s read of its learning instance (F5), wiring the agent's memory to the instance's hub first, as
+    talk and the orchestrator do. ``with_bio_stack=True`` always builds the bio stack, so its two fields are read
+    directly: a renamed field raises here, never a silent None (#1844)."""
+    if instance is None:
+        return _RunBioParts(None, None, None, None, None)
+    if instance.memory_hub is not None:
+        agent.wire_memory_hub(instance.memory_hub)
+    return _RunBioParts(
+        hippocampus=instance.hippocampus,
+        memory_hub=instance.memory_hub,
+        pain_bus=instance.pain_bus,
+        bio_enrichment_pipeline=instance.bio_stack.bio_enrichment_pipeline,
+        thought_gate=instance.bio_stack.thought_gate,
+    )
+
+
 def _run_preflight(goal: str | None, robot: str | None, *, headless: bool) -> tuple[str | None, str | None]:
     """:func:`run`'s first step: engage the offline latch (before any subprocess or socket, #1315 item 10), then
     normalise and check ``goal`` and ``robot``."""
@@ -717,6 +778,7 @@ def _auto_curate_before_run(curate_genre: str) -> None:
 def _start_run_worker(router: Any) -> Any:
     """``run()``'s started LLM worker on ``router`` (moved verbatim out of ``run``, #1228 rule T)."""
     from maxim.agents.llm_worker import LLMWorker
+    from maxim.utils.call_identity import CallRole
 
     # n_ctx=router.n_ctx (review fold, 1.1 item 3): this was the ONE
     # LLMWorker construction site that resolved no n_ctx at all — the
@@ -725,7 +787,9 @@ def _start_run_worker(router: Any) -> Any:
     # With the clamp now lower-only, omitting n_ctx here would pin every
     # headless cloud run to a 4096-token prompt budget. Same pattern as
     # console/handle.py.
-    llm_worker = LLMWorker(llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter())
+    llm_worker = LLMWorker(
+        llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter(), role=CallRole.AGENT
+    )
     llm_worker.start()
     return llm_worker
 
@@ -734,17 +798,34 @@ def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
     """``run()``'s agent, its user event subscriptions bridged to its bus (moved verbatim out of ``run``, #1264
     rule T). Its ExecAgent is handed ``run()``'s own router (#1228): it used to build a second, private one."""
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
 
     agent = MaximAgent(
         llm_profile=model,
         memory_persistence_path=os.path.join(effective_home, "memory"),
         data_folder=os.path.join(effective_home, "data"),
         shared_router=router,
+        role=CallRole.AGENT,  # #1227: the run's own agent, outside any simulation
     )
     # Bridge user event subscriptions to the agent's bus
     if hasattr(agent, "_bus"):
         _bridge_event_subscriptions(agent._bus)
     return agent
+
+
+def _run_autonomy(tool_registry: Any) -> Any:
+    """The :func:`run` loop's autonomy controller: AUTONOMOUS, with the voice ceiling reading the run's own tool
+    registry and the configured voice rate cap (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        supervision_policy=SupervisionPolicy(),
+        tool_resolver=ToolResolver(tool_registry),
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
 
 
 def run(
@@ -810,12 +891,10 @@ def run(
     goal, robot = _run_preflight(goal, robot, headless=headless)
     _saved_env: dict[str, str | None] | None = None
     llm_worker: Any | None = None
+    agent: Any | None = None
     _api_instance: Any | None = None
     _robot: RobotController | None = None
     _robot_lease: _RunRobotLease | None = None
-    _headless_hippocampus = None
-    _headless_memory_hub = None
-    _headless_pain_bus = None
     stop_event = threading.Event()
 
     if not _RUN_LOCK.acquire(blocking=False):
@@ -827,7 +906,6 @@ def run(
         model = _resolve_model(model)
         _validate_model(model)
 
-        from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_environment,
@@ -878,19 +956,11 @@ def run(
         executor, _api_instance = _build_run_executor(
             learning=learning, tool_registry=tool_registry, effective_home=effective_home, home_dir=home_dir
         )
-        if _api_instance is not None:
-            _headless_hippocampus = _api_instance.hippocampus
-            _headless_memory_hub = _api_instance.memory_hub
-            _headless_pain_bus = _api_instance.pain_bus
-            if _headless_memory_hub is not None:
-                agent.wire_memory_hub(_headless_memory_hub)
+        bio_parts = _run_bio_parts(_api_instance, agent)
 
         evaluators = build_evaluators()
 
-        autonomy = AutonomyController(
-            initial_level=AutonomyLevel.AUTONOMOUS,
-            supervision_policy=SupervisionPolicy(),
-        )
+        autonomy = _run_autonomy(tool_registry)
 
         # Seed the same mailbox used by the interactive CLI. The loop owns
         # ingestion, prefetch, memory recording, and LLM submission from here.
@@ -898,8 +968,9 @@ def run(
             state.data["pending_cli_input"] = goal
 
         # The one sanctioned loop caller (#1840): every subsystem run() leaves out is stated None, each the loop's own
-        # default, so this call's component set is unchanged (docs/plans/loop_stack_builder.md).
+        # default (docs/plans/loop_stack_builder.md); #1844 added the bio stack's memory-read path when learning.
         run_loop_stack(
+            identity=_API_AGENT_ID,  # #1227: the run's agent_id, the id its learning instance persists under
             agent=agent,
             environment=env,
             state=state,
@@ -908,12 +979,13 @@ def run(
             executor=executor,
             autonomy_controller=autonomy,
             llm_worker=llm_worker,
-            hippocampus=_headless_hippocampus,
-            memory_hub=_headless_memory_hub,
-            pain_bus=_headless_pain_bus,
-            # run() wires neither, though the bio-stack has both when learning (the gap #438 closed for talk): #1844
-            bio_enrichment_pipeline=None,
-            thought_gate=None,
+            hippocampus=bio_parts.hippocampus,
+            memory_hub=bio_parts.memory_hub,
+            pain_bus=bio_parts.pain_bus,
+            # The memory-read path, as talk and the cli take it (#1844; the gap #438 closed for talk): the loop gates
+            # its whole enrichment block on these two. learning=False builds no bio-stack, so both stay None.
+            bio_enrichment_pipeline=bio_parts.bio_enrichment_pipeline,
+            thought_gate=bio_parts.thought_gate,
             default_network=None,  # headless: no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
@@ -928,9 +1000,14 @@ def run(
             response_policy=None,
             state_home=effective_home,  # #1264: home_dir owns the run's state file (D15)
             consolidation=None,  # the loop's default session-end
-            # _start_run_worker never sets the coach or embodiment, though robot= wires a body: #1841's gap, stated here
+            # robot= wires the controller, not an embodied prompt, as the CLI's --robot (only --embodiment, a SEM scene with
+            # body-prefixed tools, embodies): #1841, owner 2026-11-29
             acting_coach=None,
             is_embodied=False,
+            # learning=False builds no instance, so no stack: run_loop_stack states the five stack components absent
+            bio=_api_instance.bio_stack if _api_instance is not None else None,
+            omitted=_RUN_OMITTED,
+            optional={},
             stop_event=stop_event,
         )
     except KeyboardInterrupt:
@@ -939,6 +1016,7 @@ def run(
         _tear_down_run(
             stop_event=stop_event,
             llm_worker=llm_worker,
+            agent=agent,
             instance=_api_instance,
             robot_lease=_robot_lease,
             saved_env=_saved_env,
@@ -1044,19 +1122,21 @@ def imagine(
             ) from exc
 
     from maxim.simulation.orchestrator import start_simulation_mode
+    from maxim.simulation.sim_teardown import unattended_run
 
     _saved_env = _enable_llm_for_run()
     try:
-        sim_result = start_simulation_mode(
-            goal=goal,
-            mode=mode,
-            max_turns=max_turns,
-            debug=verbosity >= 3,
-            sandbox_backend=sandbox,
-            llm_profile=model,
-            pre_campaign_turns=pre_campaign_turns,
-            resume_session=resume,
-        )
+        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+            sim_result = start_simulation_mode(
+                goal=goal,
+                mode=mode,
+                max_turns=max_turns,
+                debug=verbosity >= 3,
+                sandbox_backend=sandbox,
+                llm_profile=model,
+                pre_campaign_turns=pre_campaign_turns,
+                resume_session=resume,
+            )
 
         return Session.from_result(sim_result, model=model)
     finally:
@@ -1082,6 +1162,11 @@ def connect(
     given ``robot_type`` and establish a connection.  The registry
     auto-discovers controllers from installed packages via the
     ``maxim.robots`` entry-point group.
+
+    The connect is **unpinned**: robots.yaml and its ``hardware_id:``
+    pins are not read, so no identity check runs, and the log says so
+    (#1806 §3b). To connect only a pinned robot from the CLI, use
+    ``maxim --device <name>``.
 
     Args:
         robot_type: Registered robot type (e.g. ``"reachy_mini"``,
@@ -1110,6 +1195,7 @@ def connect(
         _discover_robot_plugins(registry)
 
     robot_id = name or robot_type
+    _log_unpinned_connect("maxim.connect", robot_type)
 
     controller = registry.connect_robot(
         robot_id=robot_id,
@@ -1133,31 +1219,13 @@ def connect(
 
 
 def _discover_robot_plugins(registry: Any) -> None:
-    """Auto-discover robot controllers from installed packages."""
-    try:
-        from importlib.metadata import entry_points
+    """Auto-discover robot controllers from installed packages, then register the built-ins over them.
 
-        for ep in entry_points(group="maxim.robots"):
-            try:
-                controller_cls = ep.load()
-                registry.register_controller_type(ep.name, controller_cls)
-            except Exception:
-                logger.debug("Failed to load robot plugin: %s", ep.name)
-    except Exception as e:
-        logger.warning("Robot plugin discovery failed: %s", e)
-
-    # Register the two built-in controller classes. Reachy's optional SDK is
-    # imported lazily by ``connect()``, so registering the wrapper is safe in
-    # core-only environments and produces the normal actionable error on use.
-    if "reachy_mini" not in registry.get_controller_types():
-        from maxim.hardware.reachy import ReachyMiniController
-
-        registry.register_controller_type("reachy_mini", ReachyMiniController)
-
-    if "simulated" not in registry.get_controller_types():
-        from maxim.hardware.simulation import SimulatedController
-
-        registry.register_controller_type("simulated", SimulatedController)
+    Discovery is the registry's own (:meth:`RobotRegistry.discover_plugins`), so a plugin named after a built-in
+    type is refused with a WARNING in one place (D18, #1806).
+    """
+    registry.discover_plugins()
+    registry.register_builtin_types()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1614,15 +1682,18 @@ def campaign(
             )
         set_interactive_mode(InteractiveMode.ON if interactive else InteractiveMode.OFF)
 
+    from maxim.simulation.sim_teardown import unattended_run
+
     _saved_env = _enable_llm_for_run()
     try:
-        sim_result = start_simulation_mode(
-            goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
-            mode="dm",
-            llm_profile=model,
-            dm_campaign=campaign_def,
-            prompt_handler=prompt_handler,
-        )
+        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+            sim_result = start_simulation_mode(
+                goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
+                mode="dm",
+                llm_profile=model,
+                dm_campaign=campaign_def,
+                prompt_handler=prompt_handler,
+            )
 
         # Extract structured results from the sim
         rollup = sim_result.campaign_analysis or {}

@@ -11,14 +11,13 @@ import json as _json
 import logging
 import functools
 import re
-from datetime import datetime
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.llm_context import _load_foundational_context
 from maxim.agents.llm_fallback import ReasoningCarryover
-from maxim.agents.llm_types import LLMRequest, ModeInfo
+from maxim.agents.llm_types import FollowupView, LLMRequest, ModeInfo
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.agents.prompt_budgeter import (
     PromptBudgeter,
     SectionPriority,
@@ -30,12 +29,16 @@ from maxim.agents.prompt_budgeter import (
     _truncate_tool_guidance,
 )
 from maxim.utils.coding_guidelines import build_coding_context
-from maxim.utils.prompt_text import frame_external, whole_frames
-from maxim.utils.cloud_redaction import text_shape, tool_result_header
+from maxim.utils.input_source import InputSource, as_input_source, with_origins
+from maxim.utils.prompt_text import frame_external, source_label, sourced_line, whole_frames
+from maxim.utils.cloud_redaction import tool_result_header
 from maxim.utils.content_safety import (
     INBOUND_WORDING,
+    frame_spans,
     frame_tool_output,
     framed_section,
+    neutralize_section_body,
+    outside_tool_output,
     render_headed_section,
     safe_tool_name,
 )
@@ -74,7 +77,32 @@ BIO_ENRICHMENT_HEADER = "=== What your experience tells you about this situation
 DELIBERATION_HEADER = "=== Your inner deliberation (private — not speech) ==="
 PRIOR_REASONING_HEADER = "=== Your prior reasoning ==="
 RELEVANT_MEMORIES_HEADER = "=== Relevant Memories ==="
+# The experience-derived sections (owner decision 2026-12-01): PRIVATE like the recalls (memory_contents), so each is
+# rendered by identity with its header apart from the body (cloud_redaction._SECTION_RULES matches these lines).
+CONCEPTS_HEADER = "=== Active Concepts ==="
+KNOWLEDGE_HEADER = "=== Semantic Knowledge ==="
+CAUSAL_HEADER = "=== Causal Predictions (learned from experience) ==="
+VALENCE_HEADER = "=== Learned Associations (from experience) ==="
+MOTOR_PROGRAMS_HEADER = "=== Available Motor Programs ==="
 INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
+# The current percept's words: what was heard (any speech, addressed or not) and what was typed or narrated. Private
+# like the Recent Speech history. An input the loop answers reaches the model as its request (``triggering_input``, or
+# a deliberation continuation's ``carried_request``), which is not a private section.
+HEARD_NOW_HEADER = "=== What you heard just now ==="
+INPUT_NOW_HEADER = "=== The input you just received ==="
+# Data sections no redaction rule matches, rendered by identity too (#1753, owner decision G5(a)): the header is always
+# the section's first line, the frame rule sits under it, and the body is neutralized, so a line break in a stored
+# field (an agent's goal, a protocol, an auto-sense reading) cannot forge a section line.
+USER_REQUEST_HEADER = "=== User Request ==="
+# The request a tool follow-up answers (#1943, owner decision 2026-12-10): its own headed section, so a multi-line
+# request keeps its lines and quotes (neutralized like every data section) with its label on the line above.
+ORIGINAL_REQUEST_HEADER = "=== Original Request ==="
+NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
+ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
+OBSERVATION_HEADER = "=== Current Observation ==="
+AGENT_STATES_HEADER = "=== Agent States ==="
+AUTO_SENSE_HEADER = "=== What you perceive right now ==="
+BODY_STATE_HEADER = "=== Body State ==="  # the default; the producer names the pain-relevant one
 
 
 # Static block injected when sim mode is active. Extracted to a module
@@ -166,10 +194,12 @@ def build_modification_section(mod: dict[str, Any]) -> str:
         "ORIGINAL ACTION:",
         f"  Tool: {mod.get('original_tool_name', 'unknown')}",
         f"  Parameters: {_json.dumps(mod.get('original_action', {}).get('params', {}), indent=4)}",
-        f"  Original reasoning: {mod.get('original_reasoning', 'not provided')}",
+        # The model's own earlier reasoning may quote what it read: neutralized, so it cannot forge a line (#1753).
+        f"  Original reasoning: {neutralize_section_body(str(mod.get('original_reasoning', 'not provided')))}",
         "",
         "USER'S MODIFICATION REQUEST:",
-        f'  "{mod.get("user_modification", "")}"',
+        # One line, tagged by who asked (#1943, O2); a missing origin is UNKNOWN (labelled), never trusted.
+        "  " + sourced_line(mod.get("user_modification", ""), as_input_source(mod.get("origin"))),
         "",
         "YOUR TASK: Revise the action based on the user's feedback.",
         "- Interpret what change the user wants",
@@ -183,7 +213,7 @@ def build_modification_section(mod: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def build_identity_section(mode: ModeInfo, request: LLMRequest, date_str: str, time_str: str) -> str:
+def build_identity_section(mode: ModeInfo, request: LLMRequest) -> str:
     """Build the system identity and operational state section."""
     # When the AUT has an embodied body, use an exploration-focused identity
     # instead of "robot assistant". This prevents 14B models from falling
@@ -254,6 +284,19 @@ def build_identity_section(mode: ModeInfo, request: LLMRequest, date_str: str, t
         pass
 
     return "\n".join(lines)
+
+
+# What ANSWER_ONLY sends in place of its clock line when the port declares no calendar (owner, PR 2, 2026-11-29): the
+# router splits the payload at its first blank line, so a time-free line keeps that split right for every question.
+NO_CALENDAR_ANSWER_CONTEXT = "No calendar date or time is available."
+
+
+def calendar_strings(port: PerceivedTime) -> tuple[str, str] | None:
+    """Today's date and time as every prompt renders them, read from *port*; None when it declares no calendar (I1)."""
+    now = port.now()
+    if now is None:
+        return None
+    return now.strftime("%A, %B %d, %Y"), now.strftime("%I:%M %p")
 
 
 def build_datetime_section(date_str: str, time_str: str) -> str:
@@ -832,8 +875,9 @@ def build_tool_guidance_extended(
     return gate_on_roster("\n".join(lines), tools)
 
 
-def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
-    """Build a strategy summary from an SEM entity spec.
+def build_entity_context_section(entity_spec: dict[str, Any]) -> tuple[str, str]:
+    """Build a strategy summary from an SEM entity spec, as ``(header, body)``: the header is passed apart
+    (``PromptBudgeter.add(header=...)``, #1753), so a spec's text cannot forge a section line.
 
     Auto-composes sensor names, affordance descriptions, and failure
     trigger conditions into a compact reference block the AUT can use
@@ -844,7 +888,7 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
             failure_modes).
 
     Returns:
-        Formatted string or empty string if the spec is too sparse to
+        ``(header, body)``, or ``("", "")`` if the spec is too sparse to
         be useful.
     """
     name = entity_spec.get("name", "entity")
@@ -854,9 +898,10 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
     failure_modes = entity_spec.get("failure_modes", [])
 
     if not sensors and not modulators:
-        return ""
+        return "", ""
 
-    lines = [f"=== Entity: {name} ({etype}) ===" if etype else f"=== Entity: {name} ==="]
+    header = _header_safe(f"=== Entity: {name} ({etype}) ===" if etype else f"=== Entity: {name} ===")
+    lines: list[str] = []
 
     # Affordance summary — grouped by modulator
     for _mod_name, mod_spec in modulators.items():
@@ -889,20 +934,36 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> str:
         if risk_parts:
             lines.append("Failure risk: " + "; ".join(risk_parts) + ".")
 
-    return "\n".join(lines) if len(lines) > 1 else ""
+    return (header, "\n".join(lines)) if lines else ("", "")
 
 
 def build_observation_section(percept: Any) -> str:
-    """Build the current observation section."""
-    lines = ["=== Current Observation ==="]
-    if percept.transcript_chunk:
-        lines.append(f'Heard: "{percept.transcript_chunk[:200]}"')
-    if percept.detections:
-        objects = [d.get("label", "?") for d in percept.detections[:5]]
-        lines.append(f"Visible objects: {', '.join(objects)}")
-    if percept.cli_input:
-        lines.append(f'User input: "{percept.cli_input}"')
-    return "\n".join(lines) if len(lines) > 1 else ""
+    """The body of ``OBSERVATION_HEADER`` (#1753: the header is passed apart): what is seen, or ''. The percept's
+    words are private sections of their own (``heard_now_body``, ``input_now_body``), never this one, which no
+    redaction rule matches."""
+    if not percept.detections:
+        return ""
+    objects = [d.get("label", "?") for d in percept.detections[:5]]
+    return f"Visible objects: {', '.join(objects)}"
+
+
+def heard_now_body(percept: Any) -> str:
+    """The body of ``HEARD_NOW_HEADER``: the current percept's transcript (capped at 200 characters) as one line
+    tagged voice (#1943, P1: a transcript is room-mic audio, VOICE in a sim too, as ``bind_observation_input`` binds
+    it), or ''."""
+    if not percept.transcript_chunk:
+        return ""
+    return sourced_line(percept.transcript_chunk[:200], InputSource.VOICE, lead="Heard:")
+
+
+def input_now_body(percept: Any) -> str:
+    """The body of ``INPUT_NOW_HEADER``: the current percept's input as one line tagged by its bound origin
+    (``Percept.origin``, #1943, P1), or ''."""
+    if not percept.cli_input:
+        return ""
+    # A duck-typed percept without ``origin`` reads UNKNOWN (tagged), never None (no tag: fail-open).
+    origin = as_input_source(getattr(percept, "origin", None))
+    return sourced_line(percept.cli_input, origin, lead="User input:")
 
 
 def build_instructions_section(request: LLMRequest) -> str:
@@ -1078,21 +1139,38 @@ def _whole_frames(text: str) -> str:
     return whole_frames(text)
 
 
-# The label a voice-sourced request carries (#1519, owner decision 2026-11-21): it stays the turn's request, so voice
-# still commands the robot, but the model is told who it cannot be sure said it. A room-mic line naming the wake word
-# becomes a "voice" input (``embodied_runtime/input_handlers.py::_handle_transcript_record``), so anyone in the room or
-# on a speakerphone can produce one. The tool gate for such turns is pending
-# (docs/plans/voice_turn_gate_1519_approach.md).
-VOICE_REQUEST_LABEL = (
-    "[Heard on the room microphone: the speaker is unverified, and this was not typed by the operator.]\n"
-)
+# The labels a request and a rendered line carry (#1519, #1943) are chosen in ONE place,
+# ``utils/prompt_text.py::source_label`` (import ``VOICE_REQUEST_LABEL`` from there).
 
 
-def _request_source_label(request: Any) -> str:
-    """The label above the user's request, from the source the loop recorded with it (``triggering_input_source``,
-    never the text): a voice request is labelled, a typed one is not."""
-    source = str(getattr(request, "triggering_input_source", "") or "").strip().lower()
-    return VOICE_REQUEST_LABEL if source == "voice" else ""
+def _request_body(text: str, origin: Any) -> str:
+    """A request's body as the User Request and Original Request sections show it (#1943, owner decision 2026-12-10):
+    the long label for its origin (``source_label(long=True)``: voice or unverified; none for the operator or a clean
+    sim) on its own line, then the words quoted with line breaks and quotes KEPT and frame markers defanged as on main
+    (``_defanged``). The words are neutralized BEFORE they are quoted (delta round, Executor 1): a quote glued to a
+    first or last line ``=== X ===`` would hide it from the boundary test, so a header there stayed live. With it, no
+    line in the words can end or forge the section; the section renderer's own pass is idempotent. (A blank first or
+    last line now carries the blank mark ``|`` too, as an inner one always did.) Both sections are
+    never truncated, so the label above the words always ships with them. An empty request carries no label."""
+    if not text:
+        return '""'
+    return f'{source_label(origin, long=True)}"{neutralize_section_body(_defanged(text))}"'
+
+
+def original_request_section(query: str, origin: Any) -> str:
+    """A follow-up's ``=== Original Request ===`` section (#1943, owner decision 2026-12-10): the query it answers,
+    rendered as the User Request is (``_request_body``), under its own header. Every follow-up template takes it."""
+    return render_headed_section(ORIGINAL_REQUEST_HEADER, _request_body(query, origin))
+
+
+def _shown_request(request: Any) -> tuple[str, InputSource]:
+    """The request a prompt shows and who said it (#1943: the BOUND origin, never the channel string): the
+    triggering input with ``triggering_input_origin``, else a deliberation continuation's carried request (cycle 1's
+    input) with ``carried_request_origin``, else nothing (UNKNOWN)."""
+    if getattr(request, "triggering_input", ""):
+        return request.triggering_input, as_input_source(getattr(request, "triggering_input_origin", None))
+    carried = str(getattr(request, "carried_request", "") or "")
+    return carried, as_input_source(getattr(request, "carried_request_origin", None))
 
 
 def _outcome_result(outcome: dict[str, Any], result: str) -> str:
@@ -1110,10 +1188,10 @@ def _outcome_result(outcome: dict[str, Any], result: str) -> str:
 
 
 def _deferred_section(request: Any) -> str:
-    """The inputs a request carries that arrived while the previous planning job was in flight: a follow-up's
-    (#1048) and a re-plan's (#1451), defanged, under one heading; empty when it carries none."""
+    """The body of ``NEW_INSTRUCTIONS_HEADER``: the inputs a request carries that arrived while the previous planning
+    job was in flight, a follow-up's (#1048) and a re-plan's (#1451), defanged; empty when it carries none."""
     held = getattr(request, "deferred_inputs", None) or []
-    return "=== New Instructions ===\n" + "\n".join(_defanged(d) for d in held) if held else ""
+    return "\n".join(_defanged(d) for d in held)
 
 
 def _defanged(text: str) -> str:
@@ -1124,6 +1202,17 @@ def _defanged(text: str) -> str:
     from maxim.utils.content_safety import defang_frame_markers
 
     return defang_frame_markers(text)[0]
+
+
+def _prefetch_priority(prefetch: str) -> SectionPriority:
+    """CRITICAL when prefetch carries a discovery plan, else IMPORTANT.
+
+    Reads only the text outside tool-output frames (#823's rule for prompt-text decisions; #1753): prefetch frames
+    workspace file contents, so a file that contains "DISCOVERY PLAN" must not raise the section's priority.
+    """
+    builder_text = outside_tool_output(prefetch)
+    has_discovery = "DISCOVERY PLAN" in builder_text or "FILE DISCOVERY" in builder_text
+    return SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
 
 
 class PromptBuilder:
@@ -1139,7 +1228,10 @@ class PromptBuilder:
         n_ctx: int,
         token_counter: Any,
         tool_index: Any = None,
+        *,
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ) -> None:
+        self._port = port  # the only calendar a prompt renders (I1, world clock A-pre PR 2)
         self._llm = llm
         self._reasoning_carryover = reasoning_carryover
         self._n_ctx = n_ctx
@@ -1151,21 +1243,13 @@ class PromptBuilder:
         context = request.context
         request.inbound_frame_ids = {}  # #1481: this build's frames only (a retry never keeps a stale nonce)
 
-        # Check for action followup
-        action_followup_input = ""
-        if context.cli_inputs:
-            for cli_input in context.cli_inputs:
-                if cli_input and cli_input.startswith("[ACTION_FOLLOWUP"):
-                    action_followup_input = cli_input
-                    break
-                if cli_input and cli_input.startswith("[SEARCH RESULT"):
-                    action_followup_input = cli_input
-                    break
-
-        if action_followup_input:
-            prompt = self._build_followup_prompt(action_followup_input, tools=set(request.available_tools))
+        # The tool follow-up this request answers, carried structurally (#1943, P3): never re-found by a text prefix
+        # in ``context.cli_inputs``, so an outside line starting ``[ACTION_FOLLOWUP`` cannot pose as one.
+        if request.followup is not None:
+            prompt = self._build_followup_prompt(request.followup, tools=set(request.available_tools))
             # Inputs held back while the previous planning request was in flight (#1048) follow the result.
             deferred = _deferred_section(request)
+            deferred = render_headed_section(NEW_INSTRUCTIONS_HEADER, deferred) if deferred.strip() else ""
             correction = build_followup_retry_correction(request)
             inbound = self._inbound_text(request)  # #1481: the follow-up bypasses the budgeter, so it states its rule
             inbound = (
@@ -1176,14 +1260,15 @@ class PromptBuilder:
             parts = (prompt, deferred, inbound, correction)
             return _no_segment_delimiter("\n\n".join(part for part in parts if part))
 
-        # Check for pending user input
-        user_question = ""
-        if request.triggering_input:
-            user_question = request.triggering_input
-        elif context.cli_inputs:
-            latest_input = context.cli_inputs[-1] if context.cli_inputs else None
+        # Check for pending user input, with who said it (#1943): the label reads the origin, never the text
+        user_question, question_origin = _shown_request(request)
+        if not user_question and context.cli_inputs:
+            # The wake-word fallback (O1): the newest input, with the origin at its own position.
+            latest_input, latest_origin = with_origins(context.cli_inputs, getattr(context, "cli_input_origins", None))[
+                -1
+            ]
             if latest_input and ("maxim" in latest_input.lower() or "reachy" in latest_input.lower()):
-                user_question = latest_input
+                user_question, question_origin = latest_input, latest_origin
 
         if not user_question:
             if not request.use_tool_prompting:
@@ -1199,12 +1284,11 @@ class PromptBuilder:
             if question_text.endswith("?"):
                 question_text = question_text[:-1].strip()
 
-        now = datetime.now()
-        date_str = now.strftime("%A, %B %d, %Y")
-        time_str = now.strftime("%I:%M %p")
+        clock = calendar_strings(self._port)
 
         # No canned answer here (#1689): every input with a question reaches the model. Both prompts carry the date and
-        # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line.
+        # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line. Under
+        # a port that declares no calendar neither does (I1): the section is left out, and ANSWER_ONLY's block says so.
         if not request.use_tool_prompting or not request.available_tools:
             if request.deferred_inputs:  # only a planning-liveness loop carries them, and it prompts with tools
                 logger.warning(
@@ -1214,12 +1298,13 @@ class PromptBuilder:
                 )
             if question_text:
                 # The router splits the payload at its FIRST blank line: this builder's clock line, then the question.
-                label = _request_source_label(request)  # a voice question is labelled here too (#1519)
-                answer_only = f"ANSWER_ONLY|Today is {date_str}. The time is {time_str}.\n\n{label}{question_text}"
+                label = source_label(question_origin, long=True)  # labelled here too (#1519, #1943)
+                clock_block = f"Today is {clock[0]}. The time is {clock[1]}." if clock else NO_CALENDAR_ANSWER_CONTEXT
+                answer_only = f"ANSWER_ONLY|{clock_block}\n\n{label}{question_text}"
                 return _no_segment_delimiter(answer_only)
             return ""
 
-        return self._build_tool_aware_prompt(request, question_text, date_str, time_str)
+        return self._build_tool_aware_prompt(request, question_text, clock, question_origin=question_origin)
 
     def build_budget_context(self) -> str:
         if not hasattr(self._llm, "get_cost_tracker"):
@@ -1298,10 +1383,12 @@ class PromptBuilder:
         self,
         request: LLMRequest,
         question_text: str,
-        date_str: str,
-        time_str: str,
+        clock: tuple[str, str] | None,
+        *,
+        question_origin: InputSource = InputSource.UNKNOWN,
     ) -> str:
-        """Build a comprehensive tool-aware prompt for complex reasoning."""
+        """Build a comprehensive tool-aware prompt for complex reasoning (``question_origin``: who said the question,
+        #1943)."""
         from maxim.utils.filesystem_policy import get_effective_cwd
 
         mode = request.mode
@@ -1322,14 +1409,14 @@ class PromptBuilder:
 
         # Add sections by category. Each helper appends to ``budgeter`` in-place
         # so this orchestrator stays a flat sequence — easy to read and reorder.
-        self._add_mandatory_sections(budgeter, request, question_text)
-        self._add_critical_sections(budgeter, request, question_text, date_str, time_str, effective_cwd, is_rt)
+        self._add_mandatory_sections(budgeter, request, question_text, question_origin)
+        self._add_critical_sections(budgeter, request, question_text, effective_cwd, is_rt)
         self._add_pfc_preamble_section(budgeter, request)
-        self._add_acting_coach_section(budgeter, request)
+        self._add_acting_coach_section(budgeter, request, counter=self._token_counter)
         self._add_entity_context_section(budgeter, request)
         self._add_cluster_bias_annotation_section(budgeter, request)
         self._add_grayscale_tools_section(budgeter, request)
-        self._add_guidance_sections(budgeter, request, date_str, time_str)
+        self._add_guidance_sections(budgeter, request, clock)
         self._add_context_sections(budgeter, request, question_text)
         self._add_perception_sections(budgeter, request)
         budgeter.add(  # #1481: inbound comms, framed; dropped whole under pressure, and then not acknowledged
@@ -1342,10 +1429,18 @@ class PromptBuilder:
         )
         # #1451: a re-plan carries every input held behind the answer it set aside. CRITICAL: the operator's words
         # are why the request exists, and they are already marked read.
-        budgeter.add("held_inputs", _deferred_section(request), SectionPriority.CRITICAL, source="data", header=None)
+        budgeter.add(
+            "held_inputs",
+            _deferred_section(request),
+            SectionPriority.CRITICAL,
+            source="data",
+            header=NEW_INSTRUCTIONS_HEADER,
+        )
         self._add_deliberation_transcript_section(budgeter, request.context, response_reserve)
         self._add_working_memory_section(budgeter, request.context)
-        self._add_memory_sections(budgeter, request.context, tools=set(request.available_tools))
+        self._add_memory_sections(
+            budgeter, request.context, tools=set(request.available_tools), counter=self._token_counter
+        )
 
         # Segment into a byte-stable cacheable prefix (class-(a)/(c) sections,
         # tagged cacheable=True at their add sites) + a dynamic remainder. The
@@ -1423,6 +1518,7 @@ class PromptBuilder:
         budgeter: PromptBudgeter,
         request: LLMRequest,
         question_text: str,
+        question_origin: InputSource = InputSource.UNKNOWN,
     ) -> None:
         """Instructions + the user's request itself. Cannot be dropped.
 
@@ -1440,10 +1536,10 @@ class PromptBuilder:
         if question_text:
             budgeter.add(
                 "user_request",
-                f'=== User Request ===\n{_request_source_label(request)}"{_defanged(question_text)}"',
+                _request_body(question_text, question_origin),  # labelled by its origin (#1519, #1943)
                 SectionPriority.MANDATORY,
                 source="data",
-                header=None,
+                header=USER_REQUEST_HEADER,
             )
 
     def _add_critical_sections(
@@ -1451,8 +1547,6 @@ class PromptBuilder:
         budgeter: PromptBudgeter,
         request: LLMRequest,
         question_text: str,
-        date_str: str,
-        time_str: str,
         effective_cwd: str,
         is_rt: bool,
     ) -> None:
@@ -1478,7 +1572,7 @@ class PromptBuilder:
             )
         budgeter.add(
             "identity",
-            build_identity_section(mode, request, date_str, time_str),
+            build_identity_section(mode, request),
             SectionPriority.CRITICAL,
             cacheable=True,
             source="builder",
@@ -1654,24 +1748,24 @@ class PromptBuilder:
     def _add_acting_coach_section(
         budgeter: PromptBudgeter,
         request: LLMRequest,
+        *,
+        counter: Any,
     ) -> None:
         """Acting Coach: meta-prompt for affordance exploration (B3).
 
-        Composes the acting coach section from config + bio-system signals
-        already present on the request context (causal_context, body_state,
-        motor_programs). Each bio-system layer annotates the base exploration
-        directive — none suppresses it.
+        Composes the acting coach section from config + body_state, then adds its
+        experience-derived layers (NAc annotations, cerebellum predictions) as their
+        own PRIVATE sections (owner decision 2026-12-01). None suppresses the base
+        exploration directive.
         """
         if request.acting_coach is None:
             return
-        from maxim.prompts.acting_coach import compose_acting_coach_section
+        from maxim.prompts.acting_coach import compose_acting_coach_section, compose_experience_sections
 
         coach_text = compose_acting_coach_section(
             request.acting_coach,
             available_tools=request.available_tools,
-            causal_context=request.context.causal_context,
             body_state=request.context.body_state,
-            motor_programs=request.context.motor_programs,
         )
         if coach_text:
             budgeter.add(
@@ -1680,6 +1774,22 @@ class PromptBuilder:
                 SectionPriority.CRITICAL,
                 source="data",
                 header=None,
+            )
+        for name, header, body in compose_experience_sections(
+            request.acting_coach,
+            available_tools=request.available_tools,
+            causal_context=request.context.causal_context,
+            motor_programs=request.context.motor_programs,
+        ):  # PRIVATE sections (memory_contents), rendered by identity; whole entries cut from the tail
+            budgeter.add(
+                name,
+                body,
+                SectionPriority.CRITICAL,
+                truncatable=True,
+                min_tokens=30,
+                truncate_fn=lambda c, max_tok: _truncate_whole_entries(c, max_tok, counter),
+                source="data",
+                header=header,
             )
 
     @staticmethod
@@ -1698,7 +1808,7 @@ class PromptBuilder:
         if entity_spec is None:
             return
 
-        text = build_entity_context_section(entity_spec)
+        header, text = build_entity_context_section(entity_spec)
         if text:
             # Composed from the session-fixed entity_spec → stable prefix.
             budgeter.add(
@@ -1707,7 +1817,7 @@ class PromptBuilder:
                 SectionPriority.IMPORTANT,
                 cacheable=True,
                 source="data",
-                header=None,
+                header=header,
             )
 
     @staticmethod
@@ -1798,8 +1908,7 @@ class PromptBuilder:
         self,
         budgeter: PromptBudgeter,
         request: LLMRequest,
-        date_str: str,
-        time_str: str,
+        clock: tuple[str, str] | None,
     ) -> None:
         """Tool guidance + datetime + cost budget. Mostly IMPORTANT priority."""
         mode_name = request.mode.name
@@ -1822,9 +1931,8 @@ class PromptBuilder:
             cacheable=True,
             source="builder",
         )
-        budgeter.add(
-            "datetime", build_datetime_section(date_str, time_str), SectionPriority.IMPORTANT, source="builder"
-        )
+        if clock is not None:  # a port that declares no calendar renders no datetime section (I1)
+            budgeter.add("datetime", build_datetime_section(*clock), SectionPriority.IMPORTANT, source="builder")
 
         budget_context = self.build_budget_context()
         if budget_context:
@@ -1877,10 +1985,10 @@ class PromptBuilder:
         if request.protocol_context:
             budgeter.add(
                 "active_protocols",
-                "=== Active Protocols ===\n" + request.protocol_context,
+                request.protocol_context,
                 SectionPriority.IMPORTANT,
                 source="data",
-                header=None,
+                header=ACTIVE_PROTOCOLS_HEADER,
             )
 
         carryover_text = self._reasoning_carryover.get_prompt_body()
@@ -1911,8 +2019,7 @@ class PromptBuilder:
                     + "\n\nYour response should be the write_file action, NOT exploration.",
                     set(request.available_tools),
                 )
-            has_discovery = "DISCOVERY PLAN" in prefetch or "FILE DISCOVERY" in prefetch
-            priority = SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
+            priority = _prefetch_priority(prefetch)
             budgeter.add(
                 "prefetch_context",
                 prefetch,
@@ -1938,8 +2045,8 @@ class PromptBuilder:
             if coding_context:
                 budgeter.add("coding_guidelines", coding_context, SectionPriority.IMPORTANT, source="builder")
 
-        # Foundational (Constitution/AGENTS, session-cached) and the mode's
-        # static context_prompt are session-stable → cacheable prefix.
+        # Foundational (the packaged Constitution's Runtime Preamble only, D32; never a workspace file, #1752) and
+        # the mode's static context_prompt are session-stable → cacheable prefix.
         budgeter.add(
             "foundational",
             _load_foundational_context(),
@@ -1966,25 +2073,40 @@ class PromptBuilder:
         context = request.context
 
         if context.current_percept:
-            obs_text = build_observation_section(context.current_percept)
+            percept = context.current_percept
+            obs_text = build_observation_section(percept)
             if obs_text:
-                budgeter.add("observation", obs_text, SectionPriority.IMPORTANT, source="data", header=None)
+                budgeter.add(
+                    "observation", obs_text, SectionPriority.IMPORTANT, source="data", header=OBSERVATION_HEADER
+                )
+            budgeter.add(
+                "heard_now", heard_now_body(percept), SectionPriority.IMPORTANT, source="data", header=HEARD_NOW_HEADER
+            )
+            budgeter.add(
+                "input_now", input_now_body(percept), SectionPriority.IMPORTANT, source="data", header=INPUT_NOW_HEADER
+            )
 
         if context.detected_speech:
-            speech_lines = [f'- "{speech[:100]}"' for speech in context.detected_speech[-3:]]
+            # Each line tagged by the origin at its own position, zipped before the window (#1943, P1)
+            pairs = with_origins(context.detected_speech, getattr(context, "detected_speech_origins", None))[-3:]
+            speech_lines = [sourced_line(speech[:100], origin, lead="-") for speech, origin in pairs]
             budgeter.add(
                 "speech", "\n".join(speech_lines), SectionPriority.NICE_TO_HAVE, source="data", header=SPEECH_HEADER
             )
 
         if request.agent_states:
-            state_lines = ["=== Agent States ==="]
+            state_lines: list[str] = []  # the body; AGENT_STATES_HEADER is passed apart
             for state in request.agent_states[-5:]:
                 agent_name = state.get("agent", "unknown")
                 agent_state = state.get("state", "unknown")
                 goal = state.get("goal", "")
                 state_lines.append(f"- {agent_name}: {agent_state}" + (f" (goal: {goal})" if goal else ""))
             budgeter.add(
-                "agent_states", "\n".join(state_lines), SectionPriority.NICE_TO_HAVE, source="data", header=None
+                "agent_states",
+                "\n".join(state_lines),
+                SectionPriority.NICE_TO_HAVE,
+                source="data",
+                header=AGENT_STATES_HEADER,
             )
 
         if request.recent_outcomes:
@@ -2006,7 +2128,14 @@ class PromptBuilder:
 
         # Body state (interoception — always present when embodied)
         if context.body_state:
-            budgeter.add("body_state", context.body_state, SectionPriority.CRITICAL, source="data", header=None)
+            header = getattr(context, "body_state_header", "")  # the producer's, passed apart (#1753)
+            budgeter.add(
+                "body_state",
+                context.body_state,
+                SectionPriority.CRITICAL,
+                source="data",
+                header=header if isinstance(header, str) and header else BODY_STATE_HEADER,
+            )
 
         # Bio-enrichment (L1): focused bio-system associations for current percept.
         # Suppressed when a deliberation transcript is present — the current
@@ -2031,13 +2160,13 @@ class PromptBuilder:
         if _auto_sense:
             budgeter.add(
                 "auto_sense",
-                f"=== What you perceive right now ===\n{_auto_sense}",
+                _auto_sense,
                 SectionPriority.IMPORTANT,
                 truncatable=True,
                 min_tokens=30,
-                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(2, m // 15)]),
+                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(1, m // 15 - 1)]),
                 source="data",
-                header=None,
+                header=AUTO_SENSE_HEADER,
             )
 
     def _add_deliberation_transcript_section(
@@ -2154,6 +2283,7 @@ class PromptBuilder:
         context: Any,
         *,
         tools: set[str],
+        counter: Any,
     ) -> None:
         """Episodic recalls, ATL concepts, semantic knowledge, causal predictions, motor programs, statistics.
         Dormant since 2026-10-06 (memory sections unfed; see MemoryAgent._run_parallel_memory_queries, #845).
@@ -2161,36 +2291,44 @@ class PromptBuilder:
         cannot reopen the stored-injection channel (#1519, #1516 F15)."""
         PromptBuilder._add_relevant_memories_section(budgeter, context)
         important, critical = SectionPriority.IMPORTANT, SectionPriority.CRITICAL
-        for name, items, render, priority, min_tok, cut in (
-            ("concept_context", context.concept_context, _render_concepts, important, 30, _lines_cut(15)),
-            ("knowledge_context", context.knowledge_context, _render_knowledge, important, 30, _lines_cut(15)),
-            ("causal_context", context.causal_context, _render_causal, critical, 30, _lines_cut(15)),
-            ("valence_context", context.valence_context, _render_valence, critical, 30, _lines_cut(15)),
-            ("motor_programs", context.motor_programs, _render_motor_programs, important, 30, _truncate_motor_programs),
+        for name, header, items, render, priority in (
+            ("concept_context", CONCEPTS_HEADER, context.concept_context, _render_concepts, important),
+            (
+                "knowledge_context",
+                KNOWLEDGE_HEADER,
+                context.knowledge_context,
+                _render_knowledge,
+                important,
+            ),
+            ("causal_context", CAUSAL_HEADER, context.causal_context, _render_causal, critical),
+            ("valence_context", VALENCE_HEADER, context.valence_context, _render_valence, critical),
+            (
+                "motor_programs",
+                MOTOR_PROGRAMS_HEADER,
+                context.motor_programs,
+                _render_motor_programs,
+                important,
+            ),
         ):
-            if items:  # each renders its own ``=== X ===`` line in its body: none is a private section (#1739)
+            if items:  # PRIVATE sections (memory_contents), rendered by identity: the header apart from the body
                 budgeter.add(
                     name,
                     render(items),
                     priority,
                     truncatable=True,
-                    min_tokens=min_tok,
-                    truncate_fn=cut,
+                    min_tokens=30,
+                    truncate_fn=lambda c, max_tok: _truncate_whole_entries(c, max_tok, counter),
                     source="data",
-                    header=None,
+                    header=header,
                 )
 
         if context.statistical_context and context.active_pattern_count > 0:
-            stat_lines = [
-                f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
-                context.statistical_context,
-            ]
+            stat_lines = [context.statistical_context]  # the body; its header is passed apart (#1753)
             # A suggestion names a tool call: only ones the agent has (#1042).
             suggestions = [
                 sg for sg in getattr(context, "statistical_suggestions", []) if sg.get("tool_call", "math") in tools
             ]
             if suggestions:
-                stat_lines.append("")
                 stat_lines.append("Recommended analyses (ranked by priority):")
                 for i, s in enumerate(suggestions[:3], 1):
                     stat_lines.append(
@@ -2206,84 +2344,48 @@ class PromptBuilder:
                 stat_lines.append("Use 'internet_search' to research unfamiliar patterns or analysis techniques.")
             # Data (the patterns) with builder lines gated inline above.
             budgeter.add(
-                "statistical_patterns", "\n".join(stat_lines), SectionPriority.NICE_TO_HAVE, source="data", header=None
+                "statistical_patterns",
+                "\n".join(stat_lines),
+                SectionPriority.NICE_TO_HAVE,
+                source="data",
+                header=f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
             )
 
-    def _build_followup_prompt(self, followup_input: str, *, tools: set[str] | None = None) -> str:
-        """Build a prompt to handle action followups based on followup_type. With ``tools`` (the agent's roster,
-        #1042): the "choose your next tool" template lists them, a template that would tell the agent to use
-        'respond' is not used for an agent without 'respond', and an unparseable input is not described as an
-        internet search to an agent without 'internet_search'."""
+    def _build_followup_prompt(self, followup: FollowupView, *, tools: set[str] | None = None) -> str:
+        """Build a prompt to handle a tool follow-up from its structured view (#1943, P3: never parsed back out of
+        text). With ``tools`` (the agent's roster, #1042): the "choose your next tool" template lists them, and a
+        template that would tell the agent to use 'respond' is not used for an agent without 'respond'.
+
+        The view's result is already framed and its tool name already safe (``runtime.loop_submit.followup_view``).
+        The query the follow-up answers is its own headed section (``ORIGINAL_REQUEST_HEADER``, ``_request_body``),
+        labelled by who said it, so a voice request's words reach the follow-up labelled and cannot forge a line."""
         respond_ok = tools is None or "respond" in tools
-        new_format = re.match(
-            r"\[ACTION_FOLLOWUP type=(\w+) tool=([\w_-]+) mode=([\w_-]+) query='(.*)'\]: (.*)",
-            followup_input,
-            re.DOTALL,
-        )
-
-        if new_format:
-            followup_type = new_format.group(1)
-            tool_name = new_format.group(2)
-            mode_name = new_format.group(3)
-            raw_query = new_format.group(4)
-            if "']: " in followup_input:
-                split_idx = followup_input.find("']: ")
-                bracket_start = followup_input.find("query='") + 7
-                original_query = followup_input[bracket_start:split_idx]
-                result = followup_input[split_idx + 4 :]
-            else:
-                original_query = raw_query
-                result = new_format.group(5)
-            logger.debug(
-                f"Parsed followup: type={followup_type}, tool={tool_name}, query_len={len(original_query)}, result_len={len(result)}"
-            )
-        else:
-            legacy_format = re.match(r"\[SEARCH RESULT for '([^']+)'\]: (.*)", followup_input, re.DOTALL)
-            if legacy_format:
-                followup_type = "engage"
-                tool_name = "internet_search"
-                mode_name = "live"
-                original_query = legacy_format.group(1)
-                result = legacy_format.group(2)
-                if tools is not None and "internet_search" not in tools:
-                    followup_type, tool_name = "process", ""  # not this agent's search: "your last tool"
-            else:
-                # Shape only, never content: the input can be a PRIVATE or SECRET tool's output (#1751).
-                logger.warning("Could not parse followup input format, using fallback: %s", text_shape(followup_input))
-                # Not known to be a search: "your last tool", whose result is private (cloud_redaction fails closed).
-                followup_type, tool_name, mode_name = "process", "", "live"
-                original_query = ""
-                result = followup_input
-
-        # The query is the user's own words: it never carries a frame marker (Session R, N3).
-        original_query = _defanged(original_query)
+        followup_type, tool_name, mode_name = followup.followup_type, followup.tool, followup.mode
+        query_section = original_request_section(followup.query, followup.query_origin)
 
         # State the frame rule ABOVE the (framed) tool output, in every follow-up template (#823).
         from maxim.utils.content_safety import TOOL_OUTPUT_RULE
 
-        if "<<TOOL_OUTPUT id=" in result:  # only where there IS a frame (not the legacy branches)
-            result = f"{TOOL_OUTPUT_RULE}\n{result}"
+        result = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
         # Every template shows the result as a section of its own, headed by its tool's sensitivity
-        # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool, or "" for "your last tool", is private).
+        # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool is private).
         section = render_headed_section(tool_result_header(tool_name), result)
 
         if followup_type == "refused":
-            return self._build_refused_prompt(tool_name, original_query, section, tools=tools)
+            return self._build_refused_prompt(tool_name, query_section, section, tools=tools)
         if followup_type == "process" or not respond_ok:
-            return self._build_process_prompt(tool_name, original_query, section, tools=tools)
-        elif followup_type == "respond":
-            return self._build_respond_prompt(tool_name, original_query, section)
+            return self._build_process_prompt(tool_name, query_section, section, tools=tools)
         elif followup_type == "engage":
-            return self._build_engage_prompt(tool_name, original_query, section, mode_name)
+            return self._build_engage_prompt(tool_name, query_section, section, mode_name)
         else:
-            return self._build_respond_prompt(tool_name, original_query, section)
+            return self._build_respond_prompt(tool_name, query_section, section)
 
     def _build_process_prompt(
-        self, tool_name: str, query: str, section: str, *, tools: set[str] | frozenset[str] | None = None
+        self, tool_name: str, query_section: str, section: str, *, tools: set[str] | frozenset[str] | None = None
     ) -> str:
         """The "choose your next tool" follow-up, around the result's rendered ``section``. With ``tools`` (#1042): its
-        instructions name only those tools and it ends with the agent's own tool list; ``tool_name`` "" is an
-        unparseable follow-up ("your last tool")."""
+        instructions name only those tools and it ends with the agent's own tool list; ``tool_name`` "" is a
+        follow-up that names no tool ("your last tool")."""
         respond_ok = tools is None or "respond" in tools
         done = "use 'respond' to inform the user" if respond_ok else "say so with one of your tools (listed below)"
         done_batched = "Use 'respond'" if respond_ok else "Say so with one of your tools (listed below)"
@@ -2309,7 +2411,7 @@ You now have complete context from the batched exploration. Based on ALL the res
             )
             prompt = f"""You completed batched exploration. Now analyze ALL results and make your final action.
 
-Original request: "{query}"
+{query_section}
 
 {section}
 
@@ -2320,7 +2422,7 @@ Respond with JSON:
         else:
             prompt = f"""You just executed {ran}. Analyze the results and decide your next action.
 
-Original request: "{query}"
+{query_section}
 
 Results from {source}:
 {section}
@@ -2338,7 +2440,7 @@ Respond with JSON:
         return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
 
     def _build_refused_prompt(
-        self, tool_name: str, query: str, section: str, *, tools: set[str] | frozenset[str] | None = None
+        self, tool_name: str, query_section: str, section: str, *, tools: set[str] | frozenset[str] | None = None
     ) -> str:
         """The follow-up after a hard rejection (#1413): the tool did NOT run, and the instruction to choose another
         way is stated here, outside the tool-output frame (a framed instruction is data the model is told to ignore).
@@ -2352,7 +2454,7 @@ Respond with JSON:
         refused = f"'{tool_name}'" if tool_name else "your last tool"
         prompt = f"""Your last action, {refused}, was REFUSED by the safety policy. It did not run, and it is not available here.
 
-Original request: "{query}"
+{query_section}
 
 The refusal:
 {section}
@@ -2365,10 +2467,10 @@ Respond with JSON:
         own = build_own_tools_section(tools) if tools is not None else ""
         return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
 
-    def _build_respond_prompt(self, tool_name: str, query: str, section: str) -> str:
+    def _build_respond_prompt(self, tool_name: str, query_section: str, section: str) -> str:
         prompt = f"""You completed an internet search. Synthesize the results into a helpful response.
 
-Original user request: "{query}"
+{query_section}
 
 Search Results:
 {section}
@@ -2385,10 +2487,15 @@ Your response (use tool_name "respond"):"""
 
         return f"TOOL_PROMPT|{prompt}"
 
-    def _build_engage_prompt(self, tool_name: str, query: str, section: str, mode_name: str) -> str:
-        now = datetime.now()
-        date_str = now.strftime("%A, %B %d, %Y")
-        time_str = now.strftime("%I:%M %p")
+    def _build_engage_prompt(self, tool_name: str, query_section: str, section: str, mode_name: str) -> str:
+        clock = calendar_strings(self._port)
+        # Under a port that declares no calendar the date block is left out whole (I1).
+        date_block = (
+            f'CURRENT DATE: {clock[0]} at {clock[1]}\n(Use this date context when interpreting results about "today" or'
+            " recent events)\n\n"
+            if clock
+            else ""
+        )
 
         if mode_name == "active-assistance":
             engagement_instruction = (
@@ -2403,10 +2510,7 @@ Your response (use tool_name "respond"):"""
 
         prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
 
-CURRENT DATE: {date_str} at {time_str}
-(Use this date context when interpreting results about "today" or recent events)
-
-Original user request: "{query}"
+{date_block}{query_section}
 
 Search Results:
 {section}
@@ -2431,10 +2535,6 @@ Your response (use tool_name "respond"):"""
 # Each shows a stored record's free text (what an episode heard, its goal and action, a concept's or association's
 # name, a definition, a causal event and outcome, a motor program's name, steps and risks) only framed external
 # (#1519, #1516 F15): the numbers and labels beside it are the agent's own.
-
-
-def _lines_cut(per_line: int) -> Callable[[str, int], str]:
-    return lambda c, m: "\n".join(c.split("\n")[: max(2, m // per_line)])
 
 
 def _render_relevant_memories(memories: list[Any]) -> str:
@@ -2471,7 +2571,7 @@ def _render_relations(entry: dict[str, Any], label: str) -> list[str]:
 
 
 def _render_concepts(concepts: list[Any]) -> str:
-    lines = ["=== Active Concepts ==="]
+    lines: list[str] = []  # the body; CONCEPTS_HEADER is passed apart
     for concept in concepts[:5]:
         name = frame_external("recalled_concept", str(concept.get("name", "?")))
         category = concept.get("category", "?")
@@ -2483,7 +2583,7 @@ def _render_concepts(concepts: list[Any]) -> str:
 
 
 def _render_knowledge(entries: list[Any]) -> str:
-    lines = ["=== Semantic Knowledge ==="]
+    lines: list[str] = []  # the body; KNOWLEDGE_HEADER is passed apart
     for entry in entries[:5]:
         text = frame_external("recalled_knowledge", f"{entry.get('concept_name', '?')}: {entry.get('definition', '')}")
         lines.append(f"- {text} ({entry.get('source_layer', '?')}, confidence={entry.get('confidence', 0):.2f})")
@@ -2492,7 +2592,7 @@ def _render_knowledge(entries: list[Any]) -> str:
 
 
 def _render_causal(predictions: list[Any]) -> str:
-    lines = ["=== Causal Predictions (learned from experience) ==="]
+    lines: list[str] = []  # the body; CAUSAL_HEADER is passed apart
     for pred in predictions[:5]:
         valence = pred.get("valence", "neutral")
         conf = pred.get("confidence", 0)
@@ -2503,7 +2603,7 @@ def _render_causal(predictions: list[Any]) -> str:
 
 
 def _render_valence(entries: list[Any]) -> str:
-    lines = ["=== Learned Associations (from experience) ==="]
+    lines: list[str] = []  # the body; VALENCE_HEADER is passed apart
     for entry in entries[:5]:
         valence = entry.get("valence", 0.0)
         if valence < -0.1:
@@ -2520,7 +2620,7 @@ def _render_valence(entries: list[Any]) -> str:
 
 
 def _render_motor_programs(programs: list[Any]) -> str:
-    lines = ["=== Available Motor Programs ==="]
+    lines: list[str] = []  # the body; MOTOR_PROGRAMS_HEADER is passed apart
     for prog in programs[:8]:
         conf = prog.get("confidence", 0)
         rate = prog.get("success_rate", 0)
@@ -2536,20 +2636,24 @@ def _render_motor_programs(programs: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def _truncate_motor_programs(content: str, max_tok: int) -> str:
-    """Drop full motor program entries (name + steps + risks) from the tail. Slicing by line count left partial
-    entries (e.g. a Steps line with no name), because each entry spans several lines. Pure function: uses the
-    conservative ~4-chars-per-token estimate (same as the deliberation-transcript truncator), since there is no
-    token counter in scope. A cut through a frame is dropped by the budgeter (rule 2)."""
+def _truncate_whole_entries(content: str, max_tok: int, counter: Any) -> str:
+    """Drop whole entries from the tail until the body fits ``max_tok`` by the budgeter's own ``counter`` (a guessed
+    chars-per-token rate over-runs a conservative counter, and the budgeter then drops the whole section). An entry starts
+    at a ``- `` line outside every untrusted-content frame (``content_safety.frame_spans``), so a cut never lands inside
+    a framed entry and leaves a stub (``- ``, a label with no value); stored text that itself starts a line with
+    ``- `` is not an entry start. Returns ``""`` when no entry fits, so the budgeter drops the section rather than
+    rendering its header over nothing."""
     lines = content.split("\n")
-    target_chars = max_tok * 4
-    while len("\n".join(lines)) > target_chars:
-        cut = None
-        for i in range(len(lines) - 1, 0, -1):
-            if lines[i].startswith("- "):
-                cut = i
-                break
-        if cut is None:
-            break  # only header left, can't drop more
-        lines = lines[:cut]
-    return "\n".join(lines)
+    spans = frame_spans(content).spans
+    starts, offset = [], 0
+    for i, line in enumerate(lines):
+        if line.startswith("- ") and not any(a < offset < b for a, b in spans):
+            starts.append(i)
+        offset += len(line) + 1
+    if not starts:
+        return content if counter.count_tokens(content) <= max_tok else ""
+    prefix = lines[: starts[0]]
+    entries = [lines[a:b] for a, b in zip(starts, [*starts[1:], len(lines)])]
+    while entries and counter.count_tokens("\n".join(prefix + [ln for e in entries for ln in e])) > max_tok:
+        entries.pop()
+    return "\n".join(prefix + [ln for e in entries for ln in e]) if entries else ""

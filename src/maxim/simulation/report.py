@@ -333,7 +333,8 @@ def resume_stamp(resume: dict[str, Any]) -> dict[str, Any]:
     separately (the prompt also accepts a prefix, #1009), so ``resume_loaded`` holds only when the prompt's
     context loaded from the SAME directory the stores were read from, that directory exists, and every store
     either loaded or was never written by the prior session (``absent``). A store written but not loaded
-    (``failed:<Exc>``, ``skipped_persistent_agent``) or not attempted (``not_restored``) makes it false.
+    (``failed:<Exc>``, ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that
+    never came (``owed``, #1867) makes it false.
     ``resumed_from_session`` names the resolved directory, and only when the resume loaded. A ``/new`` carry
     (``via``, #1454) has no resume prompt, so it loads on its stores alone, and at least one must have loaded."""
     stores = dict(resume.get("stores") or {})
@@ -726,7 +727,7 @@ def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
     return report_path
 
 
-_ACTIONS_JSONL_FORMAT_VERSION = "1.2"
+_ACTIONS_JSONL_FORMAT_VERSION = "1.3"
 """actions.jsonl ``_format_version``. Per release_0_9_1.md Stage 0b
 ("Cross-cutting: persistence schema"), "1.1" added the header line +
 ``agent_id`` / ``session_id`` / ``entity_class`` per-record fields, a minor
@@ -734,7 +735,11 @@ bump from the pre-0b unversioned ("0.x" per CC1) format. "1.2" adds the
 per-action credit fields ``rpe`` / ``pain`` / ``nac_failure_booked``: the
 console's run history (``console/run_store.py``) reads credit only from a 1.2+
 header, so a 1.1 file reads as "credit not recorded" rather than "no credit".
-A future change that requires readers to handle a removed field is a major
+"1.3" (#1227) changes ``agent_id``'s meaning: it is the BOUND identity, and an
+action no boundary bound reads ``"unattributed"`` instead of ``null`` (a 1.2
+file's ``null`` and a 1.3 file's ``"unattributed"`` mean the same). Readers
+comparing the version as a tuple (the console's credit check, 1.2+) are
+unaffected. A future change that requires readers to handle a removed field is a major
 bump."""
 
 
@@ -791,9 +796,9 @@ def save_action_log(bridge: Any, base_dir: str, session_id: str) -> Path | None:
                     "error": _url_scrubbed(a.result_error),
                     "blocked": a.blocked,
                     "block_reason": _url_scrubbed(a.block_reason),
-                    # Stage 0b telemetry — None when RequestContext was unbound
-                    # (pre-0b sims, headless API) or entity_class couldn't be
-                    # derived from tool_args.
+                    # Stage 0b telemetry. agent_id is the bound identity, "unattributed"
+                    # when no boundary bound one (#1227, format 1.3; None before);
+                    # entity_class is None when it couldn't be derived from tool_args.
                     "agent_id": a.agent_id,
                     "session_id": a.session_id,
                     "entity_class": a.entity_class,
@@ -819,8 +824,10 @@ def save_aut_state(
     ec: Any | None = None,
     atl: Any | None = None,
     scn: Any | None = None,
-) -> None:
-    """Persist AUT hippocampus, NAc, EC, ATL and SCN state for post-hoc analysis.
+) -> tuple[str, ...]:
+    """Persist AUT hippocampus, NAc, EC, ATL and SCN state for post-hoc analysis; returns the stores given that were
+    NOT written (``"hippocampus"``, ``"nac"``, ...; empty: all of them landed). A failure is logged and the others
+    are still written.
 
     ``ec``, ``atl`` and ``scn`` are keyword-only with a None default for
     back-compat with existing callers; pass the live instances
@@ -842,56 +849,28 @@ def save_aut_state(
     """
     session_dir = Path(base_dir) / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
+    stores = (("hippocampus", hippocampus), ("NAc", nac), ("EC", ec), ("ATL", atl), ("SCN", scn))
+    saved = {name.lower(): _save_aut_store(name, store, session_dir) for name, store in stores if store is not None}
+    return tuple(name for name, ok in saved.items() if not ok)  # every store was attempted
 
-    if hippocampus is not None:
-        try:
-            hippo_path = session_dir / "aut_hippocampus.json"
-            hippocampus.save(str(hippo_path))
-            logger.info("AUT hippocampus saved: %s (%d memories)", hippo_path, len(hippocampus))
-        except StoreOverwriteRefused as e:  # (#939): the run's memories are unsaved
-            logger.error("AUT hippocampus not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT hippocampus: %s", e)
 
-    if nac is not None:
-        try:
-            nac_path = session_dir / "aut_nac.json"
-            nac.save(str(nac_path))
-            logger.info("AUT NAc saved: %s", nac_path)
-        except StoreOverwriteRefused as e:  # (#971)
-            logger.error("AUT NAc not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT NAc: %s", e)
-
-    if ec is not None:
-        try:
-            ec_path = session_dir / "aut_ec.json"
-            ec.save(str(ec_path))
-            logger.info("AUT EC saved: %s", ec_path)
-        except StoreOverwriteRefused as e:  # (#971)
-            logger.error("AUT EC not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT EC: %s", e)
-
-    if atl is not None:
-        try:
-            atl_path = session_dir / "aut_atl.json"
-            atl.save(str(atl_path))
-            logger.info("AUT ATL saved: %s", atl_path)
-        except StoreOverwriteRefused as e:  # (#939)
-            logger.error("AUT ATL not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT ATL: %s", e)
-
-    if scn is not None:
-        try:
-            scn_path = session_dir / "aut_scn.json"
-            scn.save(str(scn_path))
-            logger.info("AUT SCN saved: %s", scn_path)
-        except StoreOverwriteRefused as e:  # (#971)
-            logger.error("AUT SCN not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT SCN: %s", e)
+def _save_aut_store(name: str, store: Any, session_dir: Path) -> bool:
+    """Save one AUT store as ``aut_<name>.json``; False (logged) when it was not written (#1867: the session's owed
+    marker then names it)."""
+    path = session_dir / f"aut_{name.lower()}.json"
+    try:
+        store.save(str(path))
+    except StoreOverwriteRefused as e:  # (#939, #971): the run's state is unsaved
+        logger.error("AUT %s not saved: %s", name, e)
+        return False
+    except Exception as e:
+        logger.warning("AUT %s not saved to %s: %s", name, path, e)
+        return False
+    if name == "hippocampus":
+        logger.info("AUT hippocampus saved: %s (%d memories)", path, len(store))
+    else:
+        logger.info("AUT %s saved: %s", name, path)
+    return True
 
 
 def analyze_simulation(
@@ -907,21 +886,27 @@ def analyze_simulation(
         logger.info("No LLM router available, skipping simulation roundup")
         return report
 
+    from maxim.utils.call_identity import CallRole, role_scope
+
     # Build analysis prompt from report data
     prompt = _build_roundup_prompt(report)
+    system = (
+        "You are a QA analyst reviewing a simulation test run of a robot assistant. "
+        "Analyze the results and provide: 1) A concise summary, 2) Any issues or bugs found, "
+        "3) Recommendations for improvement. Be specific and actionable."
+    )
+    request_context = {"agent": "sim_roundup", "lane": "large"}  # "agent" feeds only `component` (#1227)
 
     try:
-        response = llm_router.generate_json(
-            prompt,
-            system_override=(
-                "You are a QA analyst reviewing a simulation test run of a robot assistant. "
-                "Analyze the results and provide: 1) A concise summary, 2) Any issues or bugs found, "
-                "3) Recommendations for improvement. Be specific and actionable."
-            ),
-            temperature=0.2,
-            max_tokens=2048,
-            request_context={"agent": "sim_roundup", "lane": "large"},
-        )
+        # A function, so the role binds at the call: the roundup is narrator wherever it falls (#1227, I7).
+        with role_scope(CallRole.NARRATOR):
+            response = llm_router.generate_json(
+                prompt,
+                system_override=system,
+                temperature=0.2,
+                max_tokens=2048,
+                request_context=request_context,
+            )
 
         if isinstance(response, dict):
             report.llm_summary = str(response.get("summary", ""))

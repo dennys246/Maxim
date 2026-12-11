@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from tests.unit._orch_harness import GOAL, HELD_GUIDANCE, RUN_SIDE, assert_this_checkout, canonical_json, run_arm
+from maxim.utils.call_identity import CallRole
 
 
 class _Warnings(logging.Handler):
@@ -154,7 +155,7 @@ def test_a_finish_with_an_unread_input_is_set_aside_once_with_a_reason() -> None
     from maxim.runtime.loop_controller import set_aside_run_end
 
     ctrl, memory, executor, sim = _seam(heard=["goal", "USER GUIDANCE: wait"], processed=["goal"])
-    set_aside_run_end(ctrl, memory, executor, sim, True)
+    set_aside_run_end(ctrl, memory, executor, sim, True, waiting=())
     assert ctrl.pending_proposal is None and ctrl.run_end_set_aside is True
     assert ctrl.recent_outcomes[-1]["error"] == "set_aside_for_held_inputs"
     assert ctrl.recent_outcomes[-1]["result"][:50] == "SYSTEM: 1 new input(s) to read before finishing. Y"
@@ -168,7 +169,7 @@ def test_the_second_finish_runs_and_names_the_unread_inputs(caplog: pytest.LogCa
     ctrl.run_end_set_aside = True
     proposal = ctrl.pending_proposal
     with caplog.at_level(logging.WARNING, logger="maxim.runtime.agent_loop"):
-        set_aside_run_end(ctrl, memory, executor, sim, True)
+        set_aside_run_end(ctrl, memory, executor, sim, True, waiting=())
     assert ctrl.pending_proposal is proposal  # "once": it runs
     assert [r.getMessage() for r in caplog.records if "unread at finish" in r.getMessage()] == [
         "finish_simulation runs with 1 input(s) it was not shown, held behind its re-plan; unread at finish: "
@@ -191,7 +192,7 @@ def test_nothing_is_set_aside_otherwise(tool: str, liveness_on: bool, heard: lis
 
     ctrl, memory, executor, sim = _seam(tool, heard=heard, processed=["goal"])
     proposal = ctrl.pending_proposal
-    set_aside_run_end(ctrl, memory, executor, sim, liveness_on)
+    set_aside_run_end(ctrl, memory, executor, sim, liveness_on, waiting=())
     assert ctrl.pending_proposal is proposal and ctrl.recent_outcomes == [] and sim.logged == []
 
 
@@ -200,7 +201,7 @@ def test_an_answer_that_does_not_end_the_run_re_arms_the_rule() -> None:
 
     ctrl, memory, executor, sim = _seam("send_message", heard=["goal"], processed=["goal"])
     ctrl.run_end_set_aside = True
-    set_aside_run_end(ctrl, memory, executor, sim, True)
+    set_aside_run_end(ctrl, memory, executor, sim, True, waiting=())
     assert ctrl.run_end_set_aside is False
 
 
@@ -211,10 +212,10 @@ def test_a_finish_the_tool_refuses_leaves_the_rule_armed_for_the_next_one() -> N
 
     ctrl, memory, executor, sim = _seam(heard=["goal"], processed=["goal"])
     ctrl.run_end_set_aside = True  # a re-plan's finish, nothing held behind it
-    set_aside_run_end(ctrl, memory, executor, sim, True)
+    set_aside_run_end(ctrl, memory, executor, sim, True, waiting=())
     assert ctrl.run_end_set_aside is False and ctrl.pending_proposal is not None  # it runs (and is refused)
     memory.record_command("USER GUIDANCE: one more")
-    set_aside_run_end(ctrl, memory, executor, sim, True)
+    set_aside_run_end(ctrl, memory, executor, sim, True, waiting=())
     assert ctrl.pending_proposal is None and ctrl.run_end_set_aside is True
 
 
@@ -222,11 +223,14 @@ def test_the_re_plan_takes_every_held_input_once() -> None:
     from maxim.runtime.loop_controller import take_replan_inputs
 
     ctrl, memory, _executor, _sim = _seam(heard=["goal", "a", "b"], processed=["goal", "a"])
-    assert take_replan_inputs(ctrl, memory, True) == []  # nothing was set aside
+    assert take_replan_inputs(ctrl, memory, True, waiting=()) == []  # nothing was set aside
     ctrl.run_end_set_aside = True
-    assert take_replan_inputs(ctrl, memory, False) == []  # no planning liveness
-    assert take_replan_inputs(ctrl, memory, True) == ["b"]  # "a" is the request, already marked by the scan
-    assert list(ctrl.processed_cli_inputs) == ["goal", "a", "b"] and take_replan_inputs(ctrl, memory, True) == []
+    assert take_replan_inputs(ctrl, memory, False, waiting=()) == []  # no planning liveness
+    assert take_replan_inputs(ctrl, memory, True, waiting=()) == ["b"]  # "a" is the request, already marked by the scan
+    assert (
+        list(ctrl.processed_cli_inputs) == ["goal", "a", "b"]
+        and take_replan_inputs(ctrl, memory, True, waiting=()) == []
+    )
 
 
 def test_the_follow_up_fold_and_the_re_plan_share_one_unread_test() -> None:
@@ -236,10 +240,10 @@ def test_the_follow_up_fold_and_the_re_plan_share_one_unread_test() -> None:
     from maxim.runtime.loop_controller import _unread_inputs, is_unread_input
 
     lines = ["", "seen", "[ACTION_FOLLOWUP type=x]: r", "new"]
-    assert [c for c in lines if is_unread_input(c, ["seen"])] == ["new"]
+    assert [c for c in lines if is_unread_input(c, ["seen"], waiting=())] == ["new"]
     ctrl, memory, _e, _s = _seam(heard=lines[1:], processed=["seen"])
-    assert _unread_inputs(memory, ctrl.processed_cli_inputs) == ["new"]
-    assert _take_deferred_inputs(SimpleNamespace(cli_inputs=list(lines)), ["seen"], True) == ["new"]
+    assert _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=()) == ["new"]
+    assert _take_deferred_inputs(SimpleNamespace(cli_inputs=list(lines)), ["seen"], True, waiting=()) == ["new"]
 
 
 def test_the_tool_a_call_would_run_is_resolved_through_its_alias() -> None:
@@ -263,7 +267,7 @@ def test_a_mock_tools_attribute_is_not_a_declaration() -> None:
 
     ctrl, memory, _executor, sim = _seam(heard=["goal", "USER GUIDANCE: wait"], processed=["goal"])
     proposal = ctrl.pending_proposal
-    set_aside_run_end(ctrl, memory, MagicMock(), sim, True)
+    set_aside_run_end(ctrl, memory, MagicMock(), sim, True, waiting=())
     assert ctrl.pending_proposal is proposal
 
 
@@ -309,12 +313,12 @@ def test_a_memory_that_cannot_list_its_inputs_is_warned_once(caplog: pytest.LogC
 
     ctrl, _memory, executor, sim = _seam()
     with caplog.at_level(logging.WARNING, logger="maxim.runtime.agent_loop"):
-        lc.set_aside_run_end(ctrl, _Opaque(), executor, sim, True)
-        lc.set_aside_run_end(ctrl, _Opaque(), executor, SimpleNamespace(log=lambda *a: None), True)
+        lc.set_aside_run_end(ctrl, _Opaque(), executor, sim, True, waiting=())
+        lc.set_aside_run_end(ctrl, _Opaque(), executor, SimpleNamespace(log=lambda *a: None), True, waiting=())
     assert len([r for r in caplog.records if "has no recent_cli_inputs()" in r.getMessage()]) == 1
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="maxim.runtime.agent_loop"):
-        lc.set_aside_run_end(ctrl, _memory, SimpleNamespace(), sim, True)  # an executor with no registry
+        lc.set_aside_run_end(ctrl, _memory, SimpleNamespace(), sim, True, waiting=())  # an executor with no registry
     assert len([r for r in caplog.records if "has no registry.find()" in r.getMessage()]) == 1
     assert ctrl.pending_proposal is not None  # the re-plan is off, the finish runs
 
@@ -343,7 +347,7 @@ def _plan_prompt(triggering_input: str, held: list[str], *, tools: bool = True) 
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())

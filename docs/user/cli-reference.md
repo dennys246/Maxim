@@ -35,8 +35,9 @@ Running `maxim` with no arguments launches a Rich interactive menu with campaign
 
 **Exit codes of a run** (`--mode` robot runs and `--mode agentic`; since 1.3.4, [#1468](https://github.com/dennys246/Maxim/issues/1468)):
 `0` the run ended normally; `1` it stopped on an unexpected exception (`❌ Maxim stopped` in the log); `2` the operator
-must act: a typed backend error (its fix hint is printed) or a security refusal such as a leader with no usable key
-(its reason is printed); `130` interrupted by Ctrl+C. A failure the runtime absorbs and keeps running through (a
+must act: a typed backend error (its fix hint is printed), a security refusal such as a leader with no usable key
+(its reason is printed), or a robot the run cannot use as configured: a broken `robots.yaml`, a bad robot setting, or
+a refused connect to an entry that pins `hardware_id:` (its fix hint is printed); `130` interrupted by Ctrl+C. A failure the runtime absorbs and keeps running through (a
 media-loop step that fails and is retried) is not a stop and does not change the code. Sims add `4`, a typed abort
 (incomplete or aborted run; [simulation.md](simulation.md) has the full contract), and share `2` and `130`.
 
@@ -64,7 +65,7 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--cloud-fallback` | str | None | Cloud model to use when self-hosted fails (e.g., `claude-sonnet`) |
-| `--cloud-lane` | str str | None | Dedicated cloud model for a specific tier (e.g., `--cloud-lane medium claude-haiku`) |
+| `--cloud-lane` | str str | None | Serve the large lane from a cloud model (e.g., `--cloud-lane large claude-haiku`). Only `large` is accepted: the medium and small lanes serve no model call, so `--cloud-lane medium` or `small` is refused before the run starts (`CloudLaneUnserved`, exit 2; also `MAXIM_CLOUD_LANE_MEDIUM_MODEL`/`_SMALL_MODEL`) (#1781) |
 | `--cloud-budget` | float | `5.00` | Max session cost for cloud providers |
 
 ## Autonomy and Safety
@@ -90,6 +91,8 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--robot-name`, `--robot` | str | unset (then `$MAXIM_ROBOT_NAME`, else `reachy_mini`) | The Reachy Mini daemon's `robot_name`. Typing it (even `--robot-name reachy_mini`) starts the robot runtime; `$MAXIM_ROBOT_NAME` alone does not, so a bare `maxim` with it set shows the menu, and the variable only names the daemon once a robot run is requested (by this flag or `--mode`). `--robot` is an exact alias. Since #1806 the prefixes `--rob` and `--robo` are ambiguous (argparse refuses them, exit 2): type `--robot` or `--robot-name` in full. |
+| `--device` | str | unset (then `$MAXIM_DEVICE`) | **Experimental** (#1806). Connect only the robots.yaml entry named exactly this; no fallback to the primary. Refused (exit 2) when no entry has the name, when the entry is unpinned and `--unpinned` is not typed, or when given together with `--robot`/`--robot-name`. Typing it starts the robot runtime; `$MAXIM_DEVICE` alone does not. |
+| `--unpinned` | flag | off | Allow a robot with no identity check: an unpinned entry named by `--device`/`$MAXIM_DEVICE`, or, once robots.yaml pins any robot, a run that does not land on a pinned entry. A mode switch that re-launches Maxim keeps it. |
 | `--timeout` | float | `30` | Seconds to wait for robot connection |
 | `--segmentation-model` | str | `rtm` | Vision engine: `rtm` or `yolo` |
 | `--audio` | bool | `True` | Enable audio recording and transcription |
@@ -97,6 +100,21 @@ not-ready LLM does not exit: the process prints `NOT READY` on stderr, stays up 
 | `--tts` | flag | | Speak responses (also `MAXIM_TTS_ENABLED`): through this machine's speakers, or the robot's when one is connected. Needs `pip install 'pymaxim[tts]'`, a downloaded voice (`python -m maxim.models.download --tts`) and, on Linux, the PortAudio library (`apt install libportaudio2`). A request that cannot play stops at start with the fix and exit code 2. |
 | `--tts-model` | str | `$MAXIM_TTS_MODEL`, else `en_US-lessac-medium` | TTS voice model |
 | `--comms` | flag | | Enable Twilio SMS/Voice |
+
+### `maxim device` (experimental, #1806)
+
+| Command | Description |
+|---|---|
+| `maxim device list [--json]` | Every robots.yaml entry: name, type, identity pin (or `UNPINNED`), address, link (`network`, `localhost_only`, `tunnel`). `*` marks the primary. |
+| `maxim device show <name> [--json]` | One entry, matched by its exact name (no primary fallback). |
+| `maxim device add <name> <host> [--unpinned]` | Register the robot at `<host>` (an IP or a name) as a new entry. Its `hardware_id` is read over REST at that address and pinned, after the same checks a pinned connect makes (hardware backend, a running daemon on your SDK's version line, a clean address, no proxy in the way); `host:` is saved as the verified IP and `config.robot_name` as the daemon's name. An id another entry pins is refused. A daemon that reports no `hardware_id` (off Linux) needs `--unpinned`. The entry is not made primary (`maxim connect` does that). Picking a discovered robot instead of a host comes with `maxim discover`. |
+| `maxim device repin <name> [<host>] [--yes]` | Save the `hardware_id` the robot reports now, after an audio-board swap: read over REST where a pinned entry is looked for (its `host:` or `hostname:`, or 127.0.0.1 for `localhost_only`; never its cached address or a `<name>.local`), or at `<host>`, which then becomes its `host:`. An entry with neither needs `<host>`. A tunnel entry is refused (repin opens no tunnel); edit its `hardware_id:` by hand. It shows the old and new id, the daemon's version and `wlan_ip`, and when the old id was last seen, then asks; `--yes` skips the question and is required without a terminal. An id another entry pins is refused, and the replaced id's cached address is dropped unless another entry still pins it. If a run stopped on an identity mismatch, check your network or DHCP first: another robot may now answer at that address. |
+| `maxim device rename <old> <new>` | Rename an entry. A new name is lowercase letters, digits, `-` and `_` (at most 63), starting with a letter or digit, and may not be another entry's or a mesh node's name. The `primary:` marker moves with the entry. |
+| `maxim device forget <name>` | Remove an entry, and its cached address unless another entry pins the same robot. Removing the primary clears the marker and marks no other entry (with exactly one entry left, a run with no name still uses it). |
+| `maxim connect <name> [--unpinned]` | Verify the entry over REST (the daemon reports its `hardware_id`, simulation off, a clean address, no proxy in the way) and make it the only primary. Opens no robot session and moves nothing (the next run refreshes the cached address). An unpinned entry needs `--unpinned`. A run with no robot named honours `$MAXIM_DEVICE`, `$MAXIM_ROBOT_NAME` and an entry named `reachy_mini` before the primary; `connect` says so when one of them would win. Not `maxim peer connect`. |
+| `maxim device check [<name>] [--json]` | Layered REST/TCP diagnosis, the same rows as `maxim doctor`'s robot section (a pinned robot is also tried at its last verified address, as a connect does). Never moves the robot and never opens an SSH tunnel. Exit 1 when a row fails, 0 otherwise. |
+
+An unknown or refused name, a refused `connect`, `add` or `repin`, an unconfirmed `repin` or a broken robots.yaml exits 2. The first write to a hand-written robots.yaml saves the original, comments included, as `robots.yaml.bak`. A device name may not also be a mesh node's name: `rename` refuses it, and `--device`, `$MAXIM_DEVICE`, `maxim connect` and `maxim.devices.resolve`/`use`/`open_controller` refuse to use such an entry until one of them is renamed (`list`, `show`, `check` and `forget` still work on it). Output is plain text: daemon-reported strings are sanitised when they are read (§6), and no Rich markup is rendered. These commands manage robots (devices). They are not `maxim peer connect`, which manages leader and peer nodes. The library behind them is `maxim.devices` ([stable_api.md](stable_api.md)).
 
 ## Agentic Mode
 

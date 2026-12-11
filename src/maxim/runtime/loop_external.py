@@ -264,6 +264,8 @@ def submit_tick_context(
     _failed_tools: Any,
     triggering_input: str,
     triggering_input_source: str,
+    triggering_input_origin: Any,
+    followup: Any,
     pending_modification: Any,
     prefetch_context_text: str,
     skip_exploration: bool,
@@ -271,6 +273,7 @@ def submit_tick_context(
     processed_cli_inputs: Any,
     _deferred_inputs: list[str],
     inbound_feed: Any,
+    origin: Any,
 ) -> bool:
     """The loop's §6 submit (moved whole from ``_run_agentic_loop_body``, A's grant 1), with the run's inbound feed
     attached (#1481). The ``finally`` stays the one place that releases the carried inputs; the inbound messages are
@@ -283,12 +286,15 @@ def submit_tick_context(
             failed_tools=_failed_tools,
             triggering_input=triggering_input,
             triggering_input_source=triggering_input_source,
+            triggering_input_origin=triggering_input_origin,  # who said it: the label reads this (#1943)
+            followup=followup,  # the follow-up the request answers, carried structurally (#1943, P3)
             pending_modification=pending_modification,
             prefetch_context=prefetch_context_text,
             skip_exploration=skip_exploration,
             deliberation_available=deliberation_available,
             deferred_inputs=_deferred_inputs,
             inbound_feed=inbound_feed,
+            origin=origin,  # the least-trusted rendered instruction (#1729, loop_request.request_origin)
             **shared,
         )
     finally:  # a refused or raising submit must not lose the inputs it carried

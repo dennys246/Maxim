@@ -475,7 +475,7 @@ is `solo`; a leader is never chosen by default.
 - `~/.cloudflared/config.yml` or `/etc/cloudflared/config.yml` exists, OR
 - You set `MAXIM_ROLE=leader`
 
-**Auto-spawn of cloudflared daemon:** when leader mode fires on `maxim` startup AND a tunnel config is present AND no cloudflared daemon is already running, the `maxim` process that holds the LeaderProxy launches the daemon as a managed subprocess when it builds its LLM, whether it spawned a llama-cpp-server, reused one already on the port, or runs without one. `maxim serve` (the console) and Python-API processes never start it: run `maxim` on the leader. Respects existing systemd services (checks `pgrep` before spawning). Opt out with `MAXIM_AUTO_SPAWN_TUNNEL=0`.
+**Auto-spawn of cloudflared daemon:** when leader mode fires on `maxim` startup AND a tunnel config is present AND no cloudflared serves that config's tunnel, the `maxim` process that holds the LeaderProxy launches the daemon as a managed subprocess when it builds its LLM, whether it spawned a llama-cpp-server, reused one already on the port, or runs without one. `maxim serve` (the console) and Python-API processes never start it: run `maxim` on the leader. It skips the spawn only when a running cloudflared provably serves the same tunnel (its UUID on the command line, or an absolute `--config` naming it, as a `service install` service has). A cloudflared for another tunnel, a `--token` run (a token-installed service included), a run by tunnel name, or a bare `cloudflared tunnel run` does not count, so the leader starts its own: at worst Cloudflare runs a second connector for the tunnel (#1899). Opt out with `MAXIM_AUTO_SPAWN_TUNNEL=0`.
 
 Other valid roles:
 
@@ -508,8 +508,14 @@ python -m llama_cpp.server \
     --n_gpu_layers -1 \
     --host 0.0.0.0 \
     --port 8000 \
-    --chat_format chatml
+    --chat_format chatml \
+    --interrupt_requests false
 ```
+
+`--interrupt_requests false` stops any second request, a `/v1/models` health check included, from cutting a
+running stream short (#1609): the second request waits for the first instead. The server Maxim spawns itself always
+passes it. A server started without it (by hand, or left running by an older Maxim) keeps truncating until you
+restart it.
 
 Keep that terminal running. The server exposes an OpenAI-compatible API at
 `http://<host>:8000/v1`.

@@ -28,6 +28,18 @@ def isolated_peer_config(tmp_path, monkeypatch):
 # ─── PeerConfig serialization ──────────────────────────────────────────────
 
 
+def test_no_config_repr_carries_its_key():
+    """A dataclass repr reaches logs and tracebacks: the key fields are repr=False."""
+    from maxim.models.language.config import LLMConfig
+
+    key = "mxk_repr-canary-0123456789"
+    assert key not in repr(PeerConfig(url="https://host/v1", api_key=key))
+    assert key not in repr(LLMConfig(api_key=key, providers={"p": {"api_key": key}}))
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    assert key not in repr(ProviderPlacement(origin=next(iter(Origin)), api_key=key))
+
+
 class TestPeerConfigSerialization:
     def test_minimal_yaml(self):
         cfg = PeerConfig(url="https://host/v1", api_key="k")
@@ -304,3 +316,29 @@ class TestUrlClassification:
 
         assert _is_public_url("http://192.168.1.10:8100/v1") is False
         assert _is_public_url("http://10.0.0.5:8100/v1") is False
+
+
+class TestTruncateKey:
+    """`peer connect` and `peer key set` print the key masked to its last 4 characters."""
+
+    def test_a_long_key_shows_only_its_last_four(self):
+        from maxim.peer.config import truncate_key
+
+        key = "mxk_abcdef0123456789wxyz"
+        shown = truncate_key(key)
+        assert shown == "…wxyz"
+        assert key[:6] not in shown
+
+    def test_a_short_key_shows_nothing(self):
+        from maxim.peer.config import truncate_key
+
+        for key in ("abc", "mxk_0123456", "mxk_01234567"[:11]):
+            assert truncate_key(key) == "…", key
+
+    def test_a_thirteen_character_key_is_never_printed_whole(self):
+        """The old rule printed any key of 13 characters or fewer in full."""
+        from maxim.peer.config import truncate_key
+
+        key = "mxk_012345678"
+        assert len(key) == 13
+        assert truncate_key(key) == "…5678"

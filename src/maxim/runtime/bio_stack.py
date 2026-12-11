@@ -73,8 +73,8 @@ class BioStack:
     reaction_bus: ReactionBus
     cerebellum: Any  # Cerebellum | None — optional dep
     default_network: Any  # DefaultNetwork | None — optional dep
-    thought_gate: Any  # ThoughtGate | None — PFC deliberation gate
-    bio_enrichment_pipeline: Any  # BioEnrichmentPipeline | None — PFC enrichment
+    thought_gate: Any  # ThoughtGate — PFC deliberation gate (never None: a failed build raises)
+    bio_enrichment_pipeline: Any  # BioEnrichmentPipeline — PFC enrichment (never None)
     distributor: Any  # TemporalCreditDistributor | None — temporal credit
 
     def save_cerebellum(self) -> None:
@@ -104,18 +104,56 @@ class BioStack:
     def on_session_end(self) -> None:
         """Centralized session-end cleanup.
 
-        Calls ``save_cerebellum()`` + ``distributor.cleanup_session()``.
+        Calls ``save_cerebellum()`` + ``distributor.cleanup_session()`` + the DefaultNetwork's terminal ``close()``
+        (#1866 Q5 (a)), so a stack-built DN never leaves its pain bridge subscribed to ``pain_bus``. The stack builds
+        its DN ``closed_by="owner"``, so a loop that ran it only stopped it and this is its close. End-of-stack, not per
+        episode: the DN cannot start again after it. HONESTY NOTE: no production caller builds a stack with
+        ``with_default_network=True`` today, so this close has only test callers; it is the owner's close the moment
+        one does. A raise from the close is logged (WARNING), never propagated out of this cleanup.
         Single call site prevents the N-sites-forget-to-call bug class.
         Idempotent — safe to call multiple times.
         """
         try:
             self.save_cerebellum()
         finally:  # even a defect in the save must not skip the distributor's cleanup (#908 review)
-            if self.distributor is not None:
-                try:
-                    self.distributor.cleanup_session()
-                except Exception as e:
-                    logger.debug("distributor.cleanup_session failed: %s", e)
+            try:
+                if self.distributor is not None:
+                    try:
+                        self.distributor.cleanup_session()
+                    except Exception as e:
+                        logger.debug("distributor.cleanup_session failed: %s", e)
+            finally:  # nor the DN's close (#1866)
+                if self.default_network is not None:
+                    try:
+                        self.default_network.close()
+                    except Exception as e:
+                        logger.warning("DefaultNetwork.close() failed at BioStack.on_session_end: %s", e)
+
+
+def _build_stack_default_network(
+    *,
+    nac: Any,
+    maxim: object | None,
+    bus: Any | None,
+    pain_bus: Any,
+    fear_agent: Any | None,
+    config: "DefaultNetworkConfig | None",
+    frame_size: tuple[int, int],
+) -> Any:
+    """Step 5 of ``build_bio_stack`` (moved out for #1866's ``closed_by``, rule T): the stack's DefaultNetwork. The stack
+    owns it, so a loop session only ``stop()``s it (``closed_by="owner"``) and ``BioStack.on_session_end`` closes it."""
+    from maxim.runtime.bootstrap import build_default_network
+
+    return build_default_network(
+        nac=nac,
+        maxim=maxim,
+        bus=bus,
+        pain_bus=pain_bus,
+        fear_agent=fear_agent,
+        config=config,
+        frame_size=frame_size,
+        closed_by="owner",
+    )
 
 
 def _build_cerebellum(p: Path, *, load_persisted: bool) -> "Cerebellum | None":
@@ -197,6 +235,34 @@ def _migrate_legacy_hippocampus_file(p: Path | None) -> None:
                 logger.warning("Failed to migrate hippocampus persistence: %s", e)
 
 
+def _build_pfc_pair(
+    *, ec: Any, nac: Any, hippocampus: Any, atl: Any, memory_hub: Any, agent_id: str
+) -> tuple[Any, Any]:
+    """:func:`build_bio_stack`'s step 4e: the ThoughtGate and the BioEnrichmentPipeline, returned in that order.
+
+    Non-optional when bio-stack is active. ThoughtGate gates on novelty × salience × energy. BioEnrichmentPipeline
+    enriches text via hippocampus, NAc, ATL, EC. Both depend only on systems already constructed (no try/except:
+    failure propagates). Owner 2026-11-29 (#1844 review): this used to log a WARNING and leave both None, so a
+    learning run silently lost its recall path; the docstring was the contract, now the code keeps it."""
+    from maxim.integration.bio_enrichment import BioEnrichmentPipeline
+    from maxim.runtime.gating import TextSalienceScorer
+    from maxim.runtime.thought_gate import ThoughtGate
+
+    text_scorer = TextSalienceScorer(ec=ec, nac=nac)
+    bio_enrichment_pipeline = BioEnrichmentPipeline(
+        scorer=text_scorer,
+        hippocampus=hippocampus,
+        nac=nac,
+        atl=atl,
+        ec=ec,
+        encoder=getattr(memory_hub, "_encoder", None),
+        trace_agent_id=agent_id,  # logging only: the trace says whose recall it was (Exp 63)
+    )
+    thought_gate = ThoughtGate(scorer=text_scorer)
+    logger.info("ThoughtGate + BioEnrichmentPipeline constructed in bio-stack")
+    return thought_gate, bio_enrichment_pipeline
+
+
 def build_bio_stack(
     *,
     persistence_dir: Path | str | None = None,
@@ -251,7 +317,7 @@ def build_bio_stack(
             ``build_pain_bus``.  Use for the sim AUT pattern where the
             sandbox needs a PainBus before the rest of the bio-stack.
         with_default_network: Whether to construct a DefaultNetwork.
-            Only the Reachy robot path and sim AUT need one.
+            No caller passes True: the sim AUT and the robot use build_default_network.
         dn_maxim: ``Maxim`` instance for motor control (Reachy only).
             ``None`` = headless/sim.
         dn_bus: ``AgentBus`` for DN message publishing.
@@ -274,18 +340,12 @@ def build_bio_stack(
         Sim AUT with early PainBus for sandbox::
 
             early_bus = build_pain_bus(hippocampus=None, nac=None)  # given to sandbox at sim start
-            bio = build_bio_stack(pain_bus=early_bus, with_default_network=True)
+            bio = build_bio_stack(pain_bus=early_bus, agent_id="sim_aut")  # DN: build_default_network
             aut_agent.wire_memory_hub(bio.memory_hub)
 
         Reachy robot with DefaultNetwork::
 
-            bio = build_bio_stack(
-                persistence_dir=user_memory(),
-                with_default_network=True,
-                dn_maxim=self,
-                dn_bus=agent_bus,
-                dn_fear_agent=fear_agent,
-            )
+            bio = build_bio_stack(persistence_dir=user_memory(), agent_id="reachy")  # DN: build_default_network
     """
     # -- Step 1: Core bio-systems ------------------------------------------
     from maxim.decisions.nac import NAc, NACConfig, require_agent_id
@@ -605,39 +665,15 @@ def build_bio_stack(
 
     reaction_bus.subscribe_all(_distribute_reward_from_reaction)
 
-    # -- Step 4e: ThoughtGate + BioEnrichmentPipeline -----------------------
-    # Non-optional when bio-stack is active.  ThoughtGate gates on
-    # novelty × salience × energy.  BioEnrichmentPipeline enriches text
-    # via hippocampus, NAc, ATL, EC.  Both depend only on systems already
-    # constructed above (no try/except — failure propagates).
-    thought_gate = None
-    bio_enrichment_pipeline = None
-    try:
-        from maxim.integration.bio_enrichment import BioEnrichmentPipeline
-        from maxim.runtime.gating import TextSalienceScorer
-        from maxim.runtime.thought_gate import ThoughtGate
-
-        _text_scorer = TextSalienceScorer(ec=ec, nac=nac)
-        bio_enrichment_pipeline = BioEnrichmentPipeline(
-            scorer=_text_scorer,
-            hippocampus=hippocampus,
-            nac=nac,
-            atl=atl,
-            ec=ec,
-            encoder=getattr(memory_hub, "_encoder", None),
-            trace_agent_id=agent_id,  # logging only: the trace says whose recall it was (Exp 63)
-        )
-        thought_gate = ThoughtGate(scorer=_text_scorer)
-        logger.info("ThoughtGate + BioEnrichmentPipeline constructed in bio-stack")
-    except Exception as e:
-        logger.warning("ThoughtGate/BioEnrichmentPipeline construction failed: %s", e)
+    # -- Step 4e: ThoughtGate + BioEnrichmentPipeline (_build_pfc_pair) -----
+    thought_gate, bio_enrichment_pipeline = _build_pfc_pair(
+        ec=ec, nac=nac, hippocampus=hippocampus, atl=atl, memory_hub=memory_hub, agent_id=agent_id
+    )
 
     # -- Step 5: DefaultNetwork (optional) ---------------------------------
     default_network = None
     if with_default_network:
-        from maxim.runtime.bootstrap import build_default_network
-
-        default_network = build_default_network(
+        default_network = _build_stack_default_network(
             nac=nac,
             maxim=dn_maxim,
             bus=dn_bus,
