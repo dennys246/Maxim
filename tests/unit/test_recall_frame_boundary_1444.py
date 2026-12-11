@@ -168,7 +168,11 @@ def test_the_carryover_and_context_pool_lines_drop_a_cut_frame(lead: str) -> Non
     assert not _leaks(line) and "<<TOOL" not in line
     pool = ContextPool()
     pool.add_outcome("examine", True, result_summary=summary)
-    assert pool._entries and not any(_leaks(e.content) or "<<TOOL" in e.content for e in pool._entries)
+    # The prompt's line (#1943 B7): the cut result framed whole as data on ONE line, the recalled fragment defanged
+    # inside it, so nothing of it is outside a frame and no marker of its own survives.
+    text = pool.get_context_text()
+    [line] = [x for x in text.split("\n") if "examine" in x]
+    assert not _leaks(line) and line.count("<<TOOL_OUTPUT") == 1 and line.count("<</TOOL_OUTPUT") == 1, line
 
 
 def test_the_router_neutralizes_a_stray_marker_in_place_and_never_deletes() -> None:

@@ -1098,6 +1098,7 @@ class LLMWorker:
         failed_tools: list[str] | None = None,
         deliberation_available: bool,
         deferred_inputs: list[str],
+        deferred_input_origins: list[InputSource] | None = None,
         inbound_feed: Any = None,
         origin: InputSource = InputSource.UNKNOWN,
     ) -> bool:
@@ -1125,6 +1126,8 @@ class LLMWorker:
             triggering_input_origin: Who said it (#1943): the prompt's label reads this; UNKNOWN (labelled) unsaid
             carried_request_origin: A deliberation continuation's carried request's origin, likewise
             followup: The tool follow-up the request answers (#1943), or None
+            deferred_input_origins: Who said each of ``deferred_inputs``, by position (#1943, point 5); a missing or
+                short list leaves the rest UNKNOWN (labelled unverified), never trusted
             origin: The least-trusted human input the request renders as an instruction (#1729); UNKNOWN unsaid
             conversation_history_text: Formatted conversation history for context
         """
@@ -1163,6 +1166,7 @@ class LLMWorker:
             failed_tools=failed_tools or [],
             deliberation_available=deliberation_available,
             deferred_inputs=list(deferred_inputs),
+            deferred_input_origins=list(deferred_input_origins or []),
             inbound_feed=inbound_feed,
             identity=current_context(),  # #1227: the loop thread's bound identity, re-entered by the pool job
             origin=origin,  # #1729: the loop's least-trusted rendered instruction; UNKNOWN when unsaid
