@@ -25,6 +25,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -33,6 +34,7 @@ from maxim.models.language.types import RESOLVED_KEY_MARKER
 logger = logging.getLogger(__name__)
 
 from maxim import _offline
+from maxim.runtime.config_loader import PRIMARY_LANE_TIER, SERVED_LANE_TIERS
 from maxim.runtime.worker_pool import LaneConfig, Origin, ProviderPlacement
 
 # ─── Plan 3 R2.5: backend-class dispatch table ─────────────────────────
@@ -218,17 +220,18 @@ _lane_env_lock = threading.RLock()
 
 
 def _reset_lane_env_applied() -> None:
-    """Test-only helper: clear the lane-env once-per-startup flag.
+    """Test-only helper: clear the lane-env once-per-startup flag and the peer.yml key-export warn-once flag.
 
     Pairs with :func:`maxim.runtime.config_loader.reset_config_cache`
     in the ``_isolate_config_json_env`` autouse fixture.
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
+    _peer_yml_key_warned = False
     for name in _lane_env_written:  # only this module's marks: it is their one writer
         forget_derived_env(name)
     _lane_env_written.clear()
@@ -361,6 +364,29 @@ def _project_lane_env_for_build(logger_obj: Any | None, *, restore_persisted: bo
         return _apply_lane_config_to_env(logger_obj, restore_persisted=restore_persisted), _lane_env_generation
 
 
+def _load_config_at_a_generation(load_config: Any, logger_obj: Any | None) -> tuple[Any, int]:
+    """``load_config()`` and the config generation it really reflects. The peer.yml migration inside it writes
+    config.json, which moves the generation, and a writer on ANOTHER thread can move it too (``config_writer``
+    invalidates outside ``_lane_env_lock``). So: read the generation, load, and repeat while it moved; the stamp is
+    the generation read before the last load, never a newer one, so a concurrent write always forces the next
+    re-projection (#1411). Bounded: after three moves the stamp stays the older generation, which re-projects."""
+    from maxim.runtime.config_loader import config_generation
+
+    cfg: Any = None
+    generation = config_generation()
+    for _ in range(3):
+        generation = config_generation()
+        try:
+            cfg = load_config()
+        except Exception as e:
+            if logger_obj is not None:
+                logger_obj.warning("Failed to load config.json: %s", e)
+            cfg = None
+        if config_generation() == generation:
+            break
+    return cfg, generation
+
+
 def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     """Populate ``MAXIM_LANE_<TIER>_REMOTE_*`` env vars from the unified
     config_loader precedence chain.
@@ -439,12 +465,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # auto-migration shim fires inside load_config() if peer.yml →
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
-    try:
-        cfg = load_config()
-    except Exception as e:
-        if logger_obj is not None:
-            logger_obj.warning("Failed to load config.json: %s", e)
-        cfg = None
+    cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -495,52 +516,86 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     for tier in ("large", "medium", "small"):
         has_remote = _project_lane_tier(tier, cfg, logger_obj) or has_remote
 
-    # peer.yml fallback (deprecated compat-read): if no lane resolved
-    # a URL via env or config.json, AND peer.yml is still present on
-    # disk (e.g., cloudflared-present case where IM5 auto-migration
-    # didn't fire), populate from peer.yml with a once-per-startup
-    # INFO deprecation log. Keeps the leader-with-stale-peer.yml case
-    # working while the operator migrates.
-    #
-    # Post-implementation Executor C2 fold: replicate the controlled
-    # in-function env-population pattern instead of calling the legacy
-    # ``apply_peer_config_to_env`` shim. The shim writes env vars +
-    # ``MAXIM_MAX_CLOUD_LANES=1`` via ``_setdefault_nonempty`` (which
-    # is functionally equivalent), but routing through it makes the
-    # idempotency contract harder to reason about and re-creates the
-    # source-attribution corruption pattern this function's own gate
-    # guards against. Doing the work inline keeps the contract local.
+    # peer.yml fallback (deprecated compat-read): only when no lane resolved a URL via env or config.json.
     if not has_remote:
-        try:
-            from maxim.peer.config import read_peer_config, register_leader_endpoint
-
-            peer_cfg = read_peer_config()
-            if peer_cfg is not None:
-                if peer_cfg.url:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_URL", peer_cfg.url)
-                if peer_cfg.api_key:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_API_KEY", peer_cfg.api_key)
-                if peer_cfg.model:
-                    _project_env("MAXIM_LANE_LARGE_REMOTE_MODEL", peer_cfg.model)
-                # peer.yml URL is self-hosted infrastructure by definition
-                _project_env("MAXIM_MAX_CLOUD_LANES", "1", unset_only=True)
-                # Preserve the legacy register_leader_endpoint side
-                # effect so downstream http callers can resolve the
-                # "leader" named endpoint.
-                register_leader_endpoint(peer_cfg.url)
-                if logger_obj is not None:
-                    logger_obj.info(
-                        "config: lanes.large.* resolved from peer.yml "
-                        "(deprecated — run `maxim peer connect <url>` to "
-                        "migrate to config.json)."
-                    )
-                has_remote = True
-        except Exception as e:
-            if logger_obj is not None:
-                logger_obj.warning("Failed to load peer.yml fallback: %s", e)
+        has_remote = _project_peer_yml_fallback(logger_obj)
 
     _lane_env_has_remote = has_remote
     return has_remote
+
+
+_peer_yml_key_warned = False
+
+
+def _peer_yml_key_export_fix() -> str:
+    """The remedy for the peer.yml key export, by case. ``maxim peer connect`` sets ``role=peer`` in config.json,
+    which outranks cloudflared in role detection, so on a box with a cloudflared config (the leader-with-stale-peer.yml
+    case the migration skips) it would turn a leader into a peer: there the stale peer.yml is the thing to remove."""
+    from maxim.peer.config import peer_config_path
+    from maxim.runtime.role import _cloudflared_config_exists
+
+    peer_connect = "`maxim peer connect <url>` moves the URL and key into config.json and a mode-0600 key file."
+    if _cloudflared_config_exists() is not None:
+        return (
+            f"This machine has a cloudflared config, so it may be a leader: if it is, delete the stale "
+            f"{peer_config_path()}. If it is a peer, {peer_connect}"
+        )
+    return peer_connect
+
+
+def _project_peer_yml_fallback(logger_obj: Any | None) -> bool:
+    """Project ``lanes.large.*`` from a still-present ``peer.yml`` (deprecated compat-read; the IM5 auto-migration
+    did not fire, e.g. cloudflared present), with a deprecation log. Keeps the leader-with-stale-peer.yml case working
+    while the operator migrates. True when peer.yml supplied the lane.
+
+    Post-implementation Executor C2 fold: this replicates the controlled env-population pattern instead of calling
+    the legacy ``apply_peer_config_to_env`` shim, so the #1411 undo records every write.
+
+    The first key export per process WARNS with the migration command (1.3.6 redaction item 6, option A;
+    ``docs/plans/peer_yml_key_export_approach.md``). No write here is marked derived (``mark_env_derived`` means "a
+    copy of config.json's own setting", and peer.yml is not config.json): marking the key alone split the URL from
+    its key in ``resolve_setting`` and dropped the key from doctor's migration script (owner, 2026-12-06, after
+    review). The key still reaches ``os.environ``, so child processes inherit it: option B is its own PR."""
+    global _peer_yml_key_warned
+    try:
+        from maxim.peer.config import read_peer_config, register_leader_endpoint
+
+        peer_cfg = read_peer_config()
+        if peer_cfg is None:
+            return False
+        if peer_cfg.url:
+            _project_env("MAXIM_LANE_LARGE_REMOTE_URL", peer_cfg.url)
+        if peer_cfg.api_key and _project_env("MAXIM_LANE_LARGE_REMOTE_API_KEY", peer_cfg.api_key):
+            with _lane_env_lock:
+                first = not _peer_yml_key_warned
+                _peer_yml_key_warned = True
+            if first:  # _lane_env_lock is an RLock: the build already holds it here
+                from maxim.utils.logging import user_warn
+
+                user_warn(
+                    "The leader key comes from the deprecated peer.yml and is exported to "
+                    "MAXIM_LANE_LARGE_REMOTE_API_KEY, which child processes inherit.",
+                    fix=_peer_yml_key_export_fix(),
+                    source="config",
+                    event="peer_yml_key_export",
+                )
+        if peer_cfg.model:
+            _project_env("MAXIM_LANE_LARGE_REMOTE_MODEL", peer_cfg.model)
+        # peer.yml URL is self-hosted infrastructure by definition
+        _project_env("MAXIM_MAX_CLOUD_LANES", "1", unset_only=True)
+        # Preserve the legacy register_leader_endpoint side effect so downstream http callers can resolve the
+        # "leader" named endpoint.
+        register_leader_endpoint(peer_cfg.url)
+        if logger_obj is not None:
+            logger_obj.info(
+                "config: lanes.large.* resolved from peer.yml (deprecated — run `maxim peer connect <url>` to "
+                "migrate to config.json)."
+            )
+        return True
+    except Exception as e:
+        if logger_obj is not None:
+            logger_obj.warning("Failed to load peer.yml fallback: %s", e)
+        return False
 
 
 def _maybe_pin_pre_upgrade_profile(
@@ -943,6 +998,15 @@ class LaneBackendManager:
             for entry in derive_placement(cfg, peer_owned=self._peer_owned)
         )
 
+    def serves_through_fallback(self) -> bool:
+        """Whether the run's model calls go to the fallback router rather than the primary lane (#1781).
+
+        True when no primary-lane backend was built: no primary lane, one with no model, or one whose backend build
+        returned None. ``build_run_router`` builds the fallback (``fallback_router_profile``'s model) in every such
+        case. Meaningful only after ``get_backend(PRIMARY_LANE_TIER)`` ran: before it, nothing is built and this says
+        True, which errs toward checking the fallback (the fail-closed direction for billing)."""
+        return PRIMARY_LANE_TIER not in self._backends
+
     def has_cloud_billing_surface(self) -> bool:
         """True if ANYTHING in this manager's config could bill a cloud call.
 
@@ -965,21 +1029,30 @@ class LaneBackendManager:
            MAXIM_LLM_CLOUD_ENABLED / llm.json) — a user llm.json
            ``providers`` table can carry cloud entries in
            ``provider_priority`` that the lane placement view can't see.
+
+        Surfaces 1 and 2 read only the lanes a consumer resolves (``SERVED_LANE_TIERS``, #1781): a medium or small
+        cloud placement is never built, so it bills nothing.
         """
-        if self.has_cloud_placement():
+        served = [cfg for lane, cfg in self._configs.items() if lane in SERVED_LANE_TIERS]
+        if any(e.origin is Origin.CLOUD for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)):
             return True
         try:
             from maxim.models.language.config import get_profile, normalize_llm_profile
 
-            for cfg in self._configs.values():
-                for entry in derive_placement(cfg, peer_owned=self._peer_owned):
-                    # Normalize first: the lane may carry an alias
-                    # ("claude-sonnet") rather than the canonical profile
-                    # key ("claude-sonnet-4-6") depending on which path
-                    # populated model_profile.
-                    key = normalize_llm_profile(entry.model or "") or (entry.model or "")
-                    if (get_profile(key) or {}).get("cloud"):
-                        return True
+            models = [e.model or "" for cfg in served for e in derive_placement(cfg, peer_owned=self._peer_owned)]
+            if self.serves_through_fallback():
+                # The run's model calls go to the fallback router, which may serve a metered cloud profile: a GPU-less
+                # box with --llm claude-sonnet (the tier table put it on the unserved medium lane), or a large lane
+                # whose backend build returned None (#1781).
+                models.append(fallback_router_profile(self.profile_override) or "")
+            for model in models:
+                # Normalize first: the lane may carry an alias
+                # ("claude-sonnet") rather than the canonical profile
+                # key ("claude-sonnet-4-6") depending on which path
+                # populated model_profile.
+                key = normalize_llm_profile(model) or model
+                if (get_profile(key) or {}).get("cloud"):
+                    return True
         except Exception:
             return True  # can't inspect → don't claim cost tracking is inert
         try:
@@ -1550,8 +1623,8 @@ def _apply_config_placements(
             existing = LaneConfig(name=tier, max_workers=1, requires_gpu=False)
         out[tier] = dataclasses.replace(existing, placement=placement)
         # A CLOUD *primary* consumes a MAX_CLOUD_LANES slot (placement_kind keys
-        # off placement[0]); a cloud *fallback* does not.
-        if placement[0].origin is Origin.CLOUD:
+        # off placement[0]); a cloud *fallback* does not, nor does a tier no consumer builds (#1781).
+        if placement[0].origin is Origin.CLOUD and tier in SERVED_LANE_TIERS:
             cloud_primary_count += 1
         if logger is not None:
             origins = ", ".join(p.origin.value for p in placement)
@@ -1806,6 +1879,23 @@ def _inject_placement_tail(
     )
 
 
+def _refuse_unserved_cloud_lane_env() -> None:
+    """Raise ``CloudLaneUnserved`` for a set ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` whose tier no consumer resolves (#1781).
+
+    Any ``<TIER>`` outside ``SERVED_LANE_TIERS`` counts (medium, small, or a removed name): none of them is applied to
+    a lane a call uses, so honouring the variable silently would be the bug the flag's refusal closes. It is
+    ``build_primary_router``'s first statement, before anything spawns, writes a pin marker or projects env."""
+    from maxim.exceptions import CloudLaneUnserved
+
+    prefix, suffix = "MAXIM_CLOUD_LANE_", "_MODEL"
+    for name in sorted(os.environ):
+        if not (name.startswith(prefix) and name.endswith(suffix)) or not os.environ[name].strip():
+            continue
+        tier = name[len(prefix) : -len(suffix)].lower()
+        if tier and tier not in SERVED_LANE_TIERS:
+            raise CloudLaneUnserved(tier, source=name)
+
+
 def _apply_cloud_cli_overrides(
     lane_configs: dict[str, Any],
     logger: Any | None,
@@ -1821,6 +1911,9 @@ def _apply_cloud_cli_overrides(
     fields are cleared so the placement is unambiguous. ``MAXIM_CLOUD_LANE_*``
     stays a deprecated-but-working alias through 1.x. The model name is already
     normalized to its canonical cloud-profile key by ``cli_utils``.
+
+    The env alias for a tier outside ``SERVED_LANE_TIERS`` was refused already, as the build's first statement
+    (:func:`_refuse_unserved_cloud_lane_env`, #1781); ``cli_utils`` refuses the flag itself at parse time.
     """
     out = dict(lane_configs)
     for lane_name, cfg in list(out.items()):
@@ -1914,10 +2007,11 @@ def _ensure_lane_profiles_available(
     interactive: Literal[False] | None = None,
     large_declined_out: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Make sure each local lane's GGUF is on disk; auto-download if missing.
+    """Make sure each served local lane's GGUF is on disk; auto-download if missing.
 
-    For each lane that runs locally (no ``remote_url``, profile is a
-    llama_cpp profile), call :func:`maxim.models.download.ensure_available`.
+    For each lane a consumer resolves (``config_loader.SERVED_LANE_TIERS``, the large lane today, #1781) that runs
+    locally (no ``remote_url``, profile is a llama_cpp profile), call :func:`maxim.models.download.ensure_available`.
+    Every other lane is left as it is: nothing loads its model, so it is never checked, asked about or downloaded.
     On failure, re-walk the tier table with the missing profile filtered
     out so we land on the next-smaller model the user already has, rather
     than failing startup with a cryptic load error.
@@ -1957,7 +2051,8 @@ def _ensure_lane_profiles_available(
     excluded: set[str] = set()
 
     for lane_name, cfg in list(out.items()):
-        if cfg.remote_url:
+        # A lane no consumer builds has nothing to ready (#1781); a remote lane has no file here.
+        if lane_name not in SERVED_LANE_TIERS or cfg.remote_url:
             continue
         # Its own name: ``profile`` is the build's, which the re-walk below is handed (#1396 bullet 2; the loop used
         # to reassign it, so the re-walk was handed the very lane profile just declined).
@@ -2431,6 +2526,7 @@ def build_primary_router(
         detect_tiers,
     )
 
+    _refuse_unserved_cloud_lane_env()  # before anything spawns, pins or projects env (#1781)
     _router_build_preflight(logger)  # offline engage, then the leader owner's tunnel + heartbeat (#1610), profiles
     profile = _normalized_build_profile(profile)
 
@@ -2640,6 +2736,23 @@ def _config_profile(cfg: Any) -> str:
     return str(getattr(cfg, "profile", "") or getattr(cfg, "model_base", "") or "").strip()
 
 
+def fallback_router_profile(profile_override: str | None = None) -> str | None:
+    """The model the run sites' fallback router loads when the primary lane has no model (a GPU-less box, #1781).
+
+    The ONE answer to that question, read the way :func:`build_run_router` builds the fallback: ``load_llm_config``
+    (with the build's ``profile_override``), its profile through :func:`_config_profile`, and ``None`` when that config
+    is disabled (``consented_router`` then builds nothing) or names no model. Reads config only: nothing is downloaded
+    or loaded. An unreadable config RAISES, so each caller picks its own failure: doctor and the banner say
+    "unresolved", the billing check fails closed. Callers: ``doctor/checks.py`` (tier rows), :func:`_fallback_banner_line`,
+    :meth:`LaneBackendManager.has_cloud_billing_surface`."""
+    from maxim.models.language.config import load_llm_config
+
+    cfg = load_llm_config(profile_override=profile_override)
+    if not getattr(cfg, "enabled", True):
+        return None
+    return _config_profile(cfg) or None
+
+
 def _normalized_build_profile(profile: str | None) -> str | None:
     """The profile a build was handed, normalized once before anything reads it, or None.
 
@@ -2688,17 +2801,20 @@ def _primary_router_and_manager(
 
     manager.unusable_models = dict.fromkeys(sorted(large_declined), LocalModelUnavailable.NOT_DOWNLOADED)
 
+    # The decision record first: it reads only lane_configs, and a build that raises below (BackendGateError, an
+    # OfflineRefusal) must still leave this run's record for `maxim doctor --last-decision` (#1781 review).
+    _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
+
+    # Primary inference backend: the primary tier, the one lane a consumer resolves (#1781). Built before the banner, so
+    # the banner and its billing line know whether model calls go to the fallback router (serves_through_fallback).
+    router = manager.get_backend(PRIMARY_LANE_TIER)
+    if router is not None and hasattr(router, "update_provider_n_ctx"):
+        register_router(router)
+
     if logger is not None:
         logger.info("Lane assignments: %s", manager.describe())
 
     _print_lane_banner(manager)
-
-    _append_decision_record(capabilities, lane_configs, _auto_spawn_sources, _has_peer_config, logger, profile)
-
-    # Primary inference backend: "large" tier.
-    router = manager.get_backend("large")
-    if router is not None and hasattr(router, "update_provider_n_ctx"):
-        register_router(router)
     return router, manager
 
 
@@ -2720,6 +2836,10 @@ _PROBE_FIX_HINTS: dict[str, str] = {
     "timeout": "Leader did not respond in time — is it cold-loading a model?",
     "http_5xx": "Leader returned a server error — check `maxim peer logs`",
     "other": "Unexpected error — check `maxim peer logs`",
+    "inference_broken": "Leader is up but its chat endpoint failed — check `maxim peer logs`",
+    # #1609: ``busy`` keeps the lane (no failure is logged); ``loading`` drops it until the model is up.
+    "busy": "Leader is generating for other requests; readiness was not probed",
+    "loading": "Leader proxy is up but its LLM server is not ready — wait, then check `maxim peer llm --status`",
 }
 
 
@@ -2743,6 +2863,16 @@ def _log_probe_failure(
     )
 
 
+def _probe_freshness_s(outcome: str, ttl_s: float) -> float:
+    """How long a cached probe outcome is trusted (#1609): the operator's ``ttl_s`` for ``ok`` and ``auth_rejected``,
+    else ``min(ttl_s, probe_cache.ttl_for_outcome(outcome))``."""
+    from maxim.runtime import probe_cache
+
+    if outcome in ("ok", "auth_rejected"):
+        return ttl_s
+    return min(ttl_s, probe_cache.ttl_for_outcome(outcome))
+
+
 def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> dict[str, Any]:
     """Probe each lane's remote_url and drop unreachable ones.
 
@@ -2754,14 +2884,17 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
     real request.
 
     Behavior:
-      * Empty remote_url → skip.
+      * Empty remote_url, or a lane no consumer resolves (``SERVED_LANE_TIERS``, #1781) → skip.
       * ``MAXIM_SKIP_REMOTE_PROBE=1`` → skip entirely (CI escape hatch).
       * Cache hit fresher than ``MAXIM_REMOTE_PROBE_CACHE_TTL_S`` (default
-        60 s) → use cached outcome.
+        60 s; ``_probe_freshness_s``: a failure or transient outcome is
+        capped by its own shorter window, #1609) → use cached outcome.
       * Otherwise probe with two-attempt retry, persist the result.
-      * ``ok`` / ``auth_rejected`` → keep the lane wired. ``auth_rejected``
+      * ``ok`` / ``auth_rejected`` / ``busy`` → keep the lane wired. ``auth_rejected``
         emits a warning so the user knows to rotate the key, but the
-        leader is still alive so we don't fall back locally.
+        leader is still alive so we don't fall back locally. ``busy``
+        (#1609): the leader proxy reported requests in flight, so no
+        readiness completion was sent; ``loading`` is dropped like a failure.
       * Anything else → log a structured warning + drop ``remote_url`` so
         auto-spawn or local fallback takes over.
 
@@ -2802,11 +2935,15 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
 
     for name, cfg in lane_configs.items():
         url = getattr(cfg, "remote_url", None)
-        if not url:
+        if not url or name not in SERVED_LANE_TIERS:  # an unserved lane's URL is never dialled (#1781)
             continue
 
         cached = cache.get(url)
-        if cached and probe_cache.is_fresh(cached, ttl_s):
+        # #1609: the per-outcome table only SHORTENS the operator's window, and never for the lane-keeping steady
+        # outcomes: ``ok`` and ``auth_rejected`` keep MAXIM_REMOTE_PROBE_CACHE_TTL_S (0-600 s); every other outcome
+        # is re-probed after min(ttl_s, its own window), 15 s for inference_broken, busy and loading.
+        fresh_s = _probe_freshness_s(str(cached.get("outcome", "other")), ttl_s) if cached else 0.0
+        if cached and probe_cache.is_fresh(cached, fresh_s):
             result = ProbeResult(
                 url=url,
                 outcome=cached.get("outcome", "other"),
@@ -2841,6 +2978,12 @@ def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> d
                 )
             continue
         if result.outcome == "ok":
+            continue
+        if result.outcome == "busy":
+            # #1609 (owner decision 3): the leader answered and its proxy reported requests in flight, so stage 2 was
+            # not sent. A busy leader keeps its lane; only a timeout with nothing in flight drops it.
+            if logger is not None:
+                logger.info("Lane '%s': leader at %s is busy (%s); keeping the lane", name, url, result.detail)
             continue
 
         _log_probe_failure(logger, name, url, result)
@@ -3420,22 +3563,19 @@ def _check_vram_spillover_risk(
     )
 
 
-def _drain_in_flight_requests(deadline_s: float = 5.0) -> None:
-    """Wait up to ``deadline_s`` seconds for in-flight large-lane requests to finish.
+def _drain_in_flight_requests(deadline_s: float = 5.0, *, in_flight: Callable[[], int] | None = None) -> None:
+    """Wait up to ``deadline_s`` seconds while ``in_flight()`` reports requests still being served.
 
-    Best-effort: silently no-ops if the metrics registry is unavailable.
+    #1609: this polled the large lane's ``LaneMetrics.current_in_flight``, which nothing maintained, so it never
+    waited. The caller now hands the count it owns (the LeaderProxy's); ``None`` waits for nothing.
     """
     import time as _time
 
-    try:
-        from maxim.models.language.lane_metrics import get_metrics_registry
-
-        metrics = get_metrics_registry().get("large")
-        deadline = _time.time() + deadline_s
-        while metrics.current_in_flight > 0 and _time.time() < deadline:
-            _time.sleep(0.25)
-    except Exception as e:
-        logger.debug("In-flight drain skipped (metrics unavailable): %s", e)
+    if in_flight is None:
+        return
+    deadline = _time.monotonic() + deadline_s
+    while in_flight() > 0 and _time.monotonic() < deadline:
+        _time.sleep(0.25)
 
 
 def _stop_active_server(logger_obj: Any | None) -> None:
@@ -3524,12 +3664,18 @@ def _start_swap_server(
     return spawner, startup_s, n_ctx
 
 
-def swap_llm_server(profile: str, logger: Any | None = None) -> dict[str, Any]:
+def swap_llm_server(
+    profile: str, logger: Any | None = None, *, in_flight: Callable[[], int] | None = None
+) -> dict[str, Any]:
     """Hot-swap the llama-cpp-server to a different model.
 
     Called by LeaderProxy's /v1/admin/llm-swap endpoint.  Stops the current
     server, resolves the new profile to a GGUF path, and starts a fresh
     LocalServerSpawner.
+
+    ``in_flight`` (#1609): how many requests are still being served on the old server, polled before it is
+    stopped (the LeaderProxy passes ``_ProxyHandler.upstream_in_flight``). ``None`` is no evidence: nothing is
+    waited for.
 
     Returns a result dict consumed by the admin endpoint.
     Raises ValueError for client errors (400-level), ``maxim.exceptions.LLMSwapRefused`` (and its
@@ -3567,7 +3713,7 @@ def swap_llm_server(profile: str, logger: Any | None = None) -> dict[str, Any]:
 
         previous_model = _server_mod._active_model or "none"
 
-        _drain_in_flight_requests(deadline_s=5.0)
+        _drain_in_flight_requests(deadline_s=5.0, in_flight=in_flight)
         _stop_active_server(logger)
 
         spawner, startup_s, n_ctx = _start_swap_server(
@@ -3637,6 +3783,20 @@ def _server_key_for_role() -> str:
     return require_leader_key()
 
 
+def _fallback_banner_line(manager: "LaneBackendManager") -> str:
+    """What serves model calls when the primary lane has no model (a GPU-less box, #1781): the run sites' fallback
+    router (``build_run_router`` through ``consented_router``), whose model ``load_llm_config`` names. Reads config
+    only; ``api``/``create``/server mode build no fallback and refuse instead."""
+    try:
+        model = fallback_router_profile(manager.profile_override)
+    except Exception as e:  # noqa: BLE001 -- a banner line must not fail the build; the router build reports it
+        logger.debug("fallback model unresolved for the lane banner: %s", e)
+        return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router (model unresolved)"
+    if model is None:
+        return f"no {PRIMARY_LANE_TIER} lane and the LLM is disabled: no model serves calls"
+    return f"no {PRIMARY_LANE_TIER} lane: model calls go to the fallback router ({model})"
+
+
 def _print_lane_banner(manager: "LaneBackendManager") -> None:
     """Emit a compact banner showing per-lane backend assignments.
 
@@ -3657,7 +3817,11 @@ def _print_lane_banner(manager: "LaneBackendManager") -> None:
             url = data["remote_url"] or "?"
             profile = data["profile"] or data.get("remote_url", "")
             descr = f"{kind:<7} {url}"
+        if lane not in SERVED_LANE_TIERS:  # configured, but no call uses it, so its model is never readied (#1781)
+            descr += "  [unused: no consumer]"
         lines.append(f"  {lane:<7} {descr}")
+    if manager.serves_through_fallback():  # no primary backend was built: the run's fallback router serves (#1781)
+        lines.append(f"  {_fallback_banner_line(manager)}")
     # Owner-requested startup truth (2026-08-03): when NOTHING in the config
     # can bill a cloud call, say once that cost tracking is inert — instead
     # of a "Missing pricing" WARNING on every local call. MUST use the

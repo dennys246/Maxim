@@ -22,6 +22,7 @@ from maxim.agents.bus import (
     ToolResult,
 )
 from maxim.agents.memory_agent import MemoryAgent
+from maxim.utils.input_source import InputSource
 from maxim.utils.structured_logging import log_structured
 
 
@@ -312,6 +313,7 @@ class AgenticGoalAgent(Agent):
         """Return pending tool call as intent."""
         if self._pending_tool_call:
             tool_call = self._pending_tool_call
+            goal = self._current_goal
             return {
                 "goal": {
                     "tool_name": tool_call.tool_name,
@@ -321,6 +323,8 @@ class AgenticGoalAgent(Agent):
                 "tool_call_id": tool_call.id,
                 "confidence": 1.0,
                 "source": "agentic_goal_agent",
+                # Each tool call carries its goal's origin, every follow-on call after report_tool_result too (#1729)
+                "origin": goal.origin if goal is not None and goal.id == tool_call.goal_id else InputSource.UNKNOWN,
             }
         return None
 

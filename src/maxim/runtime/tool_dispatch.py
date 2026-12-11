@@ -21,10 +21,12 @@ from typing import Any
 from maxim.decisions.causal_link import Valence as _V
 from maxim.modes.definitions import get_tool_followup_type
 from maxim.runtime.bio_integration import capture_loop_action, record_plan_outcome as _record_plan_outcome
-from maxim.runtime.loop_state import no_person_to_ask, operational_mode, tool_to_run
+from maxim.runtime.loop_perception import followup_without_input
+from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_gate_message, tool_to_run
 from maxim.runtime.loop_types import ActionFollowup
+from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
 from maxim.utils.cloud_redaction import loggable_tool_text, text_shape, tool_text_is_loggable
@@ -833,6 +835,8 @@ def execute_parallel_actions(
         raise ValueError(f"agent_id must be a non-empty string, got {agent_id!r}.")
     parallel_results: list[dict[str, Any]] = []
     all_succeeded = True
+    origin = _origin_of(proposal)  # the batch proposal's (#1729); UNKNOWN (gated like voice) when none is given
+    voice_refused: list[tuple[str, bool]] = []  # (tool, rate cap?) the voice gate refused, spoken after the batch
 
     logger.info("Executing %d parallel actions for batched exploration", len(actions))
     log_agentic(
@@ -848,7 +852,8 @@ def execute_parallel_actions(
         result: Any = None
         try:
             # Check autonomy for each action
-            can_exec, reason = autonomy_controller.can_execute_action(parallel_action, confidence=confidence)
+            verdict = autonomy_controller.action_verdict(parallel_action, confidence=confidence, origin=origin)
+            can_exec, reason = verdict.allowed, verdict.reason
             if not can_exec:  # booked as §4's hard rejection is (#1550): audited, labelled, NAc negative
                 logger.warning("Parallel action %s rejected: %s", tool_name, reason)
                 parallel_results.append(  # first, so a raising audit below cannot replace the rejection
@@ -857,8 +862,14 @@ def execute_parallel_actions(
                         "success": False,
                         "error": f"{AUTONOMY_REJECTION_PREFIX}: {reason}",
                         "result": None,
+                        # #1729 (review fold Executor 7): the voice gate's refusal (the batch cannot ask a typed
+                        # confirmation) is a machine refusal, no NAc negative, booked as a ceiling refusal and spoken;
+                        # the rate cap too (no gate kind of its own exists, so it rides POLICY_CEILING), told apart in
+                        # what is spoken by its own reason (delta round 1)
+                        **({"_refused": VOICE_GATE_REFUSAL_KIND} if verdict.voice_gated else {}),
                     }
                 )
+                voice_refused.extend([(tool_name, verdict.voice_rate_cap)] if verdict.voice_gated else [])
                 all_succeeded = False
                 autonomy_controller.log_action(
                     action_type="rejected",
@@ -869,7 +880,8 @@ def execute_parallel_actions(
                 )
                 continue
 
-            # Execute the action
+            # Execute the action, counted toward the voice rate cap as it dispatches (#1729)
+            autonomy_controller.book_voice_dispatch(origin)
             result = executor.execute(parallel_action)
             success = getattr(result, "success", True)
             parallel_results.append(_parallel_entry(tool_name, parallel_action, result))
@@ -965,8 +977,29 @@ def execute_parallel_actions(
         for key in [k for k in pr if k.startswith("_")]:
             del pr[key]
 
+    _speak_voice_refusals(executor, origin, voice_refused)
     _ack_inbound(proposal)
     return parallel_results, combined_results
+
+
+def _speak_voice_refusals(executor: Any, origin: Any, voice_refused: list[tuple[str, bool]]) -> None:
+    """Say what a parallel batch's voice gate refused (#1729), once per reason: the ceiling's tools need a typed
+    request; the rate cap's were refused by the cap (``loop_planning.refusal_message``'s ``refused_voice_rate_cap``
+    wording, delta round 1), never told to type what a typed request would not have been refused for."""
+    if not voice_refused:
+        return
+    from maxim.runtime.loop_planning import REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL, refusal_message
+    from maxim.utils.content_safety import safe_tool_name
+    from maxim.utils.input_source import gated_origin_label
+
+    ceiling = ", ".join(safe_tool_name(t) for t, rate_cap in voice_refused if not rate_cap)
+    capped = ", ".join(safe_tool_name(t) for t, rate_cap in voice_refused if rate_cap)
+    if ceiling:
+        speak_gate_message(
+            executor, f"{ceiling} was not run: {gated_origin_label(origin)} needs a typed request for it."
+        )
+    if capped:
+        speak_gate_message(executor, refusal_message(capped, REFUSED_VOICE_RATE_CAP, VOICE_RATE_CAP_DETAIL))
 
 
 def _reset_deliberation(executor: Any, tool_name: str) -> None:
@@ -1228,6 +1261,25 @@ def book_hard_rejection(
     )
 
 
+def _origin_of(proposal: Any) -> InputSource:
+    """The origin a follow-up inherits from the proposal it follows (#1729, O4); UNKNOWN when it carries none."""
+    return as_input_source(getattr(proposal, "origin", InputSource.UNKNOWN))
+
+
+def _parent_of(proposal: Any) -> tuple[str, InputSource]:
+    """The query a follow-up of ``proposal`` shows and who said it (#1943, P3), from ONE read of the request the
+    proposal answered: its triggering input with ``triggering_input_origin``, else a deliberation continuation's
+    carried request with ``carried_request_origin``. A proposal with no request falls back to its own
+    ``triggering_input``, UNKNOWN (labelled unverified)."""
+    request = getattr(proposal, "original_request", None)
+    if request is not None:
+        if getattr(request, "triggering_input", ""):
+            return str(request.triggering_input), as_input_source(getattr(request, "triggering_input_origin", None))
+        if getattr(request, "carried_request", ""):
+            return str(request.carried_request), as_input_source(getattr(request, "carried_request_origin", None))
+    return str(getattr(proposal, "triggering_input", "") or ""), InputSource.UNKNOWN
+
+
 def _is_refusal(outcome: dict[str, Any] | None) -> bool:
     """Whether a recent outcome is a refusal that continues a refusal chain: §4's hard rejection (or a batched one,
     #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain."""
@@ -1245,13 +1297,18 @@ def _refusal_followup(
         return None
     if ctrl.rejection_followups < MAX_REJECTION_FOLLOWUPS:
         ctrl.rejection_followups += 1
+        query, query_origin = _parent_of(proposal)
+        if not query:  # the turn's input, with the origin ``note_user_input`` recorded beside it (#1943)
+            query, query_origin = str(ctrl.rejection_turn or ""), as_input_source(ctrl.rejection_turn_origin)
         return ActionFollowup(
             tool=tool_name,
             result=message,
-            original_query=str(getattr(proposal, "triggering_input", "") or ctrl.rejection_turn or ""),
+            original_query=query,
             followup_type="refused",
             mode=operational_mode(ctrl.executor, ctrl.state),
             timestamp=time.time(),
+            origin=_origin_of(proposal),  # the parent's (#1729, O4)
+            query_origin=query_origin,
         )
     record_block = getattr(ctrl.executor, "record_block", None)  # the run's InstrumentedExecutor, given a sink
     if callable(record_block):
@@ -1294,10 +1351,14 @@ def capped_execute_and_learn(
     """The run's ``execute_and_learn`` (``loop_setup._bind_execute_and_learn``), with a gate refusal's follow-up
     capped (#1549): every caller (§4, a confirmed action, an approved plan, the PLANNING drain) assigns the
     outcome's ``followup``, and a machine approval has no person to stop a model that keeps naming a refused tool.
-    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. A SUPERVISED
+    The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. The dispatch is booked
+    toward the voice rate cap here, by the proposal's origin (#1729). A SUPERVISED
     confirmation a sim's response policy answers is the loop's own reply, so it does not reset the count
     (``LoopController.take_tick_input``, #1845): that path is capped too."""
     previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None
+    # The voice rate cap books an action as it DISPATCHES (#1729): every caller of the run's execute_and_learn (§4,
+    # a confirmed action, an approved plan, the PLANNING drain) comes through here, never a verdict that parked.
+    ctrl.autonomy_controller.book_voice_dispatch(_origin_of(kwargs.get("proposal")))
     outcome = learn(**kwargs)
     if gate_refusal_of(outcome.result) is None:
         return outcome
@@ -1324,13 +1385,16 @@ def batch_followup(
     settles on a record and ``_describe_silent_turn`` names the tool from it); a gate-refused one already has its
     record."""
     if not results or not all(_is_refusal(r) for r in results):
+        query, query_origin = _parent_of(proposal)
         return ActionFollowup(
             tool="batched_exploration",
             result=combined,
-            original_query=str(getattr(proposal, "triggering_input", "") or ""),
+            original_query=query,
             followup_type="process",
             mode=operational_mode(ctrl.executor, ctrl.state),
             timestamp=time.time(),
+            origin=_origin_of(proposal),  # the parent's (#1729, O4)
+            query_origin=query_origin,  # who said the shown query (#1943)
         )
     if not _is_refusal(previous):
         ctrl.rejection_followups = 0
@@ -1372,14 +1436,17 @@ def _tool_followup(
     (``Tool.untrusted_output``, Session R): resolved through the executor's one alias resolver, so a ``reflect``
     that ran as ``think`` carries ``think``'s declaration."""
     tool = tool_to_run(executor, tool_name)
+    query, query_origin = _parent_of(proposal)
     return ActionFollowup(
         tool=tool_name,
         result=result_str,
-        original_query=getattr(proposal, "triggering_input", ""),
+        original_query=query,
+        query_origin=query_origin,  # who said the shown query (#1943)
         followup_type=followup_type,
         mode=mode,
         timestamp=time.time(),
         untrusted_output=bool(getattr(tool, "untrusted_output", False)),
+        origin=_origin_of(proposal),  # the parent's (#1729, O4)
     )
 
 
@@ -1795,9 +1862,7 @@ def execute_and_learn(
 
         # Process result
         try:
-            followup = environment.step(result)
-            if followup:
-                state.update(followup)
+            state.update(followup_without_input(environment.step(result), environment))
         except Exception as e:
             log_swallowed_exception(e, operation="environment.step_followup")
 

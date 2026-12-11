@@ -191,9 +191,13 @@ def test_public_recall_falls_back_to_an_episodes_active_goal():
 
 
 def test_the_memory_tool_formats_tool_and_goal_for_both_kinds():
+    from maxim.time.agent_time import HOST_PERCEIVED_TIME
     from maxim.tools.introspection import _format_episodic_memory
 
     assert [
-        (_format_episodic_memory(r)["tool"], _format_episodic_memory(r)["goal"])
+        (
+            _format_episodic_memory(r, HOST_PERCEIVED_TIME)["tool"],
+            _format_episodic_memory(r, HOST_PERCEIVED_TIME)["goal"],
+        )
         for r in (_episode(), CompressedMemory.from_episodic(_episode()))
     ] == [("draw_water", "stay warm"), ("draw_water", "stay warm")]  # the active goal on both kinds (#1137)

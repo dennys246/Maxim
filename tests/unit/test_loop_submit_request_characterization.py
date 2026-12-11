@@ -51,6 +51,10 @@ its whole roster whether or not those tools are registered, and not the run's ow
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import logging
 import threading
 import time
@@ -73,6 +77,7 @@ def _proposal(*, ready: bool = True, reasoning: str = "", tool: str | None = Non
     from maxim.agents.llm_types import LLMProposal
 
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id="p-7b",
         action={"tool_name": tool, "params": {}} if tool else {},
         reasoning=reasoning,
@@ -112,6 +117,8 @@ class _Worker:
                 request = SimpleNamespace(
                     triggering_input=kw.get("triggering_input", ""),
                     triggering_input_source=kw.get("triggering_input_source", ""),
+                    triggering_input_origin=kw.get("triggering_input_origin", InputSource.UNKNOWN),  # #1943
+                    followup=kw.get("followup"),
                     context=ctx,
                 )
                 object.__setattr__(answer, "original_request", request)
@@ -411,7 +418,10 @@ def _run(
         build_decision_engine(),
         executor,
         llm_worker=obs.worker,
-        autonomy_controller=autonomy or AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=autonomy
+        or AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         max_steps=steps,
         target_hz=1e6,
         idle_sleep_s=0.0,
@@ -498,6 +508,7 @@ def test_only_the_new_input_rides_the_context(monkeypatch, tmp_path):
 
 def _followup_hook(obs: Any) -> None:
     from maxim.runtime.loop_types import ActionFollowup
+    from maxim.utils.input_source import InputSource
 
     obs.ctrl.pending_action_followup = ActionFollowup(
         mode="active",
@@ -506,6 +517,7 @@ def _followup_hook(obs: Any) -> None:
         result="the result",
         original_query="what was asked",
         followup_type="process",
+        query_origin=InputSource.OPERATOR,
     )
 
 
@@ -1128,13 +1140,18 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
         # cycle 1's input, shown as cycle 2's request (never a fresh input): the current percept's words are private
         "carried_request": first_kw["triggering_input"],
         "carried_request_source": first_kw.get("triggering_input_source", ""),
+        "carried_request_origin": first_kw["triggering_input_origin"],  # who said it, carried with it (#1943)
+        "followup": None,  # cycle 1 answered no follow-up
         "pending_modification": None,
         "prefetch_context": "",
         "skip_exploration": False,
         "deliberation_available": True,
         "deferred_inputs": [],
         "inbound_feed": None,
+        "origin": InputSource.OPERATOR,  # cycle 1's answer's origin, carried: a continuation is the same turn (#1729)
     }
+    assert first_kw["origin"] is InputSource.OPERATOR  # the typed input's, stored with it (#1729)
+    assert first_kw["triggering_input_origin"] is InputSource.OPERATOR  # the shown request's own origin (#1943)
     assert first_kw["triggering_input"], "cycle 1 answered no input: the carried request would pin nothing"
     assert second_kw["context"] is first_kw["context"]
     assert ("DELIBERATION", "multi-cycle deliberation yielded proposal: tool=probe_submit") in obs.adapter_logs
@@ -1269,8 +1286,10 @@ def test_a_hard_forbidden_tool_is_not_advertised(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     autonomy = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE2})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, extra_tools=(PROBE2,), autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [PROBE] and PROBE2 not in _kw(obs)["tool_descriptions"]
@@ -1281,7 +1300,10 @@ def test_no_advertised_tool_turns_tool_prompting_off(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE}))
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [] and _kw(obs)["use_tool_prompting"] is False

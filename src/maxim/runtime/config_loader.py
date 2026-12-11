@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 # Schema constants (FROZEN at 1.0)
 # ─────────────────────────────────────────────────────────────────────────────
 
-CONFIG_FORMAT_VERSION: str = "1.5"
+CONFIG_FORMAT_VERSION: str = "1.6"
 """The config.json format version. Bumped per CC1 on shape changes AND on changes
 to what a key means: minor for additive fields or meanings (an older build reading
 a future minor tolerates the keys it does not know, with a warning), major (2.0)
@@ -75,7 +75,8 @@ read by "value != default" until it is rewritten (see
 :func:`explicit_paths_of`); 1.3 (2026-10-14) adds ``proxy.allow_remote_update``
 (remote update stopped being on by default for leaders); 1.4 (2026-10-30) adds ``console.stop_budget_s`` (the
 console's bounded stop, #1438); 1.5 (2026-11-03) adds ``llm.offline`` (the atonia gate's offline latch, #1315
-item 10). Every field path is pinned per version in
+item 10); 1.6 (2026-12-06) adds the ``voice`` section, ``voice.max_actions_per_minute`` (the voice-turn gate's rate
+cap, #1729). Every field path is pinned per version in
 ``tests/fixtures/config_schema_by_version.json``, and how each version
 resolves in ``tests/fixtures/config_resolution_by_version.json``; a change
 of either without a bump fails ``tests/unit/test_config_format_version_856.py``."""
@@ -95,6 +96,24 @@ LANE_TIER_NAMES: tuple[str, ...] = ("large", "medium", "small")
 """The lane tiers, largest first. FROZEN (the removed ``infer``/``review``/``record`` names stay removed). Defined in
 this leaf module, which ``runtime/lane_models.py`` (the llm.json ``tiers`` validation) imports it from (#1601)."""
 _VALID_TIER_NAMES: frozenset[str] = frozenset(LANE_TIER_NAMES)
+PRIMARY_LANE_TIER: str = "large"
+"""The lane tier whose router ``runtime/lane_backends.py::build_primary_router`` returns (#1781)."""
+SERVED_LANE_TIERS: frozenset[str] = frozenset({PRIMARY_LANE_TIER})
+"""The lane tiers a consumer resolves, which today is the primary tier alone (#1781, owner decisions 2026-11-23 and
+2026-12-01). ``build_primary_router`` returns ``manager.get_backend(PRIMARY_LANE_TIER)``, and nothing in ``src/`` or
+``scripts/`` calls ``LaneBackendManager.get_backend_for_function``, ``WorkerPool.submit_function`` or
+``set_function_router``, so the medium and small lanes serve no model call. So the router build checks, downloads and
+probes only these tiers (``lane_backends._ensure_lane_profiles_available``, ``_validate_remote_urls``), ``--cloud-lane``
+and ``MAXIM_CLOUD_LANE_<TIER>_MODEL`` are refused for any other tier (``exceptions.CloudLaneUnserved``), and
+``maxim doctor`` judges readiness by them. The medium and small config entries stay valid; giving those tiers a real
+consumer is a later design question, and wiring one means adding its tier here.
+
+The asymmetry, named on purpose: ``config.json`` ``lanes.medium|small`` with a ``placement`` (CLOUD, PEER
+or LOCAL) or a ``remote_url`` is still accepted (the entries stay valid) and never called, while ``--cloud-lane medium|small`` is
+refused. Such a placement takes no ``MAXIM_MAX_CLOUD_LANES`` slot (``lane_backends._apply_config_placements``), counts
+for no billing (``LaneBackendManager.has_cloud_billing_surface``, which checks the fallback router's model instead when
+the primary lane has none: ``lane_backends.fallback_router_profile``), and ``maxim doctor`` shows a WARN row for it
+("configured with no consumer", ``doctor/checks.py::_unserved_lane_rows``)."""
 
 # C-2 fold: canonical truthy/falsy sets. Match the existing
 # MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION parser + the leader-UX PR's
@@ -496,12 +515,29 @@ class ToolsConfigSection:
 
 
 @dataclass(frozen=True)
+class VoiceConfigSection:
+    """The voice-turn gate's settings (#1729, config 1.6).
+
+    SHAPE-FROZEN at 1.0 (CC3) — path (b), like the other config sections: the shape is the schema
+    contract, a new field bumps ``CONFIG_FORMAT_VERSION``'s minor.
+
+    ``max_actions_per_minute`` — how many voice-origin actions (VOICE or UNKNOWN origin, follow-ups included) one
+    autonomy controller dispatches in any 60 s on a monotonic clock; the next is refused ("voice rate cap"). At
+    least 1: there is no "0 = unlimited", a voice turn is always capped. Resets on restart. Sits on top of
+    ``SafetyConstraints.max_actions_per_minute``.
+    """
+
+    max_actions_per_minute: int = 6
+
+
+@dataclass(frozen=True)
 class MaximConfig:
     """Top-level Maxim instance config.
 
     SHAPE-FROZEN at 1.0 (CC3) — path (b) per config_unification.md IM1
-    fold. Top-level shape is the schema contract; section additions
-    go inside section types, not at root. Adding ANY field or section, in
+    fold. Top-level shape is the schema contract; field additions go
+    inside section types, and a NEW root section is allowed with a minor
+    format bump (``voice`` in 1.6, #1729). Adding ANY field or section, in
     any section, bumps CONFIG_FORMAT_VERSION's minor -- an older build
     tolerates unknown keys only in a NEWER-minor file (#856; guarded by
     tests/unit/test_config_format_version_856.py). Removing or renaming one
@@ -534,6 +570,7 @@ class MaximConfig:
     console: ConsoleConfigSection = field(default_factory=ConsoleConfigSection)
     tools: ToolsConfigSection = field(default_factory=ToolsConfigSection)
     memory: MemoryConfigSection = field(default_factory=MemoryConfigSection)
+    voice: VoiceConfigSection = field(default_factory=VoiceConfigSection)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -593,6 +630,7 @@ _FIELD_TO_ENV: dict[str, str] = {
     "sim.drive_gate_enabled": "MAXIM_SIM_DRIVE_GATE_ENABLED",
     "tools.allow": "MAXIM_TOOLS_ALLOW",
     "tools.deny": "MAXIM_TOOLS_DENY",
+    "voice.max_actions_per_minute": "MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE",
 }
 
 _CONFIG_ONLY_FIELDS: frozenset[str] = frozenset({"llm.offline"})
@@ -856,7 +894,7 @@ def _coerce_for_field(raw: str, field_path: str) -> Any:
         return coerce_agent_id(raw, field_path)
     if field_path == "llm.n_ctx":
         return _coerce_int(raw, field_path, min_val=256)
-    if field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles"}:
+    if field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles", "voice.max_actions_per_minute"}:
         return _coerce_int(raw, field_path, min_val=1)
     if field_path in {"cloud.max_lanes", "proxy.max_concurrent", "proxy.rate_limit_rpm"}:
         return _coerce_int(raw, field_path, min_val=0)
@@ -1069,6 +1107,16 @@ def resolve_memory_strategy(config: MaximConfig | None = None) -> str:
     """
     value, _source = resolve_setting("memory.strategy", config=config)
     return str(value)
+
+
+def resolve_voice_max_actions_per_minute(config: MaximConfig | None = None) -> int:
+    """The voice-turn gate's rate cap, ``voice.max_actions_per_minute``, through the normal chain (#1729).
+
+    ``agents/`` may not import ``runtime/`` (LAYER_RULES), so the value is passed INTO each ``AutonomyController``
+    (``voice_max_actions_per_minute=``) by the builder that constructs it, as :func:`resolve_memory_strategy`'s value
+    is passed into the stores."""
+    value, _source = resolve_setting("voice.max_actions_per_minute", config=config)
+    return int(value)
 
 
 def resolve_hippocampus_memory_kwargs(config: MaximConfig | None = None) -> dict[str, Any]:
@@ -1760,7 +1808,10 @@ def _range_check_int(value: int, field_path: str) -> int:
         raise ConfigurationError(f"config.json: {field_path}={value} below minimum 1")
     if field_path == "console.max_input_chars" and value < 1:
         raise ConfigurationError(f"config.json: {field_path}={value} below minimum 1")
-    if field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles"} and value < 1:
+    if (
+        field_path in {"llm.max_response_tokens", "llm.deliberation_max_cycles", "voice.max_actions_per_minute"}
+        and value < 1
+    ):
         raise ConfigurationError(f"config.json: {field_path}={value} below minimum 1")
     return value
 
@@ -1925,6 +1976,7 @@ def _parse_config_dict(data: dict[str, Any]) -> MaximConfig:
     )
     tools = _parse_typed_section(data.get("tools"), "tools", ToolsConfigSection, tolerate_unknown=is_future_minor)
     memory = _parse_typed_section(data.get("memory"), "memory", MemoryConfigSection, tolerate_unknown=is_future_minor)
+    voice = _parse_typed_section(data.get("voice"), "voice", VoiceConfigSection, tolerate_unknown=is_future_minor)
 
     return MaximConfig(
         _format_version=version,
@@ -1939,6 +1991,7 @@ def _parse_config_dict(data: dict[str, Any]) -> MaximConfig:
         console=console,
         tools=tools,
         memory=memory,
+        voice=voice,
     )
 
 
@@ -1951,7 +2004,9 @@ _loaded_config: MaximConfig | None = None
 # Bumped by every invalidate_config_cache(): a consumer that derived state from config.json (the lane env
 # projection, lane_backends._apply_lane_config_to_env) re-derives it when the generation it used has moved (#1411).
 _config_generation: int = 0
-_loaded_config_lock = threading.Lock()
+# Re-entrant: get_config's first load can run the peer.yml migration, whose write_config calls
+# invalidate_config_cache on this same thread; a plain Lock hung that process forever.
+_loaded_config_lock = threading.RLock()
 _loaded_config_path: Path | None = None
 
 # IM5 fold: track whether the peer.yml → config.json migration has been

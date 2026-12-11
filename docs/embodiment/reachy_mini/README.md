@@ -46,7 +46,7 @@ scouts zenoh at a 1.8.x daemon forever; the reverse 404s the WS upgrade. A
 robot reflash silently moves the daemon — after ANY reflash, run the version
 check in [getting_started.md](getting_started.md#version-matching) first.
 
-Maxim pins `reachy-mini[gstreamer]>=1.8.3,<2.0` (pyproject `reachy` extra).
+Maxim pins `reachy-mini>=1.8.3,<1.9` (pyproject `reachy` extra; it tracks the tested daemon's minor line, because a pinned robot refuses SDK/daemon minor drift).
 
 ## How Maxim embodies it
 

@@ -116,7 +116,7 @@ class TestDnIdleExplorationCapabilityGate:
 
         cfg = DefaultNetworkConfig()
         assert cfg.idle_exploration_enabled is True  # the pre-fix default
-        dn = build_default_network(nac=None, config=cfg, has_vision=False)
+        dn = build_default_network(closed_by="session", nac=None, config=cfg, has_vision=False)
         if dn is None:  # optional dep missing — nothing to assert
             return
         assert dn._config.idle_exploration_enabled is False
@@ -125,7 +125,7 @@ class TestDnIdleExplorationCapabilityGate:
         from maxim.default_network.network import DefaultNetworkConfig
         from maxim.runtime.bootstrap import build_default_network
 
-        dn = build_default_network(nac=None, config=DefaultNetworkConfig(), has_vision=True)
+        dn = build_default_network(closed_by="session", nac=None, config=DefaultNetworkConfig(), has_vision=True)
         if dn is None:
             return
         assert dn._config.idle_exploration_enabled is True

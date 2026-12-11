@@ -224,6 +224,8 @@ def test_console_talk_returns_the_words_through_the_real_bridge(tmp_path: Any, m
     h.agent_id = "test_agent"
     h._stopped = False
     h._campaign_lock = threading.Lock()
+    # talk() consults the adoption gate on the agent's registry (#1866 PR 3); a fresh registry owes no walk
+    h.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
     monkeypatch.setattr(MaximHandle, "_ensure_talk_loop", lambda self: bridge)
 
     t = _act_on_next_percept(bridge, _run(executor, ("respond", {"message": _WORDS})))

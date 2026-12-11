@@ -100,10 +100,10 @@ class TestHasCloudPlacement:
 
     def test_self_hosted_remote_is_still_not_cloud(self):
         # peer_owned=True is the production condition for a peer.yml-derived
-        # tunnel lane (the big-mac-mini topology): PEER origin, not CLOUD.
+        # tunnel lane (a tunnel-lane topology): PEER origin, not CLOUD.
         # (Without peer_owned, a public-host URL legitimately derives CLOUD.)
         mgr = self._manager(
-            {"large": self._lane(remote_url="https://maxim.big-mac-mini.org/v1", remote_model="qwen")},
+            {"large": self._lane(remote_url="https://maxim.example.org/v1", remote_model="qwen")},
             peer_owned=True,
         )
         assert mgr.get_lane_kind("large") == "self-hosted"
@@ -160,7 +160,7 @@ class TestHasCloudBillingSurface:
 
     def test_peer_tunnel_is_false(self):
         mgr = self._manager(
-            {"large": self._lane(remote_url="https://maxim.big-mac-mini.org/v1", remote_model="qwen")},
+            {"large": self._lane(remote_url="https://maxim.example.org/v1", remote_model="qwen")},
             peer_owned=True,
         )
         assert mgr.has_cloud_billing_surface() is False
