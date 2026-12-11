@@ -595,7 +595,9 @@ class MemoryAgent(Agent, AgentOutputMixin):
                         "transcript": percept.raw_transcript_text or "",
                     },
                     salience=percept.salience,
-                    provenance=provenance_of(percept.source),  # comms and the world: external (#1519)
+                    provenance=provenance_of(
+                        percept.source, origin=percept.origin
+                    ),  # #1519; the bound origin too (#1943, O5)
                 )
 
             # Update mode
@@ -616,7 +618,7 @@ class MemoryAgent(Agent, AgentOutputMixin):
                         ref=None,
                         content={"cli_input": percept.cli_input},
                         salience=percept.salience,
-                        provenance=provenance_of(percept.source),
+                        provenance=provenance_of(percept.source, origin=percept.origin),
                     )
 
             # Track comms messages (SMS, voice, etc.). Prefer typed

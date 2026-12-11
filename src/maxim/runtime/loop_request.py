@@ -76,8 +76,8 @@ from maxim.runtime.loop_intake import IntakeOutcome, accept_llm_proposal, answer
 from maxim.runtime.loop_perception import is_tool_followup, waiting_input_texts
 from maxim.runtime.loop_planning import annotate_tool_variance
 from maxim.runtime.loop_state import operational_mode
-from maxim.runtime.loop_submit import prepare_submission
-from maxim.utils.input_source import InputSource, as_input_source
+from maxim.runtime.loop_submit import SubmitGate, prepare_submission
+from maxim.utils.input_source import InputSource, as_input_source, least_trusted, with_origins
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
 
@@ -176,7 +176,7 @@ def submit_tick(
             _planning_liveness_on=_planning_liveness_on,
         )
         context, new_cli_input, is_sleeping = _submit.context, _submit.new_cli_input, _submit.is_sleeping
-        followup_original_query, _deferred_inputs = _submit.followup_original_query, _submit.deferred_inputs
+        _deferred_inputs = _submit.deferred_inputs  # the gate itself goes to the request (#1943: its follow-up)
 
         if context:
             mode_info = _tick_mode_info(
@@ -251,7 +251,7 @@ def submit_tick(
                 on_event=on_event,
                 autonomy_controller=autonomy_controller,
                 new_cli_input=new_cli_input,
-                followup_original_query=followup_original_query,
+                gate=_submit,
                 pending_modification=pending_modification,
                 prefetch_context_text=prefetch_context_text,
                 skip_exploration=skip_exploration,
@@ -348,9 +348,9 @@ def _keep_newest_cli_input(
 
 
 def _cli_origins(context: Any) -> list[InputSource]:
-    """The context's CLI-input origins aligned to its inputs (UNKNOWN where none was recorded, #1729)."""
-    known = list(getattr(context, "cli_input_origins", None) or [])
-    return [known[i] if i < len(known) else InputSource.UNKNOWN for i in range(len(context.cli_inputs or []))]
+    """The context's CLI-input origins aligned to its inputs (UNKNOWN where none was recorded, #1729), through the one
+    position zip (``with_origins``, #1943)."""
+    return [origin for _text, origin in with_origins(context.cli_inputs, getattr(context, "cli_input_origins", None))]
 
 
 def _tick_mode_info(
@@ -600,7 +600,7 @@ def _submit_request(
     on_event: Any,
     autonomy_controller: Any,
     new_cli_input: str | None,
-    followup_original_query: str,
+    gate: SubmitGate,
     pending_modification: Any,
     prefetch_context_text: str,
     skip_exploration: bool,
@@ -658,7 +658,7 @@ def _submit_request(
         shared=_shared_submit,
         autonomy_level=autonomy_controller.current_level,
         _failed_tools=_failed_tools,
-        **_triggering(new_cli_input, followup_original_query, pending_modification, state),
+        **_triggering(new_cli_input, gate, pending_modification, state),
         origin=request_origin(context, state, new_cli_input, pending_modification, _carried_inputs),
         pending_modification=pending_modification,
         prefetch_context_text=prefetch_context_text,
@@ -846,27 +846,55 @@ def _deliberate(
 
 
 def _carried(first: Any) -> dict:
-    """A deliberation continuation's task: cycle 1's triggering input and its source, from the request cycle 1
-    answered (strict cloud redaction keeps the current percept's words private, so a continuation shows its task
-    through this, never as a fresh input)."""
+    """A deliberation continuation's task: cycle 1's triggering input, its source and its bound origin, from the
+    request cycle 1 answered (strict cloud redaction keeps the current percept's words private, so a continuation
+    shows its task through this, never as a fresh input), and that request's follow-up, so a continuation of a
+    follow-up renders the same labelled follow-up (#1943, P2)."""
     request = getattr(first, "original_request", None)
     return {
         "carried_request": str(getattr(request, "triggering_input", "") or ""),
         "carried_request_source": str(getattr(request, "triggering_input_source", "") or ""),
+        "carried_request_origin": as_input_source(getattr(request, "triggering_input_origin", None)),
+        "followup": getattr(request, "followup", None),
     }
 
 
-def _triggering(new_cli_input: Any, followup_original_query: str, pending_modification: Any, state: Any) -> dict:
+def _triggering(new_cli_input: Any, gate: SubmitGate, pending_modification: Any, state: Any) -> dict:
     """The input a §6 submit answers (the new input, else the follow-up's original query, else a pending plan
-    modification's text; moved out of ``_run_agentic_loop_body``, rule T for #1451), and where it came from: the source
-    ``store_user_input`` recorded for that same text (``pending_user_input_source``: "CLI" or "voice"), "" when the
-    text is not the stored input (#1519: the prompt labels a voice request as heard on the room mic)."""
+    modification's text; moved out of ``_run_agentic_loop_body``, rule T for #1451), its channel (the source
+    ``store_user_input`` recorded for that same text, "CLI" or "voice", "" otherwise: request data, never a trust), its
+    bound origin (#1943, point 1), and the follow-up it answers (``gate.followup``, or None).
+
+    The origin is what the prompt's label reads, never the channel: the stored input's recorded origin; a scanned
+    input's origin from its own position (``gate.new_cli_input_origin``), the least-trusted of the two when both
+    exist; a follow-up's ``query_origin``; a modification's ``origin``. UNKNOWN when none applies (labelled).
+
+    The gate is read by plain attribute (a ``SubmitGate``), so a renamed field is an ``AttributeError``, never a
+    follow-up silently dropped; a follow-up's text and origin come from the one view (``gate.followup``)."""
+    followup = gate.followup
+    followup_query = followup.query if followup is not None else ""
     modification = pending_modification.get("user_modification", "") if pending_modification else ""
-    text = new_cli_input or followup_original_query or modification
+    text = new_cli_input or followup_query or modification
     data = state.data
-    stored = new_cli_input and str(data.get("pending_user_input", "")).strip() == str(new_cli_input).strip()
+    stored = bool(new_cli_input) and str(data.get("pending_user_input", "")).strip() == str(new_cli_input).strip()
     source = str(data.get("pending_user_input_source", "")) if stored else ""
-    return {"triggering_input": text, "triggering_input_source": source}
+    if new_cli_input:
+        known = [_stored_origin(state, new_cli_input)] if stored else []
+        scanned = gate.new_cli_input_origin
+        known += [scanned] if scanned is not None else []
+        origin = least_trusted(known) if known else InputSource.UNKNOWN
+    elif followup is not None and followup_query:
+        origin = as_input_source(followup.query_origin)
+    elif modification:
+        origin = as_input_source(pending_modification.get("origin"))
+    else:
+        origin = InputSource.UNKNOWN
+    return {
+        "triggering_input": text,
+        "triggering_input_source": source,
+        "triggering_input_origin": origin,
+        "followup": followup,
+    }
 
 
 def request_origin(
