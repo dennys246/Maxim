@@ -4,6 +4,7 @@ import contextvars
 import errno
 import functools
 import logging
+import math
 import os
 import re
 import threading
@@ -23,31 +24,58 @@ from maxim.utils.logging import log_swallowed_exception
 logger = logging.getLogger(__name__)
 
 
+# A tool or param name the replan prompt may print: one identifier-like token, no whitespace or markup. Both come from
+# the model's tool call unchecked and persist across runs, so a name outside it is dropped, never printed (#845 item 1).
+_PROMPT_SAFE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,127}")
+
+
+def _prompt_safe_name(name: Any) -> bool:
+    return isinstance(name, str) and _PROMPT_SAFE_NAME.fullmatch(name) is not None
+
+
 def _extract_episode_actions(episode: Any) -> list[dict]:
-    """Extract action dicts from an episode for B4 prior-attempt comparison.
+    """The failed action a recalled record holds, for B4's prior-attempt comparison (#845 item 1).
 
-    Episodes store their content as dicts with nested state/intent/decision.
-    This extracts tool_name + params from each stored step.
+    ``Hippocampus.recall`` returns ``EpisodicMemory`` and ``CompressedMemory`` records, each one loop cycle, so an
+    attempt holds at most one action. Both kinds answer ``tool_name`` and ``success`` on the type (#991, #995); a full
+    episode also keeps its params (``action.tool_params``), a compressed one does not (``{}``). Only a FAILED attempt
+    (``success is False``) is returned: the prompt section says "ALL FAILED", and a success or a record that is no
+    action outcome (``None``, #843) is not one. Empty when the record names no tool.
+    A reflexion record (``tool_pain_bridge``) is also stored failed with the tool name as its goal, so a goal string
+    equal to a tool name would count a reflection as an attempt.
+
+    The tool name and param keys reach the prompt, and both are the model's unchecked tool-call text stored across
+    runs, so a record whose tool name is not a plain identifier is skipped and a param whose key is not one is dropped.
+
+    It used to read ``episode.content`` and ``metadata["plan_actions"]``, which no real record carries, so the
+    section never rendered outside tests whose fake episodes had a ``.content`` dict.
     """
-    actions: list[dict] = []
-    content = getattr(episode, "content", None)
-    if isinstance(content, dict):
-        # Single-step episode stored by memory.store_raw
-        decision = content.get("decision", {})
-        action = decision.get("action") if isinstance(decision, dict) else None
-        if isinstance(action, dict) and action.get("tool_name"):
-            actions.append({"tool_name": action["tool_name"], "params": action.get("params", {})})
-    elif isinstance(content, str):
-        pass  # text episodes don't have structured actions
+    if getattr(episode, "success", None) is not False:
+        return []
+    tool_name = getattr(episode, "tool_name", "")
+    if not _prompt_safe_name(tool_name):
+        if isinstance(tool_name, str) and tool_name:
+            logger.info(
+                "replan: skipped a failed attempt whose tool name is not a plain identifier (%d chars)", len(tool_name)
+            )
+        return []
+    params = getattr(getattr(episode, "action", None), "tool_params", None)
+    safe = {k: v for k, v in params.items() if _prompt_safe_name(k)} if isinstance(params, dict) else {}
+    return [{"tool_name": tool_name, "params": safe}]
 
-    # Also check metadata for plan actions
-    metadata = getattr(episode, "metadata", None)
-    if isinstance(metadata, dict):
-        plan_actions = metadata.get("plan_actions")
-        if isinstance(plan_actions, list):
-            actions.extend(plan_actions)
 
-    return actions
+def _episode_attempt_summary(episode: Any, actions: list[dict]) -> str:
+    """One line naming a recalled failed attempt for the replan prompt: its action signature (tool and param NAMES,
+    ``structural_diff.action_signature``) and how long ago it ran, which tell two attempts with one tool apart.
+    Deliberately not the stored error, result or param VALUES: that is stored, cross-run text that can carry a
+    tool's untrusted output into the prompt (#845 item 1)."""
+    from maxim.planning.structural_diff import action_signature
+
+    signature = ", ".join(action_signature(a) for a in actions) or "an action"
+    ts = getattr(episode, "timestamp", None)
+    if isinstance(ts, (int, float)) and math.isfinite(ts) and ts > 0:
+        return f"{signature} failed {max(0, int(time.time() - ts))}s ago"
+    return f"{signature} failed"
 
 
 # ── the loop's runtime-state file (#1264, D15): ONE path builder, under the data home, one file per run ──
@@ -247,20 +275,16 @@ def _build_replan_context(
     prior_attempt_summaries: list[str] = []
     if hippocampus is not None:
         try:
-            prior_episodes = hippocampus.recall(goal=goal_str, limit=10)
+            # Failed records only, at the source (#845 item 1 review): filtering after a limit-10 recall let ten newer
+            # successes crowd out every failure, and recall touches what it returns. _extract_episode_actions keeps
+            # its own success check as the backstop.
+            prior_episodes = hippocampus.recall(goal=goal_str, success=False, limit=10)
             rendered: list[Any] = []
             for ep in prior_episodes:
                 ep_actions = _extract_episode_actions(ep)
                 if ep_actions:
                     prior_attempt_actions.append(ep_actions)
-                    raw_content = getattr(ep, "content", "")
-                    if isinstance(raw_content, dict):
-                        summary = str(raw_content.get("intent", raw_content.get("goal", "")))[:100]
-                    elif isinstance(raw_content, str):
-                        summary = raw_content[:100] + ("..." if len(raw_content) > 100 else "")
-                    else:
-                        summary = ""
-                    prior_attempt_summaries.append(summary or "prior attempt")
+                    prior_attempt_summaries.append(_episode_attempt_summary(ep, ep_actions))
                     rendered.append(ep)
         except Exception:
             log_swallowed_exception()  # B4 prior-attempt retrieval is best-effort (#1134)

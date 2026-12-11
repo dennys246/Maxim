@@ -236,7 +236,7 @@ a use: they render an NAc verdict keyed by the concept, not the concept's conten
 counts as a `tool` use at its render cap (genuinely past memories only: the current scene's own
 captures are skipped, so re-reading the present is not counted); `MemoryAgent`'s bio queries,
 PromptBuilder's memory sections and ExecAgent's own LLM path (incl. `recall_deep`) are Dormant.
-The replan site is wired but dead until #845(1); the adaptive planner is live only in
+The replan site's extractor reads real records since #845(1)'s fix, but the site has no shipped caller (only the legacy `run_agent_loop` reaches it; owner decision D7, 2026-12-10); the adaptive planner is live only in
 `embodied_runtime/agentic_runtime.py`. #1128 (2026-10-07): the Dormant queries still run (concept grounding rides
 on them) but read uncounted, so they no longer move `access_count`.
 [#1137](https://github.com/dennys246/Maxim/issues/1137) (homed here, 2026-10-06): compression keeps only a record's
