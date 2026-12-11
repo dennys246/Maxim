@@ -9,7 +9,9 @@ keyword set the pre-migration call passed, read from it. Driving the method cann
 keyword-to-variable map from the source.
 
 The comparison is on VALUES (``_assert_rest_is_default``, shared with the api/cli file): every loop argument outside
-the site's set must be the loop's own default, so the move cannot add a subsystem. The gaps it keeps are #1851.
+the site's set must be the loop's own default, so the move cannot add a subsystem. #1858 PR B adds the stack's pain
+bus, enrichment pipeline and thought gate to that set (the #1851 gap, owner 2026-12-05); with the robot broken, these
+pins are the only evidence for that wiring.
 """
 
 from __future__ import annotations
@@ -50,6 +52,10 @@ _EMBODIED_STATES = {
     "protocol_registry",
     "sim_adapter",
     "aut_mode",
+    # #1858 PR B: the stack's three, wired (each None only with the stack)
+    "pain_bus",
+    "bio_enrichment_pipeline",
+    "thought_gate",
 }
 
 
@@ -154,6 +160,8 @@ def test_the_robot_states_its_old_arguments_and_nothing_else(monkeypatch: pytest
         assert got[name] is kw[name], name
     assert got["on_step"] is kw["on_step"]
     assert got["hippocampus"] is hub.hippocampus
+    for name in ("pain_bus", "bio_enrichment_pipeline", "thought_gate"):  # #1858 PR B: the stack's own, by identity
+        assert got[name] is getattr(kw["bio"], name), name
     assert got["run_id"] == "2026-11-28_120000"
     assert got["max_steps"] == 0
     assert got["idle_sleep_s"] == 0.1
@@ -163,8 +171,9 @@ def test_the_robot_states_its_old_arguments_and_nothing_else(monkeypatch: pytest
     assert got["aut_mode"] == "llm-primary"
     _assert_rest_is_default(got, _EMBODIED_STATES)
     worker.stop.assert_called_once_with()
-    # #1858: the stack built, so every absence is a stated omission (the three #1858 PR B wires, and the trigger)
+    # #1858: the stack built, so the only absence is the trigger, a stated omission
     assert kw["state"].data["maxim_runtime"]["loop_components_absent"] == []
+    assert kw["state"].data["maxim_runtime"]["loop_components_omitted"] == ["imagination_trigger"]
 
 
 def test_a_failed_bio_stack_is_recorded_absent_not_a_dead_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,9 +183,12 @@ def test_a_failed_bio_stack_is_recorded_absent_not_a_dead_loop(monkeypatch: pyte
     _, kw, warned = _run(monkeypatch, loop=loop, llm_worker=None, bio=None, default_network=None)
     assert len(calls) == 1 and not warned
     assert kw["state"].data["maxim_runtime"]["loop_components_absent"] == [
+        "bio_enrichment_pipeline",
         "default_network",
         "hippocampus",
         "memory_hub",
+        "pain_bus",
+        "thought_gate",
     ]
 
 

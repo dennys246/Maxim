@@ -461,6 +461,18 @@ def test_r1_a_dn_on_a_learner_less_bus_raises_and_one_with_no_bus_passes(recorde
     assert len(recorded) == 1
 
 
+def test_r1_a_closed_dn_raises(recorded: list[Any]) -> None:
+    """#1858 PR B: ``close()`` is terminal, so a closed DN would only log a refused start while the run records it
+    present (the Minecraft harness's per-run session end closed its stack DN after run 1). Fail closed."""
+    kw = _stack_kwargs()
+    kw["default_network"].is_closed = True
+    with pytest.raises(ValueError, match="default_network= is closed"):
+        run_loop_stack(**kw)
+    kw["default_network"].is_closed = False
+    run_loop_stack(**kw)
+    assert len(recorded) == 1
+
+
 def test_r1_a_trigger_on_another_dn_raises(recorded: list[Any]) -> None:
     other = SimpleNamespace(pain_bus=None)
     with pytest.raises(ValueError, match="imagination trigger gates on another default network"):

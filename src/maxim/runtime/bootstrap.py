@@ -1013,6 +1013,9 @@ def _check_stack_identity(components: dict[str, Any], bio: Any) -> None:
     if hub is not None and hippocampus is not None and hippocampus is not hub.hippocampus:
         raise ValueError("run_loop_stack: hippocampus= is not the memory hub's (memory_hub.hippocampus): R1")
     trigger, dn = components["imagination_trigger"], components["default_network"]
+    if dn is not None and getattr(dn, "is_closed", False) is True:
+        # close() is terminal (#1866): a closed DN would only log a refused start while the run records it present
+        raise ValueError("run_loop_stack: default_network= is closed (close() is terminal): build a live one: R1")
     if trigger is not None and dn is not None and trigger.default_network is not dn:
         raise ValueError("run_loop_stack: the imagination trigger gates on another default network: R1")
 
@@ -1026,7 +1029,8 @@ def check_world_components(
 
     - R5: ``omitted``/``optional`` are mappings keyed by ``WORLD_COMPONENTS``, disjoint, every reason non-blank.
     - R6: with ``bio=None`` the five ``STACK_SOURCED`` components must arrive ``None``.
-    - R1: with ``bio`` given, each set component IS the stack's, the hippocampus included (the default network only
+    - R1: a set default network is not closed (``close()`` is terminal, #1858 PR B). With ``bio`` given, each set
+      component IS the stack's, the hippocampus included (the default network only
       when the stack built one; its pain bus, when it has one, is the stack's); ``hippocampus is
       memory_hub.hippocampus`` and ``imagination_trigger.default_network is default_network`` whenever both are set.
     - R2: a component the stack holds may not arrive ``None`` unless a table states it.

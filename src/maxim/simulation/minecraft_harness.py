@@ -414,11 +414,12 @@ def _run_minecraft_loop(
         hippocampus=aut.bio.hippocampus,
         memory_hub=aut.bio.memory_hub,
         pain_bus=aut.bio.pain_bus,
-        # Stated, not changed (owner Q1, 2026-11-27): the bio stack builds an enrichment pipeline and a thought gate
-        # that this loop has never been given, and no default network (build_minecraft_aut does not ask for one):
-        # #1858 PR B wires them. Each absence is stated in omitted= below.
-        bio_enrichment_pipeline=None,
-        thought_gate=None,
+        # #1858 PR B (owner 2026-12-01): the stack's enrichment pipeline and thought gate. Exp 58 and 60/61/62 were
+        # measured without them; those rows stay claims about the pre-#1858 composition (owner 2026-12-05, no
+        # ablation flag), and a re-run of them checks out the commit before this wiring. No DefaultNetwork (owner
+        # 2026-12-10): a headless one has no input here (#1949).
+        bio_enrichment_pipeline=aut.bio.bio_enrichment_pipeline,
+        thought_gate=aut.bio.thought_gate,
         default_network=None,
         imagination_trigger=None,
         evaluators=None,
@@ -440,10 +441,8 @@ def _run_minecraft_loop(
         is_embodied=False,
         bio=aut.bio,
         omitted={
-            "bio_enrichment_pipeline": "the bio stack builds it; never handed to this loop: wired in #1858 PR B",
-            "thought_gate": "the bio stack builds it; never handed to this loop: wired in #1858 PR B",
-            "default_network": "build_minecraft_aut builds no default network: wired in #1858 PR B",
-            "imagination_trigger": "no component registry or imagination designer in the harness: #1858",
+            "default_network": "a headless DN has no input in this world (no bus, behaviours or motor): #1949",
+            "imagination_trigger": "no DN to gate on and no imagination designer (it needs an AUT router): #1949",
         },
         optional={},
         max_steps=max_steps,
