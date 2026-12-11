@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from enum import Enum
+from typing import Any
 
 
 class InputSource(str, Enum):
@@ -21,7 +22,7 @@ class InputSource(str, Enum):
     VOICE = "voice"  # a voice turn: the room mic's ``pending_voice_input``, or a transcript (#1729)
     SIM = "sim"  # a simulation: its narrator's words, or its response policy's answer (human-involved, decision B)
     LOOP = "loop"  # the loop answering itself: the non-interactive auto-yes, an adapter's default "yes"
-    SELF = "self"  # the agent's own tool result (an ``[ACTION_FOLLOWUP`` line)
+    SELF = "self"  # the agent's own choice (a substrate pick, a reflex); a follow-up keeps its query's origin (#1943)
     UNKNOWN = "unknown"
 
 
@@ -65,6 +66,17 @@ def as_input_source(value: object) -> InputSource:
         return InputSource(str(value))
     except ValueError:
         return InputSource.UNKNOWN
+
+
+def with_origins(items: Iterable[Any] | None, origins: Iterable[Any] | None) -> list[tuple[Any, InputSource]]:
+    """Each of ``items`` paired with the origin at its own POSITION in ``origins`` (#1943), UNKNOWN where none was
+    recorded or the value is not an ``InputSource`` (fail-closed). Zip before any slice, so a renderer's ``[-3:]``
+    window can never pair a text with another text's origin."""
+    known = list(origins or [])
+    return [
+        (item, known[i] if i < len(known) and isinstance(known[i], InputSource) else InputSource.UNKNOWN)
+        for i, item in enumerate(items or [])
+    ]
 
 
 def least_trusted(origins: Iterable[object]) -> InputSource:

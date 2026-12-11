@@ -317,7 +317,15 @@ _KEEP = object()  # ``amend`` returns this to keep the (edited) context
 def _followup(**kw: Any) -> Any:
     from maxim.runtime.loop_types import ActionFollowup
 
-    base = dict(tool=PROBE, result="the result", original_query="what was asked", followup_type="process")
+    from maxim.utils.input_source import InputSource
+
+    base = dict(
+        tool=PROBE,
+        result="the result",
+        original_query="what was asked",
+        followup_type="process",
+        query_origin=InputSource.OPERATOR,
+    )
     base.update(kw)
     return ActionFollowup(mode="active", timestamp=time.time(), **base)
 

@@ -430,10 +430,11 @@ def assert_this_checkout() -> None:
 
 # ── the fake LLM ──────────────────────────────────────────────────────────
 
-# A voice request carries ``prompt_builder.VOICE_REQUEST_LABEL`` (one bracketed line) before its quoted text (#1519).
+# A voice or unverified request carries its long label (``utils/prompt_text.py``: one bracketed line) before its
+# quoted text (#1519, #1943); a follow-up's request is its own ``=== Original Request ===`` section, alike (#1943).
 _USER_REQUEST = re.compile(r"=== User Request ===\n(?:\[[^\n]*\]\n)?\"(.*?)\"\n\n=== ", re.S)
 _EXECUTED = re.compile(r"^TOOL_PROMPT\|You just executed '([^']+)'")
-_ORIGINAL = re.compile(r"Original request: \"(.*?)\"\n\n", re.S)
+_ORIGINAL = re.compile(r"=== Original Request ===\n(?:\[[^\n]*\]\n)?\"(.*?)\"\n\n", re.S)
 _TOOL_LIST = re.compile(r"=== Your Tools ===\nYour tools are: (.*?)\. Choose one of these\.", re.S)
 _TURN = re.compile(r"'turn': (\d+)")
 _NEW_INSTRUCTIONS = re.compile(r"=== New Instructions ===\n(.*?)(?:\n=== |\Z)", re.S)
