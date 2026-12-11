@@ -350,6 +350,8 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
 
         # Subscribe state — populated by _maybe_subscribe_to_bus
         self._subscribed_to_bus = False
+        # Set by stop(), cleared by the next start(): its input may predate the stop (#1263 part 3)
+        self._stopped_since_start = False
 
     def _init_spatial_subsystems(self) -> None:
         """Gaze history + (optional) spatial map + workspace bounds learner."""
@@ -470,7 +472,8 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
         )
 
     def _maybe_subscribe_to_bus(self) -> None:
-        """Auto-subscribe to ``Percept`` messages if a bus was provided."""
+        """Subscribe ``on_percept`` to ``Percept`` messages if a bus was provided. The constructor subscribes, ``stop()``
+        unsubscribes and ``start()`` subscribes again (#1263 part 3); ``_subscribed_to_bus`` says which holds."""
         if self._bus is None:
             return
         try:
@@ -603,6 +606,13 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
                 logger.info("DefaultNetwork disabled in config")
                 return False
 
+            if self._stopped_since_start:
+                # After a stop: a publish that copied its handler list before stop()'s unsubscribe may have written a
+                # percept back after stop()'s clear, so clear again before the first tick (#1263 delta review).
+                with self._detection_lock:
+                    self._latest_detections = []
+                    self._latest_percept = None
+                self._stopped_since_start = False
             self._running = True
             self._thread = threading.Thread(
                 target=self._run_loop,
@@ -613,6 +623,12 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
 
             # Start background maintenance tasks
             self._background_tasks.start()
+
+            # stop() unsubscribes from the bus; a restart (configure_for_mode toggles stop/start) subscribes again, or
+            # the restarted network ticks deaf to every Percept (#1263 part 3). The constructor's subscription stands
+            # on a first start, so this subscribes only when stop() removed it.
+            if not self._subscribed_to_bus:
+                self._maybe_subscribe_to_bus()
 
         # Initial sync with hardware position to start with accurate tracking
         self._last_position_sync = 0.0  # Force immediate sync on first tick
@@ -632,24 +648,34 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
         return True
 
     def stop(self) -> None:
-        """Stop the default network."""
-        self._running = False
+        """Stop the default network: its tick thread, its background tasks and its bus ``Percept`` subscription.
 
-        # Stop background tasks first
+        ``start()`` restores the subscription (#1263 part 3); the pain bridge stays subscribed until ``close()``
+        (#1866). The last percept and detections are cleared, so a restarted network never acts on input from before
+        the stop (a gaze move toward a target that is gone); ``start()`` clears them again after any stop, for a percept
+        already in flight. The ``_running`` flip, the unsubscribe and the clear run under ``_lifecycle_lock``, the lock
+        ``start()`` checks under, so a concurrent restart never sees a subscription that is being removed. The thread
+        join runs after the lock, so a ``start()`` in that gap can briefly overlap the old tick thread; the one restart
+        path (``DefaultNetworkController.configure_for_mode``) stops and starts on one thread."""
+        with self._lifecycle_lock:
+            self._running = False
+            self._stopped_since_start = True
+            if self._subscribed_to_bus and self._bus is not None:
+                try:
+                    from maxim.agents.bus import Percept
+
+                    self._bus.unsubscribe(Percept, self.on_percept)
+                    self._subscribed_to_bus = False
+                except Exception as e:
+                    logger.warning("DefaultNetwork: unsubscribing from the bus failed: %s", e)
+            with self._detection_lock:
+                self._latest_detections = []
+                self._latest_percept = None
+
         self._background_tasks.stop()
 
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
-
-        # Unsubscribe from bus
-        if self._subscribed_to_bus and self._bus is not None:
-            try:
-                from maxim.agents.bus import Percept
-
-                self._bus.unsubscribe(Percept, self.on_percept)
-                self._subscribed_to_bus = False
-            except Exception:
-                pass
 
         logger.info("DefaultNetwork stopped")
 

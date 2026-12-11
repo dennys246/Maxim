@@ -46,9 +46,6 @@ def bus() -> AgentBus:
     return AgentBus()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#1263 part 3: DefaultNetwork.start() does not restore the subscription stop() removed"
-)
 def test_a_restarted_default_network_hears_percepts_again(bus: AgentBus) -> None:
     dn = _dn(bus)
     try:
@@ -77,7 +74,6 @@ def test_starting_twice_or_after_construction_subscribes_once(bus: AgentBus) -> 
         dn.close()
 
 
-@pytest.mark.xfail(strict=True, reason="#1263 part 3: stop() keeps the last percept and detections across a restart")
 def test_a_restart_never_acts_on_input_from_before_the_stop(bus: AgentBus) -> None:
     """Review finding: the last percept and detections survived stop(), so a restarted network's first ticks
     arbitrated (and could aim a gaze) on targets from before the stop."""
@@ -86,6 +82,19 @@ def test_a_restart_never_acts_on_input_from_before_the_stop(bus: AgentBus) -> No
         assert dn.start()
         bus.publish(Percept(timestamp=time.time(), source="vision", detections=[{"class_id": 0, "bbox": [0, 0, 1, 1]}]))
         dn.stop()
+        assert dn._latest_percept is None and dn._latest_detections == []
+    finally:
+        dn.close()
+
+
+def test_a_percept_landing_after_the_stop_is_cleared_at_the_next_start(bus: AgentBus) -> None:
+    """Delta review: a publish that copied its handler list before stop()'s unsubscribe can write a percept back after
+    the clear. The next start() clears it, also when stop() ran before any start()."""
+    dn = _dn(bus)
+    try:
+        dn.stop()  # a session end on a network that never started
+        dn.on_percept(Percept(timestamp=time.time(), source="vision", detections=[{"class_id": 0}]))  # in flight
+        assert dn.start()
         assert dn._latest_percept is None and dn._latest_detections == []
     finally:
         dn.close()
