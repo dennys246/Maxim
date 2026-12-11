@@ -559,17 +559,30 @@ def _end_default_network_session(default_network: Any) -> None:
     log_agentic("default_network", "shutdown", {"status": status}, level="INFO")
 
 
+def _record_default_network_absent(state: Any) -> None:
+    """#1858 R4 at the loop's DN start: a run whose handed DN did not start lists ``default_network`` absent. Only a
+    record ``run_loop_stack`` wrote is amended; a run without one keeps the unknown ``None``."""
+    runtime = state.data.get("maxim_runtime")
+    if not isinstance(runtime, dict) or not isinstance(runtime.get("loop_components_absent"), list):
+        return
+    if "default_network" not in runtime["loop_components_absent"]:
+        runtime["loop_components_absent"] = sorted([*runtime["loop_components_absent"], "default_network"])
+        logger.warning("loop: the default network handed to this run did not start: recorded absent (#1858 R4)")
+
+
 def _start_default_network(ctrl: LoopController, session: BioSession, sim: Any) -> bool:
     """Start the Default Network the controller holds and hand the session its session end (#1438 PR 0, #1866), which
     runs once on every exit path, abandon included, on the loop's thread, and resolves the consolidation flavor from the
     sim flag at exit. The session end is the close the DN's owner chose (``_end_default_network_session``). ``ctrl.dn_ctrl``
     wraps ``ctrl.default_network`` (both are the one ``default_network`` ``LoopController`` was built with). The per-tick
     mode toggle keeps calling ``stop()`` and ``start()``, which leave the pain bridge subscribed. Returns whether it
-    started (a closed or config-disabled DN does not)."""
+    started (a closed or config-disabled DN does not). A DN handed to the loop that does not start is recorded absent
+    in the run's world-integration record when one was written (#1858 R4), so the record matches what ran."""
     dn_enabled = ctrl.dn_enabled
     if dn_enabled and not ctrl.dn_ctrl.start():
         dn_enabled = False
         ctrl.dn_enabled = False
+        _record_default_network_absent(ctrl.state)
     session.is_sim_mode = bool(sim.is_sim_mode)
     if dn_enabled:
         session.stop_default_network = functools.partial(_end_default_network_session, ctrl.default_network)
