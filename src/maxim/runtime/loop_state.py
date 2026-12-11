@@ -50,7 +50,9 @@ def _extract_episode_actions(episode: Any) -> list[dict]:
     It used to read ``episode.content`` and ``metadata["plan_actions"]``, which no real record carries, so the
     section never rendered outside tests whose fake episodes had a ``.content`` dict.
     """
-    if getattr(episode, "success", None) is not False:
+    from maxim.memory.types import record_success
+
+    if record_success(episode) is not False:
         return []
     tool_name = getattr(episode, "tool_name", "")
     if not _prompt_safe_name(tool_name):
