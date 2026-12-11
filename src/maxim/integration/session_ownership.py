@@ -156,14 +156,6 @@ class SessionOwnership:
         self._live = live
         return self._ticket
 
-    def abandon(self, ticket: SessionTicket) -> None:
-        """Close a generation WITHOUT persisting: an open that failed half-way, or a closer whose stop bound expired.
-
-        Owed after-steps are DROPPED, each named at ERROR (owner decision 2026-10-29): they persist (a hippocampus
-        save without its EC/NAc pair, the cerebellum), and an abandon is the point where the bound is already spent."""
-        if self.begin_end(ticket):
-            self.finish_end(ticket, run_after_steps=False)
-
     def release_live(self, ticket: SessionTicket) -> None:
         """The loop's context manager let go of its claim; a stale ticket changes nothing."""
         with self._lock:
@@ -182,7 +174,12 @@ class SessionOwnership:
         """Run the generation's owed after-steps (still ENDING), then ENDING -> CLOSED, then wake every waiter.
 
         The close is in a ``finally``: a step that raises (even a ``BaseException``) never leaves the session ENDING.
-        ``run_after_steps=False`` (:meth:`abandon`) drops them, naming each at ERROR.
+        ``run_after_steps=False`` is the abandon's close (a generation closed WITHOUT persisting: an open that failed
+        half-way, or a closer whose stop bound expired): owed after-steps are DROPPED, each named at ERROR (owner
+        decision 2026-10-29), because they persist (a hippocampus save without its EC/NAc pair, the cerebellum) and the
+        bound is already spent. The ledger has no abandon of its own: the abandon is
+        ``MemoryHub.abandon_session`` (``MemoryHub._abandon_ending``), which also stops the hub's ConceptExtractor
+        between ``begin_end`` and this call (#1866 PR 3, S1).
         """
         with self._lock:
             if ticket is not self._ticket or self._state != "ENDING":

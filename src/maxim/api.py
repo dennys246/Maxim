@@ -1219,21 +1219,12 @@ def connect(
 
 
 def _discover_robot_plugins(registry: Any) -> None:
-    """Auto-discover robot controllers from installed packages."""
-    try:
-        from importlib.metadata import entry_points
+    """Auto-discover robot controllers from installed packages, then register the built-ins over them.
 
-        for ep in entry_points(group="maxim.robots"):
-            try:
-                controller_cls = ep.load()
-                registry.register_controller_type(ep.name, controller_cls)
-            except Exception:
-                logger.debug("Failed to load robot plugin: %s", ep.name)
-    except Exception as e:
-        logger.warning("Robot plugin discovery failed: %s", e)
-
-    # The built-in controller classes, from the one list (RobotRegistry.register_builtin_types). Reachy's optional
-    # SDK is imported lazily by ``connect()``, so registering the wrapper is safe in core-only environments.
+    Discovery is the registry's own (:meth:`RobotRegistry.discover_plugins`), so a plugin named after a built-in
+    type is refused with a WARNING in one place (D18, #1806).
+    """
+    registry.discover_plugins()
     registry.register_builtin_types()
 
 

@@ -158,8 +158,13 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
     channels always, the observation's ``cli_input`` when its source addresses the agent (``_addresses``), never the
     loop's own reply or a tool's ``[ACTION_FOLLOWUP`` result. Every arrival is handed to ``agent.publish_arrival`` as
     it arrives (memory hears every utterance whatever the loop does next; §3 alone used to publish it, which in Talk
-    never ran) and the observation's ``cli_input`` copy in ``state.data`` is cleared, so §3 never publishes it again
-    (#1414).
+    never ran), with ``addressed=``: an observation text that does NOT address the agent (a sim's vision or scenario
+    line, game chat) is published too, as observed content under its own source, never as typed input (#1928).
+
+    **No observation text waits in ``state.data`` (#1928).** The tick's arrival entry owns the text, so the
+    observation's ``cli_input`` / ``cli_input_field`` / ``cli_input_origin`` set is popped from ``state.data`` here,
+    by identity, whenever the observation carried a truthy ``cli_input``: a later merge can no longer overwrite a
+    waiting text before memory hears it, and §3 never sees a typed text in the agentic loop.
 
     One input is taken per tick (#1185): the loop's own reply first (``LOOP_REPLY_SLOT``, the answer to a pending
     prompt; a person's mailbox input then waits in its slot), else the oldest waiting entry in
@@ -172,8 +177,7 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
     an operator channel, owner decision 4), and in a sim SIM only when the run is a clean sim (``clean_sim``:
     ``sim.clean_sim``, its source stamped clean and no hardware behind it), else UNKNOWN, and VOICE when
     the adapter merged it from a transcript (``cli_input_field == "transcript_chunk"``). The sim exemption is granted
-    HERE and nowhere else. The observation's binding is also written to ``state.data["cli_input_origin"]``, only for
-    this tick's truthy observation ``cli_input`` (never another slot's), for §3's ``propose_intent`` to read.
+    HERE and nowhere else. The binding lives in the arrival entry only (no state key: #1928).
     """
     transcript, hard_override, obs_cli = _observation_fields(observation)
     loop_reply = state.data.pop("pending_loop_reply", None)  # LOOP_REPLY_SLOT
@@ -183,8 +187,10 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
     arrivals: list[dict[str, Any]] = []
     if obs_cli:
         obs_source = bind_observation_input(observation, obs_cli, sim_mode=sim_mode, clean_sim=clean_sim)
-        state.data["cli_input_origin"] = obs_source.value  # the waiting text's origin, for §3 (#1729)
-        arrivals.append(_entry(obs_cli, obs_source, str(obs_cli) if _addresses(observation) else ""))
+        state.data.pop("cli_input", None)  # the entry owns the text now: popped by identity, at arrival (#1928)
+        state.data.pop("cli_input_field", None)
+        state.data.pop("cli_input_origin", None)
+        arrivals.append(_observation_entry(observation, obs_cli, obs_source))
     if not loop_reply:  # behind the loop's reply, a person's mailbox input waits in its own slot for the next tick
         pending_cli = state.data.pop("pending_cli_input", None)  # always read once, discarded behind an observation
         if pending_cli and not obs_cli:
@@ -272,7 +278,8 @@ def bind_agent_loop_input(observation: Any, state: Any) -> Any:
     """``run_agent_loop``'s observation ``cli_input``, bound (#1729): the public loop has no sim, so a typed
     ``cli_input`` with no field is OPERATOR (a tool follow-up is SELF), written to ``state.data["cli_input_origin"]``
     after the merge and only when the text is truthy, for §3's ``propose_intent`` to read. Without it every embedder
-    on ``run_agent_loop`` would read UNKNOWN. Returns the ``cli_input`` (None when there is none)."""
+    on ``run_agent_loop`` would read UNKNOWN. Returns the ``cli_input`` (None when there is none). The ONLY writer of
+    ``cli_input_origin``: the agentic loop keeps no waiting text (#1928)."""
     cli_input = _observation_fields(observation)[2]
     if cli_input:
         origin = bind_observation_input(observation, cli_input, sim_mode=False, clean_sim=False)
@@ -300,36 +307,107 @@ def _observation_fields(observation: Any) -> tuple[Any, Any, Any]:
     return None, None, None
 
 
-def _entry(text: Any, source: InputSource, addressed: Any, *, voice: bool = False) -> dict[str, Any]:
-    """One input as it is taken or waits: its words, source, the words that address the agent and the record they
-    became (``own_capture_id``, set on publish). Plain data, so the waiting slot is JSON."""
-    return {"text": text, "source": source.value, "addressed": addressed or "", "own_capture_id": "", "voice": voice}
+def _entry(
+    text: Any, source: InputSource, addressed: Any, *, voice: bool = False, channel: str = "", published: Any = ""
+) -> dict[str, Any]:
+    """One input as it is taken or waits: its words, source, the words that address the agent, the words a
+    non-addressed arrival publishes (``published``, #1928: never ``addressed``, so D5's always-enrich stays off for
+    it), the channel its percept is stamped with, and the record it became (``own_capture_id``, set on publish).
+    Plain data, so the waiting slot is JSON."""
+    return {
+        "text": text,
+        "source": source.value,
+        "addressed": addressed or "",
+        "published": published or "",
+        "channel": channel or ("voice" if voice else "cli"),
+        "own_capture_id": "",
+        "voice": voice,
+    }
+
+
+def _observation_entry(observation: Any, text: Any, source: InputSource) -> dict[str, Any]:
+    """The observation's ``cli_input`` as an arrival entry (#1928): addressed text keeps today's ``"cli"`` channel; a
+    non-addressed one publishes under the observation's own source, rewritten ``observed:<source>`` when it is spelled
+    ``comms:`` (that prefix triggers an urgent proposal, ``ExecAgent._on_percept``)."""
+    if _addresses(observation):
+        return _entry(text, source, str(text))
+    channel = str(observation.get("source") if hasattr(observation, "get") else getattr(observation, "source", ""))
+    channel = channel or "observed"  # an empty source is not addressed, and never stamped "cli"
+    if channel.startswith("comms:"):
+        channel = f"observed:{channel}"
+    return _entry(text, source, "", channel=channel, published=str(text))
 
 
 def _publish_arrival(entry: dict[str, Any], state: Any, agent: Any) -> None:
-    """Memorize an arrival's addressing words once, as it arrives (Session R), and keep the record it became."""
-    text = str(entry["addressed"]).strip() if entry["addressed"] else ""
-    if is_tool_followup(text):
-        text = ""
-    entry["addressed"] = text
+    """Memorize an arrival's words once, as it arrives (Session R; #1928: non-addressed words too, as observed
+    content), and keep the record they became. The observation's slot was already popped by ``take_user_input``."""
+    addressed = str(entry["addressed"]).strip() if entry["addressed"] else ""
+    if is_tool_followup(addressed):
+        addressed = ""
+    entry["addressed"] = addressed
+    published = str(entry.get("published") or "").strip()
+    text = addressed or ("" if is_tool_followup(published) else published)
     if not text:
         return
-    if str(state.data.get("cli_input") or "").strip() == text:
-        # the runtime owns the state: §3 must not publish it again; its field and origin leave with it (#1729)
-        state.data.pop("cli_input", None)
-        state.data.pop("cli_input_field", None)
-        state.data.pop("cli_input_origin", None)
     # ``maxim.api`` runs duck-typed embedder agents too: one without ``publish_arrival`` (``agents/base.py``'s
     # explicit default does nothing) has no memory pipeline to tell. A capability probe, not a swallow.
     publish = getattr(agent, "publish_arrival", None)
-    if callable(publish):
-        kwargs: dict[str, Any] = {"source": "voice" if entry["voice"] else "cli"}
-        # The arrival's bound origin (#1729, D-G): required on Maxim's own agents; an embedder agent written before
-        # it existed is not passed one, and what it contributes then counts as UNKNOWN (fail-closed).
-        if accepts_keyword(publish, "origin"):
-            kwargs["origin"] = InputSource(entry["source"])
-        published = publish(state, text, **kwargs)
-        entry["own_capture_id"] = published if isinstance(published, str) else ""
+    if not callable(publish):
+        return
+    kwargs: dict[str, Any] = {"source": entry.get("channel") or ("voice" if entry["voice"] else "cli")}
+    # The arrival's bound origin (#1729, D-G): required on Maxim's own agents; an embedder agent written before
+    # it existed is not passed one, and what it contributes then counts as UNKNOWN (fail-closed).
+    if accepts_keyword(publish, "origin"):
+        kwargs["origin"] = InputSource(entry["source"])
+    # Whether the words address the agent (#1928). An override written before ``addressed=`` existed would build any
+    # text as ``cli_input``, so it is called for addressed arrivals only, never handed world text (fail-closed).
+    if accepts_keyword(publish, "addressed"):
+        kwargs["addressed"] = bool(addressed)
+    elif not addressed:
+        return
+    try:
+        record = publish(state, text, **kwargs)
+    except Exception as e:  # the arrival still enters ``arrivals`` and the deferred FIFO, unpublished (#1928)
+        log_swallowed_exception(e, site="loop_perception.py:_publish_arrival")
+        return
+    entry["own_capture_id"] = record if isinstance(record, str) else ""
+
+
+def waiting_input_texts(state: Any) -> frozenset[str]:
+    """The addressing words of every input waiting in ``DEFERRED_INPUT_SLOT`` (stripped, as they were published and
+    reach ``context.cli_inputs``), for ``loop_controller.is_unread_input``'s ``waiting=``: such an input is submitted
+    once, when it is taken, never by a reader of memory's inputs before that (#1928). Entries with no addressing
+    words are skipped. It matches by the stripped WORDS, so an identical text heard again is held too until the
+    waiting entry is taken (dedup by text is pre-existing: ``processed_cli_inputs`` matches the same way)."""
+    held = state.data.get("pending_deferred_input")  # DEFERRED_INPUT_SLOT
+    if not isinstance(held, list):
+        return frozenset()
+    texts = (str(entry.get("addressed") or "").strip() for entry in held if isinstance(entry, dict))
+    return frozenset(text for text in texts if text)
+
+
+# Environment types already warned about a follow-up carrying a truthy ``cli_input`` (one WARNING per type, #1928).
+_FOLLOWUP_INPUT_WARNED: set[str] = set()
+
+
+def followup_without_input(followup: Any, environment: Any) -> Any:
+    """``environment.step``'s follow-up as the agentic loop merges it (#1928): a tool's world result, never an input
+    channel, so its ``cli_input`` / ``cli_input_field`` are stripped (a ``[ACTION_FOLLOWUP`` travels through
+    ``ctrl.pending_action_followup``). A truthy dropped text is said once per environment type, never silently. A
+    falsy follow-up merges as ``{}``; a non-dict one is returned as it is."""
+    if not followup:
+        return {}
+    if not isinstance(followup, dict):
+        return followup
+    if followup.get("cli_input"):
+        kind = type(environment).__qualname__
+        if kind not in _FOLLOWUP_INPUT_WARNED:
+            _FOLLOWUP_INPUT_WARNED.add(kind)
+            logger.warning(
+                "%s.step returned a cli_input in its follow-up; dropped (a follow-up is not an input channel, #1928)",
+                kind,
+            )
+    return {k: v for k, v in followup.items() if k not in ("cli_input", "cli_input_field")}
 
 
 def context_pool_percept(

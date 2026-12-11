@@ -39,7 +39,7 @@ from maxim.exceptions import (
     MaximConnectionError,
 )
 
-from maxim.hardware.devices_types import DevicePin
+from maxim.hardware.devices_types import DevicePin, sanitise_reported
 
 if TYPE_CHECKING:
     from maxim.hardware.config import RobotConfig
@@ -269,11 +269,8 @@ def read_daemon_status(address: str, port: int, *, deadline_s: float) -> dict[st
 
 
 def _bounded(value: Any) -> str | None:
-    """A daemon-reported string, made safe to store and log: printable only, at most ``_MAX_FIELD_LEN`` chars."""
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        return None
-    text = "".join(ch if ch.isprintable() else "?" for ch in str(value))[:_MAX_FIELD_LEN]
-    return text or None
+    """A daemon-reported string, made safe to store and log: :func:`~maxim.hardware.devices_types.sanitise_reported`."""
+    return sanitise_reported(value, limit=_MAX_FIELD_LEN)
 
 
 def _flag(value: Any) -> bool | None:
@@ -373,6 +370,20 @@ def outcome_from_status(
 IdentityFailure = Literal["simulation", "unreported", "mismatch"]
 
 
+def simulation_reason(outcome: ProbeOutcome) -> str | None:
+    """Why the daemon in ``outcome`` is not the HARDWARE backend, or ``None``: ``simulation_enabled`` and
+    ``mockup_sim_enabled`` must both be ``False`` (a running daemon reports concrete bools; a missing flag is not
+    "off"). The one rule :func:`identity_failure` and ``identity.read_identity`` (``maxim device add``/``repin``,
+    which read an id rather than compare one) share."""
+    if outcome.simulation_enabled is False and outcome.mockup_sim_enabled is False:
+        return None
+    where = f"{outcome.address or outcome.target}:{outcome.port}"
+    return (
+        f"the daemon at {where} does not report the hardware backend (simulation_enabled="
+        f"{outcome.simulation_enabled!r}, mockup_sim_enabled={outcome.mockup_sim_enabled!r})"
+    )
+
+
 def identity_failure(outcome: ProbeOutcome, pin: DevicePin) -> tuple[IdentityFailure, str] | None:
     """Why the daemon in ``outcome`` is not provably the robot ``pin`` names, or ``None`` when it is (#1806 PR 1b).
 
@@ -387,13 +398,9 @@ def identity_failure(outcome: ProbeOutcome, pin: DevicePin) -> tuple[IdentityFai
     if not pin.is_pinned:
         raise ValueError("identity_failure needs a pinned DevicePin; an unpinned entry has nothing to verify")
     where = f"{outcome.address or outcome.target}:{outcome.port}"
-    if outcome.simulation_enabled is not False or outcome.mockup_sim_enabled is not False:
-        return (
-            "simulation",
-            f"the daemon at {where} does not report the hardware backend (simulation_enabled="
-            f"{outcome.simulation_enabled!r}, mockup_sim_enabled={outcome.mockup_sim_enabled!r}); the entry pins "
-            f"hardware_id {pin}",
-        )
+    simulated = simulation_reason(outcome)
+    if simulated is not None:
+        return ("simulation", f"{simulated}; the entry pins hardware_id {pin}")
     if outcome.hardware_id is None:
         return (
             "unreported",
@@ -481,5 +488,6 @@ __all__ = [
     "read_daemon_status",
     "refusal",
     "resolve_ipv4",
+    "simulation_reason",
     "tcp_connect_error",
 ]

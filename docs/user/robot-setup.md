@@ -82,7 +82,11 @@ other key, or a mistyped value, stops the run with an error naming the entry; no
   unpinned hand-run SSH tunnel written as `localhost_only` still looks like Maxim running on the robot; pin the
   entry (below) and Maxim tells the two apart.
 - `hardware_id:` is the robot's identity pin (16 lowercase hex characters, from its daemon's
-  `/api/daemon/status`). A pinned entry connects **only** to the robot it pins:
+  `/api/daemon/status`). `maxim device add <name> <host>` reads it over REST at that address and writes the
+  entry for you; after an audio-board swap, `maxim device repin <name>` saves the new one once you confirm it. `add` saves the
+  verified IP as `host:`; if DHCP later moves the robot, `maxim device repin <name> <new-ip>` points the entry there
+  (it reads and shows the id at the new address first).
+  A pinned entry connects **only** to the robot it pins:
   - The daemon must report that `hardware_id` and the hardware backend (not a simulator), both over REST and on
     the SDK session that carries the motion commands. A different robot, a simulator, or two daemons answering
     for one address stop the run (exit 2) with a fix hint. Check your network or DHCP first.
@@ -111,6 +115,9 @@ maxim --mode agentic --language-model mistral-7b
 ```
 
 ## Running Diagnostics
+
+`maxim device list` shows the robots.yaml entries and which ones are pinned. `maxim device check [<name>]` diagnoses one entry, or all of them, with the same rows as `maxim doctor` (name resolution, TCP :8000, daemon status, identity, era, state, proxy; a pinned robot is also tried at its last verified address) without moving the robot. A `tunnel:` or `localhost_only` entry is reported as checked at connect. `maxim connect <name>` makes an entry the primary robot after checking it over REST, and `maxim device add`/`rename`/`forget`/`repin` edit the registry. All of these are experimental ([cli-reference.md](cli-reference.md)).
+
 ```bash
 # Built-in diagnostic tool
 maxim-diagnostics --host <REACHY_IP>
@@ -210,6 +217,8 @@ Reachy Mini was the first robot Maxim supported, but the architecture was always
    ```
 
    `RobotRegistry` auto-discovers it on next startup. No core code changes needed.
+
+   **Reserved names (#1806 D18, owner 2026-11-30).** `reachy_mini` and `simulated` are built-in controller types, and built-ins always win: an entry point under either name is not loaded (one WARNING), and `RobotRegistry.register_controller_type` raises `BuiltinControllerTypeTaken` for any other class under it, so a plugin can never replace the Reachy controller and its motion-safety clamps. Register yours under its own name.
 
 3. **(Optional) Ship a SEM template** so the agent has a body model:
 

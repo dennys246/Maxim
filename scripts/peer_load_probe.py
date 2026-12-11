@@ -14,7 +14,9 @@ What it measures, against ``<url>/chat/completions`` (the leader's ``LeaderProxy
   ``interrupted``: a stream that ended with ``[DONE]`` and no finish_reason, which is how llama-cpp-python 0.3.36
   ends a stream another request pre-empted (``interrupt_requests``, #1609; ``server/app.py::get_event_publisher``).
   ``cut``: a broken connection or a body with no ``[DONE]``. Buffered requests are not pre-empted: they queue on the
-  server's lock, so buffered load shows up as latency, not truncation.
+  server's lock, so buffered load shows up as latency, not truncation. Since #1609 the server Maxim spawns runs with
+  ``--interrupt_requests false``, so a streamed request queues too: against a leader on that code ``interrupted``
+  should read 0 and concurrency shows up as latency (the 2026-12-02 baseline was measured before it).
 - **Client disconnect** (does the upstream keep generating?): (a) the idle latency of a 1-token probe; (b) a streamed
   request is dropped after its first content arrives and the probe is sent at once; a probe far slower than idle means
   the orphan kept the slot; (c) ``--admission-cap`` buffered requests are sent and never read, a one-more request
@@ -27,13 +29,16 @@ What it measures, against ``<url>/chat/completions`` (the leader's ``LeaderProxy
 **Timing through LeaderProxy is the proxy's, not llama's.** The proxy relays a stream in ~16 KiB batches (#1890), so
 "time to first content" through it is about the time to ~70 tokens, and a dropped client is noticed one batch late.
 Each request's ``X-Maxim-Proxy-Ms`` (time to upstream headers: the whole generation when buffered, ~0 when
-streamed), ``X-Maxim-Server-Ms`` (llama's ``openai-processing-ms``) and ``X-Maxim-Queue-Depth`` (an in-process lane
-counter the proxy does not feed: 0 under proxy traffic) headers are kept raw, not interpreted; a 429 carries none.
+streamed), ``X-Maxim-Server-Ms`` (llama's ``openai-processing-ms``) and ``X-Maxim-Queue-Depth`` headers are kept raw,
+not interpreted. Before #1609 the queue depth read an in-process lane counter the proxy did not feed (always 0) and a
+429 carried none; since #1609 it is the proxy's own count of requests forwarded upstream and not yet finished, and a
+429 carries it too.
 
 What it changes on the leader: nothing persisted. Its requests land in the proxy's in-memory request log and lane
-metrics, and every chat request (and ``/models``) takes llama's lock, so the leader must have **no other clients**
-during the run: another peer's probe would pre-empt the harness's streams, and the harness's would pre-empt theirs.
-It never calls ``/v1/debug/ping``, which probes upstream. Each request carries an ``X-Maxim-Request-Id`` whose
+metrics, and every chat request takes llama's lock (and, before #1609, so did ``/models``; since #1609 the proxy
+answers ``/models`` itself and requests queue rather than pre-empt), so the leader must have **no other clients**
+during the run: another peer's traffic would pre-empt the harness's streams (or, since #1609, queue with them), and
+the harness's would affect theirs. It never calls ``/v1/debug/ping``, which probes upstream. Each request carries an ``X-Maxim-Request-Id`` whose
 first 8 characters (what the proxy's log lines keep) are unique per request, so those lines join to the report; the
 proxy's admission-429 log line carries no id (join those by time).
 
