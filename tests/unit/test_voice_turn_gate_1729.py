@@ -962,7 +962,7 @@ class _Memory:
         self.last = command
 
 
-# ── embedder agents (M104) ───────────────────────────────────────────────────
+# ── embedder agents (M105) ───────────────────────────────────────────────────
 
 
 def test_an_embedder_agent_without_origin_is_called_without_it():
