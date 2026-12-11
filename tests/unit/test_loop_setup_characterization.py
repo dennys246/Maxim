@@ -332,7 +332,6 @@ def test_a_missing_run_id_is_a_timestamp(monkeypatch, tmp_path):
 # ── #1264: one state file per loop run, under the data home ──────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="#1264 red-gate re-enactment: the pre-fix CWD-relative state path")
 def test_two_loops_with_one_run_id_keep_two_state_files_under_the_data_home_1264(monkeypatch, tmp_path):
     """RED on the pre-fix loop: the state file was ``data/agents/<name>/runtime/state_<run_id>.json`` under the
     CWD, so two loops of one agent class started in the same second (one default run id) wrote ONE file, the
