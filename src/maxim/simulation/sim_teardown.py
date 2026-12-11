@@ -1275,13 +1275,22 @@ def release_run_resources(tail: SimTail) -> None:
 
 
 def save_run_report(
-    tail: SimTail, *, provenance: dict[str, Any] | None = None, partial: bool = False
+    tail: SimTail,
+    *,
+    provenance: dict[str, Any] | None = None,
+    finish_reason: str | None = None,
+    partial: bool = False,
 ) -> tuple[Any, str, float, str]:
     """Build the run's report and save it, its action log, the AUT's state and the experiment log; returns
     ``(report, report_dir, duration, finish_reason)``.
 
-    A stopped tail passes ``provenance`` (computed once, for both its saves; None: computed here) and ``partial`` for
-    its early save, which writes report.json and the action log only."""
+    A stopped tail passes ``provenance`` (computed once, for both its saves; None: computed here) together with the
+    ``finish_reason`` it computed that provenance from, so the report states the reason its provenance was judged on
+    (B0b delta review, all three lenses: a stop landing between the two resolutions gave the provenance ``cancel`` and
+    the report ``yielded``); one without the other is a TypeError. ``partial`` marks its early save, which writes
+    report.json and the action log only."""
+    if (provenance is None) != (finish_reason is None):
+        raise TypeError("save_run_report: pass provenance and the finish_reason it was computed from together")
     from maxim.simulation.sim_logger import display_status
 
     bridge = tail.bridge
@@ -1308,7 +1317,8 @@ def save_run_report(
 
     duration = time.time() - start_time
     llm_finish = bridge.finish_context if bridge.finish_context else None
-    finish_reason = _tail_finish_reason(tail)
+    if finish_reason is None:
+        finish_reason = _tail_finish_reason(tail)
 
     if llm_finish:
         logger.info(
@@ -1663,7 +1673,7 @@ def _end_late_stopped_run(tail: SimTail, bound: Deadline) -> tuple[Any, str, flo
     finish_reason = _tail_finish_reason(tail)
     provenance = _sim_provenance(tail, finish_reason, deadline=bound)
     stage = "late" if tail.stop is not None else "interrupted"
-    saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage})
+    saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage}, finish_reason=finish_reason)
     if tail.stop is not None:
         logger.warning("LLM roundup skipped: a process stop is requested (%s)", tail.stop.reason)
     else:
@@ -1688,7 +1698,9 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
     started = time.monotonic()
     saved: tuple[Any, str, float, str] | None = None
     try:
-        saved = save_run_report(tail, provenance={**provenance, "stop_stage": "early"}, partial=True)
+        saved = save_run_report(
+            tail, provenance={**provenance, "stop_stage": "early"}, finish_reason=finish_reason, partial=True
+        )
     except Exception as e:
         logger.error("Stopped sim: the early report save failed; continuing to the waits and the release: %s", e)
     early_s = time.monotonic() - started
@@ -1696,7 +1708,7 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
     release_run_resources(tail)
     if saved is None or bound.remaining() > max(_LATE_SAVE_FLOOR_S, early_s):
         try:
-            saved = save_run_report(tail, provenance={**provenance, "stop_stage": "late"})
+            saved = save_run_report(tail, provenance={**provenance, "stop_stage": "late"}, finish_reason=finish_reason)
         except Exception as e:
             if saved is None:
                 raise

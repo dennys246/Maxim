@@ -1169,6 +1169,40 @@ def test_b0b_a_normal_tail_hands_the_provenance_the_reports_finish_reason(run: A
     assert prov["finish_reason"] == "max_turns" and _finish_reasons(run.events) == ["max_turns"]
 
 
+def test_b0b_a_stop_during_the_provenance_cannot_split_the_reports_reason_from_it(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B0b delta review (all three lenses): an interrupted tail resolves ``cancel`` and computes its provenance; a stop
+    arriving inside that computation once made the report's own re-resolution ``yielded``, so report.json and the
+    provenance judged on it disagreed. The stopped tail now hands the report the reason it judged."""
+    def _provenance_then_stop(*a: Any, **k: Any) -> dict[str, int]:
+        run.events.append(("provenance", k))
+        if current_stop() is None:
+            request_stop("test b0b", Deadline.after(5.0))
+        return {"s": 1}
+
+    monkeypatch.setattr(run.teardown, "run_provenance", _provenance_then_stop)
+
+    def _interrupt(i: int) -> None:
+        if i == 2:
+            raise KeyboardInterrupt
+
+    tail = run.make(aut_thread=_FakeThread(life=5.0, on_join=_interrupt), finish_context={"status": "max_turns"})
+    with pytest.raises(KeyboardInterrupt):
+        run.end_run(tail)
+    assert yield_requested(), "the probe's stop never arrived, so this test would pass vacuously"
+    [prov] = [k for name, k in run.events if name == "provenance"]
+    assert prov["finish_reason"] == "cancel" and _finish_reasons(run.events) == ["cancel"]
+
+
+def test_b0b_save_run_report_refuses_a_provenance_without_its_finish_reason(run: Any) -> None:
+    tail = run.make(aut_thread=_FakeThread(life=0.0))
+    with pytest.raises(TypeError, match="together"):
+        run.teardown.save_run_report(tail, provenance={"s": 1})
+    with pytest.raises(TypeError, match="together"):
+        run.teardown.save_run_report(tail, finish_reason="max_turns")
+
+
 def test_b0b_every_tail_resolves_its_finish_reason_through_one_helper() -> None:
     """Static pin over sim_teardown: every function that hands ``_sim_provenance`` a finish reason, and the one that
     hands ``build_report`` one, binds it from ``_tail_finish_reason(tail)`` (which passes both join flags), and
@@ -1203,3 +1237,16 @@ def test_b0b_every_tail_resolves_its_finish_reason_through_one_helper() -> None:
             if isinstance(a, ast.Assign) and [ast.unparse(t) for t in a.targets] == ["finish_reason"]
         ]
         assert binds == ["_tail_finish_reason(tail)"], (f.name, binds)
+    # A stopped tail's report states the reason its provenance was judged on: every save_run_report call that hands
+    # it a provenance hands it the bound finish_reason too (B0b delta review).
+    saves = [
+        c
+        for f in fns
+        for c in ast.walk(f)
+        if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "save_run_report"
+    ]
+    assert saves, "save_run_report has no callers in sim_teardown"
+    for c in saves:
+        kw = {k.arg: ast.unparse(k.value) for k in c.keywords}
+        if "provenance" in kw:
+            assert kw.get("finish_reason") == "finish_reason", ast.unparse(c)
