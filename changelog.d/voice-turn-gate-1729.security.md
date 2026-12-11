@@ -32,7 +32,7 @@
     as `respond` actions in a sim's action record or count as a rewarded `respond`.
   - A tool class that holds a live robot handle declares `holds_hardware = True` (`maxim.tools.base.Tool`); a sim
     whose tools include one, or whose body has a backend attached (`SpecModulator.has_backend`), is gated like voice.
-- **Embedder API changes (M104).** `AutonomyController(...)` and `AutonomyController.from_dict(...)` take required
+- **Embedder API changes (M105).** `AutonomyController(...)` and `AutonomyController.from_dict(...)` take required
   keywords `tool_resolver=` (`maxim.runtime.tool_policy.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which
   gates every tool) and `voice_max_actions_per_minute=`; its
   `action_verdict`, `can_execute_action` and `approved_action_denial` take a required keyword `origin=`
