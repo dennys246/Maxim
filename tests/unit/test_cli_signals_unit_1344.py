@@ -377,7 +377,6 @@ def test_last_words_restore_the_terminal_then_write(monkeypatch: pytest.MonkeyPa
     assert order == ["restore", "write 2"]
 
 
-@pytest.mark.xfail(strict=True, reason="#1267 red-gate re-enactment: the SIGTERM exit restores no terminal")
 def test_sigterm_under_the_cli_install_restores_the_sim_terminal_1267(monkeypatch: pytest.MonkeyPatch) -> None:
     """#1267: the SIGTERM terminal restore was dead (installed from the ``sim.stdin`` thread, the ``ValueError``
     swallowed). The CLI's one installer runs on the main thread, puts its handler on SIGTERM, and binds the sim's
