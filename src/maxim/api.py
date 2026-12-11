@@ -813,6 +813,21 @@ def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
     return agent
 
 
+def _run_autonomy(tool_registry: Any) -> Any:
+    """The :func:`run` loop's autonomy controller: AUTONOMOUS, with the voice ceiling reading the run's own tool
+    registry and the configured voice rate cap (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    return AutonomyController(
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        supervision_policy=SupervisionPolicy(),
+        tool_resolver=ToolResolver(tool_registry),
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def run(
     model: str = _API_DEFAULT_MODEL,
     *,
@@ -891,7 +906,6 @@ def run(
         model = _resolve_model(model)
         _validate_model(model)
 
-        from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SupervisionPolicy
         from maxim.runtime.bootstrap import (
             build_decision_engine,
             build_environment,
@@ -946,10 +960,7 @@ def run(
 
         evaluators = build_evaluators()
 
-        autonomy = AutonomyController(
-            initial_level=AutonomyLevel.AUTONOMOUS,
-            supervision_policy=SupervisionPolicy(),
-        )
+        autonomy = _run_autonomy(tool_registry)
 
         # Seed the same mailbox used by the interactive CLI. The loop owns
         # ingestion, prefetch, memory recording, and LLM submission from here.
@@ -1208,21 +1219,12 @@ def connect(
 
 
 def _discover_robot_plugins(registry: Any) -> None:
-    """Auto-discover robot controllers from installed packages."""
-    try:
-        from importlib.metadata import entry_points
+    """Auto-discover robot controllers from installed packages, then register the built-ins over them.
 
-        for ep in entry_points(group="maxim.robots"):
-            try:
-                controller_cls = ep.load()
-                registry.register_controller_type(ep.name, controller_cls)
-            except Exception:
-                logger.debug("Failed to load robot plugin: %s", ep.name)
-    except Exception as e:
-        logger.warning("Robot plugin discovery failed: %s", e)
-
-    # The built-in controller classes, from the one list (RobotRegistry.register_builtin_types). Reachy's optional
-    # SDK is imported lazily by ``connect()``, so registering the wrapper is safe in core-only environments.
+    Discovery is the registry's own (:meth:`RobotRegistry.discover_plugins`), so a plugin named after a built-in
+    type is refused with a WARNING in one place (D18, #1806).
+    """
+    registry.discover_plugins()
     registry.register_builtin_types()
 
 

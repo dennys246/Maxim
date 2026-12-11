@@ -74,16 +74,17 @@ Interactive mode is **ON by default** when running from a terminal (TTY) and alw
 
 | Command | Description |
 |---------|-------------|
-| `/new` | Start a new scenario (clears context) |
-| `/save` | Save the current session |
-| `/status` | Show pipeline and memory state |
-| `/pause` | Pause orchestrator probing |
+| `/new <goal>` | Hand the narrator a new goal to test (its earlier findings stay in its context); `/new` alone shows the usage |
+| `/status` | Show turns, actions and blocked actions |
+| `/report` | Ask the narrator for an interim report |
+| `/pause` | Pause the simulation: free text goes to the agent until `/resume` |
 | `/resume` | Resume orchestrator probing |
-| `/display clean\|bio\|debug` | Switch display verbosity |
+| `/display clean\|bio\|debug` | Switch display verbosity; `/display` alone shows the usage |
+| `/focus [name\|all\|next\|prev]` | Filter the log to one agent (portable where Shift+arrows are not) |
 | `/help` | Show keybindings and available commands |
-| `quit` | End session and trigger consolidation |
+| `/cancel` (or `/stop`, `/quit`) | End the simulation |
 
-Session consolidation (memory promotion, hippocampus compaction) is deferred to conversation end -- it runs when you type `quit` or `/new`, not after every turn.
+Session consolidation (memory promotion, hippocampus compaction) runs when the run ends, not after every turn.
 
 ### Grace Period
 

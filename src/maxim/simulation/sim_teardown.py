@@ -32,6 +32,7 @@ import math
 import os
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -194,6 +195,9 @@ class SimTail:
     # The run's wait-step bound (_RunWait), set by _wait_for_run; the join steps take it as a resource. It holds what
     # cut the joins short: join_ceiling_hit and join_interrupted below read it.
     run_wait: _RunWait | None = None
+    # The run's registry writers and the AUT-live walk owed to their exit (#1866 PR 3), set by the setup-abort
+    # ledger's handoff(). None (a tail built without a ledger, in tests): liveness is read from the threads.
+    writers: RunWriters | None = None
 
     @property
     def join_ceiling_hit(self) -> bool:
@@ -320,6 +324,13 @@ def _signal_shutdown(tail: SimTail) -> None:
 
     # ── Shutdown everything (safe even after KeyboardInterrupt) ────────
     display_status("Shutting down agent loops...")
+    signal_run_stop(stop_event, bridge, orchestrator_source)
+
+
+def signal_run_stop(stop_event: Any, bridge: Any, orchestrator_source: Any) -> None:
+    """Stop the run's LLM calls and loops: the process-wide LLM cancellation, the run's ``stop_event``, the bridge and
+    the narrator's percept source. Never waits. The tail's :func:`_signal_shutdown` calls it, and so does the
+    setup-abort ledger's stop stage (``sim_abort.py``, #1839 PR B), for a run that raises before its tail."""
     # Signal the process-wide LLM cancellation primitive FIRST so any
     # in-flight retry loops in anthropic/openai backends abandon pending
     # retries immediately. Without this, a user Ctrl+C during a rate-limit
@@ -343,8 +354,9 @@ def _signal_shutdown(tail: SimTail) -> None:
 # What a run releases at its end, in order. ``_wait_for_run`` walks the steps up to STOP_PLAN_THREADS and
 # ``release_run_resources`` walks the rest, both through :func:`walk_steps`; the setup-abort ledger (PR B) walks the
 # same table over the resources it armed, through the same function. Every step is ONE function with ONE shape,
-# ``fn(*resource, bound=, aut_running=)`` (STEP_FUNCTIONS), so a walker only supplies each step's resources. A step
-# added here is added to STEP_FUNCTIONS and _TAIL_RESOURCES too (test_sim_teardown_steps.py asserts all three).
+# ``fn(*resource, bound=)`` (STEP_FUNCTIONS), so a walker only supplies each step's resources. A step
+# added here is added to STEP_FUNCTIONS and _TAIL_RESOURCES too (test_sim_teardown_steps.py asserts all three); an
+# abort-only step is added to STEP_FUNCTIONS and ``sim_abort.ABORT_ONLY_STEPS`` (test_sim_abort.py).
 JOIN_STDIN_READER = "join_stdin_reader"
 TEAR_DOWN_SUB_SIMULATION = "tear_down_sub_simulation"
 JOIN_AUT_THREAD = "join_aut_thread"
@@ -358,6 +370,12 @@ CLEANUP_SANDBOX = "cleanup_sandbox"
 END_IMAGINATION_SESSION = "end_imagination_session"
 STOP_SIM_LOGGING = "stop_sim_logging"
 RESET_LLM_CANCELLATION = "reset_llm_cancellation"
+# The abort-only steps (#1839 PR B): a run that raises before its tail releases these too, and the normal path releases
+# them elsewhere (``sim_abort.ABORT_ONLY_STEPS`` names where, and places each in the abort's order). Not in
+# TEARDOWN_STEPS or _TAIL_RESOURCES: ``end_run`` never walks them.
+STOP_SPINNER = "stop_spinner"
+SHUT_DOWN_AUT_INSTANCE = "shut_down_aut_instance"
+RELEASE_START_PROVENANCE = "release_start_provenance"
 
 TEARDOWN_STEPS: tuple[str, ...] = (
     JOIN_STDIN_READER,
@@ -377,9 +395,15 @@ TEARDOWN_STEPS: tuple[str, ...] = (
 # The waits (bounded under a stop), then the releases (the AUT-live ones skipped while the AUT may still run).
 _WAIT_STEPS = TEARDOWN_STEPS[: TEARDOWN_STEPS.index(STOP_PLAN_THREADS) + 1]
 _RELEASE_STEPS = TEARDOWN_STEPS[len(_WAIT_STEPS) :]
+# The release steps that act on the AUT's live state, in table order: never run while a registry writer of the run
+# is alive. walk_steps defers them to the last writer's exit (#1866 PR 3, RunWriters;
+# docs/plans/lease_restore_live_aut_approach.md §5), on the tail's walk and the setup-abort ledger's alike.
+AUT_LIVE_STEPS: tuple[str, ...] = tuple(
+    s for s in TEARDOWN_STEPS if s in {RESTORE_ADOPTED_LEASE, UNSUBSCRIBE_DN_PAIN_BRIDGE, END_IMAGINATION_SESSION}
+)
 
 
-def join_stdin_reader(stdin_thread: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+def join_stdin_reader(stdin_thread: Any, *, bound: Deadline | None) -> None:
     """The run's stop is set: its stdin reader ends at its next poll. Joined FIRST, before the post-sim prompt reads
     stdin, so no reader of this run is left to take the next line typed (#1541). None: no reader to join."""
     if stdin_thread is not None:
@@ -419,15 +443,10 @@ class _RunWait:
         self._adopted = adopted  # recorded by each join_wait record (an adopted join is a full consolidation)
         self._stop_event = stop_event
         self._operator_stop = operator_stop
-        # The unattended ceiling, read once, on the run thread (where the caller's unattended_run() scope is).
+        # The unattended ceiling, read once, on the run thread (where the caller's unattended_run() scope is). It bounds
+        # an adopted agent's join too since #1866 PR 3: a hit leaves its AUT running, so its AUT-live steps are
+        # deferred to that AUT's exit (RunWriters), never run beside it nor dropped.
         self._ceiling_s = unattended_ceiling()
-        if self._ceiling_s is not None and adopted:
-            if bound is None:  # a stopped tail is bounded anyway
-                logger.warning(
-                    "unattended_run() ignored for an adopted agent until the deferred walk lands (#1866 PR 3): a "
-                    "ceiling hit would leave its tool lease in campaign shape; joining to exit"
-                )
-            self._ceiling_s = None
         self._ceiling: Deadline | None = None
 
     def current(self) -> Deadline | None:
@@ -552,6 +571,15 @@ class _RunWait:
         )
 
 
+def run_wait_for_abort(*, adopted: bool) -> _RunWait:
+    """The ONE :class:`_RunWait` a walker with no SimTail builds for its walk (the setup-abort ledger, #1839 PR B;
+    #1866 PR 3's deferred walk): no starting bound (each wait step reads ``current()``, which takes the share of a
+    pending stop) and no run events (an interrupt in a join slice is recorded on it, never propagated, and the walker
+    reads ``interrupted``/``ceiling_hit`` afterwards). ``adopted``: the run adopted a persistent agent (recorded by
+    each ``join_wait`` record)."""
+    return _RunWait(None, adopted=adopted)
+
+
 class TeardownArmError(TypeError):
     """A teardown step was armed wrong (a programming error, #1866 PR 1a): :func:`walk_steps` lets it escape instead
     of logging it as a release fault."""
@@ -568,7 +596,7 @@ def _checked_run_wait(run_wait: Any, bound: Deadline | None) -> _RunWait:
     return run_wait
 
 
-def join_aut_thread(aut_thread: Any, run_wait: _RunWait, *, bound: Deadline | None, aut_running: bool) -> None:
+def join_aut_thread(aut_thread: Any, run_wait: _RunWait, *, bound: Deadline | None) -> None:
     """Join the AUT thread until it exits (#1866 PR 1a): the stop path's bound, a stop seen mid-join, the unattended
     ceiling or a KeyboardInterrupt cut it short, all through ``run_wait`` (the walk's :class:`_RunWait`, required: a
     walker with no SimTail builds one for its walk). Its status line ("Waiting for AUT to finish...") is the step's,
@@ -586,9 +614,7 @@ def join_aut_thread(aut_thread: Any, run_wait: _RunWait, *, bound: Deadline | No
         logger.warning("Error joining AUT thread during shutdown: %s", e, exc_info=True)
 
 
-def join_dm_thread(
-    dm_thread: Any, dm_error: Any, run_wait: _RunWait, *, bound: Deadline | None, aut_running: bool
-) -> None:
+def join_dm_thread(dm_thread: Any, dm_error: Any, run_wait: _RunWait, *, bound: Deadline | None) -> None:
     """Join the DM campaign thread, if it was started, until it exits (a registry writer too, #1866 F4; cut short as
     :func:`join_aut_thread`'s join is, and not waited on again after a ceiling hit), then log its failure if it had
     one."""
@@ -605,7 +631,7 @@ def join_dm_thread(
         logger.error("DM campaign thread failed: %s", _dm_error[0])
 
 
-def stop_llm_worker(worker: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+def stop_llm_worker(worker: Any, *, bound: Deadline | None) -> None:
     """Stop one LLM worker (None: the run built none). ``bound`` is not passed on: ``LLMWorker.stop`` takes no timeout
     (its pool's own joins bound it, ~6 s), so a stopped tail may overrun by that, as before."""
     if worker:
@@ -615,7 +641,7 @@ def stop_llm_worker(worker: Any, *, bound: Deadline | None, aut_running: bool) -
             logger.warning("Error stopping LLM worker during shutdown: %s", e, exc_info=True)
 
 
-def shut_down_orch_instance(orch_instance: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+def shut_down_orch_instance(orch_instance: Any, *, bound: Deadline | None) -> None:
     """Persist orchestrator memory (Phase 3: cross-session learning)."""
     _orch_instance = orch_instance
     # shutdown() ends the session it owns (or waits for the loop that took it over) + saves hippocampus/cerebellum.
@@ -629,7 +655,7 @@ def shut_down_orch_instance(orch_instance: Any, *, bound: Deadline | None, aut_r
         logger.debug("Failed to shutdown orchestrator instance: %s", e)
 
 
-def stop_plan_threads(agent: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+def stop_plan_threads(agent: Any, *, bound: Deadline | None) -> None:
     """Stop a run's ``MaximAgent``'s plan writers, flushing what they hold (#1263). None: the run built no agent.
 
     Safe while the AUT may still run (a join that expired): the writers unsubscribe first, and nothing reads a run's
@@ -643,62 +669,45 @@ def stop_plan_threads(agent: Any, *, bound: Deadline | None, aut_running: bool) 
         logger.warning("Error stopping the plan writers during shutdown: %s", e, exc_info=True)
 
 
-def restore_adopted_lease(
-    adopted: Any, aut_registry: Any, aut_agent_id: Any, *, bound: Deadline | None, aut_running: bool
-) -> None:
+def restore_adopted_lease(adopted: Any, aut_registry: Any, aut_agent_id: Any, *, bound: Deadline | None) -> None:
     """HANDLE seam (a), branch 4: restore the persistent agent's registry to its pre-campaign state. None: a
-    throwaway AUT, nothing leased."""
+    throwaway AUT, nothing leased. Never called while a registry writer of the run is alive: the walker defers it
+    to the last writer's exit (#1866 PR 3)."""
     _adopted = adopted
     _aut_agent_id = aut_agent_id
     # HANDLE seam (a), branch 4: restore the persistent agent's registry to
     # its pre-campaign state (drop leased sim/DM tools, re-register the
     # persistent tools the noise-reduction loop removed). Runs AFTER the AUT
     # loop has fully stopped so no dispatch races a half-restored registry.
-    # Exception paths that bail before this point are covered by the
-    # idempotent safety-net restore in MaximHandle.play_campaign's finally.
-    if _adopted is not None and aut_running:
-        logger.warning(
-            "Stopped sim: the AUT loop on %r is still ending its session; its tool lease restore and DefaultNetwork "
-            "pain-bridge unsubscribe were skipped",
+    # A raise reaches walk_steps, which logs it and records the failed step on the run's RunWriters, keeping the
+    # handle's adoption gate shut (#1866 PR 3): a registry left in campaign shape is never re-adopted silently.
+    if _adopted is not None:
+        _dropped, _restored = _adopted.lease.restore(aut_registry)
+        logger.info(
+            "Campaign tool lease restored on %r: dropped %d campaign tools, re-registered %d persistent tools",
             _aut_agent_id,
+            len(_dropped),
+            len(_restored),
         )
-    elif _adopted is not None:
-        try:
-            _dropped, _restored = _adopted.lease.restore(aut_registry)
-            logger.info(
-                "Campaign tool lease restored on %r: dropped %d campaign tools, re-registered %d persistent tools",
-                _aut_agent_id,
-                len(_dropped),
-                len(_restored),
-            )
-        except Exception as e:
-            logger.warning("Campaign tool lease restore failed for %r: %s", _aut_agent_id, e)
 
 
-def unsubscribe_dn_pain_bridge(
-    adopted: Any, aut_default_network: Any, aut_pain_bus: Any, *, bound: Deadline | None, aut_running: bool
-) -> None:
-    """Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from an adopted agent's PERSISTENT pain bus. Skipped
-    while the AUT may still run; :func:`restore_adopted_lease`'s warning names this skip too."""
-    _adopted = adopted
-    if _adopted is None or aut_running:
+def unsubscribe_dn_pain_bridge(adopted: Any, aut_default_network: Any, *, bound: Deadline | None) -> None:
+    """Close the sim-scoped DefaultNetwork's PainCircuitBridge on an adopted agent's PERSISTENT pain bus: the
+    backstop for a DN whose loop never handed ``bio_session`` its terminal close (it never started, the config
+    disabled it, or the loop never reached setup; #1866 PR 3, Q5 (a)). ``close()`` is idempotent, so after the loop's
+    own close this is a no-op. Never called while a registry writer of the run is alive (the walker defers it)."""
+    if adopted is None or aut_default_network is None:
         return
-    # Un-pin the sim-scoped DefaultNetwork's PainCircuitBridge from the
-    # PERSISTENT pain bus. In the throwaway path the bus dies with the
-    # sim; here it lives on — without this, every campaign accumulates a
-    # dead DN subscriber on the agent's bus (a latent duplicate NAc pain
+    # In the throwaway path the bus dies with the sim; here it lives on: without this, every campaign whose DN never
+    # reached its terminal close accumulates a dead DN subscriber on the agent's bus (a latent duplicate NAc pain
     # learner). (Review fold: Executor #3 / bio-fidelity F2.)
-    if aut_default_network is not None and aut_pain_bus is not None:
-        try:
-            _dn_bridge = getattr(aut_default_network, "pain_bridge", None)
-            if _dn_bridge is not None:
-                aut_pain_bus.unsubscribe(_dn_bridge._on_pain)
-                logger.info("DefaultNetwork pain bridge unsubscribed from persistent bus")
-        except Exception as e:
-            logger.warning("Failed to unsubscribe DN pain bridge from persistent bus: %s", e)
+    _dn_bridge = getattr(aut_default_network, "pain_bridge", None)
+    if _dn_bridge is not None:
+        _dn_bridge.close()
+        logger.info("DefaultNetwork pain bridge closed on the persistent bus")
 
 
-def cleanup_sandbox(sim_sandbox: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+def cleanup_sandbox(sim_sandbox: Any, *, bound: Deadline | None) -> None:
     """Clean up the run's sandbox, reporting the pain signals it fired."""
     from maxim.simulation.sim_logger import display_status
 
@@ -719,10 +728,15 @@ def end_imagination_session(
     aut_component_registry: Any,
     *,
     bound: Deadline | None,
-    aut_running: bool,
 ) -> None:
     """Imagination's session end: tag and decay the causal links of imagined entities, clear the ephemeral registry
-    entries. Skipped while the AUT may still run."""
+    entries. Never called while a registry writer of the run is alive (the walker defers it).
+
+    Where the decay lands (#1867, owner decision 2026-12-07, strict): a throwaway AUT's session snapshot
+    (``save_session_aut_state``, which ``--resume-sim`` and ``/new`` read) is taken after this step on every path:
+    in the tail when no writer was alive, else at the last writer's exit, after the deferred walk. An adopted
+    persistent agent never reaches this step with a trigger: the trigger needs ``entity_ref``, which adoption refuses,
+    so no imagined link forms on a persistent agent's NAc through a sim (the HONESTY NOTE below)."""
     from maxim.simulation.sim_logger import display_status
 
     # Imagination session-end cleanup:
@@ -740,36 +754,35 @@ def end_imagination_session(
     # docs/plans/archive/console_handle_campaign_injection.md (needs a session-scoped
     # tag set — decay_imagined_links decays ALL imagined links per call,
     # which compounds across a persistent agent's repeated campaigns).
-    if aut_imagination_trigger is not None and aut_running:
-        logger.warning("Stopped sim: the AUT loop is still running; imagination's tag/decay/clear was skipped")
-    elif aut_imagination_trigger is not None:
-        try:
-            stats = aut_imagination_trigger.stats()
-            if stats.get("designs_succeeded", 0) > 0:
-                display_status(
-                    f"Imagination: {stats['designs_succeeded']} entities imagined, "
-                    f"{stats['phrases_extracted']} phrases extracted"
-                )
-            # Tag + decay causal links from imagined entities
-            if aut_nac is not None:
-                imagined_refs = aut_imagination_trigger.imagined_refs
-                if imagined_refs:
-                    tagged = aut_nac.tag_imagined_links(imagined_refs)
-                    if tagged > 0:
-                        logger.info("Tagged %d causal links as imagined", tagged)
-                decayed = aut_nac.decay_imagined_links(0.5)
-                if decayed > 0:
-                    logger.info("Decayed %d imagined causal links (factor=0.5)", decayed)
-            # Clear ephemeral registry entries (session-scoped)
-            if aut_component_registry is not None:
-                cleared = aut_component_registry.clear_ephemeral()
-                if cleared:
-                    logger.info("Cleared %d ephemeral entities from registry", len(cleared))
-        except Exception as e:
-            logger.debug("Imagination cleanup failed: %s", e)
+    if aut_imagination_trigger is None:
+        return
+    try:
+        stats = aut_imagination_trigger.stats()
+        if stats.get("designs_succeeded", 0) > 0:
+            display_status(
+                f"Imagination: {stats['designs_succeeded']} entities imagined, "
+                f"{stats['phrases_extracted']} phrases extracted"
+            )
+        # Tag + decay causal links from imagined entities
+        if aut_nac is not None:
+            imagined_refs = aut_imagination_trigger.imagined_refs
+            if imagined_refs:
+                tagged = aut_nac.tag_imagined_links(imagined_refs)
+                if tagged > 0:
+                    logger.info("Tagged %d causal links as imagined", tagged)
+            decayed = aut_nac.decay_imagined_links(0.5)
+            if decayed > 0:
+                logger.info("Decayed %d imagined causal links (factor=0.5)", decayed)
+        # Clear ephemeral registry entries (session-scoped)
+        if aut_component_registry is not None:
+            cleared = aut_component_registry.clear_ephemeral()
+            if cleared:
+                logger.info("Cleared %d ephemeral entities from registry", len(cleared))
+    except Exception as e:
+        logger.debug("Imagination cleanup failed: %s", e)
 
 
-def stop_sim_logging(*, bound: Deadline | None, aut_running: bool) -> None:
+def stop_sim_logging(*, bound: Deadline | None) -> None:
     """Disable sim logging (the run's JSONL file handler). Last: every step before it logs into the run's file."""
     # Disable sim logging
     try:
@@ -780,7 +793,7 @@ def stop_sim_logging(*, bound: Deadline | None, aut_running: bool) -> None:
         logger.debug("disable_sim_logging failed: %s", e)
 
 
-def tear_down_sub_simulation(spawn_tool: Any, *, bound: Deadline | None, aut_running: bool) -> None:
+def tear_down_sub_simulation(spawn_tool: Any, *, bound: Deadline | None) -> None:
     """End the narrator's last sub-simulation, if one is still running: its bridge, LLM worker, thread and agent's plan
     writers (#1263). ``SpawnSubSimulationTool`` tears a sub-run down at the next spawn or on ``finish_simulation``
     only, so a run that ended any other way (a stop, its turn cap, a campaign's end) left the last one alive. None:
@@ -789,7 +802,7 @@ def tear_down_sub_simulation(spawn_tool: Any, *, bound: Deadline | None, aut_run
         spawn_tool.tear_down_sub(bound=bound)
 
 
-def reset_llm_cancellation(*, bound: Deadline | None, aut_running: bool) -> None:
+def reset_llm_cancellation(*, bound: Deadline | None) -> None:
     """Clear the process-wide LLM cancellation the stop stage set, so the next LLM call in this process (the roundup,
     the console's talk loop) is not refused with ``BackendDown``. Refused under a process stop
     (``reset_unless_stopped``), which keeps a stop's cancellation set. A release step, not part of the roundup, so it
@@ -798,6 +811,30 @@ def reset_llm_cancellation(*, bound: Deadline | None, aut_running: bool) -> None
 
     reset_shutdown()
     logger.debug("LLM shutdown signal cleared at the sim's end")
+
+
+def stop_spinner(spinner: Any, *, bound: Deadline | None) -> None:
+    """Abort-only: stop the bridge's spinner thread, started at the narrator loop's head. On the normal path the main
+    ``try``'s ``finally`` stops it."""
+    spinner.stop()
+
+
+def shut_down_aut_instance(aut_instance: Any, *, bound: Deadline | None) -> None:
+    """Abort-only: shut the throwaway AUT instance down (its hub session, its concept extractor), lightweight. Armed
+    only for a throwaway AUT, never an adopted agent (its owner shuts it down). On the normal path the AUT loop's own
+    session end does this. After ``JOIN_AUT_THREAD``: the instance ends the session it still holds, or hands the
+    after-steps to the loop that took it over without waiting for it (a zero ``loop_wait`` when unbounded), or runs
+    them itself once that loop has ended (``AgentInstance._end_or_hand_over``)."""
+    aut_instance.shutdown(consolidation="lightweight", deadline=bound, loop_wait=bound or Deadline.after(0.0))
+
+
+def release_start_provenance(start_provenance: Any, *, bound: Deadline | None) -> None:
+    """Abort-only: release the serving registration ``capture_start_provenance`` made, so a later sim is not stamped
+    ``concurrent_sims``. On the normal path the report stamp consumes it (``save_run_report`` -> ``run_provenance`` ->
+    ``serving_provenance._release_sim``)."""
+    from maxim.simulation import report
+
+    report.release_start_provenance(start_provenance)
 
 
 # Every step's function, by step: the one place a walker finds it. It binds the function objects at import, so a
@@ -816,6 +853,9 @@ STEP_FUNCTIONS: dict[str, Callable[..., None]] = {
     END_IMAGINATION_SESSION: end_imagination_session,
     STOP_SIM_LOGGING: stop_sim_logging,
     RESET_LLM_CANCELLATION: reset_llm_cancellation,
+    STOP_SPINNER: stop_spinner,
+    SHUT_DOWN_AUT_INSTANCE: shut_down_aut_instance,
+    RELEASE_START_PROVENANCE: release_start_provenance,
 }
 
 # A step's status line, printed once before its resources (the order and text the run printed before the table).
@@ -834,7 +874,7 @@ _TAIL_RESOURCES: dict[str, Callable[[SimTail], list[tuple[Any, ...]]]] = {
     SHUT_DOWN_ORCH_INSTANCE: lambda t: [(t.orch_instance,)],
     STOP_PLAN_THREADS: lambda t: [(t.aut_agent,), (t.orch_agent,)],
     RESTORE_ADOPTED_LEASE: lambda t: [(t.adopted, t.aut_registry, t.aut_agent_id)],
-    UNSUBSCRIBE_DN_PAIN_BRIDGE: lambda t: [(t.adopted, t.aut_default_network, t.aut_pain_bus)],
+    UNSUBSCRIBE_DN_PAIN_BRIDGE: lambda t: [(t.adopted, t.aut_default_network)],
     CLEANUP_SANDBOX: lambda t: [(t.sim_sandbox,)],
     END_IMAGINATION_SESSION: lambda t: [(t.aut_imagination_trigger, t.aut_nac, t.aut_component_registry)],
     STOP_SIM_LOGGING: lambda t: [()],
@@ -842,31 +882,359 @@ _TAIL_RESOURCES: dict[str, Callable[[SimTail], list[tuple[Any, ...]]]] = {
 }
 
 
+class _WriterThread(threading.Thread):
+    """A registry writer of one run (#1866 PR 3): built only by :meth:`RunWriters.writer_thread`. Its ``start()``
+    records it on its RunWriters BEFORE the thread starts, and its ``run()`` records the exit in its outermost
+    ``finally``, so the order rule is in the type: there is no way to start one unrecorded (architecture S2)."""
+
+    def __init__(self, writers: RunWriters, name: str, target: Callable[..., Any], args: tuple[Any, ...]) -> None:
+        super().__init__(name=name, daemon=True)
+        self._writers = writers
+        self._writer_target = target
+        self._writer_args = args
+
+    def start(self) -> None:
+        self._writers._record(self)
+        try:
+            super().start()
+        except BaseException:
+            self._writers._writer_exited(self)  # it will never run its finally
+            raise
+
+    def run(self) -> None:
+        try:
+            self._writer_target(*self._writer_args)
+        finally:
+            self._writers._writer_exited(self)
+
+
+class RunWriters:
+    """A run's registry writers (its AUT thread, its DM thread; #1866 F4) and the AUT-live steps owed to their exit
+    (#1866 PR 3; docs/plans/lease_restore_live_aut_approach.md §5). In-process only, never persisted or sent.
+
+    Every run gets one, from its setup-abort ledger (``sim_abort.SetupAbort.writers``). A writer is a thread built by
+    :meth:`writer_thread`, whose ``start()`` records it BEFORE it starts, so ``any_alive()`` can neither miss a thread
+    about to start nor count one that never will; its outermost ``finally`` records the exit. When the last recorded
+    writer exits it runs whatever :meth:`defer` stored, after releasing the lock: X, the deferred walk, then the
+    callbacks :meth:`after_walk` stored (the session snapshot a live AUT made the tail skip). A ``defer`` with no
+    writer alive (none started, or all exited) runs at once on the caller's thread, and one arriving while a walk
+    drains joins that walk, so the AUT-live steps run exactly once, in table order, and never while a writer of the run
+    is alive. A step already run or deferred is claimed (:meth:`claim`) and skipped by any later walk.
+
+    A writer that never exits (wedged, row 9) keeps its walk pending: the handle's adoption gate stays shut and
+    ``MaximHandle.stop()`` returns False. A failed lease restore is recorded (:meth:`failed`) and keeps the gate shut
+    too: the registry may still be in campaign shape. Another step's failure is logged at ERROR and shuts nothing.
+    An interrupt (any ``BaseException``) inside a drain ends that drain cleanly: the lease step it cut or never reached
+    is recorded as failed, and the walk is no longer owed."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._threads: list[threading.Thread] = []
+        self._exited: set[threading.Thread] = set()
+        self._pending: list[tuple[str, tuple[Any, ...]]] = []
+        self._after: list[tuple[str | None, Callable[[], None]]] = []
+        self._draining = False
+        self._claimed: set[str] = set()
+        self._failed: str | None = None
+        self._settled = threading.Condition(self._lock)
+
+    def writer_thread(self, name: str, target: Callable[..., Any], *args: Any) -> threading.Thread:
+        """Build (never start) a daemon writer thread of this run; its ``start()`` records it here first."""
+        return _WriterThread(self, name, target, args)
+
+    def start_writer(self, thread: threading.Thread) -> threading.Thread:
+        """Start ``thread``, a writer built by :meth:`writer_thread` on this object (a foreign thread is refused)."""
+        if not isinstance(thread, _WriterThread) or thread._writers is not self:
+            raise TeardownArmError(f"{thread.name!r} was not built by this run's RunWriters.writer_thread()")
+        thread.start()
+        return thread
+
+    def _record(self, thread: threading.Thread) -> None:
+        with self._lock:
+            self._threads.append(thread)
+
+    def _writer_exited(self, thread: threading.Thread) -> None:
+        with self._lock:
+            self._exited.add(thread)
+            run = not self._alive_locked() and bool(self._pending or self._after) and not self._draining
+            if run:
+                self._draining = True
+        if run:
+            self._drain("aut-exit")
+
+    def _alive_locked(self) -> list[str]:
+        return [t.name for t in self._threads if t not in self._exited]
+
+    def any_alive(self) -> bool:
+        """Whether a recorded writer has not exited yet (one recorded and about to start counts as alive)."""
+        with self._lock:
+            return bool(self._alive_locked())
+
+    def pending(self) -> bool:
+        """Whether an AUT-live walk is stored or running: the adoption gate's read."""
+        with self._lock:
+            return bool(self._pending) or self._draining
+
+    def wait_settled(self, timeout_s: float) -> bool:
+        """Wait up to ``timeout_s`` for the owed walk to finish; True when none is owed (``MaximHandle.stop``)."""
+        with self._settled:
+            return self._settled.wait_for(lambda: not (self._pending or self._draining), timeout=max(0.0, timeout_s))
+
+    def failed(self) -> str | None:
+        """The AUT-live step whose failure keeps the gate shut (the lease restore), or None."""
+        with self._lock:
+            return self._failed
+
+    def claimed(self, step: str) -> bool:
+        """Whether ``step`` already ran or was deferred in this run."""
+        with self._lock:
+            return step in self._claimed
+
+    def claim(self, step: str) -> bool:
+        """Mark ``step`` as run or deferred; False when a walk already did, so the caller skips it."""
+        with self._lock:
+            if step in self._claimed:
+                return False
+            self._claimed.add(step)
+            return True
+
+    def record_failure(self, step: str) -> None:
+        with self._lock:
+            if self._failed is None:
+                self._failed = step
+
+    def defer(self, items: list[tuple[str, tuple[Any, ...]]]) -> bool:
+        """Run ``items`` (step, resource) once no writer of the run is alive; True when they were stored for X."""
+        if not items:
+            return False
+        with self._lock:
+            self._pending.extend(items)
+            alive = self._alive_locked()
+            deferred = bool(alive) or self._draining
+            if not deferred:
+                self._draining = True
+        if deferred:
+            logger.warning(
+                "aut_live_steps_deferred: %s wait for the run's writer thread(s) %s to exit",
+                ", ".join(step for step, _ in items),
+                ", ".join(alive) or "(a walk already draining)",
+            )
+        else:
+            self._drain("late-defer")
+        return deferred
+
+    def after_walk(self, callback: Callable[[], None], *, key: str | None = None) -> bool:
+        """Run ``callback`` once no writer of the run is alive and no walk is owed: now, on the caller's thread, or
+        at the last writer's exit, after X's walk. True when it was stored for later; a ``key`` already stored is not
+        stored twice (the same session snapshot asked for by the late save and by ``/new``)."""
+        with self._lock:
+            later = bool(self._alive_locked()) or bool(self._pending) or self._draining
+            if later and not (key is not None and any(k == key for k, _ in self._after)):
+                self._after.append((key, callback))
+        if not later:
+            _run_after_walk(callback)
+        return later
+
+    def _drain(self, by: str) -> None:
+        current: str | None = None
+        items: list[tuple[str, tuple[Any, ...]]] = []
+        try:
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        after, self._after = self._after, []
+                        self._draining = False
+                        self._settled.notify_all()
+                        break
+                    items, self._pending = self._pending, []
+                while items:
+                    current, resource = items[0]
+                    _run_aut_live_step(self, current, resource, bound=None, by=by)
+                    items.pop(0)
+                current = None
+        except BaseException:
+            self._abort_drain(current, items)
+            raise
+        for _key, callback in after:
+            _run_after_walk(callback)
+
+    def _abort_drain(self, current: str | None, unrun: list[tuple[str, tuple[Any, ...]]]) -> None:
+        """An interrupt cut the drain: what it cut or never reached is dropped, a dropped lease restore is recorded as
+        failed (the gate stays shut and names it), and the walk is no longer owed (``stop()`` stops waiting)."""
+        with self._lock:
+            dropped = [step for step, _ in unrun] + [step for step, _ in self._pending]
+            if (current == RESTORE_ADOPTED_LEASE or RESTORE_ADOPTED_LEASE in dropped) and self._failed is None:
+                self._failed = RESTORE_ADOPTED_LEASE
+            callbacks = [key or "a callback" for key, _ in self._after]
+            self._pending = []
+            self._after = []
+            self._draining = False
+            self._settled.notify_all()
+        logger.error(
+            "aut_live_walk_interrupted: an interrupt cut the deferred walk; not run: %s; dropped after it: %s",
+            ", ".join(dropped) or "nothing",
+            ", ".join(callbacks) or "nothing",
+        )
+
+
+def _run_after_walk(callback: Callable[[], None]) -> None:
+    try:
+        callback()
+    except Exception:
+        log_swallowed_exception(site="sim_teardown.py:RunWriters.after_walk")
+
+
+def _run_aut_live_step(writers: RunWriters, step: str, resource: tuple[Any, ...], *, bound: Any, by: str) -> None:
+    """Run one AUT-live step. A fault is logged (Stage-1); a failed lease restore is recorded on ``writers``, which
+    keeps the gate shut (the registry may be in campaign shape); another step's failure is an ERROR and shuts nothing.
+    An interrupt in the lease restore is recorded too, then re-raised."""
+    try:
+        STEP_FUNCTIONS[step](*resource, bound=bound)
+    except TeardownArmError:
+        raise
+    except Exception:
+        log_swallowed_exception(site=f"sim_teardown.py:walk_steps:{step}")
+        if step == RESTORE_ADOPTED_LEASE:
+            writers.record_failure(step)
+        else:
+            logger.error("AUT-live step %s failed (by=%s); it does not keep the agent's gate shut", step, by)
+    except BaseException:
+        if step == RESTORE_ADOPTED_LEASE:
+            writers.record_failure(step)
+        raise
+    else:
+        logger.debug("AUT-live step %s ran (by=%s)", step, by)
+
+
+# The latest run's RunWriters per adopted agent, keyed by its ToolRegistry (#1866 PR 3, X2): ``AgentInstance`` is an
+# ``eq=True`` dataclass, so it is unhashable and cannot key a weak map; its registry hashes by identity and is what the
+# lease snapshots. Read only through the accessors below (the console and the handle never touch a RunWriters).
+_RUN_WRITERS: weakref.WeakKeyDictionary[Any, RunWriters] = weakref.WeakKeyDictionary()
+_RUN_WRITERS_LOCK = threading.Lock()
+
+
+def register_run_writers(registry: Any, writers: RunWriters) -> None:
+    """Record ``writers`` as the latest run of the agent whose registry is ``registry`` (at adoption)."""
+    with _RUN_WRITERS_LOCK:
+        _RUN_WRITERS[registry] = writers
+
+
+def run_writers_for(registry: Any) -> RunWriters | None:
+    """The latest run's :class:`RunWriters` for ``registry``, or None (no run adopted it). Its identity is the run
+    token the handle compares across a call (:func:`aut_live_outcome`)."""
+    with _RUN_WRITERS_LOCK:
+        return _RUN_WRITERS.get(registry)
+
+
+def aut_live_pending(registry: Any) -> bool:
+    """Whether the latest run on ``registry`` still owes its AUT-live walk (stored or running)."""
+    writers = run_writers_for(registry)
+    return writers is not None and writers.pending()
+
+
+def aut_live_failed(registry: Any) -> str | None:
+    """The AUT-live step whose failure keeps the gate shut for the latest run on ``registry`` (the lease restore), or
+    None."""
+    writers = run_writers_for(registry)
+    return None if writers is None else writers.failed()
+
+
+def aut_live_settle(registry: Any, timeout_s: float) -> bool:
+    """Wait up to ``timeout_s`` for the latest run's owed walk; True when none is owed and no step failed."""
+    writers = run_writers_for(registry)
+    if writers is None:
+        return True
+    return writers.wait_settled(timeout_s) and writers.failed() is None
+
+
+def aut_live_outcome(registry: Any, before: Any) -> str:
+    """What the run that adopted ``registry`` since ``before`` (:func:`run_writers_for` before the call) owes:
+    ``"none"`` (this run never adopted it, so nothing was leased), ``"missed"`` (it returned without running or
+    deferring its lease restore), ``"failed"`` (the restore failed: the gate is shut), ``"owed"`` (the restore waits
+    for its AUT's exit) or ``"done"``."""
+    writers = run_writers_for(registry)
+    if writers is None or writers is before:
+        return "none"
+    if not writers.claimed(RESTORE_ADOPTED_LEASE):
+        return "missed"
+    if writers.failed() is not None:
+        return "failed"
+    return "owed" if writers.pending() else "done"
+
+
+def aut_live_record_missed(registry: Any) -> None:
+    """Fail closed on a lease restore the latest run on ``registry`` never ran nor deferred (an interrupt or a fault
+    between ``handoff(tail)`` and the release, the window the ledger does not cover): record it as failed, so the gate stays
+    shut and names it, rather than let the next adoption snapshot a campaign-shaped registry as its baseline."""
+    writers = run_writers_for(registry)
+    if writers is not None and writers.claim(RESTORE_ADOPTED_LEASE):
+        writers.record_failure(RESTORE_ADOPTED_LEASE)
+
+
+def refuse_while_adventure_ending(agent_id: str, registry: Any) -> None:
+    """The gate (#1866 PR 3, Q3 (a)): raise ``AdventureStillEnding`` while the latest run on ``registry`` still owes
+    its AUT-live walk, or its lease restore failed. Read by the adoption and by the handle (``talk()``, ``rest()``
+    and the console's adventure pre-check)."""
+    from maxim.exceptions import AdventureStillEnding
+
+    failed = aut_live_failed(registry)
+    if failed is not None or aut_live_pending(registry):
+        raise AdventureStillEnding(agent_id, failed_step=failed)
+
+
 def walk_steps(
     steps: tuple[str, ...],
     resources: Callable[[str], list[tuple[Any, ...]]],
     *,
     bound: Deadline | None,
-    aut_running: bool,
-) -> None:
+    writers: RunWriters | None,
+) -> tuple[str, ...]:
     """Perform ``steps`` in order over ``resources(step)`` (argument tuples, released in order). A step's fault is
     logged and the walk goes on, so one failing release never skips the ones after it (#1839's root cause: a release
-    skipped on a raising path). ``bound`` caps every wait; ``aut_running`` skips the steps that act on a live AUT.
+    skipped on a raising path). ``bound`` caps every wait.
     The fault log is Stage-1 (``log_swallowed_exception(site=)``): WARNING the first time a step fails in this process,
-    DEBUG after, so in a menu loop a release that fails again in a later run is at DEBUG."""
+    DEBUG after, so in a menu loop a release that fails again in a later run is at DEBUG.
+
+    The AUT-live steps are routed by ``writers`` (#1866 PR 3), read once before the first of them: while a writer of
+    the run is alive (or a walk is still owed), each is neither run nor skipped but collected, in order, and handed to
+    ``writers.defer`` when the walk ends, however it ends (an interrupt mid-walk still hands over what it collected);
+    otherwise each runs in its table slot. A step a walk already ran or deferred is skipped. Walking an AUT-live step
+    with no ``writers`` is a wrong arm (:class:`TeardownArmError`): the routing cannot be skipped by omission. Returns
+    the steps deferred."""
     from maxim.simulation.sim_logger import display_status
 
-    for step in steps:
-        status = _STEP_STATUS.get(step)
-        if status is not None:
-            display_status(status)
-        for resource in resources(step):
-            try:
-                STEP_FUNCTIONS[step](*resource, bound=bound, aut_running=aut_running)
-            except TeardownArmError:
-                raise  # a programming error, not a release fault: never logged and walked past
-            except Exception:
-                log_swallowed_exception(site=f"sim_teardown.py:walk_steps:{step}")
+    live: bool | None = None
+    owed: list[tuple[str, tuple[Any, ...]]] = []
+    deferred = False
+    try:
+        for step in steps:
+            status = _STEP_STATUS.get(step)
+            if status is not None:
+                display_status(status)
+            aut_live = step in AUT_LIVE_STEPS
+            if aut_live:
+                if writers is None:
+                    raise TeardownArmError(f"{step} walked with no RunWriters: its routing would be skipped")
+                if not writers.claim(step):
+                    continue
+                if live is None:
+                    live = writers.any_alive() or writers.pending()
+            for resource in resources(step):
+                if aut_live and live:
+                    owed.append((step, resource))
+                elif aut_live and writers is not None:
+                    _run_aut_live_step(writers, step, resource, bound=bound, by="tail")
+                else:
+                    try:
+                        STEP_FUNCTIONS[step](*resource, bound=bound)
+                    except TeardownArmError:
+                        raise  # a programming error, not a release fault: never logged and walked past
+                    except Exception:
+                        log_swallowed_exception(site=f"sim_teardown.py:walk_steps:{step}")
+    finally:
+        if owed and writers is not None:
+            deferred = writers.defer(owed)
+    return tuple(dict.fromkeys(step for step, _ in owed)) if deferred else ()
 
 
 def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> _RunWait:
@@ -879,7 +1247,7 @@ def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> _RunWait:
         bound, adopted=tail.adopted is not None, stop_event=tail.stop_event, operator_stop=tail.operator_stop
     )
     for step in _WAIT_STEPS:
-        walk_steps((step,), lambda s: _TAIL_RESOURCES[s](tail), bound=wait.current(), aut_running=False)
+        walk_steps((step,), lambda s: _TAIL_RESOURCES[s](tail), bound=wait.current(), writers=tail.writers)
     if tail.stop is None:
         tail.stop = wait.stop
     return wait
@@ -887,8 +1255,11 @@ def _wait_for_run(tail: SimTail, *, bound: Deadline | None) -> _RunWait:
 
 def _writers_alive(tail: SimTail) -> bool:
     """Whether a registry writer of the run (its AUT thread, its DM thread, #1866 F4) is still running: the ONE
-    liveness read of the tail (the release, the AUT-state snapshot, the result's snapshot and analysis). #1866 PR 3
-    swaps it for ``RunWriters.any_alive()``."""
+    liveness read of the tail (the AUT-state snapshot, the result's snapshot and analysis), from the run's
+    :class:`RunWriters` (#1866 PR 3), else from the threads. A walk still owed counts as alive: X runs it on the AUT
+    thread after that thread recorded its exit, and reading the stores then would race its tag/decay (executor S3)."""
+    if tail.writers is not None:
+        return tail.writers.any_alive() or tail.writers.pending()
     return any(t is not None and t.is_alive() for t in (tail.aut_thread, tail.dm_thread))
 
 
@@ -897,11 +1268,10 @@ def release_run_resources(tail: SimTail) -> None:
     logging: the release steps of :data:`TEARDOWN_STEPS`, in order.
 
     The AUT loop may still run (#1438 PR 1c, owner decision 2026-10-30; #1866 PR 1a): a stopped tail whose bounded
-    join expired, a stop seen mid-join, the unattended ceiling. Read from the threads themselves, on every path (the
-    old normal path passed False whatever they said): while one runs, the steps that act on its live state -- the
-    lease restore, the DN pain-bridge unsubscribe and imagination's tag/decay/clear -- are skipped and logged by name;
-    the sandbox cleanup and sim logging still run."""
-    walk_steps(_RELEASE_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=None, aut_running=_writers_alive(tail))
+    join expired, a stop seen mid-join, the unattended ceiling. Then the steps that act on its live state -- the
+    lease restore, the DN pain-bridge backstop and imagination's tag/decay/clear -- are deferred to the last writer's
+    exit (#1866 PR 3, ``RunWriters``), in their order; the sandbox cleanup and sim logging still run now."""
+    walk_steps(_RELEASE_STEPS, lambda step: _TAIL_RESOURCES[step](tail), bound=None, writers=tail.writers)
 
 
 def save_run_report(
@@ -1062,21 +1432,48 @@ def save_run_report(
 
 def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str, *, announce: bool = False) -> bool:
     """Snapshot the AUT's stores into the session directory, for ``--resume-sim`` and ``/new`` to read back; returns
-    whether it did. Never while a writer of the run still runs (#1866 PR 1a: the stopped tail's late save, a stop or an
-    interrupt seen mid-join, the unattended ceiling), which reads its stores mid-write. ``announce``: the report
-    save's status line with the stores' sizes."""
+    whether it was taken (even if a store failed: the owed marker then names it). Never while a writer of the run still
+    runs (#1866 PR 1a: the stopped tail's late save, a stop or an interrupt seen mid-join, the unattended ceiling),
+    which reads its stores mid-write: then it is taken at the last writer's exit, after the deferred AUT-live walk
+    (#1866 PR 3, #1867), and this call returns False. ``announce``: the report save's status line with the stores'
+    sizes."""
     from maxim.simulation.report import save_aut_state
     from maxim.simulation.sim_logger import display_status
 
     if _writers_alive(tail):
-        logger.warning("AUT state snapshot skipped: the AUT (or DM) thread is still running")
-        return False
+        if tail.writers is None:
+            logger.warning("AUT state snapshot skipped: the AUT (or DM) thread is still running")
+            return False
+        # #1867 (owner decision 2026-12-07, strict): the snapshot is taken at the AUT's exit, after the deferred walk,
+        # so --resume-sim and /new read stores that carry imagination's decay, never a pre-decay copy. A durable
+        # marker says it is owed until the late save completes: a process that exits first leaves it, and the
+        # resume reports the state as owed instead of reading a missing or partial set as "never written".
+        taken: list[bool] = []
+        owed = Path(report_dir) / session_id / AUT_STATE_OWED_FILE
+
+        def _late() -> None:  # the late save rewrites the marker to what is still owed (save_session_aut_state)
+            taken.append(save_session_aut_state(tail, session_id, report_dir))
+
+        _write_aut_state_owed(owed, AUT_STATE_STORES)
+        if tail.writers.after_walk(_late, key=f"session snapshot {session_id}"):
+            logger.warning(
+                "AUT state snapshot deferred: the AUT (or DM) thread is still running; taken at its exit if this "
+                "process outlives it (until then %s marks it owed)",
+                owed,
+            )
+            return False
+        return bool(taken and taken[-1])  # the writers exited meanwhile: after_walk just ran it, on this thread
     if announce and (tail.aut_hippocampus is not None or tail.aut_nac is not None):
         aut_mem = len(tail.aut_hippocampus) if tail.aut_hippocampus else 0
         aut_links = sum(len(v) for v in tail.aut_nac._links.values()) if tail.aut_nac else 0
         display_status(f"Saving AUT state ({aut_mem} memories, {aut_links} causal links)...")
     hub = tail.aut_memory_hub
-    save_aut_state(
+    with _session_save_lock(report_dir, session_id):  # a late save and /new's never interleave their marker updates
+        return _save_and_mark(tail, session_id, report_dir, hub, save_aut_state)
+
+
+def _save_and_mark(tail: SimTail, session_id: str, report_dir: str, hub: Any, save_aut_state: Any) -> bool:
+    not_written = save_aut_state(
         hippocampus=tail.aut_hippocampus,
         nac=tail.aut_nac,
         base_dir=report_dir,
@@ -1085,7 +1482,68 @@ def save_session_aut_state(tail: SimTail, session_id: str, report_dir: str, *, a
         atl=hub.atl if hub is not None else None,
         scn=hub.scn if hub is not None else None,
     )
+    # One rule for the owed marker (#1867, delta round 4): it names exactly the stores still owed. A complete save
+    # removes it; a partial one rewrites it with the stores that did not land, so a resume or /new loads the rest and
+    # stamps those owed. The save is taken either way.
+    marker = Path(report_dir) / session_id / AUT_STATE_OWED_FILE
+    if not_written:
+        _write_aut_state_owed(marker, not_written)
+    else:
+        marker.unlink(missing_ok=True)
     return True
+
+
+_SESSION_SAVE_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_SAVE_LOCKS_GUARD = threading.Lock()
+
+
+def _session_save_lock(report_dir: str, session_id: str) -> threading.Lock:
+    """One lock per session directory: a save and its owed-marker update run as one, so a late save at the AUT's exit
+    and ``/new``'s save never leave a marker naming a store that landed (delta round 5)."""
+    key = str(Path(report_dir) / session_id)
+    with _SESSION_SAVE_LOCKS_GUARD:
+        return _SESSION_SAVE_LOCKS.setdefault(key, threading.Lock())
+
+
+# The marker a session snapshot leaves in its session directory while stores are owed (#1867): written naming every
+# store when the snapshot is deferred to the AUT's exit, rewritten naming the stores a partial save did not write,
+# removed by a complete save. ``orchestrator._restore_aut_from_session`` stamps the named stores ``owed`` (never read
+# as "never written") and loads the rest.
+AUT_STATE_OWED_FILE = "aut_state_owed.json"
+AUT_STATE_STORES: tuple[str, ...] = ("hippocampus", "nac", "ec", "atl", "scn")
+
+
+def _write_aut_state_owed(path: Path, stores: tuple[str, ...]) -> None:
+    from maxim.utils.atomic_io import atomic_write_json
+    from maxim.utils.format_version import with_format_version
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(str(path), with_format_version({"owed": list(stores), "since": time.time(), "issue": 1867}))
+    except OSError as e:
+        logger.warning("Could not write the owed-snapshot marker %s: %s", path, e)
+
+
+def read_aut_state_owed(session_dir: Path) -> frozenset[str]:
+    """The stores a session's AUT snapshot still owes, named by its ``aut_state_owed.json`` marker (#1867). A marker
+    that cannot be read owes every store (fail closed). Empty: none owed (no marker)."""
+    import json
+
+    from maxim.utils.format_version import check_format_version
+
+    path = Path(session_dir) / AUT_STATE_OWED_FILE
+    if not path.exists():
+        return frozenset()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        check_format_version(data, "aut_state_owed", log=logger)
+        owed = data["owed"]
+        if not isinstance(owed, list) or not set(owed) <= set(AUT_STATE_STORES):
+            raise TypeError(f"'owed' must list store names from {AUT_STATE_STORES}, not {owed!r}")
+        return frozenset(owed)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning("The owed-state marker %s is unreadable (%s): every store is treated as owed", path, e)
+        return frozenset(AUT_STATE_STORES)
 
 
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:

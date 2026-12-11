@@ -207,12 +207,14 @@ class AgentPool:
             # bigger refactor for substrate P1), but the typed Percept is
             # stashed on TurnResult for any consumer that wants it.
             from maxim.agents.percept_factory import make_text_percept
+            from maxim.utils.input_source import InputSource
 
             typed_percept = make_text_percept(
                 percept[:500],
                 source="npc_turn",
                 agent_id=agent_id,
                 channel="narrative",
+                origin=InputSource.UNKNOWN,  # another agent's narrative (#1729)
             )
 
             # Store percept in hippocampus (lightweight observation capture)

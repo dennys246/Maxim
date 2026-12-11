@@ -332,33 +332,32 @@ class _OpenAIBackend:
             # SDK default, so the leader-status enrichment never probes api.openai.com with the key
             self._configured_endpoint = base_url or ""
             # #1782: a provider entry may refuse every env proxy (NO_PROXY is honoured without it, D16), with or
-            # without a base_url (none: the SDK's default host, which would read HTTPS_PROXY itself)
+            # without a base_url. Every client the SDK gets is ours (#1902): a configured endpoint's is address-checked
+            # (#921, validate_base_url's rules on the address actually dialled); the default endpoint's reads the env
+            # as the SDK's own would. Both carry the deadline backend, so an abandoned call drops its read.
             strict = _http.provider_strict_address_check(provider_cfg)
-            if base_url or strict:
-                from maxim.utils.net import base_url_address_policy
+            from maxim.utils.net import base_url_address_policy
 
-                # #921: validate_base_url's rules, enforced on the address the SDK actually dials
-                checked = _http.address_checked_client(
-                    base_url_address_policy(base_url, allow_local) if base_url else "any",
-                    timeout=self._get_timeout(),
-                    base_url=base_url,
-                    strict=strict,
-                )
-                if checked is not None:
-                    client_kwargs["http_client"] = checked
-                    # a client replaced after an auth reset may still serve an in-flight request:
-                    # retire it, and close every retired client at unload
-                    retired = getattr(self, "_retired_http_clients", [])
-                    previous = getattr(self, "_checked_http_client", None)
-                    if previous is not None:
-                        # keep ONE retired client (it may serve the call that just failed); a client
-                        # retired two resets ago has no in-flight caller, so close it -- a persistent
-                        # 401 must not accumulate clients
-                        while retired:
-                            retired.pop().close()
-                        retired.append(previous)
-                    self._retired_http_clients = retired
-                    self._checked_http_client = checked
+            checked = _http.address_checked_client(
+                base_url_address_policy(base_url, allow_local) if base_url else "any",
+                timeout=self._get_timeout(),
+                base_url=base_url,
+                strict=strict,
+            )
+            client_kwargs["http_client"] = checked
+            # a client replaced after an auth reset may still serve an in-flight request:
+            # retire it, and close every retired client at unload
+            retired = getattr(self, "_retired_http_clients", [])
+            previous = getattr(self, "_checked_http_client", None)
+            if previous is not None:
+                # keep ONE retired client (it may serve the call that just failed); a client
+                # retired two resets ago has no in-flight caller, so close it -- a persistent
+                # 401 must not accumulate clients
+                while retired:
+                    retired.pop().close()
+                retired.append(previous)
+            self._retired_http_clients = retired
+            self._checked_http_client = checked
             self._client = OpenAI(**client_kwargs)
             return self._client
         except Exception as e:

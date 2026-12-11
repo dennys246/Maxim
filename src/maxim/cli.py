@@ -272,6 +272,28 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
     )
 
 
+def _cli_autonomy_controller(initial_level: Any, allowed_tools: set[str], registry: Any) -> Any:
+    """The CLI agentic run's AutonomyController (moved out of ``_main_impl`` for #1729, rule T): the supervision
+    policy's sensible defaults, and the voice ceiling's tool resolver built from the run's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, SafetyConstraints, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    supervision_policy = SupervisionPolicy(
+        allowed_tools=allowed_tools,
+        forbidden_tools={"execute_file", "delete_file"},
+        min_confidence_autonomous=0.7,
+        requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
+    )
+    return AutonomyController(
+        initial_level=initial_level,
+        safety_constraints=SafetyConstraints(),
+        supervision_policy=supervision_policy,
+        tool_resolver=ToolResolver(registry),  # the voice ceiling reads the run's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def _cli_agentic_llm_worker(
     agentic_agent: Any,
     args: Any,
@@ -789,7 +811,7 @@ def _dispatch_hivemind_cli(raw_argv: list[str]) -> int | None:
 
 
 def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
-    """Route the serve / tunnel / doctor / bench / roy / model / llm subcommands; None if not one of them.
+    """Route the serve / tunnel / doctor / device / connect / bench / roy / model / llm subcommands; None if not one of them.
 
     Moved verbatim out of ``_main_impl`` (#1344 PR 3b, rule T) when ``llm`` was added: the same lazy imports per branch.
     """
@@ -805,6 +827,14 @@ def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
         from maxim.doctor import run_doctor_subcommand
 
         return run_doctor_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "device":
+        from maxim.cli_device import run_device_subcommand
+
+        return run_device_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "connect":
+        from maxim.cli_device import run_connect_subcommand
+
+        return run_connect_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "bench":
         # Plan 4 B: recovery-time (and future) benchmark harnesses.
         # Entry point lives in maxim.bench.cli — no CUDA imports,
@@ -1988,7 +2018,21 @@ def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref:
 # The positional subcommands that run no simulation. `roy run` runs sims in-process, and a subcommand not listed here
 # stays unknown, so a stop exits 4: a new one is strict until someone declares it (#1344).
 _NON_SIM_SUBCOMMANDS = frozenset(
-    {"serve", "tunnel", "doctor", "bench", "model", "config", "peer", "oasis", "hive", "substrate", "llm"}
+    {
+        "serve",
+        "tunnel",
+        "doctor",
+        "device",
+        "connect",
+        "bench",
+        "model",
+        "config",
+        "peer",
+        "oasis",
+        "hive",
+        "substrate",
+        "llm",
+    }
 )
 
 
@@ -2911,12 +2955,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 if not _gpu_available():
                     _configure_cpu_fallback_model(logger, args.home_dir)
 
-                from maxim.agents.autonomy import (
-                    AutonomyController,
-                    AutonomyLevel,
-                    SafetyConstraints,
-                    SupervisionPolicy,
-                )
+                from maxim.agents.autonomy import AutonomyLevel
                 from maxim.environment import ReachyEnv
                 from maxim.runtime import (
                     build_decision_engine,
@@ -3089,19 +3128,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     allowed_tools.add("send_message")
                     allowed_tools.add("call_user")
 
-                # Configure supervision policy with sensible defaults
-                supervision_policy = SupervisionPolicy(
-                    allowed_tools=allowed_tools,
-                    forbidden_tools={"execute_file", "delete_file"},
-                    min_confidence_autonomous=0.7,
-                    requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
-                )
-
-                autonomy_controller = AutonomyController(
-                    initial_level=initial_level,
-                    safety_constraints=SafetyConstraints(),
-                    supervision_policy=supervision_policy,
-                )
+                autonomy_controller = _cli_autonomy_controller(initial_level, allowed_tools, registry)  # #1729
 
                 # Set timed autonomy if specified
                 autonomy_duration = getattr(args, "autonomy_duration", None)
@@ -3301,7 +3328,6 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
             CliOptionsRefused,
             ConfigDirUnreadable,
             LLMServerPortBusy,
-            UserProfilesInvalid,
         )
 
         if isinstance(e, CliOptionsRefused):  # options the selected run would drop, refused before it starts (#1680)
@@ -3318,11 +3344,9 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
         if isinstance(e, CONFIG_REFUSALS):  # profiles.yml (#1315 step 0a) or llm.json routing (#1601), refused at start
             from maxim.utils.logging import user_warn
 
-            event = "user_profiles_invalid" if isinstance(e, UserProfilesInvalid) else "llm_routing_invalid"
             logging.getLogger(__name__).debug("model config invalid", exc_info=True)
-            fix = getattr(
-                e, "fix_hint", "Run `maxim doctor` to check it."
-            )  # both classes define it; the tuple is untyped
+            fix = getattr(e, "fix_hint", "Run `maxim doctor` to check it.")  # every class defines both; untyped tuple
+            event = getattr(e, "event", "model_config_invalid")
             user_warn(f"{type(e).__name__}: {e}\n    → {fix}", source="config", event=event)
             return 2
         if isinstance(e, LLMServerPortBusy):  # a port held by a server this process must not kill (#1344 PR 3a)

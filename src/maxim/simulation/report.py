@@ -346,7 +346,8 @@ def resume_stamp(resume: dict[str, Any]) -> dict[str, Any]:
     separately (the prompt also accepts a prefix, #1009), so ``resume_loaded`` holds only when the prompt's
     context loaded from the SAME directory the stores were read from, that directory exists, and every store
     either loaded or was never written by the prior session (``absent``). A store written but not loaded
-    (``failed:<Exc>``, ``skipped_persistent_agent``) or not attempted (``not_restored``) makes it false.
+    (``failed:<Exc>``, ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that
+    never came (``owed``, #1867) makes it false.
     ``resumed_from_session`` names the resolved directory, and only when the resume loaded. A ``/new`` carry
     (``via``, #1454) has no resume prompt, so it loads on its stores alone, and at least one must have loaded."""
     stores = dict(resume.get("stores") or {})
@@ -836,8 +837,10 @@ def save_aut_state(
     ec: Any | None = None,
     atl: Any | None = None,
     scn: Any | None = None,
-) -> None:
-    """Persist AUT hippocampus, NAc, EC, ATL and SCN state for post-hoc analysis.
+) -> tuple[str, ...]:
+    """Persist AUT hippocampus, NAc, EC, ATL and SCN state for post-hoc analysis; returns the stores given that were
+    NOT written (``"hippocampus"``, ``"nac"``, ...; empty: all of them landed). A failure is logged and the others
+    are still written.
 
     ``ec``, ``atl`` and ``scn`` are keyword-only with a None default for
     back-compat with existing callers; pass the live instances
@@ -859,56 +862,28 @@ def save_aut_state(
     """
     session_dir = Path(base_dir) / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
+    stores = (("hippocampus", hippocampus), ("NAc", nac), ("EC", ec), ("ATL", atl), ("SCN", scn))
+    saved = {name.lower(): _save_aut_store(name, store, session_dir) for name, store in stores if store is not None}
+    return tuple(name for name, ok in saved.items() if not ok)  # every store was attempted
 
-    if hippocampus is not None:
-        try:
-            hippo_path = session_dir / "aut_hippocampus.json"
-            hippocampus.save(str(hippo_path))
-            logger.info("AUT hippocampus saved: %s (%d memories)", hippo_path, len(hippocampus))
-        except StoreOverwriteRefused as e:  # (#939): the run's memories are unsaved
-            logger.error("AUT hippocampus not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT hippocampus: %s", e)
 
-    if nac is not None:
-        try:
-            nac_path = session_dir / "aut_nac.json"
-            nac.save(str(nac_path))
-            logger.info("AUT NAc saved: %s", nac_path)
-        except StoreOverwriteRefused as e:  # (#971)
-            logger.error("AUT NAc not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT NAc: %s", e)
-
-    if ec is not None:
-        try:
-            ec_path = session_dir / "aut_ec.json"
-            ec.save(str(ec_path))
-            logger.info("AUT EC saved: %s", ec_path)
-        except StoreOverwriteRefused as e:  # (#971)
-            logger.error("AUT EC not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT EC: %s", e)
-
-    if atl is not None:
-        try:
-            atl_path = session_dir / "aut_atl.json"
-            atl.save(str(atl_path))
-            logger.info("AUT ATL saved: %s", atl_path)
-        except StoreOverwriteRefused as e:  # (#939)
-            logger.error("AUT ATL not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT ATL: %s", e)
-
-    if scn is not None:
-        try:
-            scn_path = session_dir / "aut_scn.json"
-            scn.save(str(scn_path))
-            logger.info("AUT SCN saved: %s", scn_path)
-        except StoreOverwriteRefused as e:  # (#971)
-            logger.error("AUT SCN not saved: %s", e)
-        except Exception as e:
-            logger.debug("Failed to save AUT SCN: %s", e)
+def _save_aut_store(name: str, store: Any, session_dir: Path) -> bool:
+    """Save one AUT store as ``aut_<name>.json``; False (logged) when it was not written (#1867: the session's owed
+    marker then names it)."""
+    path = session_dir / f"aut_{name.lower()}.json"
+    try:
+        store.save(str(path))
+    except StoreOverwriteRefused as e:  # (#939, #971): the run's state is unsaved
+        logger.error("AUT %s not saved: %s", name, e)
+        return False
+    except Exception as e:
+        logger.warning("AUT %s not saved to %s: %s", name, path, e)
+        return False
+    if name == "hippocampus":
+        logger.info("AUT hippocampus saved: %s (%d memories)", path, len(store))
+    else:
+        logger.info("AUT %s saved: %s", name, path)
+    return True
 
 
 def analyze_simulation(

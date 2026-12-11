@@ -9,6 +9,8 @@ covers autonomy forbids too: the static ``SafetyConstraints.forbidden_tools``, n
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import inspect
 from types import SimpleNamespace
 
@@ -19,8 +21,10 @@ def _controller(forbidden: set[str]):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     return AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset(forbidden)),
+        voice_max_actions_per_minute=6,
     )
 
 

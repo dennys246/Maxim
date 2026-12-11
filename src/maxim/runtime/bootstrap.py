@@ -37,6 +37,7 @@ from maxim.utils.filesystem_policy import (
 
 if TYPE_CHECKING:
     from maxim.default_network.config import DNConfig
+    from maxim.default_network.network import DNClosedBy
     from maxim.agents.autonomy import AutonomyController
     from maxim.agents.bus import AgentBus
     from maxim.agents.fear_agent import FearAgent
@@ -750,6 +751,7 @@ def build_default_network(
     config_path: str | None = None,
     frame_size: tuple[int, int] = (640, 480),
     has_vision: bool = True,
+    closed_by: "DNClosedBy",
 ) -> "DefaultNetwork | None":
     """Build the Default Network for reactive behaviors.
 
@@ -796,6 +798,10 @@ def build_default_network(
         config_path: Path to YAML config file. Ignored if ``config``
             is provided. Uses default if neither is specified.
         frame_size: Video frame dimensions for peripheral calculations.
+        closed_by: REQUIRED keyword-only (#1866, owner decision 2026-12-07): which close one loop session's end gives
+            the network. ``"session"``: the session's terminal ``close()`` (the sim AUT). ``"owner"``: the session only
+            ``stop()``s it and the owner's teardown closes it (the robot, whose movement code uses the DN's pain bridge
+            for the whole runtime). Required so forgetting it is a ``TypeError``, never a silent default.
 
     Returns:
         DefaultNetwork instance, or ``None`` if the default_network
@@ -868,6 +874,7 @@ def build_default_network(
         fear_agent=fear_agent,
         nac=nac,
         pain_bus=pain_bus,
+        closed_by=closed_by,
     )
 
     # Create behaviors from config and add them (only when loaded from YAML).

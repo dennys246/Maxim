@@ -424,6 +424,12 @@ def _preflight_llm() -> tuple[bool, dict[str, Any]]:
         info["fix"] = "rotate API key on the leader and re-paste with `maxim peer key`"
         info["soft_pass"] = True
         return True, info
+    if outcome == "busy":
+        # #1609: the leader answered and is generating for other requests; readiness was not probed. A pass, as a
+        # peer's lane keeps a busy leader (owner decision 3), but marked soft: readiness is unverified.
+        info["fix"] = "leader is busy; readiness unverified — re-run the preflight when it is idle to verify"
+        info["soft_pass"] = True
+        return True, info
 
     fix_hints = {
         "dns_fail": f"Check the hostname in $MAXIM_LANE_LARGE_REMOTE_URL ({url})",
@@ -433,6 +439,7 @@ def _preflight_llm() -> tuple[bool, dict[str, Any]]:
         "http_5xx": "Leader returned a server error — check `maxim peer logs`",
         "model_missing": "Configured model is not available on the leader — check `maxim peer llm --status`",
         "inference_broken": "Leader is up but inference path is broken — check `maxim peer logs`",
+        "loading": "Leader proxy is up but its model is not loaded yet — wait, then check `maxim peer llm --status`",
     }
     info["fix"] = fix_hints.get(outcome, "check `maxim peer logs` on the leader")
     return False, info

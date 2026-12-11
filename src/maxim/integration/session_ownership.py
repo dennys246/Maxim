@@ -77,6 +77,9 @@ class SessionTicket:
     # Steps a waiting closer handed to this generation's end (#1520), by name; run once by finish_end.
     after_end: dict[str, Callable[[], None]] = field(default_factory=dict, repr=False)
     after_end_started: bool = field(default=False, repr=False)
+    # True when this generation was abandoned with its after-steps dropped (#1866 PR 1b, S2): a closer that handed
+    # steps here learns they never ran. Set under the ledger lock, only by a finish_end whose begin_end succeeded.
+    after_steps_dropped: bool = field(default=False, repr=False)
 
 
 class SessionOwnership:
@@ -153,14 +156,6 @@ class SessionOwnership:
         self._live = live
         return self._ticket
 
-    def abandon(self, ticket: SessionTicket) -> None:
-        """Close a generation WITHOUT persisting: an open that failed half-way, or a closer whose stop bound expired.
-
-        Owed after-steps are DROPPED, each named at ERROR (owner decision 2026-10-29): they persist (a hippocampus
-        save without its EC/NAc pair, the cerebellum), and an abandon is the point where the bound is already spent."""
-        if self.begin_end(ticket):
-            self.finish_end(ticket, run_after_steps=False)
-
     def release_live(self, ticket: SessionTicket) -> None:
         """The loop's context manager let go of its claim; a stale ticket changes nothing."""
         with self._lock:
@@ -179,12 +174,18 @@ class SessionOwnership:
         """Run the generation's owed after-steps (still ENDING), then ENDING -> CLOSED, then wake every waiter.
 
         The close is in a ``finally``: a step that raises (even a ``BaseException``) never leaves the session ENDING.
-        ``run_after_steps=False`` (:meth:`abandon`) drops them, naming each at ERROR.
+        ``run_after_steps=False`` is the abandon's close (a generation closed WITHOUT persisting: an open that failed
+        half-way, or a closer whose stop bound expired): owed after-steps are DROPPED, each named at ERROR (owner
+        decision 2026-10-29), because they persist (a hippocampus save without its EC/NAc pair, the cerebellum) and the
+        bound is already spent. The ledger has no abandon of its own: the abandon is
+        ``MemoryHub.abandon_session`` (``MemoryHub._abandon_ending``), which also stops the hub's ConceptExtractor
+        between ``begin_end`` and this call (#1866 PR 3, S1).
         """
         with self._lock:
             if ticket is not self._ticket or self._state != "ENDING":
                 return
             ticket.after_end_started = True
+            ticket.after_steps_dropped = not run_after_steps
             steps = list(ticket.after_end.items())
         if not run_after_steps:
             for name, _step in steps:
@@ -208,14 +209,21 @@ class SessionOwnership:
         docstring. True when it was handed over (a step of the same ``name`` already handed over counts: a second
         ``shutdown`` adds nothing); False when the caller must run it itself (no session, an OPEN session no loop holds,
         or after-steps already running)."""
+        return self.defer_until_ended_ticket(name, step) is not None
+
+    def defer_until_ended_ticket(self, name: str, step: Callable[[], None]) -> SessionTicket | None:
+        """:meth:`defer_until_ended`, returning the generation's ticket it was handed to (None: run it yourself).
+
+        The waiter then waits on THAT ticket's ``end_done`` and reads its ``after_steps_dropped`` (#1866 PR 1b, S2),
+        not on whatever generation is current when it looks."""
         with self._lock:
             ticket = self._ticket
             if ticket is None or ticket.after_end_started:
-                return False
+                return None
             if self._state == "OPEN" and not self._live:
-                return False
+                return None
             ticket.after_end.setdefault(name, step)
-            return True
+            return ticket
 
     def wait_ended(self, *, deadline_s: float | None = None) -> bool:
         """For a non-owner closer: wait until no session is open or ending, within the deadline (else the cap).

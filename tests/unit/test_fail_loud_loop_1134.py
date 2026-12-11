@@ -8,6 +8,8 @@ the Stage-1 report (``log_swallowed_exception``), so a failure there (the shape 
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import importlib.util
 from pathlib import Path
 
@@ -94,7 +96,7 @@ def test_a_failing_prompt_reset_is_reported_and_never_raises(monkeypatch: pytest
 def test_a_failing_memory_record_is_reported_and_the_input_still_lands(reports) -> None:
     ctrl = _controller()
     ctrl.memory.record_command.side_effect = RuntimeError("memory down")
-    ctrl.store_user_input("look around", "cli")
+    ctrl.store_user_input("look around", "cli", origin=InputSource.OPERATOR)
     assert ctrl.state.data["pending_user_input"] == "look around"
     assert reports == [{"context": {"source_type": "cli"}}]
 

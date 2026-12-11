@@ -240,8 +240,9 @@ class Stack:
 
     def encode(self, text: str) -> tuple[str, list[float]]:
         from maxim.agents.percept_factory import make_text_percept
+        from maxim.utils.input_source import InputSource
 
-        percept = make_text_percept(text, agent_id=AGENT)
+        percept = make_text_percept(text, agent_id=AGENT, origin=InputSource.UNKNOWN)  # encoder drift only (#1729)
         self.encoder.encode(percept)
         prov = self.ec.encoder_provenance.get("linguistic", {})
         if (

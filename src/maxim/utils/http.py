@@ -37,6 +37,7 @@ import json as _json
 import logging
 import math
 import socket
+import sys
 import os
 import threading
 import time
@@ -116,7 +117,24 @@ class HTTPError(Exception):
 
 
 class HTTPTimeout(HTTPError):
-    """Connect or read timeout exceeded the configured TimeoutPolicy."""
+    """Connect or read timeout exceeded the configured TimeoutPolicy.
+
+    ``phase`` (#1609, an additive keyword-only field): ``"connect"`` or ``"read"`` when httpx said which phase's
+    timeout fired, else ``None`` (a write, the pool, the whole-request deadline or a cancel). A read timeout means the
+    server accepted the connection: the leader proxy's keyless readiness probe counts that as up.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        status: int | None = None,
+        fix_hint: str = "",
+        message: str = "",
+        phase: str | None = None,
+    ) -> None:
+        super().__init__(endpoint, status=status, fix_hint=fix_hint, message=message)
+        self.phase = phase
 
 
 class HTTPConnectionError(HTTPError):
@@ -1052,7 +1070,7 @@ def _checked_client(
     ``strict``, httpx's own proxy mounts carry proxied URLs (see ``_proxy_mounts``). Under the offline latch every
     client is built strict (#1315 §6 layer 2): online proxy behaviour (#921) is unchanged."""
     strict = strict or _offline.is_offline()
-    return httpx.Client(
+    client = httpx.Client(
         base_url=base_url,
         timeout=timeout,
         follow_redirects=follow_redirects,
@@ -1061,6 +1079,9 @@ def _checked_client(
         trust_env=False,  # the proxy configuration is the explicit mounts above, nothing implicit
         event_hooks=_OFFLINE_EVENT_HOOKS,
     )
+    # The checked default transport already dials through a _DeadlineBackend; the proxy mounts get one here, so an
+    # abandoned call through a proxy ends its read within a slice too (#1902). The registry re-applies it, a no-op.
+    return _install_deadline_backend(client)
 
 
 def provider_strict_address_check(provider_cfg: Mapping[str, Any]) -> bool:
@@ -1080,7 +1101,7 @@ def _proxyless_client(
     ``trust_env=False`` on the client alone would also drop ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``: httpx builds the
     default transport's TLS context from the client's ``trust_env``. So the transport is built here with its own
     ``trust_env`` (True: the env CA is honoured), as ``_checked_client``'s is, and the client mounts nothing."""
-    return httpx.Client(
+    client = httpx.Client(
         base_url=base_url,
         timeout=timeout,
         follow_redirects=follow_redirects,
@@ -1088,6 +1109,7 @@ def _proxyless_client(
         trust_env=False,
         event_hooks=_OFFLINE_EVENT_HOOKS,
     )
+    return _install_deadline_backend(client)  # cancel-aware reads, as every other client (#1902)
 
 
 def _checked_transport(limits: httpx.Limits, backend: _AddressCheckingBackend) -> httpx.HTTPTransport:
@@ -1108,28 +1130,75 @@ def _policy_backend(policy: AddressPolicy) -> _AddressCheckingBackend | None:
     raise ValueError(f"unknown address policy {policy!r}")
 
 
+def _sdk_default_client(*, timeout: float) -> httpx.Client:
+    """What an SDK would build for itself (env proxies and CA honoured, redirects followed, its connection limits),
+    with the deadline backend on its default transport and every proxy mount (#1902)."""
+    return _install_deadline_backend(
+        httpx.Client(
+            timeout=timeout,
+            follow_redirects=True,
+            limits=_SDK_CONNECTION_LIMITS,
+            trust_env=True,
+            event_hooks=_OFFLINE_EVENT_HOOKS,
+        )
+    )
+
+
 # The OpenAI SDK's own defaults (openai.DEFAULT_CONNECTION_LIMITS), so a checked client does not
 # narrow the pool parallel lanes rely on.
 _SDK_CONNECTION_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connections=100)
 
 
+def _sdk_keepalive_socket_options() -> list[tuple[int, int, int | bool]]:
+    """The TCP keepalive the Anthropic SDK's own client sets (``anthropic._base_client._DefaultHttpxClient``): probe
+    an idle connection after 60 s, every 60 s, 5 times, so a long call behind a NAT or firewall idle cutoff fails when
+    the OS notices instead of hanging until the SDK timeout. Platform constants as the SDK reads them."""
+    options: list[tuple[int, int, int | bool]] = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, True)]
+    keepintvl = getattr(socket, "TCP_KEEPINTVL", None)
+    if keepintvl is not None:
+        options.append((socket.IPPROTO_TCP, keepintvl, 60))
+    elif sys.platform == "darwin":
+        options.append((socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPALIVE", 0x10), 60))
+    keepcnt = getattr(socket, "TCP_KEEPCNT", None)
+    if keepcnt is not None:
+        options.append((socket.IPPROTO_TCP, keepcnt, 5))
+    keepidle = getattr(socket, "TCP_KEEPIDLE", None)
+    if keepidle is not None:
+        options.append((socket.IPPROTO_TCP, keepidle, 60))
+    return options
+
+
+def _install_sdk_keepalive(client: httpx.Client) -> httpx.Client:
+    """Give ``client``'s default transport the SDK keepalive options. Proxy mounts are left as they are: httpcore's
+    proxy pools do not pass socket options to their connections, so the SDK's own proxied client has none either."""
+    pool = getattr(client._transport, "_pool")  # noqa: B009 SLF001 - httpx exposes no socket-options hook; as _checked_transport
+    pool._socket_options = _sdk_keepalive_socket_options()  # noqa: SLF001
+    return client
+
+
 def address_checked_client(
     policy: AddressPolicy, *, timeout: float, base_url: str | None, strict: bool = False
-) -> httpx.Client | None:
+) -> httpx.Client:
     """An ``httpx.Client`` enforcing ``policy`` on every address it dials directly, for a third-party SDK
-    that owns its transport (the OpenAI backend, #921); None for "any" unless ``strict``. It matches the SDK's
-    defaults (redirects followed -- every hop is a checked connection -- and its connection limits), and a
-    configured proxy carries the URLs it covers (``_proxy_mounts``), NO_PROXY honoured. ``strict``
-    (``HTTPEndpoint.strict_address_check``'s meaning, #1782) mounts no proxy at all, and for "any" returns a
-    client that reads no env proxy, since the SDK's own client would (``_proxyless_client``). The caller closes
-    it."""
+    that owns its transport (the OpenAI and Anthropic backends, #921). It matches the SDK's defaults (redirects
+    followed -- every hop is a checked connection -- its connection limits, and the Anthropic SDK's TCP keepalive), and a configured proxy carries the
+    URLs it covers (``_proxy_mounts``), NO_PROXY honoured. ``strict`` (``HTTPEndpoint.strict_address_check``'s
+    meaning, #1782) mounts no proxy at all, and for "any" returns a client that reads no env proxy
+    (``_proxyless_client``). For "any" without ``strict``, a client that reads the env as the SDK's own would
+    (``trust_env``: proxies, NO_PROXY, the env CA). Every client carries the deadline backend, so an abandoned call
+    drops its blocked read within a slice on every SDK transport (#1902): the SDKs are never left to build their own.
+    The caller closes it."""
     backend = _policy_backend(policy)
     if backend is None:
         if not strict:
-            return None
-        return _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
-    return _checked_client(
-        backend, limits=_SDK_CONNECTION_LIMITS, timeout=timeout, base_url="", follow_redirects=True, strict=strict
+            return _install_sdk_keepalive(_sdk_default_client(timeout=timeout))
+        return _install_sdk_keepalive(
+            _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
+        )
+    return _install_sdk_keepalive(
+        _checked_client(
+            backend, limits=_SDK_CONNECTION_LIMITS, timeout=timeout, base_url="", follow_redirects=True, strict=strict
+        )
     )
 
 
@@ -1391,9 +1460,17 @@ def _classify_httpx_error(endpoint: str, exc: BaseException) -> HTTPError:
             fix_hint=_DEADLINE_FIX_HINT,
         )
     if isinstance(exc, httpx.TimeoutException):
+        phase = (
+            "connect"
+            if isinstance(exc, httpx.ConnectTimeout)
+            else "read"
+            if isinstance(exc, httpx.ReadTimeout)
+            else None
+        )
         return HTTPTimeout(
             endpoint,
             fix_hint="Request exceeded TimeoutPolicy — widen timeouts or check network",
+            phase=phase,
         )
     if isinstance(exc, httpx.PoolTimeout):
         _metrics.record_pool_exhausted(endpoint)

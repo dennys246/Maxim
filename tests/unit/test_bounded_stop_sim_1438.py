@@ -761,6 +761,7 @@ def _tail_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
         mode="test",
         llm_router=MagicMock(session_cost_exceeded=False),
         start_provenance={},
+        writers=teardown.RunWriters(),  # the ledger's, handed over at handoff (#1866 PR 3)
     )
     tail = teardown.SimTail(**fields)
     level = logging.getLogger("maxim").level
@@ -870,10 +871,15 @@ def test_a_stopped_result_skips_the_snapshot_while_the_aut_still_runs(_tail_run:
 
     tail = _tail_run.tail
     tail.stop = request_stop("test", Deadline.after(5.0))
-    tail.aut_thread = MagicMock(is_alive=lambda: True)
+    gate = threading.Event()  # the AUT still running: a live writer of the run (#1866 PR 3)
+    aut = tail.writers.start_writer(tail.writers.writer_thread("sim.aut", gate.wait))
     tail.aut_introspector = MagicMock()
     report = SimpleNamespace(session_id="s", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
-    result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
+    try:
+        result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
+    finally:
+        gate.set()
+        aut.join(5.0)
     tail.aut_introspector.benchmark_snapshot.assert_not_called()
     assert result.subsystem_snapshot == {}
 
@@ -918,14 +924,30 @@ def test_under_a_stop_a_failed_late_save_keeps_and_emits_the_early_report(
     assert report.session_id == "tail-test" and emitted == [str(tmp_path / "r.json")]
 
 
-def test_under_a_stop_a_live_aut_skips_the_releases_that_act_on_its_state(_tail_run: Any) -> None:
+def test_under_a_stop_a_live_aut_defers_the_releases_that_act_on_its_state_to_its_exit(_tail_run: Any) -> None:
+    """Rewritten for #1866 PR 3: the steps are neither run beside the live AUT nor skipped, but run at its exit."""
+    import threading
+
+    import maxim.simulation.sim_teardown as teardown
+
     tail = _tail_run.tail
-    tail.aut_thread = MagicMock(is_alive=lambda: True)
+    tail.writers = teardown.RunWriters()
+    gate = threading.Event()
+    aut = tail.writers.start_writer(tail.writers.writer_thread("sim.aut", gate.wait))
+    tail.aut_thread = aut
     tail.aut_imagination_trigger = MagicMock()
+    tail.aut_imagination_trigger.stats.return_value = {}
     request_stop("test", Deadline.after(5.0))
-    _tail_run.end_run(tail)
-    tail.adopted.lease.restore.assert_not_called()
-    tail.aut_imagination_trigger.stats.assert_not_called()
+    try:
+        _tail_run.end_run(tail)
+        tail.adopted.lease.restore.assert_not_called()
+        tail.aut_imagination_trigger.stats.assert_not_called()
+    finally:
+        gate.set()
+    aut.join(5.0)
+    assert tail.writers.wait_settled(5.0)
+    tail.adopted.lease.restore.assert_called_once()
+    tail.aut_imagination_trigger.stats.assert_called_once()
 
 
 def test_with_no_stop_the_releases_run_as_today(_tail_run: Any) -> None:
@@ -971,7 +993,7 @@ def test_a_failed_release_step_never_skips_the_steps_after_it(
     tail = _tail_run.tail
     tail.aut_default_network = MagicMock()
     tail.aut_pain_bus = MagicMock()
-    tail.aut_pain_bus.unsubscribe.side_effect = RuntimeError("bus boom")
+    tail.aut_default_network.pain_bridge.close.side_effect = RuntimeError("bridge boom")  # the backstop (#1866 PR 3)
     tail.sim_sandbox = MagicMock(pain_events=["ouch"])
     tail.sim_sandbox.cleanup.side_effect = RuntimeError("sandbox boom")
     tail.aut_imagination_trigger = MagicMock()
@@ -981,7 +1003,7 @@ def test_a_failed_release_step_never_skips_the_steps_after_it(
     tail.sim_sandbox.cleanup.assert_called_once()
     tail.aut_imagination_trigger.stats.assert_called_once()
     assert events == ["disable_sim_logging"]
-    for text in ("bus boom", "sandbox boom", "imagination boom", "logging boom"):
+    for text in ("unsubscribe_dn_pain_bridge", "sandbox boom", "imagination boom", "logging boom"):
         assert text in caplog.text, f"a failed release step was not logged: {text}"
 
 
@@ -990,10 +1012,15 @@ def test_a_stopped_result_skips_the_basic_analysis_while_the_aut_still_runs(_tai
 
     tail = _tail_run.tail
     tail.stop = request_stop("test", Deadline.after(5.0))
-    tail.aut_thread = MagicMock(is_alive=lambda: True)
+    gate = threading.Event()  # the AUT still running: a live writer of the run (#1866 PR 3)
+    aut = tail.writers.start_writer(tail.writers.writer_thread("sim.aut", gate.wait))
     tail.aut_introspector = MagicMock()
     report = SimpleNamespace(session_id="s", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
-    result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
+    try:
+        result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
+    finally:
+        gate.set()
+        aut.join(5.0)
     tail.aut_introspector.full_analysis.assert_not_called()
     assert result.campaign_analysis == {}
 
@@ -1016,19 +1043,20 @@ def test_a_stopped_interactive_run_prints_its_report_to_the_terminal(monkeypatch
     assert seen == [None], "the report was routed into the stopped live panel, not the terminal"
 
 
-@pytest.mark.parametrize(
-    "stopped, loop_holds_session, restored", [(True, True, False), (True, False, True), (False, True, True)]
-)
-def test_the_handle_lease_safety_net_skips_only_under_a_stop_with_a_loop_still_holding_the_session(
-    stopped: bool, loop_holds_session: bool, restored: bool
-) -> None:
-    from maxim.console.handle import _restore_campaign_lease
+@pytest.mark.parametrize("stopped", [True, False])
+def test_the_handle_never_restores_the_lease_itself(stopped: bool) -> None:
+    """Rewritten for #1866 PR 3 (X8): the handle's safety net is gone. The run restores its lease (its tail, its
+    ledger, or the walk deferred to its AUT's exit), so the handle only reports, under a stop or not."""
+    import maxim.simulation.sim_teardown as teardown
+    from maxim.console.handle import _report_aut_live
 
-    instance = MagicMock()
-    instance.memory_hub.wait_session_ended.return_value = not loop_holds_session
-    lease = MagicMock()
-    lease.restore.return_value = ([], [])
+    registry = type("Registry", (), {})()
+    instance = MagicMock(tool_registry=registry)
+    writers = teardown.RunWriters()
+    writers.claim(teardown.RESTORE_ADOPTED_LEASE)
+    teardown.register_run_writers(registry, writers)
     if stopped:
         request_stop("test", Deadline.after(5.0))
-    _restore_campaign_lease(instance, lease)
-    assert lease.restore.called is restored
+    _report_aut_live(instance, None)
+    assert not instance.memory_hub.wait_session_ended.called, "H reads no session"
+    assert not any("restore" in str(c) for c in instance.mock_calls), instance.mock_calls
