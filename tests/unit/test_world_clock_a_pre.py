@@ -919,13 +919,12 @@ def _window_hippocampus(clock: _StepMachinery) -> Any:
     return Hippocampus(config, machinery_clock=clock)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="G-window: Hippocampus takes the machinery clock in PR 4")
 def test_g_window_the_dedup_window_counts_machinery_seconds(
     wall: _AdvancingWall, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from maxim.memory.hippocampus import Hippocampus
 
-    assert _takes(Hippocampus.__init__, "machinery_clock"), "Hippocampus takes no machinery_clock yet (PR 4)"
+    assert _takes(Hippocampus.__init__, "machinery_clock"), "Hippocampus takes no machinery_clock (PR 4)"
     obs = "the red mug is on the table"
     # 0 machinery seconds and 31 wall seconds apart: the same moment for the agent, so it de-duplicates.
     clock = _StepMachinery()
@@ -940,6 +939,34 @@ def test_g_window_the_dedup_window_counts_machinery_seconds(
     assert hippocampus.store_observation(obs)
     clock.t += 31.0
     assert hippocampus.store_observation(obs), "the window did not count machinery seconds"
+
+
+def test_g_window_the_classmethod_constructors_pass_the_machinery_clock(wall: _AdvancingWall) -> None:
+    """``from_config`` and ``empty`` build through ``cls(...)``: each carries the clock, so OD-A10 can pass it either way."""
+    from maxim.memory.hippocampus import Hippocampus, HippocampusConfig
+
+    config = HippocampusConfig(persistence_path=None, enable_sleep_consolidation=False, auto_save_after_sleep=False)
+    for build in (Hippocampus.from_config, Hippocampus.empty):
+        clock = _StepMachinery()
+        hippocampus = build(config, machinery_clock=clock)
+        assert hippocampus.store_observation("the red mug is on the table")
+        wall.jump(31.0)
+        assert hippocampus.store_observation("the red mug is on the table") == "", f"{build.__name__} read the wall"
+
+
+def test_g_window_a_clock_that_goes_backwards_suppresses_nothing() -> None:
+    """A world that resets its clock: the stamps left in the future neither de-duplicate nor survive the prune."""
+    clock = _StepMachinery(start=1000.0)
+    hippocampus = _window_hippocampus(clock)
+    assert hippocampus.store_observation("the red mug is on the table")
+    assert hippocampus.store_observation("the blue cup is on the floor")
+    clock.t = 0.0
+    assert hippocampus.store_observation("the red mug is on the table"), "a future stamp de-duplicated after a reset"
+    assert hippocampus._recent_observations and all(t <= clock.t for t in hippocampus._recent_observations.values())
+    clock.t = 5.0
+    assert hippocampus.store_observation("the red mug is on the table") == "", (
+        "the window stopped working after a reset"
+    )
 
 
 def _expected_window(script: list[tuple[float, str]], window_s: float = 30.0) -> list[bool]:
@@ -980,11 +1007,10 @@ def test_g_pace_setup_the_script_de_duplicates() -> None:
     assert False in _SCRIPT_STORED and True in _SCRIPT_STORED
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="G-pace (OD-WC2, A-pre scope): the window, PR 4")
 def test_g_pace_the_window_is_the_same_at_any_wall_pace(wall: _AdvancingWall) -> None:
     from maxim.memory.hippocampus import Hippocampus
 
-    assert _takes(Hippocampus.__init__, "machinery_clock"), "Hippocampus takes no machinery_clock yet (PR 4)"
+    assert _takes(Hippocampus.__init__, "machinery_clock"), "Hippocampus takes no machinery_clock (PR 4)"
     jitter = [0.013, 0.37, 0.002, 0.91, 0.05, 0.6, 0.2, 0.033, 0.48, 0.07, 0.29, 0.011]
     at_1x = _window_digest(lambda i, dt: wall.jump(dt + jitter[i]))
     at_20x = _window_digest(lambda i, dt: wall.jump(dt / 20.0 + jitter[i]))
@@ -1049,13 +1075,12 @@ def _long_run(monkeypatch: Any, schedule: list[float]) -> list[bool]:
     return stored
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="G-long (BD-14.2), A-pre half: the window, PR 4")
 def test_g_long_huge_wall_jumps_change_nothing_in_a_pre_s_families(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only ``time.time`` jumps: ``monotonic`` jumps would trip ``Deadline`` and ``wait_session_ended``. The full-loop
     half lands red in A-post's first PR, with the loop surface it needs (§Gates, amended 2026-11-25)."""
     from maxim.memory.hippocampus import Hippocampus
 
-    assert _takes(Hippocampus.__init__, "machinery_clock"), "Hippocampus takes no machinery_clock yet (PR 4)"
+    assert _takes(Hippocampus.__init__, "machinery_clock"), "Hippocampus takes no machinery_clock (PR 4)"
     expected = _expected_window(_LONG_SCRIPT)
     first = _long_run(monkeypatch, [10_000_000.25, 3_000_000.5, 77_777_777.75])
     second = _long_run(monkeypatch, [123_456.125, 9_999_999.0, 55_555_555.5, 1_000.75])

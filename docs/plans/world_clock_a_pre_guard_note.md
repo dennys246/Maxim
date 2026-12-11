@@ -16,8 +16,8 @@
 >     beside an allowlisted read); a read removed fails too, so the "stale entry" rule covers a partly stale one.
 >     What is left of "swaps at an equal count": inside one function, an allowlisted read replaced by a leak at the
 >     same count. *Stated blind spot.*
->   - **A `pending:` read names a stage this plan has** (`lint_wall_clock_reads.py::PENDING_STAGES`: PR 2 to PR 5,
->     A-post, OD-A7), so "a pending entry names the PR that removes it" is checked, not attended to.
+>   - **A `pending:` read names a stage this plan has** (`lint_wall_clock_reads.py::PENDING_STAGES`: as built at
+>     PR 1b, PR 2 to PR 5, A-post, OD-A7; each A-pre stage leaves it in the PR that empties it), so "a pending entry names the PR that removes it" is checked, not attended to.
 >   - **`TemporalSignature.now` is counted by name** (in `_clock_refs.CALENDAR`), as are `time.clock_gettime(_ns)`
 >     and `time.asctime`. The "transitive reads" row keeps every other helper.
 >   - **The census places a counted in-scope site by the JSON**, the one source of truth; its rules keep ids,

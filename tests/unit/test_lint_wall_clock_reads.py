@@ -198,14 +198,21 @@ def test_a_malformed_entry_fails(tmp_path: Path, entry: dict, expect: str) -> No
 
 
 def test_a_pending_entry_names_where_it_goes(tmp_path: Path) -> None:
-    entry = _entry(f"{IN_SCOPE}::f", category="pending:PR 4 (OD-A5)")
+    entry = _entry(f"{IN_SCOPE}::f", category="pending:PR 5, 1.3.6 (D-WC3)")
     assert _violations(tmp_path, {IN_SCOPE: "import time\n\ndef f():\n    return time.time()\n"}, [entry]) == []
 
 
-@pytest.mark.parametrize("stage", ["PR 2", "PR 3", "PR 4", "PR 5, 1.3.6", "A-post, hot file", "OD-A7, after the cut"])
+@pytest.mark.parametrize("stage", ["PR 5, 1.3.6", "A-post, hot file", "OD-A7, after the cut"])
 def test_every_plan_stage_is_a_pending_category(tmp_path: Path, stage: str) -> None:
     entry = _entry(f"{IN_SCOPE}::f", category=f"pending:{stage}")
     assert _violations(tmp_path, {IN_SCOPE: "import time\n\ndef f():\n    return time.time()\n"}, [entry]) == []
+
+
+@pytest.mark.parametrize("stage", ["PR 2", "PR 3", "PR 4"])
+def test_a_shipped_stage_is_no_longer_a_pending_category(tmp_path: Path, stage: str) -> None:
+    """A PR that has shipped can take no new pending read: nothing would ever move it."""
+    entry = _entry(f"{IN_SCOPE}::f", category=f"pending:{stage}")
+    assert _violations(tmp_path, {IN_SCOPE: "import time\n\ndef f():\n    return time.time()\n"}, [entry]) != []
 
 
 def test_a_function_whose_reads_serve_two_categories_says_so(tmp_path: Path) -> None:
