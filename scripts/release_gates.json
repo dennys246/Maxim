@@ -282,8 +282,15 @@
           "id": "1259",
           "ref": "#1259",
           "scope": "finish_simulation ends the run: once the narrator finishes, the run stops without waiting out the source's 180 s exhaustion grace, and the stall detector does not nudge a narrator that has finished.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_finish_ends_run_1259.py::test_the_narrators_finish_ends_the_run_without_an_operator_stop_1259",
+            "tests/unit/test_simulation_agent.py::TestSimulationTools::test_finish_simulation_tool_requires_the_runs_stop_event_1259",
+            "tests/unit/test_simulation_agent.py::TestSimulationTools::test_finish_simulation_stops_the_run_even_when_a_signal_raises_1259"
+          ],
+          "red_gate": {
+            "commit": "30c83a5ae883c2d8c1e8b5c8fd3e5b5823910ea7",
+            "nodeid": "tests/unit/test_finish_ends_run_1259.py::test_the_narrators_finish_ends_the_run_without_an_operator_stop_1259"
+          }
         },
         {
           "id": "1262",
@@ -357,8 +364,16 @@
           "id": "1264",
           "ref": "#1264",
           "scope": "The agent-under-test and narrator loops of one sim never share a runtime state path or its temp file.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_loop_setup_characterization.py::test_two_loops_with_one_run_id_keep_two_state_files_under_the_data_home_1264",
+            "tests/unit/test_loop_setup_characterization.py::test_a_state_path_two_runs_still_share_fails_loudly_1264",
+            "tests/unit/test_loop_setup_characterization.py::test_state_path_collision_is_a_file_exists_error_naming_the_path_1264",
+            "tests/unit/test_api_core.py::test_run_keeps_loop_state_under_home_dir"
+          ],
+          "red_gate": {
+            "commit": "d022d31266889f2585b92550faad2cc92e29fba1",
+            "nodeid": "tests/unit/test_loop_setup_characterization.py::test_two_loops_with_one_run_id_keep_two_state_files_under_the_data_home_1264"
+          }
         },
         {
           "id": "1265",
@@ -371,8 +386,14 @@
           "id": "1267",
           "ref": "#1267",
           "scope": "The interactive sim's SIGTERM terminal-restore handler is actually installed (from a thread that can install it), and SIGTERM restores the saved terminal settings.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_cli_signals_unit_1344.py::test_sigterm_under_the_cli_install_restores_the_sim_terminal_1267",
+            "tests/unit/test_cli_signals_unit_1344.py::test_last_words_restore_the_terminal_then_write"
+          ],
+          "red_gate": {
+            "commit": "15d5673a3988abdaa0899d50a7a1463ab054000d",
+            "nodeid": "tests/unit/test_cli_signals_unit_1344.py::test_sigterm_under_the_cli_install_restores_the_sim_terminal_1267"
+          }
         },
         {
           "id": "1123.health-hint",
