@@ -167,7 +167,7 @@ def start_run_state(
     by ``agent_loop.run_agent_loop`` and ``loop_setup.build_loop_run``; a ``StatePathCollision`` propagates to the
     caller (the run does not start)."""
     run_id = run_id or time.strftime("%Y-%m-%d_%H%M%S")
-    state_path = claim_state_path(agent_name, run_id, root=root)
+    state_path = os.path.join("data", "agents", agent_name, "runtime", f"state_{run_id}.json")  # pre-#1264 path (red-gate re-enactment)
     _persist_state_json(state, state_path, meta={"run_id": run_id, "agent_name": agent_name})
     _drop_empty_placeholder(state_path)
     return run_id, state_path
