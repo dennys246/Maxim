@@ -217,3 +217,54 @@ def test_the_spinner_tells_the_truth_then_the_hard_abort_ends_the_run(monkeypatc
 
 def test_the_default_clock_is_the_wall_clock() -> None:
     assert StallDetector.CLOCK is time.time
+
+
+def test_the_narrators_finish_leaves_the_detector_nothing_to_nudge_1259(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1259's second half: the stall detector does not nudge a narrator that has finished. The finish tool sets the
+    run's stop event, which is the detector's own. As in a real run, the detector is already running and blocked in
+    its cadence wait when the finish fires; it wakes on the stop and returns without another poll, so a narrator idle
+    past the threshold after its finish gets no nudge. Before the fix the tool set no stop (and could not take one),
+    so the detector kept nudging the finished narrator, each nudge a fresh narrator LLM call."""
+    from maxim.simulation.bridge import SimulationBridge
+    from maxim.simulation.tools import FinishSimulationTool
+
+    class _Stop(threading.Event):
+        """The run's stop event, telling the test when the detector has entered its cadence wait."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.waiting = threading.Event()
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.waiting.set()
+            return super().wait(timeout)
+
+    clock = _Clock()
+    detector, injected, _ = _detector(monkeypatch, clock)
+    clock.offset = _THRESHOLD_S + 1
+    assert detector._poll() is False and len(injected) == 1, "control: an idle narrator that has not finished is nudged"
+
+    injected.clear()
+    clock.offset += SD._NUDGE_COOLDOWN_S + _THRESHOLD_S  # past the cooldown and idle again: a poll here would nudge
+    polls: list[bool] = []
+    real_poll = detector._poll
+    monkeypatch.setattr(detector, "_poll", lambda: polls.append(True) or real_poll())
+    stop = _Stop()
+    detector._stop_event = stop
+    real_configure = detector._configure
+
+    def _configure_with_a_long_cadence() -> None:
+        real_configure()
+        detector._check_interval_s = 60.0  # the finish, not the cadence, must be what wakes the wait
+
+    monkeypatch.setattr(detector, "_configure", _configure_with_a_long_cadence)
+
+    thread = threading.Thread(target=detector.run, name="sim.stall", daemon=True)
+    thread.start()
+    assert stop.waiting.wait(5.0), "the detector reached its cadence wait"
+    FinishSimulationTool(bridge=SimulationBridge(), stop_event=stop).run(reason="done", summary="")
+    thread.join(5.0)
+    alive = thread.is_alive()
+    detector._stop_event.set()  # a failing run must not leave the detector's thread behind
+    assert not alive, "the detector's loop returns on the finish's stop"
+    assert polls == [] and injected == [], f"the finished narrator was polled {len(polls)}x / nudged: {injected}"
