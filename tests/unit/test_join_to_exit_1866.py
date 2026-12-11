@@ -1175,6 +1175,7 @@ def test_b0b_a_stop_during_the_provenance_cannot_split_the_reports_reason_from_i
     """B0b delta review (all three lenses): an interrupted tail resolves ``cancel`` and computes its provenance; a stop
     arriving inside that computation once made the report's own re-resolution ``yielded``, so report.json and the
     provenance judged on it disagreed. The stopped tail now hands the report the reason it judged."""
+
     def _provenance_then_stop(*a: Any, **k: Any) -> dict[str, int]:
         run.events.append(("provenance", k))
         if current_stop() is None:
@@ -1245,6 +1246,16 @@ def test_b0b_every_tail_resolves_its_finish_reason_through_one_helper() -> None:
         for c in ast.walk(f)
         if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "save_run_report"
     ]
+    # ...and every _sim_provenance call is handed that same bound reason, never a literal or another expression.
+    provenance_calls = [
+        c
+        for f in fns
+        for c in ast.walk(f)
+        if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "_sim_provenance"
+    ]
+    assert provenance_calls, "_sim_provenance has no callers in sim_teardown"
+    for c in provenance_calls:
+        assert len(c.args) >= 2 and ast.unparse(c.args[1]) == "finish_reason", ast.unparse(c)
     assert saves, "save_run_report has no callers in sim_teardown"
     for c in saves:
         kw = {k.arg: ast.unparse(k.value) for k in c.keywords}
