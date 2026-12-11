@@ -394,7 +394,7 @@ def installed() -> Iterator[None]:
         return
     from maxim.simulation import tty_stdin
 
-    _restore_terminal = tty_stdin._restore_terminal
+    _restore_terminal = None  # red-gate re-enactment (#1267): no terminal restore reaches a SIGTERM exit
     _supervisor_kill_s = _validated_kill_s(os.environ.get("MAXIM_SUPERVISOR_KILL_S"))
     _kill_at = None  # before the thread starts: it must not find an earlier install's kill time due
     _reset_run_state()

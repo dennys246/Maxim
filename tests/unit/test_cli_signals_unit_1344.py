@@ -377,6 +377,23 @@ def test_last_words_restore_the_terminal_then_write(monkeypatch: pytest.MonkeyPa
     assert order == ["restore", "write 2"]
 
 
+@pytest.mark.xfail(strict=True, reason="#1267 red-gate re-enactment: the SIGTERM exit restores no terminal")
+def test_sigterm_under_the_cli_install_restores_the_sim_terminal_1267(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1267: the SIGTERM terminal restore was dead (installed from the ``sim.stdin`` thread, the ``ValueError``
+    swallowed). The CLI's one installer runs on the main thread, puts its handler on SIGTERM, and binds the sim's
+    terminal restore, which the forced exit's last words run before they write."""
+    from maxim.simulation import tty_stdin
+
+    restored: list[bool] = []
+    monkeypatch.setattr(tty_stdin, "_restore_terminal", lambda: restored.append(True))
+    monkeypatch.setattr(cli_signals, "_restore_terminal", None)  # a fresh process: nothing bound before the install
+    assert threading.current_thread() is threading.main_thread()
+    with cli_signals.installed():
+        assert signal.getsignal(signal.SIGTERM) is cli_signals._handler
+        cli_signals._last_words("stopped by SIGTERM")
+    assert restored == [True]
+
+
 def _sleeper() -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
 
