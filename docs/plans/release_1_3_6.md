@@ -49,7 +49,8 @@ owner exception before the bump PR, on purpose and not on the day.
    2026-12-13 (line 1).
 3. **`release-1.3.6-T1-2` is on `main` before the bump PR**, in `docs/experiments/evidence_exceptions.json`, in the
    `release-1.3.5-T1-2` form. At the bump commit someone re-checks by hand with `scripts/_ledger.py` that T1-2 is the
-   only STALE or BROKEN row (M25 is still unbuilt). The clause's `reason` says it is the last per-patch clause.
+   only STALE or BROKEN row (M25 is still unbuilt). The clause's `reason` points at the standing patch rule (§Later decisions (2026-12-10)), not at a last per-patch
+   clause.
 4. **T1-2's evidence path is written down** (line 5): which run resolves T1-2 before 1.4.0, under the weak-evidence
    rule, and what the release after 1.3.6 does if B4 has not run by then. This is a plan, not a run; a run on the rig
    needs the owner first.
@@ -177,7 +178,7 @@ signed merge and prepr PASS before its push. PR 5 waits for #1200. Does not gate
 
 The grounding-claims correction now; a site PR template line, "engine companion merged: #___" (the merge order slipped
 at 1.3.3 and 1.3.5); and the 1.3.6 refresh at the release. The T1-2 evidence line on the site says what exit item 3
-says: 1.3.6 ships T1-2 STALE under the last per-patch clause.
+says: 1.3.6 ships T1-2 STALE under the standing patch rule (§Later decisions (2026-12-10)).
 
 ### Line 7: the working-directory and file-write boundary (new, Q2)
 
@@ -286,6 +287,28 @@ names it.
 - **security-1729 split (owner, option A):** #1936 fixed the defect the row named, so the row is repaid and #1729 is
   closed. Its PR 2 (voice-origin text unlabelled on five render paths) is a different class and is now #1943, with a
   committed exception `security-1943` to the 1.3.7 cut (Deferred because: design-pass). Line 1 writes its approach note.
+
+### Later decisions (2026-12-10)
+
+These follow a five-lens review of the path to 1.4.0 (read-only, on `main` e2719bc1c). It found that after this cut
+no release could ship until B4 resolves T1-2, and that the decomposition and gate items had no owner.
+
+- **A standing T1-2 rule for patches, in place of per-patch clauses (owner: "the wider rule").** Until 1.4.0, a 1.3.x
+  patch that moves no ledger row and makes no new behavioural claim may ship with T1-2 STALE, provided the README,
+  the site and the release notes all show T1-2 as STALE. 1.4.0 takes no exception (unchanged: B4 resolves T1-2). The
+  rule is committed once to `docs/experiments/evidence_exceptions.json` with the cut prep, and it supersedes D14's
+  "1.3.6 takes the last clause". The strict alternative, security and silent-wrong fixes only, was offered first and
+  declined. Planned cadence: 1.3.7 mid-January, 1.3.8 mid-February, 1.3.9 mid-March, 1.4.0 April; the 1.3.7 plan,
+  written after this cut, sets each one's scope.
+- **A B4 headroom read now (line 5),** before B2 and B3 are built: planning, not evidence. It is never pooled and
+  never moves a row; its only output is the model B4 uses.
+- **Owners:** line 3 takes the 1.4.0 release gate and the decomposition (`start_simulation_mode` to at most 1,000
+  lines, #1150, the D10 record) after #1858 PR B. Line 7 gets a session after this cut. #1632 and #1762 PRs 1–5 are
+  1.4.0 critical path, since B4's rig hold depends on them.
+- **Housekeeping done the same day:** milestones `1.3.6`, `1.3.7` and `1.4.0` exist (exception issues on `1.3.7`,
+  open gate items on `1.4.0`); the shipped `1.3.5` milestone is closed and its other open issues are unscheduled;
+  27 clean, merged worktrees were removed.
+- **Merge order item 5, addendum:** #1919 took M107 at its catch-up (M104 to M106 were taken on `main`).
 
 ## Housekeeping with the release
 
