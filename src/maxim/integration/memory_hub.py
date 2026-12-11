@@ -722,6 +722,12 @@ class MemoryHub:
         ticket, opened = self._ownership.claim_reporting(owner=owner, live=live, deadline_s=deadline_s)
         if not (opened and ticket.fresh):
             logger.debug("Memory session generation %d claimed without a restore", ticket.generation)
+            # Every claim leaves the worker running, not only a fresh open's restore (#1263): a stack end that stopped
+            # it while this session stayed open must not leave the claimer capturing with extraction dead. Idempotent.
+            try:
+                self.start_background_workers()
+            except Exception as e:
+                logger.warning("ConceptExtractor restart failed on a session re-claim: %s", e)
             return ticket
         self._session_ever_started = True
         self._session_start_time = time.time()
@@ -932,16 +938,39 @@ class MemoryHub:
         rollback and superseded hubs therefore need this independent,
         idempotent lifecycle seam.
         """
-        # Only a RUNNING worker is flushed: the session end stops it within its deadline, and a flush on a stopped
-        # worker with items left would only wait out the full 5 s (#1438 PR 1a; shutdown runs again after the end).
-        if self._concept_extractor is not None and self._concept_extractor.is_running():
-            try:
-                if not self._concept_extractor.flush(timeout=5.0):
-                    logger.warning("ConceptExtractor flush timed out during shutdown")
-                self._concept_extractor.shutdown()
-            except Exception as e:
-                logger.warning("ConceptExtractor shutdown failed: %s", e)
+        self.stop_background_workers()
         self._shutdown_grounder_completer()
+
+    def stop_background_workers(self, timeout: float = 5.0, *, defer_to_live_session: bool = False) -> None:
+        """Flush and stop the ConceptExtractor worker, the counterpart of ``start_background_workers`` (#1263).
+
+        Not terminal: the next ``on_session_start`` restarts the worker, and the queue outlives the stop. Only a
+        RUNNING worker is flushed: a flush on a stopped worker with items left would only wait out ``timeout`` (#1438
+        PR 1a; ``shutdown`` runs again after a session end). ``timeout`` bounds each wait (the flush, then the join).
+        Idempotent; a failure is logged, never raised.
+
+        ``defer_to_live_session``: a caller outside the session (``BioStack.on_session_end``) leaves the worker alone
+        while a live loop holds the session or a session end is running, since that generation's own end stops it
+        (stopping it here would leave the loop capturing with extraction dead, and its end's flush waiting on a
+        stopped worker)."""
+        # Not atomic against a concurrent ``restart_worker`` (as the old ``shutdown`` body was not): no caller runs
+        # the two at once; a restart inside this window would have its new worker stopped.
+        extractor = self._concept_extractor
+        if extractor is None:
+            return
+        try:
+            if not extractor.is_running():
+                return
+            if defer_to_live_session and self._ownership.held_by_a_loop_or_ending():
+                logger.info(
+                    "ConceptExtractor left running: a live loop holds the session, and its end stops the worker"
+                )
+                return
+            if not extractor.flush(timeout=timeout):
+                logger.warning("ConceptExtractor flush timed out while stopping its worker")
+            extractor.shutdown(timeout=timeout)
+        except Exception as e:
+            logger.warning("ConceptExtractor shutdown failed: %s", e)
 
     def _shutdown_grounder_completer(self) -> None:
         """Defensive shutdown for grounder/completer (no-op today — they share

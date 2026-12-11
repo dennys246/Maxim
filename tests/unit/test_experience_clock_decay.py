@@ -761,7 +761,7 @@ def test_g5_ten_six_turn_sessions_equal_one_sixty_turn_session(monkeypatch, tmp_
 # ── S0 measurements (pass, not xfail): what the slices are converting FROM ───
 
 
-def test_s0_which_builders_give_a_nac_without_a_hippocampus(tmp_path):
+def test_s0_which_builders_give_a_nac_without_a_hippocampus(tmp_path, owned):
     """Plan §(a) D1: the runtimes that would silently lose NAc decay and body drift if S3a only drove them
     through the Hippocampus clock. Builders that reach ``run_agentic_loop`` in production all go through
     ``build_bio_stack`` (always a Hippocampus). The only NAc-without-Hippocampus is the bare ``create_agent``
@@ -775,7 +775,7 @@ def test_s0_which_builders_give_a_nac_without_a_hippocampus(tmp_path):
     from maxim.runtime.agent_factory import AgentConfig, AgentFactory
     from maxim.runtime.bio_stack import build_bio_stack
 
-    bio = build_bio_stack(agent_id="xclock_bio", persistence_dir=str(tmp_path / "bio"))
+    bio = owned(build_bio_stack(agent_id="xclock_bio", persistence_dir=str(tmp_path / "bio")))
     assert bio.nac is not None and bio.memory_hub.hippocampus is not None
 
     factory = AgentFactory(base_data_dir=tmp_path / "agents")

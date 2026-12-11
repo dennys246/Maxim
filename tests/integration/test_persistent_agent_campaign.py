@@ -48,7 +48,7 @@ def _stub_tool(tool_name: str) -> Tool:
     return _T()
 
 
-def _build_persistent_agent(tmp_path, agent_id: str = "console_agent"):
+def _build_persistent_agent(tmp_path, agent_id: str = "console_agent", *, owned):
     """A REAL persistent agent: full bio-stack + executor, home in tmp_path."""
     from maxim.runtime.agent_factory import AgentConfig, AgentFactory
 
@@ -65,7 +65,7 @@ def _build_persistent_agent(tmp_path, agent_id: str = "console_agent"):
     factory = AgentFactory(base_data_dir=tmp_path)
     registry = ToolRegistry()
     registry.register(_stub_tool("persistent_tool"))
-    return factory.create_full_agent(config, tool_registry=registry, auto_load=True)
+    return owned(factory.create_full_agent(config, tool_registry=registry, auto_load=True))
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -74,8 +74,8 @@ def _build_persistent_agent(tmp_path, agent_id: str = "console_agent"):
 
 
 class TestAdoption:
-    def test_adoption_binds_persistent_systems(self, tmp_path):
-        inst = _build_persistent_agent(tmp_path)
+    def test_adoption_binds_persistent_systems(self, tmp_path, owned):
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         adopted = _adopt_persistent_agent(inst)
         assert isinstance(adopted, _AdoptedAgent)
         assert adopted.instance is inst
@@ -85,11 +85,11 @@ class TestAdoption:
         # The lease snapshot covers the agent's pre-campaign tools.
         assert "persistent_tool" in adopted.lease.baseline
 
-    def test_campaign_episode_lands_in_persistent_home(self, tmp_path):
+    def test_campaign_episode_lands_in_persistent_home(self, tmp_path, owned):
         """The seam's whole point: an episode stored through the ADOPTED
         binding is recallable from the persistent agent's OWN hippocampus,
         persisted under the agent's home — not a session AUT file."""
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         adopted = _adopt_persistent_agent(inst)
 
         # What the orchestrator binds as aut_hippocampus IS the persistent one.
@@ -123,41 +123,41 @@ class TestAdoption:
         with pytest.raises(ValueError, match="missing"):
             _adopt_persistent_agent(bare)
 
-    def test_adoption_rejects_sim_aut_identity(self, tmp_path):
-        inst = _build_persistent_agent(tmp_path, agent_id="sim_aut2")
+    def test_adoption_rejects_sim_aut_identity(self, tmp_path, owned):
+        inst = _build_persistent_agent(tmp_path, agent_id="sim_aut2", owned=owned)
         inst.agent_id = "sim_aut"
         with pytest.raises(ValueError, match="sim_aut"):
             _adopt_persistent_agent(inst)
 
-    def test_adoption_rejects_empty_agent_id(self, tmp_path):
-        inst = _build_persistent_agent(tmp_path)
+    def test_adoption_rejects_empty_agent_id(self, tmp_path, owned):
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         inst.agent_id = ""
         with pytest.raises(ValueError, match="agent_id"):
             _adopt_persistent_agent(inst)
 
-    def test_adoption_requires_full_bio_surface(self, tmp_path):
+    def test_adoption_requires_full_bio_surface(self, tmp_path, owned):
         """pain_bus/hippocampus/nac are REQUIRED — a missing pain_bus would
         make the sandbox silently build a learner-less bus and orphan every
         pain signal (review fold: Exec #6 / bio-fidelity F5)."""
         for attr in ("pain_bus", "hippocampus", "nac"):
-            inst = _build_persistent_agent(tmp_path / attr)
+            inst = _build_persistent_agent(tmp_path / attr, owned=owned)
             setattr(inst, attr, None)
             with pytest.raises(ValueError, match="missing"):
                 _adopt_persistent_agent(inst)
 
-    def test_adoption_rejects_hub_agent_id_mismatch(self, tmp_path):
+    def test_adoption_rejects_hub_agent_id_mismatch(self, tmp_path, owned):
         """Producer/consumer key alignment: the loop keys attribution off
         memory_hub.agent_id — a divergent instance.agent_id would silently
         split learning across two keys."""
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         inst.agent_id = "someone_else"
         with pytest.raises(ValueError, match="disagrees"):
             _adopt_persistent_agent(inst)
 
-    def test_entity_ref_incompatible_with_injection(self, tmp_path):
+    def test_entity_ref_incompatible_with_injection(self, tmp_path, owned):
         """entity_ref grafts a sim-owned embodiment; a persistent agent owns
         its own (declared at handle construction). Fails loud + early."""
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         with pytest.raises(ValueError, match="entity_ref"):
             start_simulation_mode(
                 goal="incompat check",
@@ -183,10 +183,10 @@ class TestImaginedFictionProvenance:
     mechanism that follow-up will wire, not the current wiring.
     """
 
-    def test_imagined_link_decays_real_link_persists(self, tmp_path):
+    def test_imagined_link_decays_real_link_persists(self, tmp_path, owned):
         from maxim.decisions.causal_link import CausalLink, TemporalDelta, Valence
 
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         nac = inst.nac
         assert nac is not None
 
@@ -482,12 +482,12 @@ class TestRepeatedSessions:
         assert done.wait(timeout=30.0), "hippocampus.sleep() deadlocked (auto-save under write lock)"
         assert path.exists(), "auto-save after sleep must still write the persistence file"
 
-    def test_concept_extractor_revives_on_next_session(self, tmp_path):
+    def test_concept_extractor_revives_on_next_session(self, tmp_path, owned):
         """Full consolidation shuts the ConceptExtractor worker down; a
         persistent agent's NEXT session (campaign #2, Talk mode) must revive
         it — otherwise episodes capture while ATL concept extraction is
         silently dead."""
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         hub = inst.memory_hub
         ce = hub._concept_extractor
         assert ce is not None, "persistent hub must have a concept extractor wired"
@@ -502,7 +502,7 @@ class TestRepeatedSessions:
         assert ce._worker.is_alive(), "second session must revive concept extraction"
         hub.on_session_end(ticket)
 
-    def test_dn_pain_bridge_unsubscribe_leaves_persistent_learners(self, tmp_path):
+    def test_dn_pain_bridge_unsubscribe_leaves_persistent_learners(self, tmp_path, owned):
         """A sim-scoped DefaultNetwork subscribes its PainCircuitBridge to
         the persistent bus; teardown must unsubscribe it or every campaign
         accumulates a dead subscriber (latent duplicate NAc pain learner).
@@ -510,7 +510,7 @@ class TestRepeatedSessions:
         from maxim.default_network import DefaultNetworkConfig
         from maxim.runtime.bootstrap import build_default_network
 
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         bus = inst.pain_bus
         before = len(bus._pain_signal_subs)
 
@@ -539,14 +539,14 @@ class TestRepeatedSessions:
 
 
 class TestSessionEndRace:
-    def test_concurrent_session_end_consolidates_exactly_once(self, tmp_path):
+    def test_concurrent_session_end_consolidates_exactly_once(self, tmp_path, owned):
         """The unlocked check-then-act on _session_active let a shutdown-hook
         stop() and the campaign loop's own session-end BOTH run full
         consolidation concurrently. The atomic test-and-clear admits exactly
         one; the loser gets the honest no-op {}."""
         import threading
 
-        inst = _build_persistent_agent(tmp_path)
+        inst = _build_persistent_agent(tmp_path, owned=owned)
         hub = inst.memory_hub
         # #1438 PR 0: both closers hold the CURRENT ticket (the instance's); the ledger still admits exactly one.
         ticket = hub.on_session_start(owner=inst)
@@ -567,7 +567,7 @@ class TestSessionEndRace:
         non_empty = [r for r in results if r]
         assert len(non_empty) == 1, f"exactly one caller must consolidate, got {len(non_empty)}"
 
-    def test_handle_stop_waits_for_campaign_then_proceeds_loudly(self, tmp_path, caplog):
+    def test_handle_stop_waits_for_campaign_then_proceeds_loudly(self, tmp_path, caplog, owned):
         """stop() waits (bounded) on the campaign lock; on expiry it proceeds
         with a WARNING rather than hanging forever on a wedged campaign."""
         import logging
@@ -576,6 +576,7 @@ class TestSessionEndRace:
 
         handle = MaximHandle(agent_id="console_agent", home=tmp_path / "home")
         hub = _SpyHub()
+        owned(handle.instance)  # #1263: own the real hub before the spy replaces it
         handle.instance.memory_hub = hub
         handle.instance.start_session()  # #1438 PR 0: stop ends the session the instance opened on THIS hub
 
@@ -617,11 +618,12 @@ class TestMaximHandle:
         with pytest.raises(ValueError, match="sim_aut"):
             MaximHandle(agent_id="sim_aut", home=tmp_path)
 
-    def test_stop_routes_full_consolidation_and_is_idempotent(self, tmp_path):
+    def test_stop_routes_full_consolidation_and_is_idempotent(self, tmp_path, owned):
         from maxim.console.handle import MaximHandle
 
         handle = MaximHandle(agent_id="console_agent", home=tmp_path / "home")
         hub = _SpyHub()
+        owned(handle.instance)  # #1263: own the real hub before the spy replaces it
         handle.instance.memory_hub = hub
         handle.instance.start_session()  # #1438 PR 0: stop ends the session the instance opened on THIS hub
         handle.stop()

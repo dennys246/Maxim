@@ -659,6 +659,7 @@ def close_and_stage(aut: Any, pump: Any, stage_dir: Path | None) -> None:
     one layer up); the hub is re-opened (idempotent, no reload from disk) so THIS close is the one
     that persists, and an already-closed hub — which returns {} and saves nothing — is a Refusal,
     never a stale file copied as if fresh."""
+    bio_ended = False
     try:
         try:
             pump.stop()
@@ -668,6 +669,7 @@ def close_and_stage(aut: Any, pump: Any, stage_dir: Path | None) -> None:
         stats = aut.bio.memory_hub.on_session_end(aut.bio.memory_hub.on_session_start(owner=aut))
         if not stats:
             raise Refusal("hub session was not active at the staging close — nothing persisted (S1)")
+        bio_ended = True
         aut.bio.on_session_end()
         home = Path(aut.persistence_dir)
         if stage_dir is not None:
@@ -677,6 +679,11 @@ def close_and_stage(aut: Any, pump: Any, stage_dir: Path | None) -> None:
                     raise Refusal(f"full close did not persist {src} in {home}")
                 shutil.copyfile(home / src, stage_dir / dst)
     finally:
+        if not bio_ended:  # a Refusal before the bio end still stops the stack's workers (#1263)
+            try:
+                aut.bio.on_session_end()
+            except Exception as exc:
+                print(f"WARNING: bio session end raised: {exc!r}")
         try:
             aut.client.close()
         except (OSError, ConnectionError) as exc:

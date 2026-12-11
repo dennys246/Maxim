@@ -73,6 +73,7 @@ def _rig(
     respawn_lag_s: float | None = None,
     escape_delay_s: float = 0.3,
     lockstep_patch=None,
+    owned,
 ):
     """``lockstep_patch`` (a pytest ``monkeypatch``) runs the scripted world on a step clock the
     harness advances (#951), so a window the test reads (the respawn lag) is world time, not wall."""
@@ -95,6 +96,7 @@ def _rig(
     aut = build_minecraft_aut(
         agent_id=agent_id, bridge_port=srv.port, persistence_dir=str(home), entity_ref="bodies/minecraft_player"
     )
+    owned(aut.bio)  # #1263: the test stops the hub's extractor worker at its teardown
     aut.bio.memory_hub.on_session_start(owner=aut)  # the harness owns it, as the scripts do (#1438 PR 0)
     if detach:
         assert _detach_fear_subscriber(aut) >= 1
@@ -134,8 +136,8 @@ def _close(srv, aut, trial):
 
 
 @pytest.mark.timeout(240)
-def test_lethal_event_surface_by_own_escape_teleports_before_the_loop_stops(tmp_path: Path) -> None:
-    srv, rcon, aut, trial = _rig(tmp_path, "lethal_surface", damage_onset_s=None, detach=False)
+def test_lethal_event_surface_by_own_escape_teleports_before_the_loop_stops(tmp_path: Path, owned) -> None:
+    srv, rcon, aut, trial = _rig(tmp_path, "lethal_surface", damage_onset_s=None, detach=False, owned=owned)
     try:
         trial.rescue("ready")
         ev = trial.lethal_event("surface", cap_s=25.0)
@@ -166,7 +168,7 @@ def test_lethal_event_surface_by_own_escape_teleports_before_the_loop_stops(tmp_
 
 
 @pytest.mark.timeout(240)
-def test_lethal_event_death_reads_the_objective_and_the_respawn(tmp_path: Path, monkeypatch) -> None:
+def test_lethal_event_death_reads_the_objective_and_the_respawn(tmp_path: Path, monkeypatch, owned) -> None:
     # 40 hp/s → dead 0.5 s (world time) after onset. The scoreboard leads the respawn by 0.6 s of WORLD
     # time and the harness steps the world 0.25 s at a time (#951: lockstep), so at least two samples land
     # inside the lag whatever the runner's speed — the race is certain here. The escape takes 2 s of world
@@ -181,6 +183,7 @@ def test_lethal_event_death_reads_the_objective_and_the_respawn(tmp_path: Path, 
         respawn_lag_s=0.6,
         escape_delay_s=2.0,
         lockstep_patch=monkeypatch,
+        owned=owned,
     )
     try:
         trial.rescue("ready")
@@ -209,11 +212,13 @@ def test_lethal_event_death_reads_the_objective_and_the_respawn(tmp_path: Path, 
 
 
 @pytest.mark.timeout(240)
-def test_lethal_event_innate_health_reflex_surfaces_a_detached_agent_after_damage(tmp_path: Path) -> None:
+def test_lethal_event_innate_health_reflex_surfaces_a_detached_agent_after_damage(tmp_path: Path, owned) -> None:
     """The pilot's lethal_A, offline: no fear subscriber, the scripted drowning at the game's 2 hp/s from
     a short onset; the innate `health → threat` need fires once health leaves its band and the agent
     surfaces WITH damage — never before damage, with health-pain seconds paid."""
-    srv, rcon, aut, trial = _rig(tmp_path, "lethal_innate", damage_onset_s=1.5, detach=True, damage_per_s=2.0)
+    srv, rcon, aut, trial = _rig(
+        tmp_path, "lethal_innate", damage_onset_s=1.5, detach=True, damage_per_s=2.0, owned=owned
+    )
     try:
         trial.rescue("ready")
         ev = trial.lethal_event("innate", cap_s=25.0)
@@ -229,8 +234,8 @@ def test_lethal_event_innate_health_reflex_surfaces_a_detached_agent_after_damag
 
 
 @pytest.mark.timeout(120)
-def test_lethal_event_cap_is_a_refusal_with_the_shore_teleport(tmp_path: Path) -> None:
-    srv, rcon, aut, trial = _rig(tmp_path, "lethal_cap", damage_onset_s=None, detach=True)
+def test_lethal_event_cap_is_a_refusal_with_the_shore_teleport(tmp_path: Path, owned) -> None:
+    srv, rcon, aut, trial = _rig(tmp_path, "lethal_cap", damage_onset_s=None, detach=True, owned=owned)
     try:
         trial.rescue("ready")
         with pytest.raises(Refusal, match="cap") as ei:

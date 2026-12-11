@@ -20,9 +20,9 @@ import pytest
 from maxim.runtime.bio_stack import build_bio_stack
 
 
-@pytest.fixture(scope="module")
-def stack():
-    return build_bio_stack(agent_id="persistence_probe", persistence_dir=tempfile.mkdtemp())
+@pytest.fixture
+def stack(owned):
+    return owned(build_bio_stack(agent_id="persistence_probe", persistence_dir=tempfile.mkdtemp()))
 
 
 @pytest.mark.parametrize("system,attr", [("hippocampus", "config"), ("nac", "config")])
@@ -42,13 +42,13 @@ def test_nac_path_lands_in_the_agent_home(stack):
     assert nac_path.name == "nac.json"
 
 
-def test_nac_actually_round_trips_to_disk():
+def test_nac_actually_round_trips_to_disk(owned):
     # A path alone proves nothing — the whole bug was a path-shaped hole. Drive
     # the real save path and assert the file appears.
     from maxim.decisions.nac import Valence
 
     d = Path(tempfile.mkdtemp())
-    bs = build_bio_stack(agent_id="roundtrip_probe", persistence_dir=str(d))
+    bs = owned(build_bio_stack(agent_id="roundtrip_probe", persistence_dir=str(d)))
     # #1438 PR 0: _session_active is read-only; claim the ledger directly (no restore), as the old flag did.
     ticket = bs.memory_hub._ownership.claim(owner=object())
     bs.nac.observe(

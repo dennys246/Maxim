@@ -140,8 +140,9 @@ def main() -> int:
         encode_fn([text])
     snapshot(stages, f"after exercise (+{args.exercise} encodes)")
 
-    # keep `stack` alive to the end so its structures count.
-    assert stack is not None
+    # `stack` stayed alive through the last snapshot so its structures count; its end now stops the
+    # ConceptExtractor worker build_bio_stack started (#1263), after the measurement.
+    stack.on_session_end()
 
     # ---- report -----------------------------------------------------------
     substrate_delta = stages[-1][1] - baseline

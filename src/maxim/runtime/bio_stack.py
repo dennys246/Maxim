@@ -105,7 +105,12 @@ class BioStack:
         """Centralized session-end cleanup.
 
         Calls ``save_cerebellum()`` + ``distributor.cleanup_session()`` + the DefaultNetwork's terminal ``close()``
-        (#1866 Q5 (a)), so a stack-built DN never leaves its pain bridge subscribed to ``pain_bus``. The stack builds
+        (#1866 Q5 (a)), so a stack-built DN never leaves its pain bridge subscribed to ``pain_bus``, then stops the
+        hub's ConceptExtractor worker that ``build_bio_stack`` started (#1263, owner decision 2026-12-11). That stop is
+        not terminal: the hub's next ``on_session_start`` restarts the worker, a fresh open or a re-claim of a session
+        still open alike.
+        It defers to a live loop that still holds the session, or a session end in progress: that generation's own
+        end stops the worker. The stack builds
         its DN ``closed_by="owner"``, so a loop that ran it only stopped it and this is its close. End-of-stack, not per
         episode: the DN cannot start again after it. HONESTY NOTE: no production caller builds a stack with
         ``with_default_network=True`` today, so this close has only test callers; it is the owner's close the moment
@@ -123,11 +128,15 @@ class BioStack:
                     except Exception as e:
                         logger.debug("distributor.cleanup_session failed: %s", e)
             finally:  # nor the DN's close (#1866)
-                if self.default_network is not None:
-                    try:
-                        self.default_network.close()
-                    except Exception as e:
-                        logger.warning("DefaultNetwork.close() failed at BioStack.on_session_end: %s", e)
+                try:
+                    if self.default_network is not None:
+                        try:
+                            self.default_network.close()
+                        except Exception as e:
+                            logger.warning("DefaultNetwork.close() failed at BioStack.on_session_end: %s", e)
+                finally:  # nor the stop of the ConceptExtractor worker build_bio_stack started (#1263)
+                    if self.memory_hub is not None:
+                        self.memory_hub.stop_background_workers(defer_to_live_session=True)
 
 
 def _build_stack_default_network(

@@ -39,11 +39,6 @@
       "lines": 656
     },
     {
-      "file": "src/maxim/embodied_runtime/agentic_runtime.py",
-      "qualname": "AgenticRuntimeMixin._stop_agentic_runtime",
-      "lines": 202
-    },
-    {
       "file": "src/maxim/embodied_runtime/media_loop.py",
       "qualname": "MediaLoopMixin.live",
       "lines": 296

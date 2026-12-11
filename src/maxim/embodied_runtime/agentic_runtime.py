@@ -1466,13 +1466,9 @@ class AgenticRuntimeMixin:
         # (session end + consolidation handled by agent_loop.py on_session_end)
         hub = getattr(self, "_memory_hub", None)
         if hub is not None:
-            # Shut down concept extractor worker thread if running
-            extractor = getattr(hub, "_concept_extractor", None)
-            if extractor is not None:
-                try:
-                    extractor.shutdown()
-                except Exception:
-                    pass
+            # The ConceptExtractor worker, if the loop's session end left it running: flushed, then stopped, unless a
+            # loop that outlived its join still holds the session, whose end stops it (#1263; never raised here).
+            hub.stop_background_workers(defer_to_live_session=True)
         self._memory_hub = None
 
         # Persist learned tool index

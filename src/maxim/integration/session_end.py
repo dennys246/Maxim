@@ -113,14 +113,10 @@ def _flush_writers(hub: MemoryHub, deadline: Deadline) -> None:
             )
     except Exception as e:
         logger.warning("session end: stopping the capture workers failed: %s", e)
-    extractor = hub._concept_extractor
-    if extractor is not None:
-        try:
-            if not extractor.flush(timeout=deadline.share(FLUSH_SHARE).cap(FLUSH_CAP_S)):
-                logger.warning("session end: ConceptExtractor flush timed out; pending extractions reach ATL later")
-            extractor.shutdown(timeout=deadline.share(FLUSH_SHARE).cap(FLUSH_CAP_S))
-        except Exception as e:
-            logger.warning("session end: ConceptExtractor flush failed: %s", e)
+    # The one stop of the ConceptExtractor worker (#1263): flushed only while running (a stopped worker's flush would
+    # wait out the whole share), then stopped; a timeout or a failure is logged by the hub, and pending extractions
+    # reach the ATL at the next session's restart.
+    hub.stop_background_workers(timeout=deadline.share(FLUSH_SHARE).cap(FLUSH_CAP_S))
     try:
         drain = getattr(getattr(hub.ec, "_neural_embedder", None), "drain", None)
         if callable(drain) and drain(deadline.share(FLUSH_SHARE).cap(FLUSH_CAP_S)) is False:

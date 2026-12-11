@@ -10,6 +10,10 @@ A probe measured 150 such threads still alive at the end of a fast run of the te
 small plugin that records any extractor thread a test leaves alive after its own teardown, and asserts there are none.
 It SAMPLES the class (one test per file); the general guard is ``1263.thread-guard`` (a conftest check on every test),
 which subsumes this gate when it lands. A renamed test fails it loudly (the ran-count check), never silently.
+
+The shipped side: ``BioStack.on_session_end()`` stops the worker ``build_bio_stack`` started (owner decision
+2026-12-11). Survival-world harness teardowns that end a still-open, non-loop session through the stack's end alone
+(after the water trial's reopen, for one) used to leave one worker running per row in a multi-row process.
 """
 
 from __future__ import annotations
@@ -153,11 +157,6 @@ def test_the_probe_reports_a_sampled_test_that_fails_as_not_passed(tmp_path: Pat
     assert leaked == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#1263: tests that build a stack, hub or agent leave its ConceptExtractor worker running",
-)
 def test_no_test_leaves_a_concept_extractor_worker_running(tmp_path: Path) -> None:
     ran, leaked = _run_probe(tmp_path, LEAKING_TESTS)
     assert len(ran) == len(LEAKING_TESTS), f"expected {len(LEAKING_TESTS)} tests, ran {len(ran)}: a test id drifted"
@@ -165,3 +164,66 @@ def test_no_test_leaves_a_concept_extractor_worker_running(tmp_path: Path) -> No
     # A sampled test that fails or skips before building anything would leak nothing and hide its file's leaks.
     assert not not_passed, f"sampled test(s) did not pass, so their leak check proves nothing: {not_passed}"
     assert leaked == [], f"{len(leaked)} test(s) left a concept-extractor-worker running:\n" + "\n".join(leaked)
+
+
+def test_the_stack_end_stops_the_worker_its_builder_started_and_the_next_session_revives_it(
+    tmp_path: Path, owned
+) -> None:
+    """The shipped seam (owner decision 2026-12-11): ``BioStack.on_session_end`` stops the extractor worker that
+    ``build_bio_stack`` started, so a harness that ends the stack (the Minecraft harness, the survival-world scripts)
+    leaves no worker behind. The stop is not terminal: the hub's next session start restarts it."""
+    from maxim.runtime.bio_stack import build_bio_stack
+
+    bio = owned(build_bio_stack(agent_id="ce_owned_1263", persistence_dir=tmp_path))
+    extractor = bio.memory_hub._concept_extractor
+    assert extractor is not None and extractor.is_running(), "precondition: the builder started the worker"
+    worker = extractor._worker
+
+    bio.on_session_end()
+
+    assert not extractor.is_running()
+    assert not worker.is_alive(), "the stack's end joined the worker it stopped"
+
+    bio.memory_hub.on_session_start(owner=bio)
+    assert extractor.is_running(), "the next session start restarts the worker"
+
+
+def test_owned_refuses_an_object_that_holds_no_hub(owned) -> None:
+    with pytest.raises(TypeError, match="holds no MemoryHub"):
+        owned(object())
+
+
+def test_the_stack_end_leaves_the_worker_of_a_session_a_live_loop_holds(tmp_path: Path, owned) -> None:
+    """A stack end while a live loop still holds the hub's session (a ``SessionHeld`` at a second loop's entry still
+    runs that harness's ``finally``) must not stop the holder's worker: the holder keeps capturing, and its own end
+    stops the worker after flushing."""
+    from maxim.runtime.bio_stack import build_bio_stack
+
+    bio = owned(build_bio_stack(agent_id="ce_owned_1263_live", persistence_dir=tmp_path))
+    extractor = bio.memory_hub._concept_extractor
+    holder = object()
+    bio.memory_hub.on_session_start(owner=holder, live=True)
+
+    bio.on_session_end()
+
+    assert extractor.is_running(), "the live loop's session keeps its extractor until that loop's own end"
+
+
+def test_a_re_claim_of_a_session_still_open_restarts_the_worker_the_stack_end_stopped(tmp_path: Path, owned) -> None:
+    """A harness holds a non-loop session, the stack ends (stopping the worker), then the harness re-claims the same
+    open session (the water trial's reopen after a loop that never claimed it). The re-claim returns the same ticket
+    and must leave the worker running: before, capture went on with extraction dead, and the session's end waited out
+    a flush on the stopped worker."""
+    from maxim.runtime.bio_stack import build_bio_stack
+
+    bio = owned(build_bio_stack(agent_id="ce_owned_1263_reclaim", persistence_dir=tmp_path))
+    hub = bio.memory_hub
+    harness = object()
+    first = hub.on_session_start(owner=harness)
+    bio.on_session_end()
+    assert not hub._concept_extractor.is_running(), "precondition: the stack's end stopped the worker"
+
+    again = hub.on_session_start(owner=harness)
+
+    assert again is first, "precondition: a re-claim of the open session, not a fresh open"
+    assert hub._concept_extractor.is_running()
