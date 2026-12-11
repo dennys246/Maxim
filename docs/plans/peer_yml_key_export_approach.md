@@ -77,7 +77,7 @@ someone forgets.
 1. A now and B as its own PR, or A alone? (Recommendation: A in 1.3.6, B planned as its own PR with a design pass.)
 2. B's child contract: children get the ref, never the bytes. Accepted?
 3. Should `apply_peer_config_to_env` (no caller in `src/`) be deprecated with a DeprecationWarning? If so, the 1.3.6
-   release notes name it (Overdrive's warnings-as-errors ask, M104 in the 1.3.6 release plan, PR #1915).
+   release notes name it (Overdrive's warnings-as-errors ask, M105 in the 1.3.6 release plan, PR #1915).
 
 Regression guard for whichever ships: the canary `tests/unit/test_config_cli.py::test_a_planted_key_reaches_no_surface`
 plus a new peer.yml-planting case, and (B) a child-process test that the key bytes are absent from the child's
