@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, fields
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, TypeVar, overload
 
+from maxim.utils.input_source import InputSource, least_trusted, with_origins
+
 if TYPE_CHECKING:
     from maxim.agents.percept_context import Modality, PerceptContext
 
@@ -288,6 +290,17 @@ class Percept:
     # the arrival percept's publisher needs the turn's own capture by identity, #1573). Not persisted.
     capture_id: str | None = None
 
+    # Who its instruction text came from (#1729): stamped where the percept is built, from the input's bound origin
+    # (``make_text_percept(origin=)``, ``PerceptionAgent.process_observation(origin=)``). UNKNOWN (gated like voice)
+    # by default. Never on the wire and never persisted: a peer or a stored file cannot claim an operator.
+    origin: InputSource = InputSource.UNKNOWN
+
+    # A non-addressed observation text published at arrival (#1928: ``PerceptionAgent.publish_arrival(addressed=False)``
+    # sets it, and nothing else): its words, in ``content``, are what the episode heard (MemoryAgent's staged formation
+    # keeps them as ``observations["text"]``). Every other content percept (comms, telemetry, interoception) is not.
+    # Never on the wire and never persisted, so a peer or a stored file cannot make a percept read as one.
+    observed_arrival: bool = False
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize for session persistence. Omits large/internal fields."""
         return {
@@ -316,6 +329,8 @@ class Percept:
         from maxim.agents.percept_context import PerceptContext
 
         data = dict(data)
+        data.pop("origin", None)  # never restored: a stored file cannot claim an operator (#1729)
+        data.pop("observed_arrival", None)  # never restored either (#1928)
         ctx_raw = data.pop("context", None)
         if ctx_raw is not None and not isinstance(ctx_raw, PerceptContext):
             data["context"] = PerceptContext.from_dict(ctx_raw)
@@ -700,6 +715,13 @@ class StructuredContext:
     recent_logs: list[dict] = field(default_factory=list)
     goal_history: list[dict] = field(default_factory=list)
     cli_inputs: list[str] = field(default_factory=list)  # DEPRECATED (0.8): sourced from WorkingMemorySet
+    # Who each instruction rendered from this context came from (#1729, owner decision 2), filled where the fields
+    # are filled: ``cli_input_origins`` and ``detected_speech_origins`` run parallel to ``cli_inputs`` and
+    # ``detected_speech`` (an entry with no origin reads UNKNOWN). ``instruction_origins()`` gathers them with the
+    # current percept's and the inbound comms (always UNKNOWN). Framed history (memories, outcomes, working notes,
+    # the bio enrichment, the DN context) is labelled, not counted (a recorded residual).
+    cli_input_origins: list[InputSource] = field(default_factory=list)
+    detected_speech_origins: list[InputSource] = field(default_factory=list)
     # Inbound/outbound comms messages (SMS, voice, etc.)
     # Each entry: {"direction": str, "content": str, "channel": str, "sender": str, "timestamp": float}
     comms_messages: list[dict] = field(default_factory=list)
@@ -753,8 +775,10 @@ class StructuredContext:
     # Provenance: compact trace markdown for LLM context (P7)
     provenance_context: str = ""
 
-    # Body state from Embodiment (interoception — always present when embodied)
+    # Body state from Embodiment (interoception — always present when embodied): the body (one line per sensor), and
+    # its ``=== X ===`` header apart (``Embodiment.body_state_prompt_parts``, #1753; empty means the plain one).
     body_state: str = ""
+    body_state_header: str = ""
 
     # Bio-enrichment context (L1): focused bio-system associations for the
     # current percept — memories, predictions, concepts, affordances.
@@ -811,6 +835,76 @@ class StructuredContext:
     # actually run.  When present, suppresses the separate bio_enrichment
     # section to avoid rendering the current cycle's enrichment twice.
     deliberation_transcript: list[str] | None = None
+
+    def instruction_origins(self, *, cli_window: int | None = None) -> list[InputSource]:
+        """The origin of every human input this context renders as an instruction (#1729, owner decision 2): the
+        current percept (when it carries instruction text), each detected speech line, each CLI input (the last
+        ``cli_window`` when given: ``ExecAgent`` renders ``cli_inputs[-3:]``) and each inbound comms message, which
+        counts as UNKNOWN (comms is never an operator, #1481). An entry missing from a parallel origin list reads
+        UNKNOWN (fail-closed). A percept with no instruction text (vision, interoception, idle) adds nothing."""
+        origins: list[InputSource] = []
+        percept = self.current_percept
+        if percept is not None and percept_has_instruction(percept):
+            origins.append(percept.origin)
+        origins += _aligned(self.detected_speech, self.detected_speech_origins)
+        cli = _aligned(self.cli_inputs, self.cli_input_origins)
+        origins += cli[-cli_window:] if cli_window else cli
+        origins += [InputSource.UNKNOWN for m in self.comms_messages if m.get("direction", "inbound") == "inbound"]
+        return origins
+
+    def append_cli_input(self, text: str, origin: InputSource) -> None:
+        """Append ``text`` to ``cli_inputs`` with its origin, keeping the two lists parallel (an origin list shorter than
+        its inputs is padded UNKNOWN first)."""
+        self.cli_input_origins = _aligned(self.cli_inputs, self.cli_input_origins) + [origin]
+        self.cli_inputs = list(self.cli_inputs or []) + [text]
+
+
+def percept_has_instruction(percept: Any) -> bool:
+    """Whether a percept carries text that can steer a goal (#1729): typed or spoken words, a hard override, or any
+    other ``content`` the model is shown. FAIL-CLOSED (delta round 1): only the KNOWN non-instruction channels are
+    excluded, a reading rather than words: the vision, audio-localization and interoception modalities
+    (``percept_context.Modality``'s ``"vision"``, ``"audio"``, ``"intero"``), and the SIGHT, TOUCH, SMELL,
+    INTEROCEPTION and non-speech SOUND senses (``agents/modality.py::SensoryModality``). Everything else with
+    ``content`` counts: a TEXT percept (comms, a narrator's or a person's words), a DM scene's exposition (rendered,
+    so it can steer; it has no origin, so it counts as UNKNOWN), and a percept with NO modality (a legacy or an
+    embedder's percept, which nothing vouches for). An idle percept with no content adds nothing."""
+    if (
+        getattr(percept, "cli_input", None)
+        or getattr(percept, "raw_transcript_text", None)
+        or getattr(percept, "transcript_chunk", None)
+        or getattr(percept, "hard_override", None)
+    ):
+        return True
+    if not getattr(percept, "content", None):
+        return False
+    if getattr(percept, "modality", None) in _NON_INSTRUCTION_MODALITIES:
+        return False
+    sensory = getattr(percept, "sensory", None)
+    sense = getattr(getattr(sensory, "modality", None), "value", None)
+    if sense in _NON_INSTRUCTION_SENSES:
+        return False
+    return not (sense == "sound" and getattr(sensory, "submodality", None) != "speech")
+
+
+# The channels that carry a reading, never words (``percept_has_instruction``, #1729): ``percept_context.Modality``
+# values and ``modality.SensoryModality`` values (SOUND is excluded separately, unless its submodality is speech).
+_NON_INSTRUCTION_MODALITIES: frozenset[str] = frozenset({"vision", "audio", "intero"})
+_NON_INSTRUCTION_SENSES: frozenset[str] = frozenset({"sight", "touch", "smell", "intero"})
+
+
+def _aligned(items: list[Any] | None, origins: list[Any] | None) -> list[InputSource]:
+    """``origins`` aligned to ``items``: one ``InputSource`` per item, UNKNOWN where none was recorded."""
+    return [origin for _item, origin in with_origins(items, origins)]
+
+
+def context_origin(context: Any, *extra: Any, cli_window: int | None = None) -> InputSource:
+    """The least-trusted origin of everything ``context`` renders as an instruction, plus ``extra`` origins (#1729).
+    A context that is not a ``StructuredContext`` (an embedder's) counts as UNKNOWN when it carries any input."""
+    gather = getattr(context, "instruction_origins", None)
+    if callable(gather):
+        return least_trusted([*gather(cli_window=cli_window), *extra])
+    has_input = bool(getattr(context, "cli_inputs", None) or getattr(context, "detected_speech", None))
+    return least_trusted([*extra, *([InputSource.UNKNOWN] if has_input else [])])
 
 
 @dataclass
@@ -954,6 +1048,11 @@ class ProposedGoal:
 
     # Sub-goal management
     sub_goals: list[SubGoal] = field(default_factory=list)
+
+    # Who the instructions it was formed from came from (#1729, D-F): the least-trusted origin of everything the
+    # proposer rendered as an instruction (``StructuredContext.instruction_origins``), or the override percept's.
+    # UNKNOWN (gated like voice) by default. Not persisted (``from_dict`` restores UNKNOWN).
+    origin: InputSource = InputSource.UNKNOWN
 
     def get_next_executable(self) -> SubGoal | None:
         """Get the next sub-goal that can be executed."""

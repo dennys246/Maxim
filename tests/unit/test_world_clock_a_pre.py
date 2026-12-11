@@ -37,6 +37,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 from maxim.utils.call_identity import CallRole
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "world_clock_wc5"
@@ -182,7 +183,9 @@ def _duration_reads(wall: _AdvancingWall, jump_s: float) -> dict[str, list[Any]]
         hippocampus=None,
         memory_hub=MagicMock(),
         result_cache=MagicMock(),
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         rec_outcome=functools.partial(tool_dispatch.record_outcome, drive_relief_only=False),
         recent_outcomes=recent,
         max_recent=10,
@@ -330,6 +333,8 @@ def _prompts(monkeypatch: Any, instant: _dt.datetime | None, builder: Any = None
     from maxim.agents.llm_fallback import ReasoningCarryover
     from maxim.agents.llm_types import LLMRequest, ModeInfo
     from maxim.models.language.token_counter import CharEstimateCounter
+    from maxim.utils.input_source import InputSource
+    from maxim.agents.prompt_builder import original_request_section
 
     class _At(_dt.datetime):
         @classmethod
@@ -365,7 +370,13 @@ def _prompts(monkeypatch: Any, instant: _dt.datetime | None, builder: Any = None
     return {
         "tool_aware": builder.build_prompt(request(tools={"respond", "look"}, use_tool_prompting=True)),
         "answer_only": builder.build_prompt(request(tools=set(), use_tool_prompting=False)),
-        "engage": builder._build_engage_prompt("internet_search", "weather", "rain later", "observe"),
+        # The template takes its query already rendered as its own section (#1943)
+        "engage": builder._build_engage_prompt(
+            "internet_search",
+            original_request_section("weather", InputSource.OPERATOR),
+            "rain later",
+            "observe",
+        ),
     }
 
 
@@ -430,7 +441,7 @@ def test_no_calendar_prompts_leave_their_date_out_and_answer_only_keeps_its_spli
     prompts = _prompts(monkeypatch, None, builder=builder)
     assert "CURRENT DATE/TIME" not in prompts["tool_aware"] and "Today is" not in prompts["tool_aware"]
     assert "CURRENT DATE" not in prompts["engage"]
-    assert "for the user.\n\nOriginal user request" in prompts["engage"]  # the block left out whole, no stray gap
+    assert "for the user.\n\n=== Original Request ===" in prompts["engage"]  # the block left out whole, no stray gap
     payload = prompts["answer_only"]
     assert payload.startswith(f"ANSWER_ONLY|{NO_CALENDAR_ANSWER_CONTEXT}\n\n"), payload
     # The router's split (models/language/router.py, ANSWER_ONLY branch): the first blank line ends the context.

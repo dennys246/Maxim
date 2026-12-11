@@ -257,8 +257,7 @@ jobs:
         # outlives this step; its socket is a filesystem path, so the network namespace reaches it.
         if: matrix.extra == 'tts' && (github.event_name != 'pull_request' || steps.scope.outputs.run == 'true')
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libportaudio2 pulseaudio
+          bash scripts/ci_apt_install.sh libportaudio2 pulseaudio
           if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
             export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
             mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -328,8 +327,7 @@ jobs:
           python-version: "3.12"
       - name: Install system deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgstreamer1.0-dev gstreamer1.0-plugins-base
+          bash scripts/ci_apt_install.sh libgstreamer1.0-dev gstreamer1.0-plugins-base
       # The lane INSTALLS what its tests need and RUNS them (roadmap 1.3.2 item 7, #940; owner decision
       # 2026-10-04). On the 2026-10-05 nightly 46 slow tests were selected and 16 ran: the rest skipped for the
       # semantic extra and the model cache this lane never installed, and an `executed > 0` floor called it green.
@@ -604,8 +602,7 @@ jobs:
       - name: Install system dependencies
         if: steps.reuse.outputs.reuse != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgstreamer1.0-dev gstreamer1.0-plugins-base
+          bash scripts/ci_apt_install.sh libgstreamer1.0-dev gstreamer1.0-plugins-base
 
       - name: Install package and test dependencies
         if: steps.reuse.outputs.reuse != 'true'
@@ -1596,7 +1593,10 @@ jobs:
         # new_request_context, RequestContext(...), replace on one, the raw contextvar sets, the router's claim,
         # an explicit context= to utils.http, copy_context / Context.run) needs an exact-count allowlist entry keyed
         # (file, qualname), and every role_scope wraps exactly one router call (or an allowlisted copy) with a
-        # CallRole member or self.role. Prints the count and every role_scope site every run.
+        # CallRole member or self.role. A literal role_scope is pinned per def with a count (ROLE_SITES), and every
+        # role-constructor role= is pinned (ROLE_CTOR_SITES) or a reviewed forward (ROLE_CTOR_PASSTHROUGH); a
+        # constructor used as a value or a .role write outside its __init__ needs a reviewed entry (#1879).
+        # Prints the count, the derived role constructors and every role_scope site every run.
         # Positive control: tests/unit/test_lint_request_identity.py.
         run: |
           python3 scripts/lint_request_identity.py
@@ -1616,7 +1616,8 @@ jobs:
         # CLAUDE.md's dead-code lesson ("15 dead modules shipping in the wheel,
         # no automated test enforces"). Lists any src/maxim module referenced
         # nowhere in src/tests/scripts/pyproject; grandfathered set is empty
-        # (0 orphans today), so ANY new orphan fails. Ratchet-down only.
+        # (0 orphans today), so ANY new orphan fails, as does a stale or revived
+        # _DORMANT / _DYNAMIC_ALLOW entry (#1856: keyed on dotted paths). Ratchet-down only.
         # Positive control: tests/unit/test_lint_orphan_modules.py.
         run: |
           python3 scripts/lint_orphan_modules.py
@@ -1748,18 +1749,7 @@ jobs:
       # prerequisite rather than resolving a set the Pi could not install.
       - name: Sdist metadata build deps (pygobject/pycairo)
         run: |
-          sudo apt-get \
-            -o Acquire::Retries=3 \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30 \
-            update
-          sudo apt-get \
-            -o Acquire::Retries=3 \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30 \
-            -o DPkg::Lock::Timeout=60 \
-            install -y --no-install-recommends \
-            libgirepository1.0-dev libcairo2-dev pkg-config
+          bash scripts/ci_apt_install.sh --no-install-recommends libgirepository1.0-dev libcairo2-dev pkg-config
       - name: Resolve pymaxim[pi] for linux aarch64 / cp311 and assert no torch/CUDA
         run: python3 scripts/check_aarch64_install.py --print-resolved
 

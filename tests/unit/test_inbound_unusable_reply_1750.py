@@ -10,6 +10,8 @@ direction.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 from typing import Any
 
 import pytest
@@ -24,7 +26,9 @@ def _run_one_turn(router: Any) -> tuple[Any, Any]:
     from maxim.runtime.loop_external import ExternalInbox
 
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept("meet at noon", source="comms:api", sender="api_user"))
+    inbox.on_percept(
+        make_text_percept("meet at noon", source="comms:api", sender="api_user", origin=InputSource.UNKNOWN)
+    )
     worker = LLMWorker(llm=router, n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:

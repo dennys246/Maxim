@@ -49,15 +49,48 @@ never a string or any other expression; and its body is exactly one of two shape
 2. exactly ``<name> = contextvars.copy_context()``, at an allowlisted copy site, whose name is ``.run`` exactly once in
    that def (a requeue re-enters the scope, never a stored Context, note §3.2 pass 6 NIT-B).
 
-**``ROLE_SITES``** (review SF-3): every ``role_scope(CallRole.<MEMBER>)`` site is pinned by ``(file, qualname)`` to its
-member, so a literal role cannot change, or a new literal site appear, without a reviewed edit. A site missing from
-the table, one binding a different member, and an entry no site matches (stale) are each a finding.
-``self.role``/``self._role`` sites are not pinned: their constructors type-check the role.
+**``ROLE_SITES``** (review SF-3, #1879): every ``role_scope(CallRole.<MEMBER>)`` site is pinned by ``(file, qualname)``
+to ``(member, count)``, so a literal role cannot change, a new literal site appear, or a second scope join an
+already-pinned def, without a reviewed edit. A site missing from the table, one binding a different member, more
+sites in the def than the count, and fewer (stale, including none) are each a finding. ``self.role``/``self._role``
+sites are not pinned: their constructors type-check the role, and the constructor pins below fix what they get.
 
-**Accepted blind spots:** ``exec``/``eval`` and computed strings; a ``RequestContext`` replaced with only a ``**``
+**Role constructors** (#1879): read from the tree outside ``utils/call_identity.py``. Watched: a class whose
+``__init__`` takes a ``CallRole``-annotated parameter, or whose body declares a ``CallRole`` field (a dataclass or
+NamedTuple, positional in field order); a def named in ``ROLE_KEYWORDS`` (``create_full_agent``'s ``fear_role``, typed
+``Any``); and, to a fixed point, a class whose base is watched (a subclass forwarding ``**kw``) and a module-level
+``Alias = <watched>`` (``AgenticMaximAgent = MaximAgent``). Only ``__init__`` and listed defs: a function with a
+CallRole parameter is called by a name that collides with unrelated methods. The derived set, with why each is
+watched, is printed every run (``role constructor <callee>: <file>::<def> …``), and every finding below names it.
+A call is matched by its resolved or bare last name (a same-named callee elsewhere fails closed: more hits) and
+judged on its role keyword:
+
+- ``CallRole.<MEMBER>`` is pinned in ``ROLE_CTOR_SITES``, ``(file, qualname, callee)`` → ``{member: count}``, with the
+  same four findings as ``ROLE_SITES``, and the unpinned finding names the entry to add;
+- anything else (``role=role``, ``role=self._role``) is refused unless ``ROLE_CTOR_PASSTHROUGH`` lists
+  ``(file, qualname, callee)`` → ``(count, reason)`` with the exact count (a forwarded role is reviewed once, where
+  it is forwarded);
+- the role passed positionally, or a ``*``/``**`` splat that could carry it with no explicit keyword, is a shape
+  finding (never allowlisted): pass it by name;
+- no role at all is not a finding: the required keyword makes it a ``TypeError``, and the optional ones are ``None``
+  only without an LLM (each constructor refuses a non-CallRole when it has one).
+
+A watched callee loaded as a VALUE (``functools.partial(LLMWorker, role=…)``, a registry entry, an argument) is a
+finding unless ``ROLE_CTOR_VALUES`` lists it (its call is invisible here); a class base, ``<Class>.<attr>`` and the
+module-level alias statement are not value uses. Writing ``.role``/``._role`` (assignment, or ``setattr`` /
+``<x>.__setattr__`` with the literal name) outside a watched class's own ``__init__`` setting ``self``'s is a finding
+unless ``ROLE_ATTR_WRITES`` lists it; the match is by attribute name, so a string-constant value (``cfg.role =
+"companion"``, a chat or mesh role) is skipped. Both lists are exact-count with a reason, and a count below 1 is refused, as in ``ROLE_CTOR_PASSTHROUGH``.
+
+**Accepted blind spots:** ``exec``/``eval`` and computed strings (``setattr(x, name, …)`` with a computed name,
+``getattr``/``importlib.import_module`` reaching a constructor); a role written as ``obj.__dict__["role"] = …`` or
+``vars(obj).update(role=…)``; a ``RequestContext`` replaced with only a ``**``
 splat through a name not bound from ``current_context()``; ``context=`` passed inside a ``**`` splat; a receiver name
 in shape 1 that is not a router (matched by method name only: the router's own token claim is the runtime backstop,
-note §3.2, so a scope around a helper still refuses); a local shadowing an imported name (fails closed: more hits).
+note §3.2, so a scope around a helper still refuses); a local shadowing an imported name (fails closed: more hits);
+a role hardcoded in ``super().__init__(role=…)`` or ``<Class>.__init__(self, role=…)`` inside a subclass; and
+``cls(...)`` / ``type(self)(...)`` in an alternate constructor. ``tests/`` is not scanned: tests build components with
+whatever role they exercise.
 
 Exits: 0 clean; 1 a finding or a stale allowlist entry; 2 a file that does not parse or a derivation that fails.
 Positive control: ``tests/unit/test_lint_request_identity.py``.
@@ -129,10 +162,10 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"copy_context": 1, "Context.run": 1},
         "the abandonable helper's copy: the cancel event and the bound identity ride into its one thread",
     ),
-    # the LLMWorker: its role-scoped copy (run once by its executor), the pool job's re-entry, the one dict bridge
+    # the LLMWorker: its role-scoped copy (run once on its own call thread, #1902), the pool job's re-entry, the one dict bridge
     (_W, "LLMWorker._call_llm_with_timeout"): (
         {"copy_context": 1, "Context.run": 1},
-        "the worker's role_scope'd copy, run once by its executor (note §3.2, §3.4)",
+        "the worker's role_scope'd copy, run once on its own call thread (note §3.2, §3.4; #1902)",
     ),
     (_W, "LLMWorker._run_request"): (
         {"context_scope": 1},
@@ -197,19 +230,80 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
 }
 
 
-# (file, qualname) -> the CallRole member its ``role_scope(CallRole.<MEMBER>)`` binds (#1227 review SF-3). Every
-# literal-role site is pinned here, so a role cannot change (or a new literal site appear) without a reviewed edit;
-# a site missing, a different member, or an entry no site matches (stale) is a finding. ``self.role``/``self._role``
-# sites are not pinned here: their constructors type-check the role, and the components' tests pin it.
-ROLE_SITES: dict[tuple[str, str], str] = {
-    ("src/maxim/runtime/agent_pool.py", "AgentPool._generate_llm_response"): "NPC",  # an NPC's in-character line
-    ("src/maxim/simulation/narrator.py", "generate_scene_manifest"): "NARRATOR",  # world generation (B0 decision D)
-    ("src/maxim/simulation/plan_arc_bridge.py", "bridge_and_compress"): "NARRATOR",  # the world's arc bridge
-    ("src/maxim/simulation/report.py", "analyze_simulation"): "NARRATOR",  # the post-sim roundup (owner I7)
+# (file, qualname) -> (the CallRole member its ``role_scope(CallRole.<MEMBER>)`` binds, how many such scopes the def
+# holds) (#1227 review SF-3, #1879). Every literal-role site is pinned here, so a role cannot change, a new literal
+# site appear, or a second scope join a pinned def, without a reviewed edit; a site missing, a different member, a
+# count over or under (stale) is a finding. ``self.role``/``self._role`` sites are not pinned here: their
+# constructors type-check the role, and ROLE_CTOR_SITES pins what each construction passes.
+ROLE_SITES: dict[tuple[str, str], tuple[str, int]] = {
+    ("src/maxim/runtime/agent_pool.py", "AgentPool._generate_llm_response"): ("NPC", 1),  # an NPC's in-character line
+    ("src/maxim/simulation/narrator.py", "generate_scene_manifest"): ("NARRATOR", 1),  # world generation (B0 D)
+    ("src/maxim/simulation/plan_arc_bridge.py", "bridge_and_compress"): ("NARRATOR", 1),  # the world's arc bridge
+    ("src/maxim/simulation/report.py", "analyze_simulation"): ("NARRATOR", 1),  # the post-sim roundup (owner I7)
     # research mode is a standalone agent, not a sim's AUT
-    ("src/maxim/simulation/research_agents.py", "WriterAgent._generate_prose"): "AGENT",
-    ("src/maxim/simulation/research_agents.py", "ReviewerAgent._review_section"): "AGENT",
-    ("src/maxim/simulation/research_agents.py", "ReviewerAgent._determine_verdict"): "AGENT",
+    ("src/maxim/simulation/research_agents.py", "WriterAgent._generate_prose"): ("AGENT", 1),
+    ("src/maxim/simulation/research_agents.py", "ReviewerAgent._review_section"): ("AGENT", 1),
+    ("src/maxim/simulation/research_agents.py", "ReviewerAgent._determine_verdict"): ("AGENT", 1),
+}
+
+# Role-taking defs whose role parameter is not annotated ``CallRole`` (so the derivation cannot see it): def name ->
+# the keyword that carries the role. A def found in the tree is watched exactly like a derived constructor.
+ROLE_KEYWORDS: dict[str, str] = {
+    "create_full_agent": "fear_role",  # typed Any: create_full_agent refuses a non-CallRole when fear_llm= is given
+}
+
+# (file, qualname, callee) -> {the CallRole member a ``role=CallRole.<MEMBER>`` passes: how many such calls} (#1879).
+# The callee is the class for a constructor (``LLMWorker``), the def name otherwise (``create_full_agent``). A dict,
+# not one member: pinned ``start_simulation_mode`` builds both the AUT's and the orchestrator's LLMWorker.
+_ORCH = "src/maxim/simulation/orchestrator.py"
+_AGENTIC = "src/maxim/embodied_runtime/agentic_runtime.py"
+ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
+    # the operator's own agent, outside any simulation: the API run, the CLI, the console talk loop, the robot
+    ("src/maxim/api.py", "_build_run_agent", "MaximAgent"): {"AGENT": 1},
+    ("src/maxim/api.py", "_start_run_worker", "LLMWorker"): {"AGENT": 1},
+    ("src/maxim/cli.py", "_cli_agentic_agent", "MaximAgent"): {"AGENT": 1},
+    ("src/maxim/cli.py", "_cli_agentic_llm_worker", "LLMWorker"): {"AGENT": 1},
+    ("src/maxim/console/handle.py", "MaximHandle._ensure_talk_loop", "LLMWorker"): {"AGENT": 1},
+    ("src/maxim/console/handle.py", "MaximHandle._launch_talk_loop", "MaximAgent"): {"AGENT": 1},
+    (_AGENTIC, "AgenticRuntimeMixin._build_agentic_llm_worker", "LLMWorker"): {"AGENT": 1},
+    (_AGENTIC, "AgenticRuntimeMixin._start_agentic_runtime", "MaximAgent"): {"AGENT": 1},
+    # the world: the DM, the campaign narrator, the orchestrator's own cognition and worker
+    ("src/maxim/simulation/campaign_runner.py", "run_dm_campaign", "DMRuntime"): {"NARRATOR": 1},
+    ("src/maxim/simulation/generative_runner.py", "_build_campaign_narrator", "Narrator"): {"NARRATOR": 1},
+    (_ORCH, "start_simulation_mode", "MaximAgent"): {"NARRATOR": 1},
+    # the agent under test: its cognition, its fear gate, its imagination, its worker, its sub-sim tool;
+    # start_simulation_mode's LLMWorker pair is the AUT's worker and the orchestrator's
+    ("src/maxim/simulation/minecraft_harness.py", "run_minecraft_aut", "MaximAgent"): {"AUT": 1},
+    (_ORCH, "_aut_maxim_agent", "MaximAgent"): {"AUT": 1},
+    (_ORCH, "_fear_gate_aut_executor", "FearAgent"): {"AUT": 1},
+    (_ORCH, "start_simulation_mode", "EntityDesigner"): {"AUT": 1},
+    (_ORCH, "start_simulation_mode", "LLMWorker"): {"AUT": 1, "NARRATOR": 1},
+    (_ORCH, "start_simulation_mode", "SpawnSubSimulationTool"): {"AUT": 1},
+}
+
+# (file, qualname, callee) -> (exact count, reason) for a role keyword that is NOT a ``CallRole.<MEMBER>`` literal: a
+# role forwarded from the caller. Fail-closed (#1879 decision): any other non-literal role is a finding.
+_SUB = "the sub-AUT's component takes the spawning tool's role (SpawnSubSimulationTool's own role= is pinned above)"
+ROLE_CTOR_PASSTHROUGH: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("src/maxim/agents/exec_agent.py", "ExecAgent._ensure_llm_worker", "LLMWorker"): (
+        1,
+        "ExecAgent's own worker thinks under ExecAgent's constructor-checked role",
+    ),
+    ("src/maxim/agents/maxim_agent.py", "MaximAgent.__init__", "ExecAgent"): (
+        1,
+        "MaximAgent forwards its required role= to its ExecAgent; every MaximAgent construction is pinned above",
+    ),
+    ("src/maxim/runtime/agent_factory.py", "_wrap_fear_gate", "FearAgent"): (
+        1,
+        "create_full_agent's fear_role= (watched via ROLE_KEYWORDS), refused unless a CallRole when fear_llm= is given",
+    ),
+    ("src/maxim/simulation/foundry.py", "generate_candidates", "EntityDesigner"): (
+        1,
+        "CallRole.NARRATOR (world assets, note §7a) when a router is given, None with no LLM (EntityDesigner's rule)",
+    ),
+    ("src/maxim/simulation/tools.py", "SpawnSubSimulationTool._run_sub_simulation", "MaximAgent"): (1, _SUB),
+    ("src/maxim/simulation/tools.py", "SpawnSubSimulationTool._run_sub_simulation", "FearAgent"): (1, _SUB),
+    ("src/maxim/simulation/tools.py", "SpawnSubSimulationTool._run_sub_simulation", "LLMWorker"): (1, _SUB),
 }
 
 
@@ -234,8 +328,24 @@ class Report:
     shape: list[Hit] = field(default_factory=list)  # role_scope / dynamic / star-import findings (never allowlisted)
     role_sites: list[Hit] = field(default_factory=list)
     role_literals: list[Hit] = field(default_factory=list)  # the CallRole.<MEMBER> sites, detail = MEMBER
+    # role-constructor calls (#1879): kind = the callee, detail = ``<keyword>=<expression as written>``
+    ctor_literals: list[Hit] = field(default_factory=list)  # ``role=CallRole.<MEMBER>``
+    ctor_dynamic: list[Hit] = field(default_factory=list)  # any other role expression (a forwarded role)
+    ctor_values: list[Hit] = field(default_factory=list)  # a watched callee used as a value, detail = the expression
+    role_attr_writes: list[Hit] = field(default_factory=list)  # ``x.role = ...`` / setattr(x, "role", ...), kind = attr
+    role_ctors: dict[str, str] = field(default_factory=dict)  # watched callee -> why it is watched (its origin)
     files: int = 0
     router_methods: frozenset[str] = frozenset()
+
+
+# (file, qualname, callee) -> (exact count, reason) for a watched role constructor loaded as a VALUE rather than
+# called (``functools.partial(LLMWorker, role=…)``, a registry entry, an argument): its eventual call is invisible to
+# this lint, so each one is reviewed here (#1879 fold, fail-closed).
+ROLE_CTOR_VALUES: dict[tuple[str, str, str], tuple[int, str]] = {}
+
+# (file, qualname, attr) -> (exact count, reason) for ``x.role = …`` / ``x._role = …`` / ``setattr(x, "role", …)``
+# outside a role constructor's own ``__init__`` setting ``self``'s (#1879 fold, fail-closed): none today.
+ROLE_ATTR_WRITES: dict[tuple[str, str, str], tuple[int, str]] = {}
 
 
 # ───────────────────────────── derivations ─────────────────────────────
@@ -423,11 +533,121 @@ def _raw_set(member: tuple[str, str] | None) -> str | None:
 # ───────────────────────────── the visitor ─────────────────────────────
 
 
+def _mentions_callrole(annotation: ast.AST | None) -> bool:
+    """An annotation naming ``CallRole`` (``CallRole``, ``CallRole | None``, ``'CallRole'``, ``ci.CallRole``)."""
+    if annotation is None:
+        return False
+    for n in ast.walk(annotation):
+        if isinstance(n, ast.Name) and n.id == "CallRole" or isinstance(n, ast.Attribute) and n.attr == "CallRole":
+            return True
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and "CallRole" in n.value:
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class Ctor:
+    """A watched role constructor. SHAPE-FROZEN at 1.0 (CC3): lint-internal, never persisted or sent."""
+
+    specs: frozenset[tuple[str, int | None]]  # (role keyword, positional index after self, or None if keyword-only)
+    origin: str  # "src/…/llm_worker.py::LLMWorker.__init__ takes a CallRole", shown in every finding
+
+
+def _terminal(expr: ast.AST, names: Names) -> str | None:
+    """The last name of a callee or base: through the file's imports when they resolve, else as written."""
+    dotted = names.resolve(expr)
+    if dotted:
+        return dotted.rpartition(".")[2]
+    return getattr(expr, "id", None) or getattr(expr, "attr", None)
+
+
+def _role_params(fn: ast.FunctionDef | ast.AsyncFunctionDef, keyword: str | None, method: bool) -> set:
+    """(name, positional index or None) of ``fn``'s CallRole-annotated parameters, or the one named ``keyword``."""
+    positional = [*fn.args.posonlyargs, *fn.args.args]
+    if method and positional and positional[0].arg in ("self", "cls"):
+        positional = positional[1:]
+    return {
+        (arg.arg, i)
+        for i, arg in [*enumerate(positional), *((None, a) for a in fn.args.kwonlyargs)]
+        if (keyword is None and _mentions_callrole(arg.annotation)) or arg.arg == keyword
+    }
+
+
+def _class_role_specs(cls: ast.ClassDef) -> tuple[set, str]:
+    """A class's own role parameters: its ``__init__``'s CallRole parameters, else its CallRole-annotated body fields
+    (a dataclass or NamedTuple, positional in field order)."""
+    init = next(
+        (n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "__init__"), None
+    )
+    if init is not None:
+        return _role_params(init, None, True), f"{cls.name}.__init__ takes a CallRole"
+    fields = [
+        n
+        for n in cls.body
+        if isinstance(n, ast.AnnAssign)
+        and isinstance(n.target, ast.Name)
+        and "ClassVar" not in ast.unparse(n.annotation)
+    ]
+    specs = {(f.target.id, i) for i, f in enumerate(fields) if _mentions_callrole(f.annotation)}  # type: ignore[union-attr]
+    return specs, f"{cls.name} has a CallRole field"
+
+
+def derive_role_ctors(trees: dict[str, ast.Module], keywords: dict[str, str]) -> dict[str, Ctor]:
+    """Every watched role constructor, read from the tree (outside ``utils/call_identity.py``, whose primitives the
+    write rules cover): a class whose ``__init__`` takes a CallRole parameter or whose body declares a CallRole field;
+    a def named in ``keywords`` with that parameter; then, to a fixed point, a class whose base is watched (a subclass
+    forwarding ``**kw``) and a module-level ``Alias = <watched>`` (``AgenticMaximAgent = MaximAgent``). Only ``__init__``
+    and listed defs: a function or method with a CallRole parameter is called by its name, which collides with
+    unrelated methods (``submit``), so it is bound at the call with ``role_scope`` instead."""
+    found: dict[str, tuple[set, list[str]]] = {}
+
+    def add(callee: str, specs: set, origin: str) -> None:
+        entry = found.setdefault(callee, (set(), []))
+        entry[0].update(specs)
+        if origin not in entry[1]:
+            entry[1].append(origin)
+
+    names: dict[str, Names] = {}
+    classes: list[tuple[str, ast.ClassDef]] = []
+    for rel, tree in trees.items():
+        if rel == IDENT_FILE:
+            continue
+        names[rel] = Names(rel, tree)
+        methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for n in c.body}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                classes.append((rel, node))
+                specs, why = _class_role_specs(node)
+                if specs:
+                    add(node.name, specs, f"{rel}::{why}")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in keywords:
+                specs = _role_params(node, keywords[node.name], id(node) in methods)
+                if specs:
+                    add(node.name, specs, f"{rel}::{node.name} takes {keywords[node.name]}= (ROLE_KEYWORDS)")
+    changed = True
+    while changed:
+        changed = False
+        for rel, cls in classes:
+            for base in cls.bases:
+                t = _terminal(base, names[rel])
+                if t in found and t != cls.name and not found[t][0] <= found.get(cls.name, (set(), []))[0]:
+                    add(cls.name, set(found[t][0]), f"{rel}::{cls.name} subclasses {t}")
+                    changed = True
+        for rel, tree in trees.items():
+            for stmt in tree.body if rel in names else ():
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                    alias, t = stmt.targets[0].id, _terminal(stmt.value, names[rel])
+                    if t in found and alias != t and not found[t][0] <= found.get(alias, (set(), []))[0]:
+                        add(alias, set(found[t][0]), f"{rel}::{alias} aliases {t}")
+                        changed = True
+    return {c: Ctor(frozenset(specs), " and ".join(origins)) for c, (specs, origins) in found.items()}
+
+
 class Visitor(ast.NodeVisitor):
     def __init__(self, rel: str, tree: ast.Module, tables: tuple, report: Report) -> None:
         self.rel = rel
         self.names = Names(rel, tree)
-        self.members, self.fields, self.router_methods, self.reexports = tables
+        self.members, self.fields, self.router_methods, self.reexports, self.role_ctors = tables
         self.report = report
         self.stack: list[tuple[str, bool]] = []  # (name, is_def)
         self.scopes: list[dict[str, set[str]]] = [self._bindings(tree)]
@@ -435,6 +655,13 @@ class Visitor(ast.NodeVisitor):
         self.module = tree
         self.defs: list[ast.AST] = []
         self.with_items: set[int] = set()
+        # loads of a watched callee that are not a VALUE use: class bases, ``<Class>.<attr>`` receivers, and the
+        # module-level ``Alias = <watched>`` statements the derivation already follows
+        self.not_values: set[int] = {
+            id(stmt.value)
+            for stmt in tree.body
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+        }
         for node in self.names.star:
             self._shape(node, "star-import", f"from {node.module} import * (names cannot be resolved)")
 
@@ -493,6 +720,7 @@ class Visitor(ast.NodeVisitor):
         for d in node.decorator_list:
             self.visit(d)
         for b in node.bases:
+            self.not_values.add(id(b))
             self.visit(b)
         self.stack.append((node.name, False))
         for stmt in node.body:
@@ -500,6 +728,8 @@ class Visitor(ast.NodeVisitor):
         self.stack.pop()
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if isinstance(node.target, ast.Attribute) and node.value is not None:
+            self._role_attr_write(node.target, node.target.value, node.target.attr, node.value)
         self.visit(node.target)
         if node.value is not None:
             self.visit(node.value)
@@ -638,6 +868,90 @@ class Visitor(ast.NodeVisitor):
         if self._is_replace(node, dotted):
             self._hit(node, "replace")
         self._check_dynamic_call(node, dotted)
+        self._check_role_ctor(node, dotted)
+        self._check_setattr(node)
+        self.generic_visit(node)
+
+    def _check_role_ctor(self, node: ast.Call, dotted: str | None) -> None:
+        """A call to a role constructor (#1879): record its role keyword, or refuse a role it cannot see."""
+        callee = _terminal(node.func, self.names) or ""
+        ctor = self.role_ctors.get(callee)
+        if ctor is None:
+            return
+        why = f"(watched because {ctor.origin})"
+        for kw_name, pos in sorted(ctor.specs, key=str):
+            kw = next((k for k in node.keywords if k.arg == kw_name), None)
+            if kw is not None:
+                v = kw.value
+                literal = isinstance(v, ast.Attribute) and self._role_arg_ok(v) and not _is_self_role(v)
+                sink = self.report.ctor_literals if literal else self.report.ctor_dynamic
+                sink.append(Hit(self.rel, self.qualname, callee, node.lineno, f"{kw_name}={ast.unparse(v)}"))
+            elif pos is not None and len(node.args) > pos:
+                self._shape(node, "role constructor", f"{callee}(): pass {kw_name}= by keyword, not positionally {why}")
+            elif (pos is not None and any(isinstance(a, ast.Starred) for a in node.args)) or any(
+                k.arg is None for k in node.keywords
+            ):
+                self._shape(
+                    node, "role constructor", f"{callee}(): a * / ** splat could carry {kw_name}=; name it {why}"
+                )
+
+    def _check_setattr(self, node: ast.Call) -> None:
+        """``setattr(obj, "role", v)``, ``<x>.__setattr__(obj, "role", v)`` (``object.__setattr__``, the frozen
+        dataclass idiom) and ``obj.__setattr__("role", v)`` with a literal name; a computed name is a blind spot."""
+        func = node.func
+        bare = isinstance(func, ast.Name) and func.id == "setattr"
+        dunder = isinstance(func, ast.Attribute) and func.attr == "__setattr__"
+        if dunder and len(node.args) == 2:  # the bound form: ``obj.__setattr__("role", v)``
+            target, name, value = func.value, node.args[0], node.args[1]  # type: ignore[union-attr]
+        elif (bare or dunder) and len(node.args) >= 3:
+            target, name, value = node.args[0], node.args[1], node.args[2]
+        else:
+            return
+        if isinstance(name, ast.Constant) and isinstance(name.value, str):
+            self._role_attr_write(node, target, name.value, value)
+
+    def _check_ctor_value(self, node: ast.Name | ast.Attribute) -> None:
+        """A watched callee loaded as a VALUE (``partial(LLMWorker, role=…)``, a registry entry, an argument): its
+        eventual call is invisible here, so it is a finding unless ROLE_CTOR_VALUES lists it (#1879 fold)."""
+        if id(node) in self.callees or id(node) in self.not_values:
+            return
+        callee = _terminal(node, self.names)
+        if callee in self.role_ctors:
+            self.report.ctor_values.append(Hit(self.rel, self.qualname, callee or "", node.lineno, ast.unparse(node)))
+
+    def _in_watched_init(self) -> bool:
+        return (
+            len(self.stack) >= 2
+            and self.stack[-1] == ("__init__", True)
+            and not self.stack[-2][1]
+            and self.stack[-2][0] in self.role_ctors
+        )
+
+    def _role_attr_write(self, node: ast.AST, target: ast.AST | None, attr: str, value: ast.AST | None) -> None:
+        """``x.role = …`` / ``x._role = …`` / ``setattr(x, "role", …)`` outside a watched class's own ``__init__``
+        setting ``self``'s: a role changed after construction, which the constructor pins never see (#1879 fold).
+        Matched by attribute NAME: a string constant (``cfg.role = "companion"``, a chat or mesh role) is never a
+        CallRole, so it is skipped."""
+        if attr not in ROLE_ATTRS or self.rel == IDENT_FILE:
+            return
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            return
+        if self._in_watched_init() and isinstance(target, ast.Name) and target.id == "self":
+            return
+        self.report.role_attr_writes.append(
+            Hit(self.rel, self.qualname, attr, getattr(node, "lineno", 0), ast.unparse(node))
+        )
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for t in node.targets:
+            for n in ast.walk(t):
+                if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store):
+                    self._role_attr_write(n, n.value, n.attr, node.value)
+        self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if isinstance(node.target, ast.Attribute):
+            self._role_attr_write(node.target, node.target.value, node.target.attr, node.value)
         self.generic_visit(node)
 
     def _is_replace(self, node: ast.Call, dotted: str | None) -> bool:
@@ -693,10 +1007,13 @@ class Visitor(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, ast.Load):
             self._load(node)
+            self._check_ctor_value(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.not_values.add(id(node.value))  # ``LLMWorker.X`` reads the class, it is not the class as a value
         if isinstance(node.ctx, ast.Load):
             self._load(node)
+            self._check_ctor_value(node)
             if node.attr == "__dict__" and self.names.resolve(node.value) in MODULES:
                 self._shape(node, "dynamic", f"{self.names.resolve(node.value)}.__dict__")
             if node.attr == "run" and self._is_context(node.value):
@@ -733,8 +1050,8 @@ def _walk_scope(scope: ast.AST):
         todo.extend(ast.iter_child_nodes(node))
 
 
-def scan_file(root: Path, rel: str, tables: tuple, report: Report) -> None:
-    tree = _parse_file(root / rel)
+def scan_file(root: Path, rel: str, tables: tuple, report: Report, tree: ast.Module | None = None) -> None:
+    tree = tree if tree is not None else _parse_file(root / rel)
     Visitor(rel, tree, tables, report).visit(tree)
     report.files += 1
 
@@ -757,35 +1074,168 @@ def derive_reexports(root: Path) -> dict[str, str]:
 
 
 def scan(root: Path) -> Report:
-    tables = (*derive_tables(root), derive_reexports(root))
-    report = Report(router_methods=tables[2])
-    for rel in files_in_scope(root):
-        scan_file(root, rel, tables, report)
+    trees = {rel: _parse_file(root / rel) for rel in files_in_scope(root)}
+    role_ctors = derive_role_ctors(trees, ROLE_KEYWORDS)
+    tables = (*derive_tables(root), derive_reexports(root), role_ctors)
+    report = Report(router_methods=tables[2], role_ctors={c: ctor.origin for c, ctor in role_ctors.items()})
+    for rel, tree in trees.items():
+        scan_file(root, rel, tables, report, tree)
     return report
+
+
+def _pinned(
+    hits: list[Hit], pins: dict[tuple, dict[str, int]], key_of, show, table: str, member_of, entry
+) -> list[str]:
+    """The ROLE_SITES / ROLE_CTOR_SITES findings, pins normalized to ``{member: exact count}``: an unpinned site
+    (naming the entry to add, ``entry`` formats it), a member the key does not pin, more sites of a member than its
+    count, and a pinned count no longer met (stale)."""
+    out: list[str] = []
+    by_key: dict[tuple, list[Hit]] = {}
+    for h in hits:
+        by_key.setdefault(key_of(h), []).append(h)
+    for key, hs in sorted(by_key.items()):
+        counts = Counter(member_of(h) for h in hs)
+        pin = pins.get(key)
+        if pin is None:
+            for h in hs:
+                out.append(f"{h.file}:{h.line} {h.qualname}: {show(h)} is not pinned in {table}. {entry(key, counts)}")
+            continue
+        for h in hs:
+            if member_of(h) not in pin:
+                out.append(f"{h.file}:{h.line} {h.qualname}: {show(h)} but {table} pins {_members(pin)}")
+        for member, n in sorted(counts.items()):
+            if member in pin and n > pin[member]:
+                right = [h for h in hs if member_of(h) == member]
+                lines = ", ".join(str(h.line) for h in right)
+                out.append(
+                    f"{right[0].file}:{right[0].line} {right[0].qualname}: {show(right[0])} x{n} (lines {lines}), "
+                    f"{table} pins x{pin[member]}"
+                )
+    for key, pin in sorted(pins.items()):
+        found = Counter(member_of(h) for h in by_key.get(key, []))
+        for member, count in sorted(pin.items()):
+            if found[member] < count:
+                out.append(
+                    f"{table} {'::'.join(key)}: stale, CallRole.{member} x{count} pinned but x{found[member]} found"
+                )
+    return out
+
+
+def _members(pin: dict[str, int]) -> str:
+    return " + ".join(f"CallRole.{m}" for m in sorted(pin))
+
+
+def _add_entry(table: str, key: tuple, value: str) -> str:
+    return f"Review the role, then add {key!r}: {value} to {table} in scripts/lint_request_identity.py."
+
+
+def _role_site_entry(key: tuple, counts: Counter[str]) -> str:
+    """A ROLE_SITES entry pins ONE member per def: a def scoping two literal roles is split, not pinned."""
+    if len(counts) > 1:
+        return "A def can pin only one literal role. Split the def so each member's role_scope has its own."
+    ((member, n),) = counts.items()
+    return _add_entry("ROLE_SITES", key, f"({member!r}, {n})")
+
+
+def _counted(hits: list[Hit], allowed: dict[tuple, tuple[int, str]], table: str, key_of, describe) -> list[str]:
+    """An exact-count allowlist ``key -> (count, reason)``: more hits than the count fail (``describe`` says how to fix
+    it), fewer fail as stale, and an entry without a reason or with a count below 1 fails."""
+    out: list[str] = []
+    by_key: dict[tuple, list[Hit]] = {}
+    for h in hits:
+        by_key.setdefault(key_of(h), []).append(h)
+    for key, hs in sorted(by_key.items()):
+        count = allowed.get(key, (0, ""))[0]
+        if len(hs) > count:
+            out += [f"{h.file}:{h.line} {h.qualname}: {describe(h, key, len(hs), count)}" for h in hs]
+    for key, (count, reason) in sorted(allowed.items()):
+        name = f"{table} {'::'.join(key)}"
+        if not reason:
+            out.append(f"{name}: needs a reason")
+        if count < 1:
+            out.append(f"{name}: count must be at least 1 (got {count}); delete the entry instead")
+        elif len(by_key.get(key, [])) < count:
+            out.append(f"{name}: stale, x{count} allowed but x{len(by_key.get(key, []))} found")
+    return out
+
+
+def _why(report: Report, callee: str) -> str:
+    origin = report.role_ctors.get(callee)
+    return f" (watched because {origin})" if origin else ""
+
+
+def _ctor_member(h: Hit) -> str:
+    return h.detail.rpartition(".")[2]
 
 
 def judge(
     report: Report,
     allowlist: dict[tuple[str, str], tuple[dict[str, int], str]],
-    role_sites: dict[tuple[str, str], str],
+    role_sites: dict[tuple[str, str], tuple[str, int]],
+    *,
+    ctor_sites: dict[tuple[str, str, str], dict[str, int]],
+    ctor_passthrough: dict[tuple[str, str, str], tuple[int, str]],
+    ctor_values: dict[tuple[str, str, str], tuple[int, str]],
+    role_attr_writes: dict[tuple[str, str, str], tuple[int, str]],
 ) -> list[str]:
-    """Every finding, one line each: the shape findings, the unallowlisted or over-count writes, the stale entries,
-    and the literal-role sites missing from ``role_sites``, binding another member, or pinned but absent."""
+    """Every finding, one line each: the shape findings, the literal-role scopes and role-constructor calls against
+    their pins, the forwarded roles, constructor values and role attribute writes against their exact-count lists,
+    the unallowlisted or over-count writes, and the stale entries. The role tables are required keywords, so no
+    caller can drop a check silently."""
     out = [f"{h.file}:{h.line} {h.qualname}: {h.kind}: {h.detail}" for h in report.shape]
-    seen_roles: set[tuple[str, str]] = set()
-    for h in report.role_literals:
-        key = (h.file, h.qualname)
-        seen_roles.add(key)
-        pinned = role_sites.get(key)
-        if pinned is None:
-            out.append(f"{h.file}:{h.line} {h.qualname}: role_scope(CallRole.{h.detail}) is not pinned in ROLE_SITES")
-        elif pinned != h.detail:
-            out.append(
-                f"{h.file}:{h.line} {h.qualname}: role_scope(CallRole.{h.detail}) but ROLE_SITES pins CallRole.{pinned}"
-            )
-    for (file, qualname), member in sorted(role_sites.items()):
-        if (file, qualname) not in seen_roles:
-            out.append(f"ROLE_SITES {file}::{qualname}: stale, no role_scope(CallRole.{member}) site found")
+    out += _pinned(
+        report.role_literals,
+        {key: {member: count} for key, (member, count) in role_sites.items()},
+        lambda h: (h.file, h.qualname),
+        lambda h: f"role_scope(CallRole.{h.detail})",
+        "ROLE_SITES",
+        lambda h: h.detail,
+        _role_site_entry,
+    )
+    out += _pinned(
+        report.ctor_literals,
+        ctor_sites,
+        lambda h: (h.file, h.qualname, h.kind),
+        lambda h: f"{h.kind}({h.detail}){_why(report, h.kind)}",
+        "ROLE_CTOR_SITES",
+        _ctor_member,
+        lambda key, counts: _add_entry("ROLE_CTOR_SITES", key, repr(dict(sorted(counts.items())))),
+    )
+    by_callee = lambda h: (h.file, h.qualname, h.kind)  # noqa: E731
+    out += _counted(
+        report.ctor_dynamic,
+        ctor_passthrough,
+        "ROLE_CTOR_PASSTHROUGH",
+        by_callee,
+        lambda h, key, n, count: (
+            f"{h.kind}({h.detail}) passes a non-literal role (x{n}, allowed x{count}){_why(report, h.kind)}: pass "
+            f"CallRole.<MEMBER> and pin it in ROLE_CTOR_SITES, or add {key!r}: ({n}, '<why the role is forwarded>') "
+            "to ROLE_CTOR_PASSTHROUGH"
+        ),
+    )
+    out += _counted(
+        report.ctor_values,
+        ctor_values,
+        "ROLE_CTOR_VALUES",
+        by_callee,
+        lambda h, key, n, count: (
+            f"{h.detail} is a role constructor used as a value (x{n}, allowed x{count}){_why(report, h.kind)}: its "
+            "call, and so its role=, is invisible to this lint. Call it directly, or add "
+            f"{key!r}: ({n}, '<where it is called and with which role>') to ROLE_CTOR_VALUES"
+        ),
+    )
+    out += _counted(
+        report.role_attr_writes,
+        role_attr_writes,
+        "ROLE_ATTR_WRITES",
+        by_callee,
+        lambda h, key, n, count: (
+            f"`{h.detail}` writes a role attribute outside a role constructor's own __init__ (x{n}, allowed "
+            f"x{count}). The match is by attribute name: if the object is a role constructor's instance, pass the "
+            f"role at construction instead; if it is not, add {key!r}: ({n}, '<what the object is>') to "
+            "ROLE_ATTR_WRITES with that reason"
+        ),
+    )
     measured: Counter[tuple[str, str, str]] = Counter((h.file, h.qualname, h.kind) for h in report.hits)
     by_key: dict[tuple[str, str, str], list[Hit]] = {}
     for h in report.hits:
@@ -817,12 +1267,27 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     except DeriveError as e:
         print(f"lint_request_identity: ERROR {e}", file=sys.stderr)
         return 2
-    findings = judge(report, ALLOWLIST, ROLE_SITES)
+    findings = judge(
+        report,
+        ALLOWLIST,
+        ROLE_SITES,
+        ctor_sites=ROLE_CTOR_SITES,
+        ctor_passthrough=ROLE_CTOR_PASSTHROUGH,
+        ctor_values=ROLE_CTOR_VALUES,
+        role_attr_writes=ROLE_ATTR_WRITES,
+    )
     print(
         f"lint_request_identity: {report.files} files, {len(report.hits)} identity writes "
         f"({len(ALLOWLIST)} allowlisted sites), {len(report.role_sites)} role_scope sites "
-        f"({len(report.role_literals)} literal, {len(ROLE_SITES)} pinned), {len(findings)} findings"
+        f"({len(report.role_literals)} literal, {len(ROLE_SITES)} pinned), "
+        f"{len(report.ctor_literals) + len(report.ctor_dynamic)} role constructor calls "
+        f"({len(report.ctor_literals)} literal, {len(ROLE_CTOR_SITES)} pinned; {len(report.ctor_dynamic)} forwarded, "
+        f"{len(ROLE_CTOR_PASSTHROUGH)} allowed), {len(report.ctor_values)} constructor values "
+        f"({len(ROLE_CTOR_VALUES)} allowed), {len(report.role_attr_writes)} role attribute writes "
+        f"({len(ROLE_ATTR_WRITES)} allowed), {len(findings)} findings"
     )
+    for callee, origin in sorted(report.role_ctors.items()):
+        print(f"  role constructor {callee}: {origin}")
     print(f"  router dispatch methods: {', '.join(sorted(report.router_methods))}")
     for h in report.role_sites:
         print(f"  role_scope {h.file}:{h.line} {h.qualname} ({h.detail})")

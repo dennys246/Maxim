@@ -22,6 +22,7 @@ from maxim.agents.prompt_builder import (
     format_usd,
     format_spend_rate,
 )
+from maxim.utils.input_source import InputSource
 
 
 # ── has_file_tools / FILE_TOOL_NAMES ───────────────────────────────────────
@@ -308,11 +309,12 @@ class TestBuildToolGuidanceExtended:
 
 
 class TestBuildObservationSection:
-    def _make_percept(self, transcript=None, detections=None, cli_input=None):
+    def _make_percept(self, transcript=None, detections=None, cli_input=None, origin=InputSource.OPERATOR):
         p = MagicMock()
         p.transcript_chunk = transcript
         p.detections = detections
         p.cli_input = cli_input
+        p.origin = origin  # who typed ``cli_input`` (#1943: its line is tagged by it)
         return p
 
     def test_empty_percept(self):
@@ -325,7 +327,8 @@ class TestBuildObservationSection:
 
         percept = self._make_percept(transcript="hello world")
         assert build_observation_section(percept) == ""
-        assert heard_now_body(percept) == 'Heard: "hello world"'
+        # A transcript is room-mic audio: always tagged voice (#1943, P1)
+        assert heard_now_body(percept) == 'Heard: [voice, unverified] "hello world"'
 
     def test_detections(self):
         dets = [{"label": "person"}, {"label": "cup"}]
@@ -338,14 +341,17 @@ class TestBuildObservationSection:
 
         percept = self._make_percept(cli_input="do something")
         assert build_observation_section(percept) == ""
-        assert input_now_body(percept) == 'User input: "do something"'
+        assert input_now_body(percept) == 'User input: "do something"'  # the operator's: untagged
+        voiced = self._make_percept(cli_input="do something", origin=InputSource.VOICE)
+        assert input_now_body(voiced) == 'User input: [voice, unverified] "do something"'  # tagged by origin (#1943)
 
     def test_combined_keeps_only_what_is_seen(self):
         from maxim.agents.prompt_builder import heard_now_body, input_now_body
 
         percept = self._make_percept(transcript="hi", detections=[{"label": "cup"}], cli_input="test")
-        assert build_observation_section(percept) == "=== Current Observation ===\nVisible objects: cup"
-        assert heard_now_body(percept) == 'Heard: "hi"' and input_now_body(percept) == 'User input: "test"'
+        assert build_observation_section(percept) == "Visible objects: cup"  # OBSERVATION_HEADER passed apart
+        assert heard_now_body(percept) == 'Heard: [voice, unverified] "hi"'
+        assert input_now_body(percept) == 'User input: "test"'
 
 
 # ── build_instructions_section ────────────────────────────────────────────

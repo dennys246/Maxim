@@ -58,6 +58,7 @@ from maxim.runtime.tool_dispatch import (
     execute_and_learn,
 )
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.structured_logging import log_agentic
 
 # The setup logs as the agent loop always has: the SAME logger object as ``agent_loop.logger`` (logging
 # returns one logger per name), so records keep the ``maxim.runtime.agent_loop`` name.
@@ -281,7 +282,12 @@ def _build_sim_adapter(
     if percept_source is not None:
         # The sim's response policy, passed explicitly (#1185 owner decision A): the loop is handed the bridge's
         # percept source, never the bridge, so the adapter could not find the policy itself.
-        sim = SimulationAdapter(percept_source, action_sink, pain_bus, response_policy=response_policy)
+        # A clean sim (#1729, D-E a), read ONCE here: its source stamped clean (SimulationBridge, the narrator), and no
+        # HARDWARE behind it (owner decision 3: "a live mic or a robot"; a virtual SEM body is no robot)
+        clean_sim = getattr(percept_source, "clean_sim", False) is True and not hardware_attached(executor)
+        sim = SimulationAdapter(
+            percept_source, action_sink, pain_bus, response_policy=response_policy, clean_sim=clean_sim
+        )
         # Wire tool registry for deregistered-tool filtering in should_skip_fallback_proposal
         if executor is not None and hasattr(executor, "registry"):
             sim._tool_registry = executor.registry
@@ -298,6 +304,40 @@ def _build_sim_adapter(
             )
         sim = sim_adapter if sim_adapter is not None else NullSimulationAdapter()
     return sim
+
+
+def hardware_attached(executor: Any) -> bool:
+    """Whether a real robot or actuator stands behind ``executor`` (#1729, owner decision 3, review fold Executor 1):
+    the clean-sim exemption is lost to hardware, never to a virtual body. Two signals, each the one place the code
+    wires hardware in:
+
+    - a registered tool whose class declares ``holds_hardware = True`` (``tools/base.py::Tool.holds_hardware``:
+      ``tools/reachy.py``'s tools, which keep a live robot handle; only ``build_tool_registry(maxim=<robot>)``
+      registers them, the headless path registers the no-op stubs). A declared surface, not a private attribute name,
+      so a renamed handle cannot silently re-open the exemption; a census test pins the declarations;
+    - a modulator of the executor's SEM body with a backend attached (``SpecModulator.has_backend``, set only by
+      ``embodiment.spec.attach_backends`` through ``build_executor(modulator_factory=)``).
+
+    A virtual SEM ``Embodiment`` (``build_executor(entity_ref=)`` with no modulator factory: the sim AUT's entity
+    bodies, Exp 60-62) is neither. A live mic needs no check here: it reaches a loop only through
+    ``pending_voice_input``, which binds VOICE whatever ``clean_sim`` says."""
+    registry = getattr(executor, "registry", None) if executor is not None else None
+    names = getattr(registry, "list_all", None)
+    find = getattr(registry, "find", None)
+    if callable(names) and callable(find):
+        for name in names():
+            if getattr(find(name), "holds_hardware", False) is True:
+                return True
+    root = getattr(getattr(executor, "embodiment", None), "root", None)
+    walk = getattr(root, "walk", None)
+    if callable(walk):
+        from maxim.embodiment.spec import SpecModulator
+
+        for entity in walk():
+            for modulator in getattr(entity, "modulators", {}).values():
+                if isinstance(modulator, SpecModulator) and modulator.has_backend:
+                    return True
+    return False
 
 
 def _context_pool_config(context_pool_config: dict[str, Any] | None) -> ContextPoolConfig:
@@ -399,6 +439,21 @@ def _planning_liveness_gate(*, planning_liveness: bool, aut_mode: str, llm_worke
     return _planning_liveness_on
 
 
+def _default_autonomy_controller(executor: Any) -> Any:
+    """The loop's default ``AutonomyController`` (PLANNING), its tool resolver built from the passed executor's
+    registry (#1729), read before ``_prepare_executor`` wraps it (#1412's order kept); ``UNBOUND_TOOL_RESOLVER``
+    (every tool ``Effect.ALL``, fail-closed) when no executor or registry is passed."""
+    from maxim.agents.autonomy import AutonomyController
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
+
+    registry = getattr(executor, "registry", None) if executor is not None else None
+    return AutonomyController(
+        tool_resolver=ToolResolver(registry) if registry is not None else UNBOUND_TOOL_RESOLVER,
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def _bind_execute_and_learn(
     ctrl: LoopController,
     *,
@@ -495,16 +550,29 @@ def _bind_book_hard_rejection(
     )
 
 
+def _end_default_network_session(default_network: Any) -> None:
+    """The session's end for the loop's Default Network (#1866): ``DefaultNetwork.end_session()``, the close its owner
+    chose at build (``closed_by``): the terminal ``close()`` for ``"session"`` (the sim AUT), ``stop()`` only for
+    ``"owner"`` (the robot, whose runtime teardown closes it). A raise propagates to ``bio_integration._close_session``,
+    which logs it."""
+    status = default_network.end_session()
+    log_agentic("default_network", "shutdown", {"status": status}, level="INFO")
+
+
 def _start_default_network(ctrl: LoopController, session: BioSession, sim: Any) -> bool:
-    """Start the Default Network the controller holds and hand its stop to the session (#1438 PR 0), which stops it on
-    every exit path and resolves the consolidation flavor from the sim flag at exit. Returns whether it started."""
+    """Start the Default Network the controller holds and hand the session its session end (#1438 PR 0, #1866), which
+    runs once on every exit path, abandon included, on the loop's thread, and resolves the consolidation flavor from the
+    sim flag at exit. The session end is the close the DN's owner chose (``_end_default_network_session``). ``ctrl.dn_ctrl``
+    wraps ``ctrl.default_network`` (both are the one ``default_network`` ``LoopController`` was built with). The per-tick
+    mode toggle keeps calling ``stop()`` and ``start()``, which leave the pain bridge subscribed. Returns whether it
+    started (a closed or config-disabled DN does not)."""
     dn_enabled = ctrl.dn_enabled
     if dn_enabled and not ctrl.dn_ctrl.start():
         dn_enabled = False
         ctrl.dn_enabled = False
     session.is_sim_mode = bool(sim.is_sim_mode)
     if dn_enabled:
-        session.stop_default_network = ctrl.dn_ctrl.stop
+        session.stop_default_network = functools.partial(_end_default_network_session, ctrl.default_network)
     return dn_enabled
 
 
@@ -550,7 +618,6 @@ def build_loop_run(
     planning-liveness "inactive" log. A sim-mode ``sim_adapter`` raises ``ValueError`` before any.
     ``state_home`` is the data-home-shaped root of the run's state file (None: the data home; #1264).
     """
-    from maxim.agents.autonomy import AutonomyController
     from maxim.agents.context_pool import ContextPool
     from maxim.runtime.loop_controller import LoopController
     from maxim.runtime.prefetch import init_prefetcher, get_result_cache
@@ -560,7 +627,7 @@ def build_loop_run(
 
     # Initialize autonomy controller if not provided (before the executor: it wires the forbid list, #1412)
     if autonomy_controller is None:
-        autonomy_controller = AutonomyController()
+        autonomy_controller = _default_autonomy_controller(executor)
     executor = _prepare_executor(executor, action_sink, state, autonomy_controller)
     # Before anything runs: a registry without tool_descriptions() fails the run here, not mid-action (#1260).
     _tool_overlay = tool_description_overlay(executor)

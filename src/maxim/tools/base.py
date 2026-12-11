@@ -203,6 +203,42 @@ def effect_of(obj: object) -> Effect:
     return recorded
 
 
+# Whether each Tool subclass declared ``bounded_actuation = True`` in its OWN class body, recorded at class creation
+# like ``effect`` (#1729). Read only through :func:`bounded_actuation_of`.
+_BOUNDED_ACTUATION_RECORD: weakref.WeakKeyDictionary[type, bool] = weakref.WeakKeyDictionary()
+
+
+def bounded_actuation_of(obj: object) -> bool:
+    """Whether ``type(obj)`` declared ``bounded_actuation = True`` in its own class body when it was created (#1729):
+    a single bounded motion or utterance a voice turn may run. False for an undeclared class, an inherited value, a
+    duck-typed tool, and a class whose own value was reassigned or deleted after creation (never widened late)."""
+    cls = type(obj)
+    if not _BOUNDED_ACTUATION_RECORD.get(cls, False):
+        return False
+    return cls.__dict__.get("bounded_actuation") is True
+
+
+def call_effect_of(tool: object, params: Any) -> Effect:
+    """What one CALL of ``tool`` with ``params`` can cause (#1729): the tool's recorded effect, narrowed by its
+    ``effect_for(params)`` when its class defines one. ``respond``'s: no file write for ``output_type="cli"``, nor for
+    ``"auto"`` when ``ResponseOutput.is_simple`` says the reply is simple (the same predicate its routing uses, so a
+    short plain reply is shown or spoken, never saved); ``"file"``, or an ``"auto"`` reply it would save, keeps the
+    write. The narrowing is an intersection, so it can never widen the record, and an empty or non-``Effect`` answer
+    keeps the record."""
+    declared = effect_of(tool)
+    narrower = getattr(type(tool), "effect_for", None)
+    if not callable(narrower):
+        return declared
+    try:
+        narrowed = narrower(tool, params if isinstance(params, dict) else {})
+    except (TypeError, ValueError) as exc:  # a malformed call: judged by the record, and said once in the log
+        _logger.warning("%s.effect_for failed (%s): judged by its declared effect", type(tool).__qualname__, exc)
+        return declared
+    if not isinstance(narrowed, Effect) or not (narrowed & declared):
+        return declared
+    return narrowed & declared
+
+
 def effect_mismatch(obj: object) -> str | None:
     """Why ``type(obj)``'s own ``effect`` no longer matches its record, or ``None``.
 
@@ -614,6 +650,17 @@ class Tool(ABC):
     # OWN body: an inherited value does not count, because a subclass overriding ``execute`` must not inherit READ.
     # Undeclared means ``ALL``. Read it with :func:`effect_of`, never ``tool.effect``.
     effect: ClassVar[Effect]
+    # ``bounded_actuation`` (#1729, owner decision O1) — one call is a single bounded motion or utterance (``move``,
+    # ``track_target``, ``focus_on_sound``, a spoken reply), which a voice turn may run without typed confirmation.
+    # Declared in the class's OWN body and recorded at class creation like ``effect``; read it with
+    # :func:`bounded_actuation_of`. Undeclared is False: a multi-step motion (``use``, ``maxim_command``) never is.
+    bounded_actuation: ClassVar[bool] = False
+    # ``holds_hardware`` (#1729, delta round 1) — this tool class keeps a live robot handle (``tools/reachy.py``'s tools,
+    # built only by ``build_tool_registry(maxim=<robot>)``). ``runtime/loop_setup.py::hardware_attached`` reads it to
+    # take the clean-sim exemption away from a run with hardware behind it. Inherited on purpose: a subclass of a
+    # hardware tool still holds hardware, so the declaration can only fail closed. A census test pins that every tool
+    # class taking a ``maxim``/``robot`` handle declares it.
+    holds_hardware: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Record the class's own ``effect``, or ``ALL`` when it declares none. ``Effect(0)`` is refused here
@@ -621,6 +668,7 @@ class Tool(ABC):
         ``Effect`` (a third-party tool's own ``effect`` attribute, a property) records ``ALL`` with one WARNING
         (owner decision V15), so such a tool keeps working under ceiling ``ALL`` and is refused below it."""
         super().__init_subclass__(**kwargs)
+        _BOUNDED_ACTUATION_RECORD[cls] = cls.__dict__.get("bounded_actuation") is True
         if "effect" not in cls.__dict__:
             _EFFECT_RECORD[cls] = Effect.ALL
             return
@@ -922,6 +970,10 @@ def git_dir_write_refusal(path: str) -> str | None:
         current = parent
 
 
+# The node roles a role-scoped util file is suffixed with (``runtime/role.py::Role``; ``tools`` may not import
+# ``runtime``, so tests/unit/test_1806_control_plane_completeness.py pins the two equal).
+_ROLES: tuple[str, ...] = ("leader", "peer", "solo")
+
 # Maxim's own control-plane files (#1806 D14): the files that hold its trust anchors. An agent's FILE tools never write
 # them, in any mode; the code-execution tools (bash, execute_file, opted-in run_tests) still can (a stated residual).
 _CONTROL_PLANE_DATA_FILES: tuple[tuple[str, ...], ...] = (
@@ -937,6 +989,11 @@ _CONTROL_PLANE_DATA_FILES: tuple[tuple[str, ...], ...] = (
     # the LLM config: its ``routing`` holds the spend caps and ``cost_state_path``, plus ``cloud_enabled`` and each
     # provider's ``base_url`` (#1806 PR 0 round 3 D1); the env override and repo-root fallbacks are a stated residual
     ("config", "llm.json"),
+    # D22 (owner 2026-12-05): which LLM the next start loads (legacy unsuffixed + one per role), and which peers
+    # serve this node's calls; rewriting either lets an agent choose its own model or its own machines
+    ("util", "active_llm_model.txt"),
+    *(("util", f"active_llm_model.{role}.txt") for role in _ROLES),
+    *(("util", f"drained_nodes.{role}.txt") for role in _ROLES),
 )
 # The env-independent name rule: realpath components (folded) that END with one of these, or CONTAIN the pair.
 _CONTROL_PLANE_NAME_SUFFIXES: tuple[tuple[str, ...], ...] = tuple((".maxim", *f) for f in _CONTROL_PLANE_DATA_FILES)

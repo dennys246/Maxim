@@ -52,8 +52,6 @@ from maxim.hardware.config import (
     robot_request as build_robot_request,
 )
 from maxim.hardware.devices_types import DevicePin
-from maxim.hardware.reachy import ReachyMiniController
-from maxim.hardware.simulation import SimulatedController
 
 # Module-level state — populated lazily by _setup_hardware_env()
 _blackwell_detected = False
@@ -105,8 +103,7 @@ from maxim.embodied_runtime.media_loop import MediaLoopMixin
 
 # Initialize global robot registry with controller types
 _robot_registry = RobotRegistry()
-_robot_registry.register_controller_type("reachy_mini", ReachyMiniController)
-_robot_registry.register_controller_type("simulated", SimulatedController)
+_robot_registry.register_builtin_types()  # the one list; built-ins always win (D18)
 
 
 class _LibraryDefaultName:
