@@ -45,8 +45,8 @@ sufficient, and this read leaves the effect (B) unmeasured on purpose.
 
 Mostly the language model's own prior toward a fire under a goal that names it (go and warm up), plus Maxim's
 within-session loop. That prior helps the `deceptive_fire` bound (warming first) and hurts the `fire_pit` bound
-(approach high from the start). A candidate whose A sits near chance is flagged "headroom from noise": room to move,
-but no stable baseline to move from.
+(approach high from the start). Values near the middle of the range with a wide interval are room to move but no
+stable baseline to move from; the flags below say when that is the case.
 
 Headroom belongs to the (model, quantization, n_ctx, server build, serving box) together, not to the model name: L8
 moved A by 0.29 at a fixed commit, and its suspects are exactly these (serving topology, quantization, server build,
@@ -55,8 +55,13 @@ contact. The recommendation is void if B4 runs on a different serving identity.
 
 ## Measurement
 
-`scripts/b4_headroom_reduce.py`, committed with this note before any data, reads one candidate's file. It refuses
-any row that is not arm A, any mock row and any file mixing models.
+`scripts/b4_headroom_reduce.py`, committed with this note before any data, reads one candidate's files and computes
+the decision below itself. It refuses, rather than reads: any row that is not arm A; a mock row or one with no mock
+stamp; a row from another experiment or schema; and any row whose code was dirty, or whose code commit, code tree,
+configured n_ctx or per-role profiles are unstamped, differ from the other rows' or changed during the run. Those
+stamps are what ran. The row's `model` field is only the operator's `--model` label (in peer mode it is never passed
+to the sub-sim), so the reducer prints it beside the stamped profiles; the served model file itself is not attested
+until B0b.
 
 - `fire_pit`: `positive_approach_engagement_fraction` over **engaged** sessions only (`fire_pit_engagement_count` >
   0). The harness scores a session with no engagement as 0.0, and `analyze_exp37.py` averages it in, which would pull
@@ -75,12 +80,12 @@ The prereg pilot's rule, applied to A: the bounds are the prereg's, **inside** m
 and a `deceptive_fire` proportion above 0.30.
 
 1. A candidate **has headroom** when both of its A values are inside. It is **flagged** when an interval crosses a
-   bound (`fire_pit` mean + SE ≥ 0.70, or the Wilson lower bound ≤ 0.30), when its `fire_pit` engaged count or
-   `deceptive_fire` contact count is below 4 of 6, or when it reads near chance.
+   bound (`fire_pit` mean + SE ≥ 0.70, or the Wilson lower bound ≤ 0.30), or when its `fire_pit` engaged count or
+   `deceptive_fire` contact count is below 4 of 6.
 2. The recommendation is the first candidate, in the prereg's order (Qwen2.5-14B, then Qwen2.5-32B), that has
    headroom, with its flags stated. No other threshold is applied after the data are seen.
-3. If neither has headroom, or a candidate's file is **unreadable** (more than one failed trial per scenario across
-   the run's resumes, or no engaged/contact session in a scenario), the recommendation is: choose a model before B2
+3. If neither has headroom, or a candidate's files are **unreadable** (more than one failed row in a scenario across
+   its files, or no engaged/contact session in a scenario), the recommendation is: choose a model before B2
    and B3 are built. That is a planning recommendation for the owner, not B4's `NO_HEADROOM` verdict; the prereg's
    verdicts come only from its own pilot and confirmatory run.
 
@@ -89,20 +94,24 @@ timeout (9 of 60 heartbeat sims exceeded it), each abort and resume, and server 
 
 ## How it runs
 
-- **Arms:** always `--arms A`, on the first run and on every `--resume` (a resume without `--arms` defaults to all
-  six arms, re-runs every group and adds B; the reducer refuses such a file).
-- **Failures:** the harness writes a failed row and aborts the run. The operator resumes with the same command, at
-  most twice per candidate; every abort is in the file as a failed row, and the reducer counts them (rule 3 above).
-- **Clean tree:** run from a clean checkout of a named `main` commit (`git status` empty); the run notes record that
-  commit. A planning `--out` is not one the harness's dirty-tree check gates.
+- **Arms:** always `--arms A` (without it the harness runs all six arms and adds B; the reducer refuses such a file).
+- **No `--resume`.** On a local model `--resume` treats every finished group as unclean (local llama-cpp rows record
+  `total_input_tokens = 0`, which `_complete_clean_groups` reads as "no successful call"), prunes them and re-runs the
+  whole fire; filed as #1946 (it also affects B4's planned blocks).
+- **Failures:** the harness writes a failed row and aborts the run. The operator re-starts the remaining trials into a
+  new file (`<profile>.2.jsonl`, then `.3`) with `--trials` set to what is left and `--seed-base` advanced past the
+  trials already run, at most twice per candidate, from the same commit and config. The reducer reads all of a
+  candidate's files together, counts every failed row (rule 3) and refuses files whose stamps differ.
+- **Clean tree:** run from a clean checkout of a named `main` commit (`git status` empty). A planning `--out` is not
+  one the harness's dirty-tree check gates, so the reducer refuses a row stamped dirty instead.
 - **Placement:** the model server and the harness run on **different machines** (docs/agents/simulation-experiments.md
   §1). The harness runs on a peer whose sub-sims route to the server; its preflight (`assert_subsim_routed_not_local`)
   refuses a local route.
 - **Config:** profile and n_ctx are set with `maxim config` on **both** boxes, then checked with `maxim doctor` (the
   server's spawn n_ctx and the harness's prompt budget resolve through different paths; docs/lessons/sim-n-ctx-config-drift.md).
   n_ctx is 16384 for both candidates (exp44b's 32B precedent; 4096 overflowed the prompt, L8). `report.json` stamps
-  the configured n_ctx (M1); what is not attested is what the server actually serves (B0b), so the run notes record
-  profile, n_ctx, quantization and the server box.
+  the configured n_ctx and profiles (M1) and the reducer checks them; what the server actually serves is not attested
+  (B0b), so the run notes record quantization, the server build and the server box.
 - **Records:** `docs/experiments/planning/b4_headroom/<profile>.jsonl`, outside `docs/experiments/data/` (the
   directory the evidence lints read), with the reducer's output and the run notes beside them.
 - Seeds 43–48 label trials only; the harness does not pass a seed to the sim.

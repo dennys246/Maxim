@@ -21,3 +21,19 @@ read arms A and C. Lenses: confounding and bio-faithful (a derivative of the B4 
 | Confounding NITs: seeds are labels only; record server restarts; say what depends on the model choice | All three stated in the note |
 | Bio NIT: P(engaged) below 4/6 in A | A flag in the decision rule |
 | Confounding NIT: C's save→resume gap differs between scenarios | Moot: C is not run |
+
+## Code review of the reducer (executor, architecture, wire integrity; 2026-12-10)
+
+No DO-NOT-MERGE. Folded:
+
+| Finding | Fold |
+|---|---|
+| Executor SF-1: seven of eight mutations passed the tests | Asymmetric fixtures, pinned Wilson values, flag, SE and 0.70-boundary cases, and one test building rows through the harness's own `compute_metrics`. Re-run of ten mutations (contact flip, Wald, both flags, population SD, `<=`, dirty check, identity check, engaged filter): all ten fail the tests |
+| Executor SF-2 + wire NIT: the flags and readability rule were left to the eye; "near chance" was undefined | The reducer emits `flags`, `unreadable` and `has_headroom`; "near chance" is dropped |
+| Architecture SF-1: no experiment or schema check | Refuses a row from another experiment or schema |
+| Architecture SF-2 + wire SF: "clean tree" and "config" rested on run notes; the model check read the operator's label | Refuses a dirty or unstamped row, and rows whose code commit, code tree, configured n_ctx or per-role profiles differ or changed during the run; the label is printed beside the stamped profiles |
+| Architecture SF-3: M108 misstated today's guards | M108 says what is covered (positive ledger rows) and what is not |
+| Executor NIT: a missing `mock` was read as real | Refused |
+| Executor NIT (verified): on a local model `--resume` prunes every finished group (`total_input_tokens = 0` on all 120 committed local Exp 37 rows) | The note forbids `--resume`; a re-start goes to a new file that the reducer reads with the first. The harness defect is #1946 (it also affects B4's blocks) |
+| Wire NIT: the header-row skip is dead tolerance | Removed: a header row has no arm and is refused |
+| Wire / architecture NIT: planning JSONL gets a weaker email scan | Records keep `data_home` under a temporary directory; the PR lists the check before commit |
