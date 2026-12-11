@@ -13,6 +13,7 @@ from typing import Any
 
 from maxim.memory.layer import activate_after_use
 from maxim.memory.types import record_active_goal, record_success
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.tools.base import Effect, Tool, ToolResult
 from maxim.utils.net import redact_urls
 
@@ -56,9 +57,10 @@ class MemoryRecallTool(Tool):
         "episode",
     }
 
-    def __init__(self, hippocampus: Any = None) -> None:
+    def __init__(self, hippocampus: Any = None, *, port: PerceivedTime = HOST_PERCEIVED_TIME) -> None:
         super().__init__()
         self._hippocampus = hippocampus
+        self._port = port  # a recalled memory's stamp is shown only under a declared calendar (I1)
 
     def execute(self, **kwargs: Any) -> ToolResult:
         if self._hippocampus is None:
@@ -105,7 +107,7 @@ class MemoryRecallTool(Tool):
             except Exception:
                 pass  # Expansion is best-effort
 
-        results = [_format_episodic_memory(m) for m in memories[:limit]]
+        results = [_format_episodic_memory(m, self._port) for m in memories[:limit]]
         # What goes back to the LLM is a use (memory-strength Phase 1); the recall itself is not.
         activate_after_use(self._hippocampus, (m.id for m in memories[:limit]), source="tool")
         return ToolResult(
@@ -567,10 +569,13 @@ class SceneSummaryTool(Tool):
         "gaze",
     }
 
-    def __init__(self, salience_network: Any = None, attention_network: Any = None) -> None:
+    def __init__(
+        self, salience_network: Any = None, attention_network: Any = None, *, port: PerceivedTime = HOST_PERCEIVED_TIME
+    ) -> None:
         super().__init__()
         self._salience = salience_network
         self._attention = attention_network
+        self._port = port  # the scene's raw epoch is shown only under a declared calendar (I1)
 
     def execute(self, **kwargs: Any) -> ToolResult:
         if self._salience is None and self._attention is None:
@@ -578,7 +583,9 @@ class SceneSummaryTool(Tool):
                 success=True, output={"available": False, "reason": "No vision subsystems available (headless mode)"}
             )
 
-        result: dict[str, Any] = {"timestamp": time.time()}
+        # The raw epoch of a real camera scene (vision only: a headless agent returned above), kept as robots see it
+        # today; a port that declares no calendar shows none (I1, world clock A-pre PR 2).
+        result: dict[str, Any] = {} if self._port.now() is None else {"timestamp": time.time()}
         top_n = min(int(kwargs.get("top_n", 5)), 15)
 
         if self._salience is not None:
@@ -742,9 +749,12 @@ class SystemStatsTool(Tool):
 # ---------------------------------------------------------------------------
 
 
-def _format_episodic_memory(m: Any) -> dict[str, Any]:
-    """Format an EpisodicMemory for LLM consumption."""
-    result: dict[str, Any] = {"id": m.id, "timestamp": m.timestamp}
+def _format_episodic_memory(m: Any, port: PerceivedTime) -> dict[str, Any]:
+    """Format an EpisodicMemory for LLM consumption. Its stored stamp is shown raw only when *port* declares a calendar:
+    under a port that declares none the record carries no time (I1; the stamp itself is unchanged, D-WC6)."""
+    result: dict[str, Any] = {"id": m.id}
+    if port.now() is not None:  # decided on what the port declares, as every render site is (a bad stamp cannot raise)
+        result["timestamp"] = m.timestamp
 
     result["goal"] = record_active_goal(m)  # the active goal; a compressed record's stored goal (#995, #1137)
     if hasattr(m, "context"):

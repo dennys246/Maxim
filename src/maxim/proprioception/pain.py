@@ -300,6 +300,7 @@ class PainDetector:
 
         # Callbacks for pain events (legacy — prefer pain_bus.subscribe())
         self._callbacks: list[Callable[[PainSignal], None]] = []
+        self._callbacks_lock = threading.Lock()  # add/remove; a dispatch iterates a copy (#1866 PR 3)
 
         # Pending movement tracking for failure detection
         self._pending_target: dict[str, float] | None = None  # yaw, pitch, x, y, z, roll
@@ -614,7 +615,9 @@ class PainDetector:
         if self._pain_bus is not None:
             self._pain_bus.publish(signal)
         else:
-            for callback in self._callbacks:
+            with self._callbacks_lock:
+                callbacks = list(self._callbacks)  # a remove during dispatch never skips another callback
+            for callback in callbacks:
                 try:
                     callback(signal)
                 except Exception as e:
@@ -634,12 +637,14 @@ class PainDetector:
         """
         if self._pain_bus is not None:
             logger.debug("add_pain_callback called with PainBus active; consider using pain_bus.subscribe() instead")
-        self._callbacks.append(callback)
+        with self._callbacks_lock:
+            self._callbacks.append(callback)
 
     def remove_pain_callback(self, callback: Callable[[PainSignal], None]) -> None:
-        """Remove a previously registered callback."""
-        if callback in self._callbacks:
-            self._callbacks.remove(callback)
+        """Remove a previously registered callback (safe while another thread dispatches: it iterates a copy)."""
+        with self._callbacks_lock:
+            if callback in self._callbacks:
+                self._callbacks.remove(callback)
 
     def record_tool_error(
         self,

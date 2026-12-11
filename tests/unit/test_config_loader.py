@@ -106,7 +106,7 @@ class TestFormatVersionFieldOrder:
 
     def test_format_version_default_matches_module_constant(self):
         cfg = MaximConfig()
-        assert cfg._format_version == CONFIG_FORMAT_VERSION == "1.5"
+        assert cfg._format_version == CONFIG_FORMAT_VERSION == "1.6"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -468,21 +468,23 @@ class TestOverrideLogging:
         ]
         assert not warnings_with_shadow
 
-    def test_divergence_never_logs_an_inline_key(self, monkeypatch, caplog):
+    def test_divergence_never_logs_an_inline_key(self, monkeypatch, caplog, tmp_path):
         """an inline key in the env layer of a secret field logs as ``<redacted>``.
 
         The shape found on a robot: config.json references the key FILE, the env var holds the key itself. The
         warning still names the field and the reference (both safe), so the operator can act on it."""
         key = "mxk_inline-secret-0123456789"
         monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", key)
-        cfg = MaximConfig(lanes=LanesConfigSection(large=LaneTierConfig(remote_api_key_ref="/keys/leader")))
+        key_file = tmp_path / "leader"  # a reference prints only when its file exists (#1912)
+        key_file.write_text("k", encoding="utf-8")
+        cfg = MaximConfig(lanes=LanesConfigSection(large=LaneTierConfig(remote_api_key_ref=str(key_file))))
         with caplog.at_level(logging.DEBUG, logger="maxim.runtime.config_loader"):
             value, source = resolve_setting("lanes.large.remote_api_key_ref", config=cfg)
         assert (value, source) == (key, "env")  # resolution is unchanged — only the log line is
         assert all(key not in r.getMessage() for r in caplog.records)
         [warning] = [r.getMessage() for r in caplog.records if "shadows" in r.getMessage()]
         assert "lanes.large.remote_api_key_ref='<redacted>' (env)" in warning
-        assert "'/keys/leader' (config.json)" in warning
+        assert f"'{key_file}' (config.json)" in warning
 
     def test_peer_yml_export_never_logs_its_key(self, tmp_path, monkeypatch, caplog):
         """The path the robot took end to end: ``peer.yml``'s key, exported by pymaxim itself, then any resolve of
@@ -503,13 +505,29 @@ class TestOverrideLogging:
         assert caplog.records, "the divergence warning must still fire — redacted, not silenced"
         assert all(key not in r.getMessage() for r in caplog.records)
 
+    def test_a_non_string_secret_value_is_redacted(self):
+        from maxim.runtime.config_loader import SECRET_REDACTED, is_secret_reference, printable_setting
+
+        assert not is_secret_reference(12345)
+        assert printable_setting("lanes.large.remote_api_key_ref", 12345) == SECRET_REDACTED
+
+    def test_one_redaction_marker_in_src(self):
+        """Every redacting site uses ``config_loader.SECRET_REDACTED``: a second spelled-out copy could drift, and a
+        test or a log scan that greps for the marker would miss what the copy prints."""
+        from pathlib import Path
+
+        import maxim
+
+        root = Path(maxim.__file__).parent
+        hits = [str(p.relative_to(root)) for p in root.rglob("*.py") if '<redacted>"' in p.read_text(encoding="utf-8")]
+        assert hits == ["runtime/config_loader.py"], hits
+
     def test_doctor_and_loader_share_one_redaction_rule(self):
         """Doctor's rows and the loader's log lines redact by the SAME rule — two copies drifted is how a field
         could be redacted in ``/api/diagnose`` yet print raw in the journal."""
         from maxim.doctor import checks
         from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
 
-        assert checks._REDACTED == SECRET_REDACTED
         for field_path, value in (
             ("lanes.large.remote_api_key_ref", "mxk_inline"),
             ("lanes.large.remote_api_key_ref", "/keys/leader"),
@@ -521,7 +539,35 @@ class TestOverrideLogging:
             redacted = printable_setting(field_path, value) == SECRET_REDACTED
             assert (checks._render_resolved_value(field_path, value) == SECRET_REDACTED) is redacted, field_path
         assert printable_setting("lanes.large.remote_api_key_ref", "mxk_inline") == SECRET_REDACTED
-        assert printable_setting("lanes.large.remote_api_key_ref", "/keys/leader") == "/keys/leader"
+
+    def test_only_a_reference_that_really_is_one_prints(self, tmp_path):
+        """#1912: a path prints only when its file exists (a key pasted where a path belongs is a missing "file"), and
+        a keyring URI only when it parses as `keyring:<service>:<account>` with no key-shaped part."""
+        from maxim.runtime.config_loader import SECRET_REDACTED, printable_setting
+
+        key_file = tmp_path / "leader_key"
+        key_file.write_text("k", encoding="utf-8")
+        key = "mxkQ7rT2vW9yZ4bN6dF8hJ1lP3sX5"
+        field = "lanes.large.remote_api_key_ref"
+        for value in (str(key_file), "keyring:maxim:leader", "keyring:maxim:ops@example.com"):
+            assert printable_setting(field, value) == value, value
+        for value in (
+            f"/{key}",
+            f"~{key}",
+            str(tmp_path / "absent"),
+            f"keyring:{key}:x",
+            f"keyring:maxim:{key}",
+            f"keyring:maxim:x:{key}",
+            "keyring::leader",
+            "keyring:maxim:",
+            f"keyring:{key}",
+            "keyring:maxim:sk-ant-api 03-Abc123def456",  # a space splits no run past the allow-list
+            "keyring:maxim:sk-ant-api~03-Abc123def456",
+            "keyring:sk-ant-api03-Abc1:23DEF456ghi789JKL",  # colon-split chunks, each under 20
+            "keyring:maxim:abcdefghijklmnopqrstuvwxyz",  # all letters
+            "keyring:maxim:a:b",  # an account with a colon: fail closed (the allow-list)
+        ):
+            assert printable_setting(field, value) == SECRET_REDACTED, value
 
     def test_env_only_no_config_logs_no_override(self, monkeypatch, caplog):
         monkeypatch.setenv("MAXIM_LLM_PROFILE", "from-env")

@@ -5,7 +5,8 @@ PR 0 lands what today's surface can express:
 - **G-cost-month** (#1769, landed in PR 0, flipped in PR 1a): a ``CostTracker`` on the wall keeps its month, windows
   and EMAs whatever ``timestamp`` a caller passes.
 - **WC5, robots unchanged** (green): today's persisted Hippocampus and NAc files load and save back unchanged; the
-  prompt's date and time enter only through ``maxim.agents.prompt_builder.datetime``; and the shipped dispatch seam
+  prompt's date and time enter only through the perceived-time port (``maxim.agents.prompt_builder.datetime`` until
+  PR 2); and the shipped dispatch seam
   books no energy cost. That last pin replaces the planned G-tool-duration gate, which today's code could only pass
   vacuously (owner decision 2026-11-24; see ``test_wc5_execute_and_learn_books_no_energy_cost_today``).
 
@@ -18,6 +19,8 @@ byte (their content reads no other clock). Everything that writes state uses ``t
 """
 
 from __future__ import annotations
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import datetime as _dt
 import functools
@@ -180,7 +183,9 @@ def _duration_reads(wall: _AdvancingWall, jump_s: float) -> dict[str, list[Any]]
         hippocampus=None,
         memory_hub=MagicMock(),
         result_cache=MagicMock(),
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         rec_outcome=functools.partial(tool_dispatch.record_outcome, drive_relief_only=False),
         recent_outcomes=recent,
         max_recent=10,
@@ -316,26 +321,29 @@ DATE_A, TIME_A = "Friday, March 07, 2025", "03:04 PM"
 
 
 def _prompts(monkeypatch: Any, instant: _dt.datetime | None, builder: Any = None) -> dict[str, str]:
-    """The three prompt kinds that render the date and time, built with ``prompt_builder.datetime`` patched.
+    """The three prompt kinds that render the date and time, built with the host port's ``datetime`` patched.
 
     ``builder`` is a ready ``PromptBuilder`` (G-render passes an ``LLMWorker``'s own); by default one is built here.
     ``instant=None`` leaves ``datetime`` unpatched (G-tz, whose children must read the real, timezone-dependent clock).
     """
     from maxim.agents import prompt_builder
     from maxim.agents.autonomy import AutonomyLevel
+    from maxim.time import agent_time
     from maxim.agents.bus import StructuredContext
     from maxim.agents.llm_fallback import ReasoningCarryover
     from maxim.agents.llm_types import LLMRequest, ModeInfo
     from maxim.models.language.token_counter import CharEstimateCounter
+    from maxim.utils.input_source import InputSource
+    from maxim.agents.prompt_builder import original_request_section
 
     class _At(_dt.datetime):
         @classmethod
         def now(cls, tz: Any = None) -> Any:  # noqa: ARG003 - the builder calls the naive form
             return instant
 
-    # PR 2 moves the patch target to the perceived-time port (world_clock_a_pre.md WC5).
+    # From PR 2 the patch target is the perceived-time port: its host default is the only calendar a prompt reads (WC5).
     if instant is not None:
-        monkeypatch.setattr(prompt_builder, "datetime", _At)
+        monkeypatch.setattr(agent_time, "datetime", _At)
     builder = builder or prompt_builder.PromptBuilder(
         llm=None,
         reasoning_carryover=ReasoningCarryover(),
@@ -362,7 +370,13 @@ def _prompts(monkeypatch: Any, instant: _dt.datetime | None, builder: Any = None
     return {
         "tool_aware": builder.build_prompt(request(tools={"respond", "look"}, use_tool_prompting=True)),
         "answer_only": builder.build_prompt(request(tools=set(), use_tool_prompting=False)),
-        "engage": builder._build_engage_prompt("internet_search", "weather", "rain later", "observe"),
+        # The template takes its query already rendered as its own section (#1943)
+        "engage": builder._build_engage_prompt(
+            "internet_search",
+            original_request_section("weather", InputSource.OPERATOR),
+            "rain later",
+            "observe",
+        ),
     }
 
 
@@ -386,10 +400,10 @@ def test_wc5_no_wall_derived_time_text_reaches_a_prompt_beside_the_patched_datet
     Scope, stated: this rules out time text derived from ``time.time`` (the jump moves every clock field), for a
     builder with no cloud cost tracker (``llm=None``, so ``build_budget_context`` renders nothing). It cannot see an
     unpatched ``datetime.now()`` or argument-less ``time.strftime()`` elsewhere, which the two builds, milliseconds
-    apart in real time, would render alike; the census shows ``prompt_builder.py``'s only clock sites are its two
-    ``datetime.now`` calls. With a cost tracker attached, the budget section reads the wall through ``CostTracker``
+    apart in real time, would render alike; since PR 2 ``prompt_builder.py`` has no clock site of its own (M72 holds it
+    at zero), and the port is its only calendar. With a cost tracker attached, the budget section reads the wall through ``CostTracker``
     and ``EnergySignal`` (no date text; PR 1's D-WC5 keeps the tracker on the wall). ``request.context_pool_text``
-    arrives pre-rendered; ``ContextPool``'s stamp render is PR 2's.
+    arrives pre-rendered; ``ContextPool`` renders its stamps through the port (PR 2), which G-render covers.
     """
 
     def masked(instant: _dt.datetime) -> dict[str, str]:
@@ -403,7 +417,60 @@ def test_wc5_no_wall_derived_time_text_reaches_a_prompt_beside_the_patched_datet
     second = masked(INSTANT_B)
     for kind in first:
         assert "<DATE>" in first[kind] and "<TIME>" in first[kind], f"{kind} renders no date or time"
-        assert first[kind] == second[kind], f"{kind} reads time from somewhere other than prompt_builder.datetime"
+        assert first[kind] == second[kind], f"{kind} reads time from somewhere other than the perceived-time port"
+
+
+def test_no_calendar_prompts_leave_their_date_out_and_answer_only_keeps_its_split(
+    monkeypatch: pytest.MonkeyPatch, pinned_tz: None
+) -> None:
+    """Under NO_CALENDAR (PR 2): the tool-aware prompt has no datetime section and the engage prompt no CURRENT DATE
+    block. ANSWER_ONLY keeps a time-free first block (owner, 2026-11-29), because the router splits its payload at the
+    first blank line: a question that itself holds a blank line must still reach the model whole."""
+    from maxim.agents.prompt_builder import NO_CALENDAR_ANSWER_CONTEXT, PromptBuilder
+    from maxim.agents.llm_fallback import ReasoningCarryover
+    from maxim.models.language.token_counter import CharEstimateCounter
+    from maxim.time.agent_time import NO_CALENDAR
+
+    builder = PromptBuilder(
+        llm=None,
+        reasoning_carryover=ReasoningCarryover(),
+        n_ctx=32000,
+        token_counter=CharEstimateCounter(),
+        port=NO_CALENDAR,
+    )
+    prompts = _prompts(monkeypatch, None, builder=builder)
+    assert "CURRENT DATE/TIME" not in prompts["tool_aware"] and "Today is" not in prompts["tool_aware"]
+    assert "CURRENT DATE" not in prompts["engage"]
+    assert "for the user.\n\n=== Original Request ===" in prompts["engage"]  # the block left out whole, no stray gap
+    payload = prompts["answer_only"]
+    assert payload.startswith(f"ANSWER_ONLY|{NO_CALENDAR_ANSWER_CONTEXT}\n\n"), payload
+    # The router's split (models/language/router.py, ANSWER_ONLY branch): the first blank line ends the context.
+    context, sep, question = payload[len("ANSWER_ONLY|") :].strip().partition("\n\n")
+    assert sep and context == NO_CALENDAR_ANSWER_CONTEXT
+    assert question.endswith("what should we do next"), question
+    # The reason for the decision: a question that itself holds a blank line still reaches the model whole.
+    from maxim.agents.autonomy import AutonomyLevel
+    from maxim.agents.bus import StructuredContext
+    from maxim.agents.llm_types import LLMRequest, ModeInfo
+
+    two_paragraphs = builder.build_prompt(
+        LLMRequest(
+            request_id="pr2",
+            context=StructuredContext(timestamp=T0),
+            mode=ModeInfo(name="active", goal="assist", context_prompt=""),
+            autonomy_level=AutonomyLevel.AUTONOMOUS,
+            internet_access=False,
+            internet_policy_summary="",
+            available_tools=set(),
+            tool_descriptions={},
+            use_tool_prompting=False,
+            triggering_input="maxim, the first paragraph\n\nand the second?",
+            deliberation_available=False,
+        )
+    )
+    context, sep, question = two_paragraphs[len("ANSWER_ONLY|") :].strip().partition("\n\n")
+    assert context == NO_CALENDAR_ANSWER_CONTEXT, two_paragraphs
+    assert "the first paragraph\n\nand the second" in question, question
 
 
 # ── The two collaborators (PR 1a: time/agent_time.py) ────────────────────────
@@ -534,8 +601,8 @@ def _sentinel_forms(instant: _dt.datetime) -> list[str]:
 def _calendar_prompts(monkeypatch: Any, port: Any, *, plant: bool = True) -> list[str]:
     """Prompts and context-pool text under *port*, on an ``LLMWorker`` and ``ContextPool`` built directly (not
     through ``build_loop_run``, which keeps the host default in A-pre, D-WC7). The sentinel is planted in the wall
-    clock, which is the machinery clock's host default and every ``ContextPool`` stamp, and in the patched
-    ``prompt_builder.datetime``. ``plant=False`` plants nothing: every clock is the real one (G-tz)."""
+    clock, which is the machinery clock's host default and every ``ContextPool`` stamp, and in the host port's patched
+    ``datetime``. ``plant=False`` plants nothing: every clock is the real one (G-tz)."""
     from maxim.agents.context_pool import ContextPool
     from maxim.agents.llm_worker import LLMWorker
 
@@ -564,12 +631,9 @@ def test_g_render_setup_the_host_port_renders_the_planted_time(
     assert f"[{SENTINEL.strftime('%H:%M:%S')}]" in pool_text, pool_text
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="G-render (OD-A2): the port is born in PR 1a, threaded in PR 2"
-)
 def test_g_render_no_calendar_renders_no_planted_time(monkeypatch: pytest.MonkeyPatch, pinned_tz: None) -> None:
-    """Prompt and context-pool half. The tool-result renders and the frozen-store offset/scale case land red in PR 2,
-    with the surface they need (§Gates, amended 2026-11-25)."""
+    """Prompt and context-pool half (born red in PR 1a, flipped in PR 2). The tool-result half and the frozen-store
+    offset/scale case follow (§Gates, amended 2026-11-25)."""
     from maxim.agents.context_pool import ContextPool
     from maxim.agents.llm_worker import LLMWorker
     from maxim.agents.prompt_builder import PromptBuilder
@@ -580,6 +644,74 @@ def test_g_render_no_calendar_renders_no_planted_time(monkeypatch: pytest.Monkey
     for text in _calendar_prompts(monkeypatch, NO_CALENDAR):
         leaked = [form for form in _sentinel_forms(SENTINEL) if form in text]
         assert not leaked, f"a planted time reached a NO_CALENDAR render: {leaked}"
+
+
+# G-render's tool-result half (PR 2): the two tool results that hand the model a raw epoch.
+# A frozen store's stamps are the sentinel moved by an origin offset and a rate scale, as a host's world seconds could
+# be: (offset, scale). None of those stamps, nor any rendering of one, may reach a NO_CALENDAR tool result.
+_FROZEN_STAMPS = [(0.0, 1.0), (-86_400.0 * 400 - 3_723.5, 1.0), (0.0, 1e-3), (12_345.678, 37.0)]
+
+
+def _frozen_stamp(offset: float, scale: float) -> float:
+    return SENTINEL.timestamp() * scale + offset
+
+
+def _stamp_forms(stamp: float) -> list[str]:
+    """Every form *stamp* could take in a tool result: the raw epoch (whole and as stored) and its calendar renderings."""
+    # Every frozen stamp renders on the platform calendar (1970 to ~year 4000): a pair that could not would raise here.
+    return [f"{int(stamp)}", repr(stamp), *_sentinel_forms(_dt.datetime.fromtimestamp(stamp))]
+
+
+def _tool_results(monkeypatch: Any, port: Any) -> list[str]:
+    """``memory_recall`` over a frozen store and ``scene_summary`` with the sentinel planted in the wall, under *port*,
+    each built directly with the keyword (production construction keeps the host default in A-pre, D-WC7)."""
+    from maxim.tools.introspection import MemoryRecallTool, SceneSummaryTool
+    from tests.unit.test_introspection_tools import FakeMemory
+
+    monkeypatch.setattr(time, "time", _AdvancingWall(SENTINEL.timestamp(), step=0.0))
+    hippocampus = MagicMock()
+    hippocampus.recall.return_value = [
+        FakeMemory(id=f"mem-{i}", timestamp=_frozen_stamp(*pair)) for i, pair in enumerate(_FROZEN_STAMPS)
+    ]
+    salience = MagicMock()
+    salience.get_top_salient.return_value = [{"label": "red mug", "salience": 0.9}]
+    recall = MemoryRecallTool(hippocampus, **_with_port(port)).execute(limit=10)
+    scene = SceneSummaryTool(salience, None, **_with_port(port)).execute(include_attention=False)
+    assert recall.success and scene.success, (recall.error, scene.error)
+    assert recall.output["count"] == len(_FROZEN_STAMPS), recall.output  # every frozen record was rendered
+    return [json.dumps(recall.output, default=str), json.dumps(scene.output, default=str)]
+
+
+def _every_planted_form() -> list[str]:
+    return [
+        *_sentinel_forms(SENTINEL),
+        *(form for pair in _FROZEN_STAMPS for form in _stamp_forms(_frozen_stamp(*pair))),
+    ]
+
+
+def test_g_render_setup_the_host_port_shows_each_tool_results_stamp(
+    monkeypatch: pytest.MonkeyPatch, pinned_tz: None
+) -> None:
+    """The tool-result half's positive control: under the host default every frozen stamp and the planted scene epoch
+    reach the results raw, as robots see them today, so the gate below could fail."""
+    from maxim.time.agent_time import HOST_PERCEIVED_TIME
+
+    recall_text, scene_text = _tool_results(monkeypatch, HOST_PERCEIVED_TIME)
+    for pair in _FROZEN_STAMPS:
+        assert repr(_frozen_stamp(*pair)) in recall_text, (pair, recall_text)
+    assert f"{int(SENTINEL.timestamp())}" in scene_text, scene_text
+
+
+def test_g_render_no_calendar_tool_results_carry_no_planted_time(
+    monkeypatch: pytest.MonkeyPatch, pinned_tz: None
+) -> None:
+    """Tool-result half and frozen-store case (born and flipped in PR 2): under NO_CALENDAR neither ``memory_recall``
+    nor ``scene_summary`` shows a stamp, at any origin offset or rate scale, raw or rendered."""
+    from maxim.time.agent_time import NO_CALENDAR
+
+    for text in _tool_results(monkeypatch, NO_CALENDAR):
+        leaked = [form for form in _every_planted_form() if form in text]
+        assert not leaked, f"a planted time reached a NO_CALENDAR tool result: {leaked}\n{text}"
 
 
 _TZ_CHILD = """
@@ -647,9 +779,6 @@ def test_g_tz_setup_the_host_prompt_depends_on_the_timezone(tmp_path: Path) -> N
     assert _hours_only(utc) != _hours_only(shifted), "the host prompt renders no local time: G-tz could not fail"
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="G-tz (OD-WC6): the port is born in PR 1a, threaded in PR 2"
-)
 def test_g_tz_a_no_calendar_prompt_is_the_same_in_every_timezone(tmp_path: Path) -> None:
     from maxim.agents.context_pool import ContextPool
     from maxim.agents.llm_worker import LLMWorker

@@ -93,12 +93,13 @@ def test_the_planner_shows_a_compressed_success_and_only_strategies_it_can_show(
 def test_a_compressed_records_outcome_reaches_its_readers(success, label) -> None:
     from maxim.agents.memory_agent import MemoryAgent
     from maxim.similarity.signature import SituationSignature
+    from maxim.time.agent_time import HOST_PERCEIVED_TIME
     from maxim.tools.introspection import _format_episodic_memory
 
     compressed = CompressedMemory(id="c", timestamp=1.0, success=success)
     assert SituationSignature.from_memory(compressed).outcome_type == label  # was ""
     assert MemoryAgent._memory_to_context_item(compressed, 0.5)["content"]["success"] is success
-    assert _format_episodic_memory(compressed).get("success") is success
+    assert _format_episodic_memory(compressed, HOST_PERCEIVED_TIME).get("success") is success
 
 
 def test_no_reader_probes_a_memory_records_success_by_attribute() -> None:

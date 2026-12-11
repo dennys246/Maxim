@@ -55,9 +55,22 @@ from maxim.memory.types import (
 )
 from maxim.memory.association_index import AssociationIndex
 from maxim.memory.text import normalize_tokens
+from maxim.utils.input_source import InputSource
 from maxim.utils.prompt_text import Provenance, provenance_of
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
+
+
+def _formation_observations(percept: Any) -> dict[str, Any]:
+    """A forming episode's ``Perception.observations``: the percept's metadata, plus its ``content`` as
+    ``observations["text"]`` for a non-addressed observation text published at arrival (``Percept.observed_arrival``,
+    #1928) only; never for a comms, telemetry or interoception percept. ``EpisodicMemory.input_text`` and
+    ``text_fields`` read it, so recall and search find the words, while consolidation's ``had_user_input``
+    (``cli_input`` or ``transcript``) does not count them as user input."""
+    observations = percept.metadata or {}
+    if percept.observed_arrival is True and percept.content:
+        observations = {**observations, "text": percept.content}
+    return observations
 
 
 def _percept_encoding(percept: Any) -> EncodingSignals:
@@ -181,6 +194,8 @@ class MemoryAgent(Agent, AgentOutputMixin):
         self._recent_percepts: deque[Percept] = deque(maxlen=context_window)
         self._recent_outcomes: deque[dict] = deque(maxlen=context_window)
         self._cli_inputs: deque[str] = deque(maxlen=20)
+        # Who each CLI input came from, parallel to ``_cli_inputs`` (#1729): appended from ``percept.origin`` beside it.
+        self._cli_input_origins: deque[InputSource] = deque(maxlen=20)
         self._comms_messages: deque[dict] = deque(maxlen=20)
 
         # Association index (keyword-based, operates on hippocampus memory IDs)
@@ -282,7 +297,7 @@ class MemoryAgent(Agent, AgentOutputMixin):
                 salience=percept.salience,
                 novelty=percept.novelty,
                 cli_input=percept.cli_input or percept.raw_transcript_text,
-                observations=percept.metadata or {},
+                observations=_formation_observations(percept),
             ),
             context=context,
             # Decision, Action, Outcome left as defaults (empty)
@@ -580,7 +595,9 @@ class MemoryAgent(Agent, AgentOutputMixin):
                         "transcript": percept.raw_transcript_text or "",
                     },
                     salience=percept.salience,
-                    provenance=provenance_of(percept.source),  # comms and the world: external (#1519)
+                    provenance=provenance_of(
+                        percept.source, origin=percept.origin
+                    ),  # #1519; the bound origin too (#1943, O5)
                 )
 
             # Update mode
@@ -589,9 +606,10 @@ class MemoryAgent(Agent, AgentOutputMixin):
                 if isinstance(mode, str):
                     self._mode = mode.strip().lower()
 
-            # Track CLI inputs
+            # Track CLI inputs, each with its origin (#1729)
             if percept.cli_input:
                 self._cli_inputs.append(percept.cli_input)
+                self._cli_input_origins.append(percept.origin)
                 if self._working_memory is not None:
                     from maxim.agents.working_memory import WorkingMemoryKind
 
@@ -600,7 +618,7 @@ class MemoryAgent(Agent, AgentOutputMixin):
                         ref=None,
                         content={"cli_input": percept.cli_input},
                         salience=percept.salience,
-                        provenance=provenance_of(percept.source),
+                        provenance=provenance_of(percept.source, origin=percept.origin),
                     )
 
             # Track comms messages (SMS, voice, etc.). Prefer typed
@@ -1034,10 +1052,16 @@ class MemoryAgent(Agent, AgentOutputMixin):
 
     def _extract_speech(self, percepts: list[Percept]) -> list[str]:
         """Extract recent speech."""
-        speech: list[str] = []
+        return [text for text, _origin in self._speech_with_origins(percepts)]
+
+    @staticmethod
+    def _speech_with_origins(percepts: list[Percept]) -> list[tuple[str, InputSource]]:
+        """Recent speech, newest first, each with its percept's origin (#1729: per percept, not per field: cli text
+        reaches ``raw_transcript_text`` too)."""
+        speech: list[tuple[str, InputSource]] = []
         for p in reversed(percepts):
             if p.raw_transcript_text:
-                speech.append(p.raw_transcript_text)
+                speech.append((p.raw_transcript_text, p.origin))
         return speech[:5]
 
     # ── Working notes ──────────────────────────────────────────────────────
@@ -1222,9 +1246,11 @@ class MemoryAgent(Agent, AgentOutputMixin):
                 detected_objects=det_objects,
                 detected_people=det_people,
                 detected_speech=self._extract_speech(recent),
+                detected_speech_origins=[origin for _text, origin in self._speech_with_origins(recent)],
                 recent_logs=self._abstraction.get_recent(n=15),
                 goal_history=self._abstraction.get_by_event("goal_proposed", n=5),
                 cli_inputs=list(self._cli_inputs),
+                cli_input_origins=list(self._cli_input_origins),
                 comms_messages=list(self._comms_messages),
                 available_environments=available_tools,
                 statistical_context=self._latest_statistical_summary,
@@ -1318,9 +1344,10 @@ class MemoryAgent(Agent, AgentOutputMixin):
         try:
             embodiment = getattr(self._memory_hub, "embodiment", None) if self._memory_hub else None
             if embodiment is not None:
-                body_str = embodiment.format_body_state_for_prompt()
+                header, body_str = embodiment.body_state_prompt_parts()  # the header passed apart (#1753)
                 if body_str:
                     sync_fields["body_state"] = body_str
+                    sync_fields["body_state_header"] = header
                     # Exp 44 smoke observability: with MAXIM_LOG_FILE (root
                     # at DEBUG) this line proves body_state was enriched and
                     # — via the content hash — that values CHANGE between
@@ -1672,10 +1699,12 @@ class MemoryAgent(Agent, AgentOutputMixin):
         with self._lock:
             self._active_sub_goals = list(sub_goals)
 
-    def add_cli_input(self, command: str) -> None:
-        """Record a CLI input for context."""
+    def add_cli_input(self, command: str, origin: InputSource = InputSource.UNKNOWN) -> None:
+        """Record a CLI input for context, with who it came from (#1729: UNKNOWN unless the caller says, so a future
+        caller cannot launder an origin; no caller in ``src/`` today)."""
         with self._lock:
             self._cli_inputs.append(command)
+            self._cli_input_origins.append(origin)
 
     def check_startup(self) -> bool:
         """Check if this is first run (for startup tasks)."""

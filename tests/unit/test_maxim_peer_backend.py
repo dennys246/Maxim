@@ -748,7 +748,13 @@ class TestHealthCheck:
             # Second call is stage-2 readiness; raise 500
             raise HTTPServerError("probe", status=500, fix_hint="chat broken")
 
-        with patch.object(_http, "fetch_url", side_effect=stage1_ok_stage2_500):
+        # #1609: the leader-proxy ping between the stages is its own primitive; no evidence here.
+        from maxim.models.language import maxim_peer_backend as _mpb
+
+        with (
+            patch.object(_http, "fetch_url", side_effect=stage1_ok_stage2_500),
+            patch.object(_mpb, "_probe_leader_ping", return_value=_mpb._NO_PING_EVIDENCE),
+        ):
             result = backend.health_check(enable_stage2=True)
         assert call_count[0] == 2
         assert result.outcome == "inference_broken"

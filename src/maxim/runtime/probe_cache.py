@@ -63,6 +63,13 @@ def _default_ttl_table() -> dict[str, float]:
         "tls_error": 60.0,
         "other": 60.0,
         "inference_broken": INFERENCE_BROKEN_BACKOFF_S,
+        # #1609: transient states of a live leader, so re-probe as soon as a failed one would (``busy`` keeps the
+        # lane; ``loading`` drops it until the model is up). ``lane_backends._probe_freshness_s`` caps the
+        # operator's TTL with this table for every outcome but ``ok`` and ``auth_rejected``. An OLDER maxim sharing
+        # ~/.maxim knows neither outcome and uses its own flat 60 s, so it reads a cached ``busy`` or ``loading``
+        # as a failure for up to 60 s.
+        "busy": INFERENCE_BROKEN_BACKOFF_S,
+        "loading": INFERENCE_BROKEN_BACKOFF_S,
     }
 
 
@@ -136,11 +143,16 @@ def save_cache(cache: dict[str, dict[str, Any]]) -> None:
 
 
 def is_fresh(entry: dict[str, Any], ttl_s: float) -> bool:
-    """True iff ``entry`` was recorded within the last ``ttl_s`` seconds."""
+    """True iff ``entry`` was recorded within the last ``ttl_s`` seconds.
+
+    A ``probed_at`` in the future is never fresh: otherwise one planted entry (``probed_at: 9e12``) would stay
+    fresh forever and strip a remote route on every start (#1806 PR 1d-i review A1; D22 keeps this file writable on
+    the premise that every entry expires within its TTL).
+    """
     probed_at = entry.get("probed_at")
-    if not isinstance(probed_at, (int, float)):
+    if isinstance(probed_at, bool) or not isinstance(probed_at, (int, float)):
         return False
-    return (time.time() - float(probed_at)) < ttl_s
+    return 0.0 <= (time.time() - float(probed_at)) < ttl_s
 
 
 def clear_cache() -> None:
