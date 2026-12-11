@@ -13,7 +13,7 @@ import collections
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.llm_worker import LLMProposal
@@ -148,6 +148,9 @@ class LoopController:
         # set here rather than going through the setter.
         self._pending_proposal: LLMProposal | None = None
         self.pending_next_actions: list[dict[str, Any]] = []
+        # Where the queued ``next_actions`` came from (#1729, O4): their proposal's origin (the least trusted, when
+        # proposals queue behind each other); a step installed from the queue carries it.
+        self.pending_next_actions_origin: InputSource = InputSource.UNKNOWN
         self.pending_plan_proposal: LLMProposal | None = None
         self.pending_action_followup: ActionFollowup | None = None
         # #1413: the rejection follow-ups the current user turn has had (``tool_dispatch.book_hard_rejection``) and
@@ -299,6 +302,7 @@ class LoopController:
         self.state.data.pop("pending_user_input", None)
         self.state.data.pop("pending_user_input_time", None)
         self.state.data.pop("pending_user_input_source", None)
+        self.state.data.pop("pending_user_input_origin", None)
 
     # ── Planning liveness (bugs ledger D13) ──────────────────────────────
 
@@ -507,7 +511,7 @@ class LoopController:
             logger.info("User confirmed action: %s", pc.tool_name)
             log_agentic("agent_loop", "user_confirmed", {"tool": pc.tool_name, "approved": True})
             denial = self.autonomy_controller.approved_action_denial(
-                pc.action, confidence=pc.confidence, approver=answer_source
+                pc.action, confidence=pc.confidence, approver=answer_source, origin=pc.origin
             )
             if denial is not None:
                 self._refuse_confirmed(pc, denial, book_machine_refusal=book_machine_refusal, sim=sim)
@@ -584,6 +588,7 @@ class LoopController:
                 "original_tool_name": pc.tool_name,
                 "user_modification": cli_text,
                 "timestamp": time.time(),
+                "origin": answer_source.value,  # who asked for the change: the revised request's origin (#1729)
             }
             self.pending_confirmation = None
             display_status(f'Modification requested — revising action based on: "{cli_text}"')
@@ -704,6 +709,7 @@ class LoopController:
             strategy_used=llm_proposal.strategy_used,
             citations=llm_proposal.citations,
             source=llm_proposal,  # its situation is credited at approval (#1083)
+            origin=llm_proposal.origin,  # copied, never recomputed: the drain's verdict reads it (#1729)
         )
         self.autonomy_controller.proposal_queue.submit(proposal)
         self.autonomy_controller.log_action(
@@ -1012,6 +1018,7 @@ class LoopController:
                 "original_tool_name": (plan.action or {}).get("tool_name") or "unknown",
                 "user_modification": modification,
                 "timestamp": time.time(),
+                "origin": answer_source.value,  # who asked for the change: the revised request's origin (#1729)
             }
             self.pending_plan_proposal = None
             self.clear_pending_user_input()
@@ -1078,11 +1085,13 @@ class LoopController:
 
     # ── Phase: Store user input in state and memory ──────────────────────
 
-    def store_user_input(self, cli_text: str, source_type: str) -> None:
-        """Store CLI/voice input in state and memory for LLM processing."""
+    def store_user_input(self, cli_text: str, source_type: str, *, origin: InputSource) -> None:
+        """Store CLI/voice input in state and memory for LLM processing, with its bound origin (#1729, required:
+        ``pending_user_input_origin`` is the request's triggering origin, and memory records it beside the text)."""
         self.state.data["pending_user_input"] = cli_text
         self.state.data["pending_user_input_time"] = time.time()
         self.state.data["pending_user_input_source"] = source_type
+        self.state.data["pending_user_input_origin"] = origin.value
         logger.debug("Agent loop received %s input: %s", source_type, cli_text[:100])
         log_agentic(
             "agent_loop",
@@ -1091,7 +1100,9 @@ class LoopController:
         )
         if hasattr(self.memory, "record_command"):
             try:
-                self.memory.record_command(cli_text)
+                from maxim.runtime.loop_perception import record_command
+
+                record_command(self.memory, cli_text, origin)
                 logger.debug("Recorded %s input to memory: %s", source_type, cli_text[:50])
             except Exception:
                 log_swallowed_exception(context={"source_type": source_type})  # memory is best-effort (#1134)
@@ -1214,18 +1225,28 @@ def _warn_replan_off_once(obj: Any, lacks: str) -> None:
         _loop_logger.warning("%s has no %s: held inputs cannot be re-planned (#1451)", kind, lacks)
 
 
-def is_unread_input(line: Any, processed_cli_inputs: Any) -> bool:
-    """THE test of an input the loop has heard but not yet submitted, shared by the follow-up's fold of held inputs
+def is_unread_input(line: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> bool:
+    """THE test of an input the loop has heard but not yet submitted, shared by all three readers of memory's inputs:
+    the triggering-input scan (``loop_submit._scan_context_inputs``), the follow-up's fold of held inputs
     (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
-    The triggering-input scan's own rules (the ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word) are
-    not applied: they mark such inputs processed as the scan meets them, and a planning-liveness loop's inputs are
-    the narrator's CLI lines, which those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
+    Nor is a text still waiting in ``DEFERRED_INPUT_SLOT`` (``waiting``, REQUIRED: ``loop_perception.
+    waiting_input_texts(state)``, the stripped words as published): memory heard it at arrival, and it is submitted
+    once, when it is taken as a tick's input (#1928); matched by stripped words, so an identical text is held until
+    the waiting entry is taken (dedup by text is pre-existing). The scan applies its own rules on top (the
+    ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word); the fold and the re-plan do not: the scan marks
+    such inputs processed as it meets them, and a planning-liveness loop's inputs are the narrator's CLI lines, which
+    those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
     from maxim.runtime.loop_perception import is_tool_followup
 
-    return bool(line) and line not in processed_cli_inputs and not is_tool_followup(str(line))
+    return (
+        bool(line)
+        and line not in processed_cli_inputs
+        and not is_tool_followup(str(line))
+        and str(line).strip() not in waiting
+    )
 
 
-def _unread_inputs(memory: Any, processed_cli_inputs: Any) -> list[str]:
+def _unread_inputs(memory: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> list[str]:
     """The inputs ``memory`` heard that the loop has not yet submitted (``is_unread_input``), oldest first. A memory
     that cannot list what it heard (``recent_cli_inputs``: ``InMemoryMemory``, the narrator's, and ``MemoryAgent``)
     reads as none, with one WARNING per type: the re-plan is then off for that loop, said aloud."""
@@ -1233,10 +1254,12 @@ def _unread_inputs(memory: Any, processed_cli_inputs: Any) -> list[str]:
     if not callable(recent):
         _warn_replan_off_once(memory, "recent_cli_inputs()")
         return []
-    return [c for c in recent() if is_unread_input(c, processed_cli_inputs)]
+    return [c for c in recent() if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
 
 
-def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_on: bool) -> None:
+def set_aside_run_end(
+    ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_on: bool, *, waiting: Collection[str]
+) -> None:
     """Re-plan once (#1451; owner decisions 2026-10-30 and 2026-11-01). Called before the pending proposal runs.
     Behaviour tier: invariant (a fixed rule of the loop, not an innate prior or learned).
 
@@ -1266,7 +1289,7 @@ def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_
     if getattr(tool, "ends_run", False) is not True:  # ``is True``: a mock's attribute is not a declaration
         ctrl.run_end_set_aside = False
         return
-    unread = _unread_inputs(memory, ctrl.processed_cli_inputs)
+    unread = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
     if ctrl.run_end_set_aside or not unread:
         if unread:
             _loop_logger.warning(
@@ -1291,14 +1314,14 @@ def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_
     sim.log("EXEC", f"SET ASIDE: {tool_name} ({len(unread)} input(s) held behind it; re-planning once, #1451)")
 
 
-def take_replan_inputs(ctrl: Any, memory: Any, liveness_on: bool) -> list[str]:
+def take_replan_inputs(ctrl: Any, memory: Any, liveness_on: bool, *, waiting: Collection[str]) -> list[str]:
     """The re-plan's submit carries EVERY input held behind the set-aside answer (#1451): the scan made the oldest
     unread one this submit's request and marked it processed; the rest ride as the request's held inputs, the way a
     follow-up carries them (#1048), and are marked processed (a refused submit releases them:
     ``loop_external._release_unsent_deferred_inputs``). Empty unless a run-ending answer was just set aside."""
     if not liveness_on or not ctrl.run_end_set_aside:
         return []
-    taken = _unread_inputs(memory, ctrl.processed_cli_inputs)
+    taken = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
     ctrl.processed_cli_inputs.extend(taken)
     return taken
 

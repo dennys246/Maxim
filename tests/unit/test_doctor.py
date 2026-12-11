@@ -17,6 +17,12 @@ from maxim.doctor.platform_detect import (
 )
 
 
+def _ok_probe() -> ProbeResult:
+    """A reachable probe: ``check_context_window`` reads ``.is_reachable`` (a bare ``True`` hid that a ProbeResult is
+    always truthy, so its "not reachable" branch never fired)."""
+    return ProbeResult("http://127.0.0.1:8100/v1", "ok", "HTTP 200")
+
+
 def _info(**overrides) -> PlatformInfo:
     defaults = dict(
         os="linux",
@@ -1176,7 +1182,7 @@ class TestCheckContextWindow:
 
         resp = Response(status=200, headers={}, content=models_response, elapsed_ms=1.0, endpoint="e", request_id="r")
         with (
-            patch.object(_MaximPeerBackend, "health_check", return_value=True),
+            patch.object(_MaximPeerBackend, "health_check", return_value=_ok_probe()),
             patch("maxim.doctor.checks._accepted_server_key", return_value=("llm_server_key", "k", "accepted")),
             patch("maxim.utils.http.fetch_url", return_value=resp),
             patch("maxim.runtime.local_server_spawner._server_argvs", return_value=[]),
@@ -1201,7 +1207,7 @@ class TestCheckContextWindow:
 
         resp = Response(status=200, headers={}, content=models_response, elapsed_ms=1.0, endpoint="e", request_id="r")
         with (
-            patch.object(_MaximPeerBackend, "health_check", return_value=True),
+            patch.object(_MaximPeerBackend, "health_check", return_value=_ok_probe()),
             patch("maxim.doctor.checks._accepted_server_key", return_value=("llm_server_key", "k", "accepted")),
             patch("maxim.utils.http.fetch_url", return_value=resp),
             patch("maxim.runtime.local_server_spawner._server_argvs", return_value=[]),
@@ -2163,6 +2169,7 @@ class TestCheckRobotReachable:
         ):
             (r,) = self._run()
         assert r.status == "fail" and "no address" in r.message and "hostname:" in r.fix
+        assert "`maxim device repin reachy <robot-ip>`" in r.fix  # the entry name, not the row label (#1806 2-ii)
         lookup.assert_not_called()  # a pinned robot is never looked for at its daemon name's .local
 
     def test_hostname_is_the_address_when_host_is_absent(self):
@@ -2425,3 +2432,18 @@ class TestLlamaCppServerCheckIsInferencePathAware:
                 if "-e '.[" in value and "pymaxim[" not in value:
                     offenders.append(value.splitlines()[0][:70])
         assert not offenders, f"dev-only install hints with no PyPI form: {offenders}"
+
+
+def test_context_window_reports_an_unreachable_server_instead_of_probing_on():
+    """The step-1 check reads ``is_reachable``: a refused connection is "start it first", not a probe of n_ctx."""
+    from maxim.doctor.checks import check_context_window
+
+    down = ProbeResult("http://127.0.0.1:8100/v1", "connection_refused", "refused")
+    with (
+        patch.object(_MaximPeerBackend, "health_check", return_value=down),
+        patch("maxim.doctor.checks._accepted_server_key", return_value=("llm_server_key", "k", "accepted")),
+        patch("maxim.runtime.local_server_spawner.served_n_ctx") as probe,
+    ):
+        result = check_context_window()
+    assert result.status == "info" and "not reachable" in result.message
+    probe.assert_not_called()

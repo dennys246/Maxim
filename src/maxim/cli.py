@@ -272,6 +272,28 @@ def _cli_agentic_agent(args: Any, memory_path: str) -> Any:
     )
 
 
+def _cli_autonomy_controller(initial_level: Any, allowed_tools: set[str], registry: Any) -> Any:
+    """The CLI agentic run's AutonomyController (moved out of ``_main_impl`` for #1729, rule T): the supervision
+    policy's sensible defaults, and the voice ceiling's tool resolver built from the run's registry (#1729)."""
+    from maxim.agents.autonomy import AutonomyController, SafetyConstraints, SupervisionPolicy
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import ToolResolver
+
+    supervision_policy = SupervisionPolicy(
+        allowed_tools=allowed_tools,
+        forbidden_tools={"execute_file", "delete_file"},
+        min_confidence_autonomous=0.7,
+        requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
+    )
+    return AutonomyController(
+        initial_level=initial_level,
+        safety_constraints=SafetyConstraints(),
+        supervision_policy=supervision_policy,
+        tool_resolver=ToolResolver(registry),  # the voice ceiling reads the run's registry (#1729)
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
+    )
+
+
 def _cli_agentic_llm_worker(
     agentic_agent: Any,
     args: Any,
@@ -669,7 +691,7 @@ def _run_menu_sim(action: str) -> None:
     from pathlib import Path
 
     from maxim import cli_signals
-    from maxim.exceptions import RUN_REFUSALS
+    from maxim.exceptions import EXPECTED_RUN_STOPS
     from maxim.utils.cancellation import interruptible
 
     cli_signals.entered_sim_mode()  # a stop from here on exits 4 (#1344)
@@ -730,7 +752,7 @@ def _run_menu_sim(action: str) -> None:
             )
         except KeyboardInterrupt:
             raise
-        except RUN_REFUSALS:  # a refusal or a broken model config reaches _main_guarded, not "failed to load"
+        except EXPECTED_RUN_STOPS:  # a refusal, a broken model config or a pending stop: not "failed to load" (#1866)
             raise
         except Exception as e:
             print(f"  Failed to load campaign: {e}")
@@ -789,7 +811,7 @@ def _dispatch_hivemind_cli(raw_argv: list[str]) -> int | None:
 
 
 def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
-    """Route the serve / tunnel / doctor / bench / roy / model / llm subcommands; None if not one of them.
+    """Route the serve / tunnel / doctor / device / connect / bench / roy / model / llm subcommands; None if not one of them.
 
     Moved verbatim out of ``_main_impl`` (#1344 PR 3b, rule T) when ``llm`` was added: the same lazy imports per branch.
     """
@@ -805,6 +827,14 @@ def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
         from maxim.doctor import run_doctor_subcommand
 
         return run_doctor_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "device":
+        from maxim.cli_device import run_device_subcommand
+
+        return run_device_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "connect":
+        from maxim.cli_device import run_connect_subcommand
+
+        return run_connect_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "bench":
         # Plan 4 B: recovery-time (and future) benchmark harnesses.
         # Entry point lives in maxim.bench.cli — no CUDA imports,
@@ -1988,7 +2018,21 @@ def _cli_agent_config(*, mem_dir: str | None, is_sim_mode: bool, embodiment_ref:
 # The positional subcommands that run no simulation. `roy run` runs sims in-process, and a subcommand not listed here
 # stays unknown, so a stop exits 4: a new one is strict until someone declares it (#1344).
 _NON_SIM_SUBCOMMANDS = frozenset(
-    {"serve", "tunnel", "doctor", "bench", "model", "config", "peer", "oasis", "hive", "substrate", "llm"}
+    {
+        "serve",
+        "tunnel",
+        "doctor",
+        "device",
+        "connect",
+        "bench",
+        "model",
+        "config",
+        "peer",
+        "oasis",
+        "hive",
+        "substrate",
+        "llm",
+    }
 )
 
 
@@ -2073,8 +2117,7 @@ def _run_cli_agentic_loop(
     memory_hub: Any,
     pain_bus: Any,
     nac: Any,
-    bio_enrichment_pipeline: Any,
-    thought_gate: Any,
+    bio: Any,
     evaluators: Any,
     max_steps: int,
     run_id: str,
@@ -2082,7 +2125,12 @@ def _run_cli_agentic_loop(
 ) -> int:
     """The CLI agent's loop, through ``bootstrap.run_loop_stack`` (#1840), then a ``--sim`` scenario's verdict; returns
     the exit code. Moved out of ``_main_impl`` (rule T), which builds every component; this states the full stack, the
-    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends."""
+    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends.
+
+    ``bio`` is the agent's ``BioStack`` (``with_bio_stack=True`` always builds one, and a failed build raises): the
+    PFC deliberation pair (ThoughtGate + BioEnrichmentPipeline) is read from it here, directly, so a renamed field
+    raises instead of becoming a silent ``None``, and it is the stack ``run_loop_stack`` checks every component
+    against (#1858)."""
     from maxim.runtime.bootstrap import run_loop_stack
 
     # Check for simulation mode — wire percept_source and action_sink
@@ -2110,9 +2158,10 @@ def _run_cli_agentic_loop(
             llm_worker=llm_worker,
             hippocampus=hippocampus,
             memory_hub=memory_hub,
-            pain_bus=getattr(args, "_sim_pain_bus", None) or pain_bus,
-            bio_enrichment_pipeline=bio_enrichment_pipeline,
-            thought_gate=thought_gate,
+            pain_bus=pain_bus,  # the stack's own: a --sim run reuses it (args._sim_pain_bus is this same bus)
+            # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
+            bio_enrichment_pipeline=bio.bio_enrichment_pipeline,
+            thought_gate=bio.thought_gate,
             default_network=None,  # the CLI agent has no reactive behaviours
             imagination_trigger=None,
             evaluators=evaluators,
@@ -2133,6 +2182,12 @@ def _run_cli_agentic_loop(
             # it back from the worker.
             acting_coach=llm_worker.acting_coach if llm_worker is not None and embodiment_ref is not None else None,
             is_embodied=llm_worker is not None and embodiment_ref is not None,
+            bio=bio,
+            omitted={
+                "default_network": "the CLI agent is headless: no reactive behaviours are built (#1844)",
+                "imagination_trigger": "the CLI agent builds no imagination designer (#1844)",
+            },
+            optional={},
             max_steps=max_steps,
             run_id=run_id,
             stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
@@ -2888,12 +2943,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 if not _gpu_available():
                     _configure_cpu_fallback_model(logger, args.home_dir)
 
-                from maxim.agents.autonomy import (
-                    AutonomyController,
-                    AutonomyLevel,
-                    SafetyConstraints,
-                    SupervisionPolicy,
-                )
+                from maxim.agents.autonomy import AutonomyLevel
                 from maxim.environment import ReachyEnv
                 from maxim.runtime import (
                     build_decision_engine,
@@ -3017,11 +3067,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 _cli_embodiment = _cli_instance.embodiment
                 executor = _cli_instance.executor
                 _apply_operational_grant(executor, getattr(args, "operational_mode", None))
-                # PFC deliberation: ThoughtGate + BioEnrichmentPipeline from BioStack
-                _cli_thought_gate = getattr(_cli_bio, "thought_gate", None) if _cli_bio is not None else None
-                _cli_bio_enrichment = (
-                    getattr(_cli_bio, "bio_enrichment_pipeline", None) if _cli_bio is not None else None
-                )
 
                 if _cli_memory_hub is not None:
                     agentic_agent.wire_memory_hub(_cli_memory_hub)
@@ -3071,19 +3116,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     allowed_tools.add("send_message")
                     allowed_tools.add("call_user")
 
-                # Configure supervision policy with sensible defaults
-                supervision_policy = SupervisionPolicy(
-                    allowed_tools=allowed_tools,
-                    forbidden_tools={"execute_file", "delete_file"},
-                    min_confidence_autonomous=0.7,
-                    requires_confirmation={"write_file", "bash"},  # bash requires confirmation for safety
-                )
-
-                autonomy_controller = AutonomyController(
-                    initial_level=initial_level,
-                    safety_constraints=SafetyConstraints(),
-                    supervision_policy=supervision_policy,
-                )
+                autonomy_controller = _cli_autonomy_controller(initial_level, allowed_tools, registry)  # #1729
 
                 # Set timed autonomy if specified
                 autonomy_duration = getattr(args, "autonomy_duration", None)
@@ -3156,8 +3189,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     memory_hub=_cli_memory_hub,
                     pain_bus=_cli_pain_bus,
                     nac=_cli_nac,
-                    bio_enrichment_pipeline=_cli_bio_enrichment,
-                    thought_gate=_cli_thought_gate,
+                    bio=_cli_bio,
                     evaluators=evaluators,
                     max_steps=epochs_value,
                     run_id=run_id,
@@ -3234,6 +3266,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cli_signals.EXIT_INTERRUPTED
 
 
+def _cli_run_is_unattended() -> bool:
+    """A CLI sim with interactive mode OFF: no human at a prompt (#1866 PR 1a). ON (a TTY, ``--interactive``, the
+    menu) is attended, as is AUTO, which only a non-sim command leaves unresolved."""
+    from maxim.simulation.sim_logger import InteractiveMode, get_interactive_mode
+
+    return get_interactive_mode() is InteractiveMode.OFF
+
+
 def _main_guarded(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint with top-level :class:`BackendError` surfacing.
 
@@ -3252,9 +3292,13 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
     """
     from maxim.exceptions import SECURITY_REFUSALS
     from maxim.models.download import download_decline_scope
+    from maxim.simulation.sim_teardown import unattended_run
 
     try:
-        with download_decline_scope(armed=False):  # _main_impl arms it for the run modes (#1396)
+        # A sim run with interactive mode OFF (a harness's `maxim --sim --interactive false` under a subprocess
+        # timeout, which SIGKILLs) has no human to stop a wedged AUT: its tail's join gets the unattended ceiling
+        # (#1866 PR 1a). Read when each run's tail starts, after _main_impl resolved the mode.
+        with download_decline_scope(armed=False), unattended_run(only_if=_cli_run_is_unattended):
             return _main_impl(argv)
     except KeyboardInterrupt:
         return 130
@@ -3272,7 +3316,6 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
             CliOptionsRefused,
             ConfigDirUnreadable,
             LLMServerPortBusy,
-            UserProfilesInvalid,
         )
 
         if isinstance(e, CliOptionsRefused):  # options the selected run would drop, refused before it starts (#1680)
@@ -3289,11 +3332,9 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
         if isinstance(e, CONFIG_REFUSALS):  # profiles.yml (#1315 step 0a) or llm.json routing (#1601), refused at start
             from maxim.utils.logging import user_warn
 
-            event = "user_profiles_invalid" if isinstance(e, UserProfilesInvalid) else "llm_routing_invalid"
             logging.getLogger(__name__).debug("model config invalid", exc_info=True)
-            fix = getattr(
-                e, "fix_hint", "Run `maxim doctor` to check it."
-            )  # both classes define it; the tuple is untyped
+            fix = getattr(e, "fix_hint", "Run `maxim doctor` to check it.")  # every class defines both; untyped tuple
+            event = getattr(e, "event", "model_config_invalid")
             user_warn(f"{type(e).__name__}: {e}\n    → {fix}", source="config", event=event)
             return 2
         if isinstance(e, LLMServerPortBusy):  # a port held by a server this process must not kill (#1344 PR 3a)

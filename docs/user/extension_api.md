@@ -27,6 +27,8 @@ This page documents **extension surfaces** — what third parties plug INTO Maxi
 
 The `maxim.robots` Python entry-point group is the canonical way to add support for a new robot. Any package that registers an entry point in this group is auto-discovered by `RobotRegistry` at startup — no core code changes needed.
 
+**Reserved names (#1806 D18, owner 2026-11-30).** `reachy_mini` and `simulated` are built-in controller types, and built-ins always win: an entry point under either name is not loaded (one WARNING), and `RobotRegistry.register_controller_type` raises `BuiltinControllerTypeTaken` for any other class under it, so a plugin can never replace the Reachy controller and its motion-safety clamps. Register yours under its own name.
+
 ### Minimal example
 
 ```toml
@@ -276,6 +278,7 @@ from typing import Protocol  # for documentation
 from maxim.simulation.sources import PerceptSource
 from maxim.agents.bus import Percept
 from maxim.agents.percept_factory import make_text_percept
+from maxim.utils.input_source import InputSource
 
 
 class StdinPerceptSource:
@@ -295,13 +298,16 @@ class StdinPerceptSource:
         except EOFError:
             self._exhausted = True
             return None
-        return make_text_percept(text=line, sender="user")
+        # origin is required: a third-party source cannot claim a typed operator (#1729)
+        return make_text_percept(text=line, sender="user", origin=InputSource.UNKNOWN)
 
     def is_exhausted(self) -> bool:
         return getattr(self, "_exhausted", False)
 ```
 
 `PerceptSource` is `@runtime_checkable`, so Python's `isinstance()` works against it — duck typing is fine, no inheritance required.
+
+A third-party source's words bind `InputSource.UNKNOWN` (only a `SimulationBridge`'s source and the sim orchestrator's own narrator are clean sims), so the voice-turn gate treats them like a voice turn: an action above the voice ceiling (a file write, a shell, a multi-step motion) needs a typed operator's confirmation (#1729).
 
 ### Reference
 

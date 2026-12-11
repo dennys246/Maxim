@@ -5,6 +5,8 @@ from datetime import datetime
 import time
 import uuid
 
+from maxim.utils.input_source import InputSource
+
 if TYPE_CHECKING:
     from maxim.agents.bus import StructuredContext
 
@@ -96,6 +98,9 @@ class InMemoryMemory(Memory):
         self._records: list[SimpleRecord] = []
         self._cli_inputs: deque[str] = deque(maxlen=20)
         self._transcripts: deque[str] = deque(maxlen=20)
+        # Who each entry came from, parallel to the two deques above (#1729): the voice-turn gate reads them.
+        self._cli_input_origins: deque[InputSource] = deque(maxlen=20)
+        self._transcript_origins: deque[InputSource] = deque(maxlen=20)
 
     def store(self, record: SimpleRecord) -> None:
         self._records.append(record)
@@ -119,20 +124,22 @@ class InMemoryMemory(Memory):
     def forget(self, record_id: str) -> None:
         self._records = [r for r in self._records if r.id != record_id]
 
-    def record_command(self, command: str) -> None:
-        """Record a CLI command for context building."""
+    def record_command(self, command: str, origin: InputSource = InputSource.UNKNOWN) -> None:
+        """Record a CLI command for context building, with who it came from (#1729; UNKNOWN unless the caller says)."""
         if command:
             self._cli_inputs.append(str(command))
+            self._cli_input_origins.append(origin)
 
     def recent_cli_inputs(self) -> list[str]:
         """The CLI commands recorded, oldest first (the window ``build_context`` hands the loop as ``cli_inputs``),
         without building a context: the loop reads which are still unread (#1451)."""
         return list(self._cli_inputs)
 
-    def record_transcript(self, text: str) -> None:
-        """Record a transcript line for context building."""
+    def record_transcript(self, text: str, origin: InputSource = InputSource.UNKNOWN) -> None:
+        """Record a transcript line for context building, with who it came from (#1729; UNKNOWN unless said)."""
         if text:
             self._transcripts.append(str(text))
+            self._transcript_origins.append(origin)
 
     def build_context(self) -> "StructuredContext":
         """Build structured context for LLM goal proposal."""
@@ -144,7 +151,9 @@ class InMemoryMemory(Memory):
             active_goal=None,
             mode="observe",
             detected_speech=list(self._transcripts),
+            detected_speech_origins=list(self._transcript_origins),
             cli_inputs=list(self._cli_inputs),
+            cli_input_origins=list(self._cli_input_origins),
             available_environments=["focus_interests", "track_target", "maxim_command", "respond", "speak"],
             detected_objects=[],
             detected_people=[],

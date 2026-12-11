@@ -62,6 +62,7 @@ from maxim.agents.llm_types import LLMProposal
 from maxim.runtime.loop_controller import _handle_planning_failure
 from maxim.runtime.loop_perception import is_tool_followup
 from maxim.utils.cloud_redaction import text_shape
+from maxim.utils.input_source import least_trusted
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
 
@@ -426,8 +427,15 @@ def accept_llm_proposal(
             state.data.pop("pending_user_input", None)
             state.data.pop("pending_user_input_time", None)
             state.data.pop("pending_user_input_source", None)
+            state.data.pop("pending_user_input_origin", None)
             # Queue any next_actions for sequential execution
             if new_proposal.next_actions:
+                # The queued steps inherit their proposal's origin (#1729, O4); mixed queues keep the least trusted
+                ctrl.pending_next_actions_origin = (
+                    least_trusted([ctrl.pending_next_actions_origin, new_proposal.origin])
+                    if pending_next_actions
+                    else new_proposal.origin
+                )
                 pending_next_actions.extend(new_proposal.next_actions)
                 log_agentic(
                     "agent_loop",
@@ -439,6 +447,7 @@ def accept_llm_proposal(
             state.data.pop("pending_user_input", None)
             state.data.pop("pending_user_input_time", None)
             state.data.pop("pending_user_input_source", None)
+            state.data.pop("pending_user_input_origin", None)
             logger.warning("LLM proposal error: %s", _redacted(new_proposal.error))
             sim.log("EXEC", f"DROPPED: proposal error — {_redacted(new_proposal.error)}")
             log_agentic(
@@ -473,6 +482,7 @@ def accept_llm_proposal(
                 state.data.pop("pending_user_input", None)
                 state.data.pop("pending_user_input_time", None)
                 state.data.pop("pending_user_input_source", None)
+                state.data.pop("pending_user_input_origin", None)
                 logger.warning("LLM proposal had no executable action: %s", _no_action_reason)
                 sim.log("EXEC", f"DROPPED: {_no_action_reason}")
                 if declined_is_failure and _handle_planning_failure(
@@ -546,4 +556,5 @@ def take_queued_next_action(*, ctrl: Any, pending_next_actions: list[dict[str, A
             strategy_used="multi_step",
             confidence=0.8,
             mode_goal_achieved=False,
+            origin=ctrl.pending_next_actions_origin,  # the proposal it was queued from (#1729, O4)
         )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 from maxim.agents.bus import Percept
 from maxim.agents.percept_factory import (
     make_intero_percept,
@@ -12,7 +14,7 @@ from maxim.agents.percept_factory import (
 
 class TestMakeTextPercept:
     def test_basic(self):
-        p = make_text_percept("hello world")
+        p = make_text_percept("hello world", origin=InputSource.UNKNOWN)
         assert isinstance(p, Percept)
         assert p.content == "hello world"
         assert p.modality == "text"
@@ -20,24 +22,24 @@ class TestMakeTextPercept:
         assert p.context is not None
 
     def test_agent_id_propagates(self):
-        p = make_text_percept("hi", agent_id="agent_a")
+        p = make_text_percept("hi", agent_id="agent_a", origin=InputSource.UNKNOWN)
         assert p.context.agent_id == "agent_a"
 
     def test_channel_and_sender(self):
-        p = make_text_percept("msg", channel="sms", sender="alice")
+        p = make_text_percept("msg", channel="sms", sender="alice", origin=InputSource.UNKNOWN)
         assert p.context.channel == "sms"
         assert p.context.sender == "alice"
 
     def test_metadata_passthrough(self):
-        p = make_text_percept("x", metadata={"key": "val"})
+        p = make_text_percept("x", metadata={"key": "val"}, origin=InputSource.UNKNOWN)
         assert p.metadata == {"key": "val"}
 
     def test_custom_source(self):
-        p = make_text_percept("x", source="npc_turn")
+        p = make_text_percept("x", source="npc_turn", origin=InputSource.UNKNOWN)
         assert p.source == "npc_turn"
 
     def test_round_trip(self):
-        p = make_text_percept("hello", agent_id="a1", channel="sms", sender="bob")
+        p = make_text_percept("hello", agent_id="a1", channel="sms", sender="bob", origin=InputSource.UNKNOWN)
         d = p.to_dict()
         r = Percept.from_dict(d)
         assert r.content == "hello"
@@ -136,7 +138,7 @@ class TestSingleLoggingLayer:
 
         seen: list[tuple] = []
         monkeypatch.setattr(pf, "_log_percept", lambda *a, **k: seen.append(a))
-        pf.make_text_percept("hello", source="cli")
+        pf.make_text_percept("hello", source="cli", origin=InputSource.UNKNOWN)
         assert len(seen) == 1
 
     def test_enqueue_through_conversational_source_logs_once(self, monkeypatch):

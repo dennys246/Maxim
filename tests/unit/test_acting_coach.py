@@ -24,22 +24,18 @@ class TestComposeDriveModulation:
     branch produced. Guidance names the specific sensor and leaves the action
     to the LLM."""
 
-    # The exact line shape format_body_state_for_prompt emits.
-    _AZIMUTH_BREACH = (
-        "=== Body State (pain-relevant) ===\n- body.azimuth: 0.5 (DRIVE: outside comfort band, discomfort 0.40)"
-    )
-    _TEMP_BREACH = (
-        "=== Body State (pain-relevant) ===\n- body.temperature: 0.9C (DRIVE: outside comfort band, discomfort 0.30)"
-    )
-    _HUNGER = "=== Body State ===\n- body.hunger: 0.8 (DRIVE: deprived, intensity 0.30)"
-    _RISING = "=== Body State ===\n- body.fatigue: 0.5 (DRIVE: rising)"
-    _COMFORTABLE = "=== Body State ===\n- body.azimuth: 0.02 (DRIVE: comfortable)"
+    # The exact line shape body_state_prompt_parts emits as the body (its header is passed apart, #1753).
+    _AZIMUTH_BREACH = "- body.azimuth: 0.5 (DRIVE: outside comfort band, discomfort 0.40)"
+    _TEMP_BREACH = "- body.temperature: 0.9C (DRIVE: outside comfort band, discomfort 0.30)"
+    _HUNGER = "- body.hunger: 0.8 (DRIVE: deprived, intensity 0.30)"
+    _RISING = "- body.fatigue: 0.5 (DRIVE: rising)"
+    _COMFORTABLE = "- body.azimuth: 0.02 (DRIVE: comfortable)"
 
     def test_empty_body_state(self):
         assert _compose_drive_modulation("") == ""
 
     def test_no_drive_annotations(self):
-        assert _compose_drive_modulation("=== Body State ===\n- body.hp: 100/100") == ""
+        assert _compose_drive_modulation("- body.hp: 100/100") == ""
 
     def test_comfortable_and_satisfied_produce_no_note(self):
         assert _compose_drive_modulation(self._COMFORTABLE) == ""
@@ -83,7 +79,7 @@ class TestComposeDriveModulation:
         banned = ("warmth", "shelter", "food", "water", "rest as", "move away", "temperature or pressure")
         for sensor in ("azimuth", "temperature", "pressure", "hunger", "proximity", "luminance"):
             for descriptor in ("outside comfort band, discomfort 0.40", "deprived, intensity 0.30", "rising"):
-                body = f"=== Body State ===\n- body.{sensor}: 0.5 (DRIVE: {descriptor})"
+                body = f"- body.{sensor}: 0.5 (DRIVE: {descriptor})"
                 out = _compose_drive_modulation(body).lower()
                 assert f"body.{sensor}" in out, f"{sensor}/{descriptor} not named"
                 for word in banned:
@@ -93,7 +89,7 @@ class TestComposeDriveModulation:
         """F4: 'rising' is matched as a substring, not ==, so if the emitter
         ever adds a suffix (as deprived/discomfort already carry numbers) the
         signal is not silently dropped."""
-        body = "=== Body State ===\n- body.fatigue: 0.5 (DRIVE: rising, intensity 0.20)"
+        body = "- body.fatigue: 0.5 (DRIVE: rising, intensity 0.20)"
         result = _compose_drive_modulation(body)
         assert "Building" in result
         assert "body.fatigue" in result

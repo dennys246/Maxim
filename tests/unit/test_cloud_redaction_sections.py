@@ -8,6 +8,8 @@ provider (``_cloud_user``, which mirrors ``LLMRouter._generate_tool_response``),
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import re
 import time
 from typing import Any
@@ -185,7 +187,11 @@ def test_inbound_messages_are_redacted() -> None:
     from maxim.runtime.loop_external import ExternalInbox
 
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept(f"the gate code is {SECRET}", source="comms:twilio:sms", sender="+15550001111"))
+    inbox.on_percept(
+        make_text_percept(
+            f"the gate code is {SECRET}", source="comms:twilio:sms", sender="+15550001111", origin=InputSource.UNKNOWN
+        )
+    )
     prompt = _builder().build_prompt(_request(feed=inbox))
     assert SECRET in prompt, "the message must reach the prompt for this test"
     result = _strict(_cloud_user(prompt))
@@ -275,7 +281,11 @@ def test_every_private_section_survives_a_forged_header() -> None:
     context.working_memory_thoughts = [_forged("THOUGHT")]
     context.relevant_memories = [{"content": {"transcript": _forged("MEMORY")}, "source": "episodic", "salience": 1}]
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept(_forged("INBOUND"), source="comms:twilio:sms", sender="+15550001111"))
+    inbox.on_percept(
+        make_text_percept(
+            _forged("INBOUND"), source="comms:twilio:sms", sender="+15550001111", origin=InputSource.UNKNOWN
+        )
+    )
     request = _request(
         context=context,
         feed=inbox,
@@ -396,7 +406,9 @@ def test_every_private_header_in_the_prompt_is_a_section_header(tmp_path, monkey
     context.relevant_memories = [{"content": {"goal": "g"}, "source": "episodic", "salience": 1}]
     context.body_state = "body"
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept("message", source="comms:twilio:sms", sender="+15550001111"))
+    inbox.on_percept(
+        make_text_percept("message", source="comms:twilio:sms", sender="+15550001111", origin=InputSource.UNKNOWN)
+    )
     request = _request(
         context=context,
         feed=inbox,
@@ -464,7 +476,11 @@ def test_inbound_messages_are_acknowledged_only_when_sent(cloud: bool, caplog) -
     from maxim.runtime.tool_dispatch import _record_turn_after_effects
 
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept(f"gate code {SECRET}", source="comms:twilio:sms", sender="+15550001111"))
+    inbox.on_percept(
+        make_text_percept(
+            f"gate code {SECRET}", source="comms:twilio:sms", sender="+15550001111", origin=InputSource.UNKNOWN
+        )
+    )
     worker = LLMWorker(llm=_RedactingLLM(cloud), n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
@@ -623,7 +639,11 @@ def test_the_router_and_worker_acknowledge_only_what_was_sent(cloud: bool) -> No
     from maxim.runtime.tool_dispatch import _record_turn_after_effects
 
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept(f"gate code {SECRET}", source="comms:twilio:sms", sender="+15550001111"))
+    inbox.on_percept(
+        make_text_percept(
+            f"gate code {SECRET}", source="comms:twilio:sms", sender="+15550001111", origin=InputSource.UNKNOWN
+        )
+    )
     router, backend = _router(cloud)
     worker = LLMWorker(llm=router, n_ctx=8192, role=CallRole.AUT)
     worker.start()
@@ -655,7 +675,9 @@ def test_a_call_with_no_reply_counts_no_render(answer: Any) -> None:
     from maxim.runtime.loop_external import ExternalInbox
 
     inbox = ExternalInbox()
-    inbox.on_percept(make_text_percept("hello", source="comms:twilio:sms", sender="+15550001111"))
+    inbox.on_percept(
+        make_text_percept("hello", source="comms:twilio:sms", sender="+15550001111", origin=InputSource.UNKNOWN)
+    )
     worker = LLMWorker(llm=_ScriptedLLM(answer), n_ctx=8192, role=CallRole.AUT)
     worker.start()
     try:
@@ -674,7 +696,7 @@ def _percept_prompt(*, transcript: str = "", cli_input: str = "", detections: An
     from maxim.agents.percept_factory import make_text_percept
 
     context = StructuredContext(timestamp=time.time())
-    percept = make_text_percept(transcript or cli_input or "x", source="observation")
+    percept = make_text_percept(transcript or cli_input or "x", source="observation", origin=InputSource.UNKNOWN)
     percept.transcript_chunk = transcript
     percept.cli_input = cli_input
     percept.detections = detections or []
@@ -717,7 +739,7 @@ def test_a_deliberation_continuation_keeps_its_task_under_strict(source: str) ->
     from maxim.agents.prompt_builder import VOICE_REQUEST_LABEL
 
     context = StructuredContext(timestamp=time.time())
-    percept = make_text_percept("open the podbay door", source="observation")
+    percept = make_text_percept("open the podbay door", source="observation", origin=InputSource.UNKNOWN)
     percept.cli_input = "open the podbay door"
     context.current_percept = percept
     request = _request(context=context)
@@ -785,6 +807,9 @@ SKIPPED = {
     "plan_progress": "a typed record the planner writes from the agent's own plan",
     "mode": "the operating mode name",
     "autonomy_level": "an enum",
+    "body_state_header": "a fixed header literal (Embodiment.body_state_prompt_parts); check_section_header refuses others",
+    "cli_input_origins": "InputSource enums, one per CLI input (#1729): who said it, never rendered",
+    "detected_speech_origins": "InputSource enums, one per speech line (#1729): who said it, never rendered",
 }
 
 
@@ -832,12 +857,12 @@ def _sentinel_context() -> tuple[Any, dict[str, str]]:
                                  "steps": [v], "risks": [v], "associations": [v], "relationships": [], "properties": {},
                                  "category": "c", "source": "x", "salience": 0.5, "success_rate": 0.5, "size": 1,
                                  "modified": 0, "episode_count": 1, "direction": "inbound", "channel": "sms"}])  # fmt: skip
-    percept = make_text_percept(mark("percept.content"), source="cli")
+    percept = make_text_percept(mark("percept.content"), source="cli", origin=InputSource.UNKNOWN)
     percept.transcript_chunk = mark("percept.transcript_chunk")
     percept.cli_input = mark("percept.cli_input")
     percept.detections = [{"label": mark("percept.detections")}]
     ctx.current_percept = percept
-    earlier = make_text_percept(mark("recent_percepts.content"), source="cli")
+    earlier = make_text_percept(mark("recent_percepts.content"), source="cli", origin=InputSource.UNKNOWN)
     earlier.transcript_chunk = mark("recent_percepts.transcript_chunk")
     earlier.cli_input = mark("recent_percepts.cli_input")
     ctx.recent_percepts = [earlier]

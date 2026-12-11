@@ -181,7 +181,12 @@ def test_a_strict_openai_provider_entry_never_uses_an_env_proxy(monkeypatch, bas
 
 def test_address_checked_client_strict_on_any_reads_no_env_proxy(monkeypatch) -> None:
     monkeypatch.setenv("HTTPS_PROXY", PROXY)
-    assert _http.address_checked_client("any", timeout=5.0, base_url=None) is None  # unchanged: the SDK's own
+    # not strict: a client that reads the env proxy as the SDK's own would (it was None, and the SDK built it, #1902)
+    default = _http.address_checked_client("any", timeout=5.0, base_url=None)
+    try:
+        assert _route(default, "https://api.example.com/v1") == "proxy"
+    finally:
+        default.close()
     client = _http.address_checked_client("any", timeout=5.0, base_url=None, strict=True)
     try:
         assert client is not None

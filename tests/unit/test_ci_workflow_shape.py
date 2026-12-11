@@ -676,3 +676,167 @@ def test_a_runtime_dir_that_cannot_be_listed_stops_the_run_closed(tmp_path):
     env["STUB_FIND_FAIL"] = "1"  # crosses the stub sudo by name, like any job variable
     r = _run_netns(env, script, "echo ran")
     assert r.returncode == 4 and "cannot list" in r.stderr and "ran" not in r.stdout
+
+
+# ── 2026-12-09: a runner of the ubuntu-26.04 image 20261207.23 saw no Ubuntu archive source at update time ─────────
+
+
+def _hosted_runner_steps() -> list[tuple[str, dict]]:
+    """Steps that run on the GitHub runner image itself, in EVERY workflow and composite action (review: a guard over
+    test.yml alone would miss a release.yml apt step); a `container:` job brings its own apt sources."""
+    out = []
+    for wf in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+        for job, spec in (yaml.safe_load(wf.read_text()).get("jobs") or {}).items():
+            if "container" not in spec:
+                out += [(f"{wf.name}:{job}", step) for step in spec.get("steps", [])]
+    for action in sorted((ROOT / ".github/actions").glob("*/action.y*ml")):
+        runs = yaml.safe_load(action.read_text()).get("runs") or {}
+        out += [(action.parent.name, step) for step in runs.get("steps", [])]
+    return out
+
+
+# apt, apt-get or aptitude as a command word (the script's own path is stripped before matching).
+_BARE_APT = re.compile(r"(?<![\w/.-])(apt|apt-get|aptitude)(?![\w.-])")
+
+
+def _bare_apt(step: dict) -> bool:
+    return bool(_BARE_APT.search(_commands(step).replace("scripts/ci_apt_install.sh", "")))
+
+
+def test_every_hosted_runner_apt_install_goes_through_the_archive_check():
+    """Run 48467118560: `apt-get update` fetched only packages.microsoft.com and the install could not locate
+    libportaudio2. Every runner-image apt site goes through scripts/ci_apt_install.sh, which checks the Ubuntu
+    archive is configured (and adds it) before installing; a bare `apt-get` on the runner image is the old exposure."""
+    bare = [(where, step.get("name")) for where, step in _hosted_runner_steps() if _bare_apt(step)]
+    assert not bare, bare
+    users = [where for where, step in _hosted_runner_steps() if "scripts/ci_apt_install.sh" in _commands(step)]
+    # extras-matrix (tts), slow-tests, unit-tests, aarch64-resolve: a site deleted without its need going is a regression
+    assert sorted(users) == [f"test.yml:{j}" for j in ("aarch64-resolve", "extras-matrix", "slow-tests", "unit-tests")]
+
+
+@pytest.mark.parametrize(
+    "run, bare",
+    [
+        ("sudo apt-get update", True),
+        ("sudo apt install -y x", True),
+        ("apt-get -o Acquire::Retries=3 install x", True),
+        ("sudo aptitude install x", True),
+        ("bash scripts/ci_apt_install.sh libportaudio2 pulseaudio", False),
+        ("python3 scripts/check_aarch64_install.py --print-resolved", False),
+        ("# sudo apt-get install x  (a comment runs nothing)", False),
+    ],
+)
+def test_the_bare_apt_matcher_sees_every_apt_front_end_and_not_the_script(run, bare):
+    assert _bare_apt({"run": run}) is bare
+
+
+def _stub_apt(tmp_path: Path, policy: str, *, arch: str = "amd64", fixed_by_source: bool = True, keyring: bool = True):
+    """The real script over stub sudo/apt-get/apt-cache/dpkg under a --root tree. `policy` is what apt-cache reports
+    before a source is added; once the script writes its file, the stub reports the archive (unless told not to)."""
+    import os
+    import stat
+
+    root = tmp_path / "root"
+    (root / "etc/apt/sources.list.d").mkdir(parents=True)
+    (root / "usr/share/keyrings").mkdir(parents=True)
+    if keyring:
+        (root / "usr/share/keyrings/ubuntu-archive-keyring.gpg").write_text("k")
+    (root / "etc/os-release").write_text('ID=ubuntu\nVERSION_CODENAME="resolute"\n')
+    (root / "etc/apt/sources.list.d/microsoft-prod.list").write_text(
+        "deb [arch=amd64] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n"
+    )
+    added = root / "etc/apt/sources.list.d/maxim-ci-ubuntu-archive.sources"
+    log = tmp_path / "log"
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (tmp_path / "policy-before").write_text(policy)
+    (tmp_path / "policy-after").write_text(_ARCHIVE if fixed_by_source else policy)
+    bodies = {
+        "sudo": f'#!/bin/sh\necho "$*" >> "{log}"\nexec "$@"\n',
+        "apt-get": "#!/bin/sh\nexit 0\n",
+        "apt-cache": f'#!/bin/sh\nif [ -f "{added}" ]; then cat "{tmp_path}/policy-after"; '
+        f'else cat "{tmp_path}/policy-before"; fi\n',
+        "dpkg": f"#!/bin/sh\necho {arch}\n",
+    }
+    for name, body in bodies.items():
+        path = stubs / name
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path)}
+    run = subprocess.run(
+        ["bash", str(ROOT / "scripts/ci_apt_install.sh"), "--root", str(root), "libportaudio2", "pulseaudio"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return run, added, (log.read_text() if log.exists() else "")
+
+
+_ARCHIVE = (
+    "     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=main,b=amd64\n"
+    "     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=universe,b=amd64\n"
+)
+_MS_ONLY = "     release o=microsoft-ubuntu-resolute-prod resolute,a=resolute,n=resolute,l=microsoft,c=main,b=amd64\n"
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_adds_the_ubuntu_archive_when_only_microsoft_is_configured(tmp_path):
+    r, added, sudo_log = _stub_apt(tmp_path, _MS_ONLY)
+    assert r.returncode == 0, r.stderr
+    body = added.read_text()
+    assert "URIs: http://archive.ubuntu.com/ubuntu/" in body
+    assert "Suites: resolute resolute-updates resolute-security" in body
+    assert "Components: main universe" in body
+    assert "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" in body  # the --root prefix is stripped
+    assert sudo_log.count(" update") == 2 and "install -y libportaudio2 pulseaudio" in sudo_log
+    assert "microsoft-prod.list" in r.stdout  # the image's layout is logged
+    assert "apt-mirrors.txt: absent" in r.stdout  # and the mirror list ubuntu.sources reads (absent in this stub)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_logs_the_mirror_list_it_finds(tmp_path):
+    (tmp_path / "root/etc/apt").mkdir(parents=True)
+    (tmp_path / "root/etc/apt/apt-mirrors.txt").write_text("http://mirror.example/ubuntu/\tpriority:1\n")
+    r, _added, _ = _stub_apt(tmp_path, _MS_ONLY + _ARCHIVE)
+    assert r.returncode == 0, r.stderr
+    assert "http://mirror.example/ubuntu/" in r.stdout
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_leaves_a_configured_archive_alone(tmp_path):
+    r, added, sudo_log = _stub_apt(tmp_path, _MS_ONLY + _ARCHIVE)
+    assert r.returncode == 0, r.stderr
+    assert not added.exists() and sudo_log.count(" update") == 1 and "install -y" in sudo_log
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_counts_main_without_universe_as_missing_and_uses_ports_on_arm(tmp_path):
+    main_only = "     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=main,b=arm64\n"
+    r, added, _ = _stub_apt(tmp_path, main_only, arch="arm64")
+    assert r.returncode == 0, r.stderr
+    assert "URIs: http://ports.ubuntu.com/ubuntu-ports/" in added.read_text()
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_fails_loudly_and_installs_nothing_when_the_source_does_not_take(tmp_path):
+    r, added, sudo_log = _stub_apt(tmp_path, _MS_ONLY, fixed_by_source=False)
+    assert r.returncode == 4, (r.returncode, r.stderr)
+    assert "still not configured" in r.stderr and " install -y" not in sudo_log
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_does_not_take_a_security_only_source_for_the_archive(tmp_path):
+    """Executor review: every pocket's Release says Codename: resolute, but libportaudio2 lives in the release pocket;
+    a source carrying only resolute-security must not pass as the archive."""
+    security_only = _ARCHIVE.replace("a=resolute,", "a=resolute-security,")
+    r, added, sudo_log = _stub_apt(tmp_path, _MS_ONLY + security_only)
+    assert r.returncode == 0, r.stderr
+    assert added.exists() and sudo_log.count(" update") == 2
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+def test_the_archive_check_refuses_to_add_an_unsigned_source(tmp_path):
+    r, added, sudo_log = _stub_apt(tmp_path, _MS_ONLY, keyring=False)
+    assert r.returncode == 4 and "no Ubuntu archive keyring" in r.stderr
+    assert not added.exists() and " install -y" not in sudo_log

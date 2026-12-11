@@ -12,18 +12,6 @@
     "date": "2026-11-24"
   },
   {
-    "id": "silent-wrong-1866",
-    "kind": "silent-wrong",
-    "issue": 1866,
-    "owner": "Denny Schaedig (owner decision 2026-12-01)",
-    "reason": "An adopted agent's tool lease is left unrestored when the run stops, or is restored under a live loop on a normal run past 300 s. The fix is #1866 PR 3, which follows the design pass in docs/plans/lease_restore_live_aut_approach.md and PR 1a (#1883, a draft), all held by the 1.3.5 merge freeze. The owner renewed the exception from the 1.3.5 cut to the 1.3.6 cut, still repaid by PR 3, rather than land a smaller fix during the freeze.",
-    "fixed_by": "#1866 PR 3, by the 1.3.6 cut",
-    "ref": "https://github.com/dennys246/Maxim/issues/1866",
-    "filed": "2026-11-30",
-    "exception_from": "2026-12-07",
-    "date": "2026-12-03"
-  },
-  {
     "id": "silent-wrong-1811",
     "kind": "silent-wrong",
     "issue": 1811,
@@ -33,18 +21,6 @@
     "ref": "https://github.com/dennys246/Maxim/issues/1811",
     "filed": "2026-11-25",
     "exception_from": "2026-12-02",
-    "date": "2026-12-03"
-  },
-  {
-    "id": "silent-wrong-1867",
-    "kind": "silent-wrong",
-    "issue": 1867,
-    "owner": "Denny Schaedig (owner decision 2026-12-03)",
-    "reason": "A sim's imagination session end tags and decays the causal links that involve imagined entities in memory, but nothing persists that work, so on the persistent-agent path imagined links reach disk at full strength. The fix is one of the options in the issue, still the owner's to pick, and lands in 1.3.6.",
-    "fixed_by": "the option the owner picks in #1867, by the 1.3.6 cut",
-    "ref": "https://github.com/dennys246/Maxim/issues/1867",
-    "filed": "2026-11-30",
-    "exception_from": "2026-12-07",
     "date": "2026-12-03"
   },
   {
@@ -105,18 +81,6 @@
     "ref": "https://github.com/dennys246/Maxim/issues/1753",
     "filed": "2026-11-22",
     "exception_from": "2026-11-29",
-    "date": "2026-12-03"
-  },
-  {
-    "id": "security-1806",
-    "kind": "security",
-    "issue": 1806,
-    "owner": "Denny Schaedig (owner decision 2026-12-03)",
-    "reason": "The device registry (maxim discover / device add|check / connect / embody) is a feature line labelled security because it governs which device the agent attaches to. PRs 0, 1a, 1b-i, 1b-ii and 1c (#1889) have merged; 1d, 2, 2b and 3 follow. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
-    "fixed_by": "#1806's PR ladder from PR 1d, by the 1.3.6 cut",
-    "ref": "https://github.com/dennys246/Maxim/issues/1806",
-    "filed": "2026-11-25",
-    "exception_from": "2026-12-02",
     "date": "2026-12-03"
   },
   {

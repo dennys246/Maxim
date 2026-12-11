@@ -19,6 +19,8 @@ episode's active goal and, bounded, what it heard; ``input_text`` answers it, so
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import json
 import time
 from typing import Any
@@ -75,7 +77,9 @@ def _run_sessions(home: Any, *, idle_tick_first: bool) -> dict[str, Any]:
 
             def _ticked_once(self: Any, *a: Any, **k: Any) -> None:
                 real_agent_init(self, *a, **k)
-                self.perception.process_observation({})  # the loop's first tick, before the words arrive
+                self.perception.process_observation(
+                    {}, origin=InputSource.UNKNOWN
+                )  # the loop's first tick, before the words arrive
 
             mp.setattr(MaximAgent, "__init__", _ticked_once)
 

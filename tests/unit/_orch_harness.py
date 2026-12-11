@@ -56,7 +56,8 @@ Then the arms the 1.4.0 gate requires before the slices that move their code (``
      INSTANCE; owner decision 2026-10-24) is built after the run's env is set, so its home is the run's data home
      (``agents/console_agent``), and its instance is adopted as the AUT. The CALL is not the handle's: its entry
      points (``play_campaign``, mode "dm"; ``play_premise``, generative) also take ``_campaign_lock`` and wrap the
-     run in a ``_safety_lease`` restore, which would mask the orchestrator's own branch-4 restore this arm pins.
+     run in the handle's report of the run's AUT-live walk (``_report_aut_live``; #1866 PR 3 removed its old
+     lease safety net), which this arm does not need.
      The arm calls ``start_simulation_mode(persistent_agent=...)`` directly, in the default narrator mode
      (branches 3 and 4 do not read the mode). One probe and a finish, which ends the run (#1259).
      The trace's ``handle`` key reads the instance's registry and its persistent pain bus before the
@@ -926,9 +927,10 @@ class _GlobalState:
             dict(SL._agent_nicknames),
             dict(SL._sensor_last_logged),
         )
-        # Sim logging (on, its open JSONL file, the in-memory records). A completed run's teardown turns it off; a
-        # run that RAISES in setup does not (no teardown runs before the main try: #1839, which the SimRun slices
-        # fix), so restore closes what the run opened rather than leaving it on for later tests.
+        # Sim logging (on, its open JSONL file, the in-memory records). A completed run's teardown turns it off, and
+        # since #1839 PR B so does a run that RAISES in setup (the setup-abort ledger's STOP_SIM_LOGGING). Restore
+        # ASSERTS it is off after the run (as TOOL_DESCRIPTIONS is asserted), not merely as it was at the snapshot,
+        # after closing what the run opened, so the failure does not cascade into later tests.
         self.sim_logging = (SL._sim_active, SL._log_file, SL._log_records, len(SL._log_records))
         self.json_stats = (json_parser._json_first_try, json_parser._json_total, json_parser._json_repaired)
         self.shutdown = cancellation.is_shutdown_requested()
@@ -966,6 +968,7 @@ class _GlobalState:
         SL._sensor_last_logged.clear()
         SL._sensor_last_logged.update(sensors)
         active, log_file, records, n_records = self.sim_logging
+        logging_left_on = SL._sim_active or SL._log_file is not None  # every run's end, or its abort, turns it off
         if SL._log_file is not log_file:
             SL.disable_sim_logging()  # closes the run's file (a no-op once its teardown already did)
             SL._log_file = log_file
@@ -989,6 +992,7 @@ class _GlobalState:
         assert not leaked, (
             "the run wrote modes.definitions.TOOL_DESCRIPTIONS (#1260: an agent's own entries ride on its registry)"
         )
+        assert not logging_left_on, "the run left sim logging on (#1839: a setup that raises must turn it off too)"
 
 
 def _model_isolation_env(work: Path) -> dict[str, str]:
@@ -1120,12 +1124,27 @@ def _build_scripted_router(fake: FakeRouter, profile: str | None, records: list[
     return router
 
 
-def run_arm(arm: str, workdir: Path, *, real_routers: bool = False) -> dict[str, Any]:
+def run_arm(
+    arm: str,
+    workdir: Path,
+    *,
+    real_routers: bool = False,
+    spec_overrides: dict[str, Any] | None = None,
+    extra_patches: tuple[tuple[Any, str, Any], ...] = (),
+    on_raise: Any = None,
+) -> dict[str, Any]:
     """Drive the real ``start_simulation_mode`` for one arm; return the CANONICAL trace.
 
     ``real_routers`` (#1227's composed gate): each build is a real ``LLMRouter`` over a scripted backend
     (``_build_scripted_router``) instead of a ``_RouterView``; ``RUN_SIDE[arm]["identity"]`` then holds the per-dispatch
-    records, the builds' serials and the ``call_accounting`` snapshots around the run. Off, the run is unchanged."""
+    records, the builds' serials and the ``call_accounting`` snapshots around the run. Off, the run is unchanged.
+
+    The setup-abort tests (``test_setup_abort_1839.py``, #1839 PR B) add three things, none of which the golden arms
+    use: ``spec_overrides`` (merged over the arm's spec), ``extra_patches`` (``(object, attribute, replacement)``,
+    applied after the harness's own and restored with them: a raise at a phase boundary) and ``on_raise``, called as
+    ``on_raise(exc, view)`` when the run raises, INSIDE the arm, before ``_GlobalState.restore()`` puts the process
+    state back (W8-S5: the restore would otherwise hide a release the run skipped). ``view`` holds ``threads_before``
+    and, for a handle arm, ``handle`` and ``handle_before`` (``_handle_view``). The exception propagates after it."""
     assert_this_checkout()
     import maxim.runtime.lane_backends as LB
     from maxim.decisions.nac import NAc
@@ -1141,7 +1160,7 @@ def run_arm(arm: str, workdir: Path, *, real_routers: bool = False) -> dict[str,
     from maxim.utils.paths import _reset_caches
 
     _assert_no_model_loaded()
-    spec = ARMS[arm] if arm in ARMS else PROBE_ARMS[arm]
+    spec = {**(ARMS[arm] if arm in ARMS else PROBE_ARMS[arm]), **(spec_overrides or {})}
     work = workdir.resolve()
     router = FakeRouter(arm)
     stall_clock = _WallPlusOffset()  # the stall detector's clock in the stall arm (``_hold_for_stall_arm``)
@@ -1491,10 +1510,14 @@ def run_arm(arm: str, workdir: Path, *, real_routers: bool = False) -> dict[str,
 
         orig_record = InMemoryMemory.record_command
 
-        def record_command(self: Any, command: str) -> None:
+        def record_command(self: Any, command: str, origin: Any = None) -> None:
             """What the narrator's memory has heard (its ``InMemoryMemory``): the held_finish holds answer only once
-            the loop has perceived the line, as it would during a real planning call's seconds."""
-            orig_record(self, command)
+            the loop has perceived the line, as it would during a real planning call's seconds. The line's origin is
+            passed through (#1729): a spy that dropped it would make every narrator turn UNKNOWN."""
+            if origin is None:
+                orig_record(self, command)
+            else:
+                orig_record(self, command, origin=origin)
             recorded.append(str(command))
 
         patches.append((InMemoryMemory, "record_command", record_command))
@@ -1517,6 +1540,7 @@ def run_arm(arm: str, workdir: Path, *, real_routers: bool = False) -> dict[str,
             (NAc, "decay_imagined_links", _record(NAc, "decay_imagined_links", lambda n: n)),
             (ComponentRegistry, "clear_ephemeral", _record(ComponentRegistry, "clear_ephemeral", sorted)),
         ]
+    patches += extra_patches
     saved = [(obj, name, getattr(obj, name)) for obj, name, _ in patches]
 
     state = _GlobalState()
@@ -1566,14 +1590,26 @@ def run_arm(arm: str, workdir: Path, *, real_routers: bool = False) -> dict[str,
 
             identity_side["start"] = call_accounting.snapshot()
         t0 = time.monotonic()
-        result = orch.start_simulation_mode(
-            goal=GOAL,
-            max_turns=spec["max_turns"],
-            sandbox_backend="tmpdir",
-            pre_campaign_turns=copy.deepcopy(spec.get("pre_campaign_turns")),
-            aut_model=spec.get("aut_model"),
-            **kwargs,
-        )
+        try:
+            result = orch.start_simulation_mode(
+                goal=GOAL,
+                max_turns=spec["max_turns"],
+                sandbox_backend="tmpdir",
+                pre_campaign_turns=copy.deepcopy(spec.get("pre_campaign_turns")),
+                aut_model=spec.get("aut_model"),
+                **kwargs,
+            )
+        except BaseException as exc:
+            if on_raise is not None:
+                on_raise(
+                    exc,
+                    SimpleNamespace(
+                        threads_before=threads_before,
+                        handle=handle,
+                        handle_before=handle_before if handle is not None else None,
+                    ),
+                )
+            raise
         elapsed = time.monotonic() - t0
         if _HOLD_HANGS:
             raise HarnessHang(f"a causal hold timed out on a run thread: {_HOLD_HANGS}")

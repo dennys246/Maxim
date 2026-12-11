@@ -29,6 +29,11 @@ class Environment(ABC):
     def step(self, event: Any) -> Dict[str, Any]:
         """
         Update environment state from an event (e.g., a tool result) and return an observation.
+
+        In the agentic loop (``run_agentic_loop``) this follow-up is a tool's world result, not an input channel: its
+        ``cli_input`` / ``cli_input_field`` are stripped before the merge, with one WARNING per environment type when
+        the dropped text is truthy (``loop_perception.followup_without_input``, #1928); deliver a typed line through
+        ``observe()`` instead. ``run_agent_loop`` still merges the follow-up unfiltered.
         """
         pass
 
