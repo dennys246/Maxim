@@ -1,0 +1,1 @@
+- **`ExecAgent.deliberate` and its intent types are Dormant** (#1288, owner decision 2026-12-10). Nothing calls `ExecAgent.deliberate`, and nothing but it produces `SpeakIntent`, `ActionIntent` or `NoOpIntent`. They stay exported, but nothing new should build on them. Release-gate item `1288.exec_agent-speak_tools` is retired for that reason instead of being converged.

@@ -630,6 +630,13 @@
           "reason": "Owner decision 2026-10-16 (#1323): 1.4.0 holds this function, what is split or moved out of it, and every def in its file to at most 1,000 lines (item 1323.functions-1000), not 200; whether 1.5 targets 200 (or about 500) is reassessed at the 1.4 release. The function-length baseline still pins it; a raise needs a committed exception.",
           "ref": "#1323",
           "date": "2026-10-16"
+        },
+        {
+          "kind": "item",
+          "key": "1288.exec_agent-speak_tools",
+          "reason": "Owner decision D5 (2026-12-10): agents/exec_agent.py::ExecAgent.deliberate and its intent typing (agents/bus.py SpeakIntent/ActionIntent/NoOpIntent) have no caller in src/ or scripts/, so its speak_tools list reads nothing a run said. Both are marked Dormant since 2026-12-10; resurrection converges the list onto Tool.speech_params (M54) first.",
+          "ref": "#1288",
+          "date": "2026-12-10"
         }
       ]
     }

@@ -1820,6 +1820,11 @@ Based on this context, what goal should be proposed?"""
     def deliberate(self, ctx: StructuredContext) -> Any:
         """Primary deliberation entry point (Stage 3).
 
+        Dormant since 2026-12-10: no caller (owner decision D5, #1288). Nothing in ``src/`` or ``scripts/`` calls it,
+        so its ``speak_tools`` name list reads nothing a run said, and release-gate item
+        ``1288.exec_agent-speak_tools`` is retired rather than converged. Resurrecting it means first classifying the
+        intent by ``Tool.speech_params`` (M54), not the name list below.
+
         Runs the full proposal pipeline through ThoughtGate and returns
         a typed intent:
         - ``SpeakIntent``: deliberation converged on user-visible text

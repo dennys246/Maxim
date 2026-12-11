@@ -143,6 +143,8 @@ class StopReason(Enum):
 # ── Deliberation intents (Stage 3) ──────────────────────────────────
 
 
+# Dormant since 2026-12-10: no producer but the Dormant ``ExecAgent.deliberate`` (owner decision D5, #1288).
+# DeliberationOutcome, SpeakIntent, ActionIntent and NoOpIntent stay exported; build nothing new on them.
 class DeliberationOutcome(Enum):
     """Kind of output from a deliberation tick."""
 
