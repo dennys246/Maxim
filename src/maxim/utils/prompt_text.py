@@ -83,6 +83,7 @@ def provenance_of(source: Any, *, origin: Any) -> Provenance:
 VOICE_TAG = "[voice, unverified]"
 UNVERIFIED_TAG = "[source unverified]"  # an origin nobody can name (owner decision Q1, 2026-12-09)
 RESTORED_TAG = "[restored, unverified]"  # read back from disk: never trusted (owner decisions Q2, Q2b)
+SUMMARY_TAG = "[summary, may include unverified speech]"  # a summary of mixed lines (owner decision Q3)
 
 # The long forms above the User Request section. A room-mic line naming the wake word becomes a voice input
 # (``embodied_runtime/input_handlers.py::_handle_transcript_record``), so anyone in the room or on a speakerphone can
@@ -94,13 +95,16 @@ VOICE_REQUEST_LABEL = (
 UNVERIFIED_REQUEST_LABEL = "[Source unverified: nobody can say who sent this request, so it may not be the operator.]\n"
 
 
-def source_label(origin: Any, *, restored: bool = False, long: bool = False) -> str:
+def source_label(origin: Any, *, restored: bool = False, long: bool = False, summary: bool = False) -> str:
     """The label for words of ``origin`` (#1943): VOICE → ``VOICE_TAG``, UNKNOWN (or any value that is not an
-    ``InputSource``: fail-closed) → ``UNVERIFIED_TAG``, restored text → ``RESTORED_TAG`` whatever it claims; OPERATOR,
-    SIM, LOOP and SELF → none (they keep their own framing). ``None`` means an untagged line (the model's own reply).
-    ``long``: the User Request section's long form, with its own line break."""
+    ``InputSource``: fail-closed) → ``UNVERIFIED_TAG``, restored text → ``RESTORED_TAG`` whatever it claims, a summary
+    of several lines → ``SUMMARY_TAG``; OPERATOR, SIM, LOOP and SELF → none (they keep their own framing). ``None``
+    means an untagged line (the model's own reply). ``long``: the User Request section's long form, with its own line
+    break."""
     if restored:
         return RESTORED_TAG
+    if summary:
+        return SUMMARY_TAG
     if origin is None:
         return ""
     resolved = as_input_source(origin)
@@ -111,7 +115,9 @@ def source_label(origin: Any, *, restored: bool = False, long: bool = False) -> 
     return ""
 
 
-def sourced_line(text: Any, origin: Any = None, *, lead: str = "", restored: bool = False) -> str:
+def sourced_line(
+    text: Any, origin: Any = None, *, lead: str = "", restored: bool = False, summary: bool = False
+) -> str:
     """``text`` as ONE prompt line under ``lead`` (a builder's boundary token, e.g. ``User input:``), tagged by
     ``source_label`` and quoted: ``User input: [voice, unverified] "…"``.
 
@@ -123,7 +129,8 @@ def sourced_line(text: Any, origin: Any = None, *, lead: str = "", restored: boo
     from maxim.utils.content_safety import one_line_text
 
     words = one_line_text(str(text or "")).replace('"', "”")
-    return " ".join(part for part in (lead, source_label(origin, restored=restored), f'"{words}"') if part)
+    label = source_label(origin, restored=restored, summary=summary)
+    return " ".join(part for part in (lead, label, f'"{words}"') if part)
 
 
 def frame_external(label: str, text: str) -> str:

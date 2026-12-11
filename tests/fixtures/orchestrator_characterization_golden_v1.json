@@ -6185,7 +6185,7 @@
       "tool_name": "observe_actions"
      },
      "executed": "observe_actions",
-     "held_inputs": "DIVERSITY CHECKPOINT (turn 3): the agent under test has taken 2 action(s) with 1 different tool(s); 0 of those tools wer",
+     "held_inputs": "\"DIVERSITY CHECKPOINT (turn 3): the agent under test has taken 2 action(s) with 1 different tool(s); 0 of those tools we",
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": null
@@ -6200,7 +6200,7 @@
       "tool_name": "finish_simulation"
      },
      "executed": "observe_actions",
-     "held_inputs": "SYSTEM: Stall detected (<S>s idle, 3 AUT actions so far; its last action was not blocked). Your previous tool call may h",
+     "held_inputs": "\"SYSTEM: Stall detected (<S>s idle, 3 AUT actions so far; its last action was not blocked). Your previous tool call may ",
      "kind": "followup",
      "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": null
@@ -7906,5 +7906,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "8cf37f4c62f8"
+ "generated_at_commit": "9b5ea5ba6cb3"
 }

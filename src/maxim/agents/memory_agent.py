@@ -55,7 +55,7 @@ from maxim.memory.types import (
 )
 from maxim.memory.association_index import AssociationIndex
 from maxim.memory.text import normalize_tokens
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, with_origins
 from maxim.utils.prompt_text import Provenance, provenance_of
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
@@ -1161,6 +1161,12 @@ class MemoryAgent(Agent, AgentOutputMixin):
         keeps the two context-building memories alike."""
         with self._lock:
             return list(self._cli_inputs)
+
+    def recent_cli_input_entries(self) -> list[tuple[str, InputSource]]:
+        """``recent_cli_inputs`` with who said each, paired by position under one lock (#1943, point 5), as
+        ``InMemoryMemory.recent_cli_input_entries``."""
+        with self._lock:
+            return with_origins(self._cli_inputs, self._cli_input_origins)
 
     def build_context(self, persist_snapshot: bool = False) -> StructuredContext:
         """Build structured context for goal proposal.

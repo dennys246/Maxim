@@ -141,7 +141,7 @@
     {
       "file": "src/maxim/runtime/tool_dispatch.py",
       "qualname": "record_outcome",
-      "lines": 376
+      "lines": 363
     },
     {
       "file": "src/maxim/similarity/encoder.py",
@@ -397,6 +397,7 @@
     "#1262 (2026-11-29, rule T, no exemption): start_simulation_mode 1786 -> 1782: the /pause closure cell and its two writes are replaced by the bridge's PauseGate (the dispatch path enforces the pause), and the stall detector reads that gate.",
     "#1262 review fold (2026-11-29, rule T, no exemption): run_generative_campaign 299 -> 281 (the mother-scaffold toggles moved to generative_runner._mother_scaffold_for, paying for the turn-top pause hold and the not-sent stop); FixtureDrivenOrchestrator.run 218 -> 186, under the threshold, so its entry is removed (its two identical text-percept branches moved to _text_turn, paying for the per-percept pause hold).",
     "bio_stack.py::build_bio_stack tightened 475 -> 453 on 2026-11-29 (#1844 review fold, owner decision, rule T, no exemption): step 4e's ThoughtGate + BioEnrichmentPipeline build moved to bio_stack._build_pfc_pair, paying for dropping its try/except (a failed build now raises instead of a WARNING and a silent None pair).",
+    "#1943 PR B (2026-12-11, rule T, no exemption): record_outcome 376 -> 363: the worker's outcome log and the context pool's outcome entry move into tool_dispatch._note_outcome, paying for the untrusted_output keyword the pool now takes (its outcome is framed at read time, B7).",
     "#1845 (2026-11-29, rule T, no exemption): _run_agentic_loop_body 936 -> 902: the tick input's preemption block (the cap's note_user_input and the follow-up / pending-proposal preemption) moved to LoopController.take_tick_input with its comments, paying for the new gate there: the loop's own reply (UserInput.loop_reply) no longer starts the refusal cap's turn.",
     "#1840 PR 7 (2026-11-30, rule T, no exemption): start_simulation_mode 1786 -> 1708: the sim AUT thread's body (nested _aut_worker: the RequestContext binding, the loop call and the dead-AUT surfacing) moved with its comments to the module-level orchestrator._run_sim_aut (its loop call rewritten onto run_loop_stack, so the move is not verbatim), keyword parameters named as the locals they were (strict rule (d)), paying for its loop call moving onto run_loop_stack; the nested _aut_worker is a one-call shim, so the AUT thread's construction and start stay inline.",
     "start_research_mode tightened 218 -> 217 on 2026-11-30 (#1866 PR 1a, rule T): its simulation call moved to research_orchestrator._run_research_sim, which runs it inside sim_teardown.unattended_run(), with the start_simulation_mode import, paying for the renamed call line.",

@@ -756,12 +756,14 @@ def _prompts_in_two_timezones(tmp_path: Path, port_name: str) -> list[str]:
 
 
 _SUB_HOUR = re.compile(r"(\d{1,2}):\d{2}(?::\d{2})?")
+# A frame's nonce is fresh on every read (#1943 B7: the context pool frames an outcome when the prompt is built).
+_NONCE = re.compile(r"\bid=[0-9a-f]{8}\b")
 
 
 def _hours_only(text: str) -> str:
     """Every clock reading cut to its hour: the children run seconds apart on the real clock, and only a timezone moves
     the hour (a minute or second rollover between them must not count as a difference, or as an equality)."""
-    return _SUB_HOUR.sub(r"\1:<mm>", text)
+    return _NONCE.sub("id=<nonce>", _SUB_HOUR.sub(r"\1:<mm>", text))
 
 
 def test_g_tz_setup_the_host_prompt_depends_on_the_timezone(tmp_path: Path) -> None:
