@@ -1,8 +1,10 @@
 # #1753 approach: one prompt line grammar
 
-Status: DRAFT v2 (2026-11-30). Design pass 1 is folded in (an attacker lens, plus an architecture and wire lens).
-Owner decisions are owed (§5). Issue: #1753 (`security`). The unification builds on #1870, #1752's exec-prompt
-fix, which adds three lines to `PLAIN_BOUNDARY_LINES`.
+Status: BUILT. #1925 implements this note (merged 2ff565311, 2026-12-10, closing #1753); §7 lists where the build
+departs from it, and where they differ the code and §7 win. This is v2 (2026-11-30), kept as the design record:
+design pass 1 is folded in (an attacker lens, plus an architecture and wire lens), and the owner decisions are in
+§5. Issue: #1753 (`security`). The unification builds on #1870, #1752's exec-prompt fix, which adds three lines to
+`PLAIN_BOUNDARY_LINES`.
 
 ## 1. The defects
 
@@ -157,3 +159,32 @@ the conversation truncators' raw `\n` splits, and the data-section normalization
 - **Reproducers:** red-first tests for items 1–3, the refused-pair section end, and both `_redact_text` defects,
   each with a deletion probe.
 - `test_cloud_redaction_headers.py` stays the producer pin.
+
+## 7. As built (#1925)
+
+The build follows §2 and the §5 decisions: one predicate, `content_safety.is_prompt_boundary_line` (G1); frame
+pairing reads both the `split_lines` pieces and the whole `\n` lines (G2); data sections normalize every break
+(G3); self-headed sections render header-separate (G5). It departs from the note here:
+
+- **§4 was wrong about fixtures.** The orchestrator characterization golden pins the narrator's request text, so it
+  was regenerated (`3408118a`, the changed lines only). The operator's multi-line request now shows a blank line as
+  `|`.
+- **§4 was wrong about builder `NAME:` lines.** The exec prompt's builder `NAME:` lines render with `| `.
+- **More self-headed sections.** `body_state` and `entity_context` had the same root cause and were fixed too.
+  `build_observation_section` now returns its body without the header.
+- **A guard the note did not plan.** `PromptBudgeter.add` refuses a header-less data section that writes its own
+  boundary header, unless the section is on `SELF_HEADED_SECTIONS` (allowlist owner-approved 2026-12-05).
+  `gate_on_roster` stays the named builder-only exception, and a structural test fails if a second grammar
+  reappears.
+- **Prefetch is framed.** Workspace file contents and summaries are framed like `read_file` results, every
+  rendered name, path and topic is flattened to one line, and the frame's overhead counts against prefetch's
+  budget.
+- **Router order.** The stray-marker pass runs after cloud redaction, inside each provider attempt, so redaction
+  sees a refused pair before its markers are defanged.
+- **The §4 CRLF survey.** Text-mode reads already normalize line endings. Only prefetch's `\f`, `\v`,
+  `\x1c`–`\x1e`, `\x85`, U+2028 and U+2029 change, and they are now framed.
+- **Residual, not new.** `edit_file` can miss old text copied from a framed file where the frame quotes or defangs
+  it (as `read_file` results always could). Reversing frame quoting in `edit_file` is a separate change; deferred
+  because: design-pass.
+
+The invariant and its Regression guard live in `docs/agents/runtime-tools.md` §3.
