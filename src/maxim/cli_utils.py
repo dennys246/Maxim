@@ -577,6 +577,14 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
         argv.extend(["--device", str(device)])
     if getattr(args, "unpinned", False) is True:
         argv.append("--unpinned")
+    # #1806 D28 (owner, 2026-12-10, amended the same day): the typed --require-media is replayed into every EMBODIED
+    # child ("granted means typed", as --unpinned); the child enforces it only in a perception mode, so a live ->
+    # sleep -> live chain stays strict. An agentic child opens no robot (and never re-execs back into one), so it is
+    # not given a grant its own launch check would refuse (delta-1 review).
+    from maxim.modes.definitions import EMBODIED_RUN_MODES
+
+    if getattr(args, "require_media", False) is True and mode in EMBODIED_RUN_MODES:
+        argv.append("--require-media")
     language_model = str(getattr(args, "language_model", "") or "").strip()
     if language_model:
         argv.extend(["--language-model", language_model])

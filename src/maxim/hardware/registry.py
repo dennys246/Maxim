@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from maxim.exceptions import (
     BuiltinControllerTypeTaken,
+    DeviceConfigRefused,
     DeviceIdentityUnverified,
+    DeviceMediaUnavailable,
     DeviceUnreachable,
     RobotsConfigError,
 )
@@ -48,6 +50,7 @@ class RobotRegistration:
     controller: RobotController
     config: dict[str, Any]
     is_primary: bool = False
+    media_required: bool = False  # connected with connect(media_required=True) (#1806 PR 2b-i)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +60,40 @@ class RobotConnectionResult:
     controller: RobotController
     registration_key: str
     created: bool
+
+
+def _connect_controller(controller: RobotController, timeout: float, *, media_required: bool) -> bool:
+    """``controller.connect``, passing ``media_required`` only when it is set (#1806 PR 2b-i), so a plugin written
+    before the keyword existed still connects as before; :func:`_require_media_parameter` has already refused one
+    that cannot take it when it is set."""
+    if media_required:
+        return bool(controller.connect(timeout=timeout, media_required=True))
+    return bool(controller.connect(timeout=timeout))
+
+
+def _require_media_parameter(controller_class: Any, robot_id: str) -> None:
+    """Raise unless ``controller_class.connect`` DECLARES ``media_required`` by name (#1806 PR 2b-i, §3a).
+
+    The twin of :func:`_require_pin_parameter`: a ``**kwargs`` catch-all does not count (it could drop the
+    requirement and connect blind), and an unsignaturable ``connect`` is refused rather than guessed. Checked on the
+    class, before anything is built.
+    """
+    import inspect
+
+    name = getattr(controller_class, "__name__", repr(controller_class))
+    try:
+        params = inspect.signature(controller_class.connect).parameters
+    except (TypeError, ValueError, AttributeError) as e:
+        raise DeviceMediaUnavailable(
+            f"robot {robot_id!r}: {name}.connect cannot be inspected ({e}), so it cannot be shown to require a live "
+            "camera; drop --require-media to run without the camera"
+        ) from e
+    param = params.get("media_required")
+    if param is None or param.kind not in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+        raise DeviceMediaUnavailable(
+            f"robot {robot_id!r}: its controller ({name}) cannot guarantee a live camera (its connect() does not "
+            "declare media_required); drop --require-media to run without the camera"
+        )
 
 
 def _require_pin_parameter(controller_class: Any, pin: DevicePin, robot_id: str) -> None:
@@ -280,6 +317,7 @@ class RobotRegistry:
         set_primary: bool = False,
         timeout: float = 30.0,
         expected_identity: DevicePin = DevicePin.UNPINNED,
+        media_required: bool = False,
     ) -> RobotController | None:
         """Connect a robot.
 
@@ -291,6 +329,7 @@ class RobotRegistry:
             timeout: Connection timeout in seconds.
             expected_identity: The robots.yaml entry's ``hardware_id:`` pin (#1806 PR 1b); see
                 :meth:`connect_robot_with_status`.
+            media_required: The run needs the robot's camera (#1806 PR 2b-i); see :meth:`connect_robot_with_status`.
 
         Returns:
             Connected RobotController, or None if connection failed.
@@ -305,6 +344,7 @@ class RobotRegistry:
             set_primary=set_primary,
             timeout=timeout,
             expected_identity=expected_identity,
+            media_required=media_required,
         )
         return result.controller if result is not None else None
 
@@ -317,6 +357,7 @@ class RobotRegistry:
         set_primary: bool = False,
         timeout: float = 30.0,
         expected_identity: DevicePin = DevicePin.UNPINNED,
+        media_required: bool = False,
     ) -> RobotConnectionResult | None:
         """Atomically connect or reuse a robot and report ownership.
 
@@ -330,6 +371,12 @@ class RobotRegistry:
         already be verified for the same pin. Each refusal raises a typed
         :class:`~maxim.exceptions.DeviceConnectRefused` subclass, never ``None``; a pinned connect's own refusals
         propagate as raised. ``config`` may not carry ``expected_identity`` itself: the pin comes from the entry.
+
+        ``media_required`` (#1806 PR 2b-i, approach note §3a) is passed to ``controller.connect`` for this connect
+        only. A controller class whose ``connect`` does not declare it is refused before anything is built
+        (:class:`~maxim.exceptions.DeviceMediaUnavailable`), and a required connect that does not connect raises
+        rather than returning ``None``, so the run never goes headless. A reused registration must itself have been
+        connected with it; a reuse trusts that connect's check (liveness is a connect-time guarantee).
         """
         if not isinstance(expected_identity, DevicePin):
             raise TypeError(f"expected_identity must be a DevicePin, got {type(expected_identity).__name__}")
@@ -340,6 +387,8 @@ class RobotRegistry:
         refused = self.pinned_type_refusal(robot_type, expected_identity, robot_id)
         if refused is not None:  # before anything is built (wire N10: a pinned entry never silently gets no robot)
             raise refused
+        if media_required:
+            self._require_media_type(robot_type, robot_id)
         if robot_type not in self._controller_types:
             logger.error("Unknown robot type: %s (registered: %s)", robot_type, list(self._controller_types.keys()))
             return None
@@ -366,11 +415,21 @@ class RobotRegistry:
                             f"robot {robot_id!r} pins hardware_id {expected_identity}, but that id is already "
                             f"connected as type {registration.robot_type!r}, not {robot_type!r}"
                         )
+                    if media_required:  # §3a: a required camera never becomes a headless run
+                        raise DeviceConfigRefused(
+                            f"robot {robot_id!r} is already connected as type {registration.robot_type!r}, not "
+                            f"{robot_type!r}, and this run requires its camera"
+                        )
                     return None
                 else:
                     logger.warning("Robot already connected: %s", robot_id)
                     # S9: a reuse is checked before set_primary, against what the live controller VERIFIED.
                     _require_verified(registration.controller, expected_identity, robot_id, reused=True)
+                    if media_required and not registration.media_required:
+                        raise DeviceMediaUnavailable(
+                            f"robot {robot_id!r} is already connected without the camera guarantee this run needs; "
+                            "disconnect it first"
+                        )
                     if set_primary:
                         self.set_primary(robot_id)
                     return RobotConnectionResult(
@@ -422,7 +481,7 @@ class RobotRegistry:
             logger.info("Connecting robot: %s (type=%s)", robot_id, robot_type)
 
             try:
-                connected = controller.connect(timeout=timeout)
+                connected = _connect_controller(controller, timeout, media_required=media_required)
             except BaseException:
                 try:
                     controller.disconnect()
@@ -441,6 +500,11 @@ class RobotRegistry:
                         f"robot {robot_id!r} pins hardware_id {expected_identity}, and its controller's connect() "
                         "returned False"
                     )
+                if media_required:  # §3a (2b-i review, all three lenses): never headless, never blind
+                    raise DeviceUnreachable(
+                        f"robot {robot_id!r} did not connect, and this run requires its camera (--require-media), "
+                        "so it does not run headless; see the log above"
+                    )
                 return None
             try:
                 _require_verified(controller, expected_identity, robot_id, reused=False)
@@ -455,6 +519,7 @@ class RobotRegistry:
                 controller=controller,
                 config=config,
                 is_primary=set_primary,
+                media_required=media_required,
             )
 
             self._robots[robot_id] = registration
@@ -489,6 +554,17 @@ class RobotRegistry:
             if replaced is not None and replaced is not cls:
                 logger.warning("Controller type %r: %s replaced by the built-in (D18)", name, replaced.__name__)
             self._controller_types[name] = cls
+
+    def _require_media_type(self, robot_type: str, robot_id: str) -> None:
+        """A required-camera connect's type check, before anything is built: a registered type whose ``connect``
+        declares ``media_required`` (:func:`_require_media_parameter`), else a typed refusal, never ``None``."""
+        controller_class = self._controller_types.get(robot_type)
+        if controller_class is None:
+            raise DeviceConfigRefused(
+                f"robot {robot_id!r}: type {robot_type!r} is not a registered controller type (registered: "
+                f"{sorted(self._controller_types)}), and this run requires its camera"
+            )
+        _require_media_parameter(controller_class, robot_id)
 
     def pinned_type_refusal(
         self, robot_type: str, pin: DevicePin, robot_id: str

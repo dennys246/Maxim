@@ -525,6 +525,8 @@ RUN_MODES: tuple[str, ...] = ("live", "train", "reflection", "sleep", "agentic",
 # The run modes that drive the robot runtime (``embodied_runtime.selfy.Maxim``). ``agentic`` is the CLI agent
 # loop and runs without a body, so it is excluded.
 EMBODIED_RUN_MODES: frozenset[str] = frozenset({"exploration", "live", "sleep", "train", "reflection"})
+# The embodied run modes that perceive through the robot's camera (#1806 §3a): a run in one of these may require it.
+PERCEPTION_RUN_MODES: frozenset[str] = frozenset({"exploration", "live"})
 
 
 # ─────────────────────────────────────────────────────────────────────────────

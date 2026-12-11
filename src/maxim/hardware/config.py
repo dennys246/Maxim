@@ -709,7 +709,9 @@ class RobotRequest:
     new, strict surface. Otherwise the run is legacy: ``typed_name`` is a typed ``--robot``/``--robot-name`` (or a
     library caller's ``robot_name=``, labelled by ``typed_source``), else ``$MAXIM_ROBOT_NAME``, else the default.
     ``unpinned`` is the operator's typed ``--unpinned`` grant. ``robot_id`` is a library caller's registry id
-    override (``Maxim(robot_id=...)``), the legacy lookup key in place of the daemon name.
+    override (``Maxim(robot_id=...)``), the legacy lookup key in place of the daemon name. ``media_required`` is the
+    typed ``--require-media`` grant (#1806 PR 2b-i): the runtime requires a live camera at connect when its run mode
+    perceives (``selfy.Maxim._camera_required``).
 
     In-process only (the CLI hands it to ``selfy.Maxim``); it never persists or crosses a wire, so CC3 does not
     apply.
@@ -721,10 +723,11 @@ class RobotRequest:
     typed_source: str = "--robot-name"
     unpinned: bool = False
     robot_id: str | None = None
+    media_required: bool = False  # the run's typed --require-media (#1806 PR 2b-i): connect with the camera or refuse
 
     def describe(self) -> str:
         """The request for the startup log: never ``None``, and it names the source (§3.1, adversarial N12)."""
-        grant = ", --unpinned" if self.unpinned else ""
+        grant = (", --unpinned" if self.unpinned else "") + (", --require-media" if self.media_required else "")
         if self.device is not None:
             return f"entry {self.device!r} ({self.device_source}{grant})"
         name, source = resolve_daemon_name(self.typed_name, typed_source=self.typed_source)
@@ -753,6 +756,7 @@ def robot_request(
     unpinned: bool = False,
     typed_source: str = "--robot-name",
     robot_id: str | None = None,
+    media_required: bool = False,
     log: logging.Logger | None = None,
 ) -> RobotRequest:
     """The run's :class:`RobotRequest` from typed flags and the environment, in §3.1's precedence.
@@ -781,12 +785,29 @@ def robot_request(
             )
         if device is not None:
             _log_outranked_robot_name(f"--device {device!r}", log)
-            return RobotRequest(device=_explicit_name(device, "--device"), unpinned=unpinned, robot_id=robot_id)
-        return RobotRequest(typed_name=typed_name, typed_source=typed_source, unpinned=unpinned, robot_id=robot_id)
+            return RobotRequest(
+                device=_explicit_name(device, "--device"),
+                unpinned=unpinned,
+                robot_id=robot_id,
+                media_required=media_required,
+            )
+        return RobotRequest(
+            typed_name=typed_name,
+            typed_source=typed_source,
+            unpinned=unpinned,
+            robot_id=robot_id,
+            media_required=media_required,
+        )
     if env_device is not None:
         _log_outranked_robot_name(f"${DEVICE_ENV}={env_device!r}", log)
-        return RobotRequest(device=env_device, device_source=f"${DEVICE_ENV}", unpinned=unpinned, robot_id=robot_id)
-    return RobotRequest(unpinned=unpinned, robot_id=robot_id)
+        return RobotRequest(
+            device=env_device,
+            device_source=f"${DEVICE_ENV}",
+            unpinned=unpinned,
+            robot_id=robot_id,
+            media_required=media_required,
+        )
+    return RobotRequest(unpinned=unpinned, robot_id=robot_id, media_required=media_required)
 
 
 def _log_outranked_robot_name(chosen: str, log: logging.Logger) -> None:
