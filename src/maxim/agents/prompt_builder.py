@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.llm_context import _load_foundational_context
 from maxim.agents.llm_fallback import ReasoningCarryover
-from maxim.agents.llm_types import LLMRequest, ModeInfo
+from maxim.agents.llm_types import FollowupView, LLMRequest, ModeInfo
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.agents.prompt_budgeter import (
     PromptBudgeter,
@@ -29,8 +29,9 @@ from maxim.agents.prompt_budgeter import (
     _truncate_tool_guidance,
 )
 from maxim.utils.coding_guidelines import build_coding_context
-from maxim.utils.prompt_text import frame_external, whole_frames
-from maxim.utils.cloud_redaction import text_shape, tool_result_header
+from maxim.utils.input_source import InputSource, as_input_source, with_origins
+from maxim.utils.prompt_text import frame_external, source_label, sourced_line, whole_frames
+from maxim.utils.cloud_redaction import tool_result_header
 from maxim.utils.content_safety import (
     INBOUND_WORDING,
     frame_spans,
@@ -93,6 +94,9 @@ INPUT_NOW_HEADER = "=== The input you just received ==="
 # the section's first line, the frame rule sits under it, and the body is neutralized, so a line break in a stored
 # field (an agent's goal, a protocol, an auto-sense reading) cannot forge a section line.
 USER_REQUEST_HEADER = "=== User Request ==="
+# The request a tool follow-up answers (#1943, owner decision 2026-12-10): its own headed section, so a multi-line
+# request keeps its lines and quotes (neutralized like every data section) with its label on the line above.
+ORIGINAL_REQUEST_HEADER = "=== Original Request ==="
 NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
 ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
 OBSERVATION_HEADER = "=== Current Observation ==="
@@ -194,7 +198,8 @@ def build_modification_section(mod: dict[str, Any]) -> str:
         f"  Original reasoning: {neutralize_section_body(str(mod.get('original_reasoning', 'not provided')))}",
         "",
         "USER'S MODIFICATION REQUEST:",
-        f'  "{mod.get("user_modification", "")}"',
+        # One line, tagged by who asked (#1943, O2); a missing origin is UNKNOWN (labelled), never trusted.
+        "  " + sourced_line(mod.get("user_modification", ""), as_input_source(mod.get("origin"))),
         "",
         "YOUR TASK: Revise the action based on the user's feedback.",
         "- Interpret what change the user wants",
@@ -943,13 +948,22 @@ def build_observation_section(percept: Any) -> str:
 
 
 def heard_now_body(percept: Any) -> str:
-    """The body of ``HEARD_NOW_HEADER``: the current percept's transcript (capped at 200 characters), or ''."""
-    return f'Heard: "{percept.transcript_chunk[:200]}"' if percept.transcript_chunk else ""
+    """The body of ``HEARD_NOW_HEADER``: the current percept's transcript (capped at 200 characters) as one line
+    tagged voice (#1943, P1: a transcript is room-mic audio, VOICE in a sim too, as ``bind_observation_input`` binds
+    it), or ''."""
+    if not percept.transcript_chunk:
+        return ""
+    return sourced_line(percept.transcript_chunk[:200], InputSource.VOICE, lead="Heard:")
 
 
 def input_now_body(percept: Any) -> str:
-    """The body of ``INPUT_NOW_HEADER``: the current percept's typed input, or ''."""
-    return f'User input: "{percept.cli_input}"' if percept.cli_input else ""
+    """The body of ``INPUT_NOW_HEADER``: the current percept's input as one line tagged by its bound origin
+    (``Percept.origin``, #1943, P1), or ''."""
+    if not percept.cli_input:
+        return ""
+    # A duck-typed percept without ``origin`` reads UNKNOWN (tagged), never None (no tag: fail-open).
+    origin = as_input_source(getattr(percept, "origin", None))
+    return sourced_line(percept.cli_input, origin, lead="User input:")
 
 
 def build_instructions_section(request: LLMRequest) -> str:
@@ -1125,30 +1139,38 @@ def _whole_frames(text: str) -> str:
     return whole_frames(text)
 
 
-# The label a voice-sourced request carries (#1519, owner decision 2026-11-21): it stays the turn's request, so voice
-# still commands the robot, but the model is told who it cannot be sure said it. A room-mic line naming the wake word
-# becomes a "voice" input (``embodied_runtime/input_handlers.py::_handle_transcript_record``), so anyone in the room or
-# on a speakerphone can produce one. The tool gate for such turns is pending
-# (docs/plans/voice_turn_gate_1519_approach.md).
-VOICE_REQUEST_LABEL = (
-    "[Heard on the room microphone: the speaker is unverified, and this was not typed by the operator.]\n"
-)
+# The labels a request and a rendered line carry (#1519, #1943) are chosen in ONE place,
+# ``utils/prompt_text.py::source_label`` (import ``VOICE_REQUEST_LABEL`` from there).
 
 
-def _shown_request(request: Any) -> tuple[str, str]:
-    """The request a prompt shows and its source: the triggering input, else a deliberation continuation's carried
-    request (cycle 1's input), else nothing."""
+def _request_body(text: str, origin: Any) -> str:
+    """A request's body as the User Request and Original Request sections show it (#1943, owner decision 2026-12-10):
+    the long label for its origin (``source_label(long=True)``: voice or unverified; none for the operator or a clean
+    sim) on its own line, then the words quoted with line breaks and quotes KEPT and frame markers defanged as on main
+    (``_defanged``). The words are neutralized BEFORE they are quoted (delta round, Executor 1): a quote glued to a
+    first or last line ``=== X ===`` would hide it from the boundary test, so a header there stayed live. With it, no
+    line in the words can end or forge the section; the section renderer's own pass is idempotent. (A blank first or
+    last line now carries the blank mark ``|`` too, as an inner one always did.) Both sections are
+    never truncated, so the label above the words always ships with them. An empty request carries no label."""
+    if not text:
+        return '""'
+    return f'{source_label(origin, long=True)}"{neutralize_section_body(_defanged(text))}"'
+
+
+def original_request_section(query: str, origin: Any) -> str:
+    """A follow-up's ``=== Original Request ===`` section (#1943, owner decision 2026-12-10): the query it answers,
+    rendered as the User Request is (``_request_body``), under its own header. Every follow-up template takes it."""
+    return render_headed_section(ORIGINAL_REQUEST_HEADER, _request_body(query, origin))
+
+
+def _shown_request(request: Any) -> tuple[str, InputSource]:
+    """The request a prompt shows and who said it (#1943: the BOUND origin, never the channel string): the
+    triggering input with ``triggering_input_origin``, else a deliberation continuation's carried request (cycle 1's
+    input) with ``carried_request_origin``, else nothing (UNKNOWN)."""
     if getattr(request, "triggering_input", ""):
-        return request.triggering_input, str(getattr(request, "triggering_input_source", "") or "")
-    return str(getattr(request, "carried_request", "") or ""), str(getattr(request, "carried_request_source", "") or "")
-
-
-def _request_source_label(request: Any) -> str:
-    """The label above the user's request, from the source the loop recorded with it (``triggering_input_source``,
-    or a continuation's ``carried_request_source``; never the text): a voice request is labelled, a typed one is
-    not."""
-    source = _shown_request(request)[1].strip().lower()
-    return VOICE_REQUEST_LABEL if source == "voice" else ""
+        return request.triggering_input, as_input_source(getattr(request, "triggering_input_origin", None))
+    carried = str(getattr(request, "carried_request", "") or "")
+    return carried, as_input_source(getattr(request, "carried_request_origin", None))
 
 
 def _outcome_result(outcome: dict[str, Any], result: str) -> str:
@@ -1221,19 +1243,10 @@ class PromptBuilder:
         context = request.context
         request.inbound_frame_ids = {}  # #1481: this build's frames only (a retry never keeps a stale nonce)
 
-        # Check for action followup
-        action_followup_input = ""
-        if context.cli_inputs:
-            for cli_input in context.cli_inputs:
-                if cli_input and cli_input.startswith("[ACTION_FOLLOWUP"):
-                    action_followup_input = cli_input
-                    break
-                if cli_input and cli_input.startswith("[SEARCH RESULT"):
-                    action_followup_input = cli_input
-                    break
-
-        if action_followup_input:
-            prompt = self._build_followup_prompt(action_followup_input, tools=set(request.available_tools))
+        # The tool follow-up this request answers, carried structurally (#1943, P3): never re-found by a text prefix
+        # in ``context.cli_inputs``, so an outside line starting ``[ACTION_FOLLOWUP`` cannot pose as one.
+        if request.followup is not None:
+            prompt = self._build_followup_prompt(request.followup, tools=set(request.available_tools))
             # Inputs held back while the previous planning request was in flight (#1048) follow the result.
             deferred = _deferred_section(request)
             deferred = render_headed_section(NEW_INSTRUCTIONS_HEADER, deferred) if deferred.strip() else ""
@@ -1247,15 +1260,15 @@ class PromptBuilder:
             parts = (prompt, deferred, inbound, correction)
             return _no_segment_delimiter("\n\n".join(part for part in parts if part))
 
-        # Check for pending user input
-        user_question = ""
-        shown = _shown_request(request)[0]
-        if shown:
-            user_question = shown
-        elif context.cli_inputs:
-            latest_input = context.cli_inputs[-1] if context.cli_inputs else None
+        # Check for pending user input, with who said it (#1943): the label reads the origin, never the text
+        user_question, question_origin = _shown_request(request)
+        if not user_question and context.cli_inputs:
+            # The wake-word fallback (O1): the newest input, with the origin at its own position.
+            latest_input, latest_origin = with_origins(context.cli_inputs, getattr(context, "cli_input_origins", None))[
+                -1
+            ]
             if latest_input and ("maxim" in latest_input.lower() or "reachy" in latest_input.lower()):
-                user_question = latest_input
+                user_question, question_origin = latest_input, latest_origin
 
         if not user_question:
             if not request.use_tool_prompting:
@@ -1285,13 +1298,13 @@ class PromptBuilder:
                 )
             if question_text:
                 # The router splits the payload at its FIRST blank line: this builder's clock line, then the question.
-                label = _request_source_label(request)  # a voice question is labelled here too (#1519)
+                label = source_label(question_origin, long=True)  # labelled here too (#1519, #1943)
                 clock_block = f"Today is {clock[0]}. The time is {clock[1]}." if clock else NO_CALENDAR_ANSWER_CONTEXT
                 answer_only = f"ANSWER_ONLY|{clock_block}\n\n{label}{question_text}"
                 return _no_segment_delimiter(answer_only)
             return ""
 
-        return self._build_tool_aware_prompt(request, question_text, clock)
+        return self._build_tool_aware_prompt(request, question_text, clock, question_origin=question_origin)
 
     def build_budget_context(self) -> str:
         if not hasattr(self._llm, "get_cost_tracker"):
@@ -1371,8 +1384,11 @@ class PromptBuilder:
         request: LLMRequest,
         question_text: str,
         clock: tuple[str, str] | None,
+        *,
+        question_origin: InputSource = InputSource.UNKNOWN,
     ) -> str:
-        """Build a comprehensive tool-aware prompt for complex reasoning."""
+        """Build a comprehensive tool-aware prompt for complex reasoning (``question_origin``: who said the question,
+        #1943)."""
         from maxim.utils.filesystem_policy import get_effective_cwd
 
         mode = request.mode
@@ -1393,7 +1409,7 @@ class PromptBuilder:
 
         # Add sections by category. Each helper appends to ``budgeter`` in-place
         # so this orchestrator stays a flat sequence — easy to read and reorder.
-        self._add_mandatory_sections(budgeter, request, question_text)
+        self._add_mandatory_sections(budgeter, request, question_text, question_origin)
         self._add_critical_sections(budgeter, request, question_text, effective_cwd, is_rt)
         self._add_pfc_preamble_section(budgeter, request)
         self._add_acting_coach_section(budgeter, request, counter=self._token_counter)
@@ -1502,6 +1518,7 @@ class PromptBuilder:
         budgeter: PromptBudgeter,
         request: LLMRequest,
         question_text: str,
+        question_origin: InputSource = InputSource.UNKNOWN,
     ) -> None:
         """Instructions + the user's request itself. Cannot be dropped.
 
@@ -1519,7 +1536,7 @@ class PromptBuilder:
         if question_text:
             budgeter.add(
                 "user_request",
-                f'{_request_source_label(request)}"{_defanged(question_text)}"',
+                _request_body(question_text, question_origin),  # labelled by its origin (#1519, #1943)
                 SectionPriority.MANDATORY,
                 source="data",
                 header=USER_REQUEST_HEADER,
@@ -2070,7 +2087,9 @@ class PromptBuilder:
             )
 
         if context.detected_speech:
-            speech_lines = [f'- "{speech[:100]}"' for speech in context.detected_speech[-3:]]
+            # Each line tagged by the origin at its own position, zipped before the window (#1943, P1)
+            pairs = with_origins(context.detected_speech, getattr(context, "detected_speech_origins", None))[-3:]
+            speech_lines = [sourced_line(speech[:100], origin, lead="-") for speech, origin in pairs]
             budgeter.add(
                 "speech", "\n".join(speech_lines), SectionPriority.NICE_TO_HAVE, source="data", header=SPEECH_HEADER
             )
@@ -2332,81 +2351,41 @@ class PromptBuilder:
                 header=f"=== Statistical Patterns ({context.active_pattern_count} active) ===",
             )
 
-    def _build_followup_prompt(self, followup_input: str, *, tools: set[str] | None = None) -> str:
-        """Build a prompt to handle action followups based on followup_type. With ``tools`` (the agent's roster,
-        #1042): the "choose your next tool" template lists them, a template that would tell the agent to use
-        'respond' is not used for an agent without 'respond', and an unparseable input is not described as an
-        internet search to an agent without 'internet_search'."""
+    def _build_followup_prompt(self, followup: FollowupView, *, tools: set[str] | None = None) -> str:
+        """Build a prompt to handle a tool follow-up from its structured view (#1943, P3: never parsed back out of
+        text). With ``tools`` (the agent's roster, #1042): the "choose your next tool" template lists them, and a
+        template that would tell the agent to use 'respond' is not used for an agent without 'respond'.
+
+        The view's result is already framed and its tool name already safe (``runtime.loop_submit.followup_view``).
+        The query the follow-up answers is its own headed section (``ORIGINAL_REQUEST_HEADER``, ``_request_body``),
+        labelled by who said it, so a voice request's words reach the follow-up labelled and cannot forge a line."""
         respond_ok = tools is None or "respond" in tools
-        new_format = re.match(
-            r"\[ACTION_FOLLOWUP type=(\w+) tool=([\w_-]+) mode=([\w_-]+) query='(.*)'\]: (.*)",
-            followup_input,
-            re.DOTALL,
-        )
-
-        if new_format:
-            followup_type = new_format.group(1)
-            tool_name = new_format.group(2)
-            mode_name = new_format.group(3)
-            raw_query = new_format.group(4)
-            if "']: " in followup_input:
-                split_idx = followup_input.find("']: ")
-                bracket_start = followup_input.find("query='") + 7
-                original_query = followup_input[bracket_start:split_idx]
-                result = followup_input[split_idx + 4 :]
-            else:
-                original_query = raw_query
-                result = new_format.group(5)
-            logger.debug(
-                f"Parsed followup: type={followup_type}, tool={tool_name}, query_len={len(original_query)}, result_len={len(result)}"
-            )
-        else:
-            legacy_format = re.match(r"\[SEARCH RESULT for '([^']+)'\]: (.*)", followup_input, re.DOTALL)
-            if legacy_format:
-                followup_type = "engage"
-                tool_name = "internet_search"
-                mode_name = "live"
-                original_query = legacy_format.group(1)
-                result = legacy_format.group(2)
-                if tools is not None and "internet_search" not in tools:
-                    followup_type, tool_name = "process", ""  # not this agent's search: "your last tool"
-            else:
-                # Shape only, never content: the input can be a PRIVATE or SECRET tool's output (#1751).
-                logger.warning("Could not parse followup input format, using fallback: %s", text_shape(followup_input))
-                # Not known to be a search: "your last tool", whose result is private (cloud_redaction fails closed).
-                followup_type, tool_name, mode_name = "process", "", "live"
-                original_query = ""
-                result = followup_input
-
-        # The query is the user's own words: it never carries a frame marker (Session R, N3).
-        original_query = _defanged(original_query)
+        followup_type, tool_name, mode_name = followup.followup_type, followup.tool, followup.mode
+        query_section = original_request_section(followup.query, followup.query_origin)
 
         # State the frame rule ABOVE the (framed) tool output, in every follow-up template (#823).
         from maxim.utils.content_safety import TOOL_OUTPUT_RULE
 
-        if "<<TOOL_OUTPUT id=" in result:  # only where there IS a frame (not the legacy branches)
-            result = f"{TOOL_OUTPUT_RULE}\n{result}"
+        result = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
         # Every template shows the result as a section of its own, headed by its tool's sensitivity
-        # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool, or "" for "your last tool", is private).
+        # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool is private).
         section = render_headed_section(tool_result_header(tool_name), result)
 
         if followup_type == "refused":
-            return self._build_refused_prompt(tool_name, original_query, section, tools=tools)
+            return self._build_refused_prompt(tool_name, query_section, section, tools=tools)
         if followup_type == "process" or not respond_ok:
-            return self._build_process_prompt(tool_name, original_query, section, tools=tools)
-        elif followup_type == "respond":
-            return self._build_respond_prompt(tool_name, original_query, section)
+            return self._build_process_prompt(tool_name, query_section, section, tools=tools)
         elif followup_type == "engage":
-            return self._build_engage_prompt(tool_name, original_query, section, mode_name)
+            return self._build_engage_prompt(tool_name, query_section, section, mode_name)
         else:
-            return self._build_respond_prompt(tool_name, original_query, section)
+            return self._build_respond_prompt(tool_name, query_section, section)
 
     def _build_process_prompt(
-        self, tool_name: str, query: str, section: str, *, tools: set[str] | frozenset[str] | None = None
+        self, tool_name: str, query_section: str, section: str, *, tools: set[str] | frozenset[str] | None = None
     ) -> str:
         """The "choose your next tool" follow-up, around the result's rendered ``section``. With ``tools`` (#1042): its
-        instructions name only those tools and it ends with the agent's own tool list; ``tool_name`` "" is an
-        unparseable follow-up ("your last tool")."""
+        instructions name only those tools and it ends with the agent's own tool list; ``tool_name`` "" is a
+        follow-up that names no tool ("your last tool")."""
         respond_ok = tools is None or "respond" in tools
         done = "use 'respond' to inform the user" if respond_ok else "say so with one of your tools (listed below)"
         done_batched = "Use 'respond'" if respond_ok else "Say so with one of your tools (listed below)"
@@ -2432,7 +2411,7 @@ You now have complete context from the batched exploration. Based on ALL the res
             )
             prompt = f"""You completed batched exploration. Now analyze ALL results and make your final action.
 
-Original request: "{query}"
+{query_section}
 
 {section}
 
@@ -2443,7 +2422,7 @@ Respond with JSON:
         else:
             prompt = f"""You just executed {ran}. Analyze the results and decide your next action.
 
-Original request: "{query}"
+{query_section}
 
 Results from {source}:
 {section}
@@ -2461,7 +2440,7 @@ Respond with JSON:
         return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
 
     def _build_refused_prompt(
-        self, tool_name: str, query: str, section: str, *, tools: set[str] | frozenset[str] | None = None
+        self, tool_name: str, query_section: str, section: str, *, tools: set[str] | frozenset[str] | None = None
     ) -> str:
         """The follow-up after a hard rejection (#1413): the tool did NOT run, and the instruction to choose another
         way is stated here, outside the tool-output frame (a framed instruction is data the model is told to ignore).
@@ -2475,7 +2454,7 @@ Respond with JSON:
         refused = f"'{tool_name}'" if tool_name else "your last tool"
         prompt = f"""Your last action, {refused}, was REFUSED by the safety policy. It did not run, and it is not available here.
 
-Original request: "{query}"
+{query_section}
 
 The refusal:
 {section}
@@ -2488,10 +2467,10 @@ Respond with JSON:
         own = build_own_tools_section(tools) if tools is not None else ""
         return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
 
-    def _build_respond_prompt(self, tool_name: str, query: str, section: str) -> str:
+    def _build_respond_prompt(self, tool_name: str, query_section: str, section: str) -> str:
         prompt = f"""You completed an internet search. Synthesize the results into a helpful response.
 
-Original user request: "{query}"
+{query_section}
 
 Search Results:
 {section}
@@ -2508,7 +2487,7 @@ Your response (use tool_name "respond"):"""
 
         return f"TOOL_PROMPT|{prompt}"
 
-    def _build_engage_prompt(self, tool_name: str, query: str, section: str, mode_name: str) -> str:
+    def _build_engage_prompt(self, tool_name: str, query_section: str, section: str, mode_name: str) -> str:
         clock = calendar_strings(self._port)
         # Under a port that declares no calendar the date block is left out whole (I1).
         date_block = (
@@ -2531,7 +2510,7 @@ Your response (use tool_name "respond"):"""
 
         prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
 
-{date_block}Original user request: "{query}"
+{date_block}{query_section}
 
 Search Results:
 {section}

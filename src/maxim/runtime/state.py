@@ -12,14 +12,32 @@ from maxim.utils.net import redact_urls
 
 
 def _forget_origins(data: dict[str, Any]) -> None:
-    """An origin is never restored from disk (#1729, review fold Wire 3): a stored file cannot claim an operator. The
+    """An origin is never restored from disk, and neither is an input that would bind one (#1729 review fold Wire 3;
+    #1943 point 9): a stored file cannot claim an operator. A requested change keeps its text but not its origin, and
+    the inputs waiting in the operator slot, the user-input slot and the loop-reply slot are dropped whole. The
     waiting text's origin and the stored input's are dropped, and every input held in the deferred slot comes back
     UNKNOWN (gated like voice) rather than with the source it was saved with. The loop reply's approver
     (``pending_loop_reply_source``, which ``loop_perception.take_user_input`` turns into the reply's input origin) is
-    dropped too (delta round 1), so a restored reply is the loop's own (``LOOP``, a machine approval)."""
+    dropped with the reply itself (#1729 delta round 1, #1943 point 9), so no restored reply can answer a prompt."""
     data.pop("cli_input_origin", None)
     data.pop("pending_user_input_origin", None)
     data.pop("pending_loop_reply_source", None)
+    # #1943, point 9: nothing restored may claim trust. A requested change's origin is dropped (it reads UNKNOWN). A
+    # restored input waiting to be taken is dropped WITH its time and channel, so the "CLI" channel default (and the
+    # wake-word filter it skips) is never reached for restored text; the operator slot (which binds OPERATOR) and the
+    # loop's reply (which binds LOOP, a planning-gate approver) with the prompt it answers go too.
+    modification = data.get("pending_modification")
+    if isinstance(modification, dict):
+        data["pending_modification"] = {k: v for k, v in modification.items() if k != "origin"}
+    for key in (
+        "pending_user_input",
+        "pending_user_input_time",
+        "pending_user_input_source",
+        "pending_cli_input",
+        "pending_loop_reply",
+        "pending_loop_reply_for",
+    ):
+        data.pop(key, None)
     held = data.get("pending_deferred_input")
     if isinstance(held, list):
         data["pending_deferred_input"] = [

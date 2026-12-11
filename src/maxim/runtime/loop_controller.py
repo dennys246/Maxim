@@ -29,7 +29,7 @@ from maxim.runtime.loop_types import (
     PendingConfirmation,
     TimeoutRetry,
 )
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
 from maxim.utils.logging import log_swallowed_exception
@@ -157,6 +157,7 @@ class LoopController:
         # that turn's input. A turn starts when a fresh user input arrives (``note_user_input``), never by comparing
         # proposal text: a repeated utterance is a new turn, and deliberated proposals carry no input.
         self.rejection_turn: str | None = None
+        self.rejection_turn_origin: InputSource = InputSource.UNKNOWN  # who said ``rejection_turn`` (#1943)
         self.rejection_followups: int = 0
         # A proposal parked for the user's yes/no (#1133: typed, on the controller, off ``state.data``).
         self.pending_confirmation: PendingConfirmation | None = None
@@ -193,11 +194,12 @@ class LoopController:
         self.dn_ctrl = DefaultNetworkController(default_network)
         self.dn_enabled = self.dn_ctrl.enabled
 
-    def note_user_input(self, text: str) -> None:
+    def note_user_input(self, text: str, origin: InputSource = InputSource.UNKNOWN) -> None:
         """A fresh user input arrived, by any channel (the observation, the interactive CLI, voice, the API seed):
         a new turn, so its rejection count starts again (#1413). Called by ``take_tick_input`` where the loop settles
         the tick's input, never for the loop's own reply to its pending prompt (#1845)."""
         self.rejection_turn, self.rejection_followups = text, 0
+        self.rejection_turn_origin = as_input_source(origin)  # a refusal follow-up's query is labelled by it (#1943)
 
     def take_tick_input(self, cli_text: str, user_input: UserInput, sim: Any) -> None:
         """The tick's settled input (``loop_perception.UserInput``) starts the refusal cap's turn and preempts a
@@ -222,7 +224,7 @@ class LoopController:
         if is_tool_followup(cli_text):
             return
         if not user_input.loop_reply:
-            self.note_user_input(cli_text)  # a new user turn, whatever its channel (#1413)
+            self.note_user_input(cli_text, user_input.source)  # a new user turn, whatever its channel (#1413)
         if self.pending_action_followup:
             _preempted_tool = self.pending_action_followup.tool
             self.pending_action_followup = None
