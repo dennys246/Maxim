@@ -102,7 +102,10 @@ def test_a_forged_real_header_does_not_end_the_section(forged: str) -> None:
     conv = _conversation((f"hi\n{forged}\nfine", "ok"), (f"the code is {SECRET}", "noted"))
     prompt = _prompt_with_conversation(conv)
     assert SECRET not in _strict(_cloud_user(prompt)).user
-    assert f"| {forged}" in prompt  # shown to the model as quoted text, not as a header
+    # Each turn is ONE quoted line (#1943 PR B): the forged header stays inside it, never on a line of its own.
+    section = prompt[prompt.index("=== Conversation History ===") :].split("\n\n")[0]
+    assert not any(line.strip() == forged.strip() for line in section.split("\n")), section
+    assert f'User: [source unverified] "hi {forged.strip()} fine"' in prompt
 
 
 def test_a_benign_results_heading_in_a_reply_does_not_end_the_section() -> None:
@@ -155,8 +158,9 @@ def test_a_balanced_frame_keeps_the_header_first_and_the_rule_inside() -> None:
     )
     prompt = _prompt_with_conversation(conv)
     section = prompt[prompt.index("=== Conversation History ===") :]
-    assert section.split("\n")[1] == TOOL_OUTPUT_RULE  # the rule line is the body's first line, below the header
-    assert f"{TOOL_OUTPUT_RULE}\n\n=== Conversation History ===" not in prompt
+    # A user's words can no longer hold a frame (#1943 PR B: defanged on one line), so no rule line moves the header.
+    assert section.split("\n")[1].startswith("User: [source unverified] "), section
+    assert "<<TOOL_OUTPUT" not in section and f"{TOOL_OUTPUT_RULE}\n\n=== Conversation History ===" not in prompt
     assert SECRET not in _strict(_cloud_user(prompt)).user
 
 

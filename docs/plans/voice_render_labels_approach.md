@@ -1,6 +1,7 @@
 # #1943 approach: every render of voice-origin text carries the voice label
 
 > Status: **v5, design pass complete** (stop rule met in all three lenses, 2026-12-09; point 10 split to #1944).
+> PR A merged as #1952 (2026-12-11, points 1–4, 7–9). PR B (points 5, 6) built 2026-12-11; see the folds log.
 > Issue #1943 (security; #1729 PR 2, owner decision 2026-12-09). Main at 2ff56531. Builds on #1936 (the voice-turn
 > gate) and #1939 (#1928, publish at arrival). Owner decisions Q1–Q4 and Q2b answered 2026-12-09 (all the recommended, strict options; Q2b re-decided after
 > delta round 1).
@@ -313,7 +314,8 @@ Each PR gets its own three-lens review.
 - R4: text-prefix readers of `[ACTION_FOLLOWUP` that remain (`is_tool_followup` in `loop_controller.is_unread_input`,
   `take_tick_input`, `answer_pending_prompt`, `loop_intake.answers_a_fresh_input`, `_publish_arrival`, the submit log)
   only ignore or refuse such text; none renders it, and O7 binds outside text with that prefix UNKNOWN.
-- R5: restored `_summaries` strings keep whatever words the summarizer wrote; they render with the inline summary tag.
+- R5: restored `_summaries` strings keep whatever words the summarizer wrote; they render with the inline
+  `[restored, unverified]` tag (PR B Wire review: Q2 covers them; the summary tag is for live summaries).
 - R7: `llm_worker._timeout_retry_message` puts `triggering_input[:50]` into a `respond` message recorded as a `Maxim:`
   turn: collapsed, untagged (model-side text, like R1).
 - R8: the model-written notes file (`.maxim_workspace/notes/context.md`) is persisted and rendered in every prompt and
@@ -461,3 +463,33 @@ Each PR gets its own three-lens review.
     request:` line outside the delta, and confirmed the section ships under strict redaction with its label.
   - **Behaviour noted (Executor S2):** a clean sim's `transcript` percept binds VOICE, so its lines and the request it
     triggers gain the voice tag or label (on main the channel was "CLI" and the request was unlabelled).
+- **PR B build (2026-12-11), points 5 and 6.** Built as designed, with one change of mechanism and two notes:
+  - **Point 6 holds live render data OFF disk, rather than in `metadata` scrubbed on load.** `ContextEntry` gains
+    `live` (the raw words, their origin, an outcome's raw result) and `restored`, neither written by `to_dict`;
+    `from_dict` always yields a restored entry, and `ConversationTurn.from_dict` a restored turn. So nothing in a file
+    can claim an origin or a frame even before `_load` runs (any `from_dict` caller is covered), and there is no scrub
+    to forget. Every restored entry, whatever type it claims, renders its stored content as ONE
+    `[restored, unverified]` line (`context_pool.render_entry`).
+  - `record_outcome` (pinned over 200 lines) takes the pool's new `untrusted_output` keyword by extraction
+    (`tool_dispatch._note_outcome`, 376 → 363), per touch-it-shrink-it.
+  - `_record_turn_after_effects` reads the turn's words and origin from `_parent_of` (one read), so a deliberation
+    continuation's reply is now recorded against its carried request (it was skipped, the proposal's own
+    `triggering_input` being empty).
+- **PR B review round 1 (2026-12-11; Executor, Architecture, Wire integrity): no DO-NOT-MERGE.** Folded:
+  - Architecture S1: `render_entry` is fail-closed. An entry of no known `kind` renders `[source unverified]`; agent
+    states and abstractions carry `kind` "builder" (the agent's own text, defanged, untagged).
+  - Wire S1: summaries read back from disk render `[restored, unverified]` (Q2), and R5 is corrected to match; only a
+    summary made in this process carries the summary tag.
+  - Executor S1: a test drives an untrusted outcome through `record_outcome` into a real pool (B7 on the shipped
+    path).
+  - The dead `_cached_context_text` state is removed; `add_percept` builds its notes directly; the changelog records
+    the continuation turn and the fail-closed entry rule; `get_context_text`'s docstring states what its line cut can
+    drop.
+  - Not folded (notes): `estimated_tokens` counts stored content, not the rendered line, so summarization triggers a
+    little late (commented; the prompt is cut on the render); `ContextEntry.live` stays a dict (not persisted; a typed
+    union is optional); the memories' parallel `_cli_inputs` / `_cli_input_origins` deques stay (paired by position,
+    fail-closed, appended together under one lock).
+- **PR B delta round (2026-12-11; Executor + Wire integrity, delta only): STOP RULE MET.** Each fold's test fails
+  with its fold deleted; no reader of the removed cache remains; the restored-summary count holds as summaries only
+  grow. NITs only (a restored summary leaving the last-three window is untested; a malformed `summaries` value is
+  coerced and tagged restored).

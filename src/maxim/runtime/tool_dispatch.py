@@ -223,6 +223,36 @@ def _append_recent_outcome(
         recent_outcomes.pop(0)
 
 
+def _note_outcome(
+    llm_worker: Any,
+    context_pool: Any,
+    tool_name: str,
+    reasoning: str,
+    success: bool,
+    result_summary: str | None,
+    error: str | None,
+    untrusted_output: bool,
+) -> None:
+    """The worker's outcome log and the context pool's outcome entry (moved out of ``record_outcome`` for #1943 PR B,
+    touch-it-shrink-it). The pool frames the result external in the prompt when the tool's output is untrusted, as
+    its follow-up does (#1943 B7)."""
+    if llm_worker is not None:
+        llm_worker.record_outcome(
+            tool_name=tool_name,
+            reasoning=reasoning,
+            success=success,
+            result_summary=(result_summary or "")[:200],
+        )
+
+    context_pool.add_outcome(
+        tool_name=tool_name,
+        success=success,
+        result_summary=result_summary,
+        error=error,
+        untrusted_output=untrusted_output,
+    )
+
+
 def record_outcome(
     *,
     agent_id: str,
@@ -302,20 +332,7 @@ def record_outcome(
     entry = {"tool": tool_name, "success": success, "result": result_summary, "error": error, "timestamp": ts}
     _append_recent_outcome(recent_outcomes, max_recent, entry, untrusted_output=untrusted_output, refused=refused)
 
-    if llm_worker is not None:
-        llm_worker.record_outcome(
-            tool_name=tool_name,
-            reasoning=reasoning,
-            success=success,
-            result_summary=(result_summary or "")[:200],
-        )
-
-    context_pool.add_outcome(
-        tool_name=tool_name,
-        success=success,
-        result_summary=result_summary,
-        error=error,
-    )
+    _note_outcome(llm_worker, context_pool, tool_name, reasoning, success, result_summary, error, untrusted_output)
 
     # For NAc / cluster / goal LEARNING, an action that harmed the body is a
     # NEGATIVE outcome even if it mechanically "succeeded" — the harm rides in
@@ -1473,12 +1490,14 @@ def _record_turn_after_effects(*, action: dict[str, Any], success: bool, proposa
         raw_params = action.get("params")
         params = raw_params if isinstance(raw_params, dict) else {}
         response_message = params.get("message") or params.get("text", "")
-        triggering_input = getattr(proposal, "triggering_input", "")
-        if response_message and triggering_input:
+        # The request's words and who said them, from ONE read (#1943 PR B: the turn is tagged by its origin).
+        user_text, user_origin = _parent_of(proposal)
+        if response_message and user_text:
             context_pool.add_conversation_turn(
-                user_input=triggering_input,
+                user_input=user_text,
                 assistant_response=response_message,
                 tool_used=tool_name,
+                user_origin=user_origin,
             )
     return tool_name
 

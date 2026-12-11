@@ -217,6 +217,8 @@ def _run(
     memory = build_memory()
     if heard is not None:  # what the memory heard and the loop has not submitted (#1451's unread inputs)
         memory.recent_cli_inputs = lambda: list(heard)  # type: ignore[attr-defined]
+        # ...and with who said each (#1943, point 5: the re-plan reads the pairs; unnamed here, so UNKNOWN)
+        memory.recent_cli_input_entries = lambda: [(h, InputSource.UNKNOWN) for h in heard]  # type: ignore[attr-defined]
     source = _Source()
     (tmp_path / "ws").mkdir(exist_ok=True)
     try:

@@ -375,9 +375,9 @@ def test_stall_arm_the_detector_injects_its_checkpoint_and_nudges_the_finished_n
     assert "respond" not in narrator[1]["text"] and "respond" not in narrator[2]["text"]
     calls = t["narrator_calls"]
     wedged, nudged = [c for c in calls if c.get("executed") == "observe_actions"]
-    assert wedged["held_inputs"].startswith("DIVERSITY CHECKPOINT (turn 3)")  # rode the follow-up (#1048)
+    assert wedged["held_inputs"].startswith('"DIVERSITY CHECKPOINT (turn 3)')  # rode the follow-up (#1048)
     assert wedged["answer"]["tool_name"] == "observe_actions"
-    assert nudged["held_inputs"].startswith("SYSTEM: Stall detected (<S>s idle")  # landed behind the wedged call
+    assert nudged["held_inputs"].startswith('"SYSTEM: Stall detected (<S>s idle')  # landed behind the wedged call
     assert nudged["answer"]["tool_name"] == "finish_simulation" and calls[-1] is nudged  # nothing after the finish
     # The narrator's finish, then teardown's bridge.finish() seeing the same context.
     assert [f.get("reason") for f in t["bridge_finish_calls"]] == ["nudged after a wedged call"] * 2
