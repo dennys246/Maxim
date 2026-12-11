@@ -227,3 +227,26 @@ def test_a_re_claim_of_a_session_still_open_restarts_the_worker_the_stack_end_st
 
     assert again is first, "precondition: a re-claim of the open session, not a fresh open"
     assert hub._concept_extractor.is_running()
+
+
+def test_stopping_the_workers_never_raises(tmp_path: Path, owned, caplog: pytest.LogCaptureFixture) -> None:
+    """``stop_background_workers`` sits on the save path (the session end's phase a, the robot teardown): a defect in
+    the extractor is logged at WARNING, never raised past it."""
+    import logging
+
+    from maxim.runtime.bio_stack import build_bio_stack
+
+    hub = owned(build_bio_stack(agent_id="ce_owned_1263_raise", persistence_dir=tmp_path)).memory_hub
+    extractor = hub._concept_extractor
+
+    def _broken() -> bool:
+        raise RuntimeError("is_running blew up")
+
+    real = extractor.is_running
+    extractor.is_running = _broken
+    try:
+        with caplog.at_level(logging.WARNING, logger="maxim.integration.memory_hub"):
+            hub.stop_background_workers(defer_to_live_session=True)
+    finally:
+        extractor.is_running = real
+    assert any("is_running blew up" in r.getMessage() for r in caplog.records)
