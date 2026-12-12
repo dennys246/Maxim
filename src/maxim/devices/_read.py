@@ -262,14 +262,14 @@ def plan_launch(
         raise InvalidConfigError(f"operational mode {operational_mode!r} is not one of {sorted(OPERATIONAL_MODES)}")
     resolved = resolve(name, unpinned=unpinned, timeout=timeout)
     entry = resolved.entry
-    run_mode, mode_source = _launch_value(mode, entry.launch.get("mode"), "exploration")
-    if run_mode not in EMBODIED_RUN_MODES:
+    launch_mode, mode_source = _launch_value(mode, entry.launch.get("mode"), "exploration")
+    if launch_mode not in EMBODIED_RUN_MODES:
         raise InvalidConfigError(
-            f"maxim embody launches an embodied run mode {sorted(EMBODIED_RUN_MODES)}, not {run_mode!r} "
+            f"maxim embody launches an embodied run mode {sorted(EMBODIED_RUN_MODES)}, not {launch_mode!r} "
             "(agentic runs the CLI agent loop, which never opens the robot)"
         )
     preflight = _preflight(resolved)
-    implied = get_mode(run_mode)
+    implied = get_mode(launch_mode)
     chosen_llm, llm_source = _launch_value(llm, entry.launch.get("llm"), None)
     if chosen_llm:
         llm_profile, llm_label = chosen_llm, llm_source
@@ -281,11 +281,11 @@ def plan_launch(
     media_required = not no_media  # every embody run is strict wherever it perceives, a later live included (D30)
     return LaunchPlan(
         device=resolved,
-        mode=str(run_mode),
+        mode=str(launch_mode),
         mode_source=mode_source,
         operational_mode=operational_mode or (implied.name if implied is not None else "passive"),
         operational_source="typed" if operational_mode else "run mode",
-        head_moves=run_mode not in HEAD_STILL_RUN_MODES,
+        head_moves=launch_mode not in HEAD_STILL_RUN_MODES,
         llm=chosen_llm,
         llm_source=llm_label,
         llm_profile=llm_profile,
@@ -295,7 +295,7 @@ def plan_launch(
         interactive=chosen_interactive,
         unpinned=unpinned,
         preflight=preflight,
-        warnings=_media_warnings(resolved, media_backend, perceives=_perceives(run_mode), required=media_required),
+        warnings=_media_warnings(resolved, media_backend, perceives=_perceives(launch_mode), required=media_required),
     )
 
 

@@ -71,8 +71,8 @@ RAW_DIAL_PINS: dict[str, tuple[int, str]] = {
 
 # SDK -> the files that import it. Exact both ways.
 EGRESS_SDK_IMPORTERS: dict[str, frozenset[str]] = {
-    "anthropic": frozenset({"src/maxim/api.py", "src/maxim/models/language/anthropic_backend.py"}),
-    "openai": frozenset({"src/maxim/api.py", "src/maxim/models/language/openai_backend.py"}),
+    "anthropic": frozenset({"src/maxim/models/language/anthropic_backend.py"}),
+    "openai": frozenset({"src/maxim/models/language/openai_backend.py"}),
     "ddgs": frozenset({"src/maxim/tools/internet_search.py"}),
     "huggingface_hub": frozenset({"src/maxim/models/language/transformers_backend.py"}),
     "transformers": frozenset({"src/maxim/models/language/transformers_backend.py"}),

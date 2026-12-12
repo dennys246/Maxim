@@ -1119,6 +1119,7 @@ jobs:
             | grep -vE "^tests/unit/test_config_format_version_856\.py:" \
             | grep -vE "^tests/unit/test_config_downgrade_974\.py:" \
             | grep -vE "^tests/unit/test_config_sparse_1_2\.py:" \
+            | grep -vE "^tests/unit/test_1806_pr2b_ii_embody\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
             echo "ERROR: new caller of config_writer.write_config / mutate_config / set_field / downgrade_config / restore_preserved detected (config_unification.md IM2)"
