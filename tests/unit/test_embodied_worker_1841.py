@@ -106,13 +106,21 @@ def test_maxim_run_stays_disembodied_with_or_without_a_robot(
     assert kw["acting_coach"] is None and kw["is_embodied"] is False
 
 
-def test_the_reason_the_embodied_prompt_forbids_generic_respond() -> None:
+def test_the_reason_the_embodied_prompt_forbids_generic_respond(tmp_path) -> None:
     """Why the decision holds: with is_embodied the tool guidance denies the generic respond talk depends on. If this
     stops being true (the prompt is gated on the roster instead), #1841's decision can be revisited."""
     from maxim.agents.prompt_builder import build_identity_section, build_tool_guidance_core
-    from maxim.console.handle import TALK_CONVERSATIONAL_TOOLS
+    from maxim.console.handle import talk_conversational_tools
+    from maxim.runtime.bootstrap import build_tool_registry
+    from maxim.utils.response_output import ResponseOutput
 
-    tools = set(TALK_CONVERSATIONAL_TOOLS)  # talk's real roster
+    registry = build_tool_registry(  # built the way console/handle.py builds Talk's
+        internet_launch_enabled=False,
+        operational_mode="active",
+        response_output=ResponseOutput(sandbox_path=str(tmp_path)),
+        allowed_dirs_override=[str(tmp_path)],
+    )
+    tools = set(talk_conversational_tools(registry))  # talk's real roster
     assert "respond" in tools
     assert "no generic 'respond'" in build_tool_guidance_core("active", is_embodied=True, tools=tools)
     assert "no generic 'respond'" not in build_tool_guidance_core("active", is_embodied=False, tools=tools)
