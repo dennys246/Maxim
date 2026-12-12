@@ -39,6 +39,7 @@ from maxim.agents.bus import (
     ToolResult,
 )
 from maxim.math.ips import IPS
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.math.math_types import MathMemory
 from maxim.math.types import (
     MathCategory,
@@ -135,12 +136,16 @@ class StatisticianAgent(Agent):
         window_size: int = 100,
         analysis_interval: float = 5.0,
         persistence_path: str | None = None,
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ) -> None:
         super().__init__(name=name, enabled=enabled)
         self._bus = bus
         self._ips = ips
         self._ag = angular_gyrus
         self._scn = scn
+        # Whether this agent perceives a calendar at all: under one that declares none, no [TEMPORAL] context is
+        # assessed or rendered (I1, D-WC2 revised). The SCN itself stays the host-calendar index.
+        self._port = port
 
         self._window_size = window_size
         self._analysis_interval = analysis_interval
@@ -405,10 +410,16 @@ class StatisticianAgent(Agent):
 
     def _assess_with_temporal_context(self, detector: PatternDetector) -> None:
         """Weight pattern confidence by temporal normality."""
+        now = self._port.now()
+        if now is None:
+            # No calendar: "unusual for this time" has no time to be unusual for. The anomaly is neutral, so no reader
+            # (the summary, the suggestion ranking, a promotion's metadata) acts on a host-calendar judgement.
+            detector.temporal_anomaly = 0.0
+            return
         try:
             from maxim.time.temporal_signature import TemporalSignature
 
-            sig = TemporalSignature.now()
+            sig = TemporalSignature.from_datetime(now)
             osc = getattr(self._scn, "oscillator", None)
             if osc is not None:
                 anomaly = self._scn.temporal_anomaly_score(sig)
@@ -480,8 +491,10 @@ class StatisticianAgent(Agent):
         """Actionable natural language for LLM context.
 
         Only includes CONFIRMED patterns and active anomalies.
-        Enriched with Angular Gyrus pattern memory for historical context.
+        Enriched with Angular Gyrus pattern memory for historical context. Under a port that declares no calendar it
+        carries no [TEMPORAL] line: neither the time-of-day anomaly nor the SCN oscillator's coherence (I1).
         """
+        calendar = self._port.now() is not None
         insights: list[tuple[float, str]] = []
 
         for metric_name, detector in self._detectors.items():
@@ -507,7 +520,7 @@ class StatisticianAgent(Agent):
                         pass
 
                 # Temporal context
-                if detector.temporal_anomaly > 0.5:
+                if calendar and detector.temporal_anomaly > 0.5:
                     parts.append("[TEMPORAL] unusual for this time")
 
                 severity = detector.last_randomness.pattern_confidence if detector.last_randomness else 0.5
@@ -521,7 +534,7 @@ class StatisticianAgent(Agent):
         lines = [text for _, text in insights[:3]]
 
         # Add oscillator coherence if available
-        if self._scn is not None:
+        if calendar and self._scn is not None:
             try:
                 coherence = self._scn.phase_coherence()
                 if coherence is not None:
@@ -773,7 +786,8 @@ class StatisticianAgent(Agent):
             detector.confidence_history = state_data.get("confidence_history", [])
             detector.ag_memory_id = state_data.get("ag_memory_id")
             detector.ag_r_squared = state_data.get("ag_r_squared")
-            detector.temporal_anomaly = state_data.get("temporal_anomaly", 0.0)
+            # A saved anomaly is a host-calendar judgement: under a port that declares no calendar it loads neutral.
+            detector.temporal_anomaly = state_data.get("temporal_anomaly", 0.0) if self._port.now() is not None else 0.0
 
         logger.debug(
             "StatisticianAgent loaded %d metrics from %s",

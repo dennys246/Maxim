@@ -337,10 +337,15 @@ I5(a) (one PR, with `fenced:` asks to maxim-e6 and maxim-3b before any code).
 ## 7a. As built (2026-11-29, deviations from this note)
 
 - **The lint's allowlist** is keyed `(file, qualname)`, with an exact count per write kind. A literal role is
-  pinned per site in `ROLE_SITES`, `(file, qualname)` → member (review round 1, SF-3). `self.role` /
-  `self._role` sites are pinned by their constructor's type check. Not yet pinned, a follow-up: a per-site count
-  in `ROLE_SITES`, and the constructor call sites' `role=CallRole.<M>` literals, which today only the composed
-  gate guards (and only for the arms it drives).
+  pinned per site in `ROLE_SITES`, `(file, qualname)` → `(member, count)` (review round 1, SF-3; the count
+  added by #1879). `self.role` / `self._role` sites are pinned by their constructor's type check. The constructor
+  call sites are pinned too (#1879): every def with a `CallRole`-annotated parameter, plus `ROLE_KEYWORDS`
+  (`create_full_agent`'s `fear_role`), is watched; a `role=CallRole.<M>` literal is pinned in `ROLE_CTOR_SITES`,
+  `(file, qualname, callee)` → `{member: count}`, and any other role expression (a forwarded role) fails closed
+  unless `ROLE_CTOR_PASSTHROUGH` lists it with a count and a reason. A role passed positionally or hidden in a
+  splat is refused. Watched constructors also include a CallRole dataclass field, a subclass of a watched class
+  and a module-level alias (`AgenticMaximAgent = MaximAgent`); a constructor used as a value
+  (`ROLE_CTOR_VALUES`) and a `.role` write outside its `__init__` (`ROLE_ATTR_WRITES`) need a reviewed entry.
 - **`sim_agent_context`** is a no-op that ignores its argument, the shape CLAUDE.md warns about. It is kept only
   to avoid de-indenting inside pinned `start_simulation_mode`, and it is removed by the SimRun line
   (`orchestrator_simrun_approach.md` P0), not here.

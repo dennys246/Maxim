@@ -97,11 +97,29 @@ def _tree(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
 
 
 def _run(
-    tmp_path: Path, src: str, rel: str = "src/maxim/mod.py", allow: dict | None = None, roles: dict | None = None
+    tmp_path: Path,
+    src: str,
+    rel: str = "src/maxim/mod.py",
+    allow: dict | None = None,
+    roles: dict | None = None,
+    ctors: dict | None = None,
+    passthrough: dict | None = None,
+    files: dict[str, str] | None = None,
+    values: dict | None = None,
+    attr_writes: dict | None = None,
 ) -> tuple[L.Report, list]:
-    root = _tree(tmp_path, {rel: src})
+    root = _tree(tmp_path, {rel: src, **(files or {})})
     report = L.scan(root)
-    return report, L.judge(report, {**_HTTP_ALLOW, **(allow or {})}, roles or {})
+    findings = L.judge(
+        report,
+        {**_HTTP_ALLOW, **(allow or {})},
+        roles or {},
+        ctor_sites=ctors or {},
+        ctor_passthrough=passthrough or {},
+        ctor_values=values or {},
+        role_attr_writes=attr_writes or {},
+    )
+    return report, findings
 
 
 def _kinds(report: L.Report, rel: str = "src/maxim/mod.py") -> list[str]:
@@ -523,7 +541,7 @@ def test_role_scope_only_as_the_sole_with_item(tmp_path, src, why):
 )
 def test_callrole_through_the_http_reexport(tmp_path, imports):
     src = imports + "def f(r):\n    with role_scope(CallRole.AUT):\n        r.generate(p)\n"
-    report, findings = _run(tmp_path, src, roles={("src/maxim/mod.py", "f"): "AUT"})
+    report, findings = _run(tmp_path, src, roles={("src/maxim/mod.py", "f"): ("AUT", 1)})
     assert _shape(report) == [] and findings == []
     assert [h.detail for h in report.role_literals] == ["AUT"]
 
@@ -544,30 +562,59 @@ _LIT = _RS + "def f(r):\n    with role_scope(CallRole.NARRATOR):\n        r.gene
 
 
 def test_a_pinned_literal_role_passes(tmp_path):
-    _r, findings = _run(tmp_path, _LIT, roles={("src/maxim/mod.py", "f"): "NARRATOR"})
+    _r, findings = _run(tmp_path, _LIT, roles={("src/maxim/mod.py", "f"): ("NARRATOR", 1)})
     assert findings == []
 
 
-def test_an_unpinned_literal_role_fails(tmp_path):
+def test_an_unpinned_literal_role_fails_and_names_the_entry(tmp_path):
     _r, findings = _run(tmp_path, _LIT)
-    assert findings == ["src/maxim/mod.py:4 f: role_scope(CallRole.NARRATOR) is not pinned in ROLE_SITES"]
+    assert findings == [
+        "src/maxim/mod.py:4 f: role_scope(CallRole.NARRATOR) is not pinned in ROLE_SITES. Review the role, then add "
+        "('src/maxim/mod.py', 'f'): ('NARRATOR', 1) to ROLE_SITES in scripts/lint_request_identity.py."
+    ]
 
 
 def test_a_mismatched_literal_role_fails(tmp_path):
-    _r, findings = _run(tmp_path, _LIT, roles={("src/maxim/mod.py", "f"): "AUT"})
-    assert findings == ["src/maxim/mod.py:4 f: role_scope(CallRole.NARRATOR) but ROLE_SITES pins CallRole.AUT"]
+    _r, findings = _run(tmp_path, _LIT, roles={("src/maxim/mod.py", "f"): ("AUT", 1)})
+    assert findings == [
+        "src/maxim/mod.py:4 f: role_scope(CallRole.NARRATOR) but ROLE_SITES pins CallRole.AUT",
+        "ROLE_SITES src/maxim/mod.py::f: stale, CallRole.AUT x1 pinned but x0 found",
+    ]
 
 
 def test_a_stale_role_site_fails(tmp_path):
-    roles = {("src/maxim/mod.py", "f"): "NARRATOR", ("src/maxim/mod.py", "gone"): "AUT"}
+    roles = {("src/maxim/mod.py", "f"): ("NARRATOR", 1), ("src/maxim/mod.py", "gone"): ("AUT", 1)}
     _r, findings = _run(tmp_path, _LIT, roles=roles)
-    assert findings == ["ROLE_SITES src/maxim/mod.py::gone: stale, no role_scope(CallRole.AUT) site found"]
+    assert findings == ["ROLE_SITES src/maxim/mod.py::gone: stale, CallRole.AUT x1 pinned but x0 found"]
 
 
 def test_two_sites_in_one_def_each_match_the_pin(tmp_path):
     src = _LIT + "    with role_scope(CallRole.AUT):\n        r.generate(p)\n"
-    _r, findings = _run(tmp_path, src, roles={("src/maxim/mod.py", "f"): "NARRATOR"})
+    _r, findings = _run(tmp_path, src, roles={("src/maxim/mod.py", "f"): ("NARRATOR", 1)})
     assert findings == ["src/maxim/mod.py:6 f: role_scope(CallRole.AUT) but ROLE_SITES pins CallRole.NARRATOR"]
+
+
+_TWICE = _LIT + "    with role_scope(CallRole.NARRATOR):\n        r.generate(p)\n"
+
+
+def test_a_second_scope_in_a_pinned_def_fails(tmp_path):
+    """#1879 item 1: the count is pinned, so a second same-member scope joining a pinned def is a finding."""
+    _r, findings = _run(tmp_path, _TWICE, roles={("src/maxim/mod.py", "f"): ("NARRATOR", 1)})
+    assert findings == ["src/maxim/mod.py:4 f: role_scope(CallRole.NARRATOR) x2 (lines 4, 6), ROLE_SITES pins x1"]
+
+
+def test_an_exact_scope_count_passes_and_fewer_is_stale(tmp_path):
+    _r, findings = _run(tmp_path, _TWICE, roles={("src/maxim/mod.py", "f"): ("NARRATOR", 2)})
+    assert findings == []
+    _r, findings = _run(tmp_path, _LIT, roles={("src/maxim/mod.py", "f"): ("NARRATOR", 2)})
+    assert findings == ["ROLE_SITES src/maxim/mod.py::f: stale, CallRole.NARRATOR x2 pinned but x1 found"]
+
+
+def test_a_def_scoping_two_members_cannot_be_pinned(tmp_path):
+    src = _LIT + "    with role_scope(CallRole.AUT):\n        r.generate(p)\n"
+    _r, findings = _run(tmp_path, src)
+    split = "A def can pin only one literal role. Split the def so each member's role_scope has its own."
+    assert len(findings) == 2 and all(f.endswith(split) for f in findings)
 
 
 @pytest.mark.parametrize("arg", ["self.role", "self._role"])
@@ -583,9 +630,10 @@ def test_a_bad_role_argument_is_a_shape_finding_not_a_role_site(tmp_path):
 
 def test_role_sites_names_only_real_members_in_files_that_exist():
     members, _fields, _methods = L.derive_tables(REPO)
-    for (file, _qualname), member in L.ROLE_SITES.items():
+    for (file, _qualname), (member, count) in L.ROLE_SITES.items():
         assert (REPO / file).is_file(), file
         assert member in members, member
+        assert count >= 1
 
 
 def test_role_scope_findings_cannot_be_allowlisted(tmp_path):
@@ -594,6 +642,347 @@ def test_role_scope_findings_cannot_be_allowlisted(tmp_path):
     _report, findings = _run(tmp_path, src, allow=allow)
     assert any("helper" not in f and "can never be allowlisted" in f for f in findings)
     assert any("a call to a router method" in f for f in findings)
+
+
+# ───────────────────────────── role constructors (#1879) ─────────────────────────────
+
+_COMP_FILE = "src/maxim/comp.py"
+_COMP = """
+from maxim.utils.call_identity import CallRole
+
+
+class Comp:
+    def __init__(self, llm=None, role: CallRole | None = None):
+        self.role = role
+
+
+class KwComp:
+    def __init__(self, *, role: "CallRole"):
+        self.role = role
+
+
+class Plain:
+    def __init__(self, role=None):
+        self.kind = role
+
+
+class Factory:
+    def create_full_agent(self, *, fear_llm=None, fear_role=None):
+        return None
+"""
+_CI = "from maxim.utils.call_identity import CallRole\nfrom maxim.comp import Comp, KwComp, Plain\n"
+_KEY = ("src/maxim/mod.py", "f", "Comp")
+_WHY = " (watched because src/maxim/comp.py::Comp.__init__ takes a CallRole)"
+
+
+def _ctor(body: str, **kw) -> tuple[L.Report, list]:
+    src = _CI + "def f(r, role, kw):\n" + textwrap.indent(textwrap.dedent(body), "    ")
+    return _run(kw.pop("tmp_path"), src, files={_COMP_FILE: _COMP}, **kw)
+
+
+def test_the_role_constructors_are_derived_from_callrole_annotations(tmp_path):
+    report, _ = _ctor("pass\n", tmp_path=tmp_path)
+    assert set(report.role_ctors) == {"Comp", "KwComp", "create_full_agent"}  # Plain's role is unannotated
+    assert report.role_ctors["Comp"] == "src/maxim/comp.py::Comp.__init__ takes a CallRole"
+
+
+def test_role_keywords_are_watched_only_when_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "ROLE_KEYWORDS", {})
+    report, _ = _ctor("pass\n", tmp_path=tmp_path)
+    assert set(report.role_ctors) == {"Comp", "KwComp"}
+
+
+def test_a_pinned_constructor_literal_passes(tmp_path):
+    _r, findings = _ctor("Comp(r, role=CallRole.AUT)\n", tmp_path=tmp_path, ctors={_KEY: {"AUT": 1}})
+    assert findings == []
+
+
+def test_an_unpinned_constructor_literal_fails_and_names_the_entry(tmp_path):
+    _r, findings = _ctor("Comp(r, role=CallRole.AUT)\n", tmp_path=tmp_path)
+    assert findings == [
+        f"src/maxim/mod.py:4 f: Comp(role=CallRole.AUT){_WHY} is not pinned in ROLE_CTOR_SITES. Review the role, then "
+        "add ('src/maxim/mod.py', 'f', 'Comp'): {'AUT': 1} to ROLE_CTOR_SITES in scripts/lint_request_identity.py."
+    ]
+
+
+def test_a_wrong_constructor_member_fails(tmp_path):
+    _r, findings = _ctor("Comp(r, role=CallRole.NARRATOR)\n", tmp_path=tmp_path, ctors={_KEY: {"AUT": 1}})
+    assert findings == [
+        f"src/maxim/mod.py:4 f: Comp(role=CallRole.NARRATOR){_WHY} but ROLE_CTOR_SITES pins CallRole.AUT",
+        "ROLE_CTOR_SITES src/maxim/mod.py::f::Comp: stale, CallRole.AUT x1 pinned but x0 found",
+    ]
+
+
+def test_a_second_constructor_call_over_the_count_fails(tmp_path):
+    body = "Comp(r, role=CallRole.AUT)\nComp(r, role=CallRole.AUT)\n"
+    _r, findings = _ctor(body, tmp_path=tmp_path, ctors={_KEY: {"AUT": 1}})
+    assert findings == [f"src/maxim/mod.py:4 f: Comp(role=CallRole.AUT){_WHY} x2 (lines 4, 5), ROLE_CTOR_SITES pins x1"]
+
+
+def test_mixed_members_in_one_def_are_pinned_per_member(tmp_path):
+    body = "Comp(r, role=CallRole.AUT)\nComp(r, role=CallRole.NARRATOR)\n"
+    _r, findings = _ctor(body, tmp_path=tmp_path, ctors={_KEY: {"AUT": 1, "NARRATOR": 1}})
+    assert findings == []
+
+
+def test_a_stale_constructor_pin_fails(tmp_path):
+    ctors = {_KEY: {"AUT": 1}, ("src/maxim/mod.py", "gone", "KwComp"): {"AUT": 1}}
+    _r, findings = _ctor("Comp(r, role=CallRole.AUT)\n", tmp_path=tmp_path, ctors=ctors)
+    assert findings == ["ROLE_CTOR_SITES src/maxim/mod.py::gone::KwComp: stale, CallRole.AUT x1 pinned but x0 found"]
+
+
+@pytest.mark.parametrize(
+    "expr", ["role", "self._role", "CallRole.AUT if r else None", "CallRole.BOGUS", "CALL_ROLE", "'aut'"]
+)
+def test_a_non_literal_constructor_role_fails_closed(tmp_path, expr):
+    _r, findings = _ctor(f"KwComp(role={expr})\n", tmp_path=tmp_path)
+    assert len(findings) == 1
+    assert f"f: KwComp(role={expr}) passes a non-literal role (x1, allowed x0) (watched because" in findings[0]
+    assert (
+        "add ('src/maxim/mod.py', 'f', 'KwComp'): (1, '<why the role is forwarded>') to ROLE_CTOR_PASSTHROUGH"
+        in (findings[0])
+    )
+
+
+def test_an_allowed_passthrough_passes_and_its_count_is_exact(tmp_path):
+    key = ("src/maxim/mod.py", "f", "KwComp")
+    _r, findings = _ctor("KwComp(role=role)\n", tmp_path=tmp_path, passthrough={key: (1, "forwarded")})
+    assert findings == []
+    _r, findings = _ctor("KwComp(role=role)\nKwComp(role=role)\n", tmp_path=tmp_path, passthrough={key: (1, "f")})
+    assert len(findings) == 2 and all("(x2, allowed x1)" in f for f in findings)
+    _r, findings = _ctor("pass\n", tmp_path=tmp_path, passthrough={key: (1, "forwarded")})
+    assert findings == ["ROLE_CTOR_PASSTHROUGH src/maxim/mod.py::f::KwComp: stale, x1 allowed but x0 found"]
+
+
+def test_a_passthrough_needs_a_reason(tmp_path):
+    key = ("src/maxim/mod.py", "f", "KwComp")
+    _r, findings = _ctor("KwComp(role=role)\n", tmp_path=tmp_path, passthrough={key: (1, "")})
+    assert findings == ["ROLE_CTOR_PASSTHROUGH src/maxim/mod.py::f::KwComp: needs a reason"]
+
+
+@pytest.mark.parametrize(
+    "body, why",
+    [
+        ("Comp(r, CallRole.AUT)\n", "Comp(): pass role= by keyword, not positionally"),
+        ("Comp(*kw)\n", "Comp(): a * / ** splat could carry role=; name it"),
+        ("KwComp(**kw)\n", "KwComp(): a * / ** splat could carry role=; name it"),
+    ],
+)
+def test_a_role_the_lint_cannot_see_is_a_shape_finding(tmp_path, body, why):
+    report, findings = _ctor(body, tmp_path=tmp_path)
+    (shape,) = _shape(report)
+    assert shape.startswith(f"role constructor: {why} (watched because src/maxim/comp.py::") and len(findings) == 1
+
+
+def test_a_role_constructor_without_a_role_is_not_a_finding(tmp_path):
+    report, findings = _ctor("Comp(r)\nKwComp(*kw)\nPlain(role=role)\n", tmp_path=tmp_path)
+    assert findings == [] and report.ctor_literals == report.ctor_dynamic == []
+
+
+def test_constructor_calls_resolve_through_aliases_and_attributes(tmp_path):
+    body = (
+        "from maxim.comp import Comp as Renamed\n"
+        "import maxim.comp as cm\n"
+        "Renamed(r, role=CallRole.AUT)\n"
+        "cm.Comp(r, role=CallRole.AUT)\n"
+    )
+    report, findings = _ctor(body, tmp_path=tmp_path, ctors={_KEY: {"AUT": 2}})
+    assert findings == [] and len(report.ctor_literals) == 2
+
+
+def test_role_keywords_pin_the_listed_parameter(tmp_path):
+    body = "factory.create_full_agent(fear_llm=r, fear_role=CallRole.AUT)\nfactory.create_full_agent(fear_role=role)\n"
+    report, findings = _ctor(body, tmp_path=tmp_path)
+    assert [h.detail for h in report.ctor_literals] == ["fear_role=CallRole.AUT"]
+    assert [h.detail for h in report.ctor_dynamic] == ["fear_role=role"]
+    assert len(findings) == 2
+
+
+def test_the_derivation_skips_call_identity(tmp_path):
+    report, _ = _ctor("pass\n", tmp_path=tmp_path)
+    assert "role_scope" not in report.role_ctors and "set_dispatch_role" not in report.role_ctors
+
+
+# ── the fold round: aliases, subclasses, fields, values, attribute writes (#1879 review) ──
+
+_MORE_FILE = "src/maxim/more.py"
+_MORE = """
+from dataclasses import dataclass
+from typing import ClassVar
+
+from maxim.comp import Comp as BaseComp
+from maxim.utils.call_identity import CallRole
+
+Alias = BaseComp
+
+
+class Sub(BaseComp):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+
+
+class Pool:
+    def submit(self, fn, role: CallRole):
+        return fn
+
+
+@dataclass
+class Cfg:
+    LIMIT: ClassVar[int] = 3
+    name: str = ""
+    role: CallRole | None = None
+"""
+_MORE_CI = _CI + "from maxim.more import Alias, Cfg, Pool, Sub\n"
+
+
+def _more(body: str, **kw) -> tuple[L.Report, list]:
+    src = _MORE_CI + "def f(r, role, kw):\n" + textwrap.indent(textwrap.dedent(body), "    ")
+    return _run(kw.pop("tmp_path"), src, files={_COMP_FILE: _COMP, _MORE_FILE: _MORE}, **kw)
+
+
+def test_the_fold_derivation_adds_aliases_subclasses_and_fields_but_not_functions(tmp_path):
+    report, findings = _more("pass\n", tmp_path=tmp_path)
+    assert findings == []
+    assert set(report.role_ctors) == {"Comp", "KwComp", "create_full_agent", "Alias", "Sub", "Cfg"}
+    assert report.role_ctors["Alias"] == "src/maxim/more.py::Alias aliases Comp"  # through the `as BaseComp` import
+    assert report.role_ctors["Sub"] == "src/maxim/more.py::Sub subclasses Comp"
+    assert report.role_ctors["Cfg"] == "src/maxim/more.py::Cfg has a CallRole field"
+
+
+@pytest.mark.parametrize("call", ["Alias(role=CallRole.AUT)", "mm.Alias(role=CallRole.AUT)"])
+def test_an_aliased_constructor_is_pinned_under_its_alias(tmp_path, call):
+    """Arch SF1: ``AgenticMaximAgent = MaximAgent`` let ``AgenticMaximAgent(role=CallRole.NARRATOR)`` pass unseen."""
+    _r, findings = _more(f"import maxim.more as mm\n{call}\n", tmp_path=tmp_path)
+    assert len(findings) == 1
+    assert (
+        "Alias(role=CallRole.AUT) (watched because src/maxim/more.py::Alias aliases Comp) is not pinned"
+        in (findings[0])
+    )
+
+
+def test_a_function_taking_a_callrole_does_not_watch_its_name(tmp_path):
+    """Arch SF2: ``Pool.submit(…, role: CallRole)`` must not make every ``executor.submit(fn)`` a finding."""
+    report, findings = _more("Pool().submit(r, CallRole.AUT)\nexecutor.submit(r, kw)\n", tmp_path=tmp_path)
+    assert "submit" not in report.role_ctors and findings == []
+
+
+def test_a_subclass_of_a_watched_class_is_watched(tmp_path):
+    report, findings = _more("Sub(role=CallRole.AUT)\nSub()\nSub(**kw)\n", tmp_path=tmp_path)
+    assert [h.detail for h in report.ctor_literals] == ["role=CallRole.AUT"]
+    assert len(findings) == 2
+    assert "Sub(role=CallRole.AUT) (watched because src/maxim/more.py::Sub subclasses Comp)" in findings[1]
+    assert findings[0].startswith("src/maxim/mod.py:7 f: role constructor: Sub(): a * / ** splat could carry role=")
+
+
+def test_a_callrole_field_is_watched_in_field_order(tmp_path):
+    """The ClassVar is not a field, so ``role`` is positional index 1: two positional args reach it."""
+    report, findings = _more('Cfg(name="n", role=CallRole.AUT)\nCfg("n", CallRole.AUT)\nCfg("n")\n', tmp_path=tmp_path)
+    assert [h.detail for h in report.ctor_literals] == ["role=CallRole.AUT"]
+    assert _shape(report)[0].startswith("role constructor: Cfg(): pass role= by keyword, not positionally")
+    assert len(findings) == 2
+
+
+@pytest.mark.parametrize(
+    "body", ["functools.partial(Comp, role=CallRole.AUT)\n", "reg = {'c': Comp}\n", "use(Comp)\n", "make = KwComp\n"]
+)
+def test_a_constructor_used_as_a_value_fails_closed(tmp_path, body):
+    report, findings = _more(body, tmp_path=tmp_path)
+    assert len(report.ctor_values) == 1 and len(findings) == 1
+    assert "is a role constructor used as a value (x1, allowed x0) (watched because src/maxim/comp.py::" in findings[0]
+    key = ("src/maxim/mod.py", "f", report.ctor_values[0].kind)
+    _r, findings = _more(body, tmp_path=tmp_path, values={key: (1, "called with role=CallRole.AUT in g")})
+    assert findings == []
+
+
+def test_reading_a_constructor_is_not_a_value_use(tmp_path):
+    """isinstance, a class attribute, a base (Sub's) and the module-level alias (more.py's) read the class only."""
+    report, findings = _more("isinstance(r, Comp)\nComp.__name__\nissubclass(r, (Comp, Sub))\n", tmp_path=tmp_path)
+    assert report.ctor_values == [] and findings == []
+
+
+@pytest.mark.parametrize(
+    "body, attr",
+    [
+        ("r.role = CallRole.AUT\n", "role"),
+        ("r._role = role\n", "_role"),
+        ("r.role: CallRole = role\n", "role"),
+        ("setattr(r, 'role', CallRole.AUT)\n", "role"),
+        ("setattr(r, '_role', role)\n", "_role"),
+        ("object.__setattr__(r, 'role', CallRole.AUT)\n", "role"),  # the frozen-dataclass idiom (delta NIT)
+        ("r.__setattr__('_role', role)\n", "_role"),  # the bound form
+        ("r.role = f'{x}'\n", "role"),  # an f-string is not a plain string constant
+    ],
+)
+def test_a_role_attribute_write_outside_its_init_fails_closed(tmp_path, body, attr):
+    report, findings = _more(body, tmp_path=tmp_path)
+    assert [h.kind for h in report.role_attr_writes] == [attr] and len(findings) == 1
+    assert "writes a role attribute outside a role constructor's own __init__ (x1, allowed x0)" in findings[0]
+    assert (
+        "The match is by attribute name: if the object is a role constructor's instance, pass the role" in (findings[0])
+    )
+    assert "if it is not, add ('src/maxim/mod.py', 'f', " in findings[0]
+    assert "'<what the object is>') to ROLE_ATTR_WRITES with that reason" in findings[0]
+    _r, findings = _more(body, tmp_path=tmp_path, attr_writes={("src/maxim/mod.py", "f", attr): (1, "why")})
+    assert findings == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "cfg.role = 'companion'\n",  # AgentConfig.role, a mesh identity's role: str, a chat role (delta SHOULD-FIX)
+        "cfg._role: str = 'leader'\n",
+        "setattr(cfg, 'role', 'user')\n",
+        "object.__setattr__(cfg, 'role', 'assistant')\n",
+        "setattr(cfg, name, value)\n",  # a computed name: an accepted blind spot
+    ],
+)
+def test_a_string_role_or_a_computed_name_is_not_a_role_attribute_write(tmp_path, body):
+    report, findings = _more(body, tmp_path=tmp_path)
+    assert report.role_attr_writes == [] and findings == []
+
+
+def test_role_attribute_writes_in_a_watched_init_only_are_exempt(tmp_path):
+    src = _MORE_CI + textwrap.dedent(
+        """
+        class W(Sub):
+            def __init__(self, **kw):
+                self.role = kw["role"]
+
+            def reset(self):
+                self.role = CallRole.AUT
+
+
+        class NotWatched:
+            def __init__(self, role):
+                self.role = role
+
+
+        def g(r, name, v):
+            setattr(r, name, v)
+        """
+    )
+    report, _ = _run(tmp_path, src, files={_COMP_FILE: _COMP, _MORE_FILE: _MORE})
+    assert [h.qualname for h in report.role_attr_writes] == ["W.reset", "NotWatched.__init__"]
+
+
+def test_an_allowlist_count_below_one_is_refused(tmp_path):
+    key = ("src/maxim/mod.py", "f", "KwComp")
+    for table, kw in [("ROLE_CTOR_PASSTHROUGH", "passthrough"), ("ROLE_CTOR_VALUES", "values")]:
+        _r, findings = _ctor("pass\n", tmp_path=tmp_path, **{kw: {key: (0, "r")}})
+        assert findings == [
+            f"{table} src/maxim/mod.py::f::KwComp: count must be at least 1 (got 0); delete the entry instead"
+        ]
+
+
+def test_the_real_alias_is_pinned_like_its_class(tmp_path):
+    """Arch SF1's live instance: the real tree's AgenticMaximAgent, called with a literal role, is a finding."""
+    real = (REPO / "src/maxim/agents/maxim_agent.py").read_text()
+    assert "\nAgenticMaximAgent = MaximAgent\n" in real
+    src = "from maxim.agents import AgenticMaximAgent\nfrom maxim.utils.call_identity import CallRole\n"
+    src += "def f():\n    AgenticMaximAgent(role=CallRole.NARRATOR)\n"
+    stub = "from maxim.utils.call_identity import CallRole\nclass MaximAgent:\n    def __init__(self, *, role: CallRole):\n        pass\nAgenticMaximAgent = MaximAgent\n"
+    _r, findings = _run(tmp_path, src, files={"src/maxim/agents/maxim_agent.py": stub})
+    assert len(findings) == 1 and "AgenticMaximAgent(role=CallRole.NARRATOR) (watched because" in findings[0]
 
 
 # ───────────────────────────── the allowlist ─────────────────────────────
@@ -651,20 +1040,30 @@ def test_qualnames(tmp_path, src, qualname):
 def test_main_prints_the_count_and_exits_1_on_a_finding(tmp_path, capsys, monkeypatch):
     root = _tree(tmp_path, {"src/maxim/mod.py": _method("helper(p)")})
     monkeypatch.setattr(L, "ALLOWLIST", dict(_HTTP_ALLOW))
-    monkeypatch.setattr(L, "ROLE_SITES", {("src/maxim/mod.py", "C.m"): "AUT"})
+    monkeypatch.setattr(L, "ROLE_SITES", {("src/maxim/mod.py", "C.m"): ("AUT", 1)})
+    monkeypatch.setattr(L, "ROLE_CTOR_SITES", {})
+    monkeypatch.setattr(L, "ROLE_CTOR_PASSTHROUGH", {})
+    monkeypatch.setattr(L, "ROLE_CTOR_VALUES", {})
+    monkeypatch.setattr(L, "ROLE_ATTR_WRITES", {})
     assert L.main(root=root) == 1
     out = capsys.readouterr()
     assert (
         "lint_request_identity: 4 files, 1 identity writes (1 allowlisted sites), 1 role_scope sites "
-        "(1 literal, 1 pinned), 1 findings" in (out.out)
+        "(1 literal, 1 pinned), 0 role constructor calls (0 literal, 0 pinned; 0 forwarded, 0 allowed), "
+        "0 constructor values (0 allowed), 0 role attribute writes (0 allowed), 1 findings" in (out.out)
     )
     assert "role_scope src/maxim/mod.py:" in out.out and "FAIL src/maxim/mod.py:" in out.err
 
 
 def test_tests_are_not_scanned(tmp_path, monkeypatch):
-    root = _tree(tmp_path, {"tests/unit/test_x.py": "from maxim.utils import http\nhttp.set_context(c)\n"})
+    test_src = "from maxim.utils import http\nfrom maxim.comp import Comp\nhttp.set_context(c)\nComp(role=r)\n"
+    root = _tree(tmp_path, {"tests/unit/test_x.py": test_src, _COMP_FILE: _COMP})
     monkeypatch.setattr(L, "ALLOWLIST", dict(_HTTP_ALLOW))
     monkeypatch.setattr(L, "ROLE_SITES", {})
+    monkeypatch.setattr(L, "ROLE_CTOR_SITES", {})
+    monkeypatch.setattr(L, "ROLE_CTOR_PASSTHROUGH", {})
+    monkeypatch.setattr(L, "ROLE_CTOR_VALUES", {})
+    monkeypatch.setattr(L, "ROLE_ATTR_WRITES", {})
     assert L.main(root=root) == 0
 
 
@@ -682,8 +1081,20 @@ def real_report() -> L.Report:
     return L.scan(REPO)
 
 
+def _real_judge(report: L.Report, allow=None, roles=None, ctors=None, passthrough=None) -> list[str]:
+    return L.judge(
+        report,
+        L.ALLOWLIST if allow is None else allow,
+        L.ROLE_SITES if roles is None else roles,
+        ctor_sites=L.ROLE_CTOR_SITES if ctors is None else ctors,
+        ctor_passthrough=L.ROLE_CTOR_PASSTHROUGH if passthrough is None else passthrough,
+        ctor_values=L.ROLE_CTOR_VALUES,
+        role_attr_writes=L.ROLE_ATTR_WRITES,
+    )
+
+
 def test_the_real_tree_is_clean(real_report):
-    assert L.judge(real_report, L.ALLOWLIST, L.ROLE_SITES) == []
+    assert _real_judge(real_report) == []
     assert real_report.role_sites  # the scan saw the components' scopes
 
 
@@ -691,7 +1102,7 @@ def test_a_new_write_in_the_real_tree_fails(real_report):
     """Deletion probe on the real allowlist: drop the router's claim entry, and the real tree fails on it."""
     allow = dict(L.ALLOWLIST)
     del allow[("src/maxim/models/language/router.py", "LLMRouter._complete_text")]
-    findings = L.judge(real_report, allow, L.ROLE_SITES)
+    findings = _real_judge(real_report, allow=allow)
     assert {f.split(": identity write ")[1].split(" ")[0] for f in findings} == {
         "`claim_call_role`",
         "`set_dispatch_role`",
@@ -710,10 +1121,84 @@ def test_a_dropped_role_pin_in_the_real_tree_fails(real_report):
     """Deletion probe on the real ROLE_SITES: drop the scene manifest's pin, and the real tree fails on it."""
     roles = dict(L.ROLE_SITES)
     del roles[("src/maxim/simulation/narrator.py", "generate_scene_manifest")]
-    assert L.judge(real_report, L.ALLOWLIST, roles) == [
+    assert _real_judge(real_report, roles=roles) == [
         f"src/maxim/simulation/narrator.py:{_line(real_report, 'generate_scene_manifest')} generate_scene_manifest: "
-        "role_scope(CallRole.NARRATOR) is not pinned in ROLE_SITES"
+        "role_scope(CallRole.NARRATOR) is not pinned in ROLE_SITES. Review the role, then add "
+        "('src/maxim/simulation/narrator.py', 'generate_scene_manifest'): ('NARRATOR', 1) to ROLE_SITES in "
+        "scripts/lint_request_identity.py."
     ]
+
+
+def test_a_raised_role_site_count_in_the_real_tree_is_stale(real_report):
+    """Deletion probe on the count: pin two scopes where the tree has one, and the real tree fails on it."""
+    roles = dict(L.ROLE_SITES)
+    roles[("src/maxim/simulation/narrator.py", "generate_scene_manifest")] = ("NARRATOR", 2)
+    assert _real_judge(real_report, roles=roles) == [
+        "ROLE_SITES src/maxim/simulation/narrator.py::generate_scene_manifest: stale, CallRole.NARRATOR x2 pinned "
+        "but x1 found"
+    ]
+
+
+def test_the_real_role_constructors_are_the_issues_list(real_report):
+    """#1879's list (and create_full_agent's fear_role) is exactly what the derivation watches: a class losing its
+    CallRole annotation, or a new role-taking def, moves this set."""
+    assert set(real_report.role_ctors) == {
+        "AgenticMaximAgent",  # maxim_agent.py's module-level alias of MaximAgent (#1879 fold)
+        "LLMWorker",
+        "ExecAgent",
+        "MaximAgent",
+        "Narrator",
+        "DMRuntime",
+        "SpawnSubSimulationTool",
+        "FearAgent",
+        "EntityDesigner",
+        "ToolPainBridge",
+        "create_full_agent",
+    }
+
+
+def test_the_constructor_tables_name_real_members_files_and_reasons():
+    members, _fields, _methods = L.derive_tables(REPO)
+    for (file, _qualname, _callee), pin in L.ROLE_CTOR_SITES.items():
+        assert (REPO / file).is_file(), file
+        assert pin and set(pin) <= members and all(n >= 1 for n in pin.values()), pin
+    for (file, _qualname, _callee), (count, reason) in L.ROLE_CTOR_PASSTHROUGH.items():
+        assert (REPO / file).is_file(), file
+        assert count >= 1 and reason
+
+
+def test_a_dropped_constructor_pin_in_the_real_tree_fails(real_report):
+    """Deletion probe on the real ROLE_CTOR_SITES: drop the AUT's MaximAgent pin, and the real tree fails on it."""
+    key = ("src/maxim/simulation/orchestrator.py", "_aut_maxim_agent", "MaximAgent")
+    ctors = dict(L.ROLE_CTOR_SITES)
+    del ctors[key]
+    findings = _real_judge(real_report, ctors=ctors)
+    assert len(findings) == 1
+    assert (
+        "_aut_maxim_agent: MaximAgent(role=CallRole.AUT) (watched because src/maxim/agents/maxim_agent.py::"
+        in (findings[0])
+    )
+    assert "is not pinned in ROLE_CTOR_SITES. Review the role" in findings[0]
+    assert f"add {key!r}: {{'AUT': 1}} to ROLE_CTOR_SITES" in findings[0]
+
+
+def test_a_flipped_constructor_member_in_the_real_tree_fails(real_report):
+    """A wrong member at a constructor (#1879 item 2): the orchestrator's MaximAgent pinned AUT, the tree passes
+    NARRATOR, so the real tree fails."""
+    ctors = dict(L.ROLE_CTOR_SITES)
+    ctors[("src/maxim/simulation/orchestrator.py", "start_simulation_mode", "MaximAgent")] = {"AUT": 1}
+    findings = _real_judge(real_report, ctors=ctors)
+    assert len(findings) == 2
+    assert "MaximAgent(role=CallRole.NARRATOR) (watched because" in findings[0]
+    assert findings[0].endswith("but ROLE_CTOR_SITES pins CallRole.AUT")
+    assert "stale, CallRole.AUT x1 pinned but x0 found" in findings[1]
+
+
+def test_a_dropped_passthrough_in_the_real_tree_fails(real_report):
+    passthrough = dict(L.ROLE_CTOR_PASSTHROUGH)
+    del passthrough[("src/maxim/agents/maxim_agent.py", "MaximAgent.__init__", "ExecAgent")]
+    findings = _real_judge(real_report, passthrough=passthrough)
+    assert len(findings) == 1 and "MaximAgent.__init__: ExecAgent(role=role) passes a non-literal role" in findings[0]
 
 
 def _line(report: L.Report, qualname: str) -> int:

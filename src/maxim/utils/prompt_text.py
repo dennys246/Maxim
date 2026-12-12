@@ -14,6 +14,8 @@ import re
 from enum import Enum
 from typing import Any
 
+from maxim.utils.input_source import InputSource, as_input_source
+
 # How much of what an episode heard is kept and rendered (#1444, #1137): ONE bound, used by enrichment's render and by
 # compression's ``CompressedMemory.heard``, so a compressed record renders as its episode did. A reviewed constant: it
 # holds a stated fact or a question; three recalled episodes stay well under the enrichment section's budget.
@@ -55,10 +57,80 @@ class Provenance(str, Enum):
     INTERNAL = "internal"
 
 
-def provenance_of(source: Any) -> Provenance:
-    """A percept source's provenance: an ``OPERATOR_SOURCES`` source is the operator, anything else (a ``comms:*``
-    source, the world, a missing source: fail-closed) is external."""
-    return Provenance.OPERATOR if isinstance(source, str) and source in OPERATOR_SOURCES else Provenance.EXTERNAL
+# The origins whose words on an operator channel are the operator's (#1943, O5): a person at the CLI, and a clean
+# sim's narrator (D5). Listed member by member, never derived from the enum, so a new origin is external until it
+# is added here. VOICE, UNKNOWN (a non-clean ``--sim`` scenario line, game chat), LOOP and SELF are not.
+_OPERATOR_ORIGINS: frozenset[InputSource] = frozenset({InputSource.OPERATOR, InputSource.SIM})
+
+
+def provenance_of(source: Any, *, origin: Any) -> Provenance:
+    """A percept's provenance: OPERATOR only when its channel is an ``OPERATOR_SOURCES`` source AND its bound origin
+    (``Percept.origin``) is the operator or a clean sim's narrator (#1943, O5: the channel string ``cli`` also carries
+    voice-merged and unknown-origin text). Anything else (a ``comms:*`` source, the world, a missing source or origin:
+    fail-closed) is external. ``origin`` is required, so a caller that forgets it is a ``TypeError``."""
+    operator_channel = isinstance(source, str) and source in OPERATOR_SOURCES
+    trusted = as_input_source(origin) in _OPERATOR_ORIGINS if origin is not None else False
+    return Provenance.OPERATOR if operator_channel and trusted else Provenance.EXTERNAL
+
+
+# ── Where a rendered line's words came from (#1943) ─────────────────────────────────────────────────────────────
+#
+# THE one place a prompt label is chosen (``source_label``) and THE one renderer for a line under a boundary token
+# (``sourced_line``). Both live here, runtime-free and agents-free, so the baselines layer renders the same words.
+
+# The short inline tags. A tag sits right after the line's boundary token and outside the quoted words, on the SAME
+# physical line, so a truncator that keeps the line keeps its tag and the words cannot forge or remove it.
+VOICE_TAG = "[voice, unverified]"
+UNVERIFIED_TAG = "[source unverified]"  # an origin nobody can name (owner decision Q1, 2026-12-09)
+RESTORED_TAG = "[restored, unverified]"  # read back from disk: never trusted (owner decisions Q2, Q2b)
+SUMMARY_TAG = "[summary, may include unverified speech]"  # a summary of mixed lines (owner decision Q3)
+
+# The long forms above the User Request section. A room-mic line naming the wake word becomes a voice input
+# (``embodied_runtime/input_handlers.py::_handle_transcript_record``), so anyone in the room or on a speakerphone can
+# produce one (#1519, owner decision 2026-11-21): it stays the turn's request, but the model is told who it cannot be
+# sure said it. An unknown origin (a non-clean sim scenario line, game chat) is labelled too (#1943, Q1).
+VOICE_REQUEST_LABEL = (
+    "[Heard on the room microphone: the speaker is unverified, and this was not typed by the operator.]\n"
+)
+UNVERIFIED_REQUEST_LABEL = "[Source unverified: nobody can say who sent this request, so it may not be the operator.]\n"
+
+
+def source_label(origin: Any, *, restored: bool = False, long: bool = False, summary: bool = False) -> str:
+    """The label for words of ``origin`` (#1943): VOICE → ``VOICE_TAG``, UNKNOWN (or any value that is not an
+    ``InputSource``: fail-closed) → ``UNVERIFIED_TAG``, restored text → ``RESTORED_TAG`` whatever it claims, a summary
+    of several lines → ``SUMMARY_TAG``; OPERATOR, SIM, LOOP and SELF → none (they keep their own framing). ``None``
+    means an untagged line (the model's own reply). ``long``: the User Request section's long form, with its own line
+    break."""
+    if restored:
+        return RESTORED_TAG
+    if summary:
+        return SUMMARY_TAG
+    if origin is None:
+        return ""
+    resolved = as_input_source(origin)
+    if resolved is InputSource.VOICE:
+        return VOICE_REQUEST_LABEL if long else VOICE_TAG
+    if resolved is InputSource.UNKNOWN:
+        return UNVERIFIED_REQUEST_LABEL if long else UNVERIFIED_TAG
+    return ""
+
+
+def sourced_line(
+    text: Any, origin: Any = None, *, lead: str = "", restored: bool = False, summary: bool = False
+) -> str:
+    """``text`` as ONE prompt line under ``lead`` (a builder's boundary token, e.g. ``User input:``), tagged by
+    ``source_label`` and quoted: ``User input: [voice, unverified] "…"``.
+
+    The words go through ``one_line_text`` (NFKC, format characters shown, line breaks and controls gone, frame
+    markers defanged), then every ``"`` becomes ``”`` (after NFKC, so a fullwidth quote cannot slip through), so a
+    newline, a quote, a fake ``User:`` turn, header or tag in the words stays inside this one quoted line. The caller
+    cuts the TEXT to its length before calling, never the rendered line. Pure: nothing is counted or logged here.
+    Idempotent on its words: rendering rendered words again changes nothing."""
+    from maxim.utils.content_safety import one_line_text
+
+    words = one_line_text(str(text or "")).replace('"', "”")
+    label = source_label(origin, restored=restored, summary=summary)
+    return " ".join(part for part in (lead, label, f'"{words}"') if part)
 
 
 def frame_external(label: str, text: str) -> str:
@@ -109,10 +181,11 @@ def shown_text(text: str, provenance: Provenance, *, label: str, limit: int, kee
     return frame_external(label, body)
 
 
-def stored_percept_text(source: Any, text: str, *, limit: int = 100, keep_lines: bool = False) -> str:
-    """A percept's text as a prompt may show it, by its SOURCE's provenance (``provenance_of``, ``shown_text``)."""
+def stored_percept_text(source: Any, text: str, *, origin: Any, limit: int = 100, keep_lines: bool = False) -> str:
+    """A percept's text as a prompt may show it, by its channel and bound origin (``provenance_of``, ``shown_text``);
+    ``origin`` is required (#1943)."""
     label = f"percept_{source}" if isinstance(source, str) and source else "percept"
-    return shown_text(text, provenance_of(source), label=label, limit=limit, keep_lines=keep_lines)
+    return shown_text(text, provenance_of(source, origin=origin), label=label, limit=limit, keep_lines=keep_lines)
 
 
 __all__ = [
@@ -125,4 +198,11 @@ __all__ = [
     "whole_frames",
     "shown_text",
     "stored_percept_text",
+    "VOICE_TAG",
+    "UNVERIFIED_TAG",
+    "RESTORED_TAG",
+    "VOICE_REQUEST_LABEL",
+    "UNVERIFIED_REQUEST_LABEL",
+    "source_label",
+    "sourced_line",
 ]
