@@ -358,3 +358,36 @@ def use(name: str, *, unpinned: bool = False) -> ResolvedDevice:
     write_robots_config(edit)
     logger.info("robots.yaml: %r is now the primary robot (verified over REST via %s)", name, found.via)
     return found
+
+
+def save_launch_defaults(
+    name: str,
+    *,
+    mode: str | None = None,
+    llm: str | None = None,
+    interactive: bool | None = None,
+    expected: DeviceEntry | None = None,
+) -> DeviceEntry:
+    """Save ``maxim embody``'s launch defaults on entry ``name`` (``--save-defaults``, #1806 PR 2b-ii, §3a, D8).
+
+    Writes only the values given into the entry's ``launch:`` (``mode``, ``llm``, ``interactive``), leaving the
+    others as they are; the operational mode is never stored (D8). The written file must load, so a ``mode`` that is
+    not an embodied run mode is refused by the loader's own rule and nothing is written. The entry must still be
+    ``expected`` (``maxim embody`` passes the entry its plan checked), else the one read here. Returns the updated
+    entry, which ``maxim embody`` launches with.
+    """
+    from maxim.devices._read import get
+
+    values = {k: v for k, v in (("mode", mode), ("llm", llm), ("interactive", interactive)) if v is not None}
+    if not values:
+        raise ValueError("save_launch_defaults needs at least one of mode=, llm=, interactive=")
+    before = expected if expected is not None else get(name)
+
+    def edit(data: dict[str, Any]) -> None:
+        raw = _require_unchanged(data, name, before, "saving its launch defaults")
+        launch = raw.get("launch")
+        raw["launch"] = {**(launch if isinstance(launch, dict) else {}), **values}
+
+    write_robots_config(edit)
+    logger.info("robots.yaml entry %r: launch defaults saved (%s)", name, ", ".join(sorted(values)))
+    return get(name)

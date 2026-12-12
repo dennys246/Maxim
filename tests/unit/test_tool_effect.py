@@ -351,7 +351,10 @@ _PINNED_HELPERS = ("require_optional_dependency", "optional_dependency_available
 # The call sites that pass a variable, each reading a module-level table of literals (atonia notes §2.1: the reach
 # test does not descend into these helpers, so a model-chosen name must never reach one).
 _TABLE_SITES = {
-    ("maxim/cli_utils.py", "_missing_backend_dependency"): ("maxim/cli_utils.py", "_CLOUD_BACKEND_DEPENDENCY"),
+    ("maxim/models/language/config.py", "missing_backend_dependency"): (
+        "maxim/models/language/config.py",
+        "_CLOUD_BACKEND_DEPENDENCY",
+    ),
     ("maxim/runtime/leader_proxy.py", "_try_import"): ("maxim/runtime/leader_proxy.py", "_EXTRA_IMPORT_MAP"),
     ("maxim/models/language/router.py", "_maybe_dispatch_backend_class"): (
         "maxim/runtime/lane_backends.py",

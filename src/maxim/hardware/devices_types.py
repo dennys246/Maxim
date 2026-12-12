@@ -220,6 +220,91 @@ class RepinContext:
         )
 
 
+@dataclass(frozen=True)
+class LaunchPlan:
+    """What ``maxim embody`` checked and will launch: ``maxim.devices.plan_launch``'s answer (#1806 PR 2b-ii, §3a).
+
+    ``device`` is the resolved entry (``ResolvedDevice``: the verified IPv4 and pin, or what could not be probed).
+    ``mode`` is the embodied run mode and ``mode_source`` where it came from (``"typed"``, ``"launch:"`` or
+    ``"default"``); ``operational_mode`` the capability the run gets and ``operational_source`` (``"typed"``, the
+    operator's grant, or ``"run mode"``, what the run mode implies). ``head_moves``: whether the run starts with the
+    wake-up motion and the agent loop. ``llm`` is the typed or ``launch:`` profile (``None``: neither) with
+    ``llm_source``, where the plan's model came from; ``llm_profile`` is the profile the run will load (``llm``, else
+    the session's pin, ``MAXIM_LLM_PROFILE`` or ``maxim config``; ``None``: not pinned, the run chooses at start) and
+    ``llm_cloud`` whether it is a cloud model (``None``: no profile, or not a registered one).
+    ``media_backend`` is the entry's configured backend; ``media_required`` is ``True`` unless ``--no-media`` was
+    given (owner D30): the run carries ``--require-media``, enforced wherever it perceives (§3a, D28). ``interactive`` is the typed or
+    ``launch:`` value (``None``: the run's default). ``unpinned`` is the operator's typed grant. ``preflight`` is how
+    far the daemon was checked before launch (``"verified"``, ``"reachable"``, ``"checked at connect (tunnel)"`` or
+    ``"not probed"``), and ``warnings`` the advisories the plan block prints; neither is enforcement, which is the
+    connect's (§3a "Preflight").
+
+    The launch carries ``device``'s pin and address forward as typed values (owner D29): nothing is re-resolved.
+
+    Forward-compat (CC3): path (a), defaults on every field plus a read-only ``extra`` escape hatch excluded from
+    equality and hashing. Runtime-only, never persisted.
+    """
+
+    device: ResolvedDevice = field(default_factory=ResolvedDevice)
+    mode: str = "exploration"
+    mode_source: str = "default"
+    operational_mode: str = "active"
+    operational_source: str = "run mode"
+    head_moves: bool = True
+    llm: str | None = None
+    llm_source: str = "not pinned"
+    llm_profile: str | None = None
+    llm_cloud: bool | None = None
+    media_backend: str = "default"
+    media_required: bool = False
+    interactive: bool | None = None
+    unpinned: bool = False
+    preflight: str = "not probed"
+    warnings: tuple[str, ...] = ()
+    extra: Mapping[str, Any] = field(default_factory=dict, hash=False, compare=False)
+
+    def __post_init__(self) -> None:
+        _check_extra(self, self.extra)
+        object.__setattr__(self, "extra", _ReadOnlyDict(copy.deepcopy(dict(self.extra))))
+        object.__setattr__(self, "warnings", tuple(self.warnings))
+
+    @property
+    def name(self) -> str:
+        return self.device.entry.name
+
+    def _llm_line(self) -> str:
+        if self.llm_profile is None:  # no reader of the run's unpinned choice without side effects yet (#1961)
+            return "not pinned: chosen when the run starts (a saved --llm, a leader, a cloud API key or this host)"
+        cloud = {True: ", cloud model", False: ", local model", None: ", not a registered profile"}[self.llm_cloud]
+        return f"{self.llm_profile}{cloud} ({self.llm_source})"
+
+    def lines(self) -> tuple[str, ...]:
+        """The plan block ``maxim embody`` prints (§3a step 3)."""
+        entry, dev = self.device.entry, self.device
+        pin = str(entry.pin) if entry.pin.is_pinned else "UNPINNED (no identity check)"
+        llm = self._llm_line()
+        from maxim.modes.definitions import PERCEPTION_RUN_MODES
+
+        required = (
+            ", camera required live at connect"
+            if self.mode in PERCEPTION_RUN_MODES
+            else ", camera required once the run switches to live or exploration"
+        )
+        media = f"{self.media_backend}" + (required if self.media_required else ", camera not required (--no-media)")
+        head = "yes (wake-up motion and the agent loop)" if self.head_moves else "no (until a wake word)"
+        return (
+            f"device       {entry.name} (selected by maxim embody)",
+            f"address      {dev.address or 'not resolved'} ({self.preflight})",
+            f"identity     {pin}",
+            f"body         {entry.config.get('body') or 'none declared'}",
+            f"run mode     {self.mode} ({self.mode_source})",
+            f"operational  {self.operational_mode} ({self.operational_source})",
+            f"head moves   {head}",
+            f"llm          {llm}",
+            f"media        {media}",
+        )
+
+
 # ─── device-reported text (§6, adversarial A12) ───
 
 

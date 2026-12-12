@@ -1,5 +1,5 @@
-"""``maxim device list | show | check | add | rename | forget | repin`` and ``maxim connect``: a thin shell over
-``maxim.devices``.
+"""``maxim device list | show | check | add | rename | forget | repin``, ``maxim connect`` and ``maxim embody``'s
+planning: a thin shell over ``maxim.devices``.
 
 #1806 PR 1d-ii (the read verbs), PR 2-i and PR 2-ii (the write verbs). Plain text, no Rich markup, so a device-reported string
 (already sanitised at ingest, §6) is printed as is and nothing in it can render as markup or a link. ``--json``
@@ -10,6 +10,7 @@ repin, or a bad command.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from collections.abc import Sequence
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from maxim.exceptions import DeviceConnectRefused, RobotsConfigError
 
 if TYPE_CHECKING:
-    from maxim.hardware.devices_types import RepinContext
+    from maxim.hardware.devices_types import LaunchPlan, RepinContext
 
 DEVICE_USAGE = """usage: maxim device list [--json]
        maxim device show <name> [--json]
@@ -50,6 +51,30 @@ CONNECT_USAGE = """usage: maxim connect <name> [--unpinned]
   Verify the robots.yaml entry <name> over REST (the daemon must report the entry's hardware_id, with simulation
   off, at a clean address with no proxy in the way) and make it the primary robot. Opens no robot session and moves
   nothing. An entry with no hardware_id needs --unpinned. Not `maxim peer connect`, which joins a leader."""
+
+EMBODY_USAGE = """usage: maxim embody <name> [--mode MODE] [--operational-mode {passive,active,singularity}] [--llm PROFILE]
+                    [--interactive {true,false}] [--unpinned] [--no-media] [--dry-run] [--save-defaults]
+
+  Check the robots.yaml entry <name> and launch the robot runtime on it  [experimental]. It resolves and verifies the
+  robot over REST (its hardware_id, simulation off, a clean address), refuses a daemon that is unreachable, on
+  another SDK version or not running, and an LLM the run could not load, prints the plan (address, identity, run mode, operational mode,
+  whether the head moves, the LLM, media) and launches it: the verified address and pin are used as checked, and the
+  run is refused if the entry is edited in between.
+
+  --mode            an embodied run mode: exploration (default), live, sleep, train, reflection; else the entry's
+                    launch.mode
+  --operational-mode  the capability you grant (default: what the run mode implies); never saved
+  --llm, --interactive  else the entry's launch: values, else MAXIM_LLM_PROFILE or maxim config llm.profile
+                    (else the run chooses the LLM at start), and the run's default interactivity
+  --unpinned        allow an entry with no hardware_id (no identity check)
+  --no-media        run without the camera; otherwise exploration and live require a live camera at connect,
+                    and a run started in another mode requires it once it switches to one of them
+  --dry-run         print the plan and stop; nothing connects and nothing moves
+  --save-defaults   save the typed --mode/--llm/--interactive as the entry's launch: defaults (then launch, or stop
+                    with --dry-run)
+
+  The only `maxim device` command that can move the robot. Exits 2 when the entry, the check or the connect is
+  refused; a failed connect never falls back to headless."""
 
 # verb -> (min names, max names, the options it takes)
 _VERBS: dict[str, tuple[int, int, frozenset[str]]] = {
@@ -301,3 +326,90 @@ def _check(name: str | None, as_json: bool) -> int:
     else:
         print_report(report.sections)
     return 1 if worst_status(report.sections) == "fail" else 0
+
+
+def _embody_parser() -> Any:
+    import argparse
+
+    from maxim.modes.definitions import EMBODIED_RUN_MODES, OPERATIONAL_MODES
+
+    parser = argparse.ArgumentParser(
+        prog="maxim embody", usage="maxim embody <name> [options] (see --help)", add_help=False
+    )
+    parser.add_argument("name")
+    parser.add_argument("--mode", choices=sorted(EMBODIED_RUN_MODES))
+    parser.add_argument("--operational-mode", choices=sorted(OPERATIONAL_MODES))
+    parser.add_argument("--llm")
+    parser.add_argument("--interactive", choices=("true", "false"))
+    for flag in ("--unpinned", "--no-media", "--dry-run", "--save-defaults"):
+        parser.add_argument(flag, action="store_true")
+    return parser
+
+
+def _pinned_llm() -> tuple[str, str] | None:
+    """The session's LLM pin and its label, for the plan block: ``MAXIM_LLM_PROFILE``, else ``maxim config``'s
+    ``llm.profile`` (``resolve_setting``, the reader the run's router build projects from). A pin is the model the run
+    serves: it outranks the persisted model and a leader, and the GPU-less fallbacks keep it
+    (``lane_backends.apply_llm_profile_pin``). The C7a cloud auto-detect, which runs earlier in ``main``, exports its
+    own pick, named as such. ``None``: nothing pins one."""
+    from maxim.runtime.config_loader import resolve_setting
+
+    value, source = resolve_setting("llm.profile")
+    profile = str(value or "").strip()
+    if source not in ("env", "config") or not profile:
+        return None
+    if source == "config":
+        return profile, "maxim config llm.profile"
+    from maxim.cli_utils import auto_detected_llm_profile
+
+    exported = auto_detected_llm_profile()
+    return profile, (exported[1] if exported is not None and exported[0] == profile else "MAXIM_LLM_PROFILE")
+
+
+def plan_embody(argv: Sequence[str]) -> LaunchPlan | int:
+    """``maxim embody``'s plan (#1806 PR 2b-ii, §3a): the checked :class:`LaunchPlan` to launch, or an exit code.
+
+    0 for ``--help`` or a ``--dry-run``; 2 for a usage error or a refused entry, check, mode or save (D13′). The
+    launch itself is ``cli.py::_parsed_launch``'s: the plan becomes the run's typed settings there.
+    """
+    from maxim import devices
+    from maxim.exceptions import ConfigurationError
+
+    if any(a in ("-h", "--help") for a in argv):
+        print(EMBODY_USAGE)
+        return 0
+    try:
+        opts = _embody_parser().parse_args(list(argv))
+    except SystemExit:  # argparse printed its error (no -h: --help is answered above); a usage error is exit 2
+        return 2
+    interactive = None if opts.interactive is None else opts.interactive == "true"
+    if opts.save_defaults and opts.mode is None and opts.llm is None and interactive is None:
+        print("maxim embody: --save-defaults saves --mode, --llm or --interactive; give one", file=sys.stderr)
+        return 2
+    try:
+        plan = devices.plan_launch(
+            opts.name,
+            mode=opts.mode,
+            operational_mode=opts.operational_mode,
+            llm=opts.llm,
+            interactive=interactive,
+            unpinned=opts.unpinned,
+            no_media=opts.no_media,
+            pinned_llm=_pinned_llm(),
+        )
+        for line in plan.lines():
+            print(line)
+        for warning in plan.warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+        if opts.save_defaults:  # the launch then selects the entry as saved, which the plan carries (D29)
+            saved = devices.save_launch_defaults(
+                opts.name, mode=opts.mode, llm=opts.llm, interactive=interactive, expected=plan.device.entry
+            )
+            plan = dataclasses.replace(plan, device=dataclasses.replace(plan.device, entry=saved))
+            print(f"Saved the launch defaults on {opts.name!r}.")
+    except (ConfigurationError, DeviceConnectRefused) as e:
+        return _refused("maxim embody", e)
+    if opts.dry_run:
+        print("Dry run: nothing connected, nothing moved.")
+        return 0
+    return plan

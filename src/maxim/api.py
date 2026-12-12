@@ -439,30 +439,13 @@ def _validate_model(model: str) -> None:
             f"Run: maxim --list-models  (or maxim.list_models() from Python)"
         )
 
-    # Cloud models: check SDK + API key
-    if profile.get("cloud"):
-        backend = profile.get("backend", "")
-        api_key_env = profile.get("api_key_env", "")
+    # Cloud models: API key + SDK, the one check (models/language/config.py::cloud_profile_refusal), shared with the
+    # CLI's --llm and maxim embody's plan; it also knows the openai-compatible backends (#1806 PR 2b-ii delta review).
+    from maxim.models.language.config import cloud_profile_refusal
 
-        if backend == "anthropic":
-            try:
-                import anthropic  # noqa: F401
-            except ImportError:
-                raise ConfigurationError(
-                    f"Model '{model}' requires the Anthropic SDK.\n  Fix: pip install 'pymaxim[llm-anthropic]'"
-                )
-        elif backend == "openai":
-            try:
-                import openai  # noqa: F401
-            except ImportError:
-                raise ConfigurationError(
-                    f"Model '{model}' requires the OpenAI SDK.\n  Fix: pip install 'pymaxim[llm-openai]'"
-                )
-
-        if api_key_env and not os.environ.get(api_key_env):
-            raise ConfigurationError(
-                f"Model '{model}' requires {api_key_env} to be set.\n  Fix: export {api_key_env}=<your-key>"
-            )
+    refusal = cloud_profile_refusal(profile)
+    if refusal is not None:
+        raise ConfigurationError(f"Model '{model}' {refusal}")
 
 
 @dataclass
