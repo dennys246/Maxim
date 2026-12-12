@@ -436,10 +436,12 @@ class ConsolidationMixin:
         try:
             from maxim.simulation.sim_logger import sim_learn
 
-            preview = ""
-            content = getattr(record, "content", None) or getattr(record, "summary", None) or ""
-            if isinstance(content, str) and content:
-                preview = content[:60].replace("\n", " ")
+            # What the record is, from fields both record kinds answer (#991, #995). It read ``content``/``summary``,
+            # which neither EpisodicMemory nor CompressedMemory carries, so the preview was always empty (#845's
+            # pattern: a reader of fields no real record has).
+            tool = getattr(record, "tool_name", "") or ""
+            goal = getattr(record, "goal", None) or ""
+            preview = (f"{tool} for {goal}" if tool and goal else tool or goal)[:60].replace("\n", " ")
             sim_learn(
                 f"memory promoted → LONG_TERM ({memory_id[:8]})",
                 detail=preview,

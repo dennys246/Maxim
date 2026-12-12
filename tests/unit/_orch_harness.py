@@ -444,13 +444,25 @@ def assert_this_checkout() -> None:
 
 # ── the fake LLM ──────────────────────────────────────────────────────────
 
-# A voice request carries ``prompt_builder.VOICE_REQUEST_LABEL`` (one bracketed line) before its quoted text (#1519).
+# A voice or unverified request carries its long label (``utils/prompt_text.py``: one bracketed line) before its
+# quoted text (#1519, #1943); a follow-up's request is its own ``=== Original Request ===`` section, alike (#1943).
 _USER_REQUEST = re.compile(r"=== User Request ===\n(?:\[[^\n]*\]\n)?\"(.*?)\"\n\n=== ", re.S)
 _EXECUTED = re.compile(r"^TOOL_PROMPT\|You just executed '([^']+)'")
-_ORIGINAL = re.compile(r"Original request: \"(.*?)\"\n\n", re.S)
+_ORIGINAL = re.compile(r"=== Original Request ===\n(?:\[[^\n]*\]\n)?\"(.*?)\"\n\n", re.S)
 _TOOL_LIST = re.compile(r"=== Your Tools ===\nYour tools are: (.*?)\. Choose one of these\.", re.S)
 _TURN = re.compile(r"'turn': (\d+)")
 _NEW_INSTRUCTIONS = re.compile(r"=== New Instructions ===\n(.*?)(?:\n=== |\Z)", re.S)
+# Each held input is one ``sourced_line`` (#1943 PR B): an optional inline tag, then the words in double quotes.
+_HELD_ITEM = re.compile(r'^(?:\[[^\]\n]*\] )?"(.*)$')
+
+
+def _held_starts(call: dict[str, Any], prefix: str) -> bool:
+    """Whether the first held input's WORDS (tag and opening quote stripped) start with ``prefix``."""
+    held = call.get("held_inputs") or ""
+    m = _HELD_ITEM.match(held)
+    return (m.group(1) if m else held).startswith(prefix)
+
+
 _HELD_INPUT_ARMS = ("stall", "agent_tool_after_checkpoint", "narrator", "stdin")  # the last two: follow-up 2
 
 
@@ -645,7 +657,7 @@ class FakeRouter:
             if turn == 3:
                 return _act("observe_actions")
         if call["kind"] == "followup" and call["executed"] == "observe_actions":
-            if (call.get("held_inputs") or "").startswith("SYSTEM: Stall detected ("):
+            if _held_starts(call, "SYSTEM: Stall detected ("):
                 return _act("finish_simulation", status="completed", reason="nudged after a wedged call", summary="")
             return _act("observe_actions")
         if call["kind"] == "plan" and call["request"].startswith("simulation goal:"):
@@ -663,7 +675,7 @@ class FakeRouter:
                 return _act("observe_actions")
         if call["kind"] == "followup" and call["executed"] == "observe_actions":
             proposed = any((c.get("answer") or {}).get("tool_name") == AGENT_TOOL for c in self.calls["narrator"])
-            if (call.get("held_inputs") or "").startswith("DIVERSITY CHECKPOINT") and not proposed:
+            if _held_starts(call, "DIVERSITY CHECKPOINT") and not proposed:
                 return _act(AGENT_TOOL, query="favourite colour")
             if proposed:
                 return _act("finish_simulation", status="completed", reason="retried with its own tool", summary="")
@@ -1373,7 +1385,7 @@ def run_arm(
             role == "narrator"
             and call["kind"] == "followup"
             and call["executed"] == "observe_actions"
-            and (call.get("held_inputs") or "").startswith("DIVERSITY CHECKPOINT")
+            and _held_starts(call, "DIVERSITY CHECKPOINT")
         ):
             # The WEDGED narrator call (#1259's re-home; owner decisions 2026-10-24 and 2026-10-30): this call is
             # registered in llm_call_registry (FakeRouter.generate_json) and held here. The detector's clock jumps

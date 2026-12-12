@@ -60,6 +60,26 @@ def _bare_handle(bridge=None):
     return h
 
 
+class _NamedRegistry:
+    """A registry of tool names for Talk's derivation: respond and speak are the real tool classes (their own speech
+    declarations), every other name declares none. ``talk_conversational_tools`` runs over it, so these tests run the
+    shipped derivation rather than a copied set (#1288)."""
+
+    def __init__(self, names):
+        from types import SimpleNamespace
+
+        from maxim.tools.response import RespondTool, SpeakTool
+
+        real = {cls.name: cls for cls in (RespondTool, SpeakTool)}
+        self._tools = {n: real.get(n, SimpleNamespace(speech_params=(), kind="core-universal")) for n in names}
+
+    def list_all(self):
+        return list(self._tools)
+
+    def find(self, name):
+        return self._tools.get(name)
+
+
 class _FakeBridge:
     def __init__(self, response="Hello back."):
         self._response = response
@@ -142,9 +162,9 @@ class TestTalkPermissions:
             SupervisionPolicy,
         )
 
-        from maxim.console.handle import TALK_CONVERSATIONAL_TOOLS
+        from maxim.console.handle import talk_conversational_tools
 
-        conversational = set(TALK_CONVERSATIONAL_TOOLS)
+        conversational = set(talk_conversational_tools(_NamedRegistry(registry_tools)))
         mutating = {t for t in registry_tools if t not in conversational}
         return AutonomyController(
             tool_resolver=UNBOUND_TOOL_RESOLVER,

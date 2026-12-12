@@ -175,6 +175,7 @@ class TestRecordOutcome:
             success=False,
             result_summary=None,
             error="not found",
+            untrusted_output=False,
         )
 
     def test_nac_observation_on_success(self):

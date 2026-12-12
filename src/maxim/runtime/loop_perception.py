@@ -228,12 +228,17 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
 
 def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean_sim: bool) -> InputSource:
     """Who an observation's ``cli_input`` came from (#1729, the binding table; module docstring of
-    ``take_user_input``): a tool's ``[ACTION_FOLLOWUP`` result is SELF; text merged from a transcript
-    (``cli_input_field == "transcript_chunk"``) is VOICE whether or not the run is a sim (checked first, review fold
-    Wire 4); otherwise OPERATOR outside a sim, SIM in a clean sim and UNKNOWN in any other (the CLI ``--sim`` scenario,
-    game chat). A missing ``cli_input_field`` reads as ``"content"`` (not a transcript)."""
+    ``take_user_input``): text merged from a transcript (``cli_input_field == "transcript_chunk"``) is VOICE whether
+    or not the run is a sim (checked first, review fold Wire 4); otherwise OPERATOR outside a sim, SIM in a clean sim
+    and UNKNOWN in any other (the CLI ``--sim`` scenario, game chat). A missing ``cli_input_field`` reads as
+    ``"content"`` (not a transcript).
+
+    An observation text starting ``[ACTION_FOLLOWUP`` is UNKNOWN (#1943, O7): the agent's own tool result travels
+    structurally (``ctrl.pending_action_followup``), never as observation text, so a line that only LOOKS like one
+    came from outside and must not claim SELF."""
     if is_tool_followup(text):
-        return InputSource.SELF
+        logger.debug("an observation text shaped like a tool follow-up binds UNKNOWN (#1943, O7)")
+        return InputSource.UNKNOWN
     field = observation.get("cli_input_field") if hasattr(observation, "get") else None
     if field == "transcript_chunk":
         return InputSource.VOICE
@@ -276,8 +281,9 @@ def record_command(memory: Any, text: str, origin: InputSource) -> None:
 
 def bind_agent_loop_input(observation: Any, state: Any) -> Any:
     """``run_agent_loop``'s observation ``cli_input``, bound (#1729): the public loop has no sim, so a typed
-    ``cli_input`` with no field is OPERATOR (a tool follow-up is SELF), written to ``state.data["cli_input_origin"]``
-    after the merge and only when the text is truthy, for §3's ``propose_intent`` to read. Without it every embedder
+    ``cli_input`` with no field is OPERATOR (one shaped like a tool follow-up is UNKNOWN, #1943 O7), written to
+    ``state.data["cli_input_origin"]`` after the merge and only when the text is truthy, for §3's ``propose_intent``
+    to read. Without it every embedder
     on ``run_agent_loop`` would read UNKNOWN. Returns the ``cli_input`` (None when there is none). The ONLY writer of
     ``cli_input_origin``: the agentic loop keeps no waiting text (#1928)."""
     cli_input = _observation_fields(observation)[2]

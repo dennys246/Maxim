@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, fields
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, TypeVar, overload
 
-from maxim.utils.input_source import InputSource, least_trusted
+from maxim.utils.input_source import InputSource, least_trusted, with_origins
 
 if TYPE_CHECKING:
     from maxim.agents.percept_context import Modality, PerceptContext
@@ -894,9 +894,7 @@ _NON_INSTRUCTION_SENSES: frozenset[str] = frozenset({"sight", "touch", "smell", 
 
 def _aligned(items: list[Any] | None, origins: list[Any] | None) -> list[InputSource]:
     """``origins`` aligned to ``items``: one ``InputSource`` per item, UNKNOWN where none was recorded."""
-    known = list(origins or [])
-    return [known[i] if i < len(known) and isinstance(known[i], InputSource) else InputSource.UNKNOWN
-            for i in range(len(items or []))]  # fmt: skip
+    return [origin for _item, origin in with_origins(items, origins)]
 
 
 def context_origin(context: Any, *extra: Any, cli_window: int | None = None) -> InputSource:

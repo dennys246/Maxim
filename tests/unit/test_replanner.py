@@ -28,6 +28,21 @@ from maxim.planning.structural_diff import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _real_episode(tool: str, params: dict, *, success: bool | None):
+    """A real ``EpisodicMemory`` as a recall returns it (#845 item 1: a fake episode with a ``.content`` dict hid that
+    the extractor read fields no real record carries)."""
+    import time
+
+    from maxim.memory.types import Action, EpisodicMemory, Outcome
+
+    return EpisodicMemory(
+        id=f"ep-{tool}",
+        timestamp=time.time(),
+        action=Action(tool_name=tool, tool_params=params),
+        outcome=Outcome(success=success),
+    )
+
+
 class TestActionSignature:
     def test_basic(self):
         assert action_signature({"tool_name": "grab", "params": {"x": 1}}) == "grab(x)"
@@ -246,19 +261,10 @@ class TestBuildReplanContextTypeFix:
             error_kind: str = "tool_error"
             output: str = ""
 
-        @dataclass
-        class FakeEpisode:
-            content: dict | str
-            metadata: dict | None = None
-
         hippo = MagicMock()
         hippo.recall.return_value = [
-            FakeEpisode(
-                content={
-                    "decision": {"action": {"tool_name": "grab", "params": {"obj": "cup"}}},
-                },
-            ),
-            FakeEpisode(content="text episode"),  # should be skipped
+            _real_episode("grab", {"obj": "cup"}, success=False),
+            _real_episode("look", {}, success=True),  # a success is no failed attempt: skipped
         ]
 
         ctx = _build_replan_context(
@@ -268,7 +274,7 @@ class TestBuildReplanContextTypeFix:
             MagicMock(data={}),
             hippocampus=hippo,
         )
-        hippo.recall.assert_called_once_with(goal="grab cup", limit=10)
+        hippo.recall.assert_called_once_with(goal="grab cup", success=False, limit=10)
         assert len(ctx.prior_attempt_actions) == 1
         assert ctx.prior_attempt_actions[0] == [{"tool_name": "grab", "params": {"obj": "cup"}}]
 
