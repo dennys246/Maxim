@@ -6,8 +6,9 @@ stops it, so a test that builds a bio stack, a hub or an agent owns that worker 
 end-of-run sweep by thread name.
 
 A probe measured 150 such threads still alive at the end of a fast run of the tests that build stacks, hubs and agents
-(132 tests in 23 files, 2026-12-11). The gate runs one leaking test from each of those files in a child pytest, with a
-small plugin that records any extractor thread a test leaves alive after its own teardown, and asserts there are none.
+(132 tests in 23 files, 2026-12-11); a later full fast-suite run found 24 more in 2 files that build Minecraft AUTs. The
+gate runs one leaking test from each of those 25 files in a child pytest, with a small plugin that records any
+extractor thread a test leaves alive after its own teardown, and asserts there are none.
 It SAMPLES the class (one test per file); the general guard is ``1263.thread-guard`` (a conftest check on every test),
 which subsumes this gate when it lands. A renamed test fails it loudly (the ran-count check), never silently.
 
@@ -59,6 +60,9 @@ LEAKING_TESTS = (
     "::TestMultiAgentNacAttribution::test_concurrent_record_outcome_isolates_per_agent_nac",
     "tests/integration/test_cross_session_persistence.py"
     "::TestLoadPersistedOptOut::test_load_persisted_false_starts_fresh_but_keeps_write_paths",
+    # Found by the full fast-suite probe (2026-12-11), not by the first, name-filtered one.
+    "tests/unit/test_substrate_policy_hook.py::test_a_policy_picks_in_place_of_recommend_action",
+    "tests/unit/test_water_trial_encoding.py::test_shipped_body_at_defaults_passes_and_records_its_identity",
 )
 
 _PROBE = textwrap.dedent(

@@ -18,7 +18,7 @@ from maxim.runtime.substrate_proposal import NO_SITUATION_CUE, SubstratePolicyEr
 
 
 @pytest.fixture
-def aut(tmp_path):
+def aut(tmp_path, owned):
     from maxim.simulation.minecraft_harness import FakeBridgeServer, build_minecraft_aut
 
     srv = FakeBridgeServer(state_interval_s=0.1)
@@ -28,6 +28,7 @@ def aut(tmp_path):
         persistence_dir=str(tmp_path / "aut"),
         entity_ref="bodies/minecraft_player",
     )
+    owned(agent.bio)  # the AUT's ConceptExtractor worker stops at teardown (#1263)
     time.sleep(0.3)
     agent.backend.sync_world_sensors()
     try:
