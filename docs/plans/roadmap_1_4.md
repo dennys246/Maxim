@@ -636,7 +636,7 @@ frozen status verbatim; **EARNED** per rung = every frozen gate of that rung's p
   not mechanically.) Third, every listed item is satisfied by an evidence test that was once a strict red gate,
   or retired on the record. The original 30 items are #1259, #1262, #1263's six parts (the DefaultNetwork stop, #1260's,
   and the ConceptExtractor worker threads included), #1264, #1265, #1267, #1123's three parts, #932's resume
-  lookup, #1288's four name lists, #835, #850, #845 item 1, #965, and #863's 7 DROP-class sites: the four innermost
+  lookup, #1288's four name lists (one retired 2026-12-10, D5), #835, #850, #845 item 1, #965, and #863's 7 DROP-class sites: the four innermost
   loop_perception wraps of #863's own close condition, and three orchestrator SEM_TRACE wraps that widen #863
   beyond its own scan (which excluded `simulation/`) by owner decision 2026-10-15, classified by its 2026-09-24
   DROP/KEEP rule. Two more items were added later the same day (owner decision 2026-10-15), bringing the total to
