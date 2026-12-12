@@ -73,7 +73,7 @@ from maxim.runtime import loop_state as _lstate
 from maxim.runtime.loop_controller import take_replan_inputs
 from maxim.runtime.loop_external import planning_submit_shared_kwargs, submit_tick_context
 from maxim.runtime.loop_intake import IntakeOutcome, accept_llm_proposal, answers_a_fresh_input
-from maxim.runtime.loop_perception import is_tool_followup, waiting_input_texts
+from maxim.runtime.loop_perception import is_tool_followup, stored_input_origin, waiting_input_texts
 from maxim.runtime.loop_planning import annotate_tool_variance
 from maxim.runtime.loop_state import operational_mode
 from maxim.runtime.loop_submit import SubmitGate, prepare_submission
@@ -320,11 +320,10 @@ def log_submit_blocked(*, llm_worker: Any, ctrl: Any, cli_input: Any, sim: Any) 
 
 
 def _stored_origin(state: Any, text: Any) -> InputSource:
-    """The origin ``store_user_input`` recorded for ``text`` when it is the stored input, else UNKNOWN (#1729)."""
-    data = state.data
-    if text and str(data.get("pending_user_input", "")).strip() == str(text).strip():
-        return as_input_source(data.get("pending_user_input_origin"))
-    return InputSource.UNKNOWN
+    """The origin ``store_user_input`` recorded for ``text`` when it is the stored input, else UNKNOWN (#1729); the
+    reading is ``loop_perception.stored_input_origin``, shared with ``LoopController.run_prefetch``."""
+    origin = stored_input_origin(state, text)
+    return InputSource.UNKNOWN if origin is None else origin
 
 
 def _keep_newest_cli_input(

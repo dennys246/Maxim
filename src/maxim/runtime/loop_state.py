@@ -546,31 +546,28 @@ def notes_loop_worker(fn: Callable[_P, _R]) -> Callable[_P, _R]:
 
 def no_person_to_ask() -> bool:
     """True when no person can answer a gating prompt: the run is non-interactive (``--interactive false``, the
-    sim logger's ``InteractiveMode.OFF``). Its approvals are then the MACHINE auto-approve, and its timeout retries
-    the loop's own "yes" (#1185)."""
-    from maxim.simulation.sim_logger import InteractiveMode, get_interactive_mode
+    sim logger's ``InteractiveMode.OFF``). Its approvals are then the MACHINE auto-approve (a clean sim's only,
+    #1944), and its timeout retries the loop's own "yes" (#1185). Delegates to the one copy,
+    ``interactive/prompts.py::no_person_to_ask`` (#1944)."""
+    from maxim.interactive.prompts import no_person_to_ask as _no_person_to_ask
 
-    return get_interactive_mode() is InteractiveMode.OFF
+    return _no_person_to_ask()
 
 
 def typed_channel_attached() -> bool:
     """True when a person can TYPE an answer to a gating prompt (#1729, owner decision 4): the run is interactive
     (``no_person_to_ask`` is False) AND an interactive stdin (a TTY) or a display is attached. Interactive mode
     left on in a headless run is not a typed channel. The voice ceiling's confirm is refused at once without one
-    (``loop_execute.gate_voice_confirm``), never parked and never answered by the loop's auto-yes."""
-    import sys
-
+    (``loop_execute.gate_voice_confirm``), never parked and never answered by the loop's auto-yes. Its TTY half is
+    ``interactive/prompts.py::typed_at_terminal``, the one "a person typed this" predicate (#1944)."""
+    from maxim.interactive.prompts import typed_at_terminal
     from maxim.simulation.sim_logger import get_active_display
 
     if no_person_to_ask():
         return False
     if get_active_display() is not None:
         return True
-    stdin = sys.stdin
-    try:
-        return bool(stdin is not None and stdin.isatty())
-    except (ValueError, OSError):  # a closed or detached stdin is no typed channel
-        return False
+    return typed_at_terminal()
 
 
 def speak_gate_message(executor: Any, text: str) -> None:

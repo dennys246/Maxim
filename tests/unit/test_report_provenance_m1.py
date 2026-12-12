@@ -526,7 +526,9 @@ def test_a_caller_cannot_forget_the_stamps() -> None:
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
         assert params[name].default is inspect.Parameter.empty
     with pytest.raises(TypeError):
-        build_report(goal="g", mode="m", bridge=SimulationBridge(), duration_s=1.0, finish_reason="completed")
+        build_report(
+            goal="g", mode="m", bridge=SimulationBridge(approval_exempt=True), duration_s=1.0, finish_reason="completed"
+        )
 
 
 def test_the_saved_report_carries_the_stamps_the_prereg_lint_reads(tmp_path) -> None:
@@ -537,7 +539,7 @@ def test_the_saved_report_carries_the_stamps_the_prereg_lint_reads(tmp_path) -> 
     report = build_report(
         goal="g",
         mode="m",
-        bridge=SimulationBridge(),
+        bridge=SimulationBridge(approval_exempt=True),
         duration_s=1.0,
         finish_reason="completed",
         started_at=1790000000.5,

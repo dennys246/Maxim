@@ -59,6 +59,11 @@ class ConversationalSource:
         # ``SimulationBridge.__init__`` and the orchestrator's ``_narrator_source`` stamp True, on the sources they
         # build, and only there.
         self.clean_sim: bool = False
+        # The approval exemption (#1944, owner decisions A and C2, 2026-12-11), a separate meaning from ``clean_sim``:
+        # a gating prompt no person can answer may be answered by the machine only for a source stamped this
+        # (``SimulationBridge(approval_exempt=True)``: the throwaway AUT and a sub-simulation; the narrator). An adopted
+        # console campaign's and console talk's sources are sim-generated (``clean_sim``) but never exempt.
+        self.approval_exempt: bool = False
 
     def _origin(self) -> InputSource:
         """The origin of the words this source injects (#1729): SIM when it is a clean sim's, else UNKNOWN."""
@@ -72,8 +77,39 @@ class ConversationalSource:
     def capabilities(self) -> set[str]:
         return {"cli", "transcript", "proprioception"}
 
-    def inject_cli(self, text: str, salience: float = 0.8, novelty: float = 0.7) -> None:
-        """Inject a CLI text input as a new percept."""
+    def inject_cli(
+        self,
+        text: str,
+        salience: float = 0.8,
+        novelty: float = 0.7,
+        *,
+        origin: InputSource | None = None,
+    ) -> None:
+        """Inject a CLI text input as a new percept.
+
+        ``origin``: who typed it, for this one injection (#1944). ``None`` is the source's own (``_origin``: SIM for
+        a clean sim's source, else UNKNOWN). The operator's lines typed into a running sim
+        (``simulation/operator_input.py``) and console talk's chat pass ``InputSource.OPERATOR``, which
+        ``SimulationAdapter.next_observation`` carries to the loop's binder as the observation's
+        ``cli_input_typed_by``. A line typed at the interactive chat's terminal is :meth:`inject_typed_line`."""
+        if origin is not None and not isinstance(origin, InputSource):
+            raise TypeError(f"inject_cli(origin=) needs an InputSource, got {origin!r}")
+        self._queue_cli(self._cli_percept(text, salience, novelty, origin), text, salience)
+
+    def inject_typed_line(self, text: str, salience: float = 0.8, novelty: float = 0.7) -> None:
+        """Inject a line a person typed at the interactive chat's terminal (#1342 item 2): ``origin=OPERATOR``, and
+        the percept marked in-process (``sim_adapter.mark_typed_at_terminal``) before it is queued, so the loop never
+        takes it unmarked. The one sim line that may trigger speculative prefetch. Only
+        ``simulation/operator_input.py``'s reader calls it, and only with interactive mode ON and a TTY
+        (``interactive/prompts.py::typed_at_terminal``); every other caller uses :meth:`inject_cli` (fail-closed)."""
+        from maxim.runtime.sim_adapter import mark_typed_at_terminal
+
+        percept = self._cli_percept(text, salience, novelty, InputSource.OPERATOR)
+        mark_typed_at_terminal(percept)
+        self._queue_cli(percept, text, salience)
+
+    def _cli_percept(self, text: str, salience: float, novelty: float, origin: InputSource | None) -> Any:
+        """A CLI text percept: ``origin``, or the source's own when ``None``."""
         percept = make_text_percept(
             text,
             source="cli",
@@ -81,9 +117,12 @@ class ConversationalSource:
             novelty=novelty,
             metadata={"scenario_tag": f"user_input_{self._step}"},
             sensory=SensoryTag(modality=SensoryModality.NARRATIVE, submodality="cli"),
-            origin=self._origin(),
+            origin=origin if origin is not None else self._origin(),
         )
         percept.cli_input = text
+        return percept
+
+    def _queue_cli(self, percept: Any, text: str, salience: float) -> None:
         self._inject(percept, {"source": "cli", "cli_input": text, "salience": salience})
         self.mark_turn()  # a new user/narrator message IS the world's next turn
 

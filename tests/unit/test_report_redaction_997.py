@@ -55,7 +55,7 @@ def test_build_report_reduces_both_endpoints(tmp_path) -> None:
     report = build_report(
         goal="g",
         mode="m",
-        bridge=SimulationBridge(),
+        bridge=SimulationBridge(approval_exempt=True),
         duration_s=1.0,
         finish_reason="completed",
         language_endpoint=SECRET_URL,
