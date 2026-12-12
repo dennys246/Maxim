@@ -279,12 +279,22 @@ def _push_event(repo_root: Path) -> tuple[str, str]:
     return before, after
 
 
-def _is_ancestor(repo_root: Path, ancestor: str, of: str) -> bool:
+def is_ancestor(repo_root: Path, ancestor: str, of: str) -> bool:
+    """Whether ``ancestor`` is an ancestor of ``of``. Only git's own "no" (exit 1) is False; any other failure (a
+    missing object, a timeout, exit 128) raises :class:`GitUnavailable`, never a silent False."""
     try:
-        git(repo_root, "merge-base", "--is-ancestor", ancestor, of)
-    except GitUnavailable:
-        return False
-    return True
+        r = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, of],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitUnavailable(f"git merge-base --is-ancestor {ancestor} {of}: {exc}") from exc
+    if r.returncode in (0, 1):
+        return r.returncode == 0
+    raise GitUnavailable(f"git merge-base --is-ancestor {ancestor} {of}: {r.stderr.strip()}")
 
 
 def push_base(repo_root: Path, *, api: Callable[[str], Any] | None = None) -> str:
@@ -296,7 +306,7 @@ def push_base(repo_root: Path, *, api: Callable[[str], Any] | None = None) -> st
     api = api or gh_api  # resolved per call, so a test can substitute the module's gh_api
     before, _after = _push_event(repo_root)
     git(repo_root, "rev-parse", "--verify", "--quiet", f"{before}^{{commit}}")
-    if not _is_ancestor(repo_root, before, "HEAD"):
+    if not is_ancestor(repo_root, before, "HEAD"):
         raise GitUnavailable(f"`before` {before[:12]} is not an ancestor of HEAD: a non-fast-forward push")
     repo = _env("GITHUB_REPOSITORY")
     job = _env("GITHUB_JOB")
