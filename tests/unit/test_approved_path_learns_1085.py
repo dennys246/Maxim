@@ -244,7 +244,8 @@ def test_a_drained_approval_below_the_confidence_floor_is_not_permitted(monkeypa
 def test_a_machine_drained_approval_refuses_what_needs_a_person(monkeypatch, tmp_path):
     """#1185: the non-interactive auto-approve is the loop's own (``InputSource.LOOP``): it lifts the PLANNING gate
     only, so an allow-list miss is refused ``needs_person`` (a machine refusal, no NAc), and a tool that needs no
-    person runs."""
+    person runs. In a clean sim only since #1944 (owner decision B): anywhere else the proposal is refused
+    ``refused_no_person`` and never queued (``test_interactive_off_prompts_1944.py``)."""
     refused = run_once(
         monkeypatch,
         tmp_path / "r",
@@ -252,12 +253,15 @@ def test_a_machine_drained_approval_refuses_what_needs_a_person(monkeypatch, tmp
         level="planning",
         policy={"allowed_tools": {"other"}},
         embedder_approves=False,
+        approval_exempt=True,
     )
     assert refused.executed == []
     assert [d["reason"] for d in _refusals(refused)] == ["needs_person"]
     assert refused.nac_observations == []
     monkeypatch.undo()
-    ran = run_once(monkeypatch, tmp_path / "ok", params={"x": 1}, level="planning", embedder_approves=False)
+    ran = run_once(
+        monkeypatch, tmp_path / "ok", params={"x": 1}, level="planning", embedder_approves=False, approval_exempt=True
+    )
     assert [e["_tool"] for e in ran.executed] == [TOOL]
 
 
@@ -318,3 +322,11 @@ def test_an_approved_write_file_is_not_retried_with_overwrite(monkeypatch, tmp_p
     )
     assert obs.executed == [{"_tool": "write_file", **_WRITE}]
     assert [(kw["success"], kw["error"]) for kw in obs.outcomes] == [(False, "File already exists: a.txt")]
+
+
+def test_outside_a_clean_sim_a_planning_proposal_with_no_person_is_refused_never_queued(monkeypatch, tmp_path):
+    """#1944, owner decision B (2026-12-11): through the real loop, interactive mode OFF and not a clean sim."""
+    obs = run_once(monkeypatch, tmp_path, params={"x": 1}, level="planning", embedder_approves=False)
+    assert obs.executed == []
+    assert [d["reason"] for d in _refusals(obs)] == ["refused_no_person"]
+    assert obs.nac_observations == []

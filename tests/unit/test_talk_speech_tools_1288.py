@@ -53,6 +53,7 @@ def _talk_registry(tmp_path: Path) -> Any:
         operational_mode="active",
         response_output=ResponseOutput(sandbox_path=str(tmp_path)),
         allowed_dirs_override=[str(tmp_path)],
+        approval_exempt=False,  # Talk is a person's channel, never exempt (#1944)
     )
     for tool in (SayTool(), _Announce(), _NotSpeech()):
         if registry.find(tool.name) is None:

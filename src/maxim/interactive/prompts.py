@@ -547,3 +547,62 @@ def create_handler(
 
     log.info("PromptHandler: PlainPromptHandler (mode=auto, tty=%s)", is_tty)
     return PlainPromptHandler()
+
+
+def no_person_to_ask() -> bool:
+    """True when no person can answer a gating prompt: the run is non-interactive (``--interactive false``, the sim
+    logger's ``InteractiveMode.OFF``). The one copy of "nobody can answer" (#1944): ``loop_state.no_person_to_ask``,
+    :func:`handler_for_interactive_mode` and :func:`refuses_unanswered` read it."""
+    from maxim.simulation.sim_logger import InteractiveMode, get_interactive_mode
+
+    return get_interactive_mode() is InteractiveMode.OFF
+
+
+def typed_at_terminal() -> bool:
+    """Whether a person can type at the local terminal: stdin is a TTY. The ONE "a person typed this" predicate
+    (#1944, #1342 item 2). Its readers:
+
+    - the sim's operator input (``simulation/operator_input.py``): the ``origin=OPERATOR`` stamp on the operator's
+      own text (``/new``'s goal, a free line), either reader, and the speculative-prefetch mark
+      (``ConversationalSource.inject_typed_line``), typed AND interactive mode ON (the interactive chat). The raw
+      reader (interactive mode ON) runs only on a TTY and falls back to the line reader on a piped or redirected
+      stdin (``tty_stdin.stdin_reader_raw``), so a TTY is what makes either reader a typed channel; interactive
+      mode alone is not;
+    - the embodied runtime's console reader (``InputHandlerMixin._start_cli_listener``), which starts only on one;
+    - ``loop_state.typed_channel_attached`` (the voice ceiling's typed channel), which ALSO accepts an attached
+      display and requires interactive mode: a different question, built on this one.
+
+    Fail-closed: a missing, closed or detached stdin is no typed channel. Accepted residual: a pty wrapper satisfies
+    ``isatty()``, so a program driving the chat through a pty counts as typed; the same accepted class as the
+    ``maxim llm reap`` TTY gate."""
+    isatty = getattr(sys.stdin, "isatty", None)
+    try:
+        return bool(callable(isatty) and isatty())
+    except (ValueError, OSError):  # a closed or detached stdin is no typed channel
+        return False
+
+
+def answers_nothing(handler: PromptHandler | None) -> bool:
+    """True when ``handler`` cannot collect a person's answer: there is none, or it is the
+    :class:`NonInteractiveHandler`, which returns defaults (#1944)."""
+    return handler is None or isinstance(handler, NonInteractiveHandler)
+
+
+def refuses_unanswered(*, critical: bool, approval_exempt: bool) -> bool:
+    """Whether a request nobody answered is REFUSED rather than answered by its default (#1944, owner decisions
+    D4b/A, 2026-12-11): a critical request (a plan approval, a safety or autonomy escalation), with no person to
+    ask (:func:`no_person_to_ask`), unless the run is approval-exempt. ``RequestInteractionTool`` applies it at every exit where
+    no answer came (no handler, the non-interactive handler, a handler that raised, a timeout)."""
+    return critical and no_person_to_ask() and approval_exempt is not True
+
+
+def handler_for_interactive_mode() -> PromptHandler:
+    """The prompt handler the run's interactive mode allows (#1944, owner decision D4, 2026-12-11).
+
+    ``InteractiveMode.OFF`` (``--interactive false``, :func:`no_person_to_ask`) gets :class:`NonInteractiveHandler`,
+    which returns defaults and never reads stdin; ON and AUTO get ``create_handler("auto")``. A caller that brings
+    its own handler passes it instead of calling this."""
+    if no_person_to_ask():
+        log.info("PromptHandler: NonInteractiveHandler (interactive mode off)")
+        return NonInteractiveHandler()
+    return create_handler("auto")

@@ -10,6 +10,12 @@ from typing import Any
 from maxim.utils.atomic_io import atomic_write_json
 from maxim.utils.net import redact_urls
 
+# The local interactive CLI reader's own slot (``loop_perception``'s comment on ``LOCAL_CLI_LOCK``; #1342 item 2), and
+# the sim adapter's "a person typed this" note on an observation (``sim_adapter._operator_origin``, #1944). Defined
+# once, here: every writer, reader and filter imports them.
+LOCAL_CLI_SLOT = "pending_local_cli_input"
+CLI_INPUT_TYPED_BY = "cli_input_typed_by"
+
 
 def _forget_origins(data: dict[str, Any]) -> None:
     """An origin is never restored from disk, and neither is an input that would bind one (#1729 review fold Wire 3;
@@ -36,6 +42,7 @@ def _forget_origins(data: dict[str, Any]) -> None:
         "pending_cli_input",
         "pending_loop_reply",
         "pending_loop_reply_for",
+        LOCAL_CLI_SLOT,  # only the local reader writes it
     ):
         data.pop(key, None)
     held = data.get("pending_deferred_input")
@@ -43,6 +50,13 @@ def _forget_origins(data: dict[str, Any]) -> None:
         data["pending_deferred_input"] = [
             {**entry, "source": "unknown"} if isinstance(entry, dict) else entry for entry in held
         ]
+
+
+# Keys an observation merge never writes (``RuntimeState.update``): the bound origin (#1729; only the binders write
+# it), the sim adapter's "a person typed this" note (``sim_adapter._operator_origin``, #1944; only the binder reads it
+# off the observation) and the local-CLI slot (only the local interactive reader writes it; it gates speculative
+# prefetch, #1342 item 2).
+_NEVER_MERGED = frozenset({"cli_input_origin", CLI_INPUT_TYPED_BY, LOCAL_CLI_SLOT})
 
 
 @dataclass
@@ -60,9 +74,12 @@ class RuntimeState:
 
         ``cli_input``, ``cli_input_field`` and ``cli_input_origin`` travel as one set. An incoming ``cli_input`` key
         of ANY value (None included) replaces the stored field with the incoming one, or pops it, and pops the stored
-        origin, so a new text never inherits an old field or origin. An incoming ``cli_input_origin`` is ALWAYS
-        dropped: only the binders (``loop_perception.take_user_input``, ``agent_loop.run_agent_loop``) write it,
-        directly, after the merge; a carried one (an unfiltered follow-up merge) would otherwise reach §3 as trusted.
+        origin, so a new text never inherits an old field or origin. An incoming ``cli_input_origin`` (and
+        ``CLI_INPUT_TYPED_BY``, the sim adapter's note for the binder, #1944) is ALWAYS dropped: only the binders
+        (``loop_perception.take_user_input``, ``agent_loop.run_agent_loop``) write it, directly, after the merge; a
+        carried one (an unfiltered follow-up merge) would otherwise reach §3 as trusted. The local-CLI slot
+        (``LOCAL_CLI_SLOT``) is ALWAYS dropped too: an observation can never claim a line was typed at this machine's
+        keyboard (it gates speculative prefetch).
         Nothing else about the merge changes. A merge can still replace a stored ``cli_input``, but the agentic loop
         keeps none waiting (#1928): ``take_user_input`` pops the set at arrival and its follow-up merges strip it
         (``loop_perception.followup_without_input``); only ``run_agent_loop`` (§3 every tick) leaves it for §3.
@@ -70,7 +87,7 @@ class RuntimeState:
         if not observation:
             return
         if isinstance(observation, dict):
-            incoming = {k: v for k, v in observation.items() if k != "cli_input_origin"}
+            incoming = {k: v for k, v in observation.items() if k not in _NEVER_MERGED}
             if "cli_input" in incoming:
                 self.data.pop("cli_input_origin", None)
                 if "cli_input_field" not in incoming:

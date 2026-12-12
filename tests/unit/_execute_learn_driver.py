@@ -238,6 +238,7 @@ def run_once(
     interactive: bool | None = None,
     embedder_approves: bool = True,
     person_confirms: bool = True,
+    approval_exempt: bool = False,
 ) -> Observed:
     """Run the loop until the one proposal has been executed (and, supervised, confirmed).
 
@@ -412,6 +413,13 @@ def run_once(
         from maxim.runtime.sim_adapter import NullSimulationAdapter
 
         monkeypatch.setattr(NullSimulationAdapter, "resolve_plan_approval", lambda self, plan_text: sim_plan_answer)
+    if (
+        approval_exempt
+    ):  # #1944 D4b/C2: the run's adapter reads as an exempt clean sim: a plan nobody answers is approved
+        from maxim.runtime.sim_adapter import NullSimulationAdapter
+
+        monkeypatch.setattr(NullSimulationAdapter, "clean_sim", True)
+        monkeypatch.setattr(NullSimulationAdapter, "approval_exempt", True)
     if display_raises:
 
         def _boom(*a: Any, **k: Any) -> None:

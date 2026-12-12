@@ -612,8 +612,10 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
 
     A caller's ``prompt_handler`` wins (D40: ``maxim.campaign(prompt_handler=...)`` used to be refused
     because nothing threaded it here). Otherwise the interactive mode picks: ON -> SimPromptHandler (the
-    stdin reader delivers answers to it), anything else -> the auto handler. The tool itself gates on
-    ``sim_logger.should_prompt``, so passing a handler unconditionally is safe."""
+    stdin reader delivers answers to it), OFF -> ``NonInteractiveHandler``, which never reads stdin (#1944, owner
+    decision D4: ``--interactive false`` never reads stdin for a prompt), AUTO -> the auto handler
+    (``prompts.handler_for_interactive_mode``). The tool itself gates on ``sim_logger.should_prompt``, so passing a
+    handler unconditionally is safe."""
     if prompt_handler is not None:
         return prompt_handler, None
     try:
@@ -625,12 +627,56 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
 
             sim_handler = SimPromptHandler(stop_event=stop_event)
             return sim_handler, sim_handler
-        from maxim.interactive.prompts import create_handler
+        from maxim.interactive.prompts import handler_for_interactive_mode
 
-        return create_handler("auto"), None
+        return handler_for_interactive_mode(), None
     except Exception as _ph_exc:
         logger.debug("PromptHandler unavailable for AUT: %s", _ph_exc)
         return None, None
+
+
+def _aut_registry(
+    *, adopted: Any, aut_response_output: Any, sandbox_dirs: Any, prompt_handler: Any, approval_exempt: bool
+) -> Any:
+    """The sim AUT's tool registry (moved out of ``start_simulation_mode``, rule T for #1944's required keyword): the
+    adopted persistent agent's own registry, with respond/speak leased onto it, or a fresh one for the throwaway AUT.
+
+    The fresh registry is approval-exempt when ``approval_exempt`` (the run's ``SimulationBridge`` source is stamped
+    exempt): it holds no hardware, since ``maxim`` is not passed (only the robot tools' no-op stubs are registered)
+    and the throwaway AUT's config attaches no SEM backend (#1944 D4b). An adopted agent's registry was built by its
+    console handle with ``approval_exempt=False``, so a console campaign's critical request refuses when nobody
+    answers."""
+    if adopted is not None:
+        # HANDLE seam (a), branch 4: the campaign runs on the PERSISTENT
+        # agent's registry (its executor is bound to it — a fresh registry
+        # would dispatch nothing). Sim/DM tools registered below are leased:
+        # the lease snapshot was taken at adoption, restore happens at
+        # shutdown so the agent's registry returns to its pre-campaign state.
+        aut_registry = adopted.registry
+        # respond/speak are how SimulationBridge.send_and_wait collects the
+        # AUT's reply text; the handle's registry (built without a
+        # response_output) lacks them, so every DM turn would silently read
+        # back None. Registered AFTER the lease snapshot → campaign-scoped,
+        # dropped at restore. (Review fold: Executor #1 / Architecture #5.)
+        if aut_response_output is not None:
+            try:
+                from maxim.tools.response import RespondTool, SpeakTool
+
+                aut_registry.register(RespondTool(aut_response_output))
+                aut_registry.register(SpeakTool(aut_response_output))
+            except Exception as e:
+                logger.warning("Failed to lease respond/speak onto adopted registry: %s", e)
+        return aut_registry
+    from maxim.runtime.bootstrap import build_tool_registry
+
+    return build_tool_registry(
+        internet_launch_enabled=False,
+        operational_mode="active",
+        allowed_dirs_override=sandbox_dirs,
+        response_output=aut_response_output,
+        prompt_handler=prompt_handler,
+        approval_exempt=approval_exempt,
+    )
 
 
 # The post-sim prompt, in one place: the panel shows it, and the raw reader shows it with what is typed. True since the
@@ -735,6 +781,34 @@ def _build_aut_router(aut_model: str | None, llm_router: Any, *, warm: bool = Tr
     return aut_router
 
 
+def _substrate_actions_budget(aut_mode: str) -> int | None:
+    """The substrate-primary per-turn action budget, logged (moved verbatim out of ``start_simulation_mode``, rule T
+    for #1944's required ``SimulationBridge(approval_exempt=)``)."""
+    # Substrate-primary per-turn action budget (apparatus standard S6; the
+    # Exp 48 thrashing fix). Opt-in via MAXIM_SUBSTRATE_ACTIONS_PER_TURN;
+    # unset = unbounded (the pre-fix stopwatch regime: actions/turn =
+    # narrator wall-clock ÷ 0.5 s, machine-dependent). Logged here so every
+    # run's log states the apparatus configuration.
+    from maxim.simulation.bridge import read_substrate_actions_per_turn_env
+
+    _substrate_budget = read_substrate_actions_per_turn_env()
+    if _substrate_budget is not None and aut_mode == "substrate-primary":
+        logger.info(
+            "substrate-primary action budget: %d action(s) per sim turn (MAXIM_SUBSTRATE_ACTIONS_PER_TURN)",
+            _substrate_budget,
+        )
+    elif _substrate_budget is not None:
+        # Loud-misconfig norm (review fold): the env is set but the bound
+        # only applies to substrate-primary — say so instead of silently
+        # ignoring it.
+        logger.info(
+            "MAXIM_SUBSTRATE_ACTIONS_PER_TURN=%d set but aut_mode=%r — budget applies only to substrate-primary; ignored",
+            _substrate_budget,
+            aut_mode,
+        )
+    return _substrate_budget
+
+
 def _narrator_source() -> Any:
     """The narrator's own percept source (receives the goal and the operator's commands), stamped a CLEAN sim's
     (#1729, owner decision 2026-12-06): under the same predicate as ``SimulationBridge``'s source, so its inputs bind
@@ -746,6 +820,7 @@ def _narrator_source() -> Any:
 
     source = ConversationalSource()
     source.clean_sim = True
+    source.approval_exempt = True  # the orchestrator's own narrator, never a person's agent (#1944, C2)
     return source
 
 
@@ -1424,7 +1499,6 @@ def start_simulation_mode(
     from maxim.runtime.bootstrap import (
         build_decision_engine,
         build_memory,
-        build_tool_registry,
     )
     from maxim.simulation.bridge import SimulationBridge
     from maxim.simulation.introspection import Observer
@@ -1484,34 +1558,15 @@ def start_simulation_mode(
     llm_router, aut_router = _build_run_llms(llm_profile, aut_model=aut_model, start_provenance=start_provenance)
 
     # ── Simulation bridge ────────────────────────────────────────────────
-    # Substrate-primary per-turn action budget (apparatus standard S6; the
-    # Exp 48 thrashing fix). Opt-in via MAXIM_SUBSTRATE_ACTIONS_PER_TURN;
-    # unset = unbounded (the pre-fix stopwatch regime: actions/turn =
-    # narrator wall-clock ÷ 0.5 s, machine-dependent). Logged here so every
-    # run's log states the apparatus configuration.
-    from maxim.simulation.bridge import read_substrate_actions_per_turn_env
-
-    _substrate_budget = read_substrate_actions_per_turn_env()
-    if _substrate_budget is not None and aut_mode == "substrate-primary":
-        logger.info(
-            "substrate-primary action budget: %d action(s) per sim turn (MAXIM_SUBSTRATE_ACTIONS_PER_TURN)",
-            _substrate_budget,
-        )
-    elif _substrate_budget is not None:
-        # Loud-misconfig norm (review fold): the env is set but the bound
-        # only applies to substrate-primary — say so instead of silently
-        # ignoring it.
-        logger.info(
-            "MAXIM_SUBSTRATE_ACTIONS_PER_TURN=%d set but aut_mode=%r — budget applies only to substrate-primary; ignored",
-            _substrate_budget,
-            aut_mode,
-        )
+    _substrate_budget = _substrate_actions_budget(aut_mode)
     _await_llm_ready_or_refuse(llm_router, start_provenance)
     bridge = SimulationBridge(
         response_timeout=response_timeout,
         stop_event=stop_event,
         aut_mode=aut_mode,
         substrate_actions_per_turn=_substrate_budget,
+        # Approval-exempt (stamped exempt) only for the throwaway AUT: an adopted campaign is a person's agent (#1944).
+        approval_exempt=_adopted is None,
     )
 
     # ── Orchestrator percept source (receives goal + user commands) ──────
@@ -1577,34 +1632,13 @@ def start_simulation_mode(
         # Gate the bridge so orchestrator waits for user to answer prompts
         bridge._prompt_gate = _sim_prompt_handler
 
-    if _adopted is not None:
-        # HANDLE seam (a), branch 4: the campaign runs on the PERSISTENT
-        # agent's registry (its executor is bound to it — a fresh registry
-        # would dispatch nothing). Sim/DM tools registered below are leased:
-        # the lease snapshot was taken at adoption, restore happens at
-        # shutdown so the agent's registry returns to its pre-campaign state.
-        aut_registry = _adopted.registry
-        # respond/speak are how SimulationBridge.send_and_wait collects the
-        # AUT's reply text; the handle's registry (built without a
-        # response_output) lacks them, so every DM turn would silently read
-        # back None. Registered AFTER the lease snapshot → campaign-scoped,
-        # dropped at restore. (Review fold: Executor #1 / Architecture #5.)
-        if aut_response_output is not None:
-            try:
-                from maxim.tools.response import RespondTool, SpeakTool
-
-                aut_registry.register(RespondTool(aut_response_output))
-                aut_registry.register(SpeakTool(aut_response_output))
-            except Exception as e:
-                logger.warning("Failed to lease respond/speak onto adopted registry: %s", e)
-    else:
-        aut_registry = build_tool_registry(
-            internet_launch_enabled=False,
-            operational_mode="active",
-            allowed_dirs_override=sandbox_dirs,
-            response_output=aut_response_output,
-            prompt_handler=aut_prompt_handler,
-        )
+    aut_registry = _aut_registry(
+        adopted=_adopted,
+        aut_response_output=aut_response_output,
+        sandbox_dirs=sandbox_dirs,
+        prompt_handler=aut_prompt_handler,
+        approval_exempt=bridge.percept_source.approval_exempt is True,
+    )
     # Inject user-registered tools from maxim.register_tool() / @maxim.tool
     from maxim.api import _inject_registered_tools
 

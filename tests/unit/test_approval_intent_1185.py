@@ -372,7 +372,7 @@ def _bridge_adapter(policy):
     from maxim.runtime.loop_setup import _build_sim_adapter
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(response_policy=policy)
+    bridge = SimulationBridge(approval_exempt=True, response_policy=policy)
     return _build_sim_adapter(
         percept_source=bridge.percept_source,
         response_policy=bridge.response_policy,
@@ -533,7 +533,11 @@ def _bridge_with(actions: int, *, reasks: int):
     from maxim.simulation.sinks import ActionRecord
 
     bridge = SimulationBridge(
-        response_timeout=0.5, settle_s=0.1, aut_mode="substrate-primary", substrate_actions_per_turn=3
+        approval_exempt=True,
+        response_timeout=0.5,
+        settle_s=0.1,
+        aut_mode="substrate-primary",
+        substrate_actions_per_turn=3,
     )
     adapter = SimulationAdapter(
         percept_source=bridge.percept_source, action_sink=bridge.action_sink, response_policy=bridge.response_policy
@@ -769,8 +773,9 @@ def test_a_needs_person_refusal_is_worded_from_its_cause_and_source() -> None:
 
 def test_off_mode_is_machine_approval_and_on_mode_waits_for_the_approver() -> None:
     """Owner decision 2026-11-21: in OFF mode (``interactive="off"``) the loop's machine auto-approve approves a
-    queued proposal (``InputSource.LOOP``); with ``interactive`` on, as an embedder that approves plans itself runs,
-    the proposal waits for that approver."""
+    queued proposal (``InputSource.LOOP``), in a clean sim only since #1944 (owner decision B; the refusal elsewhere:
+    ``test_interactive_off_prompts_1944.py``); with ``interactive`` on, as an embedder that approves plans itself
+    runs, the proposal waits for that approver."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
     from maxim.simulation import sim_logger
 
@@ -781,7 +786,12 @@ def test_off_mode_is_machine_approval_and_on_mode_waits_for_the_approver() -> No
         )
         ctrl.pending_proposal = _proposal()
         with patch.object(sim_logger, "_interactive_mode", mode):
-            ctrl.queue_for_approval(ctrl.pending_proposal.action, confidence=0.9, sim=MagicMock())
+            ctrl.queue_for_approval(
+                ctrl.pending_proposal.action,
+                confidence=0.9,
+                sim=MagicMock(clean_sim=True, approval_exempt=True),
+                book_machine_refusal=MagicMock(),
+            )
         [entry] = list(ctrl.autonomy_controller.proposal_queue._pending)
         assert entry.status == expect, mode
         if mode is sim_logger.InteractiveMode.OFF:

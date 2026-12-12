@@ -1026,6 +1026,19 @@ def _registry_operational_mode(args: Any, is_sim: bool) -> str:
     return getattr(args, "operational_mode", None) or ("active" if is_sim else "passive")
 
 
+def _cli_prompt_handler() -> Any:
+    """The CLI agent's ``request_interaction`` handler (moved out of ``_main_impl``, rule T for #1944): the one the
+    interactive mode allows (``prompts.handler_for_interactive_mode``: ``--interactive false`` never reads stdin for
+    a prompt, owner decision D4), or None when none can be built."""
+    try:
+        from maxim.interactive.prompts import handler_for_interactive_mode
+
+        return handler_for_interactive_mode()
+    except Exception as _ph_exc:
+        logging.getLogger("maxim").warning("PromptHandler unavailable: %s", _ph_exc)
+        return None
+
+
 def _current_operational_mode(args: Any) -> str:
     """The operational mode a ROBOT-runtime process runs in (the only path that reaches the runtime
     mode-switch loop): the operator's grant, else the one its run mode implies through the legacy map
@@ -3005,13 +3018,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 _is_sim_mode = getattr(args, "sim", None) is not None
 
                 _operational_mode = _registry_operational_mode(args, _is_sim_mode)
-                try:
-                    from maxim.interactive.prompts import create_handler
-
-                    _prompt_handler = create_handler("auto")
-                except Exception as _ph_exc:
-                    logger.warning("PromptHandler unavailable: %s", _ph_exc)
-                    _prompt_handler = None
+                _prompt_handler = _cli_prompt_handler()
 
                 registry = build_tool_registry(
                     response_output=response_output,
@@ -3019,6 +3026,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     gateway=gateway,
                     operational_mode=_operational_mode,
                     prompt_handler=_prompt_handler,
+                    approval_exempt=False,  # the CLI's agent (a scenario sim's source is not stamped clean): #1944 D4b
                 )
 
                 # ── F2: Full agent construction via AgentFactory ──

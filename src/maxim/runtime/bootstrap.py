@@ -71,6 +71,7 @@ def build_tool_registry(
     allowed_dirs_override: list[str] | None = None,
     state_manager: object | None = None,
     prompt_handler: Any = None,
+    approval_exempt: bool,
 ) -> ToolRegistry:
     """Build the tool registry with mode-based filesystem containment.
 
@@ -97,6 +98,9 @@ def build_tool_registry(
         operational_mode: Current operational mode (passive, active, singularity).
         allowed_dirs_override: If set, overrides mode-based allowed_dirs.
             Used by simulation to confine tools to the sandbox tmpdir.
+        approval_exempt: REQUIRED. True only for an approval-exempt sim's AUT (its bridge source stamped exempt, no
+            hardware), where ``request_interaction``'s critical request with nobody to answer keeps its default;
+            elsewhere it refuses (#1944 D4b). Required so no caller can forget it into an exemption.
 
     Returns:
         Configured ToolRegistry with appropriate containment.
@@ -158,7 +162,7 @@ def build_tool_registry(
     from maxim.tools.display import DisplayModeTool, RequestInteractionTool, SetSceneTool
 
     registry.register(DisplayModeTool())
-    registry.register(RequestInteractionTool(prompt_handler=prompt_handler))
+    registry.register(RequestInteractionTool(prompt_handler=prompt_handler, approval_exempt=approval_exempt))
     registry.register(SetSceneTool())
 
     # Register Reachy robot tools
@@ -193,22 +197,7 @@ def build_tool_registry(
         except Exception as e:
             logger.warning("Failed to register Reachy tools: %s", e)
     else:
-        # Register no-op stubs for observation-only mode (no live Maxim instance)
-        from maxim.tools.reachy_stubs import (
-            NoOpFocusInterestsTool,
-            NoOpFocusOnSoundTool,
-            NoOpMaximCommandTool,
-            NoOpMoveTool,
-            NoOpNoveltyTrackTool,
-            NoOpTrackTargetTool,
-        )
-
-        registry.register(NoOpFocusInterestsTool())
-        registry.register(NoOpFocusOnSoundTool())  # Audio orienting (no-op)
-        registry.register(NoOpMaximCommandTool())
-        registry.register(NoOpMoveTool())  # Direct head movement control (no-op)
-        registry.register(NoOpTrackTargetTool())
-        registry.register(NoOpNoveltyTrackTool())
+        _register_noop_robot_stubs(registry)
 
     # Register mode switch tool
     if autonomy_controller is not None:
@@ -326,6 +315,27 @@ def build_tool_registry(
             logger.warning("Failed to register communication tools: %s", e)
 
     return registry
+
+
+def _register_noop_robot_stubs(registry: ToolRegistry) -> None:
+    """The robot tools' no-op stubs, for observation-only mode with no live Maxim instance (moved verbatim out of
+    ``build_tool_registry``, rule T for #1944's ``approval_exempt`` keyword)."""
+    # Register no-op stubs for observation-only mode (no live Maxim instance)
+    from maxim.tools.reachy_stubs import (
+        NoOpFocusInterestsTool,
+        NoOpFocusOnSoundTool,
+        NoOpMaximCommandTool,
+        NoOpMoveTool,
+        NoOpNoveltyTrackTool,
+        NoOpTrackTargetTool,
+    )
+
+    registry.register(NoOpFocusInterestsTool())
+    registry.register(NoOpFocusOnSoundTool())  # Audio orienting (no-op)
+    registry.register(NoOpMaximCommandTool())
+    registry.register(NoOpMoveTool())  # Direct head movement control (no-op)
+    registry.register(NoOpTrackTargetTool())
+    registry.register(NoOpNoveltyTrackTool())
 
 
 def _check_build_executor_args(

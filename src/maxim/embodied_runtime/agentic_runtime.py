@@ -280,6 +280,26 @@ class AgenticRuntimeMixin:
                 warn("Failed to build comms stack: %s", e, logger=self.log)
         return gateway
 
+    def _runtime_tool_registry(
+        self, response_output: Any, internet_launch_enabled: bool, gateway: Any, granted_mode: Any
+    ) -> Any:
+        """The embodied runtime's tool registry (moved out of ``_start_agentic_runtime``, rule T for #1944's
+        ``approval_exempt``). Never approval-exempt: a person or a robot stands behind this runtime, so a critical
+        ``request_interaction`` nobody can answer refuses (#1944 D4b)."""
+        from maxim.runtime.bootstrap import build_tool_registry
+
+        # Pass maxim=None when headless so robot tools get no-op stubs
+        _maxim_for_tools = self if (hasattr(self, "_capabilities") and self._capabilities.has_robot) else None
+        return build_tool_registry(
+            maxim=_maxim_for_tools,
+            response_output=response_output,
+            internet_launch_enabled=internet_launch_enabled,
+            gateway=gateway,
+            state_manager=self._state_manager,
+            approval_exempt=False,
+            **({"operational_mode": granted_mode} if granted_mode else {}),
+        )
+
     def _build_runtime_executor(
         self,
         *,
@@ -633,7 +653,6 @@ class AgenticRuntimeMixin:
                 build_evaluators,
                 build_memory,
                 build_state,
-                build_tool_registry,
             )
             from maxim.runtime import agent_loop  # noqa: F401  (a loop that cannot import refuses here, before startup)
             from maxim.runtime.bootstrap import build_default_network  # noqa: F401  (so does the DN builder)
@@ -824,17 +843,8 @@ class AgenticRuntimeMixin:
         gateway = self._build_runtime_comms(agent, nac)  # MAXIM_COMMS_ENABLED env
 
         _t_tools = time.time()
-        # Pass maxim=None when headless so robot tools get no-op stubs
-        _maxim_for_tools = self if (hasattr(self, "_capabilities") and self._capabilities.has_robot) else None
         _granted_mode = getattr(self, "launch_operational_mode", None)
-        registry = build_tool_registry(
-            maxim=_maxim_for_tools,
-            response_output=response_output,
-            internet_launch_enabled=bool(allow_internet),
-            gateway=gateway,
-            state_manager=self._state_manager,
-            **({"operational_mode": _granted_mode} if _granted_mode else {}),
-        )
+        registry = self._runtime_tool_registry(response_output, bool(allow_internet), gateway, _granted_mode)
         # --- Learned Tool Index ---
         # Keyword-weighted hashtable for tool relevance scoring in prompts.
         # Constructed BEFORE build_executor so we can pass it as a

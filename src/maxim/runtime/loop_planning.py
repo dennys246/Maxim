@@ -136,6 +136,11 @@ REFUSED_NO_OPERATOR_CHANNEL = "refused_no_operator_channel"
 # parks) and the voice rate cap's refusal, each a machine refusal, spoken.
 REFUSED_VOICE_CEILING = "refused_voice_ceiling"
 REFUSED_VOICE_RATE_CAP = "refused_voice_rate_cap"
+# #1944 (owner decisions D4b, A and B, 2026-12-11): a plan at the plan-approval prompt, or a PLANNING proposal, with no
+# person to answer it (interactive mode OFF) outside a clean sim, refused rather than machine- or policy-approved
+# (``LoopController.gate_plan_approval`` / ``queue_for_approval``).
+REFUSED_NO_PERSON = "refused_no_person"
+NO_PERSON_DETAIL = "it needs a person's approval, and no one was available to answer (interactive mode is off)"
 # What a voice rate-cap refusal says, on every path that refuses one (#1729): the main path, the agent fallback and a
 # parallel batch.
 VOICE_RATE_CAP_DETAIL = "the voice rate cap: too many voice-turn actions in the last minute"
@@ -243,7 +248,8 @@ def refuse_plan(
     sim: Any,
 ) -> None:
     """Refuse a plan the person never answered, typed (``plan_refused``), booked as a machine refusal (no NAc):
-    #1185 S3, a plan proposed while another waits in the slot (``awaiting_human``)."""
+    #1185 S3, a plan proposed while another waits in the slot (``awaiting_human``), and #1944 D4b, a plan with no
+    person to answer it outside a clean sim (``refused_no_person``)."""
     refuser = _Refuser(
         autonomy_controller=autonomy_controller,
         book_machine_refusal=book_machine_refusal,
@@ -333,6 +339,8 @@ def refusal_message(tool_name: str, reason: str, detail: str) -> str:
     ``utils/input_source.py::needs_person_detail`` (from the cause and who approved)."""
     if reason == AWAITING_HUMAN:
         return f"A new plan for {tool_name} was set aside: {detail}."
+    if reason == REFUSED_NO_PERSON:
+        return f"The plan for {tool_name} was not run: {detail}."
     if reason in (REFUSED_NO_OPERATOR_CHANNEL, REFUSED_VOICE_CEILING):
         return f"{tool_name} was not run: {detail}. Type the request to have it run."
     if reason == REFUSED_VOICE_RATE_CAP:
