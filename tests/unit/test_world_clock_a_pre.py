@@ -20,8 +20,7 @@ byte (their content reads no other clock). Everything that writes state uses ``t
 
 from __future__ import annotations
 
-from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
-
+import collections
 import datetime as _dt
 import functools
 import inspect
@@ -38,6 +37,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 from maxim.utils.call_identity import CallRole
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "world_clock_wc5"
@@ -756,12 +756,14 @@ def _prompts_in_two_timezones(tmp_path: Path, port_name: str) -> list[str]:
 
 
 _SUB_HOUR = re.compile(r"(\d{1,2}):\d{2}(?::\d{2})?")
+# A frame's nonce is fresh on every read (#1943 B7: the context pool frames an outcome when the prompt is built).
+_NONCE = re.compile(r"\bid=[0-9a-f]{8}\b")
 
 
 def _hours_only(text: str) -> str:
     """Every clock reading cut to its hour: the children run seconds apart on the real clock, and only a timezone moves
     the hour (a minute or second rollover between them must not count as a difference, or as an equality)."""
-    return _SUB_HOUR.sub(r"\1:<mm>", text)
+    return _NONCE.sub("id=<nonce>", _SUB_HOUR.sub(r"\1:<mm>", text))
 
 
 def test_g_tz_setup_the_host_prompt_depends_on_the_timezone(tmp_path: Path) -> None:
@@ -793,14 +795,15 @@ def test_g_tz_a_no_calendar_prompt_is_the_same_in_every_timezone(tmp_path: Path)
 def _scn_derived(port: Any, tmp_path: Path, name: str, monkeypatch: Any) -> tuple[bytes, dict[str, Any]]:
     """One SCN, registered identically, and every SCN-derived consumer's output under *port*.
 
-    The wall and the ``datetime`` the relative-date parser reads are pinned at T0, so "yesterday" means the day the
-    memories were registered. The Statistician gets a confirmed pattern with a high temporal anomaly (the render
+    The wall and the host port's ``datetime`` (since PR 3 the only calendar the relative-date parser, the Statistician
+    and ``current_phase`` read) are pinned at T0, so "yesterday" means the day the memories were registered. The Statistician gets a confirmed pattern with a high temporal anomaly (the render
     half) and one assessment against the oscillator (the decision half).
     """
     from maxim.agents.statistician_agent import PatternDetector, PatternState, StatisticianAgent
     from maxim.decisions.nac import NAc, NACConfig
     from maxim.retrieval import temporal_signal
     from maxim.simulation.introspection import Observer
+    from maxim.time import agent_time
     from maxim.time.scn import SCN
     from maxim.time.temporal_signature import TemporalSignature
     from maxim.tools.introspection import TemporalPatternsTool
@@ -811,7 +814,7 @@ def _scn_derived(port: Any, tmp_path: Path, name: str, monkeypatch: Any) -> tupl
             return _dt.datetime.fromtimestamp(T0)
 
     monkeypatch.setattr(time, "time", _AdvancingWall(T0, step=0.0))
-    monkeypatch.setattr(temporal_signal, "datetime", _AtT0)
+    monkeypatch.setattr(agent_time, "datetime", _AtT0)  # the patch target is the port from PR 3 (WC5)
     scn = SCN()
     scn.enable_oscillator()
     for i in range(1, 7):  # the same hour on six consecutive days, the last one yesterday
@@ -853,7 +856,6 @@ def test_g_scn_setup_the_host_port_renders_every_scn_derived_time(
     assert seen["nac_anchor_credit"], "no anchor credit: G-scn's NAc check compares nothing"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="G-scn (D-WC2 revised): SCN-derived renders, PR 3")
 def test_g_scn_no_calendar_emits_no_scn_derived_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from maxim.agents.statistician_agent import StatisticianAgent
     from maxim.retrieval.temporal_signal import TemporalReferenceSignal
@@ -873,11 +875,43 @@ def test_g_scn_no_calendar_emits_no_scn_derived_time(tmp_path: Path, monkeypatch
     assert not (seen["patterns"] or {}).get("rhythmic_patterns"), f"temporal_patterns binned: {seen['patterns']}"
     assert not seen["phase"].get("current_phase"), f"current_phase rendered: {seen['phase']}"
     assert seen["relative"] == [], f"a relative date resolved: {seen['relative']}"
+    # No reference is resolved at all, not only none matched: a fallback onto the real wall would resolve "yesterday"
+    # to a day the T0 memories miss, and pass the line above (found at PR 3's review).
+    refs = TemporalReferenceSignal(MagicMock(), port=NO_CALENDAR)._parse_temporal_references("yesterday, every monday")
+    assert refs == [], refs
     assert "[TEMPORAL]" not in seen["summary"], seen["summary"]
     assert seen["assessed_anomaly"] == 0.0, "the assessment read the calendar under NO_CALENDAR"
     # Registration and NAc are untouched (D-WC2 revised): the SCN's bins and NAc's anchor credit are the host run's.
     assert none_bins == host_bins
     assert seen["nac_anchor_credit"] == host["nac_anchor_credit"]
+
+
+def test_g_scn_no_calendar_neutralises_a_saved_anomaly_and_refuses_bin_queries(tmp_path: Path) -> None:
+    """G-scn's other paths (PR 3, from its review): under NO_CALENDAR a host-calendar ``temporal_anomaly`` (a planted one,
+    and one loaded from a host run's save) is neutral, so no reader (the summary, the suggestion ranking, a promotion's
+    metadata) acts on it; and ``temporal_patterns`` answers neither its rhythm nor its bin query."""
+    from maxim.agents.statistician_agent import PatternDetector, PatternState, StatisticianAgent
+    from maxim.time.agent_time import NO_CALENDAR
+    from maxim.time.scn import SCN
+    from maxim.tools.introspection import TemporalPatternsTool
+
+    path = str(tmp_path / "stat.json")
+    host = StatisticianAgent(MagicMock(), MagicMock())
+    host._detectors["latency"] = PatternDetector(
+        metric_name="latency", state=PatternState.CONFIRMED_PATTERN, temporal_anomaly=0.9
+    )
+    host._metric_series["latency"] = collections.deque([1.0, 2.0])
+    host.save(path)
+    loaded = StatisticianAgent(MagicMock(), MagicMock(), port=NO_CALENDAR)
+    loaded.load(path)
+    assert loaded._detectors["latency"].temporal_anomaly == 0.0
+    planted = PatternDetector(metric_name="planted", temporal_anomaly=0.9)
+    loaded._assess_with_temporal_context(planted)
+    assert planted.temporal_anomaly == 0.0
+    tool = TemporalPatternsTool(SCN(), port=NO_CALENDAR)
+    for kwargs in ({"discover_rhythms": True}, {"hour": 9, "day": 2}):
+        out = tool.execute(**kwargs).output
+        assert out.get("available") is False and "memory_ids" not in out and "rhythmic_patterns" not in out, out
 
 
 def _window_hippocampus(clock: _StepMachinery) -> Any:
