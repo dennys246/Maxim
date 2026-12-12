@@ -728,6 +728,80 @@ def test_retiring_is_append_only(repo, capsys):
     assert rc == 1 and "`retired` is append-only" in out
 
 
+# ── rule 7 on a branch's own commits (docs/plans/release_gates_rule7_branch_history_approach.md) ─────────────────
+
+
+def _rec(key: str, reason: str = "r") -> dict:
+    return {"kind": "item", "key": key, "reason": reason, "ref": "#1", "date": "2026-10-15"}
+
+
+def _set_retired(r: Repo, recs: list[dict]) -> None:
+    r.edit_gate(lambda g: g.update(retired=list(recs)))
+
+
+def _git_at(r: Repo, day: int, *args: str) -> None:
+    """A git command whose commit (if any) is dated 2099-01-<day>: after the fixture's commits, in a set order, so
+    git's choice between two merge-bases is deterministic (it picks by date)."""
+    stamp = f"2099-01-{day:02d}T00:00:00"
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@t",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@t",
+        GIT_AUTHOR_DATE=stamp,
+        GIT_COMMITTER_DATE=stamp,
+    )
+    subprocess.run(["git", *args], cwd=r.root, env=env, capture_output=True, text=True, check=True)
+
+
+def _commit_at(r: Repo, day: int, msg: str) -> str:
+    _git(r.root, "add", "-A")
+    _git_at(r, day, "commit", "-q", "--allow-empty", "-m", msg)
+    return _git(r.root, "rev-parse", "HEAD").strip()
+
+
+def _five_items(r: Repo) -> None:
+    r.edit_gate(
+        lambda g: g.update(
+            items=[{"id": i, "ref": "#1", "scope": "s", "evidence": [], "red_gate": None} for i in "12345"]
+        )
+    )
+    r.commit("items 2-5")
+
+
+def _crossed(r: Repo) -> None:
+    """#1964's shape: the branch retires X (item 2), then main retires Y (item 3). HEAD is the branch."""
+    _five_items(r)
+    _git(r.root, "checkout", "-q", "-b", "feat")
+    _set_retired(r, [_rec("2")])
+    r.commit("X on the branch")
+    _git(r.root, "checkout", "-q", "main")
+    _set_retired(r, [_rec("3")])
+    r.commit("Y on main")
+    _git(r.root, "checkout", "-q", "feat")
+
+
+def _merge(r: Repo, ref: str, recs: list[dict]) -> None:
+    """A catch-up merge of ``ref`` whose conflict resolution writes ``recs`` as the retired list."""
+    _git(r.root, "merge", "-q", "--no-ff", "--no-commit", "-s", "ours", ref)
+    _set_retired(r, recs)
+    r.commit(f"merge {ref}")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#1964: rule 7 holds a branch's own commits to an exact prefix, so main's newer record can never come first",
+)
+def test_a_branch_record_after_mains_newer_record_passes(repo, capsys):
+    """The #1964 shape: main's newer record first, the branch's own after it. Before rule 7 told a branch's own
+    commits from main's, the branch's X commit demanded [X, ...] while main demanded [Y, ...]: no order passed."""
+    _crossed(repo)
+    _merge(repo, "main", [_rec("3"), _rec("2")])
+    rc, out = run(capsys)
+    assert rc == 0, out
+
+
 def test_a_malformed_historical_version_fails(repo, capsys):
     repo.write(GATES, "{not json")
     repo.commit("broken")
