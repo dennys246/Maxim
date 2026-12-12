@@ -481,8 +481,9 @@ def test_bio_stack_session_end_logs_a_failed_dn_close(caplog: pytest.LogCaptureF
     """``BioStack.on_session_end`` is cleanup: a raise from the DN's close is logged, never propagated."""
     from maxim.runtime.bio_stack import BioStack
 
-    bio = BioStack.__new__(BioStack)  # frozen: only the three fields on_session_end reads
+    bio = BioStack.__new__(BioStack)  # frozen: only the four fields on_session_end reads
     object.__setattr__(bio, "distributor", None)
+    object.__setattr__(bio, "memory_hub", None)  # the ConceptExtractor stop (#1263) has no hub to stop here
     object.__setattr__(bio, "save_cerebellum", lambda: None)
     object.__setattr__(
         bio, "default_network", SimpleNamespace(close=MagicMock(side_effect=RuntimeError("close blew up")))

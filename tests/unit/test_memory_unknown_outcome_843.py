@@ -252,7 +252,7 @@ def test_a_plain_semantic_memory_is_reinforced_once_per_episode() -> None:
     before = plain.reinforcement_count
     from maxim.memory.cross_layer import CrossLayerGraph
 
-    extractor = ConceptExtractor(atl=atl, cross_layer=CrossLayerGraph(layers={"atl": atl}))
+    extractor = ConceptExtractor(atl=atl, cross_layer=CrossLayerGraph(layers={"atl": atl}), start_worker=False)
     extractor._register_concept("kettle", "object", "ep-1", _episode(None))
     assert plain.reinforcement_count == before + 1
 

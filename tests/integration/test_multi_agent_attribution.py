@@ -50,27 +50,31 @@ from tests.policy_helpers import TEST_POLICY
 
 
 @pytest.fixture
-def agent_pair(tmp_path: Path) -> tuple[Any, Any]:
+def agent_pair(tmp_path: Path, owned) -> tuple[Any, Any]:
     """Two fully-isolated AgentFactory agents sharing a tmp persistence root."""
     factory = AgentFactory(base_data_dir=tmp_path)
-    agent_a = factory.create_agent(
-        AgentConfig(
-            agent_id="agent_alpha",
-            role="npc",
-            persistence_dir=str(tmp_path / "agent_alpha"),
-            remembers=True,
-            learns=True,
-            policy=None,
+    agent_a = owned(
+        factory.create_agent(
+            AgentConfig(
+                agent_id="agent_alpha",
+                role="npc",
+                persistence_dir=str(tmp_path / "agent_alpha"),
+                remembers=True,
+                learns=True,
+                policy=None,
+            )
         )
     )
-    agent_b = factory.create_agent(
-        AgentConfig(
-            agent_id="agent_bravo",
-            role="npc",
-            persistence_dir=str(tmp_path / "agent_bravo"),
-            remembers=True,
-            learns=True,
-            policy=None,
+    agent_b = owned(
+        factory.create_agent(
+            AgentConfig(
+                agent_id="agent_bravo",
+                role="npc",
+                persistence_dir=str(tmp_path / "agent_bravo"),
+                remembers=True,
+                learns=True,
+                policy=None,
+            )
         )
     )
     yield agent_a, agent_b
@@ -463,47 +467,53 @@ class TestCreateFullAgentBioStackAgentIdPropagation:
     See docs/experiments/32_wire_a_post_w1_w2.md.
     """
 
-    def test_memory_hub_agent_id_matches_config_agent_id(self, tmp_path: Path) -> None:
+    def test_memory_hub_agent_id_matches_config_agent_id(self, tmp_path: Path, owned) -> None:
         factory = AgentFactory(base_data_dir=tmp_path)
-        instance = factory.create_full_agent(
-            AgentConfig(
-                agent_id="probe_agent_xyz",
-                role="pc",
-                persistence_dir=str(tmp_path / "probe"),
-                with_bio_stack=True,
-                with_executor=False,
-                with_pain_bridge=False,
-                with_fear_gate=False,
-                policy=None,
+        instance = owned(
+            factory.create_full_agent(
+                AgentConfig(
+                    agent_id="probe_agent_xyz",
+                    role="pc",
+                    persistence_dir=str(tmp_path / "probe"),
+                    with_bio_stack=True,
+                    with_executor=False,
+                    with_pain_bridge=False,
+                    with_fear_gate=False,
+                    policy=None,
+                )
             )
         )
         assert instance.memory_hub is not None
         assert instance.memory_hub.agent_id == "probe_agent_xyz"
 
-    def test_two_full_agents_have_disjoint_memory_hub_agent_ids(self, tmp_path: Path) -> None:
+    def test_two_full_agents_have_disjoint_memory_hub_agent_ids(self, tmp_path: Path, owned) -> None:
         factory = AgentFactory(base_data_dir=tmp_path)
-        a = factory.create_full_agent(
-            AgentConfig(
-                agent_id="alpha",
-                role="pc",
-                persistence_dir=str(tmp_path / "alpha"),
-                with_bio_stack=True,
-                with_executor=False,
-                with_pain_bridge=False,
-                with_fear_gate=False,
-                policy=None,
+        a = owned(
+            factory.create_full_agent(
+                AgentConfig(
+                    agent_id="alpha",
+                    role="pc",
+                    persistence_dir=str(tmp_path / "alpha"),
+                    with_bio_stack=True,
+                    with_executor=False,
+                    with_pain_bridge=False,
+                    with_fear_gate=False,
+                    policy=None,
+                )
             )
         )
-        b = factory.create_full_agent(
-            AgentConfig(
-                agent_id="bravo",
-                role="pc",
-                persistence_dir=str(tmp_path / "bravo"),
-                with_bio_stack=True,
-                with_executor=False,
-                with_pain_bridge=False,
-                with_fear_gate=False,
-                policy=None,
+        b = owned(
+            factory.create_full_agent(
+                AgentConfig(
+                    agent_id="bravo",
+                    role="pc",
+                    persistence_dir=str(tmp_path / "bravo"),
+                    with_bio_stack=True,
+                    with_executor=False,
+                    with_pain_bridge=False,
+                    with_fear_gate=False,
+                    policy=None,
+                )
             )
         )
         assert a.memory_hub is not None and b.memory_hub is not None
@@ -514,7 +524,7 @@ class TestCreateFullAgentBioStackAgentIdPropagation:
         # "default_agent").
         assert a.memory_hub.agent_id != b.memory_hub.agent_id
 
-    def test_nac_cluster_reward_bias_keys_use_config_agent_id(self, tmp_path: Path) -> None:
+    def test_nac_cluster_reward_bias_keys_use_config_agent_id(self, tmp_path: Path, owned) -> None:
         """The downstream symptom of Bug A: ``NAc._cluster_reward_bias``
         keys carry the loop-time ``agent_id``.  After Fix A, writing
         through ``update_cluster_reward_bias`` with the config's
@@ -522,16 +532,18 @@ class TestCreateFullAgentBioStackAgentIdPropagation:
         not by ``default_agent``.
         """
         factory = AgentFactory(base_data_dir=tmp_path)
-        instance = factory.create_full_agent(
-            AgentConfig(
-                agent_id="downstream_probe",
-                role="pc",
-                persistence_dir=str(tmp_path / "ds"),
-                with_bio_stack=True,
-                with_executor=False,
-                with_pain_bridge=False,
-                with_fear_gate=False,
-                policy=None,
+        instance = owned(
+            factory.create_full_agent(
+                AgentConfig(
+                    agent_id="downstream_probe",
+                    role="pc",
+                    persistence_dir=str(tmp_path / "ds"),
+                    with_bio_stack=True,
+                    with_executor=False,
+                    with_pain_bridge=False,
+                    with_fear_gate=False,
+                    policy=None,
+                )
             )
         )
         assert instance.nac is not None
@@ -595,17 +607,21 @@ class TestCreateFullAgentBodyStateWiring:
 
         return AgentFactory(base_data_dir=tmp_path, component_registry=ComponentRegistry())
 
-    def test_default_off_leaves_hub_unwired(self, tmp_path: Path) -> None:
+    def test_default_off_leaves_hub_unwired(self, tmp_path: Path, owned) -> None:
         factory = self._factory(tmp_path)
-        instance = factory.create_full_agent(self._config(tmp_path, "arm_a_probe"), tool_registry=self._registry())
+        instance = owned(
+            factory.create_full_agent(self._config(tmp_path, "arm_a_probe"), tool_registry=self._registry())
+        )
         assert instance.memory_hub is not None
         assert instance.embodiment is not None, "embodiment_ref did not resolve — test precondition broken"
         assert instance.memory_hub.embodiment is None  # arm-A status quo
 
-    def test_enabled_wires_hub_embodiment(self, tmp_path: Path, monkeypatch) -> None:
+    def test_enabled_wires_hub_embodiment(self, tmp_path: Path, monkeypatch, owned) -> None:
         monkeypatch.setenv("MAXIM_ENABLE_BODY_STATE_PROMPT", "1")
         factory = self._factory(tmp_path)
-        instance = factory.create_full_agent(self._config(tmp_path, "arm_c_probe"), tool_registry=self._registry())
+        instance = owned(
+            factory.create_full_agent(self._config(tmp_path, "arm_c_probe"), tool_registry=self._registry())
+        )
         assert instance.memory_hub is not None
         assert instance.embodiment is not None
         assert instance.memory_hub.embodiment is instance.embodiment

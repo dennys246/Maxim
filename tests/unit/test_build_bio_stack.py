@@ -31,74 +31,74 @@ class TestBuildBioStackSignature:
 class TestBuildBioStackCore:
     """Core construction invariants."""
 
-    def test_returns_bio_stack_instance(self):
+    def test_returns_bio_stack_instance(self, owned):
         from maxim.runtime.bio_stack import BioStack, build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert isinstance(bio, BioStack)
 
-    def test_all_core_systems_populated(self):
+    def test_all_core_systems_populated(self, owned):
         from maxim.decisions.nac import NAc
         from maxim.memory.hippocampus import Hippocampus
         from maxim.runtime.bio_stack import build_bio_stack
         from maxim.similarity.ec import EntorhinalCortex
         from maxim.time.scn import SCN
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert isinstance(bio.hippocampus, Hippocampus)
         assert isinstance(bio.nac, NAc)
         assert isinstance(bio.scn, SCN)
         assert isinstance(bio.ec, EntorhinalCortex)
 
-    def test_memory_hub_populated(self):
+    def test_memory_hub_populated(self, owned):
         from maxim.integration.memory_hub import MemoryHub
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert isinstance(bio.memory_hub, MemoryHub)
 
-    def test_pain_bus_populated(self):
+    def test_pain_bus_populated(self, owned):
         from maxim.proprioception.pain_bus import PainBus
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert isinstance(bio.pain_bus, PainBus)
 
-    def test_reaction_bus_is_pain_bus_internal_bus(self):
+    def test_reaction_bus_is_pain_bus_internal_bus(self, owned):
         """ReactionBus on BioStack is the one owned by PainBus."""
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.reaction_bus is bio.pain_bus.reaction_bus
 
-    def test_default_network_none_by_default(self):
+    def test_default_network_none_by_default(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.default_network is None
 
 
 class TestBuildBioStackFrozen:
     """BioStack is frozen — field reassignment is rejected."""
 
-    def test_cannot_reassign_hippocampus(self):
+    def test_cannot_reassign_hippocampus(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         with pytest.raises(dataclasses.FrozenInstanceError):
             bio.hippocampus = None  # type: ignore[misc]
 
-    def test_cannot_reassign_pain_bus(self):
+    def test_cannot_reassign_pain_bus(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         with pytest.raises(dataclasses.FrozenInstanceError):
             bio.pain_bus = None  # type: ignore[misc]
 
-    def test_cannot_reassign_memory_hub(self):
+    def test_cannot_reassign_memory_hub(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         with pytest.raises(dataclasses.FrozenInstanceError):
             bio.memory_hub = None  # type: ignore[misc]
 
@@ -106,54 +106,54 @@ class TestBuildBioStackFrozen:
 class TestBuildBioStackMemoryHubBridges:
     """MemoryHub bridges are alive (inherited from build_memory_hub)."""
 
-    def test_plan_bridge_alive(self):
+    def test_plan_bridge_alive(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.memory_hub._plan_bridge is not None
 
-    def test_escalation_bridge_alive(self):
+    def test_escalation_bridge_alive(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.memory_hub._escalation_bridge is not None
 
-    def test_fear_bridge_alive(self):
+    def test_fear_bridge_alive(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.memory_hub._fear_bridge is not None
 
 
 class TestBuildBioStackPersistence:
     """Persistence paths derived from persistence_dir."""
 
-    def test_no_persistence_when_dir_is_none(self):
+    def test_no_persistence_when_dir_is_none(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent", persistence_dir=None)
+        bio = owned(build_bio_stack(agent_id="default_agent", persistence_dir=None))
         assert bio.hippocampus.config.persistence_path is None
 
-    def test_hippocampus_persistence_path(self, tmp_path):
+    def test_hippocampus_persistence_path(self, owned, tmp_path):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent", persistence_dir=tmp_path)
+        bio = owned(build_bio_stack(agent_id="default_agent", persistence_dir=tmp_path))
         assert bio.hippocampus.config.persistence_path == str(tmp_path / "hippocampus.json")
 
-    def test_persistence_dir_as_string(self, tmp_path):
+    def test_persistence_dir_as_string(self, owned, tmp_path):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent", persistence_dir=str(tmp_path))
+        bio = owned(build_bio_stack(agent_id="default_agent", persistence_dir=str(tmp_path)))
         assert bio.hippocampus.config.persistence_path == str(tmp_path / "hippocampus.json")
 
 
 class TestBuildBioStackATL:
     """ATL is optional — try/except at import time."""
 
-    def test_atl_populated_when_available(self):
+    def test_atl_populated_when_available(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         # ATL may or may not be available depending on deps.
         # When available, it should be an ATL instance.
         if bio.atl is not None:
@@ -161,10 +161,10 @@ class TestBuildBioStackATL:
 
             assert isinstance(bio.atl, ATL)
 
-    def test_atl_persistence_path_when_dir_provided(self, tmp_path):
+    def test_atl_persistence_path_when_dir_provided(self, owned, tmp_path):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent", persistence_dir=tmp_path)
+        bio = owned(build_bio_stack(agent_id="default_agent", persistence_dir=tmp_path))
         if bio.atl is not None:
             assert bio.atl.config.persistence_path == str(tmp_path / "atl.json")
 
@@ -172,33 +172,33 @@ class TestBuildBioStackATL:
 class TestBuildBioStackPreBuiltPainBus:
     """Sim AUT pattern: pre-built PainBus gets standard learners subscribed."""
 
-    def test_uses_pre_built_pain_bus(self):
+    def test_uses_pre_built_pain_bus(self, owned):
         from maxim.proprioception.pain_bus import PainBus
         from maxim.runtime.bio_stack import build_bio_stack
 
         early_bus = PainBus(_allow_raw=True)
-        bio = build_bio_stack(agent_id="default_agent", pain_bus=early_bus)
+        bio = owned(build_bio_stack(agent_id="default_agent", pain_bus=early_bus))
         assert bio.pain_bus is early_bus
 
-    def test_pre_built_bus_gets_hippocampus_subscriber(self):
+    def test_pre_built_bus_gets_hippocampus_subscriber(self, owned):
         from maxim.proprioception.pain_bus import PainBus
         from maxim.runtime.bio_stack import build_bio_stack
 
         early_bus = PainBus(_allow_raw=True)
         subs_before = len(early_bus._pain_signal_subs)
-        build_bio_stack(agent_id="default_agent", pain_bus=early_bus)
+        owned(build_bio_stack(agent_id="default_agent", pain_bus=early_bus))
         # At least hippocampus + nac subscribers added
         assert len(early_bus._pain_signal_subs) >= subs_before + 2
 
-    def test_pre_built_bus_reaction_bus_exposed(self):
+    def test_pre_built_bus_reaction_bus_exposed(self, owned):
         from maxim.proprioception.pain_bus import PainBus
         from maxim.runtime.bio_stack import build_bio_stack
 
         early_bus = PainBus(_allow_raw=True)
-        bio = build_bio_stack(agent_id="default_agent", pain_bus=early_bus)
+        bio = owned(build_bio_stack(agent_id="default_agent", pain_bus=early_bus))
         assert bio.reaction_bus is early_bus.reaction_bus
 
-    def test_additional_pain_subscribers_with_pre_built_bus(self):
+    def test_additional_pain_subscribers_with_pre_built_bus(self, owned):
         from maxim.proprioception.pain_bus import PainBus
         from maxim.runtime.bio_stack import build_bio_stack
 
@@ -208,10 +208,12 @@ class TestBuildBioStackPreBuiltPainBus:
         def extra_sub(signal):
             calls.append(signal)
 
-        bio = build_bio_stack(
-            agent_id="default_agent",
-            pain_bus=early_bus,
-            additional_pain_subscribers=(extra_sub,),
+        bio = owned(
+            build_bio_stack(
+                agent_id="default_agent",
+                pain_bus=early_bus,
+                additional_pain_subscribers=(extra_sub,),
+            )
         )
         assert extra_sub in bio.pain_bus._pain_signal_subs
 
@@ -219,7 +221,7 @@ class TestBuildBioStackPreBuiltPainBus:
 class TestBuildBioStackAdditionalSubscribers:
     """Additional pain subscribers wired through build_pain_bus path."""
 
-    def test_additional_subscriber_registered(self):
+    def test_additional_subscriber_registered(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
         calls = []
@@ -227,21 +229,21 @@ class TestBuildBioStackAdditionalSubscribers:
         def extra_sub(signal):
             calls.append(signal)
 
-        bio = build_bio_stack(agent_id="default_agent", additional_pain_subscribers=(extra_sub,))
+        bio = owned(build_bio_stack(agent_id="default_agent", additional_pain_subscribers=(extra_sub,)))
         assert extra_sub in bio.pain_bus._pain_signal_subs
 
 
 class TestBuildBioStackDefaultNetwork:
     """DefaultNetwork is opt-in."""
 
-    def test_default_network_constructed_when_requested(self):
+    def test_default_network_constructed_when_requested(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        build_bio_stack(agent_id="default_agent", with_default_network=True)
+        owned(build_bio_stack(agent_id="default_agent", with_default_network=True))
         # DN is an optional dep — may be None if not installed
         # but the builder should attempt construction
 
-    def test_dn_params_forwarded(self):
+    def test_dn_params_forwarded(self, owned):
         """DN parameters forwarded to build_default_network."""
         from unittest.mock import MagicMock, patch
 
@@ -252,13 +254,15 @@ class TestBuildBioStackDefaultNetwork:
             sentinel_maxim = object()
             sentinel_bus = object()
             sentinel_fear = object()
-            bio = build_bio_stack(
-                agent_id="default_agent",
-                with_default_network=True,
-                dn_maxim=sentinel_maxim,
-                dn_bus=sentinel_bus,
-                dn_fear_agent=sentinel_fear,
-                dn_frame_size=(320, 240),
+            bio = owned(
+                build_bio_stack(
+                    agent_id="default_agent",
+                    with_default_network=True,
+                    dn_maxim=sentinel_maxim,
+                    dn_bus=sentinel_bus,
+                    dn_fear_agent=sentinel_fear,
+                    dn_frame_size=(320, 240),
+                )
             )
             mock_dn.assert_called_once()
             call_kwargs = mock_dn.call_args.kwargs
@@ -274,20 +278,20 @@ class TestBuildBioStackDefaultNetwork:
 class TestBuildBioStackComposesBuilders:
     """Verify build_bio_stack calls the individual Wave 1+2 builders."""
 
-    def test_memory_hub_core_systems_match_bio_stack(self):
+    def test_memory_hub_core_systems_match_bio_stack(self, owned):
         """MemoryHub's core systems are the same objects as BioStack's."""
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.memory_hub.hippocampus is bio.hippocampus
         assert bio.memory_hub.nac is bio.nac
         assert bio.memory_hub.scn is bio.scn
         assert bio.memory_hub.ec is bio.ec
 
-    def test_memory_hub_atl_matches_bio_stack(self):
+    def test_memory_hub_atl_matches_bio_stack(self, owned):
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent")
+        bio = owned(build_bio_stack(agent_id="default_agent"))
         assert bio.memory_hub.atl is bio.atl
 
     def test_post_hub_failure_has_no_worker_to_leak(self, monkeypatch):
@@ -332,10 +336,10 @@ def test_a_failed_thought_gate_or_pipeline_build_raises(monkeypatch: pytest.Monk
         BS.build_bio_stack(agent_id="default_agent")
 
 
-def test_the_bio_stack_always_carries_a_thought_gate_and_pipeline() -> None:
+def test_the_bio_stack_always_carries_a_thought_gate_and_pipeline(owned) -> None:
     from maxim.integration.bio_enrichment import BioEnrichmentPipeline
     from maxim.runtime.bio_stack import build_bio_stack
     from maxim.runtime.thought_gate import ThoughtGate
 
-    bio = build_bio_stack(agent_id="default_agent")
+    bio = owned(build_bio_stack(agent_id="default_agent"))
     assert isinstance(bio.thought_gate, ThoughtGate) and isinstance(bio.bio_enrichment_pipeline, BioEnrichmentPipeline)

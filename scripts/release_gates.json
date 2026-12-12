@@ -358,8 +358,14 @@
           "id": "1263.concept-extractor",
           "ref": "#1263",
           "scope": "ConceptExtractor worker threads are stopped by their owner; none outlive the test or sim that started them (#1263 part, owner decision 2026-10-15). Site: memory/concept_extractor.py::ConceptExtractor._worker_loop (about 123 still alive at the end of a fast unit run, #1281 evidence).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_concept_extractor_owned_1263.py::test_no_test_leaves_a_concept_extractor_worker_running",
+            "tests/unit/test_concept_extractor_owned_1263.py::test_the_stack_end_stops_the_worker_its_builder_started_and_the_next_session_revives_it"
+          ],
+          "red_gate": {
+            "commit": "0d5ca44064d0daf632c40c4ddf51ae47b53bbbce",
+            "nodeid": "tests/unit/test_concept_extractor_owned_1263.py::test_no_test_leaves_a_concept_extractor_worker_running"
+          }
         },
         {
           "id": "1264",

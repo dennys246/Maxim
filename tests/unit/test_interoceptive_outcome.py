@@ -282,8 +282,10 @@ def test_gate_d_a_crossing_by_drift_alone_is_one_satiation() -> None:
 # ── when a record exists (wiring S3) ────────────────────────────────────────────
 
 
-def _executor(tmp_path: Path, agent_id: str, *extra_tools: Any) -> Any:
-    """An executor on the canonical builders (``build_bio_stack`` + ``build_executor``), fire pit in scene."""
+def _executor(owned: Any, tmp_path: Path, agent_id: str, *extra_tools: Any) -> Any:
+    """An executor on the canonical builders (``build_bio_stack`` + ``build_executor``), fire pit in scene.
+
+    ``owned`` (the conftest fixture) stops the bio stack's hub worker at the calling test's teardown (#1263)."""
     from maxim.embodiment.component_registry import ComponentRegistry
     from maxim.runtime.bio_stack import build_bio_stack
     from maxim.runtime.bootstrap import build_executor
@@ -293,7 +295,9 @@ def _executor(tmp_path: Path, agent_id: str, *extra_tools: Any) -> Any:
     registry = ToolRegistry()
     for tool in extra_tools:
         registry.register(tool)
-    bio = build_bio_stack(agent_id=agent_id or "gl2a_unbound", persistence_dir=str(tmp_path / (agent_id or "unbound")))
+    bio = owned(
+        build_bio_stack(agent_id=agent_id or "gl2a_unbound", persistence_dir=str(tmp_path / (agent_id or "unbound")))
+    )
     executor = build_executor(
         tool_registry=registry,
         policy=TEST_POLICY,
@@ -336,9 +340,9 @@ def _probe_tools() -> tuple[Any, Any]:
     return _Plain(), _Raises()
 
 
-def test_record_iff_an_agent_bound_body_and_the_tool_ran(tmp_path: Path) -> None:
+def test_record_iff_an_agent_bound_body_and_the_tool_ran(owned, tmp_path: Path) -> None:
     plain, raises = _probe_tools()
-    bound = _executor(tmp_path, "gl2a_bound", plain, raises)
+    bound = _executor(owned, tmp_path, "gl2a_bound", plain, raises)
     warm = bound.execute({"tool_name": "fire_pit_warm_self", "params": {}})
     assert warm.interoceptive_outcome is not None
     other = bound.execute({"tool_name": "gl2a_plain", "params": {}})
@@ -346,13 +350,13 @@ def test_record_iff_an_agent_bound_body_and_the_tool_ran(tmp_path: Path) -> None
     assert other.interoceptive_outcome.drive_delta == ()
     assert bound.execute({"tool_name": "gl2a_raises", "params": {}}).interoceptive_outcome is None
     assert bound.execute({"tool_name": "gl2a_not_registered", "params": {}}).interoceptive_outcome is None
-    unbound = _executor(tmp_path, "")  # create.embodiment(), foundry and probe bodies: agent_id == ""
+    unbound = _executor(owned, tmp_path, "")  # create.embodiment(), foundry and probe bodies: agent_id == ""
     assert unbound.execute({"tool_name": "fire_pit_warm_self", "params": {}}).interoceptive_outcome is None
 
 
-def test_str_of_a_tool_output_is_byte_identical_with_and_without_the_record(tmp_path: Path) -> None:
+def test_str_of_a_tool_output_is_byte_identical_with_and_without_the_record(owned, tmp_path: Path) -> None:
     """#1189: ``ToolOutput`` reaches the Hippocampus's searchable text through ``str``."""
-    bound = _executor(tmp_path, "gl2a_bound")
+    bound = _executor(owned, tmp_path, "gl2a_bound")
     out = bound.execute({"tool_name": "fire_pit_touch", "params": {}})
     assert out.interoceptive_outcome is not None
     bare = dataclasses.replace(out, interoceptive_outcome=None)
@@ -362,9 +366,9 @@ def test_str_of_a_tool_output_is_byte_identical_with_and_without_the_record(tmp_
         assert token not in str(out)
 
 
-def test_the_unreadable_sensor_pop_records_no_satiation(tmp_path: Path) -> None:
+def test_the_unreadable_sensor_pop_records_no_satiation(owned, tmp_path: Path) -> None:
     """Satiation is the two ``elif cleared:`` sites only, never the silent pop of an unreadable sensor."""
-    bound = _executor(tmp_path, "gl2a_bound")
+    bound = _executor(owned, tmp_path, "gl2a_bound")
     root = bound.embodiment.root
     root.vital_metrics["core_temperature"] = -0.6
     bound.embodiment.evaluate_failures()  # latches core_temperature
@@ -497,7 +501,7 @@ def test_t1_16_ranking_and_substring_search_are_identical_without_the_record(
     assert views() == with_record
 
 
-def test_a_record_on_an_otherwise_unchanged_output_is_not_dropped(tmp_path: Path) -> None:
+def test_a_record_on_an_otherwise_unchanged_output_is_not_dropped(owned, tmp_path: Path) -> None:
     """``_stamp_invocation`` returns its input unchanged when every stamp already matches; the record is
     in that comparison, or a record on an output with no other stamp (no bridge, no readable drive)
     would be silently dropped (§5.2)."""
@@ -505,7 +509,7 @@ def test_a_record_on_an_otherwise_unchanged_output_is_not_dropped(tmp_path: Path
     from maxim.runtime.executor import _OutcomeStart
     from maxim.tools.base import ToolOutput
 
-    bound = _executor(tmp_path, "gl2a_bound")
+    bound = _executor(owned, tmp_path, "gl2a_bound")
     bound._tool_pain_bridge = None  # no surprise and no pain to stamp
     bare = ToolOutput(success=True)
     start = _OutcomeStart(cause=CauseRef(tool="gl2a_plain"), specs={}, before={})
@@ -515,13 +519,13 @@ def test_a_record_on_an_otherwise_unchanged_output_is_not_dropped(tmp_path: Path
     assert stamped.interoceptive_outcome.cause == CauseRef(tool="gl2a_plain")
 
 
-def test_a_window_sees_only_its_own_threads_evaluations(tmp_path: Path) -> None:
+def test_a_window_sees_only_its_own_threads_evaluations(owned, tmp_path: Path) -> None:
     """The orchestrator's narrator tools evaluate the AUT's body on ANOTHER thread (§3.1.2); their drift
     and clears never land in the AUT executor's window."""
     import threading
     import time as _time
 
-    bound = _executor(tmp_path, "gl2a_bound")
+    bound = _executor(owned, tmp_path, "gl2a_bound")
     emb = bound.embodiment
     root = emb.root
     root.vital_metrics["core_temperature"] = -0.6
@@ -536,11 +540,11 @@ def test_a_window_sees_only_its_own_threads_evaluations(tmp_path: Path) -> None:
     assert window.drift == {} and window.drift_dt_s == 0.0 and window.cleared == {}
 
 
-def test_nested_windows_close_by_identity(tmp_path: Path) -> None:
+def test_nested_windows_close_by_identity(owned, tmp_path: Path) -> None:
     """Two empty windows compare equal by value; closing the inner one must not close the outer."""
     import time as _time
 
-    emb = _executor(tmp_path, "gl2a_bound").embodiment
+    emb = _executor(owned, tmp_path, "gl2a_bound").embodiment
     emb.evaluate_failures()  # baseline poll
     with emb.outcome_window() as outer:
         with emb.outcome_window() as inner:
@@ -551,17 +555,17 @@ def test_nested_windows_close_by_identity(tmp_path: Path) -> None:
     assert emb._open_windows() == []
 
 
-def test_a_self_affordance_names_no_causing_entity(tmp_path: Path) -> None:
+def test_a_self_affordance_names_no_causing_entity(owned, tmp_path: Path) -> None:
     """``CauseRef.entity`` is never the sufferer: the body's own affordance names the act, not an entity."""
-    bound = _executor(tmp_path, "gl2a_bound")
+    bound = _executor(owned, tmp_path, "gl2a_bound")
     out = bound.execute({"tool_name": "infant_humanoid_turn_left", "params": {}})
     cause = out.interoceptive_outcome.cause
     assert (cause.entity, cause.affordance, cause.tool) == ("", "turn_left", "infant_humanoid_turn_left")
 
 
-def test_only_an_affordance_names_a_causing_entity(tmp_path: Path) -> None:
+def test_only_an_affordance_names_a_causing_entity(owned, tmp_path: Path) -> None:
     """Sensing a scene item does nothing to it: a sensor read or sense names no causing entity."""
-    bound = _executor(tmp_path, "gl2a_bound")
+    bound = _executor(owned, tmp_path, "gl2a_bound")
     for tool in ("sense_fire_pit", "read_fire_pit_heat_output"):
         cause = bound.execute({"tool_name": tool, "params": {}}).interoceptive_outcome.cause
         assert (cause.entity, cause.affordance, cause.tool) == ("", "", tool)
