@@ -122,7 +122,7 @@ class TestBridgeNoopHandling:
 
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(response_timeout=5.0, settle_s=0.3)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
 
         def fake_aut():
             time.sleep(0.1)

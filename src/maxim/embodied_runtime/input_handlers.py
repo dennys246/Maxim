@@ -88,9 +88,11 @@ class InputHandlerMixin:
                 warn("CLI listener unavailable: %s", e, logger=self.log)
                 return
 
+            from maxim.interactive.prompts import typed_at_terminal
+
             stdin = sys.stdin
             stdout = sys.stdout
-            if stdin is None or not hasattr(stdin, "isatty") or not stdin.isatty():
+            if not typed_at_terminal():  # the one "a person typed this" predicate (#1944, #1342 item 2)
                 return
 
             prompt = "maxim> "
@@ -360,7 +362,13 @@ class InputHandlerMixin:
         # Forward CLI input to agentic state so LLM worker can see it
         agentic_state = getattr(self, "_agentic_state", None)
         if agentic_state is not None and hasattr(agentic_state, "data"):
-            agentic_state.data["pending_cli_input"] = raw
+            from maxim.runtime.loop_perception import LOCAL_CLI_LOCK
+            from maxim.runtime.state import LOCAL_CLI_SLOT
+
+            # The mailbox and this reader's own slot (only a line typed here may trigger prefetch), written under
+            # the lock take_user_input pops them under, so neither is taken alone
+            with LOCAL_CLI_LOCK:
+                agentic_state.data.update({"pending_cli_input": raw, LOCAL_CLI_SLOT: raw})
             self.log.warning("CLI input forwarded to agentic state: %s", raw[:50])
         else:
             self.log.warning("Agentic state not available for CLI forwarding (state=%s)", agentic_state)

@@ -339,6 +339,7 @@ def test_the_mode_switch_tool_sees_the_grant() -> None:
 
     robot = _Robot()
     registry = build_tool_registry(
+        approval_exempt=False,
         internet_launch_enabled=False,
         maxim=robot,
         autonomy_controller=AutonomyController(
@@ -366,7 +367,7 @@ def test_the_robot_runtime_carries_the_grant() -> None:
     assert "_validate_operational_grant(args, raw_argv)" in cli_source
     source = inspect.getsource(agentic_runtime)
     assert "executor.set_operational_override(_granted_mode)" in source
-    assert '**({"operational_mode": _granted_mode} if _granted_mode else {})' in source
+    assert '**({"operational_mode": granted_mode} if granted_mode else {})' in source  # _runtime_tool_registry (#1944)
     from maxim.embodied_runtime import selfy
 
     # a capability request never parks the head (#1806 PR 1c derived the no-park set from RUN_MODES; behaviour pin)

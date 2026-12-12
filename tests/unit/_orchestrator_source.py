@@ -192,6 +192,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
     # operator command parser and the line reader stay nested in it)
     ("operator_input.py", "start_operator_input"),
+    # #1342 item 2 (2026-12-11, rule T): the /focus command, moved verbatim out of start_operator_input
+    ("operator_input.py", "_focus_command"),
     # #1839 PR B (2026-11-30): the setup-abort ledger's stop stage, factored out of _signal_shutdown (which calls it),
     # and the three abort-only release steps (new code: the ledger walks them, end_run never does)
     ("sim_teardown.py", "signal_run_stop"),

@@ -77,13 +77,14 @@ class TestEnvParser:
 class TestBridgeGate:
     def test_no_budget_always_allowed(self):
         """Default construction = unbounded = pre-fix behavior."""
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.1)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.1)
         for _ in range(50):
             _record(bridge)
         assert bridge.substrate_action_allowed() is True
 
     def test_budget_denies_after_n_actions(self):
         bridge = SimulationBridge(
+            approval_exempt=True,
             response_timeout=0.5,
             settle_s=0.1,
             aut_mode="substrate-primary",
@@ -102,6 +103,7 @@ class TestBridgeGate:
         """The turn boundary resets the budget — the AUT gets exactly N
         actions per turn regardless of narrator wall-clock."""
         bridge = SimulationBridge(
+            approval_exempt=True,
             response_timeout=0.3,
             settle_s=0.1,
             aut_mode="substrate-primary",
@@ -126,6 +128,7 @@ class TestBridgeGate:
 
         with _pytest.raises(ValueError, match="must be >= 1 or None"):
             SimulationBridge(
+                approval_exempt=True,
                 response_timeout=0.5,
                 settle_s=0.1,
                 substrate_actions_per_turn=0,
@@ -135,6 +138,7 @@ class TestBridgeGate:
         """Repeated gate calls without new actions don't change the answer
         (the gate is consulted every proposal cadence tick)."""
         bridge = SimulationBridge(
+            approval_exempt=True,
             response_timeout=0.5,
             settle_s=0.1,
             substrate_actions_per_turn=1,
@@ -157,6 +161,7 @@ class TestBridgeGate:
         enable_sim_logging(log_path=str(log_path))
         try:
             bridge = SimulationBridge(
+                approval_exempt=True,
                 response_timeout=0.3,
                 settle_s=0.1,
                 aut_mode="substrate-primary",
@@ -187,8 +192,10 @@ class TestApparatusArtifacts:
     def test_report_carries_apparatus_block(self):
         from maxim.simulation.report import build_report
 
-        bounded = SimulationBridge(response_timeout=0.5, settle_s=0.1, substrate_actions_per_turn=6)
-        unbounded = SimulationBridge(response_timeout=0.5, settle_s=0.1)
+        bounded = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.1, substrate_actions_per_turn=6
+        )
+        unbounded = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.1)
         r_bounded = build_report(
             goal="g", mode="m", bridge=bounded, duration_s=1.0, finish_reason="done", started_at=0.0, provenance={}
         )

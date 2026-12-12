@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 # Each routes to the ONE child implementing it. Adding a new such method here is
 # the deliberate way to extend the contract; a SECOND implementer of any of them
 # is the trigger to introduce the coordinator's addressed routing.
-_INJECTION_METHODS = ("inject_cli", "inject_pain", "finish")
+_INJECTION_METHODS = ("inject_cli", "inject_typed_line", "inject_pain", "finish")  # inject_typed_line: #1342 item 2
 
 
 class CompositeRoutingError(RuntimeError):
@@ -68,6 +68,11 @@ class CompositePerceptSource:
             hardware sensor whose ``is_exhausted()`` never becomes True). They
             do NOT gate termination. Compared by identity. Default: none, so
             every child gates termination (correct for scripted-only composites).
+            An ambient child must be SIM-GENERATED: it does not decide :attr:`clean_sim`, so a non-ambient sim
+            source makes the whole composite bind SIM. A hardware-fed reader (``make_reachy_rest_doa_reader``) is
+            not one: use it only when its run registers a ``holds_hardware`` tool (``loop_setup.hardware_attached``
+            then withholds the binding), or never as an ambient child. Any ambient child keeps
+            :attr:`approval_exempt` False.
         name: human-readable source identifier.
     """
 
@@ -125,6 +130,25 @@ class CompositePerceptSource:
         return self._name
 
     @property
+    def clean_sim(self) -> bool:
+        """The sim-generated stamp (#1729), read-only: True only when every non-ambient child carries it. An ambient
+        child (``build_audio_composite``'s DoA channel: azimuths, never text) does not decide it; with no non-ambient
+        child it is False (fail-closed). The loop still withholds it when hardware stands behind the executor."""
+        return self._every_non_ambient_child("clean_sim")
+
+    @property
+    def approval_exempt(self) -> bool:
+        """The approval exemption (#1944, owner decision C2), read-only: every non-ambient child carries it AND the
+        composite has NO ambient child. Owner rule 2026-12-11: a run with ``MAXIM_SIM_AUDIO_ORIENT`` on is never
+        approval-exempt (its evidence is not clean either; its sim text still binds SIM), so the audio-orient composite is never exempt (its gating prompts refuse under ``--interactive false``, and
+        its registry's ``request_interaction`` exemption is withdrawn); it still binds SIM (:attr:`clean_sim`)."""
+        return not self._ambient and self._every_non_ambient_child("approval_exempt")
+
+    def _every_non_ambient_child(self, stamp: str) -> bool:
+        children = [c for c in self._children if not any(c is a for a in self._ambient)]
+        return bool(children) and all(getattr(c, stamp, False) is True for c in children)
+
+    @property
     def capabilities(self) -> set[str]:
         caps: set[str] = set()
         for c in self._children:
@@ -170,8 +194,22 @@ class CompositePerceptSource:
 
     # ------------------------------------------------- injection / lifecycle
 
-    def inject_cli(self, text: str, salience: float = 0.8, novelty: float = 0.7) -> None:
-        self._route("inject_cli", text, salience=salience, novelty=novelty)
+    def inject_cli(
+        self,
+        text: str,
+        salience: float = 0.8,
+        novelty: float = 0.7,
+        *,
+        origin: Any = None,
+    ) -> None:
+        # ``origin`` (#1944) is forwarded only when set: a child without the keyword keeps its call unchanged while
+        # origin is None, and raises TypeError once it is set (never a silently dropped origin)
+        extra: dict[str, Any] = {"origin": origin} if origin is not None else {}
+        self._route("inject_cli", text, salience=salience, novelty=novelty, **extra)
+
+    def inject_typed_line(self, text: str, salience: float = 0.8, novelty: float = 0.7) -> None:
+        """``ConversationalSource.inject_typed_line`` (#1342 item 2), routed to the child that implements it."""
+        self._route("inject_typed_line", text, salience=salience, novelty=novelty)
 
     def inject_pain(self, *args: Any, **kwargs: Any) -> None:
         self._route("inject_pain", *args, **kwargs)

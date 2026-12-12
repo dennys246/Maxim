@@ -93,7 +93,8 @@ CENSUS: dict[str, dict[str, tuple[str, str, frozenset[str]]]] = {
             "live",
             _T({"caller", "pool-worker"}),
         ),
-        "maxim/simulation/conversational_source.py::ConversationalSource.inject_cli": (
+        # built in _cli_percept since #1944: inject_cli and inject_typed_line (the terminal's typed line) both call it
+        "maxim/simulation/conversational_source.py::ConversationalSource._cli_percept": (
             "Text percepts: narrator / DM / human / runners into the AUT's source; the stall nudge into the "
             "orchestrator's own",
             "live",

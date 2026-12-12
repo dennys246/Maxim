@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -49,6 +50,7 @@ from maxim.utils.logging import log_swallowed_exception
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
 # the ``maxim.runtime.agent_loop`` name.
 from maxim.utils.input_source import InputSource, as_input_source
+from maxim.runtime.state import CLI_INPUT_TYPED_BY
 
 logger = logging.getLogger("maxim.runtime.agent_loop")
 
@@ -122,6 +124,57 @@ class UserInput(NamedTuple):
     source: InputSource = InputSource.UNKNOWN  # who it came from: the approver when it answers a prompt (#1185)
     answers: str = ""  # the prompt the loop's own reply answers (LOOP_REPLY_FOR_SLOT), "" for any other input (#1185)
     loop_reply: bool = False  # the loop's own reply (LOOP_REPLY_SLOT): the sim policy's answer or the loop's (#1845)
+    local_cli: bool = False  # typed by a person at the local terminal (``take_user_input``): prefetch may run
+
+
+# ``LOCAL_CLI_SLOT`` (defined in ``runtime/state.py``): the embodied runtime's local interactive CLI reader's own slot
+# (``input_handlers._handle_cli_text``, its only writer), set with ``pending_cli_input``, which ``api.run`` also
+# writes: a mailbox arrival is typed at the local terminal only when this slot's text is the text it carries. The reader writes the pair, and ``take_user_input`` pops
+# it, under ``LOCAL_CLI_LOCK``, so the loop never takes one without the other. Never restored from disk
+# (``state._forget_origins``) and never merged from an observation (``RuntimeState.update``). Speculative prefetch
+# reads workspace files into the prompt, so only a person at this machine's keyboard triggers it.
+LOCAL_CLI_LOCK = threading.Lock()
+
+
+# The arrival entries a person typed at the local terminal, by IDENTITY (``id(entry)`` -> the entry, held strongly so
+# an id is never reused while it is registered). Process-local and never persisted: the entries themselves stay plain
+# data, so an entry restored from disk, merged from an observation or rebuilt by any copy is a NEW object and is never
+# local (fail-closed). An entry is registered when it arrives (``take_user_input``) and unregistered when it is taken,
+# so a typed line that waits in ``DEFERRED_INPUT_SLOT`` behind another input keeps its prefetch. Bounded: an entry that
+# is never taken (a loop that stopped with input waiting) is evicted oldest first, and an evicted entry is not local.
+_LOCAL_TYPED_ENTRIES: dict[int, dict[str, Any]] = {}
+_LOCAL_TYPED_LOCK = threading.Lock()
+_LOCAL_TYPED_CAP = 64
+
+
+def _mark_local_typed(entry: dict[str, Any]) -> None:
+    """Register ``entry`` (this tick's arrival) as typed by a person at the local terminal."""
+    with _LOCAL_TYPED_LOCK:
+        _LOCAL_TYPED_ENTRIES[id(entry)] = entry
+        while len(_LOCAL_TYPED_ENTRIES) > _LOCAL_TYPED_CAP:
+            _LOCAL_TYPED_ENTRIES.pop(next(iter(_LOCAL_TYPED_ENTRIES)))
+
+
+def _take_local_typed(entry: dict[str, Any] | None) -> bool:
+    """Whether ``entry`` (the turn being taken) is a registered local arrival, by identity; unregisters it."""
+    if entry is None:
+        return False
+    with _LOCAL_TYPED_LOCK:
+        held = _LOCAL_TYPED_ENTRIES.get(id(entry))
+        if held is not entry:
+            return False
+        del _LOCAL_TYPED_ENTRIES[id(entry)]
+    return True
+
+
+def stored_input_origin(state: Any, text: Any) -> InputSource | None:
+    """The origin ``LoopController.store_user_input`` recorded for ``text`` when ``text`` is the stored input
+    (``pending_user_input``, compared stripped), else None. The one reading of "the stored origin of this text"
+    (``loop_request._stored_origin`` and ``LoopController.run_prefetch``), so the copies cannot drift."""
+    data = state.data
+    if text and str(data.get("pending_user_input", "")).strip() == str(text).strip():
+        return as_input_source(data.get("pending_user_input_origin"))
+    return None
 
 
 # Where the loop puts a reply it makes itself (an auto-approved confirmation, a sim-resolved one, a timeout retry):
@@ -147,7 +200,9 @@ def is_tool_followup(text: Any) -> bool:
     return str(text or "").startswith("[ACTION_FOLLOWUP")
 
 
-def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool, clean_sim: bool = False) -> UserInput:
+def take_user_input(
+    observation: Any, state: Any, agent: Any, *, sim_mode: bool, clean_sim: bool = False, typed_cli: str = ""
+) -> UserInput:
     """The tick's input, from every channel, read ONCE at the top of the pass (§1.2), and the words that address the
     agent published to memory as they arrive (Session R, owner decisions 2026-10-24/25).
 
@@ -178,6 +233,14 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
     ``sim.clean_sim``, its source stamped clean and no hardware behind it), else UNKNOWN, and VOICE when
     the adapter merged it from a transcript (``cli_input_field == "transcript_chunk"``). The sim exemption is granted
     HERE and nowhere else. The binding lives in the arrival entry only (no state key: #1928).
+
+    **Typed at the local terminal (``UserInput.local_cli``).** Two arrivals can be: the OPERATOR one whose words are
+    the embodied reader's ``LOCAL_CLI_SLOT`` text (popped with ``pending_cli_input``), and the observation's
+    ``cli_input`` when the sim adapter says a person typed exactly that line at the interactive chat's terminal
+    (``typed_cli``: ``SimulationAdapter.typed_cli_text``, from ``conversational_source``'s in-process registry). Each
+    is registered by identity as it arrives (``_mark_local_typed``) and is local when it is TAKEN, this tick or later
+    from ``DEFERRED_INPUT_SLOT``. ``api.run``'s mailbox goal, voice, a sim's or an LLM's line, console talk, the
+    loop's own reply and any entry restored or merged as data are never local.
     """
     transcript, hard_override, obs_cli = _observation_fields(observation)
     loop_reply = state.data.pop("pending_loop_reply", None)  # LOOP_REPLY_SLOT
@@ -191,10 +254,17 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
         state.data.pop("cli_input_field", None)
         state.data.pop("cli_input_origin", None)
         arrivals.append(_observation_entry(observation, obs_cli, obs_source))
+        if _typed_observation(observation, obs_cli, typed_cli):
+            _mark_local_typed(arrivals[-1])
     if not loop_reply:  # behind the loop's reply, a person's mailbox input waits in its own slot for the next tick
-        pending_cli = state.data.pop("pending_cli_input", None)  # always read once, discarded behind an observation
+        with LOCAL_CLI_LOCK:  # the pair the local reader writes under the same lock, taken as one
+            pending_cli = state.data.pop("pending_cli_input", None)  # read once, discarded behind an observation
+            local_text = state.data.pop("pending_local_cli_input", None)  # LOCAL_CLI_SLOT, read with its mailbox
         if pending_cli and not obs_cli:
             arrivals.append(_entry(pending_cli, InputSource.OPERATOR, pending_cli))
+        local_entry = _local_cli_entry(arrivals, local_text)
+        if local_entry is not None:
+            _mark_local_typed(local_entry)
     voice_input = state.data.pop("pending_voice_input", None)
     state.data.pop("pending_voice_transcript", None)
     if voice_input:  # never dropped behind another input (#1185): it waits its turn
@@ -209,6 +279,7 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
         taken = waiting.pop(0) if waiting else None
     if waiting:
         state.data["pending_deferred_input"] = waiting  # DEFERRED_INPUT_SLOT
+    local_cli = _take_local_typed(taken)  # the loop's reply is a fresh entry, never registered: never local
     if taken is None:
         return UserInput(transcript, hard_override, None, False, "", "", InputSource.UNKNOWN)
     if taken["voice"]:
@@ -223,7 +294,47 @@ def take_user_input(observation: Any, state: Any, agent: Any, *, sim_mode: bool,
         InputSource(taken["source"]),
         loop_answers if loop_reply else "",
         bool(loop_reply),
+        local_cli,
     )
+
+
+def take_sim_user_input(observation: Any, state: Any, agent: Any, sim: Any) -> UserInput:
+    """``take_user_input`` with the loop's simulation adapter's three readings: ``is_sim_mode``, ``clean_sim`` and
+    ``typed_cli_text`` (the line a person typed at the interactive chat's terminal this tick, "" when none; an
+    adapter without it reads "", fail-closed)."""
+    return take_user_input(
+        observation,
+        state,
+        agent,
+        sim_mode=sim.is_sim_mode,
+        clean_sim=sim.clean_sim,
+        typed_cli=getattr(sim, "typed_cli_text", ""),
+    )
+
+
+def _local_cli_entry(arrivals: list[dict[str, Any]], local_text: Any) -> dict[str, Any] | None:
+    """This tick's arrival the local CLI reader typed: the OPERATOR one whose words are ``LOCAL_CLI_SLOT``'s text,
+    None when the slot is empty or names other words (``api.run`` overwrote the mailbox). When the cli-log tail
+    delivers the same line as an observation in the same tick (the mailbox copy is then discarded), the observation's
+    entry is that arrival; the tail alone, with no slot, never is."""
+    wanted = str(local_text or "").strip()
+    if not wanted:
+        return None
+    for entry in arrivals:
+        if entry["source"] == InputSource.OPERATOR.value and str(entry["text"] or "").strip() == wanted:
+            return entry
+    return None
+
+
+def _typed_observation(observation: Any, text: Any, typed_cli: Any) -> bool:
+    """Whether the observation's ``cli_input`` is the line the sim adapter says a person typed at the interactive
+    chat's terminal this tick (``typed_cli``): the adapter's ``cli_input`` field (never a transcript or content), the
+    same words, and not shaped like a tool follow-up. Fail-closed: a ``typed_cli`` that is not a non-empty str (a mock
+    adapter, an older one) is no typed line."""
+    if not isinstance(typed_cli, str) or not typed_cli.strip() or is_tool_followup(text):
+        return False
+    field = observation.get("cli_input_field") if hasattr(observation, "get") else None
+    return field == "cli_input" and str(text or "").strip() == typed_cli.strip()
 
 
 def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean_sim: bool) -> InputSource:
@@ -235,13 +346,21 @@ def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean
 
     An observation text starting ``[ACTION_FOLLOWUP`` is UNKNOWN (#1943, O7): the agent's own tool result travels
     structurally (``ctrl.pending_action_followup``), never as observation text, so a line that only LOOKS like one
-    came from outside and must not claim SELF."""
+    came from outside and must not claim SELF.
+
+    A person's text typed into a sim (#1944: the operator's lines in a running sim, console talk's chat) is OPERATOR,
+    in a sim too: its percept was stamped OPERATOR at injection, and ``SimulationAdapter.next_observation`` carries
+    that as ``cli_input_typed_by == "operator"`` (no other value is honoured; not ``cli_input_origin``, which names
+    the bound origin in ``state.data``)."""
     if is_tool_followup(text):
         logger.debug("an observation text shaped like a tool follow-up binds UNKNOWN (#1943, O7)")
         return InputSource.UNKNOWN
     field = observation.get("cli_input_field") if hasattr(observation, "get") else None
     if field == "transcript_chunk":
         return InputSource.VOICE
+    typed_by = observation.get(CLI_INPUT_TYPED_BY) if hasattr(observation, "get") else None
+    if typed_by == InputSource.OPERATOR.value:
+        return InputSource.OPERATOR
     if not sim_mode:
         return InputSource.OPERATOR
     return InputSource.SIM if clean_sim is True else InputSource.UNKNOWN

@@ -20,10 +20,12 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
+from maxim.interactive.prompts import typed_at_terminal
 from maxim.simulation.sim_abort import SetupAbort
 from maxim.simulation.sim_teardown import JOIN_STDIN_READER
 from maxim.simulation.stdin_lines import OperatorLines, read_operator_lines
 from maxim.simulation.tty_stdin import stdin_reader_raw
+from maxim.utils.input_source import InputSource
 
 
 @dataclass(frozen=True)
@@ -57,11 +59,15 @@ def start_operator_input(
     """Start the run's stdin reader (the raw reader when interactive, else the line reader) and then the interactive
     DM campaign's thread, and show the interactive hint. ``start_simulation_mode``'s P6, verbatim, plus the run's
     ``setup_abort`` ledger, on which each thread is armed once started, with ``_dm_error`` for the DM thread's join
-    (#1839 PR B)."""
+    (#1839 PR B). The operator's own text (``/new``'s goal, a free line) is stamped ``origin=OPERATOR`` only when a
+    person can type it (``_typed_by``: ``typed_at_terminal``, #1944); the ``SYSTEM: ...`` lines Maxim writes for
+    ``/pause``, ``/resume`` and ``/report`` are never stamped. A free line handed to the agent in the interactive chat
+    (interactive AND typed) goes through ``inject_typed_line``, marked for speculative prefetch (#1342 item 2)."""
     # ── Start stdin reader thread ────────────────────────────────────────
     from maxim.simulation.sim_logger import get_interactive_mode, InteractiveMode
 
     _is_interactive = get_interactive_mode() == InteractiveMode.ON
+    _typed_by = InputSource.OPERATOR if typed_at_terminal() else None
 
     def _process_line(line: str) -> bool:
         """Process a completed line of user input. Returns True to break the loop."""
@@ -107,6 +113,7 @@ def start_operator_input(
                     f"Previous findings are still in your context.",
                     salience=1.0,
                     novelty=1.0,
+                    origin=_typed_by,
                 )
                 display_status(f"New goal: {new_goal}")
             else:
@@ -131,38 +138,7 @@ def start_operator_input(
             else:
                 _emit("Usage: /display clean|bio|debug", "turn")
         elif line.lower().startswith("/focus"):
-            # Portable agent-focus command — Shift+arrows are stripped on
-            # macOS Terminal.app and several other terminals, so a slash
-            # command guarantees focus switching always works.  Accepts
-            # an explicit nickname, ``all`` to clear, ``next``/``prev``
-            # to cycle, or no argument to show the roster.
-            arg = line[len("/focus") :].strip()
-            display_obj = get_active_display()
-            if display_obj is None:
-                _emit("/focus requires interactive display", "turn")
-            elif not arg:
-                roster = getattr(display_obj, "agent_roster", []) or []
-                cur = getattr(display_obj, "focused_agent", None)
-                _emit(f"Focused: {cur or 'ALL'}", "turn")
-                if roster:
-                    _emit("Agents: ALL, " + ", ".join(roster), "turn")
-                else:
-                    _emit("No agents registered yet", "turn")
-            elif arg.lower() == "next":
-                display_obj.focus_next()
-                _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
-            elif arg.lower() == "prev":
-                display_obj.focus_prev()
-                _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
-            elif hasattr(display_obj, "focus_agent"):
-                ok = display_obj.focus_agent(arg)
-                if ok:
-                    _emit(f"Focused: {arg if arg.lower() != 'all' else 'ALL'}", "turn")
-                else:
-                    roster = getattr(display_obj, "agent_roster", []) or []
-                    _emit(f"Unknown agent {arg!r}. Known: ALL, {', '.join(roster)}", "turn")
-            else:
-                _emit("Usage: /focus [<name>|all|next|prev]", "turn")
+            _focus_command(line, get_active_display, _emit)
         elif line.lower() == "/help":
             _emit_help(_emit)
         else:
@@ -173,18 +149,19 @@ def start_operator_input(
                 _emit(f"You: {line}", "user")
             # When interactive or paused, free text goes directly
             # to the AUT as a user percept (conversational input).
+            elif _is_interactive and _typed_by is not None:
+                # the interactive chat's typed line: OPERATOR, the one sim line prefetch may run for (#1342 item 2)
+                bridge.percept_source.inject_typed_line(line, salience=0.9, novelty=0.8)
+                _emit(f"You: {line}", "user")
             elif _is_interactive or bridge.paused:
-                bridge.percept_source.inject_cli(
-                    line,
-                    salience=0.9,
-                    novelty=0.8,
-                )
+                bridge.percept_source.inject_cli(line, salience=0.9, novelty=0.8, origin=_typed_by)
                 _emit(f"You: {line}", "user")
             else:
                 orchestrator_source.inject_cli(
                     f"USER GUIDANCE: {line}",
                     salience=0.7,
                     novelty=0.6,
+                    origin=_typed_by,
                 )
         return False
 
@@ -232,6 +209,43 @@ def start_operator_input(
             "turn",
         )
     return OperatorInput(is_interactive=_is_interactive, stdin_thread=stdin_thread)
+
+
+def _focus_command(line: str, get_active_display: Any, _emit: Any) -> None:
+    """The ``/focus`` command (moved verbatim out of ``start_operator_input``, rule T for #1342 item 2's prefetch
+    mark)."""
+    # Portable agent-focus command — Shift+arrows are stripped on
+    # macOS Terminal.app and several other terminals, so a slash
+    # command guarantees focus switching always works.  Accepts
+    # an explicit nickname, ``all`` to clear, ``next``/``prev``
+    # to cycle, or no argument to show the roster.
+    arg = line[len("/focus") :].strip()
+    display_obj = get_active_display()
+    if display_obj is None:
+        _emit("/focus requires interactive display", "turn")
+    elif not arg:
+        roster = getattr(display_obj, "agent_roster", []) or []
+        cur = getattr(display_obj, "focused_agent", None)
+        _emit(f"Focused: {cur or 'ALL'}", "turn")
+        if roster:
+            _emit("Agents: ALL, " + ", ".join(roster), "turn")
+        else:
+            _emit("No agents registered yet", "turn")
+    elif arg.lower() == "next":
+        display_obj.focus_next()
+        _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
+    elif arg.lower() == "prev":
+        display_obj.focus_prev()
+        _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
+    elif hasattr(display_obj, "focus_agent"):
+        ok = display_obj.focus_agent(arg)
+        if ok:
+            _emit(f"Focused: {arg if arg.lower() != 'all' else 'ALL'}", "turn")
+        else:
+            roster = getattr(display_obj, "agent_roster", []) or []
+            _emit(f"Unknown agent {arg!r}. Known: ALL, {', '.join(roster)}", "turn")
+    else:
+        _emit("Usage: /focus [<name>|all|next|prev]", "turn")
 
 
 def _emit_help(_emit: Any) -> None:

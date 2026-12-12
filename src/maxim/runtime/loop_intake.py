@@ -36,7 +36,7 @@ Characterization: ``tests/unit/test_loop_intake_characterization.py`` (written b
 
 **Not verbatim since #1185.** #1185 (approval intent, merged onto this module after the move) changed three lines
 of the moved block, so a re-diff against slice 6's base shows them: ``_drop_skipped_fallback`` clears the pending
-input through ``ctrl.clear_pending_user_input()`` (the same three keys), the stall marker is
+input through ``ctrl.clear_pending_user_input()`` (every pending-user-input key), the stall marker is
 ``sinks.LLM_UNAVAILABLE`` (the same string), and ``take_llm_proposal`` counts each turn with ``note_llm_turn``
 instead of resetting the stall counter. ``note_llm_turn`` lives here (moved verbatim from ``tool_dispatch``, its
 only caller being the intake): a timeout or parse-failure turn counts as failed, and any other turn resets the
@@ -424,10 +424,7 @@ def accept_llm_proposal(
                 if _goal:
                     _tidx.record_surfaced_but_unused(_goal, last_surfaced_tools, tool_name)
             # Clear pending user input now that LLM has responded
-            state.data.pop("pending_user_input", None)
-            state.data.pop("pending_user_input_time", None)
-            state.data.pop("pending_user_input_source", None)
-            state.data.pop("pending_user_input_origin", None)
+            ctrl.clear_pending_user_input()
             # Queue any next_actions for sequential execution
             if new_proposal.next_actions:
                 # The queued steps inherit their proposal's origin (#1729, O4); mixed queues keep the least trusted
@@ -444,10 +441,7 @@ def accept_llm_proposal(
                 )
         elif new_proposal.error:
             # Clear pending user input on error too
-            state.data.pop("pending_user_input", None)
-            state.data.pop("pending_user_input_time", None)
-            state.data.pop("pending_user_input_source", None)
-            state.data.pop("pending_user_input_origin", None)
+            ctrl.clear_pending_user_input()
             logger.warning("LLM proposal error: %s", _redacted(new_proposal.error))
             sim.log("EXEC", f"DROPPED: proposal error — {_redacted(new_proposal.error)}")
             log_agentic(
@@ -479,10 +473,7 @@ def accept_llm_proposal(
             # non-executable planning outcome and retry boundedly.
             _no_action_reason = _proposal_without_action_reason(new_proposal)
             if _no_action_reason is not None:
-                state.data.pop("pending_user_input", None)
-                state.data.pop("pending_user_input_time", None)
-                state.data.pop("pending_user_input_source", None)
-                state.data.pop("pending_user_input_origin", None)
+                ctrl.clear_pending_user_input()
                 logger.warning("LLM proposal had no executable action: %s", _no_action_reason)
                 sim.log("EXEC", f"DROPPED: {_no_action_reason}")
                 if declined_is_failure and _handle_planning_failure(

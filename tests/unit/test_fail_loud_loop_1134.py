@@ -108,6 +108,8 @@ def test_a_failing_prefetch_is_reported_and_clears_the_prefetch(reports) -> None
     ctrl.prefetcher = MagicMock()
     ctrl.prefetcher.prefetch_for_input.side_effect = RuntimeError("fs gone")
     ctrl.pending_prefetch = object()
-    ctrl.run_prefetch("open notes.txt")
+    # A turn typed at the local terminal, the only one that reaches the prefetcher (owner decision 2026-12-11)
+    ctrl.state.data.update(pending_user_input="open notes.txt", pending_user_input_origin="operator")
+    ctrl.run_prefetch("open notes.txt", local_cli=True)
     assert ctrl.pending_prefetch is None
     assert len(reports) == 1

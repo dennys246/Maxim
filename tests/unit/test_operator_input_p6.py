@@ -144,6 +144,8 @@ def _run(work: Path, *, interactive: bool) -> dict[str, Any]:
     patches = [
         (_seam, "read_operator_lines", fake_line_reader),
         (_seam, "stdin_reader_raw", fake_raw_reader),
+        # the interactive run is the interactive chat at a terminal; the plain run's stdin is a pipe (#1944)
+        (_seam, "typed_at_terminal", lambda: interactive),
         (orch, "read_post_sim_goal_raw", lambda **_k: ""),
         (campaign_runner, "run_dm_campaign", fake_dm),
         (SL, "_emit", emit),
@@ -223,7 +225,11 @@ class _Drive:
             who = "aut" if source is self.bridge.percept_source else "narrator" if source is self.narrator else "?"
             self.injects.append((who, text, k))
 
+        def inject_typed_line(source: Any, text: str, *a: Any, **k: Any) -> None:
+            inject(source, text, *a, **{**k, "typed_line": True})  # OPERATOR + the prefetch mark (#1342 item 2)
+
         monkeypatch.setattr(conv_mod.ConversationalSource, "inject_cli", inject)
+        monkeypatch.setattr(conv_mod.ConversationalSource, "inject_typed_line", inject_typed_line)
         monkeypatch.setattr(SL, "set_display_tier", lambda tier: self.tiers.append(tier))
         self.SL = SL
 
@@ -359,7 +365,8 @@ def test_new_with_a_goal_hands_the_narrator_the_new_goal(plain: Any) -> None:
             "narrator",
             "NEW SIMULATION GOAL: ask about the weather\nSwitch to testing this new objective. "
             "Previous findings are still in your context.",
-            {"salience": 1.0, "novelty": 1.0},
+            # #1944: the line reader with no TTY behind it is no typed channel, so the goal is not stamped OPERATOR
+            {"salience": 1.0, "novelty": 1.0, "origin": None},
         )
     ]
     assert plain.rec["statuses"] == ["New goal: ask about the weather"]
@@ -382,7 +389,7 @@ def test_report_asks_the_narrator_for_an_interim_report(plain: Any) -> None:
         (
             "narrator",
             "Generate an interim report of your findings so far using analyze_results, then present it with respond.",
-            {"salience": 0.9, "novelty": 0.5},
+            {"salience": 0.9, "novelty": 0.5},  # Maxim's own words, never stamped OPERATOR (#1944)
         )
     ]
     assert plain.rec["statuses"] == ["Report requested..."]
@@ -486,7 +493,13 @@ def test_help_prints_the_keybindings_and_commands(plain: Any) -> None:
 @pytest.mark.timeout(180)
 def test_free_text_while_running_is_the_narrators_guidance(plain: Any) -> None:
     assert plain("ask it about lanterns") is False
-    assert plain.injects == [("narrator", "USER GUIDANCE: ask it about lanterns", {"salience": 0.7, "novelty": 0.6})]
+    assert plain.injects == [
+        (
+            "narrator",
+            "USER GUIDANCE: ask it about lanterns",
+            {"salience": 0.7, "novelty": 0.6, "origin": None},  # no TTY: not a typed channel (#1944)
+        )
+    ]
     assert plain.emits == []
 
 
@@ -494,15 +507,18 @@ def test_free_text_while_running_is_the_narrators_guidance(plain: Any) -> None:
 def test_free_text_while_paused_goes_to_the_aut(plain: Any) -> None:
     assert plain.bridge.pause_gate.pause()
     assert plain("hello there") is False
-    assert plain.injects == [("aut", "hello there", {"salience": 0.9, "novelty": 0.8})]
+    assert plain.injects == [("aut", "hello there", {"salience": 0.9, "novelty": 0.8, "origin": None})]  # no TTY
     assert plain.emits == [("You: hello there", "user")]
 
 
 @pytest.mark.timeout(180)
 def test_free_text_in_an_interactive_run_goes_to_the_aut(interactive: Any) -> None:
+    """The interactive chat at a terminal: a typed line (``inject_typed_line``: OPERATOR, marked for prefetch, #1944
+    and #1342 item 2). The same run with a piped stdin is pinned in ``test_prefetch_origin_gate.py``
+    (``test_a_line_without_a_typed_terminal_does_not_prefetch``) and ``test_interactive_off_prompts_1944.py``."""
     assert not interactive.bridge.paused
     assert interactive("hello there") is False
-    assert interactive.injects == [("aut", "hello there", {"salience": 0.9, "novelty": 0.8})]
+    assert interactive.injects == [("aut", "hello there", {"salience": 0.9, "novelty": 0.8, "typed_line": True})]
     assert interactive.emits == [("You: hello there", "user")]
 
 

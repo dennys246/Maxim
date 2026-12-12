@@ -494,7 +494,9 @@ Deletion probes (each must fail a test above):
 - Framed history does not taint: memories, outcomes, `working_notes` (agent-writable through `write_file`, so a
   voice-steered note persists into later typed goals), `bio_enrichment_context`, the DN context.
 - `simulation/composite_source.py::CompositePerceptSource` does not forward `clean_sim`, so a `MAXIM_SIM_AUDIO_ORIENT`
-  run, or an orchestrator worker with an `entity_ref` body, is gated like voice (fail-closed).
+  run, or an orchestrator worker with an `entity_ref` body, is gated like voice (fail-closed). *(Binding fixed in #1944 PR A:
+  the composite reports `clean_sim` when every non-ambient child carries it, so its words bind SIM. It is never
+  approval-exempt, by owner rule 2026-12-11: a run with `MAXIM_SIM_AUDIO_ORIENT` on is not clean.)*
 - A clean sim's narrator is an LLM reading the AUT's output, so content the AUT injects can reach SIM trust
   (pre-existing; SIM confirms nothing above the voice ceiling only when a mic is attached). Since the 2026-12-06
   decision this covers the sim orchestrator's own narrator loop too: its SIM inputs include the AUT's replies it

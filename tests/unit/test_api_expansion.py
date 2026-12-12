@@ -532,7 +532,7 @@ class TestCampaignParametersAreThreadedOrRejected:
         aut_handler, sim_handler = _select_aut_prompt_handler(handler, stop_event=None)
         assert aut_handler is handler and sim_handler is None
         tool = build_tool_registry(
-            internet_launch_enabled=False, operational_mode="active", prompt_handler=aut_handler
+            approval_exempt=False, internet_launch_enabled=False, operational_mode="active", prompt_handler=aut_handler
         ).get("request_interaction")
         assert tool._handler is handler
 

@@ -366,6 +366,7 @@ def test_run_wires_and_disconnects_robot(tmp_path, mocked_run_runtime, monkeypat
             "internet_launch_enabled": False,
             "maxim": robot,
             "allowed_dirs_override": [os.path.join(os.path.realpath(str(tmp_path)), ".maxim_workspace")],
+            "approval_exempt": False,  # #1944 D4b: an embedder's run is never approval-exempt
         }
     ]
     assert _RunTestAgent.instances[0].goal.robot is robot
