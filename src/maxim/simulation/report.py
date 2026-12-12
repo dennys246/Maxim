@@ -171,8 +171,9 @@ HARNESS_RUN_ID_ENV = "MAXIM_HARNESS_RUN_ID"
 
 # The provenance block's schema (baseline floors B0). The evidence gate reads this literal from the EXECUTED
 # commit's source, so it must stay a plain top-level ``NAME = <int>`` assignment
-# (docs/plans/baseline_floors_b0.md §What the gate checks).
-PROVENANCE_SCHEMA = 2
+# (docs/plans/baseline_floors_b0.md §What the gate checks). 3 since B0b: the per-serial ``identities``, the AUT-model
+# verdict and its reasons (docs/plans/baseline_floors_b0b_approach.md §5).
+PROVENANCE_SCHEMA = 3
 
 # The token of this sim's serving start capture (held in simulation/serving_provenance.py, so the stamp stays
 # plain JSON); run_provenance pops it.
@@ -227,12 +228,19 @@ def run_provenance(
     *,
     llm_worker: Any | None,
     aut_worker: Any | None,
+    llm_router: Any | None,
+    aut_router: Any | None,
+    finish_reason: Any,
     resume: dict[str, Any] | None,
     adopted: bool,
     goal: str,
     deadline: Deadline | None = None,
 ) -> dict[str, Any]:
     """``start`` (from :func:`capture_start_provenance`) plus what each LLM role actually ran with.
+
+    ``llm_router`` / ``aut_router`` (the routers the run handed its narrator and AUT slots) and ``finish_reason`` feed
+    B0b's AUT-model verdict (``serving_provenance.aut_attribution``): required keyword-only, so a forgotten one is a
+    ``TypeError``, never a serial silently read from a worker.
 
     Per role (``language``, ``aut``; ``None`` = no such worker): the router's own profile and configured
     window, and the worker's prompt budget, which is that window clamped to the smallest declared provider
@@ -280,10 +288,15 @@ def run_provenance(
         **({"resume": resume_record} if resume_record is not None else {}),
         "provenance_schema": PROVENANCE_SCHEMA,
         **_offline_stamp(),
+        "aut_agent_id": start.get("aut_agent_id"),  # #1227's one stamp; None when no AUT loop bound one
         **serving_provenance(
             serving_token,
             llm_worker=llm_worker,
             aut_worker=aut_worker,
+            llm_router=llm_router,
+            aut_router=aut_router,
+            finish_reason=finish_reason,
+            aut_agent_id=start.get("aut_agent_id"),
             resume=resume_record,
             adopted=adopted,
             goal=goal,

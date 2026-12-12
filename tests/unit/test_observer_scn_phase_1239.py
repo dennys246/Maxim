@@ -19,10 +19,21 @@ from maxim.time.temporal_signature import TemporalSignature
 
 
 def test_temporal_patterns_reports_the_real_scns_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    import datetime as _dt
     import time
+
+    from maxim.time import agent_time
 
     frozen = time.time()
     monkeypatch.setattr(time, "time", lambda: frozen)  # one instant for both reads: no hour-boundary flake
+
+    class _Frozen(_dt.datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> _dt.datetime:  # noqa: ARG003 - the port calls the naive form
+            return _dt.datetime.fromtimestamp(frozen)
+
+    # Since world clock PR 3 the Observer reads now through the perceived-time port, so the port is frozen too.
+    monkeypatch.setattr(agent_time, "datetime", _Frozen)
     scn = SCN()
     scn.register("m1", TemporalSignature.now())
     out = Observer(memory_hub=SimpleNamespace(scn=scn)).temporal_patterns()

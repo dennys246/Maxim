@@ -1007,7 +1007,7 @@ off.engage("test")
 STATE["window"] = "report"
 try:
     start = sim_report.capture_start_provenance()
-    prov = sim_report.run_provenance(start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="g")
+    prov = sim_report.run_provenance(start, llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", resume=None, adopted=False, goal="g")
     rep = sim_report.SimulationReport(session_id="offline-gate", provenance=prov)
     path = sim_report.save_report(rep, base_dir=str(TMP))
     data = _json.loads(Path(path).read_text())

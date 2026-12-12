@@ -55,7 +55,7 @@ from maxim.memory.types import (
 )
 from maxim.memory.association_index import AssociationIndex
 from maxim.memory.text import normalize_tokens
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, with_origins
 from maxim.utils.prompt_text import Provenance, provenance_of
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
@@ -595,7 +595,9 @@ class MemoryAgent(Agent, AgentOutputMixin):
                         "transcript": percept.raw_transcript_text or "",
                     },
                     salience=percept.salience,
-                    provenance=provenance_of(percept.source),  # comms and the world: external (#1519)
+                    provenance=provenance_of(
+                        percept.source, origin=percept.origin
+                    ),  # #1519; the bound origin too (#1943, O5)
                 )
 
             # Update mode
@@ -616,7 +618,7 @@ class MemoryAgent(Agent, AgentOutputMixin):
                         ref=None,
                         content={"cli_input": percept.cli_input},
                         salience=percept.salience,
-                        provenance=provenance_of(percept.source),
+                        provenance=provenance_of(percept.source, origin=percept.origin),
                     )
 
             # Track comms messages (SMS, voice, etc.). Prefer typed
@@ -1159,6 +1161,12 @@ class MemoryAgent(Agent, AgentOutputMixin):
         keeps the two context-building memories alike."""
         with self._lock:
             return list(self._cli_inputs)
+
+    def recent_cli_input_entries(self) -> list[tuple[str, InputSource]]:
+        """``recent_cli_inputs`` with who said each, paired by position under one lock (#1943, point 5), as
+        ``InMemoryMemory.recent_cli_input_entries``."""
+        with self._lock:
+            return with_origins(self._cli_inputs, self._cli_input_origins)
 
     def build_context(self, persist_snapshot: bool = False) -> StructuredContext:
         """Build structured context for goal proposal.

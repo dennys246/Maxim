@@ -148,7 +148,13 @@ def _drain(ctrl: AutonomyController, eal: Any, booked: list[dict[str, Any]]) -> 
 
 def _fu(tool: str) -> ActionFollowup:
     return ActionFollowup(
-        tool=tool, result="r", original_query="q", followup_type="process", mode="active", timestamp=0
+        tool=tool,
+        result="r",
+        original_query="q",
+        followup_type="process",
+        mode="active",
+        timestamp=0,
+        query_origin=InputSource.OPERATOR,
     )
 
 

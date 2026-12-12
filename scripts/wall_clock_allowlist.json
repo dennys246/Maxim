@@ -165,13 +165,6 @@
       "reason": "a capture/access stamp, a saved_at stamp a loader can read back, or a reader of one; stamps move as whole reader sets"
     },
     {
-      "site": "agents/statistician_agent.py::StatisticianAgent._assess_with_temporal_context",
-      "reads": {
-        "pending:PR 3 (D-WC2)": 1
-      },
-      "reason": "the [TEMPORAL] render's TemporalSignature.now: emits nothing under NO_CALENDAR"
-    },
-    {
       "site": "agents/statistician_agent.py::StatisticianAgent._build_insight",
       "reads": {
         "pending:A-post, OD-A4 stamp half (D-WC6)": 1
@@ -1028,34 +1021,6 @@
       "reason": "the bus refractory window moves to MachineryClock.monotonic_s"
     },
     {
-      "site": "retrieval/temporal_signal.py::TemporalReferenceSignal.__init__",
-      "reads": {
-        "pending:PR 3 (D-WC2)": 1
-      },
-      "reason": "an SCN-derived or relative-date render that emits nothing under NO_CALENDAR"
-    },
-    {
-      "site": "retrieval/temporal_signal.py::TemporalReferenceSignal._parse_recurring_patterns",
-      "reads": {
-        "pending:PR 3 (D-WC2)": 1
-      },
-      "reason": "an SCN-derived or relative-date render that emits nothing under NO_CALENDAR"
-    },
-    {
-      "site": "retrieval/temporal_signal.py::TemporalReferenceSignal._parse_temporal_references",
-      "reads": {
-        "pending:PR 3 (D-WC2)": 1
-      },
-      "reason": "an SCN-derived or relative-date render that emits nothing under NO_CALENDAR"
-    },
-    {
-      "site": "retrieval/temporal_signal.py::TemporalReferenceSignal._parse_with_regex",
-      "reads": {
-        "pending:PR 3 (D-WC2)": 1
-      },
-      "reason": "an SCN-derived or relative-date render that emits nothing under NO_CALENDAR"
-    },
-    {
       "site": "salience/movement_detector.py::MovementDetector.update",
       "reads": {
         "pending:A-post with OD-A9 (DefaultNetwork.step(now))": 1
@@ -1110,13 +1075,6 @@
         "pending:A-post, with the stamp half (SituationSignature binning)": 1
       },
       "reason": "situation signatures bin by the host calendar"
-    },
-    {
-      "site": "simulation/introspection.py::Observer.temporal_patterns",
-      "reads": {
-        "pending:PR 3 (D-WC2)": 1
-      },
-      "reason": "current_phase from TemporalSignature.now: emits nothing under NO_CALENDAR"
     },
     {
       "site": "tools/http_fetch.py::HttpFetchTool.execute",

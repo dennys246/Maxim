@@ -20,10 +20,12 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
+from maxim.interactive.prompts import typed_at_terminal
 from maxim.simulation.sim_abort import SetupAbort
 from maxim.simulation.sim_teardown import JOIN_STDIN_READER
 from maxim.simulation.stdin_lines import OperatorLines, read_operator_lines
 from maxim.simulation.tty_stdin import stdin_reader_raw
+from maxim.utils.input_source import InputSource
 
 
 @dataclass(frozen=True)
@@ -57,11 +59,15 @@ def start_operator_input(
     """Start the run's stdin reader (the raw reader when interactive, else the line reader) and then the interactive
     DM campaign's thread, and show the interactive hint. ``start_simulation_mode``'s P6, verbatim, plus the run's
     ``setup_abort`` ledger, on which each thread is armed once started, with ``_dm_error`` for the DM thread's join
-    (#1839 PR B)."""
+    (#1839 PR B). The operator's own text (``/new``'s goal, a free line) is stamped ``origin=OPERATOR`` only when a
+    person can type it (``_typed_by``: ``typed_at_terminal``, #1944); the ``SYSTEM: ...`` lines Maxim writes for
+    ``/pause``, ``/resume`` and ``/report`` are never stamped. A free line handed to the agent in the interactive chat
+    (interactive AND typed) goes through ``inject_typed_line``, marked for speculative prefetch (#1342 item 2)."""
     # ── Start stdin reader thread ────────────────────────────────────────
     from maxim.simulation.sim_logger import get_interactive_mode, InteractiveMode
 
     _is_interactive = get_interactive_mode() == InteractiveMode.ON
+    _typed_by = InputSource.OPERATOR if typed_at_terminal() else None
 
     def _process_line(line: str) -> bool:
         """Process a completed line of user input. Returns True to break the loop."""
@@ -107,6 +113,7 @@ def start_operator_input(
                     f"Previous findings are still in your context.",
                     salience=1.0,
                     novelty=1.0,
+                    origin=_typed_by,
                 )
                 display_status(f"New goal: {new_goal}")
             else:
@@ -173,18 +180,19 @@ def start_operator_input(
                 _emit(f"You: {line}", "user")
             # When interactive or paused, free text goes directly
             # to the AUT as a user percept (conversational input).
+            elif _is_interactive and _typed_by is not None:
+                # the interactive chat's typed line: OPERATOR, the one sim line prefetch may run for (#1342 item 2)
+                bridge.percept_source.inject_typed_line(line, salience=0.9, novelty=0.8)
+                _emit(f"You: {line}", "user")
             elif _is_interactive or bridge.paused:
-                bridge.percept_source.inject_cli(
-                    line,
-                    salience=0.9,
-                    novelty=0.8,
-                )
+                bridge.percept_source.inject_cli(line, salience=0.9, novelty=0.8, origin=_typed_by)
                 _emit(f"You: {line}", "user")
             else:
                 orchestrator_source.inject_cli(
                     f"USER GUIDANCE: {line}",
                     salience=0.7,
                     novelty=0.6,
+                    origin=_typed_by,
                 )
         return False
 

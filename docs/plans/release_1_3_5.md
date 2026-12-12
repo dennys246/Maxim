@@ -399,6 +399,10 @@ complete, and the numbers here come only from them.
   in the local dry run; this leader sends none), so the baseline names the shape rather than the label.
 - **Time to first content** through the proxy is about 7 s, roughly half a reply: the proxy relays in ~16 KiB batches
   (#1890, 1.3.6), so it is not llama's first token.
+  Re-measured 2026-12-06 after #1901 (relay as it arrives): **streamed time to first content p50 0.150 s** (n=3 streamed
+  replies; 13 requests in all, 0 got a 429). Measured on the leader's DIRECT port through its LeaderProxy, not the tunnel,
+  with the leader at b2a880fe and the harness on another machine; c=1 only. It is not a tunnel-path claim; a tunnel run
+  stays optional unless a claim needs it. Same run: streamed latency p50 11.78 s, buffered p50 11.45 s.
 - **Disconnect:** a 1-token probe sent right after a dropped stream took 0.23–0.26 s (idle: 0.20 s). With
   `interrupt_requests` on, a probe pre-empts the running generation, so this does not show whether an orphan keeps
   generating; that question waits for #1609's fix.

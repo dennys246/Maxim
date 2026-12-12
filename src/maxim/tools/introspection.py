@@ -369,13 +369,16 @@ class TemporalPatternsTool(Tool):
         "weekly",
     }
 
-    def __init__(self, scn: Any = None) -> None:
+    def __init__(self, scn: Any = None, *, port: PerceivedTime = HOST_PERCEIVED_TIME) -> None:
         super().__init__()
         self._scn = scn
+        self._port = port  # the SCN's bins are host-calendar time: none is shown under a port that declares none (I1)
 
     def execute(self, **kwargs: Any) -> ToolResult:
         if self._scn is None:
             return ToolResult(success=True, output={"available": False, "reason": "SCN not available"})
+        if self._port.now() is None:
+            return ToolResult(success=True, output={"available": False, "reason": "No calendar is declared"})
 
         result: dict[str, Any] = {}
 

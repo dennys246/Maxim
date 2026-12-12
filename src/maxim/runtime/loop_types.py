@@ -5,7 +5,7 @@ Replaces stringly-typed ``state.data["pending_*"]`` dicts with typed structures.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from maxim.utils.input_source import InputSource, as_input_source
@@ -114,3 +114,9 @@ class ActionFollowup:
     # Where the action it follows came from (#1729, O4): the parent proposal's origin, copied at construction; the
     # follow-up request inherits it. UNKNOWN (gated like voice) by default.
     origin: InputSource = InputSource.UNKNOWN
+    # Who ``original_query``'s words came from (#1943, P3): the SHOWN query's own origin, read from the same request
+    # as the text (``tool_dispatch._parent_of``), so the follow-up prompt's ``=== Original Request ===`` section is
+    # labelled.
+    # Not ``origin`` above, which is the least-trusted composite the voice gate reads. Required and keyword-only: a
+    # construction site that forgets it is a ``TypeError``, never an unlabelled line.
+    query_origin: InputSource = field(kw_only=True)

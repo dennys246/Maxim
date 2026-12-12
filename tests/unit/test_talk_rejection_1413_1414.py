@@ -274,7 +274,8 @@ def _ctrl(sink: Any = None) -> Any:
         )
     return SimpleNamespace(
         recent_outcomes=[], max_recent_outcomes=10, llm_worker=None, context_pool=None,
-        rejection_turn=None, rejection_followups=0, executor=executor, state=SimpleNamespace(data={}),
+        rejection_turn=None, rejection_turn_origin=InputSource.UNKNOWN, rejection_followups=0, executor=executor,
+        state=SimpleNamespace(data={}),
     )  # fmt: skip
 
 
@@ -337,7 +338,7 @@ def test_substrate_primary_keeps_the_booking_only():
 
 def test_the_refused_prompt_says_the_tool_did_not_run_outside_the_frame():
     from maxim.agents.prompt_builder import PromptBuilder
-    from maxim.runtime.loop_submit import _followup_synthetic_input
+    from maxim.runtime.loop_submit import followup_view
     from maxim.runtime.loop_types import ActionFollowup
 
     followup = ActionFollowup(
@@ -347,10 +348,11 @@ def test_the_refused_prompt_says_the_tool_did_not_run_outside_the_frame():
         followup_type="refused",
         mode="active",
         timestamp=0.0,
+        query_origin=InputSource.OPERATOR,
     )
     prompt = PromptBuilder(
         llm=None, reasoning_carryover=None, n_ctx=32000, token_counter=len, tool_index=None
-    )._build_followup_prompt(_followup_synthetic_input(followup), tools={"respond", "read_file"})
+    )._build_followup_prompt(followup_view(followup), tools={"respond", "read_file"})
     outside = prompt.split("<<TOOL_OUTPUT", 1)[0] + prompt.rsplit(">>", 1)[-1]
     assert "REFUSED" in outside and "did not run" in outside and "Do not propose 'bash' again" in outside
     assert "You just executed" not in prompt
@@ -421,10 +423,15 @@ def test_take_tick_input_preempts_for_the_loops_reply_but_keeps_the_count():
 
     def ctrl_with_chain() -> Any:
         ctrl = SimpleNamespace(
-            rejection_turn="news?", rejection_followups=2, pending_action_followup=SimpleNamespace(tool="bash")
+            rejection_turn="news?",
+            rejection_turn_origin=InputSource.OPERATOR,
+            rejection_followups=2,
+            pending_action_followup=SimpleNamespace(tool="bash"),
         )
         ctrl.pending_proposal = None
-        ctrl.note_user_input = lambda text: LoopController.note_user_input(ctrl, text)
+        ctrl.note_user_input = lambda text, origin=InputSource.UNKNOWN: LoopController.note_user_input(
+            ctrl, text, origin
+        )
         return ctrl
 
     sim = SimpleNamespace(log=lambda *_a: None)
@@ -454,9 +461,14 @@ def test_take_tick_input_preempts_a_multi_step_or_fallback_proposal(strategy: st
 
     logged: list[str] = []
     proposal = SimpleNamespace(strategy_used=strategy, action={"tool_name": "bash"})
-    ctrl = SimpleNamespace(rejection_turn="news?", rejection_followups=2, pending_action_followup=None)
+    ctrl = SimpleNamespace(
+        rejection_turn="news?",
+        rejection_turn_origin=InputSource.OPERATOR,
+        rejection_followups=2,
+        pending_action_followup=None,
+    )
     ctrl.pending_proposal = proposal
-    ctrl.note_user_input = lambda text: LoopController.note_user_input(ctrl, text)
+    ctrl.note_user_input = lambda text, origin=InputSource.UNKNOWN: LoopController.note_user_input(ctrl, text, origin)
     sim = SimpleNamespace(log=lambda _kind, text: logged.append(text))
     LoopController.take_tick_input(ctrl, "yes", UserInput(None, None, "yes", False, "", loop_reply=True), sim)
     assert (ctrl.pending_proposal is None) is preempted

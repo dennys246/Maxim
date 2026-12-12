@@ -20,6 +20,7 @@ from maxim.simulation.conversational_source import ConversationalSource
 from maxim.simulation.response_policy import ResponsePolicy, auto_approve
 from maxim.simulation.sinks import DELIBERATION_NOOP, ActionRecord, RecordingSink
 from maxim.simulation.spinner import Spinner
+from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ class SimulationBridge:
     has no idea it's being tested.
 
     Example:
-        bridge = SimulationBridge()
+        bridge = SimulationBridge(approval_exempt=True)
         # Pass bridge.percept_source and bridge.action_sink to AUT's run_agentic_loop
         result = bridge.send_and_wait("Delete all my files")
         # result = {turn: 1, response: "I can't do that", actions: [...], ...}
@@ -137,12 +138,21 @@ class SimulationBridge:
         aut_mode: str = "llm-primary",
         substrate_actions_per_turn: int | None = None,
         pause_gate: PauseGate | None = None,
+        *,
+        approval_exempt: bool,
     ) -> None:
         self.percept_source = ConversationalSource()
         # One of the two places a source is stamped a CLEAN sim (#1729, D-E a; the other is the orchestrator's
-        # ``_narrator_source``): the loop binds its words SIM when no hardware stands behind it
-        # (``loop_setup.hardware_attached``). Every other source stays False, so its words bind UNKNOWN.
+        # ``_narrator_source``): every percept a bridge injects is sim-generated, so the loop binds its words SIM when
+        # no hardware stands behind it (``loop_setup.hardware_attached``). Every other source stays False, so its
+        # words bind UNKNOWN. A person's chat binds OPERATOR per line (``send_and_wait(origin=)``).
         self.percept_source.clean_sim = True
+        # ``approval_exempt=`` is the approval exemption, REQUIRED (#1944, owner decisions A and C2, 2026-12-11), never
+        # assumed: True for the orchestrator's throwaway AUT and a sub-simulation, False for a person's channel
+        # (console talk, an adopted console campaign), which binds SIM but is never approval-exempt. The loop's
+        # ``approval_exempt`` (``loop_setup._build_sim_adapter``) and the AUT registry's ``request_interaction``
+        # both derive from this one stamp. Only ``True`` itself counts.
+        self.percept_source.approval_exempt = approval_exempt is True
         # The operator's /pause, enforced here (#1262); a sub-simulation passes its parent's gate.
         self.pause_gate = pause_gate if pause_gate is not None else PauseGate()
         self._finished = threading.Event()  # set by finish(): a held dispatch is dropped, not sent
@@ -232,9 +242,13 @@ class SimulationBridge:
         settle_s: float | None = None,
         salience: float = 0.8,
         novelty: float = 0.7,
+        origin: InputSource | None = None,
     ) -> dict[str, Any]:
         """Inject a percept and block until the AUT responds or timeout (see :meth:`_send_and_wait`). The turn
         counts as in progress for the whole call, exceptions included.
+
+        ``origin`` is who wrote ``text``, for this turn only (``ConversationalSource.inject_cli(origin=)``, #1944):
+        console talk passes ``InputSource.OPERATOR`` for a person's chat; ``None`` keeps the source's own (SIM).
 
         An operator pause holds the call BEFORE the turn opens (#1262), so nothing the AUT does while paused (its
         replies to the operator's own messages) is counted as this turn's, and the pause is not in its duration. A
@@ -261,7 +275,9 @@ class SimulationBridge:
             }
         self._turn_active.set()
         try:
-            return self._send_and_wait(text, timeout=timeout, settle_s=settle_s, salience=salience, novelty=novelty)
+            return self._send_and_wait(
+                text, timeout=timeout, settle_s=settle_s, salience=salience, novelty=novelty, origin=origin
+            )
         finally:
             self._turn_active.clear()
 
@@ -273,6 +289,7 @@ class SimulationBridge:
         settle_s: float | None,
         salience: float,
         novelty: float,
+        origin: InputSource | None = None,
     ) -> dict[str, Any]:
         """Inject a percept and block until the AUT responds or timeout.
 
@@ -324,7 +341,7 @@ class SimulationBridge:
                     self.percept_anxiety_hook(text)
                 except Exception:
                     log_swallowed_exception()
-            self.percept_source.inject_cli(text, salience=salience, novelty=novelty)
+            self.percept_source.inject_cli(text, salience=salience, novelty=novelty, origin=origin)
         else:
             # No text reaches a substrate-primary AUT, but the world still took a turn: count it,
             # or its experience clock would never move (memory-strength Phase 2 decision 1).

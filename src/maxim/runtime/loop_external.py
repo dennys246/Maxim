@@ -264,18 +264,23 @@ def submit_tick_context(
     _failed_tools: Any,
     triggering_input: str,
     triggering_input_source: str,
+    triggering_input_origin: Any,
+    followup: Any,
     pending_modification: Any,
     prefetch_context_text: str,
     skip_exploration: bool,
     deliberation_available: bool,
     processed_cli_inputs: Any,
-    _deferred_inputs: list[str],
+    _deferred_inputs: list[tuple[str, Any]],
     inbound_feed: Any,
     origin: Any,
 ) -> bool:
     """The loop's §6 submit (moved whole from ``_run_agentic_loop_body``, A's grant 1), with the run's inbound feed
     attached (#1481). The ``finally`` stays the one place that releases the carried inputs; the inbound messages are
-    never released here: they are acknowledged at dispatch, when the turn is acted on."""
+    never released here: they are acknowledged at dispatch, when the turn is acted on. The carried inputs arrive as
+    (text, origin) pairs (#1943, point 5) and are split HERE, the last step before the request: the texts stay the
+    embedder's ``deferred_inputs`` and the string identity the release matches on; the origins ride beside them."""
+    _texts = [text for text, _origin in _deferred_inputs]
     submitted = False
     try:
         submitted = llm_worker.submit_context(
@@ -284,15 +289,18 @@ def submit_tick_context(
             failed_tools=_failed_tools,
             triggering_input=triggering_input,
             triggering_input_source=triggering_input_source,
+            triggering_input_origin=triggering_input_origin,  # who said it: the label reads this (#1943)
+            followup=followup,  # the follow-up the request answers, carried structurally (#1943, P3)
             pending_modification=pending_modification,
             prefetch_context=prefetch_context_text,
             skip_exploration=skip_exploration,
             deliberation_available=deliberation_available,
-            deferred_inputs=_deferred_inputs,
+            deferred_inputs=_texts,
+            deferred_input_origins=[origin for _text, origin in _deferred_inputs],  # who said each (#1943)
             inbound_feed=inbound_feed,
             origin=origin,  # the least-trusted rendered instruction (#1729, loop_request.request_origin)
             **shared,
         )
     finally:  # a refused or raising submit must not lose the inputs it carried
-        _release_unsent_deferred_inputs(processed_cli_inputs, _deferred_inputs, submitted)
+        _release_unsent_deferred_inputs(processed_cli_inputs, _texts, submitted)
     return submitted

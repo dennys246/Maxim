@@ -59,7 +59,21 @@ class TemporalSignature:
     @classmethod
     def from_timestamp(cls, ts: float) -> TemporalSignature:
         """Create temporal signature from Unix timestamp."""
-        dt = datetime.fromtimestamp(ts)
+        return cls._from_local(datetime.fromtimestamp(ts), ts)
+
+    @classmethod
+    def from_datetime(cls, dt: datetime) -> TemporalSignature:
+        """Create the signature of a calendar instant the perceived-time port gave (world clock A-pre PR 3).
+
+        The phases come from *dt* itself, exactly as ``from_timestamp`` derives them from its local time; ``timestamp``
+        is ``dt.timestamp()``. A naive *dt* is local time, as ``datetime.now()`` gives it (its ``fold`` is set, so the
+        timestamp round-trips in the repeated DST hour). An aware *dt* gives the phases of its own zone's wall time.
+        """
+        return cls._from_local(dt, dt.timestamp())
+
+    @classmethod
+    def _from_local(cls, dt: datetime, ts: float) -> TemporalSignature:
+        """The four phases of the local calendar instant *dt*, stamped *ts*."""
 
         # Circadian: fraction of day (0 = midnight, 0.5 = noon)
         seconds_in_day = dt.hour * 3600 + dt.minute * 60 + dt.second

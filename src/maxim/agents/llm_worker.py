@@ -30,6 +30,7 @@ from maxim.utils.optional_deps import OptionalDependencyError
 # ─────────────────────────────────────────────────────────────────────────────
 
 from maxim.agents.llm_types import (  # noqa: F401
+    FollowupView,
     LLMAttemptState,
     LLMBackend,
     LLMProposal,
@@ -1085,6 +1086,9 @@ class LLMWorker:
         triggering_input_source: str = "",
         carried_request: str = "",
         carried_request_source: str = "",
+        triggering_input_origin: InputSource = InputSource.UNKNOWN,
+        carried_request_origin: InputSource = InputSource.UNKNOWN,
+        followup: FollowupView | None = None,
         conversation_history_text: str = "",
         pending_modification: dict[str, Any] | None = None,
         prefetch_context: str = "",
@@ -1094,6 +1098,7 @@ class LLMWorker:
         failed_tools: list[str] | None = None,
         deliberation_available: bool,
         deferred_inputs: list[str],
+        deferred_input_origins: list[InputSource] | None = None,
         inbound_feed: Any = None,
         origin: InputSource = InputSource.UNKNOWN,
     ) -> bool:
@@ -1117,7 +1122,12 @@ class LLMWorker:
             recent_outcomes: List of recent action outcomes for learning
             use_tool_prompting: Whether to use full tool-aware prompts
             triggering_input: The user input that triggered this request
-            triggering_input_source: Where it came from ("CLI", "voice"; "" unknown): a voice input is labelled (#1519)
+            triggering_input_source: Its channel ("CLI", "voice"; "" unknown): request data only, never a trust
+            triggering_input_origin: Who said it (#1943): the prompt's label reads this; UNKNOWN (labelled) unsaid
+            carried_request_origin: A deliberation continuation's carried request's origin, likewise
+            followup: The tool follow-up the request answers (#1943), or None
+            deferred_input_origins: Who said each of ``deferred_inputs``, by position (#1943, point 5); a missing or
+                short list leaves the rest UNKNOWN (labelled unverified), never trusted
             origin: The least-trusted human input the request renders as an instruction (#1729); UNKNOWN unsaid
             conversation_history_text: Formatted conversation history for context
         """
@@ -1141,6 +1151,9 @@ class LLMWorker:
             triggering_input_source=triggering_input_source,
             carried_request=carried_request,
             carried_request_source=carried_request_source,
+            triggering_input_origin=triggering_input_origin,
+            carried_request_origin=carried_request_origin,
+            followup=followup,
             conversation_history_text=conversation_history_text,
             pending_modification=pending_modification,
             prefetch_context=prefetch_context,
@@ -1153,6 +1166,7 @@ class LLMWorker:
             failed_tools=failed_tools or [],
             deliberation_available=deliberation_available,
             deferred_inputs=list(deferred_inputs),
+            deferred_input_origins=list(deferred_input_origins or []),
             inbound_feed=inbound_feed,
             identity=current_context(),  # #1227: the loop thread's bound identity, re-entered by the pool job
             origin=origin,  # #1729: the loop's least-trusted rendered instruction; UNKNOWN when unsaid
@@ -1512,9 +1526,6 @@ class LLMWorker:
 
     def _build_budget_context(self) -> str:
         return self._prompt_builder.build_budget_context()
-
-    def _build_followup_prompt(self, followup_input: str) -> str:
-        return self._prompt_builder._build_followup_prompt(followup_input)
 
     # ── Metrics ──────────────────────────────────────────────────────────
 

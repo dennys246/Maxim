@@ -367,6 +367,28 @@ def escape_format_characters(text: str) -> str:
     return _ZERO_WIDTH.sub(lambda m: f"<U+{ord(m.group(0)):04X}>", text)
 
 
+def one_line_text(text: str) -> str:
+    """``text`` as ONE prompt line (#1943): NFKC-normalized, every frame-marker shape defanged, every Unicode format
+    character shown as ``<U+XXXX>``, and every line break and control character gone (runs of whitespace become one
+    space).
+
+    Its own steps, not ``frame_tool_output``'s: that one defangs every ``tool output`` WORD (its body is tool output),
+    while a person's line keeps its words and only a marker SHAPE is defanged (``defang_frame_markers``). The marker
+    pass runs twice: after NFKC and BEFORE format characters are escaped, so a fullwidth or a zero-width-disguised
+    marker is caught by the shapes that see through format characters; and again after the collapse, so a marker
+    split by a line break or a control character is caught once it is joined.
+
+    Display-only and idempotent: unlike ``escape_format_characters`` a literal ``<U+`` is left as written, so a line
+    rendered twice (a history line that feeds a summary and is shown again) is unchanged by the second pass. It is
+    never inverted (``edit_file`` reads ``frame_tool_output``'s one-to-one escape, never this)."""
+    import unicodedata
+
+    body = defang_frame_markers(unicodedata.normalize("NFKC", str(text or "")))[0]
+    body = _ZERO_WIDTH.sub(lambda m: f"<U+{ord(m.group(0)):04X}>", body)
+    body = " ".join(_LINE_BREAK.sub("\n", body).translate(_CONTROL_DELETE).split())
+    return defang_frame_markers(body)[0]
+
+
 def _escaped_char(token: re.Match[str]) -> str | None:
     """The character an escape token stands for: ``<`` for ``<U+003C>``, a format character for its own code point,
     ``None`` for any other ``<U+...>`` (never produced by ``escape_format_characters``)."""
