@@ -1312,7 +1312,7 @@ def test_the_real_gate_file_names_what_the_owner_decided():
     assert len(g.items) == 33
     # Owner decision 2026-10-16 (#1323): the three 200-line function entries are retired, and an item bounds them, their
     # split-outs and every def in their files at 1,000 lines.
-    assert {(r["kind"], r["key"].rsplit("/", 1)[1]) for r in g.raw["retired"]} >= {
+    assert {(r["kind"], r["key"].rsplit("/", 1)[1]) for r in g.raw["retired"] if r["kind"] == "function"} >= {
         ("function", "orchestrator.py::start_simulation_mode"),
         ("function", "agent_loop.py::run_agentic_loop"),
         ("function", "tool_dispatch.py::execute_and_learn"),
@@ -1320,3 +1320,5 @@ def test_the_real_gate_file_names_what_the_owner_decided():
     assert "at most 1,000 lines" in ids["1323.functions-1000"]["scope"]
     snapshot = {tuple(p) for p in g.raw["debt_snapshot"]}
     assert ("src/maxim/simulation/orchestrator.py", "start_simulation_mode") in snapshot
+    # Owner decision D7 of the 2026-12-10 path-to-1.4.0 review: no CLI or sim run reaches the legacy replan path, so #845 item 1 is retired.
+    assert ("item", "845.item1") in {(r["kind"], r["key"]) for r in g.raw["retired"]}
