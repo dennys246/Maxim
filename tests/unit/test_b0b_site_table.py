@@ -663,6 +663,32 @@ def test_g7_generate_scenario_dispatches_through_the_router_under_its_role() -> 
     assert seen == [CallRole.AGENT]
 
 
+def test_g7_generate_scenario_refuses_a_role_that_is_not_a_call_role() -> None:
+    from maxim.simulation.simulation_generator import generate_scenario
+
+    class Router:
+        def generate(self, prompt: str, **_k: Any) -> str:  # pragma: no cover - never reached
+            raise AssertionError("a refused role must not dispatch")
+
+    with pytest.raises(TypeError, match="must be a CallRole"):
+        generate_scenario("a test", llm=Router(), role="agent")  # type: ignore[arg-type]
+
+
+def test_g7_generate_simulation_exits_1_when_no_router_can_be_built(monkeypatch, capsys) -> None:
+    """``maxim --generate-simulation`` with no buildable router: one error line and exit 1, never a private backend."""
+    import types
+
+    from maxim import cli
+    from maxim.runtime import lane_backends
+
+    monkeypatch.setattr(lane_backends, "build_primary_router", lambda **_k: (None, None))
+    args = types.SimpleNamespace(output=None, language_model="")
+    with pytest.raises(SystemExit) as exc:
+        cli._handle_generate_simulation(args, "a test")
+    assert exc.value.code == 1
+    assert "Error generating scenario: no LLM router could be built for profile None" in capsys.readouterr().out
+
+
 # ── G8's six deletion probes (approach note §7), each on an in-memory scratch copy of the source ─────────────────
 
 _DESIGNER = """                llm_router=aut_router,  # the AUT's own imagination runs on the AUT's model (#1228)
