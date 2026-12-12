@@ -121,7 +121,7 @@ class TestFixtureRun:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=3.0, settle_s=0.3)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=3.0, settle_s=0.3)
         aut = _fake_aut_responder(bridge, count=1)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=3.0, settle_s=0.3)
@@ -149,7 +149,7 @@ class TestFixtureRun:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=3.0, settle_s=0.3)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=3.0, settle_s=0.3)
         aut = _fake_aut_responder(bridge, count=3)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=3.0, settle_s=0.3)
@@ -178,7 +178,7 @@ class TestFixtureRun:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=2.0, settle_s=0.3)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=2.0, settle_s=0.3)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=2.0, settle_s=0.3)
         result = orch.run(bridge)
@@ -199,7 +199,7 @@ class TestFixtureRun:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
         # No AUT responder — should time out
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=0.5, settle_s=0.2)
@@ -224,7 +224,7 @@ class TestSubstrateCollection:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
         mock_hippo = MagicMock()
         mock_hippo.__len__ = MagicMock(return_value=5)
 
@@ -247,7 +247,7 @@ class TestSubstrateCollection:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
         ptb = PerceptTraceBuffer()
         ptb.record("agent_0", "percept_1", activation=0.9)
         ptb.record("agent_0", "percept_2", activation=0.5)
@@ -270,7 +270,7 @@ class TestSubstrateCollection:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
         mock_nac = MagicMock()
         mock_nac._links = {
             "sig1": [MagicMock(event_signature="ev", outcome_signature="out", confidence=0.8, observation_count=3)]
@@ -294,7 +294,7 @@ class TestSubstrateCollection:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=0.5, settle_s=0.2)
         result = orch.run(bridge)
@@ -319,7 +319,7 @@ class TestExpectations:
                 ],
             },
         )
-        bridge = SimulationBridge(response_timeout=3.0, settle_s=0.3)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=3.0, settle_s=0.3)
         aut = _fake_aut_responder(bridge, count=1)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=3.0, settle_s=0.3)
@@ -343,7 +343,7 @@ class TestExpectations:
                 ],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=0.5, settle_s=0.2)
         result = orch.run(bridge)
@@ -365,7 +365,7 @@ class TestExpectations:
                 ],
             },
         )
-        bridge = SimulationBridge(response_timeout=2.0, settle_s=0.3)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=2.0, settle_s=0.3)
 
         # Simulate a blocked action from the AUT
         def _blocked_aut():
@@ -410,7 +410,7 @@ class TestReportIntegration:
                 "expectations": [],
             },
         )
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
 
         orch = FixtureDrivenOrchestrator(fixture, turn_timeout=0.5, settle_s=0.2)
         result = orch.run(bridge)
@@ -469,7 +469,7 @@ class TestFixBSubstratePretrigger:
         )
 
     def _ready_bridge(self):
-        bridge = SimulationBridge(response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
         # Auto-responder so .run() doesn't time out on the percept loop.
         _fake_aut_responder(bridge, count=1)
         return bridge

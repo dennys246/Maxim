@@ -1014,18 +1014,23 @@ def _src_assignments(attr: str) -> list[str]:
 
 
 def test_only_the_sanctioned_constructors_stamp_clean_sim():
-    """``SimulationBridge.__init__`` and the orchestrator's ``_narrator_source`` (owner decision 2026-12-06) are the
-    only places a source is stamped clean."""
+    """``SimulationBridge.__init__`` (every bridge: its percepts are sim-generated) and the orchestrator's
+    ``_narrator_source`` (owner decision 2026-12-06) are the only places a source is stamped clean. The approval
+    exemption is a separate stamp (#1944, owner decision C2): a bridge's comes from its required ``approval_exempt=``
+    (which callers pass ``True`` is pinned by ``test_interactive_off_prompts_1944.py``'s census)."""
     hits = _src_assignments("clean_sim")
     assert sorted(h.split(":")[0] for h in hits) == ["simulation/bridge.py", "simulation/orchestrator.py"], hits
+    assert [h.split(":")[0] for h in _src_assignments("approval_exempt")] == ["simulation/orchestrator.py"]
     from maxim.simulation.orchestrator import _narrator_source
 
-    assert _narrator_source().clean_sim is True
+    assert _narrator_source().clean_sim is True and _narrator_source().approval_exempt is True
     from maxim.simulation.bridge import SimulationBridge
     from maxim.simulation.conversational_source import ConversationalSource
 
-    assert ConversationalSource().clean_sim is False
-    assert SimulationBridge().percept_source.clean_sim is True
+    assert ConversationalSource().clean_sim is False and ConversationalSource().approval_exempt is False
+    for exempt in (True, False):
+        source = SimulationBridge(approval_exempt=exempt).percept_source
+        assert source.clean_sim is True and source.approval_exempt is exempt
 
 
 def test_only_the_binders_write_cli_input_origin():
@@ -1083,7 +1088,7 @@ def test_a_non_clean_sim_binds_its_narrator_unknown_and_gates_it(monkeypatch, tm
 def test_a_bridge_run_with_no_embodiment_and_no_mic_is_not_gated(monkeypatch, tmp_path):
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge()
+    bridge = SimulationBridge(approval_exempt=True)
     bridge.percept_source.inject_cli("write the notes file")
     obs = _run(
         monkeypatch,
@@ -1132,7 +1137,7 @@ def test_a_sim_answer_with_a_mic_attached_is_refused(monkeypatch, tmp_path):
     sim policy's "yes" (SIM) does not satisfy ``VOICE_CEILING_APPROVERS``."""
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge()
+    bridge = SimulationBridge(approval_exempt=True)
     obs = _run(
         monkeypatch,
         tmp_path,
@@ -1353,7 +1358,7 @@ def _sim_adapter_for(executor: Any) -> Any:
     from maxim.runtime.loop_setup import _build_sim_adapter
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge()
+    bridge = SimulationBridge(approval_exempt=True)
     return _build_sim_adapter(
         percept_source=bridge.percept_source,
         response_policy=bridge.response_policy,

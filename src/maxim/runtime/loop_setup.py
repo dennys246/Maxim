@@ -285,8 +285,16 @@ def _build_sim_adapter(
         # A clean sim (#1729, D-E a), read ONCE here: its source stamped clean (SimulationBridge, the narrator), and no
         # HARDWARE behind it (owner decision 3: "a live mic or a robot"; a virtual SEM body is no robot)
         clean_sim = getattr(percept_source, "clean_sim", False) is True and not hardware_attached(executor)
+        # The approval exemption (#1944, C2): a clean sim whose source is ALSO stamped exempt; never an adopted
+        # console campaign or console talk, whose words still bind SIM
+        exempt = clean_sim and getattr(percept_source, "approval_exempt", False) is True
         sim = SimulationAdapter(
-            percept_source, action_sink, pain_bus, response_policy=response_policy, clean_sim=clean_sim
+            percept_source,
+            action_sink,
+            pain_bus,
+            response_policy=response_policy,
+            clean_sim=clean_sim,
+            approval_exempt=exempt,
         )
         # Wire tool registry for deregistered-tool filtering in should_skip_fallback_proposal
         if executor is not None and hasattr(executor, "registry"):
@@ -303,6 +311,12 @@ def _build_sim_adapter(
                 "sim mode is entered via percept_source=, never this kwarg"
             )
         sim = sim_adapter if sim_adapter is not None else NullSimulationAdapter()
+    if getattr(sim, "approval_exempt", False) is not True:
+        # The loop's reading is authoritative (#1944): a registry built approval_exempt=True loses it when this
+        # run is not approval-exempt (no exempt stamp, or hardware behind the executor). Tightens only.
+        from maxim.tools.display import withdraw_approval_exemption
+
+        withdraw_approval_exemption(getattr(executor, "registry", None) if executor is not None else None)
     return sim
 
 

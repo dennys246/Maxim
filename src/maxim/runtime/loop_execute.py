@@ -558,7 +558,9 @@ def execute_pending_tick(
             )
 
         elif autonomy_controller.current_level == AutonomyLevel.PLANNING:
-            ctrl.queue_for_approval(action, confidence=confidence, sim=sim)  # Queue for human approval
+            ctrl.queue_for_approval(  # Queue for human approval
+                action, confidence=confidence, sim=sim, book_machine_refusal=_book_machine_refusal
+            )
 
         else:
             # A confirmation request (a reason a person's approval satisfies), not a hard rejection (#1185: typed)

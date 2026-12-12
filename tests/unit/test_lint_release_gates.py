@@ -1318,6 +1318,8 @@ def test_the_real_gate_file_names_what_the_owner_decided():
         ("function", "tool_dispatch.py::execute_and_learn"),
     }
     assert "at most 1,000 lines" in ids["1323.functions-1000"]["scope"]
+    # Owner decision D5 (2026-12-10): ExecAgent.deliberate has no caller, is Dormant, and its #1288 list is retired.
+    assert ("item", "1288.exec_agent-speak_tools") in {(r["kind"], r["key"]) for r in g.raw["retired"]}
     snapshot = {tuple(p) for p in g.raw["debt_snapshot"]}
     assert ("src/maxim/simulation/orchestrator.py", "start_simulation_mode") in snapshot
     # Owner decision D7 of the 2026-12-10 path-to-1.4.0 review: no CLI or sim run reaches the legacy replan path, so #845 item 1 is retired.

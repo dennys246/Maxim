@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from maxim.utils.deadline import Deadline, EndBound
+from maxim.utils.input_source import InputSource
 
 logger = logging.getLogger(__name__)
 
@@ -320,6 +321,9 @@ class MaximHandle:
             operational_mode="active",
             response_output=self._response_output,
             allowed_dirs_override=[str(self._workspace)],
+            # The persistent agent's registry serves talk and adopted campaigns, a person's channels, never a clean
+            # sim's: a critical request nobody can answer refuses (#1944 D4b).
+            approval_exempt=False,
         )
         self.instance = factory.create_full_agent(
             config,
@@ -430,7 +434,8 @@ class MaximHandle:
         # The user's own utterance on the wire (CLEAN tier). The web chat
         # echoes locally and dedupes this; a terminal/replay consumer needs it.
         sim_log("USER", text, {"text": text}, agent_id=self.agent_id)
-        result = bridge.send_and_wait(text, timeout=timeout)
+        # A person typed it: OPERATOR, not the clean talk bridge's SIM (#1944)
+        result = bridge.send_and_wait(text, timeout=timeout, origin=InputSource.OPERATOR)
         # The bridge's ``response`` is the agent's words (each speech action's ``utterance``, #1261), so the
         # wire and programmatic callers read the same text with no console-side recovery.
         reply = result.get("response")
@@ -580,7 +585,11 @@ class MaximHandle:
         # without it the caller waits the full 180s timeout for a reply
         # that can never come (review finding).
         stop_event = threading.Event()
-        bridge = SimulationBridge(response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event)
+        # Talk is a person's channel, never a clean sim (#1944, owner decision A): with interactive mode off, a plan is
+        # refused at the plan-approval prompt rather than approved by the bridge's response policy.
+        bridge = SimulationBridge(
+            response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event, approval_exempt=False
+        )
 
         # THE memory-read path. `agent_loop` gates its ENTIRE enrichment
         # block (hippocampal recall, ATL concepts, cerebellum predictions)

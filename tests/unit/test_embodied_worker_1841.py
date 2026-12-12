@@ -119,6 +119,7 @@ def test_the_reason_the_embodied_prompt_forbids_generic_respond(tmp_path) -> Non
         operational_mode="active",
         response_output=ResponseOutput(sandbox_path=str(tmp_path)),
         allowed_dirs_override=[str(tmp_path)],
+        approval_exempt=False,  # Talk is a person's channel, never exempt (#1944)
     )
     tools = set(talk_conversational_tools(registry))  # talk's real roster
     assert "respond" in tools

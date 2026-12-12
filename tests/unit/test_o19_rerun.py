@@ -3292,12 +3292,13 @@ def test_exp63b_the_smoke_never_reads_r3a_or_r3d(exp63b_phases) -> None:
 
 def test_exp63b_c4_double_prime_is_the_gates_b0(mock_attempt, monkeypatch) -> None:
     """C4'' restates the evidence gate's B0 checks: over the mock's sim and each perturbation of it, ``b0_problems``
-    finds a problem exactly when ``judge_b0_fields`` (with the executed code writing schema 2) fails it."""
+    finds a problem exactly when ``judge_b0_fields`` (with the executed code writing the mock's schema, 3 since B0b)
+    fails it, B0b's ``judge_b0b_attribution`` included."""
     import _evidence_records as R
 
     rows, _out = _exp63b(mock_attempt, monkeypatch)
     sim = json.loads(rows.read_text().splitlines()[1])["sims"][0]
-    repo = type("FakeRepo", (), {"blob": lambda self, c, p: b"PROVENANCE_SCHEMA = 2\n"})()
+    repo = type("FakeRepo", (), {"blob": lambda self, c, p: b"PROVENANCE_SCHEMA = 3\n"})()
     monkeypatch.setattr(R, "provenance_schema_anchor", lambda repo, base: None)
     ctx = R.Ctx(repo=repo, base="HEAD", ref="HEAD", legacy={}, prereg={}, table={}, retired={})
 
@@ -3321,11 +3322,24 @@ def test_exp63b_c4_double_prime_is_the_gates_b0(mock_attempt, monkeypatch) -> No
         {"llm_calls": {"1": {**router, "counts": {**router["counts"], "started": 99}}}},
         {"llm_calls": {"1": {**router, "entries": [{**router["entries"][0], "identity_source": "guess"}]}}},
         {"llm_calls": {"1": {**router, "entries": [{**router["entries"][0], "seed_honoured": None}]}}},
+        # B0b (schema 3): the shape, the closed sets, and a stamped established the gate cannot reproduce.
+        {"llm_calls": {"1": {k: x for k, x in router.items() if k != "identities"}}},
+        {"window_started_total": 999},
+        {"aut_model_attribution": "maybe"},
+        {"aut_model_attribution_reasons": ["guess"]},
+        {"aut_model_attribution_reasons": []},
+        {"aut_model_attribution": "established"},
+        {"aut_model_attribution": "established", "aut_model_attribution_reasons": []},
+        {"llm_calls": {"1": {**router, "entries": [{**router["entries"][0], "identity_source": "local_file_late"}]}}},
     ]
     for case in cases:
         s = {**sim, **case}
         assert bool(v.b0_problems(s, "sim")) == gate_fails(s), case
     assert v.b0_problems(sim, "sim") == []
+    without_id = {k: x for k, x in sim.items() if k != "aut_agent_id"}
+    assert bool(v.b0_problems(without_id, "sim")) == gate_fails(without_id)
+    established = {**without_id, "aut_model_attribution": "established", "aut_model_attribution_reasons": []}
+    assert bool(v.b0_problems(established, "sim")) == gate_fails(established) is True
     row, rep = _phase(rows, 1)
     row["sims"] = [{**sim, "concurrent_sims": True}]
     assert any(p.startswith("C4''") for p in v.complete_problems("63b", 1, row, rep, _p1(rows), set(v.RESUME_STORES)))
@@ -3760,11 +3774,16 @@ def test_c4_double_prime_restates_the_gate_functions_it_was_pinned_against() -> 
 
     import _evidence_records as R
 
-    src = inspect.getsource(R.judge_b0_fields) + inspect.getsource(R.judge_b0_router)
+    src = "".join(
+        inspect.getsource(f) for f in (R.judge_b0_fields, R.judge_b0_router, R.judge_b0b_attribution, R.b0b_refusals)
+    )
     assert (
-        hashlib.sha256(src.encode()).hexdigest() == "e79dcffcf20affcfcb35f8f4000ffa7076326e02be2431853e294cbf1d03f288"
+        hashlib.sha256(src.encode()).hexdigest() == "7648204c14fba220739a76a04603c99bce2c715010c38cf80a39142b2b31ea39"
     )
     assert v.B0_OUTCOMES == R.B0_OUTCOMES and v.B0_IDENTITY_SOURCES == R.B0_IDENTITY_SOURCES
+    assert v.B0_SHA_SOURCES == R.B0_SHA_SOURCES and v.B0B_VALUES == R.B0B_VALUES
+    assert v.B0B_REASONS == set(R.B0B_REASONS) and v._B0B_COLLIDING == R.B0B_COLLIDING_IDS
+    assert v._B0B_FINISH_OK == R.FINISH_OK and R.FINISH_OK_PREFIX == "campaign_end:"
 
 
 def test_smoke_reports_where_a_leak_is_never_its_text(tmp_path) -> None:
