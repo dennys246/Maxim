@@ -726,8 +726,8 @@ class MemoryHub:
             # it while this session stayed open must not leave the claimer capturing with extraction dead. Idempotent.
             try:
                 self.start_background_workers()
-            except Exception as e:
-                logger.warning("ConceptExtractor restart failed on a session re-claim: %s", e)
+            except Exception:
+                log_swallowed_exception(site="memory_hub.py:on_session_start:reclaim_restart_worker")
             return ticket
         self._session_ever_started = True
         self._session_start_time = time.time()
@@ -969,8 +969,8 @@ class MemoryHub:
             if not extractor.flush(timeout=timeout):
                 logger.warning("ConceptExtractor flush timed out while stopping its worker")
             extractor.shutdown(timeout=timeout)
-        except Exception as e:
-            logger.warning("ConceptExtractor shutdown failed: %s", e)
+        except Exception:
+            log_swallowed_exception(site="memory_hub.py:stop_background_workers")
 
     def _shutdown_grounder_completer(self) -> None:
         """Defensive shutdown for grounder/completer (no-op today — they share

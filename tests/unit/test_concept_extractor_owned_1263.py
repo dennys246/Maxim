@@ -235,7 +235,8 @@ def test_a_re_claim_of_a_session_still_open_restarts_the_worker_the_stack_end_st
 
 def test_stopping_the_workers_never_raises(tmp_path: Path, owned, caplog: pytest.LogCaptureFixture) -> None:
     """``stop_background_workers`` sits on the save path (the session end's phase a, the robot teardown): a defect in
-    the extractor is logged at WARNING, never raised past it."""
+    the extractor is reported through ``log_swallowed_exception`` (WARNING on a site's first fire in a process, DEBUG
+    after), never raised past it."""
     import logging
 
     from maxim.runtime.bio_stack import build_bio_stack
@@ -249,8 +250,31 @@ def test_stopping_the_workers_never_raises(tmp_path: Path, owned, caplog: pytest
     real = extractor.is_running
     extractor.is_running = _broken
     try:
-        with caplog.at_level(logging.WARNING, logger="maxim.integration.memory_hub"):
+        with caplog.at_level(logging.DEBUG, logger="maxim"):
             hub.stop_background_workers(defer_to_live_session=True)
     finally:
         extractor.is_running = real
-    assert any("is_running blew up" in r.getMessage() for r in caplog.records)
+    assert any("site=memory_hub.py:stop_background_workers" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_restart_on_a_re_claim_is_reported_never_raised(
+    tmp_path: Path, owned, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The re-claim's restart is best effort: a defect is reported through ``log_swallowed_exception`` and the claim
+    still returns its ticket."""
+    import logging
+
+    from maxim.runtime.bio_stack import build_bio_stack
+
+    hub = owned(build_bio_stack(agent_id="ce_owned_1263_restart", persistence_dir=tmp_path)).memory_hub
+    harness = object()
+    first = hub.on_session_start(owner=harness)
+
+    def _broken() -> bool:
+        raise RuntimeError("restart blew up")
+
+    hub.start_background_workers = _broken
+    with caplog.at_level(logging.DEBUG, logger="maxim"):
+        again = hub.on_session_start(owner=harness)
+    assert again is first
+    assert any("site=memory_hub.py:on_session_start:reclaim_restart_worker" in r.getMessage() for r in caplog.records)
