@@ -646,6 +646,13 @@
           "reason": "Owner decision 2026-10-16 (#1323): 1.4.0 holds this function, what is split or moved out of it, and every def in its file to at most 1,000 lines (item 1323.functions-1000), not 200; whether 1.5 targets 200 (or about 500) is reassessed at the 1.4 release. The function-length baseline still pins it; a raise needs a committed exception.",
           "ref": "#1323",
           "date": "2026-10-16"
+        },
+        {
+          "kind": "item",
+          "key": "845.item1",
+          "reason": "Owner decision D7 of the 2026-12-10 path-to-1.4.0 review: no CLI or sim run reaches runtime/loop_state.py::_build_replan_context. Its one caller is the public legacy agent_loop.run_agent_loop, and the prior-attempt section renders only when that loop's memory returns failed episodes, in practice a Hippocampus. #845 item 1's fix (#1951) landed as a capability, and the path is marked Dormant since 2026-12-10.",
+          "ref": "#845",
+          "date": "2026-12-10"
         }
       ]
     }
