@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from maxim.retrieval.signals import RetrievalCandidate, RetrievalSignal
+from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.time.temporal_signature import TemporalSignature
 
 if TYPE_CHECKING:
@@ -78,6 +79,7 @@ class TemporalReferenceSignal(RetrievalSignal):
         tolerance_hours: int = 1,
         include_day_context: bool = True,
         min_confidence: float = 0.5,
+        port: PerceivedTime = HOST_PERCEIVED_TIME,
     ) -> None:
         """Initialize the temporal reference signal.
 
@@ -86,7 +88,10 @@ class TemporalReferenceSignal(RetrievalSignal):
             tolerance_hours: Hours of tolerance for time matching (default 1)
             include_day_context: Include day-of-week in matching (default True)
             min_confidence: Minimum parsing confidence to use (default 0.5)
+            port: the calendar "yesterday" and "last Tuesday" are resolved against; one that declares none resolves no
+                relative date at all (world clock A-pre PR 3, I1)
         """
+        self._port = port
         self._scn = scn
         self._tolerance_hours = tolerance_hours
         self._include_day_context = include_day_context
@@ -95,10 +100,9 @@ class TemporalReferenceSignal(RetrievalSignal):
         # Precompiled patterns for fallback parsing
         self._patterns = self._compile_patterns()
 
-        # Dateparser settings
-        self._dateparser_settings = {
+        # Dateparser settings; RELATIVE_BASE is set to the port's now on every parse
+        self._dateparser_settings: dict[str, Any] = {
             "PREFER_DATES_FROM": "past",
-            "RELATIVE_BASE": datetime.now(),
             "RETURN_AS_TIMEZONE_AWARE": False,
         }
 
@@ -184,19 +188,23 @@ class TemporalReferenceSignal(RetrievalSignal):
     def _parse_temporal_references(self, text: str) -> list[ParsedTemporalReference]:
         """Parse temporal references from text.
 
-        Uses dateparser if available, falls back to regex patterns.
+        Uses dateparser if available, falls back to regex patterns. Every reference is resolved against one reading of
+        the port's now; a port that declares no calendar resolves none.
         """
         references: list[ParsedTemporalReference] = []
+        now = self._port.now()
+        if now is None:
+            return references
 
         # Check for recurring pattern keywords first
-        recurring_refs = self._parse_recurring_patterns(text)
+        recurring_refs = self._parse_recurring_patterns(text, now)
         references.extend(recurring_refs)
 
         if DATEPARSER_AVAILABLE:
             # Use dateparser.search for comprehensive parsing
             try:
                 # Update relative base to current time
-                self._dateparser_settings["RELATIVE_BASE"] = datetime.now()
+                self._dateparser_settings["RELATIVE_BASE"] = now
 
                 parsed = dateparser.search.search_dates(
                     text,
@@ -220,17 +228,16 @@ class TemporalReferenceSignal(RetrievalSignal):
                         )
             except Exception as e:
                 logger.debug("dateparser failed, using regex fallback: %s", e)
-                references.extend(self._parse_with_regex(text))
+                references.extend(self._parse_with_regex(text, now))
         else:
-            references.extend(self._parse_with_regex(text))
+            references.extend(self._parse_with_regex(text, now))
 
         return references
 
-    def _parse_recurring_patterns(self, text: str) -> list[ParsedTemporalReference]:
-        """Parse recurring time patterns like 'every Monday' or 'mornings'."""
+    def _parse_recurring_patterns(self, text: str, now: datetime) -> list[ParsedTemporalReference]:
+        """Parse recurring time patterns like 'every Monday' or 'mornings', relative to *now*."""
         references: list[ParsedTemporalReference] = []
         text_lower = text.lower()
-        now = datetime.now()
 
         # Day of week patterns
         days = {
@@ -292,10 +299,9 @@ class TemporalReferenceSignal(RetrievalSignal):
 
         return references
 
-    def _parse_with_regex(self, text: str) -> list[ParsedTemporalReference]:
-        """Fallback regex-based parsing for common patterns."""
+    def _parse_with_regex(self, text: str, now: datetime) -> list[ParsedTemporalReference]:
+        """Fallback regex-based parsing for common patterns, relative to *now*."""
         references: list[ParsedTemporalReference] = []
-        now = datetime.now()
 
         for pattern_name, pattern, handler in self._patterns:
             matches = pattern.findall(text.lower())

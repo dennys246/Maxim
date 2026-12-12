@@ -62,6 +62,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from maxim.utils.input_source import InputSource
@@ -73,6 +74,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# The percepts a person TYPED at the interactive chat's terminal (``simulation/operator_input.py``'s reader, the only
+# marker, through ``ConversationalSource.inject_typed_line``), by identity: ``id(percept)`` -> the
+# percept, held weakly so a collected percept leaves (and its id can never match a new one). Process-local, never an
+# observation key or a ``state.data`` key, never persisted: an LLM's, a scenario's or a narrator's line with the same
+# words is a different object and is never marked (fail-closed). ``SimulationAdapter.next_observation`` consumes the
+# mark of the percept it delivers (``typed_cli_text``); only that typed line may trigger speculative prefetch.
+_TYPED_AT_TERMINAL: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+_TYPED_AT_TERMINAL_LOCK = threading.Lock()
+
+
+def mark_typed_at_terminal(percept: Any) -> None:
+    """Mark ``percept`` as a line a person typed at the interactive chat's terminal (its reader thread)."""
+    with _TYPED_AT_TERMINAL_LOCK:
+        _TYPED_AT_TERMINAL[id(percept)] = percept
+
+
+def _take_typed_at_terminal(percept: Any) -> bool:
+    """Whether ``percept`` was marked by ``mark_typed_at_terminal`` (by identity); consumes the mark."""
+    if percept is None:
+        return False
+    with _TYPED_AT_TERMINAL_LOCK:
+        if _TYPED_AT_TERMINAL.get(id(percept)) is not percept:
+            return False
+        del _TYPED_AT_TERMINAL[id(percept)]
+    return True
+
+
 def _sim_cli_field(percept: Any) -> str:
     """Which percept field ``next_observation`` merged into ``cli_input`` (#1729): ``cli_input``, else
     ``transcript_chunk``, else ``content``, in the merge's own order."""
@@ -81,6 +109,19 @@ def _sim_cli_field(percept: Any) -> str:
     if percept.transcript_chunk:
         return "transcript_chunk"
     return "content"
+
+
+def _operator_origin(percept: Any) -> dict[str, str]:
+    """``{"cli_input_typed_by": "operator"}`` when the percept's ``cli_input`` is a person's typed text
+    (``ConversationalSource.inject_cli(origin=InputSource.OPERATOR)``: the operator's lines typed into a running sim,
+    console talk's chat), else ``{}`` (#1944). Only OPERATOR is carried, and only on the ``cli_input`` field: the
+    binder (``loop_perception.bind_observation_input``) reads it, and ``RuntimeState.update`` drops it, so it never
+    waits in ``state.data`` or is persisted."""
+    if percept.cli_input and getattr(percept, "origin", None) is InputSource.OPERATOR:
+        from maxim.runtime.state import CLI_INPUT_TYPED_BY
+
+        return {CLI_INPUT_TYPED_BY: InputSource.OPERATOR.value}
+    return {}
 
 
 class SimulationAdapter:
@@ -94,6 +135,7 @@ class SimulationAdapter:
         *,
         response_policy: ResponsePolicy | None,
         clean_sim: bool = False,
+        approval_exempt: bool = False,
     ) -> None:
         # The sim's response policy (the bridge's), or None: answers no gating prompt. Required, so a sim cannot
         # forget it into the old silent default "yes" (#1185).
@@ -103,6 +145,10 @@ class SimulationAdapter:
         # (``loop_setup._build_sim_adapter``). Only ``take_user_input`` reads it: its text then binds SIM, else
         # UNKNOWN. False unless the setup says (fail-closed).
         self.clean_sim: bool = clean_sim is True
+        # The approval exemption (#1944, owner decisions A and C2): a clean sim whose source is also stamped
+        # ``approval_exempt`` (the throwaway AUT, a sub-simulation, the narrator), never an adopted console campaign
+        # or console talk. Only ``loop_controller.machine_may_answer`` reads it. Implies ``clean_sim`` (fail-closed).
+        self.approval_exempt: bool = approval_exempt is True and self.clean_sim
         self.percept_source = percept_source
         self.action_sink = action_sink
         self.pain_bus = pain_bus
@@ -116,10 +162,19 @@ class SimulationAdapter:
         # state.json + episode snapshots). Modality-preserving consumers read this
         # accessor; the observation dict stays scalar-only.
         self._current_percept: Any | None = None
+        # The line a person typed at the interactive chat's terminal, when this tick's percept is one (see
+        # ``_TYPED_AT_TERMINAL``), else "": set every tick by ``next_observation``, never carried to the next one.
+        self._typed_cli_text: str = ""
 
     @property
     def is_sim_mode(self) -> bool:
         return True
+
+    @property
+    def typed_cli_text(self) -> str:
+        """The ``cli_input`` of the most recent ``next_observation`` tick when a person typed it at the interactive
+        chat's terminal (``mark_typed_at_terminal``), else "". Read by ``loop_perception.take_sim_user_input``."""
+        return self._typed_cli_text
 
     @property
     def current_percept(self) -> Any | None:
@@ -138,6 +193,8 @@ class SimulationAdapter:
         # Stash on the side-channel (None on the idle path — clears any stale
         # percept). Kept OFF the returned dict on purpose; see __init__.
         self._current_percept = sim_percept
+        typed = _take_typed_at_terminal(sim_percept)  # consumed whatever the percept carries
+        self._typed_cli_text = ""
         if sim_percept is not None:
             # Route pain percepts through ReactionBus (Phase 2a: emit
             # Reaction directly instead of the old route_pain_percept detour).
@@ -195,6 +252,9 @@ class SimulationAdapter:
                 _sim_cli
             ):  # which field the text came from (#1729, D-E c): a transcript binds VOICE, computed not guessed
                 observation["cli_input_field"] = _sim_cli_field(sim_percept)
+                observation.update(_operator_origin(sim_percept))
+                if typed and observation["cli_input_field"] == "cli_input":
+                    self._typed_cli_text = str(_sim_cli)
         else:
             observation = {}
 
@@ -326,6 +386,9 @@ class NullSimulationAdapter:
 
     # Never a clean sim (#1729): production binds an observation's text OPERATOR, never SIM.
     clean_sim: bool = False
+    approval_exempt: bool = False  # nor approval-exempt (#1944)
+    # No interactive chat terminal: the embodied runtime's typed lines are its reader's slot (loop_perception).
+    typed_cli_text: str = ""
 
     def __init__(self) -> None:
         # carry_percept is called from a producer thread (the DoA feed);

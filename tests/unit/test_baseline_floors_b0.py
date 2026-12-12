@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from maxim.models.language import call_accounting as CA
+from maxim.utils.file_digest import file_stat
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.router import LLMRouter
 from maxim.simulation import serving_provenance as SP
@@ -258,7 +259,18 @@ def test_a_campaign_loaded_before_the_sim_enters_its_scenario_inputs() -> None:
     campaign = load_campaign(path)  # loaded BEFORE the start capture, as the CLI does
     assert any(i["path"] == os.path.realpath(path) for i in campaign.source_inputs)
     token = SP.capture_serving_start(scenario_objects=(campaign,))
-    prov = SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="g")
+    prov = SP.serving_provenance(
+        token,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="g",
+    )
     assert any(i["path"] == os.path.realpath(path) for i in prov["scenario_inputs"])
 
 
@@ -270,7 +282,18 @@ def test_serving_provenance_reports_the_window_and_never_the_aut_model(tmp_path)
     worker = SimpleNamespace(router=router)
     token = SP.capture_serving_start()
     _dispatch(router, "success")
-    prov = SP.serving_provenance(token, llm_worker=worker, aut_worker=worker, resume=None, adopted=False, goal="g")
+    prov = SP.serving_provenance(
+        token,
+        llm_worker=worker,
+        aut_worker=worker,
+        llm_router=getattr(worker, "router", None),
+        aut_router=getattr(worker, "router", None),
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="g",
+    )
     assert prov["aut_model_attribution"] == "not_established"
     assert prov["language_router_serial"] == router.call_serial
     assert prov["sampling_complete"] is True and prov["concurrent_sims"] is False
@@ -295,7 +318,16 @@ def test_an_incomplete_window_is_stamped_not_hidden() -> None:
     CA.record_start(router.call_serial, None)  # a dispatch that never ends
     with patch.object(SP, "ROUTER_IDLE_TIMEOUT_S", 0.01):
         prov = SP.serving_provenance(
-            token, llm_worker=SimpleNamespace(router=router), aut_worker=None, resume=None, adopted=False, goal=""
+            token,
+            llm_worker=SimpleNamespace(router=router),
+            aut_worker=None,
+            llm_router=getattr(SimpleNamespace(router=router), "router", None),
+            aut_router=None,
+            finish_reason="completed",
+            aut_agent_id=None,
+            resume=None,
+            adopted=False,
+            goal="",
         )
     assert prov["sampling_complete"] is False and prov["sampling_problems"]
 
@@ -303,10 +335,11 @@ def test_an_incomplete_window_is_stamped_not_hidden() -> None:
 def test_the_report_carries_the_schema_and_the_b0_fields() -> None:
     from maxim.simulation.report import PROVENANCE_SCHEMA, capture_start_provenance, run_provenance
 
-    prov = run_provenance(capture_start_provenance(), llm_worker=None, aut_worker=None, resume=None,
+    prov = run_provenance(capture_start_provenance(), llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", resume=None,
                           adopted=False, goal="")  # fmt: skip
-    assert prov["provenance_schema"] == PROVENANCE_SCHEMA == 2
-    assert prov["aut_model_attribution"] == "not_established"
+    assert prov["provenance_schema"] == PROVENANCE_SCHEMA == 3
+    assert prov["aut_model_attribution"] == "not_established"  # no routers, no AUT: B0b refuses (its own tests)
+    assert prov["aut_model_attribution_reasons"] and "aut_agent_id" in prov
     assert "serving_token" not in prov
     json.dumps(prov)
 
@@ -324,7 +357,18 @@ def test_the_start_stamp_stays_plain_json_after_calls_were_recorded() -> None:
 def test_a_new_sim_on_the_same_thread_drops_an_earlier_sim_that_never_reported() -> None:
     SP.capture_serving_start()  # this sim dies before its report
     token = SP.capture_serving_start()
-    prov = SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")
+    prov = SP.serving_provenance(
+        token,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="",
+    )
     assert prov["concurrent_sims"] is False
 
 
@@ -335,7 +379,7 @@ def test_a_sim_on_a_thread_that_ended_is_dropped() -> None:
     t.start()
     t.join()
     token = SP.capture_serving_start()
-    assert SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False,
+    assert SP.serving_provenance(token, llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", aut_agent_id=None, resume=None, adopted=False,
                                  goal="")["concurrent_sims"] is False  # fmt: skip
 
 
@@ -349,14 +393,25 @@ def test_a_live_sim_on_another_thread_marks_both() -> None:
         other["token"] = SP.capture_serving_start()
         started.set()
         release.wait(5)
-        other["prov"] = SP.serving_provenance(other["token"], llm_worker=None, aut_worker=None, resume=None,
+        other["prov"] = SP.serving_provenance(other["token"], llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", aut_agent_id=None, resume=None,
                                               adopted=False, goal="")  # fmt: skip
 
     t = threading.Thread(target=run)
     t.start()
     started.wait(5)
     token = SP.capture_serving_start()
-    mine = SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")
+    mine = SP.serving_provenance(
+        token,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="",
+    )
     release.set()
     t.join()
     assert mine["concurrent_sims"] is True and other["prov"]["concurrent_sims"] is True
@@ -371,6 +426,8 @@ class _FakeSpawner:
         self.is_running = True
         self.base_url = "http://127.0.0.1:8100/v1"
         self.kv_cache_type = "q8_0"
+        # What LocalServerSpawner.start records just before Popen (B0b fold): the file the process was launched on.
+        self.prelaunch_stat = file_stat(os.path.realpath(path))
 
 
 def test_a_server_spawned_inside_the_window_is_a_fresh_spawn_hashed_from_its_file(tmp_path) -> None:
@@ -588,7 +645,18 @@ def test_a_component_resolved_every_turn_does_not_change_the_scenario_hash() -> 
         token = SP.capture_serving_start()
         for _ in range(gets):
             reg.get(ref)
-        return SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="g")
+        return SP.serving_provenance(
+            token,
+            llm_worker=None,
+            aut_worker=None,
+            llm_router=None,
+            aut_router=None,
+            finish_reason="completed",
+            aut_agent_id=None,
+            resume=None,
+            adopted=False,
+            goal="g",
+        )
 
     one, many = run(1), run(25)
     assert one["scenario_sha256"] == many["scenario_sha256"]
@@ -598,7 +666,7 @@ def test_a_component_resolved_every_turn_does_not_change_the_scenario_hash() -> 
 def test_scenario_content_handed_over_as_turns_enters_the_hash() -> None:
     def run(turns) -> str:
         token = SP.capture_serving_start(scenario_objects=(None, turns))
-        return SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False,
+        return SP.serving_provenance(token, llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", aut_agent_id=None, resume=None, adopted=False,
                                      goal="same")["scenario_sha256"]  # fmt: skip
 
     assert run([{"text": "a"}]) != run([{"text": "b"}])
@@ -637,12 +705,24 @@ def test_a_server_spawned_before_the_first_sim_is_hashed_from_the_sims_start(tmp
     finally:
         llm_server.set_active_spawner(None)
     assert changed is False
-    assert owned["identity_source"] == "local_file" and owned["identity"] == hashlib.sha256(b"early").hexdigest()
+    # B0b (iii): hashed only from the sim's start, after the server had served unhashed: late, not local_file.
+    assert owned["identity_source"] == "local_file_late" and owned["identity"] == hashlib.sha256(b"early").hexdigest()
 
 
 def test_turn_metadata_with_unsortable_keys_does_not_fail_the_sims_start() -> None:
     token = SP.capture_serving_start(scenario_objects=([{"metadata": {1: "a", "b": 2}}],))
-    prov = SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")
+    prov = SP.serving_provenance(
+        token,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="",
+    )
     assert len(prov["scenario_content_sha256"]) == 64
 
 

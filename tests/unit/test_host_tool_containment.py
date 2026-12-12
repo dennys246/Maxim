@@ -236,7 +236,10 @@ def test_the_registry_hands_the_containment_root_to_every_host_coding_tool(tmp_p
     from maxim.runtime.bootstrap import build_tool_registry
 
     registry = build_tool_registry(
-        internet_launch_enabled=False, operational_mode="active", allowed_dirs_override=[str(tmp_path)]
+        approval_exempt=False,
+        internet_launch_enabled=False,
+        operational_mode="active",
+        allowed_dirs_override=[str(tmp_path)],
     )
     root = os.path.realpath(tmp_path)
     for name in ("bash", "execute_file", "run_tests", "git_diff", "git_commit"):

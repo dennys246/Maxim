@@ -244,12 +244,7 @@ def test_temporal_callers_record_input_and_output_use() -> None:
         # Ids and randomness are OD-A7's wherever they sit, even inside a fenced file (D-WC1).
         ("src/maxim/runtime/agent_loop.py", "run", "id", "OD-A7, after the 1.4.0 cut (D-WC1)"),
         ("src/maxim/runtime/agent_loop.py", "run", "wall", "A-post: fenced file (OD-A8)"),
-        (
-            "src/maxim/agents/statistician_agent.py",
-            "StatisticianAgent._assess_with_temporal_context",
-            "calendar",
-            "allowlist: pending:PR 3",
-        ),
+        ("src/maxim/proprioception/pain_bus.py", "PainBus.publish", "monotonic", "allowlist: pending:PR 5"),
         ("src/maxim/memory/hippocampus.py", "Hippocampus.store_observation", "wall", "allowlist: pending:PR 4"),
         ("src/maxim/proprioception/pain.py", "PainDetector._check_for_pain", "wall", "allowlist: motor-io"),
         (
@@ -370,6 +365,20 @@ def test_census_root_places_by_that_tree_s_allowlist(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     assert [s.placement for s in census_mod.census(tmp_path).sites] == ["allowlist: pending:PR 4 (OD-A5)"]
+
+
+def test_the_census_of_this_checkout_places_everything() -> None:
+    """Since 1b the census of this tree prints no ``UNPLACED``: every counted site, stamp reader and SCN caller in
+    M72's scopes is placed by the allowlist or a rule. A PR that moves a read off the allowlist without a rule for what
+    stays (PR 3's Observer, caught at its review) fails here, not in a reviewer's grep."""
+    result = census_mod.census(REPO)
+    unplaced = [
+        (item.path, item.function)
+        for group in (result.sites, result.subtractions, result.temporal)
+        for item in group
+        if item.placement == "UNPLACED"
+    ]
+    assert unplaced == [], unplaced
 
 
 def test_the_census_of_this_checkout_sees_the_named_families() -> None:

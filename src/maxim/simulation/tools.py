@@ -557,6 +557,10 @@ class GenerateScenarioTool(Tool):
 
     Reuses the existing SimulationGenerator to create replayable test
     artifacts from the orchestrator's probes.
+
+    Defined, not registered (dormant): no sim registry instantiates it today (its name is in
+    ``modes/definitions.py::REGISTERED_TOOL_NAMES``, the universe of names, not a roster). Registering it means handing
+    it a router and a role and adding the site to B0b's table (``tests/unit/test_b0b_site_table.py``).
     """
 
     name = "generate_scenario"
@@ -570,8 +574,14 @@ class GenerateScenarioTool(Tool):
         "description": str,
     }
 
-    def __init__(self) -> None:
+    def __init__(self, *, llm: Any, role: CallRole) -> None:
+        """``llm``: the router every generation call goes through; ``role``: whose cognition those calls are (both
+        required, B0b G7: a tool that built its own model would bypass the router and the call accounting)."""
         super().__init__()
+        if not isinstance(role, CallRole):
+            raise TypeError(f"GenerateScenarioTool: role= must be a CallRole, got {role!r} (B0b)")
+        self._llm = llm
+        self._role = role
 
     def execute(self, **kwargs: Any) -> ToolOutput:
         description = kwargs.get("description", "")
@@ -581,7 +591,7 @@ class GenerateScenarioTool(Tool):
         try:
             from maxim.simulation.simulation_generator import generate_scenario
 
-            yaml_str = generate_scenario(description)
+            yaml_str = generate_scenario(description, llm=self._llm, role=self._role)
             return ToolOutput(
                 success=True,
                 output={
@@ -1613,6 +1623,7 @@ class SpawnSubSimulationTool(Tool):
             spinner_prefix="│  ",
             # One operator /pause holds the sub-simulation's dispatches too (#1262).
             pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
+            approval_exempt=True,  # a sub-simulation's throwaway AUT: no person's channel, no robot (#1944)
         )
         self._sub_bridge = sub_bridge
         sub_env = FileSystemEnv(self._sim_tmpdir)
@@ -1632,6 +1643,9 @@ class SpawnSubSimulationTool(Tool):
             operational_mode="active",
             allowed_dirs_override=self._sandbox_dirs,
             response_output=sub_response_output,
+            # Approval-exempt (#1944 D4b) when the sub-bridge's source is stamped exempt: no robot is passed, so the
+            # registry holds only the no-op robot stubs, and the sub-AUT's executor attaches no SEM backend.
+            approval_exempt=sub_bridge.percept_source.approval_exempt is True,
         )
         sub_engine = build_decision_engine()
         sub_agent = MaximAgent(shared_router=self._llm_router, role=self._role)  # the sub-AUT's router (#1228)
