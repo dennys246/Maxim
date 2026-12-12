@@ -69,11 +69,20 @@ def _is_call(node: ast.AST, name: str) -> bool:
 
 
 def test_the_run_resolves_its_finish_reason_from_the_operator_stop() -> None:
-    # Walk-only: every part (the tail slice moved the call to sim_teardown.save_run_report).
+    # Walk-only: every part. The tail slice moved the call to sim_teardown.save_run_report; B0b's review fold moved it
+    # into sim_teardown._tail_finish_reason, the one resolution save_run_report and both stopped tails share.
     from tests.unit._orchestrator_source import orchestrator_tree
 
     (call,) = [n for n in ast.walk(orchestrator_tree()) if _is_call(n, "_resolve_finish_reason")]
-    assert [ast.unparse(a) for a in call.args] == ["orch_error", "llm_finish", "operator_stop"]
+    assert [ast.unparse(a) for a in call.args] == [
+        "tail.orch_error",
+        "tail.bridge.finish_context or None",
+        "tail.operator_stop",
+    ]
+    assert {k.arg: ast.unparse(k.value) for k in call.keywords} == {
+        "join_ceiling_hit": "tail.join_ceiling_hit",
+        "join_interrupted": "tail.join_interrupted",
+    }
 
 
 def _calls(fn: ast.AST, name: str) -> list[ast.Call]:

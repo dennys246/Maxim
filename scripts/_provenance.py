@@ -813,6 +813,12 @@ _EVIDENCE_PROVENANCE = (
     "global_seed",
     "session_index",
     "aut_model_attribution",
+    # B0b (docs/plans/baseline_floors_b0b_approach.md §5): what the gate recomputes the AUT-model verdict from
+    # (``llm_calls`` already carries each serial's ``identities``).
+    "serving_captured",
+    "window_started_total",
+    "aut_agent_id",
+    "aut_model_attribution_reasons",
 )
 _EVIDENCE_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
 

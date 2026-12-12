@@ -33,6 +33,7 @@ from maxim.runtime.llm_spawn_record import remove_spawn_record, write_spawn_reco
 from maxim.utils.cancellation import child_groups, spawn_registered, stop_child_group, unregister_child
 from maxim.utils.gpu_compat import get_original_cuda_devices
 from maxim.utils.child_env import child_env
+from maxim.utils.file_digest import file_stat
 
 
 DEFAULT_PORT = 8100
@@ -334,6 +335,10 @@ class LocalServerSpawner:
         self._process: subprocess.Popen | None = None
         self._atexit_registered = False
         self._lock = threading.Lock()
+        # The model file's (device, inode, size, mtime) taken just BEFORE the process launches (B0b fold): a report's
+        # digest counts as hashed from spawn only when it saw this same file (``llm_server.set_active_spawner``), so
+        # a file or symlink swapped during startup reads ``local_file_late``. None until a launch.
+        self.prelaunch_stat: tuple[int, int, int, int] | None = None
 
     @property
     def base_url(self) -> str:
@@ -389,6 +394,7 @@ class LocalServerSpawner:
                 logger.warning("LocalServerSpawner: model file not found at %s", self._model_path)
                 return None
 
+            self.prelaunch_stat = file_stat(os.path.realpath(self._model_path))
             env = self._build_subprocess_env()
             cmd = self._build_cmd()
             # Stage A observability: MAXIM_TUNNEL_ECHO=1 keeps llama-cpp-server's

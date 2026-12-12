@@ -485,6 +485,10 @@ def test_a_stopped_reports_serving_provenance_caps_its_waits_and_stamps_skipped_
         token,
         llm_worker=SimpleNamespace(router=router),
         aut_worker=None,
+        llm_router=getattr(SimpleNamespace(router=router), "router", None),
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
         resume=None,
         adopted=False,
         goal="g",
@@ -505,7 +509,16 @@ def test_with_no_deadline_the_serving_waits_and_probes_are_todays() -> None:
     router.wait_idle = lambda timeout: (router.idle_waits.append(timeout), True)[1]  # type: ignore[method-assign]
     token = SP.capture_serving_start()
     prov = SP.serving_provenance(
-        token, llm_worker=SimpleNamespace(router=router), aut_worker=None, resume=None, adopted=False, goal="g"
+        token,
+        llm_worker=SimpleNamespace(router=router),
+        aut_worker=None,
+        llm_router=getattr(SimpleNamespace(router=router), "router", None),
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="g",
     )
     assert router.idle_waits == [SP.ROUTER_IDLE_TIMEOUT_S] and router.probed
     assert prov["model_changed_during_run"] is False
@@ -520,7 +533,16 @@ def test_a_stopped_reports_end_code_stamp_fails_closed_without_running_git(monke
     start = report.capture_start_provenance()
     monkeypatch.setattr(report, "_code_stamp", _no_git)
     prov = report.run_provenance(
-        start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="g", deadline=Deadline.after(1.0)
+        start,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        resume=None,
+        adopted=False,
+        goal="g",
+        deadline=Deadline.after(1.0),
     )
     assert prov["end_executed_git_hash"] == "unknown: stopped"
     assert prov["end_code_tree_sha256"] == "unknown: stopped"

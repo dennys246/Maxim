@@ -283,7 +283,7 @@ These tools are available to the simulation orchestrator when running `maxim --s
 | `set_entity_sensor` | Set any body sensor to a value (healing, feeding, resting, environment). Complement to `damage_component` for recovery. Only available with `--embodiment`. |
 | `spawn_sub_simulation` | Fresh AUT for isolated test (optional `approach` param: adversarial, sweep, cooperative, etc.) |
 | `extend_simulation` | Continue current AUT with new objective (uses sub-bridge if active) |
-| `generate_scenario` | Generate replayable YAML from natural language |
+| `generate_scenario` | Generate replayable YAML from natural language (defined, not registered: dormant; `maxim --generate-simulation` is the live path) |
 | `finish_simulation` | End simulation, trigger cleanup and report |
 
 ### inspect_aut

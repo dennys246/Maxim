@@ -250,6 +250,7 @@ ROLE_SITES: dict[tuple[str, str], tuple[str, int]] = {
 # the keyword that carries the role. A def found in the tree is watched exactly like a derived constructor.
 ROLE_KEYWORDS: dict[str, str] = {
     "create_full_agent": "fear_role",  # typed Any: create_full_agent refuses a non-CallRole when fear_llm= is given
+    "generate_scenario": "role",  # B0b G7: a plain def whose role= reaches the router through _ScenarioLLM
 }
 
 # (file, qualname, callee) -> {the CallRole member a ``role=CallRole.<MEMBER>`` passes: how many such calls} (#1879).
@@ -263,6 +264,9 @@ ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
     ("src/maxim/api.py", "_start_run_worker", "LLMWorker"): {"AGENT": 1},
     ("src/maxim/cli.py", "_cli_agentic_agent", "MaximAgent"): {"AGENT": 1},
     ("src/maxim/cli.py", "_cli_agentic_llm_worker", "LLMWorker"): {"AGENT": 1},
+    ("src/maxim/cli.py", "_handle_generate_simulation", "generate_scenario"): {
+        "AGENT": 1
+    },  # maxim --generate-simulation
     ("src/maxim/console/handle.py", "MaximHandle._ensure_talk_loop", "LLMWorker"): {"AGENT": 1},
     ("src/maxim/console/handle.py", "MaximHandle._launch_talk_loop", "MaximAgent"): {"AGENT": 1},
     (_AGENTIC, "AgenticRuntimeMixin._build_agentic_llm_worker", "LLMWorker"): {"AGENT": 1},
@@ -296,6 +300,14 @@ ROLE_CTOR_PASSTHROUGH: dict[tuple[str, str, str], tuple[int, str]] = {
     ("src/maxim/runtime/agent_factory.py", "_wrap_fear_gate", "FearAgent"): (
         1,
         "create_full_agent's fear_role= (watched via ROLE_KEYWORDS), refused unless a CallRole when fear_llm= is given",
+    ),
+    ("src/maxim/simulation/simulation_generator.py", "generate_scenario", "_ScenarioLLM"): (
+        1,
+        "generate_scenario's required role= (B0b G7), watched via ROLE_KEYWORDS: each caller's role is pinned or listed",
+    ),
+    ("src/maxim/simulation/tools.py", "GenerateScenarioTool.execute", "generate_scenario"): (
+        1,
+        "GenerateScenarioTool's constructor-checked role (a watched constructor, so any construction is pinned)",
     ),
     ("src/maxim/simulation/foundry.py", "generate_candidates", "EntityDesigner"): (
         1,
