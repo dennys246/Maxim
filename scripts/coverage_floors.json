@@ -100,7 +100,7 @@
       "missing": 377
     },
     "maxim/interactive": {
-      "percent": 44.3,
+      "percent": 45.6,
       "missing": 412
     },
     "maxim/math": {
@@ -190,8 +190,8 @@
       "missing": 0
     },
     "src/maxim/console/handle.py": {
-      "percent": 91.1,
-      "missing": 29
+      "percent": 92.1,
+      "missing": 28
     },
     "src/maxim/default_network/network.py": {
       "percent": 58.0,

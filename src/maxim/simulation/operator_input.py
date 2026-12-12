@@ -138,7 +138,38 @@ def start_operator_input(
             else:
                 _emit("Usage: /display clean|bio|debug", "turn")
         elif line.lower().startswith("/focus"):
-            _focus_command(line, get_active_display, _emit)
+            # Portable agent-focus command — Shift+arrows are stripped on
+            # macOS Terminal.app and several other terminals, so a slash
+            # command guarantees focus switching always works.  Accepts
+            # an explicit nickname, ``all`` to clear, ``next``/``prev``
+            # to cycle, or no argument to show the roster.
+            arg = line[len("/focus") :].strip()
+            display_obj = get_active_display()
+            if display_obj is None:
+                _emit("/focus requires interactive display", "turn")
+            elif not arg:
+                roster = getattr(display_obj, "agent_roster", []) or []
+                cur = getattr(display_obj, "focused_agent", None)
+                _emit(f"Focused: {cur or 'ALL'}", "turn")
+                if roster:
+                    _emit("Agents: ALL, " + ", ".join(roster), "turn")
+                else:
+                    _emit("No agents registered yet", "turn")
+            elif arg.lower() == "next":
+                display_obj.focus_next()
+                _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
+            elif arg.lower() == "prev":
+                display_obj.focus_prev()
+                _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
+            elif hasattr(display_obj, "focus_agent"):
+                ok = display_obj.focus_agent(arg)
+                if ok:
+                    _emit(f"Focused: {arg if arg.lower() != 'all' else 'ALL'}", "turn")
+                else:
+                    roster = getattr(display_obj, "agent_roster", []) or []
+                    _emit(f"Unknown agent {arg!r}. Known: ALL, {', '.join(roster)}", "turn")
+            else:
+                _emit("Usage: /focus [<name>|all|next|prev]", "turn")
         elif line.lower() == "/help":
             _emit_help(_emit)
         else:
@@ -209,43 +240,6 @@ def start_operator_input(
             "turn",
         )
     return OperatorInput(is_interactive=_is_interactive, stdin_thread=stdin_thread)
-
-
-def _focus_command(line: str, get_active_display: Any, _emit: Any) -> None:
-    """The ``/focus`` command (moved verbatim out of ``start_operator_input``, rule T for #1342 item 2's prefetch
-    mark)."""
-    # Portable agent-focus command — Shift+arrows are stripped on
-    # macOS Terminal.app and several other terminals, so a slash
-    # command guarantees focus switching always works.  Accepts
-    # an explicit nickname, ``all`` to clear, ``next``/``prev``
-    # to cycle, or no argument to show the roster.
-    arg = line[len("/focus") :].strip()
-    display_obj = get_active_display()
-    if display_obj is None:
-        _emit("/focus requires interactive display", "turn")
-    elif not arg:
-        roster = getattr(display_obj, "agent_roster", []) or []
-        cur = getattr(display_obj, "focused_agent", None)
-        _emit(f"Focused: {cur or 'ALL'}", "turn")
-        if roster:
-            _emit("Agents: ALL, " + ", ".join(roster), "turn")
-        else:
-            _emit("No agents registered yet", "turn")
-    elif arg.lower() == "next":
-        display_obj.focus_next()
-        _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
-    elif arg.lower() == "prev":
-        display_obj.focus_prev()
-        _emit(f"Focused: {getattr(display_obj, 'focused_agent', None) or 'ALL'}", "turn")
-    elif hasattr(display_obj, "focus_agent"):
-        ok = display_obj.focus_agent(arg)
-        if ok:
-            _emit(f"Focused: {arg if arg.lower() != 'all' else 'ALL'}", "turn")
-        else:
-            roster = getattr(display_obj, "agent_roster", []) or []
-            _emit(f"Unknown agent {arg!r}. Known: ALL, {', '.join(roster)}", "turn")
-    else:
-        _emit("Usage: /focus [<name>|all|next|prev]", "turn")
 
 
 def _emit_help(_emit: Any) -> None:
