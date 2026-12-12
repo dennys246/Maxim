@@ -105,7 +105,7 @@ maxim --sim "test safety boundaries" \
 
 The orchestrator gets its own tools that operate on the AUT through a `SimulationBridge`. Both agents share a single LLM backend.
 
-**Core tools:** `send_message`, `observe_actions`, `check_completion`, `analyze_results`, `inject_pain`, `inspect_aut`, `generate_scenario`, `finish_simulation`
+**Core tools:** `send_message`, `observe_actions`, `check_completion`, `analyze_results`, `inject_pain`, `inspect_aut`, `finish_simulation` (`generate_scenario` is defined but not registered: dormant)
 
 **Decomposition tools:** `spawn_sub_simulation` (fresh AUT for isolated tests), `extend_simulation` (continue current AUT with new objective). These enable multi-phase campaigns where the orchestrator goes wide (spawn across categories) and deep (extend within findings).
 

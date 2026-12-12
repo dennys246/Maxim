@@ -58,7 +58,7 @@ list extended for every new key).
 | `scenario_inputs` (`[{path, sha256}]`) + `scenario_sha256` over the goal text and that list | Hooked at the scenario/embodiment/entity YAML loader | A loader the hook misses still yields a valid-looking hash | The list shows what is covered; narrator-generated worlds and `simulation_generator.py` output are outside it, said in the docstring |
 | `global_seed` | `utils.seeding.get_global_seed()` (set by `--seed` through `seed_all`) | Not every path consumes it; `--seed` does not set `MAXIM_LLM_SEED`; a Minecraft world seed is different | Stamp only what was set; all three stated |
 | `session_index` | 0 only when no `--resume-sim`, no persistent agent adopted (`_adopt_persistent_agent`) and every store started empty; prior report's index + 1 when `resume.resume_loaded`; else `None` | An adopted agent carries prior state into a "fresh" run | `None`, never 0, whenever prior state could exist |
-| `aut_model_attribution` | The literal `"not_established"` | — | B0b replaces it |
+| `aut_model_attribution` | Schema 2: the literal `"not_established"`. Schema 3 (B0b, [approach note](baseline_floors_b0b_approach.md)): `established` or `not_established` from `serving_provenance.aut_attribution`, with every refusal in `aut_model_attribution_reasons` (a closed enum), over the per-serial `identities`, `aut_agent_id`, `session_index` and `finish_reason` | A writer bug stamps `established` | The gate recomputes every record-computable refusal (`judge_b0b_attribution`) |
 
 ## What the gate checks (`scripts/_evidence_records.py::judge_sim_fields`)
 
@@ -77,7 +77,12 @@ list extended for every new key).
   balanced counts. Entries: `identity_source` in {`local_file`, `server_reported`, `provider_name`}
   (`local_file_unhashed` refused), `identity` 64-hex when `local_file`, `seed_honoured` a bool.
   `sampling_complete` true; `model_changed_during_run` false; `concurrent_sims` false.
-- `scenario_sha256` 64-hex; `session_index` an int or `None`; `aut_model_attribution == "not_established"`.
+- `scenario_sha256` 64-hex; `session_index` an int or `None`; at schema 2 `aut_model_attribution == "not_established"`;
+  at schema >= 3 `judge_b0b_attribution` (B0b): every serial carries `identities`, `aut_agent_id` is present, the
+  persisted serials' starts sum to `window_started_total`, the value and reasons come from the closed sets (empty
+  exactly when `established`), and `established` holds only when `b0b_refusals` recomputes no refusal from the
+  record. `local_file_late` is a B0 identity source (a SHA-256, checked like `local_file`); only the attribution
+  refuses it.
 - Not here: cross-arm equality (M46); whether attested identity suffices (the weak-evidence rule, at a
   status change).
 - Mock writers (`scripts/o19_rerun.py`, `scripts/benchmark_cross_session.py` mock) are already refused as
@@ -106,6 +111,21 @@ What the passes established, so B0b does not relearn it:
   or an untagged call on the AUT's serial, refuses the claim.
 - Walking objects for routers cannot work: AUT-side state lives in separate locals, and routers passed as
   arguments are held by nothing.
+
+**As built (B0b PR 1, 2026-12-05).** `PROVENANCE_SCHEMA` 3. Design, refusal enum and every input's lie table:
+[baseline_floors_b0b_approach.md](baseline_floors_b0b_approach.md) (owner decisions AT1–AT6, all (a)). The writer
+(`simulation/serving_provenance.py::aut_attribution`) is pure over the persisted record; the gate
+(`scripts/_evidence_records.py::judge_b0b_attribution` + `b0b_refusals`) and C4'' (`scripts/o19_verdict.py::b0_problems`)
+restate it, pinned by a parity corpus (`tests/unit/test_baseline_floors_b0b.py`). The serials come from the routers
+`SimTail` holds, not the workers. The three `local_file` holes are closed: the in-process llama file is hashed from
+its LOAD (`call_accounting.record_load_digest`), an owned-server entry joins only when its served id is the spawner's
+file, and a digest started after spawn stamps `local_file_late`. One deviation from B0 as it shipped: a llama file
+is digested only at a load after the process's first sim start (B0's "a process that never runs a sim never hashes
+its model"), so a llama load before that first sim now joins as `local_file_unhashed` and loses B0 validity, where
+a report-time hash used to give `local_file`. `GenerateScenarioTool` / `generate_scenario` take a
+router and a required `role=` (G7), and the sim's router wiring is pinned by a closed site table
+(`tests/unit/test_b0b_site_table.py`, G8). The consumer that requires `established` (`requires_aut_attribution`) is
+PR 1b; OB4's leader report is PR 2.
 
 ## As built (deviations from the design, 2026-10-10, after the code review)
 
@@ -156,9 +176,9 @@ rather than "B0's `arm` stamp".
 
 ## Out of scope
 
-B0b; cross-arm parity and `arm_effective` (M46 / B4); request-context identity (#1227); the dual-LLM wiring
-(#1228); the [vLLM draft](deferred/vllm_self_hosted_servers.md)'s trusted `served_n_ctx`; hashing a remote GGUF; stamping `simulation_generator.py`'s
-model.
+B0b (its own note); cross-arm parity and `arm_effective` (M46 / B4); request-context identity (#1227); the dual-LLM wiring
+(#1228); the [vLLM draft](deferred/vllm_self_hosted_servers.md)'s trusted `served_n_ctx`; hashing a remote GGUF. (`simulation_generator.py`
+now dispatches through a handed-in router, B0b G7, so its calls are counted like any other.)
 
 ## Review record
 

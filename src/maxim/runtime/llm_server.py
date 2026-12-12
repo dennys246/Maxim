@@ -24,31 +24,44 @@ _active_spawner: Any | None = None
 _active_model: str | None = None
 _llm_start_time: float | None = None
 _swap_lock = threading.Lock()
-# (spawner, BackgroundDigest of its model file), started when the spawner becomes active (baseline floors B0):
-# a report reads the model's identity from here, so a server spawned during a sim is hashed from its spawn.
-_spawn_digest: tuple[Any, Any] | None = None
+# (spawner, BackgroundDigest of its model file, started at spawn), set when the spawner becomes active (baseline floors
+# B0): a report reads the model's identity from here, so a server spawned during a sim is hashed from its spawn. The
+# third field is B0b's ONE definition of late (docs/plans/baseline_floors_b0b_approach.md §3 ``local_file`` (iii)):
+# True only when ``set_active_spawner`` started the digest; a digest :func:`active_spawner_digest` starts later (the
+# server ran unhashed until then) is False, and its entries stamp ``local_file_late``.
+_spawn_digest: tuple[Any, Any, bool] | None = None
 # Set once this process starts a sim (simulation/serving_provenance.py): only then are model files hashed at
 # spawn, so a leader that never writes a sim report never reads its GGUF twice.
 _digests_requested = False
 
 
 def request_spawn_digests() -> None:
-    """Hash owned servers' model files from their spawn from now on (and the running one now)."""
+    """Hash owned servers' model files from their spawn from now on (and the running one now, late), and in-process
+    llama model files from their load (``call_accounting.request_load_digests``): only a process that runs sims reads
+    its model files a second time."""
     global _digests_requested  # noqa: PLW0603
+    from maxim.models.language import call_accounting
+
     _digests_requested = True
+    call_accounting.request_load_digests()
     active_spawner_digest()
 
 
 def set_active_spawner(spawner: Any | None) -> None:
     """Make ``spawner`` the process's owned server; in a process that runs sims, start hashing its model file in
-    the background."""
+    the background (not late only when it reads the file the process was launched on)."""
     global _active_spawner, _spawn_digest  # noqa: PLW0603
     from maxim.utils.file_digest import BackgroundDigest
 
     _active_spawner = spawner
     path = getattr(spawner, "model_path", None)
     if _digests_requested and isinstance(path, str) and path:
-        _spawn_digest = (spawner, BackgroundDigest(path))
+        digest = BackgroundDigest(path)
+        # Hashed from spawn only if the digest reads the file the process was launched on: the spawner's pre-launch
+        # stat (taken before Popen, ``LocalServerSpawner.start``). A swap during startup, or a spawner that took no
+        # stat, makes the digest late (B0b fold, executor SF-1).
+        prelaunch = getattr(spawner, "prelaunch_stat", None)
+        _spawn_digest = (spawner, digest, prelaunch is not None and digest.stat == prelaunch)
     else:
         _spawn_digest = None
 
@@ -61,7 +74,15 @@ def active_spawner() -> Any | None:
 
 def active_spawner_digest() -> Any | None:
     """The running owned server's model-file digest, started at its spawn; a server made active without
-    :func:`set_active_spawner` gets one started now. ``None`` when no owned server runs."""
+    :func:`set_active_spawner`, or before this process asked for digests, gets one started now (late). ``None``
+    when no owned server runs."""
+    info = active_spawner_digest_info()
+    return info[0] if info is not None else None
+
+
+def active_spawner_digest_info() -> tuple[Any, bool] | None:
+    """``(digest, started_at_spawn)`` for the running owned server (B0b): ``started_at_spawn`` False when the digest
+    began after the server was already serving. ``None`` when no owned server runs or it has no model path."""
     global _spawn_digest  # noqa: PLW0603
     from maxim.utils.file_digest import BackgroundDigest
 
@@ -72,8 +93,8 @@ def active_spawner_digest() -> Any | None:
         path = getattr(spawner, "model_path", None)
         if not (isinstance(path, str) and path):
             return None
-        _spawn_digest = (spawner, BackgroundDigest(path))
-    return _spawn_digest[1]
+        _spawn_digest = (spawner, BackgroundDigest(path), False)
+    return _spawn_digest[1], _spawn_digest[2]
 
 
 _LAZY_MIGRATION_DONE = False

@@ -379,7 +379,17 @@ def test_each_role_stamps_the_profile_and_the_budget_it_ran_with() -> None:
     language = LLMWorker(llm=_Router("qwen-32b", 32768, 16384), n_ctx=32768, role=CallRole.NARRATOR)
     aut = LLMWorker(llm=_Router("mistral-7b", 8192, 8192), n_ctx=8192, role=CallRole.AUT)
     start = capture_start_provenance()
-    prov = run_provenance(start, llm_worker=language, aut_worker=aut, resume=None, adopted=False, goal="")
+    prov = run_provenance(
+        start,
+        llm_worker=language,
+        aut_worker=aut,
+        llm_router=getattr(language, "router", None),
+        aut_router=getattr(aut, "router", None),
+        finish_reason="completed",
+        resume=None,
+        adopted=False,
+        goal="",
+    )
     assert (prov["language_profile"], prov["language_router_n_ctx"], prov["language_budget_n_ctx"]) == (
         "qwen-32b",
         32768,
@@ -387,7 +397,17 @@ def test_each_role_stamps_the_profile_and_the_budget_it_ran_with() -> None:
     )
     assert (prov["aut_profile"], prov["aut_budget_n_ctx"]) == ("mistral-7b", 8192)
     assert prov["code_changed_during_run"] is False
-    none = run_provenance(start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")
+    none = run_provenance(
+        start,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        resume=None,
+        adopted=False,
+        goal="",
+    )
     assert (none["aut_profile"], none["aut_router_n_ctx"], none["aut_budget_n_ctx"]) == (None, None, None)
 
 
@@ -395,9 +415,17 @@ def test_each_role_stamps_the_profile_and_the_budget_it_ran_with() -> None:
 def test_code_that_moved_during_the_run_is_flagged(key, value) -> None:
     start = {**capture_start_provenance(), key: value}
     assert (
-        run_provenance(start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")[
-            "code_changed_during_run"
-        ]
+        run_provenance(
+            start,
+            llm_worker=None,
+            aut_worker=None,
+            llm_router=None,
+            aut_router=None,
+            finish_reason="completed",
+            resume=None,
+            adopted=False,
+            goal="",
+        )["code_changed_during_run"]
         is True
     )
 
@@ -407,37 +435,79 @@ def test_the_run_is_dirty_if_either_stamp_saw_a_dirty_tree(monkeypatch) -> None:
     start = {**capture_start_provenance(), "working_tree_dirty_src_scripts": False}
     monkeypatch.setattr(report_mod, "_tree_dirty", lambda repo: True)  # dirtied during the run
     assert (
-        run_provenance(start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")[
-            "working_tree_dirty_src_scripts"
-        ]
+        run_provenance(
+            start,
+            llm_worker=None,
+            aut_worker=None,
+            llm_router=None,
+            aut_router=None,
+            finish_reason="completed",
+            resume=None,
+            adopted=False,
+            goal="",
+        )["working_tree_dirty_src_scripts"]
         is True
     )
     monkeypatch.setattr(report_mod, "_tree_dirty", lambda repo: False)
     dirty_start = {**start, "working_tree_dirty_src_scripts": True}
     assert (
-        run_provenance(dirty_start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")[
-            "working_tree_dirty_src_scripts"
-        ]
+        run_provenance(
+            dirty_start,
+            llm_worker=None,
+            aut_worker=None,
+            llm_router=None,
+            aut_router=None,
+            finish_reason="completed",
+            resume=None,
+            adopted=False,
+            goal="",
+        )["working_tree_dirty_src_scripts"]
         is True
     )
     assert (
-        run_provenance(start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")[
-            "working_tree_dirty_src_scripts"
-        ]
+        run_provenance(
+            start,
+            llm_worker=None,
+            aut_worker=None,
+            llm_router=None,
+            aut_router=None,
+            finish_reason="completed",
+            resume=None,
+            adopted=False,
+            goal="",
+        )["working_tree_dirty_src_scripts"]
         is False
     )
     unknown_start = {k: v for k, v in start.items() if k != "working_tree_dirty_src_scripts"}
     assert (
-        run_provenance(unknown_start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")[
-            "working_tree_dirty_src_scripts"
-        ]
+        run_provenance(
+            unknown_start,
+            llm_worker=None,
+            aut_worker=None,
+            llm_router=None,
+            aut_router=None,
+            finish_reason="completed",
+            resume=None,
+            adopted=False,
+            goal="",
+        )["working_tree_dirty_src_scripts"]
         is True
     )
 
 
 def test_the_report_keeps_the_end_stamp_beside_the_start_one() -> None:
     start = {**capture_start_provenance(), "code_tree_sha256": "0" * 64}
-    prov = run_provenance(start, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="")
+    prov = run_provenance(
+        start,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        resume=None,
+        adopted=False,
+        goal="",
+    )
     assert prov["code_tree_sha256"] == "0" * 64  # the start digest: what a harness stamped at ITS start
     assert prov["end_code_tree_sha256"] == capture_start_provenance()["code_tree_sha256"]
     assert prov["end_executed_git_hash"] == start["executed_git_hash"]
@@ -520,24 +590,28 @@ def test_the_sim_passes_its_start_and_its_workers_to_the_report() -> None:
     assert ast.unparse(keywords["started_at"]) == "start_time"
     # A stopped tail computes the provenance once and passes it in (#1438 PR 1c); otherwise it is computed here.
     assert ast.unparse(keywords["provenance"]) == (
-        "provenance if provenance is not None else "
-        "_sim_provenance(start_provenance, orch_llm_worker, aut_llm_worker, resume_record, _adopted, goal, "
-        "aut_state=tail.aut_state)"
+        "provenance if provenance is not None else _sim_provenance(tail, finish_reason)"
     )
     from maxim.simulation import sim_teardown
 
     (inner,) = _calls(ast.parse(inspect.getsource(sim_teardown._sim_provenance)), "run_provenance")
+    assert [ast.unparse(a) for a in inner.args] == ["tail.start_provenance"]
+    # B0b: the serials come from the tail's ROUTERS and the verdict is keyed on the finish reason (AT5).
     assert {kw.arg: ast.unparse(kw.value) for kw in inner.keywords} == {
-        "llm_worker": "orch_worker", "aut_worker": "aut_worker", "resume": "resume",
-        "adopted": "adopted is not None", "goal": "goal", "deadline": "deadline",
+        "llm_worker": "tail.orch_llm_worker", "aut_worker": "tail.aut_llm_worker", "llm_router": "tail.llm_router",
+        "aut_router": "tail.aut_router", "finish_reason": "finish_reason", "resume": "tail.resume_record",
+        "adopted": "tail.adopted is not None", "goal": "tail.goal", "deadline": "deadline",
     }  # fmt: skip
-    (stopped,) = _calls(ast.parse(inspect.getsource(sim_teardown._end_stopped_run)), "_sim_provenance")
-    assert [ast.unparse(a) for a in stopped.args] == [
-        "tail.start_provenance", "tail.orch_llm_worker", "tail.aut_llm_worker", "tail.resume_record",
-        "tail.adopted", "tail.goal",
-    ] and {kw.arg: ast.unparse(kw.value) for kw in stopped.keywords} == {
-        "deadline": "bound", "aut_state": "tail.aut_state",
-    }  # fmt: skip
+    for path in (sim_teardown._end_stopped_run, sim_teardown._end_late_stopped_run):  # both stopped tails (#1866)
+        (stopped,) = _calls(ast.parse(inspect.getsource(path)), "_sim_provenance")
+        assert [ast.unparse(a) for a in stopped.args] == [
+            "tail", "finish_reason",
+        ] and {kw.arg: ast.unparse(kw.value) for kw in stopped.keywords} == {"deadline": "bound"}, path  # fmt: skip
+    # Every _sim_provenance call in the module passes the tail and its finish reason (a merge once left one on the old
+    # positional signature, a TypeError only a stopped run would hit).
+    tree = ast.parse(inspect.getsource(sim_teardown))
+    for call in _calls(tree, "_sim_provenance"):
+        assert [ast.unparse(a) for a in call.args] == ["tail", "finish_reason"], ast.unparse(call)
 
 
 @pytest.mark.parametrize(
@@ -553,7 +627,7 @@ def test_the_sim_provenance_carries_the_aut_loops_absent_components(
     monkeypatch: pytest.MonkeyPatch, aut_state: Any, expected: Any
 ) -> None:
     """#1858 R4's sim-report consumer: ``_sim_provenance`` copies the AUT state's record into the provenance as
-    ``loop_components_absent``, null when the key is missing (both call sites pass ``tail.aut_state``, pinned above)."""
+    ``loop_components_absent``, null when the key is missing (it reads ``tail.aut_state``; every call site passes the tail, pinned above)."""
     from types import SimpleNamespace
 
     from maxim.simulation import sim_teardown
@@ -572,7 +646,11 @@ def test_the_sim_provenance_carries_the_aut_loops_absent_components(
         ),
     }
     state = states.get(aut_state) if aut_state is not None else None
-    got = sim_teardown._sim_provenance({}, None, None, None, None, "g", aut_state=state)
+    tail = SimpleNamespace(
+        start_provenance={}, orch_llm_worker=None, aut_llm_worker=None, llm_router=None, aut_router=None,
+        resume_record=None, adopted=None, goal="g", aut_state=state,
+    )  # fmt: skip
+    got = sim_teardown._sim_provenance(tail, "stop")
     # both keys always present (owner decision 2026-12-05 added the omitted one); null means unknown
     assert "loop_components_absent" in got and "loop_components_omitted" in got
     assert (got["loop_components_absent"], got["loop_components_omitted"]) == expected

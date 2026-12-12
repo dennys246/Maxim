@@ -544,6 +544,9 @@ def test_a_coroutine_on_the_main_threads_event_loop_is_never_asked() -> None:
 _MAY_ASK = {
     ("src/maxim/runtime/lane_backends.py", "build_run_router"),
     ("src/maxim/cli.py", "_start_server_llm"),
+    # `maxim --generate-simulation` (B0b G7): an operator's CLI command on the main thread, built through the lane
+    # config instead of the private LLMAgent it replaced (which asked too)
+    ("src/maxim/cli.py", "_handle_generate_simulation"),
     ("src/maxim/api.py", "_build_run_router"),
     ("src/maxim/create.py", "router"),
     ("src/maxim/simulation/orchestrator.py", "_build_shared_router"),
