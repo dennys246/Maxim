@@ -113,8 +113,8 @@ def test_replan_counts_only_episodes_that_reach_the_prompt(hippo):
         error_kind: str = "tool_error"
         output: str = ""
 
-    rendered = _episode(hippo, metadata={"plan_actions": [{"tool_name": "grasp", "params": {}}]})
-    skipped = _episode(hippo)  # no extractable actions -> not in the prompt
+    rendered = _episode(hippo, success=False)  # a failed attempt -> in the prompt (#845 item 1)
+    skipped = _episode(hippo)  # a success is no failed attempt -> not in the prompt
     ctx = _build_replan_context({"goal": "get water"}, {"tool_name": "grasp"}, FakeResult(), None, hippocampus=hippo)
     assert len(ctx.prior_attempt_actions) == 1
     assert _counts(hippo, [rendered.id, skipped.id]) == [1, 0]

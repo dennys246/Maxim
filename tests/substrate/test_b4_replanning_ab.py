@@ -24,12 +24,17 @@ no live LLM calls required for the deterministic gate.
 from __future__ import annotations
 
 import statistics
+import time
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 
+from maxim.memory.encoding import EncodingSignals
+from maxim.memory.hippocampus import Hippocampus, HippocampusConfig
+from maxim.memory.types import Action, Context, Decision, EpisodicMemory, Outcome
 from maxim.planning.adaptive_planner import PlanCandidate
 from maxim.planning.structural_diff import (
     all_pairwise_distances,
@@ -217,10 +222,22 @@ class FakeResult:
     output: str = ""
 
 
-@dataclass
-class FakeEpisode:
-    content: dict
-    metadata: dict | None = None
+def _new_hippocampus() -> Hippocampus:
+    return Hippocampus(HippocampusConfig(persistence_path=None))
+
+
+def _capture(hippo: Hippocampus, goal: str, action: dict, *, success: bool) -> None:
+    """Store an executed action as the real ``EpisodicMemory`` a run captures (#845 item 1: a ``FakeEpisode`` with
+    a ``.content`` dict hid that the replan extractor read fields no real record carries)."""
+    ep = EpisodicMemory(
+        id=str(uuid4()),
+        timestamp=time.time(),
+        context=Context(active_goal=goal),
+        decision=Decision(intent={"goal": goal}),
+        action=Action(tool_name=action["tool_name"], tool_params=dict(action.get("params", {}))),
+        outcome=Outcome(success=success),
+    )
+    hippo.capture(record=ep, encoding=EncodingSignals.unmeasured("api"))
 
 
 class InducedFailureExecutor:
@@ -440,8 +457,8 @@ def run_treatment_arm(scenario: FailureScenario, max_attempts: int = 3) -> ArmRe
     success = False
     attempts_used = 0
 
-    # Build a fake hippocampus that returns prior episodes
-    hippo = MagicMock()
+    # A real hippocampus that captures every executed action with its outcome
+    hippo = _new_hippocampus()
 
     for attempt_idx in range(min(max_attempts, len(all_plans))):
         current_plan = all_plans[attempt_idx]
@@ -455,6 +472,7 @@ def run_treatment_arm(scenario: FailureScenario, max_attempts: int = 3) -> ArmRe
 
         for action in current_plan:
             result = executor.execute(action)
+            _capture(hippo, scenario.goal, action, success=result.success)
             if not result.success:
                 all_passed = False
                 failed_action = action
@@ -466,16 +484,6 @@ def run_treatment_arm(scenario: FailureScenario, max_attempts: int = 3) -> ArmRe
 
         # Build replan context with prior attempts (B4 feature)
         if failed_action is not None and attempt_idx < len(all_plans) - 1:
-            prior_episodes = []
-            for prior_plan in plans_executed:
-                for a in prior_plan:
-                    prior_episodes.append(
-                        FakeEpisode(
-                            content={"decision": {"action": a}},
-                        )
-                    )
-            hippo.recall.return_value = prior_episodes
-
             replan_ctx = _build_replan_context(
                 {"goal": scenario.goal, "on_failure": "replan"},
                 failed_action,
@@ -635,8 +643,12 @@ class TestReplanContextIntegration:
         """ReplanContext includes prior attempt actions from hippocampus."""
         scenario = SCENARIOS[0]
 
-        hippo = MagicMock()
-        hippo.recall.return_value = [FakeEpisode(content={"decision": {"action": a}}) for a in scenario.initial_plan]
+        hippo = _new_hippocampus()
+        for action in scenario.initial_plan:
+            failed = action["tool_name"] == scenario.fail_at_tool
+            _capture(hippo, scenario.goal, action, success=not failed)
+            if failed:
+                break
 
         ctx = _build_replan_context(
             {"goal": scenario.goal, "on_failure": "replan"},
@@ -646,7 +658,9 @@ class TestReplanContextIntegration:
             hippocampus=hippo,
         )
 
-        assert len(ctx.prior_attempt_actions) > 0
+        assert ctx.prior_attempt_actions == [
+            [a for a in scenario.initial_plan if a["tool_name"] == scenario.fail_at_tool][:1]
+        ]
         prompt = ctx.to_llm_prompt_section()
         assert "Prior Plan Attempts" in prompt
         assert "structurally different" in prompt.lower() or "MUST" in prompt
