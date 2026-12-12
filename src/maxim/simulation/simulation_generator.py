@@ -106,7 +106,7 @@ class _ScenarioLLM:
     """The scenario generator's model calls: one router dispatch per :meth:`ask`, under the role its caller named
     (type-checked here, so ``role_scope(self._role)`` follows #1227's lint rule for a non-literal role)."""
 
-    def __init__(self, llm: Any, role: CallRole) -> None:
+    def __init__(self, llm: Any, *, role: CallRole) -> None:
         if not isinstance(role, CallRole):
             raise TypeError(f"generate_scenario: role= must be a CallRole, got {role!r} (B0b)")
         self._llm = llm
@@ -139,7 +139,7 @@ def generate_scenario(
     Returns:
         The generated YAML string.
     """
-    generator = _ScenarioLLM(llm, role)
+    generator = _ScenarioLLM(llm, role=role)
     raw = generator.ask(f"Generate a test scenario for:\n\n{description}")
 
     # Extract JSON from response (handle preamble/postamble)
