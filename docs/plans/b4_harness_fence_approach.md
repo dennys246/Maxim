@@ -111,12 +111,19 @@ uses `Popen` plus `communicate(timeout=)`, and:
      `mismatched` is non-empty. This covers a server that was still loading and the stall detector's `os._exit(4)`
      (round 4, F2; signature per round 6, F);
    - the read raises `RecordsNotTrusted`;
-   - the server pid that the row's report names (`llm_endpoints[].pid`, with its start time, added to rev 17 by
-     #1944 PR B) is still alive by a direct `os.kill(pid, 0)` probe, where `PermissionError` counts as alive and a
-     start time that differs counts as dead. An empty record list is not proof of death, because
+   - the server that the row's report names is not provably gone. Its `llm_endpoints[]` entry carries `pid`,
+     `pid_start_time` and `pid_boot_id`, added to rev 17 by #1944 PR B. The probe compares
+     `llm_spawn_record.process_identity(pid)` against all three, as `_provably_dead` does:
+     - `None` means gone;
+     - an equal identity means alive, so halt;
+     - `OSError` means unknown, so halt.
+
+     A pid whose identity fields are `None` also halts. An empty record list is not proof of death, because
      `write_spawn_record` returns None on several paths (round 6, E);
    - the pid is UNKNOWN: the run wrote no report, because it was killed before it sealed, or the report has no pid
-     (round 7).
+     (round 7). This is bc's option A: every timed-out row with no readable report halts the block. With the
+     timeout set above p99 that should be rare. If the halts prove costly, writing the identity early at spawn time
+     (bc's option B) is the recorded fallback, and it gets its own delta round.
 
    The harness refuses to START when `llm_spawn_record_dir()` is None. It pins `MAXIM_LLM_SPAWN_RECORD_DIR` unset in
    both its own env and the child's, so the two read and write the same dir.
