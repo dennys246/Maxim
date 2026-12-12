@@ -31,6 +31,7 @@ from typing import Any
 from maxim.agents.bus import Percept
 from maxim.agents.modality import SensoryModality, SensoryTag
 from maxim.agents.percept_context import PerceptContext
+from maxim.utils.input_source import InputSource
 
 
 def _log_percept(source: str, content: str | None, modality: str) -> None:
@@ -54,6 +55,7 @@ def make_text_percept(
     novelty: float = 0.3,
     metadata: dict[str, Any] | None = None,
     sensory: SensoryTag | None = None,
+    origin: InputSource,
 ) -> Percept:
     """Create a text-modality Percept with proper context.
 
@@ -61,7 +63,12 @@ def make_text_percept(
     NPC scene text, narrative, conversation archives. Both MaximAgent
     (single-agent) and AgentPool (multi-agent) use this to produce
     typed Percepts from string input.
+
+    ``origin`` is REQUIRED, with no default (#1729): who the text came from, the voice-turn gate's input. Comms,
+    another agent's narrative and a non-clean sim are ``InputSource.UNKNOWN``; forgetting it is a ``TypeError``.
     """
+    if not isinstance(origin, InputSource):
+        raise TypeError(f"make_text_percept(origin=) needs an InputSource, got {origin!r}")
     ts = time.time()
     ctx = PerceptContext(
         channel=channel,  # type: ignore[arg-type]
@@ -82,6 +89,7 @@ def make_text_percept(
         modality="text",
         metadata=metadata,
         sensory=sensory,
+        origin=origin,
     )
 
 

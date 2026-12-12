@@ -317,3 +317,25 @@ class TestBuildBioStackComposesBuilders:
         extractor = captured_hubs[0]._concept_extractor
         assert extractor is not None
         assert extractor._worker.is_alive() is False
+
+
+def test_a_failed_thought_gate_or_pipeline_build_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owner 2026-11-29 (#1844 review): step 4e raised nothing and logged a WARNING, leaving both None, so every
+    learning entry point (talk, the CLI, sims, maxim.run) silently lost its recall path. A failure now propagates."""
+    from maxim.runtime import bio_stack as BS
+
+    def _boom(**_kw: object) -> None:
+        raise RuntimeError("scorer build failed")
+
+    monkeypatch.setattr("maxim.runtime.gating.TextSalienceScorer", _boom)
+    with pytest.raises(RuntimeError, match="scorer build failed"):
+        BS.build_bio_stack(agent_id="default_agent")
+
+
+def test_the_bio_stack_always_carries_a_thought_gate_and_pipeline() -> None:
+    from maxim.integration.bio_enrichment import BioEnrichmentPipeline
+    from maxim.runtime.bio_stack import build_bio_stack
+    from maxim.runtime.thought_gate import ThoughtGate
+
+    bio = build_bio_stack(agent_id="default_agent")
+    assert isinstance(bio.thought_gate, ThoughtGate) and isinstance(bio.bio_enrichment_pipeline, BioEnrichmentPipeline)

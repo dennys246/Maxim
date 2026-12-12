@@ -48,6 +48,7 @@ def _controller():
     ctrl.recent_outcomes = []
     ctrl.pending_confirmation = PendingConfirmation.from_proposal(
         LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id="r-scope",
             action={"tool_name": "adjust_yaw", "params": {}},
             reasoning="test",

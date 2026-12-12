@@ -41,6 +41,10 @@ left holding, in order (sampled before each later proposal and at the end).
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -234,6 +238,7 @@ def run_once(
     interactive: bool | None = None,
     embedder_approves: bool = True,
     person_confirms: bool = True,
+    approval_exempt: bool = False,
 ) -> Observed:
     """Run the loop until the one proposal has been executed (and, supervised, confirmed).
 
@@ -250,6 +255,7 @@ def run_once(
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints, SupervisionPolicy
     from maxim.agents.llm_types import LLMProposal
     from maxim.agents.maxim_agent import MaximAgent
+    from maxim.utils.call_identity import CallRole
     from maxim.environment.filesystem_env import FileSystemEnv
     from maxim.runtime import agent_loop as AL
     from maxim.runtime import substrate_proposal, tool_dispatch
@@ -329,6 +335,7 @@ def run_once(
         proposed.append(1)
         obs.proposed.append(name)
         return LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id=f"p-1133-{len(proposed)}",
             action={"tool_name": name, "params": dict(params or {}) if name == tool else {}},
             reasoning=REASONING,
@@ -406,6 +413,13 @@ def run_once(
         from maxim.runtime.sim_adapter import NullSimulationAdapter
 
         monkeypatch.setattr(NullSimulationAdapter, "resolve_plan_approval", lambda self, plan_text: sim_plan_answer)
+    if (
+        approval_exempt
+    ):  # #1944 D4b/C2: the run's adapter reads as an exempt clean sim: a plan nobody answers is approved
+        from maxim.runtime.sim_adapter import NullSimulationAdapter
+
+        monkeypatch.setattr(NullSimulationAdapter, "clean_sim", True)
+        monkeypatch.setattr(NullSimulationAdapter, "approval_exempt", True)
     if display_raises:
 
         def _boom(*a: Any, **k: Any) -> None:
@@ -414,19 +428,25 @@ def run_once(
         monkeypatch.setattr(sim_logger, "display_action", _boom)
 
     if level == "autonomous":
-        controller = AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS)
+        controller = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        )
     elif level == "supervised":
         controller = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.SUPERVISED,
             supervision_policy=SupervisionPolicy(
                 requires_confirmation={tool}, min_confidence_autonomous=0.0, **(policy or {})
             ),
+            voice_max_actions_per_minute=6,
         )
     elif level == "planning":
         controller = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.PLANNING,
             safety_constraints=SafetyConstraints(forbidden_tools=frozenset({tool})) if forbid else None,
             supervision_policy=SupervisionPolicy(**policy) if policy else None,
+            voice_max_actions_per_minute=6,
         )
         pq = controller.proposal_queue
         real_submit = pq.submit
@@ -467,7 +487,7 @@ def run_once(
     hub = _Hub(obs)
     try:
         AL.run_agentic_loop(
-            MaximAgent(shared_router=None),
+            MaximAgent(shared_router=None, role=CallRole.AUT),
             env,
             state,
             build_memory(),

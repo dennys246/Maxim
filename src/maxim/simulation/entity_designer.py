@@ -25,6 +25,8 @@ import json
 import logging
 from typing import Any
 
+from maxim.utils.call_identity import CallRole, role_scope
+
 log = logging.getLogger(__name__)
 
 # System prompt teaching the LLM the SEM entity schema
@@ -110,13 +112,21 @@ class EntityDesigner:
 
     Attributes:
         component_registry: Optional ComponentRegistry for base template lookup.
+        role: Whose cognition the design call is (#1227), required when ``llm_router`` is given: ``CallRole.AUT``
+            for the AUT's imagination (it binds on whatever thread runs it, so the innermost scope wins), the world's
+            role for world generation.
     """
 
     def __init__(
         self,
         component_registry: Any | None = None,
         llm_router: Any | None = None,
+        *,
+        role: CallRole | None = None,
     ) -> None:
+        if llm_router is not None and not isinstance(role, CallRole):
+            raise TypeError(f"EntityDesigner: role= must be a CallRole when llm_router= is given, got {role!r} (#1227)")
+        self.role = role if role is not None else CallRole.UNATTRIBUTED
         self._registry = component_registry
         self._llm = llm_router
 
@@ -264,10 +274,8 @@ class EntityDesigner:
         system_prompt = "\n".join(prompt_parts)
 
         # Call LLM — prefer medium tier for quality
-        result = self._llm.generate_json(
-            system_prompt,
-            max_tokens=1000,
-        )
+        with role_scope(self.role):
+            result = self._llm.generate_json(system_prompt, max_tokens=1000)
 
         if isinstance(result, dict):
             # Validate basic structure

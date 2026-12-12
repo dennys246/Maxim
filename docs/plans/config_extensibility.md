@@ -41,7 +41,7 @@ justified and should not be relaxed as a group.
 Two precedents already point the way. `LaneTierConfig` takes CC3 path (a) — unknown keys land in
 an `extra` dict rather than raising (`config_loader.py::_parse_lane_tier`). And robot controllers
 are already discoverable by third parties through the `maxim.robots` entry-point group
-(`hardware/registry.py::RobotRegistry._discover_entry_point_plugins`). The machinery for both
+(`hardware/registry.py::RobotRegistry.discover_plugins`). The machinery for both
 halves of this plan exists in the codebase; neither needs inventing.
 
 ## Scope pressure

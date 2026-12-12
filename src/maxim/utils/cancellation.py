@@ -2,8 +2,9 @@
 
 **Module location:** lives in ``maxim/utils/`` (not ``maxim/agents/``)
 because the consumers span the full LLM stack — ``agents/llm_worker.py``,
-``models/language/router.py``, and ``models/language/maxim_peer_backend.py``
-all import these primitives. Putting the module in ``agents/`` would
+``models/language/router.py``, ``models/language/maxim_peer_backend.py`` and
+``utils/http.py`` (a blocked read ends on the bound event, #1902) all import
+these primitives. Putting the module in ``agents/`` would
 create a router → agents back-edge in the dependency graph; ``utils/``
 is the neutral home that everyone can depend on without cycles. (Plan
 3.5 R6 review caught this — the original location was ``agents/``.)
@@ -50,7 +51,10 @@ Both rules are enforced by regression tests in
 ``tests/unit/test_cancellation.py``. If a future refactor breaks either,
 those tests fail loudly.
 
-Usage pattern::
+Usage pattern (generic; ``LLMWorker`` runs its calls on daemon threads,
+``llm_worker._start_call_thread``, because interpreter exit joins every
+``ThreadPoolExecutor`` worker, so an abandoned call on one holds the process,
+#1902)::
 
     import contextvars
     from maxim.utils.cancellation import (

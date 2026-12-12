@@ -74,6 +74,7 @@ class TestSimulationExitContract:
             "cancel",
             "stuck",
             "yielded",
+            "aut_join_ceiling",  # #1866 PR 1a: the unattended join ceiling's typed abort
         ):
             assert simulation_exit_code(finish_reason) == 4
 

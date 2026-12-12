@@ -36,7 +36,7 @@ and `RANDOM` ([e1_conflict_prereg.md](../experiments/e1_conflict_prereg.md)); B4
 ([b4_exp37_floors_prereg.md](../experiments/b4_exp37_floors_prereg.md)), both through the four-lens review (#1382;
 [lessons](../lessons/e1-b4-design-review.md)). *Then, after 1.3.2:*
 E1's prereg draft and four-lens review carry the twin and a floor-can-lose check from the start; B2 (bare LLM)
-still waits on the `start_simulation_mode` decomposition, and B0b on #1227 (#1228 fixed by #1777).
+still waits on the `start_simulation_mode` decomposition; B0b's PR 1 (the record's AUT-model verdict, schema 3) is built, its consumer is PR 1b.
 
 Until B1, no ledger row, EARNED or STALE, had been compared with an agent that lacks the bio layers. "Earned"
 today means beating one of Maxim's own ablations: Exp 60's control is FEAR vs ABLATED (fear subscriber
@@ -186,8 +186,11 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   `arm` stays canonical; checking that a sub-sim ran its arm, `arm_effective`, enters with M46/B4); the leader
   reports its on-disk git HEAD (`leader_disk_heads`), not a server version, and it is never code identity; the
   global seed, not a world seed. **B0 does not say which model served the agent under test**
-  (`aut_model_attribution: "not_established"`): that is **B0b**, after #1227 and #1228, and until then M46
-  cannot check model parity for the AUT.
+  (`aut_model_attribution: "not_established"`): that is **B0b**, after #1227 and #1228. B0b PR 1 (schema 3,
+  [baseline_floors_b0b_approach.md](baseline_floors_b0b_approach.md)) stamps the verdict, `established` only for a
+  dual local run whose AUT serial served only the AUT's role on one hashed-at-spawn-or-load file, with every refusal
+  listed; the gate recomputes it. M46 still cannot use it until PR 1b's `requires_aut_attribution` consumer lands,
+  and a peer-path or cloud AUT cannot be `established` until OB4 (PR 2).
 - **B1. The survival world's floor: `tabular_q` + `random` on Exp 60.** Derivative design: confounding +
   bio-faithful lenses. No LLM, so no contention with qwen32b on the rig box. It carries a real threat,
   which is its value: with about two relevant states (shore, submerged), a one-step learner may match FEAR
@@ -246,6 +249,37 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   - n well above 5: arm A's SD within a fire is 0.12–0.27, and its mean drifted 0.42 → 0.75 between fires
     (L8), which is why the gate is a within-fire difference.
   - `run_benchmark`'s arm loop is three hard-coded blocks; B4's frozen arm mapping replaces them.
+- **T1-2's evidence path to 1.4.0 (D14; owner decision 2026-12-05, "record as written").** 1.3.6 is the last patch
+  that may release with T1-2 STALE: it takes `release-1.3.6-T1-2`, written by the 1.3.6 release session under the
+  2026-10-18 amendment ([roadmap_1_3_x.md](roadmap_1_3_x.md) §Path to 1.4.0). A 1.3.7 needs a new owner decision
+  (release_1_3_5.md D14), and 1.4.0 takes no exception. So T1-2 must move on B4's evidence before 1.4.0, and only
+  evidence that passes the B4 prereg's §Row integrity counts (CLAUDE.md, weak evidence never gates). The path, in
+  dependency order:
+  1. **B0b, AUT attribution** (B4 prerequisite 3; the 1.3.6 gates line builds it from 2026-12-05). Without it the
+     serving model behind each AUT call is only operator-attested, which cannot be the sole evidence for a status
+     change. #1227 (merged 9735e098) unblocked it.
+  2. **B2 → B3** ([#1352](https://github.com/dennys246/Maxim/issues/1352),
+     [#1353](https://github.com/dennys246/Maxim/issues/1353)), entered when the `start_simulation_mode`
+     decomposition lands (the orchestrator line), together with B4's other §Build prerequisites (1, 2, 4–8).
+  3. **The rig hold (release_1_3_5.md D12).** While an experiment holds a leader, game and playtest traffic is refused
+     at that leader's proxy. That is [#1762](https://github.com/dennys246/Maxim/issues/1762) PR 5 (the hold mark),
+     which waits on its PR 4 and on [#1632](https://github.com/dennys246/Maxim/issues/1632). B4's confirmatory blocks
+     do not start on a leader that cannot hold. Until then, the only safe way to run on it is to keep the game off
+     that leader by hand, and a block run that way records it as operator-attested.
+  4. **OB8, #1226 (the narrator resume),** settled at the frozen-delta design round (release_1_3_5.md D11).
+  5. **The pilot** (n = 6 per scenario, its own data file, never pooled) names the model. The prereg then freezes,
+     and the frozen delta gets its own design-review round.
+  6. **The confirmatory run:** 34 trials × 2 scenarios × 9 arms ≈ 612 sims, about 128 h on Qwen2.5-14B or 280 h on
+     Qwen2.5-32B (the prereg's §Model, pilot, n, cost). That is 5–12 days of a held rig. Once the code lands, rig time
+     is 1.4.0's long pole, so the owner books the window when the pilot reports.
+  7. **The verdict moves the row.** The prereg maps `FLOORS_BEATEN` → T1-2 may leave STALE, and `ISOLATED_FLOOR_MATCHED`
+     → `PARTIAL (narrow: floor matched)`. It named no row change for the other verdicts, and STALE cannot
+     pass 1.4.0, so **the owner pre-declared them on 2026-12-05, before any pilot data:** `NOT_ISOLATED` (a complete
+     run with headroom) → `DROPPED`, recorded as a negative; `NO_HEADROOM` or `INCOMPLETE` (no evidence either way) →
+     T1-2 stays STALE and 1.4.0 waits for a re-run, which may mean a new model. The prereg's §Gates carries the same
+     mapping.
+  What does not count: a typed-abort or timed-out row, pilot rows, a block whose serving identity changed, and a fire
+  with no stamp naming its code under test (M1).
 - **B5. Later.** (a) An LLM arm in the survival world only where priors do not help: relabelled cues and
   action names, or R4's delayed credit. It needs a text renderer, an `llm_worker` path, a latency preflight
   and a box separate from the bridge's LLM server; it depends on B2. (b) One external long-horizon memory

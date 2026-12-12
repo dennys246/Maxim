@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional
 
+from maxim.exceptions import DeviceConnectRefused, DeviceIdentityUnverified
 from maxim.hardware.controller import as_outcome
 from maxim.utils.gpu_compat import is_connection_error
 from maxim.utils.logging import warn
@@ -141,6 +142,8 @@ class ConnectionMixin:
     """
 
     log: logging.Logger  # set by the host (Selfy.__init__)
+    # #1806 §4.5: the refusal that ended this run, set by _end_run_on_refusal, raised by _shutdown_after_live
+    _run_refusal: DeviceConnectRefused | None = None
     _robot: Optional[RobotController]  # set by the host (Selfy.__init__); None without a robot
     _simulation: bool
     _reconnect_lock: threading.Lock
@@ -331,8 +334,48 @@ class ConnectionMixin:
             self.log.error("Re-latching after the reconnect failed: %s", e, exc_info=True)
         return True
 
+    def _end_run_on_refusal(self, error: DeviceConnectRefused) -> None:
+        """A mid-run reconnect was refused for good: a different robot (or none provable) answers at the pinned
+        address, or a local setting refuses the connect (#1806 §4.5). D16's media-loss stop (PR 1b-ii) ends a run
+        through here too.
+
+        The controller already latched its sticky stop; nothing retries. This owns the rest: the capabilities go
+        down, the live loop's stop event is set so the run ends at its next safe point, and the refusal is kept as
+        ``_run_refusal``: ``_soft_reconnect`` refuses every later attempt while it is set (review E7), and
+        ``_shutdown_after_live`` raises it after the teardown, so the run exits 2 with the fix hint. Residual (review
+        E8): a reconnect still running when the teardown's 2 s thread join gives up stores its refusal after
+        ``_shutdown_after_live`` read it; the controller's stop latch and the shutdown's disconnect still hold.
+        """
+        self.log.error("Soft reconnect refused; ending the run: %s", error)
+        self._run_refusal = error  # written before the event is set, so the main thread sees it
+        self._degrade_capabilities()
+        stop_event = getattr(self, "_live_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+
+    def _reconnect_left_pin_unverified(self) -> DeviceIdentityUnverified | None:
+        """After a reconnect, the controller must still have verified the entry's pin (review W5).
+
+        ``RobotController.reconnect`` calls ``connect()`` directly, past the registry's post-connect check, so a
+        plugin that verifies only on its first connect would otherwise stay trusted. ``None`` for an unpinned run.
+        """
+        entry = getattr(self, "_resolved_robot_config", None)
+        pin = getattr(entry, "hardware_id", None)
+        if pin is None or not pin.is_pinned:
+            return None
+        accessor = getattr(self._robot, "verified_identity", None)
+        try:
+            verified = accessor() if callable(accessor) else None
+        except Exception as e:  # noqa: BLE001 - an accessor that raises verifies nothing (as the registry's check)
+            return DeviceIdentityUnverified(f"after a reconnect verified_identity() raised {type(e).__name__}: {e}")
+        if verified == pin:
+            return None
+        return DeviceIdentityUnverified(f"after a reconnect the controller verified {verified}, not the pin {pin}")
+
     def _soft_reconnect(self, *, reason: str, error: object | None = None) -> bool:
         if getattr(self, "_closed", False) or getattr(self, "_live_stopped", False):
+            return False
+        if self._run_refusal is not None:  # a refused reconnect is never retried (#1806 §4.5, review E7)
             return False
         stop_event = getattr(self, "_live_stop_event", None)
         if stop_event is not None and stop_event.is_set():
@@ -414,9 +457,21 @@ class ConnectionMixin:
                 return True
 
             # Attempt reconnection via the controller
-            if not self._robot.reconnect(timeout=30.0, max_attempts=1):
+            try:
+                reconnected = self._robot.reconnect(timeout=30.0, max_attempts=1)
+            except DeviceConnectRefused as e:
+                self._end_run_on_refusal(e)
+                return False
+            if not reconnected:
                 warn("Soft reconnect failed (controller reconnect failed)", logger=self.log)
                 self._degrade_capabilities()
+                return False
+            # Only after a reconnect that SUCCEEDED (review DE1): a failed, retryable one has dropped its handle, so
+            # its verified identity is UNPINNED by design and must not read as "unverified".
+            unverified = self._reconnect_left_pin_unverified()
+            if unverified is not None:
+                self._robot.stop_motion()
+                self._end_run_on_refusal(unverified)
                 return False
             if self._stopped_during_reconnect():
                 return False

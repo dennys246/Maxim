@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from maxim.agents.llm_worker import LLMProposal
 from maxim.embodiment.sensory_streams import AUDIO_TAG, INTEROCEPTION_TAG, WORLD_TAG, ModalityChannel
+from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception
 
 if TYPE_CHECKING:
@@ -863,6 +864,21 @@ def propose_via_substrate(
     if recommendation is None:
         return None
 
+    return _substrate_proposal(  # moved out with its origin (#1729, rule T)
+        recommendation, resolved_min_confidence, cluster_id, clusters, sensor_encoder, agent_id
+    )
+
+
+def _substrate_proposal(
+    recommendation: dict[str, Any],
+    resolved_min_confidence: float,
+    cluster_id: str | None,
+    clusters: dict[str, str] | None,
+    sensor_encoder: Any,
+    agent_id: str,
+) -> LLMProposal:
+    """``propose_via_substrate``'s proposal from the recommendation it accepted (moved out of it for #1729, rule T):
+    the substrate's own pick, so its origin is SELF (no person's words)."""
     action = {
         "tool_name": recommendation["tool_name"],
         "params": recommendation.get("params", {}) or {},
@@ -875,6 +891,7 @@ def propose_via_substrate(
         confidence=float(recommendation.get("confidence", resolved_min_confidence)),
         mode_goal_achieved=False,
         triggering_input="",
+        origin=InputSource.SELF,  # the substrate's own pick, no person's words (#1729)
         # G4 + seam: stash the active EC cluster set on the proposal so the
         # outcome path can route credit per modality into
         # ``NAc._cluster_reward_bias[(agent, cluster, tool)]`` — see

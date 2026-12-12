@@ -40,9 +40,19 @@ def _fake_worker() -> Any:
 
 
 def _instance() -> Any:
+    """A handle's instance whose subsystems are its bio stack's own (#1858: ``run_loop_stack`` checks each one is the
+    stack's), with a hub (``with_bio_stack=True`` always builds one) whose hippocampus is the instance's."""
     inst = MagicMock(name="instance")
-    inst.bio_stack = SimpleNamespace(bio_enrichment_pipeline=object(), thought_gate=object())
-    inst.memory_hub = None  # an unwired handle: talk wires no hub (the wired case is pinned below)
+    inst.memory_hub = MagicMock(name="hub")
+    inst.memory_hub.hippocampus = inst.hippocampus
+    inst.bio_stack = SimpleNamespace(
+        hippocampus=inst.hippocampus,
+        memory_hub=inst.memory_hub,
+        pain_bus=inst.pain_bus,
+        bio_enrichment_pipeline=object(),
+        thought_gate=object(),
+        default_network=None,
+    )
     return inst
 
 
@@ -88,7 +98,9 @@ def test_the_talk_loop_receives_the_instances_subsystems_and_talks_own_literals(
     pos = dict(zip(("agent", "environment", "state", "memory", "decision_engine", "executor"), args, strict=False))
     merged = {**pos, **kw}
     assert isinstance(merged["agent"], MaximAgent)
-    assert merged["agent"].memory._memory_hub is None  # an unwired handle wires no hub
+    assert merged["agent"].memory._memory_hub is inst.memory_hub  # wired before the loop
+    # #1858 R4: talk omits its DN and trigger (never wired), so nothing it wires is absent at run time
+    assert merged["state"].data["maxim_runtime"]["loop_components_absent"] == []
     assert isinstance(merged["environment"], FileSystemEnv)
     assert isinstance(merged["state"], RuntimeState)
     assert merged["state"].data["mode"] == "active"
@@ -164,8 +176,6 @@ def test_the_wired_hub_case_hands_the_loop_the_hub_the_agent_holds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     inst = _instance()
-    inst.memory_hub = MagicMock(name="hub")
-    inst.memory_hub.hippocampus = None
     calls, loop = _recorder()
     _launch(monkeypatch, tmp_path, inst, loop)
     [call] = calls

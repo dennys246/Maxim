@@ -30,6 +30,9 @@ SIMULATION_ABORT_FINISH_REASONS = frozenset(
         "worker_unavailable",
         # A process stop request ended the run (#1438 PR 1b; owner decision 2026-10-30): a typed abort, never data.
         "yielded",
+        # The unattended_run() ceiling ended the tail's join on an AUT that never exited (#1866 PR 1a, owner
+        # decision Q1 (a) 2026-11-30): a typed abort, never data (D22).
+        "aut_join_ceiling",
     }
 )
 SIMULATION_FAILURE_FINISH_REASONS = SIMULATION_ABORT_FINISH_REASONS | {"error"}

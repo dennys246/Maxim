@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from maxim.agents.modality import SensoryModality, SensoryTag
 from maxim.agents.percept_context import PerceptContext
 from maxim.agents.percept_factory import make_text_percept
+from maxim.utils.input_source import InputSource
 
 if TYPE_CHECKING:
     from maxim.agents.bus import AgentBus
@@ -189,6 +190,7 @@ class ConversationManager:
                 channel=channel,
                 sender=sender,
                 sensory=SensoryTag(modality=SensoryModality.NARRATIVE, submodality="command"),
+                origin=InputSource.UNKNOWN,  # comms is never an operator (#1481, #1729)
             )
             p.hard_override = shortcut["hard_override"]
             self.bus.publish(p)
@@ -231,6 +233,7 @@ class ConversationManager:
                     "duration_seconds": conv.last_activity - conv.created_at,
                 },
                 sensory=SensoryTag(modality=SensoryModality.NARRATIVE, submodality="archive"),
+                origin=InputSource.UNKNOWN,  # comms is never an operator (#1481, #1729)
             )
         )
         # Record conversation-level NAc event for pattern promotion

@@ -11,12 +11,32 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
+from maxim.exceptions import (
+    BuiltinControllerTypeTaken,
+    DeviceIdentityUnverified,
+    DeviceUnreachable,
+    RobotsConfigError,
+)
 from maxim.hardware.controller import RobotController, as_outcome
+from maxim.hardware.devices_types import DevicePin
 
 if TYPE_CHECKING:
     from maxim.hardware.controller import MotionTarget, PixelTarget
 
 logger = logging.getLogger(__name__)
+
+
+# The built-in controller types (D18, #1806): they always win over a plugin or caller registered under the same name.
+BUILTIN_TYPE_NAMES: frozenset[str] = frozenset({"reachy_mini", "simulated"})
+_WARNED_BUILTIN_PLUGINS: set[str] = set()  # one WARNING per refused plugin name per process
+
+
+def _builtin_types() -> dict[str, type[RobotController]]:
+    """The built-in name -> class table; imported lazily, as Reachy's wrapper pulls no SDK until ``connect()``."""
+    from maxim.hardware.reachy import ReachyMiniController
+    from maxim.hardware.simulation import SimulatedController
+
+    return {"reachy_mini": ReachyMiniController, "simulated": SimulatedController}
 
 
 @dataclass
@@ -37,6 +57,59 @@ class RobotConnectionResult:
     controller: RobotController
     registration_key: str
     created: bool
+
+
+def _require_pin_parameter(controller_class: Any, pin: DevicePin, robot_id: str) -> None:
+    """Raise unless ``controller_class``'s constructor can take ``pin`` (a no-op for an unpinned one; §4.1).
+
+    A pinned entry needs a constructor that DECLARES ``expected_identity`` by name: a ``**kwargs`` catch-all does
+    not count (it could drop the pin), and an unsignaturable constructor is refused rather than guessed.
+    """
+    if not pin.is_pinned:
+        return
+    import inspect
+
+    try:
+        params = inspect.signature(controller_class.__init__).parameters
+    except (TypeError, ValueError) as e:
+        raise DeviceIdentityUnverified(
+            f"robot {robot_id!r} pins hardware_id {pin}, and {controller_class.__name__}'s constructor cannot be "
+            f"inspected ({e}), so it cannot be shown to take the pin"
+        ) from e
+    param = params.get("expected_identity")
+    if param is None or param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        raise DeviceIdentityUnverified(
+            f"robot {robot_id!r} pins hardware_id {pin}, and {controller_class.__name__} takes no expected_identity, "
+            "so it cannot verify the pin"
+        )
+
+
+def _disconnect_logged(controller: Any, robot_id: str, when: str) -> None:
+    """Disconnect ``controller`` during a refused connect's cleanup; a failure is logged, never raised over the cause."""
+    try:
+        controller.disconnect()
+    except BaseException as cleanup_error:
+        logger.warning("Failed to clean up robot %s %s: %s", robot_id, when, cleanup_error)
+
+
+def _require_verified(controller: Any, pin: DevicePin, robot_id: str, *, reused: bool) -> None:
+    """Raise unless ``controller`` verified ``pin`` on its current connection (a no-op for an unpinned entry).
+
+    Reads the controller's typed ``verified_identity()`` rather than trusting a capability flag a subclass could
+    inherit: a plugin whose ``connect()`` override skips the check reports ``UNPINNED`` and is refused (N3/N11).
+    """
+    if not pin.is_pinned:
+        return
+    accessor = getattr(controller, "verified_identity", None)
+    try:
+        verified = accessor() if callable(accessor) else None
+    except Exception as e:  # noqa: BLE001 - an accessor that raises verifies nothing; refused, with its cause
+        raise DeviceIdentityUnverified(f"robot {robot_id!r}: verified_identity() raised {type(e).__name__}: {e}") from e
+    if verified != pin:
+        what = "the already-connected controller" if reused else "the controller"
+        raise DeviceIdentityUnverified(
+            f"robot {robot_id!r} pins hardware_id {pin}, but {what} verified {verified} on its connection"
+        )
 
 
 class RobotRegistry:
@@ -113,10 +186,15 @@ class RobotRegistry:
         #
         # Failures are silent at debug level — a missing optional plugin
         # shouldn't crash the registry.
-        self._discover_entry_point_plugins()
+        self.discover_plugins()
 
-    def _discover_entry_point_plugins(self) -> None:
-        """Discover and register robot controllers from the ``maxim.robots`` entry-point group."""
+    def discover_plugins(self) -> None:
+        """Discover and register robot controllers from the ``maxim.robots`` entry-point group.
+
+        The one plugin discovery (``api`` calls it too). An entry point named after a built-in type
+        (``reachy_mini``, ``simulated``) is skipped with a WARNING: built-ins always win (D18, #1806), so a plugin can
+        never replace the Reachy controller and its motion-safety clamps.
+        """
         try:
             from importlib.metadata import entry_points
         except ImportError:
@@ -129,6 +207,17 @@ class RobotRegistry:
             return
 
         for ep in eps:
+            if ep.name in BUILTIN_TYPE_NAMES:  # before load(): the plugin's module code never runs (review 1d-i A3)
+                if ep.name not in _WARNED_BUILTIN_PLUGINS:
+                    _WARNED_BUILTIN_PLUGINS.add(ep.name)
+                    logger.warning(
+                        "Robot plugin %r (%s) not loaded: %r is a built-in controller type, and built-ins always "
+                        "win (D18); register the plugin under its own name",
+                        ep.name,
+                        getattr(ep, "value", "?"),
+                        ep.name,
+                    )
+                continue
             try:
                 controller_class = ep.load()
                 if not isinstance(controller_class, type) or not issubclass(controller_class, RobotController):
@@ -138,7 +227,7 @@ class RobotRegistry:
                         controller_class,
                     )
                     continue
-                self._controller_types[ep.name] = controller_class
+                self.register_controller_type(ep.name, controller_class)  # the one D18 enforcement point
                 logger.info(
                     "Auto-registered robot plugin: %s -> %s",
                     ep.name,
@@ -161,7 +250,16 @@ class RobotRegistry:
         Args:
             robot_type: Type identifier (e.g., "reachy_mini", "simulated").
             controller_class: Controller class to instantiate for this type.
+
+        Raises:
+            BuiltinControllerTypeTaken: ``robot_type`` names a built-in type and ``controller_class`` is not that
+                built-in's class (D18, #1806): a plugin or embedder can never replace the Reachy controller.
         """
+        if robot_type in BUILTIN_TYPE_NAMES and controller_class is not _builtin_types()[robot_type]:
+            raise BuiltinControllerTypeTaken(
+                f"{robot_type!r} is a built-in controller type; {controller_class.__name__} cannot replace it (D18). "
+                "Register it under its own robot_type."
+            )
         self._controller_types[robot_type] = controller_class
         logger.debug("Registered controller type: %s -> %s", robot_type, controller_class.__name__)
 
@@ -181,6 +279,7 @@ class RobotRegistry:
         *,
         set_primary: bool = False,
         timeout: float = 30.0,
+        expected_identity: DevicePin = DevicePin.UNPINNED,
     ) -> RobotController | None:
         """Connect a robot.
 
@@ -190,9 +289,14 @@ class RobotRegistry:
             config: Configuration dict passed to controller.
             set_primary: If True, set this robot as the primary.
             timeout: Connection timeout in seconds.
+            expected_identity: The robots.yaml entry's ``hardware_id:`` pin (#1806 PR 1b); see
+                :meth:`connect_robot_with_status`.
 
         Returns:
             Connected RobotController, or None if connection failed.
+
+        Raises:
+            DeviceConnectRefused: a pinned connect was refused (never ``None`` for a pinned entry's refusal).
         """
         result = self.connect_robot_with_status(
             robot_id=robot_id,
@@ -200,6 +304,7 @@ class RobotRegistry:
             config=config,
             set_primary=set_primary,
             timeout=timeout,
+            expected_identity=expected_identity,
         )
         return result.controller if result is not None else None
 
@@ -211,13 +316,30 @@ class RobotRegistry:
         *,
         set_primary: bool = False,
         timeout: float = 30.0,
+        expected_identity: DevicePin = DevicePin.UNPINNED,
     ) -> RobotConnectionResult | None:
         """Atomically connect or reuse a robot and report ownership.
 
         Unlike a preflight ``get_robot()`` followed by ``connect_robot()``, the
         ``created`` flag is decided under the registry lock. This lets callers
         clean up only connections they actually created.
+
+        ``expected_identity`` (#1806 PR 1b, approach note §4.1): a PINNED entry connects only through a controller
+        class whose constructor declares an ``expected_identity`` parameter (passed outside the signature filter),
+        and only if ``controller.verified_identity()`` equals the pin after ``connect``. A reused registration must
+        already be verified for the same pin. Each refusal raises a typed
+        :class:`~maxim.exceptions.DeviceConnectRefused` subclass, never ``None``; a pinned connect's own refusals
+        propagate as raised. ``config`` may not carry ``expected_identity`` itself: the pin comes from the entry.
         """
+        if not isinstance(expected_identity, DevicePin):
+            raise TypeError(f"expected_identity must be a DevicePin, got {type(expected_identity).__name__}")
+        if config is not None and "expected_identity" in config:
+            raise RobotsConfigError(
+                f"robot {robot_id!r}: 'expected_identity' is set from the entry's hardware_id:, never from config:"
+            )
+        refused = self.pinned_type_refusal(robot_type, expected_identity, robot_id)
+        if refused is not None:  # before anything is built (wire N10: a pinned entry never silently gets no robot)
+            raise refused
         if robot_type not in self._controller_types:
             logger.error("Unknown robot type: %s (registered: %s)", robot_type, list(self._controller_types.keys()))
             return None
@@ -239,9 +361,16 @@ class RobotRegistry:
                         registration.robot_type,
                         robot_type,
                     )
+                    if expected_identity.is_pinned:  # review A1/W1: a pinned entry never gets None (headless)
+                        raise DeviceIdentityUnverified(
+                            f"robot {robot_id!r} pins hardware_id {expected_identity}, but that id is already "
+                            f"connected as type {registration.robot_type!r}, not {robot_type!r}"
+                        )
                     return None
                 else:
                     logger.warning("Robot already connected: %s", robot_id)
+                    # S9: a reuse is checked before set_primary, against what the live controller VERIFIED.
+                    _require_verified(registration.controller, expected_identity, robot_id, reused=True)
                     if set_primary:
                         self.set_primary(robot_id)
                     return RobotConnectionResult(
@@ -252,6 +381,7 @@ class RobotRegistry:
 
             config = config or {}
             controller_class = self._controller_types[robot_type]
+            pin_kwargs: dict[str, Any] = {"expected_identity": expected_identity} if expected_identity.is_pinned else {}
 
             # robots.yaml's free-form ``config:`` dict legitimately carries
             # WIRING-layer keys the controller constructor does not accept
@@ -283,11 +413,11 @@ class RobotRegistry:
                 pass  # unsignaturable constructor — fall back to the raw dict
 
             try:
-                controller = controller_class(robot_id=robot_id, **ctor_config)
+                controller = controller_class(robot_id=robot_id, **ctor_config, **pin_kwargs)
             except TypeError as e:
                 # Try without robot_id if controller doesn't expect it
                 logger.debug("Retrying controller init without robot_id: %s", e)
-                controller = controller_class(**ctor_config)
+                controller = controller_class(**ctor_config, **pin_kwargs)
 
             logger.info("Connecting robot: %s (type=%s)", robot_id, robot_type)
 
@@ -305,15 +435,19 @@ class RobotRegistry:
                 raise
             if not connected:
                 logger.error("Failed to connect robot: %s", robot_id)
-                try:
-                    controller.disconnect()
-                except BaseException as cleanup_error:
-                    logger.warning(
-                        "Failed to clean up robot %s after unsuccessful connection: %s",
-                        robot_id,
-                        cleanup_error,
+                _disconnect_logged(controller, robot_id, "after unsuccessful connection")
+                if expected_identity.is_pinned:  # review A1/W1: a plugin's False never makes a pinned run headless
+                    raise DeviceUnreachable(
+                        f"robot {robot_id!r} pins hardware_id {expected_identity}, and its controller's connect() "
+                        "returned False"
                     )
                 return None
+            try:
+                _require_verified(controller, expected_identity, robot_id, reused=False)
+            except BaseException:
+                # A raising disconnect must not replace the refusal (review E2): the CLI's exit 2 rests on its type.
+                _disconnect_logged(controller, robot_id, "after an unverified connection")
+                raise
 
             registration = RobotRegistration(
                 robot_id=robot_id,
@@ -341,6 +475,44 @@ class RobotRegistry:
                 registration_key=robot_id,
                 created=True,
             )
+
+    def register_builtin_types(self) -> None:
+        """Register the built-in controller types (``reachy_mini``, ``simulated``), replacing whatever held the name.
+
+        The ONE list of built-ins (:data:`BUILTIN_TYPE_NAMES`, :func:`_builtin_types`): ``api``,
+        ``config.setup_robots_from_config``, doctor and ``selfy`` call this, so doctor's registry sees what a run's
+        sees. Built-ins always win (D18, #1806). Reachy's optional SDK is imported lazily by ``connect()``, so
+        registering its wrapper is safe in a core-only install.
+        """
+        for name, cls in _builtin_types().items():
+            replaced = self._controller_types.get(name)
+            if replaced is not None and replaced is not cls:
+                logger.warning("Controller type %r: %s replaced by the built-in (D18)", name, replaced.__name__)
+            self._controller_types[name] = cls
+
+    def pinned_type_refusal(
+        self, robot_type: str, pin: DevicePin, robot_id: str
+    ) -> RobotsConfigError | DeviceIdentityUnverified | None:
+        """Why ``robot_type`` cannot connect an entry pinned to ``pin``, or ``None`` (always ``None`` unpinned).
+
+        The ONE check of the type (review DE3): :meth:`connect_robot_with_status` raises what this returns, and
+        ``maxim doctor`` renders it, so doctor never calls a pinned entry connectable that the run refuses. An
+        unregistered type is a ``RobotsConfigError``; a controller class that does not declare ``expected_identity``
+        is a ``DeviceIdentityUnverified`` (``_require_pin_parameter``).
+        """
+        if not pin.is_pinned:
+            return None
+        controller_class = self._controller_types.get(robot_type)
+        if controller_class is None:
+            return RobotsConfigError(
+                f"robot {robot_id!r} pins hardware_id {pin} but its type {robot_type!r} is not a registered "
+                f"controller type (registered: {sorted(self._controller_types)})"
+            )
+        try:
+            _require_pin_parameter(controller_class, pin, robot_id)
+        except DeviceIdentityUnverified as e:
+            return e
+        return None
 
     def disconnect_robot(self, robot_id: str) -> bool:
         """Disconnect a robot.

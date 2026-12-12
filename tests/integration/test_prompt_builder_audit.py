@@ -101,9 +101,7 @@ def _make_turn_request(turn: int) -> LLMRequest:
     # verbatim into the CRITICAL "body_state" section.
     stamina = max(0.0, 1.0 - turn * 0.07)
     warmth = 0.5 + (turn % 3) * 0.1
-    ctx.body_state = (
-        f"=== Body State ===\nstamina: {stamina:.2f}\nwarmth: {warmth:.2f}\nhunger: {min(1.0, turn * 0.06):.2f}"
-    )
+    ctx.body_state = f"stamina: {stamina:.2f}\nwarmth: {warmth:.2f}\nhunger: {min(1.0, turn * 0.06):.2f}"
     # New observation each turn.
     ctx.current_percept = SimpleNamespace(
         transcript_chunk="",

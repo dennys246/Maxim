@@ -249,6 +249,9 @@ class TestAdventurePremise:
         class FakeHandle:
             agent_id = "console_agent"
 
+            def raise_if_adventure_still_ending(self):  # the POST's pre-check (#1866 PR 3)
+                return None
+
             def play_premise(self, premise, **kw):
                 seen["premise"] = premise
                 raise RuntimeError("stop here — reaching play_premise is the assertion")

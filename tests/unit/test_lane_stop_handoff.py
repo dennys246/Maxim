@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from maxim.runtime.worker_pool import Job, JobRegistry, JobStatus, Lane, LaneConfig, LaneStopped
+from maxim.utils.call_identity import CallRole
 
 
 def _lane(registry: JobRegistry) -> Lane:
@@ -161,7 +162,7 @@ def _stopped_pool_worker() -> Any:
 
     pool = WorkerPool()
     pool.start()
-    worker = LLMWorker(llm=FakeLLM(), pool=pool)
+    worker = LLMWorker(llm=FakeLLM(), pool=pool, role=CallRole.AUT)
     worker.start()
     pool.stop()
     return worker

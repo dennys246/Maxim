@@ -22,6 +22,7 @@ class _FakeInstance:
     def __init__(self):
         self.shutdowns: list[str] = []
         self.deadlines: list[Any] = []
+        self.tool_registry = type("Registry", (), {})()  # the key stop() reads the owed AUT-live walk by (#1866 PR 3)
 
     def shutdown(self, *, consolidation: str, deadline: Any = None, loop_wait: Any = None) -> None:
         self.shutdowns.append(consolidation)

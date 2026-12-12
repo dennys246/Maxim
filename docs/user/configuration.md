@@ -43,6 +43,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `llm.max_response_tokens` | int ≥ 1 \| null | null (the mode's own reserve; 512 in the agent loop) | `MAXIM_LLM_MAX_RESPONSE_TOKENS` |
 | `llm.deliberation_max_cycles` | int ≥ 1 \| null | null (3 in sim, 2 live) | `MAXIM_LLM_DELIBERATION_MAX_CYCLES` |
 | `llm.offline` | bool | false | none (`MAXIM_OFFLINE` is the latch's own variable) |
+| `voice.max_actions_per_minute` | int ≥ 1 | 6 | `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE` (#1729: voice-origin actions per minute, follow-ups included; the next is refused "voice rate cap"; no "0 = unlimited") |
 
 `llm.max_response_tokens` is the agent loop's per-call `max_tokens` and the prompt budgeter's response reserve in one field (a value at or above `llm.n_ctx` collapses the prompt budget and logs a WARNING); it does not touch the router's direct completion calls, which read the legacy `MAXIM_LLM_MAX_TOKENS`. `llm.deliberation_max_cycles` caps the PFC deliberation cycles per turn (`1` = one LLM call per turn). Both are read when an agent loop starts, so `maxim serve` needs a restart to pick up a change — the same holds for `tools.allow` / `tools.deny`.
 
@@ -112,7 +113,7 @@ a setting you chose. An older build reading a 1.2 file keeps the values but forg
 
 ### Format version and downgrades
 
-`config.json` carries a `_format_version` (`"1.5"` since 2026-11-03, which added `llm.offline`; `"1.4"` since 2026-10-30, which added `console.stop_budget_s`; `"1.3"` since 2026-10-14, which added `proxy.allow_remote_update`; `"1.2"` since 2026-10-01; `"1.1"` before it). A build reading a file with a NEWER
+`config.json` carries a `_format_version` (`"1.6"` since 2026-12-06, which added the `voice` section's `voice.max_actions_per_minute`; `"1.5"` since 2026-11-03, which added `llm.offline`; `"1.4"` since 2026-10-30, which added `console.stop_budget_s`; `"1.3"` since 2026-10-14, which added `proxy.allow_remote_update`; `"1.2"` since 2026-10-01; `"1.1"` before it). A build reading a file with a NEWER
 minor version tolerates the sections and keys it does not know, with a warning, instead of refusing to
 start. The 1.3.2 bump covers what shipped under `"1.0"` without one:
 - the `console`, `tools`, `sim` and `memory` sections;
@@ -198,6 +199,7 @@ Environment variables not on this list are **debug / experimental** — see the 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `MAXIM_ROBOT_NAME` | The robot's daemon name (`<name>.local`) when `--robot`/`--robot-name` is not typed. Read when the robot is resolved, so setting it alone no longer makes a bare `maxim` start the robot runtime. | reachy_mini |
+| `MAXIM_DEVICE` | A robots.yaml entry name, as `--device` (#1806, experimental). Read only when no robot flag is typed; empty counts as unset. It does not start the robot runtime by itself. | unset |
 | `MAXIM_COMMS_ENABLED` | Enable SMS/Voice (1/true). | 0 |
 | `MAXIM_WHISPER_COMPUTE_TYPE` | Whisper compute type (int8/float16/float32). | int8 |
 | `MAXIM_DISABLE_IMSHOW` | Disable OpenCV window display. | 0 |
@@ -243,7 +245,7 @@ These variables are **debug / experimental**: useful for diagnostics or workarou
 | `MAXIM_SKIP_REMOTE_PROBE` | Bypass the remote-URL probe. CI/test escape hatch. | 0 |
 | `MAXIM_REMOTE_PROBE_FIRST_TIMEOUT_S` | First-attempt probe timeout (clamped 0.2-5.0). | 1.5 |
 | `MAXIM_REMOTE_PROBE_RETRY_TIMEOUT_S` | Retry probe timeout (clamped 0.5-10.0). | 8.0 |
-| `MAXIM_REMOTE_PROBE_CACHE_TTL_S` | Probe cache freshness window (clamped 0-600). | 60 |
+| `MAXIM_REMOTE_PROBE_CACHE_TTL_S` | Probe cache freshness window (clamped 0-600) for `ok` and `auth_rejected`; any other outcome is capped at its own shorter window (15 s for `busy`, `loading` and `inference_broken`, #1609). | 60 |
 | `MAXIM_DRAIN_CACHE_TTL_S` | DrainConstraint mtime cache freshness (clamped 0-60). | 1.0 |
 | `MAXIM_AUTO_DRAIN_THRESHOLD` | Transient failure count before auto-drain (clamped 2-20). | 5 |
 | `MAXIM_AUTO_UNDRAIN_PROBE_INTERVAL_S` | Auto-undrain probe cycle interval (clamped 30-600). | 90 |
@@ -420,11 +422,13 @@ Cloud providers can also be used as fallback or dedicated lane backends:
 
 ```bash
 maxim --cloud-fallback claude-sonnet         # Fallback when self-hosted fails
-maxim --cloud-lane small gemini-2.5-flash    # Dedicated cloud model for small tier
+maxim --cloud-lane large gemini-2.5-flash    # Serve the large lane from a cloud model
 maxim --cloud-budget 2.00                    # Max session cost for cloud providers
 ```
 
 Cloud dispatch requires `MAXIM_LLM_CLOUD_ENABLED=1`. See the environment variables table for related settings.
+
+`--cloud-lane` accepts only `large`: it is the one lane a model call uses, so `--cloud-lane medium` or `small` is refused before the run starts (#1781). The `lanes.medium` and `lanes.small` config entries stay valid, but no call uses them yet, and the router build neither downloads their models nor probes their URLs.
 
 ## Auto-Generated Files (Do Not Edit)
 

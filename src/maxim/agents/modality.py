@@ -18,7 +18,8 @@ Modality surface
 |                |                    |                              |  process_observation vision branch)  |
 +----------------+--------------------+------------------------------+--------------------------------------+
 | NARRATIVE      | "cli", "transcript"| (none required)              | agents/perception_agent.py           |
-|                |                    |                              | (process_observation text branch),   |
+|                | "observed" (#1928) |                              | (process_observation text branch,    |
+|                |                    |                              |  publish_arrival non-addressed),     |
 |                |                    |                              | agents/percept_factory.py            |
 |                |                    |                              | (make_text_percept,                  |
 |                |                    |                              |  make_scene_percept),                |

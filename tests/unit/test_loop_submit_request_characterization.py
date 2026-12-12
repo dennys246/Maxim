@@ -51,6 +51,10 @@ its whole roster whether or not those tools are registered, and not the run's ow
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import logging
 import threading
 import time
@@ -73,6 +77,7 @@ def _proposal(*, ready: bool = True, reasoning: str = "", tool: str | None = Non
     from maxim.agents.llm_types import LLMProposal
 
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id="p-7b",
         action={"tool_name": tool, "params": {}} if tool else {},
         reasoning=reasoning,
@@ -109,7 +114,13 @@ class _Worker:
         if n < len(self.answers) and self.answers[n] is not None:
             answer = self.answers[n]
             if getattr(answer, "original_request", None) is None:  # as the real worker stamps it (D13), same object
-                request = SimpleNamespace(triggering_input=kw.get("triggering_input", ""), context=ctx)
+                request = SimpleNamespace(
+                    triggering_input=kw.get("triggering_input", ""),
+                    triggering_input_source=kw.get("triggering_input_source", ""),
+                    triggering_input_origin=kw.get("triggering_input_origin", InputSource.UNKNOWN),  # #1943
+                    followup=kw.get("followup"),
+                    context=ctx,
+                )
                 object.__setattr__(answer, "original_request", request)
             self._owed.append(answer)
         if self.stop is not None:  # the run stops while the submit is in flight
@@ -264,8 +275,14 @@ def _run(
     wake: Callable[[], bool] | None = None,
     skip_fallback: bool = False,
     action_sink: Any = None,
+    local_cli: bool = False,
+    percept_source: Any = None,
 ) -> SimpleNamespace:
-    """Run the real loop for ``steps`` passes (slice 7a's driver, with the 7b collaborators passed in)."""
+    """Run the real loop for ``steps`` passes (slice 7a's driver, with the 7b collaborators passed in). ``local_cli``:
+    each input is also typed at the embodied runtime's local console, through its real reader
+    (``InputHandlerMixin._handle_cli_text``, which writes ``runtime/state.py::LOCAL_CLI_SLOT``), the only kind of turn
+    speculative prefetch runs for (owner decision 2026-12-11). ``percept_source``: a sim's source, so the loop builds
+    its own ``SimulationAdapter`` over it (``response_policy=None``) in place of the harness's production adapter."""
     import maxim.simulation.sim_logger as sim_logger
     import maxim.utils.structured_logging as sl
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
@@ -344,6 +361,8 @@ def _run(
             if hooks and obs.passes in hooks:
                 hooks[obs.passes](obs)
             text = (inputs or {}).get(obs.passes)
+            if text and local_cli:
+                _console_reader(obs.state)._handle_cli_text(text)  # the embodied console's own reader
             return {**({"cli_input": text} if text else {}), **(observations or {}).get(obs.passes, {})}
 
     class _Adapter(NullSimulationAdapter):
@@ -385,7 +404,11 @@ def _run(
         executor_hook(executor)
     obs.executor = executor
     (tmp_path / "ws").mkdir(exist_ok=True)
-    kwargs: dict[str, Any] = {"sim_adapter": _Adapter()}
+    kwargs: dict[str, Any] = (
+        {"sim_adapter": _Adapter()}
+        if percept_source is None
+        else {"percept_source": percept_source, "response_policy": None}
+    )
     for key, value in (
         ("bio_enrichment_pipeline", pipeline),
         ("thought_gate", gate),
@@ -407,7 +430,10 @@ def _run(
         build_decision_engine(),
         executor,
         llm_worker=obs.worker,
-        autonomy_controller=autonomy or AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=autonomy
+        or AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         max_steps=steps,
         target_hz=1e6,
         idle_sleep_s=0.0,
@@ -415,6 +441,22 @@ def _run(
         **kwargs,
     )
     return obs
+
+
+def _console_reader(state: Any) -> Any:
+    """The embodied runtime's console reader (``InputHandlerMixin``) bound to the loop's state, nothing else wired."""
+    from maxim.embodied_runtime.input_handlers import InputHandlerMixin
+
+    class _Host(InputHandlerMixin):
+        def _handle_phrase_text(self, *a: Any, **k: Any) -> None:
+            return None
+
+    host = _Host()
+    host._agentic_state = state
+    host.log = logging.getLogger("test.console_reader")
+    host._cli_logger = None
+    host.key_responses = {}
+    return host
 
 
 def _logs(caplog: Any, *prefixes: str, level: int = logging.DEBUG) -> list[str]:
@@ -494,6 +536,7 @@ def test_only_the_new_input_rides_the_context(monkeypatch, tmp_path):
 
 def _followup_hook(obs: Any) -> None:
     from maxim.runtime.loop_types import ActionFollowup
+    from maxim.utils.input_source import InputSource
 
     obs.ctrl.pending_action_followup = ActionFollowup(
         mode="active",
@@ -502,6 +545,7 @@ def _followup_hook(obs: Any) -> None:
         result="the result",
         original_query="what was asked",
         followup_type="process",
+        query_origin=InputSource.OPERATOR,
     )
 
 
@@ -539,7 +583,7 @@ def test_the_prefetch_rides_the_submit_of_its_own_pass_only(monkeypatch, tmp_pat
     its ``skip_exploration``; the body then drops its LOCAL copy, so the next submit carries none, but
     ``ctrl.pending_prefetch`` is never cleared (pinned as-is, #1744)."""
     spy = _prefetch_spy(monkeypatch)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, hooks={1: _followup_hook}, steps=3)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, hooks={1: _followup_hook}, steps=3, local_cli=True)
     [(text, result)] = spy.results
     assert text == "open notes.txt" and spy.formatted == [result]
     assert [(s["kw"]["prefetch_context"], s["kw"]["skip_exploration"]) for s in obs.worker.submits] == [
@@ -551,13 +595,13 @@ def test_the_prefetch_rides_the_submit_of_its_own_pass_only(monkeypatch, tmp_pat
 
 def test_a_prefetch_that_says_explore_is_submitted_with_skip_off(monkeypatch, tmp_path):
     _prefetch_spy(monkeypatch, skip=False)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, steps=2)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, steps=2, local_cli=True)
     assert (_kw(obs)["prefetch_context"], _kw(obs)["skip_exploration"]) == ("PREFETCH#1", False)
 
 
 def test_a_new_inputs_prefetch_replaces_the_carried_one(monkeypatch, tmp_path):
     spy = _prefetch_spy(monkeypatch)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "one", 2: "two"}, steps=4)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "one", 2: "two"}, steps=4, local_cli=True)
     assert [s["kw"]["prefetch_context"] for s in obs.worker.submits] == ["PREFETCH#1", "PREFETCH#2"]
     assert spy.formatted == [r for _t, r in spy.results] and obs.ctrl.pending_prefetch is spy.results[1][1]
 
@@ -568,7 +612,15 @@ def test_a_prefetch_consumed_by_a_submit_that_raised_is_not_submitted_again(monk
     executor lens: the carry is returned after the ``except``)."""
     spy = _prefetch_spy(monkeypatch)
     worker = _Worker(raise_on=0)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, hooks={1: _followup_hook}, worker=worker, steps=3)
+    obs = _run(
+        monkeypatch,
+        tmp_path,
+        inputs={0: "open notes.txt"},
+        hooks={1: _followup_hook},
+        worker=worker,
+        steps=3,
+        local_cli=True,
+    )
     assert [s["kw"]["prefetch_context"] for s in obs.worker.submits] == ["PREFETCH#1", ""]
     assert len(spy.formatted) == 1
 
@@ -657,6 +709,31 @@ SAL_3 = 0.3 * (1 / 5) + 0.3 * (3 / 4) + 0.4  # one section, three memories: 0.68
 
 def _cycle1(obs: Any) -> list[tuple[str, Any]]:
     return [(text, kw.get("salience")) for text, kw in obs.delib_updates if kw.get("cycle") == 1]
+
+
+class _ClosedGate(_Gate):
+    """``thought_gate``: always rejects (refractory, low salience, ...)."""
+
+    def should_think(self, **kw: Any) -> Any:
+        return SimpleNamespace(passed=False, score=SimpleNamespace(combined=0.1), threshold_used=0.5, reason="closed")
+
+
+def test_a_gate_rejected_turn_is_not_offered_think_first(monkeypatch, tmp_path):
+    """#1054 (owner 2026-11-29): "think first" is offered per TURN, only when ``_deliberate`` could continue it. A
+    loop with a pipeline whose gate rejected this turn runs no cycle 2, so its prompt must not invite one: a not-ready
+    answer there had nothing to continue it and was dropped."""
+    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, pipeline=_Pipeline(), gate=_ClosedGate(), steps=1)
+    assert _kw(obs)["deliberation_available"] is False
+
+
+def test_a_mailbox_input_with_no_percept_text_is_not_offered_think_first(monkeypatch, tmp_path):
+    """``maxim.run``'s and the CLI's goal arrive through ``pending_cli_input``, which the gate never reads
+    (``percept_text`` reads the observation), so the gate never passes and no cycle 2 can run (#1844 review)."""
+    obs = _run(
+        monkeypatch, tmp_path, state_data={"pending_cli_input": "hi"}, pipeline=_Pipeline(), gate=_Gate(), steps=1
+    )
+    assert obs.worker.submits, "the mailbox input never reached the worker"
+    assert _kw(obs)["deliberation_available"] is False
 
 
 def test_ready_on_cycle_1_installs_the_answer_and_closes_the_deliberation(monkeypatch, tmp_path):
@@ -1084,7 +1161,7 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     _prefetch_spy(monkeypatch)
     second = _proposal(reasoning="now I act", tool=PROBE)
     worker = _Worker(answers=[_proposal(ready=False, reasoning="let me think more"), second])
-    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, worker=worker, pipeline=_Pipeline(), steps=1)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, worker=worker, pipeline=_Pipeline(), steps=1, local_cli=True)
     assert obs.ctrl.pending_proposal is second
     first_kw, second_kw = _kw(obs, 0), _kw(obs, 1)
     shared = (
@@ -1096,13 +1173,22 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     assert {k: v for k, v in second_kw.items() if k not in shared and k != "context"} == {
         "autonomy_level": first_kw["autonomy_level"],
         "triggering_input": "",
+        # cycle 1's input, shown as cycle 2's request (never a fresh input): the current percept's words are private
+        "carried_request": first_kw["triggering_input"],
+        "carried_request_source": first_kw.get("triggering_input_source", ""),
+        "carried_request_origin": first_kw["triggering_input_origin"],  # who said it, carried with it (#1943)
+        "followup": None,  # cycle 1 answered no follow-up
         "pending_modification": None,
         "prefetch_context": "",
         "skip_exploration": False,
         "deliberation_available": True,
         "deferred_inputs": [],
         "inbound_feed": None,
+        "origin": InputSource.OPERATOR,  # cycle 1's answer's origin, carried: a continuation is the same turn (#1729)
     }
+    assert first_kw["origin"] is InputSource.OPERATOR  # the typed input's, stored with it (#1729)
+    assert first_kw["triggering_input_origin"] is InputSource.OPERATOR  # the shown request's own origin (#1943)
+    assert first_kw["triggering_input"], "cycle 1 answered no input: the carried request would pin nothing"
     assert second_kw["context"] is first_kw["context"]
     assert ("DELIBERATION", "multi-cycle deliberation yielded proposal: tool=probe_submit") in obs.adapter_logs
 
@@ -1236,8 +1322,10 @@ def test_a_hard_forbidden_tool_is_not_advertised(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     autonomy = AutonomyController(
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
         initial_level=AutonomyLevel.AUTONOMOUS,
         safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE2})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, extra_tools=(PROBE2,), autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [PROBE] and PROBE2 not in _kw(obs)["tool_descriptions"]
@@ -1248,7 +1336,10 @@ def test_no_advertised_tool_turns_tool_prompting_off(monkeypatch, tmp_path):
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
     autonomy = AutonomyController(
-        initial_level=AutonomyLevel.AUTONOMOUS, safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE}))
+        tool_resolver=UNBOUND_TOOL_RESOLVER,
+        initial_level=AutonomyLevel.AUTONOMOUS,
+        safety_constraints=SafetyConstraints(forbidden_tools=frozenset({PROBE})),
+        voice_max_actions_per_minute=6,
     )
     obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, autonomy=autonomy, steps=2)
     assert _kw(obs)["available_tools"] == [] and _kw(obs)["use_tool_prompting"] is False

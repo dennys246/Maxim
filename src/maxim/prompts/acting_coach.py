@@ -9,8 +9,11 @@ annotating exploration directives with learned experience from:
 2. **Pain anticipation** — body_state carries anticipated pain context.
 3. **Cerebellum predictions** — motor programs predict affordance outcomes.
 
-Composition order: base coach directive → NAc caution annotations →
-pain anticipation context → cerebellum predictions.  Each layer ADDS
+Composition order: the coach section holds the base directive, then pain
+anticipation and drive notes (from body_state). The NAc annotations and the
+cerebellum predictions are experience-derived and PRIVATE (owner decision
+2026-12-01), so they are their own sections, rendered after the coach under
+the same embodiment gate (``compose_experience_sections``). Each layer ADDS
 information; none removes the base directive.  The agent always *can*
 explore — the bio-systems inform *how cautiously*.
 """
@@ -20,6 +23,14 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
+
+from maxim.utils.prompt_text import frame_external
+
+# The coach's experience-derived sub-sections (owner decision 2026-12-01): what the agent learned from its own past
+# actions is the recalls' class, PRIVATE (cloud_redaction: memory_contents). They are rendered apart from the coach's
+# own section, header apart from the body (compose_experience_sections), so a redaction rule matches them.
+LEARNED_EXPERIENCE_HEADER = "=== Learned Experience (from your past actions) ==="
+PREDICTED_OUTCOMES_HEADER = "=== Predicted Outcomes (from forward models) ==="
 
 
 @dataclass(frozen=True)
@@ -78,23 +89,15 @@ def compose_acting_coach_section(
     config: ActingCoachConfig,
     *,
     available_tools: Collection[str] | None = None,
-    causal_context: list[dict[str, Any]] | None = None,
     body_state: str = "",
-    motor_programs: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Compose the Acting Coach prompt section.
+    """Compose the Acting Coach prompt section (its experience-derived layers are ``compose_experience_sections``).
 
     Args:
         config: Acting coach configuration.
         available_tools: Currently available tool names. When entity-specific
             tools are present, embodiment guidance activates.
-        causal_context: NAc causal predictions from StructuredContext.
-            Each entry: {"event": str, "outcome": str, "valence": str,
-            "confidence": float, "context_match": float}.
         body_state: Body state interoception string (carries pain anticipation).
-        motor_programs: Cerebellum motor programs from StructuredContext.
-            Each entry: {"name": str, "goal": str, "confidence": float,
-            "success_rate": float, "steps": list[str], "risks": list[str]}.
 
     Returns:
         Formatted prompt section string. Empty string if nothing to add.
@@ -110,8 +113,7 @@ def compose_acting_coach_section(
     lines.append("")
 
     # --- Embodiment guidance (when entity tools are present) ---
-    has_entity_tools = _has_entity_tools(available_tools)
-    if config.embodiment_guidance and has_entity_tools:
+    if _embodiment_active(config, available_tools):
         lines.append("=== Physical Exploration ===")
         has_discovery = available_tools is not None and "sense_tools" in available_tools
         if config.exploration_intensity >= 0.5:
@@ -148,12 +150,8 @@ def compose_acting_coach_section(
                 )
         lines.append("")
 
-        # --- Layer 1: NAc valence modulation ---
-        nac_annotations = _compose_nac_annotations(causal_context, available_tools)
-        if nac_annotations:
-            lines.append("=== Learned Experience (from your past actions) ===")
-            lines.extend(nac_annotations)
-            lines.append("")
+        # Layers 1 (NAc valence) and 3 (cerebellum forward models) are experience-derived and PRIVATE: they are
+        # their own sections (compose_experience_sections), not part of this one.
 
         # --- Layer 2: Pain anticipation (from body_state) ---
         if config.body_state_layers:
@@ -161,13 +159,6 @@ def compose_acting_coach_section(
             if pain_note:
                 lines.append(pain_note)
                 lines.append("")
-
-        # --- Layer 3: Cerebellum forward model predictions ---
-        cerebellum_notes = _compose_cerebellum_predictions(motor_programs)
-        if cerebellum_notes:
-            lines.append("=== Predicted Outcomes (from forward models) ===")
-            lines.extend(cerebellum_notes)
-            lines.append("")
 
         # --- Layer 4: Drive modulation (interoceptive needs) ---
         if config.body_state_layers:
@@ -177,6 +168,33 @@ def compose_acting_coach_section(
                 lines.append("")
 
     return "\n".join(lines)
+
+
+def compose_experience_sections(
+    config: ActingCoachConfig,
+    *,
+    available_tools: Collection[str] | None = None,
+    causal_context: list[dict[str, Any]] | None = None,
+    motor_programs: list[dict[str, Any]] | None = None,
+) -> list[tuple[str, str, str]]:
+    """The coach's experience-derived sections as ``(name, header, body)``: Layer 1 (NAc learned valence) and Layer 3
+    (cerebellum forward-model predictions), under the same gate as the coach's embodiment guidance. Each body is the
+    stored text framed external; the caller adds each with its header apart (a PRIVATE section)."""
+    if not _embodiment_active(config, available_tools):
+        return []
+    out = []
+    nac = _compose_nac_annotations(causal_context, available_tools)
+    if nac:
+        out.append(("acting_coach_learned_experience", LEARNED_EXPERIENCE_HEADER, "\n".join(nac)))
+    cerebellum = _compose_cerebellum_predictions(motor_programs)
+    if cerebellum:
+        out.append(("acting_coach_predicted_outcomes", PREDICTED_OUTCOMES_HEADER, "\n".join(cerebellum)))
+    return out
+
+
+def _embodiment_active(config: ActingCoachConfig, available_tools: Collection[str] | None) -> bool:
+    """The one gate for the coach's embodiment guidance and its experience sections."""
+    return config.embodiment_guidance and _has_entity_tools(available_tools)
 
 
 def _has_entity_tools(available_tools: Collection[str] | None) -> bool:
@@ -240,11 +258,11 @@ def _compose_nac_annotations(
 
     for pred in causal_context:
         event = pred.get("event", "")
-        if event.lower() not in tool_set:
+        if event.lower() not in tool_set:  # so ``event`` is an available tool's name, not free text (not framed)
             continue
         valence = pred.get("valence", "neutral")
         confidence = pred.get("confidence", 0.0)
-        outcome = pred.get("outcome", "unknown outcome")
+        outcome = frame_external("recalled_cause", str(pred.get("outcome", "unknown outcome")))
 
         if confidence < 0.3:
             continue
@@ -252,13 +270,13 @@ def _compose_nac_annotations(
         if valence == "negative":
             conf_word = "high" if confidence >= 0.7 else "moderate"
             annotations.append(
-                f'- {event}: has caused problems before — "{outcome}" '
+                f"- {event}: has caused problems before — {outcome} "
                 f"({conf_word} confidence). Try lower intensity or "
                 f"test on weaker targets first."
             )
         elif valence == "positive":
             conf_word = "reliably" if confidence >= 0.7 else "sometimes"
-            annotations.append(f'- {event}: {conf_word} succeeded — "{outcome}". Consider trying this approach first.')
+            annotations.append(f"- {event}: {conf_word} succeeded — {outcome}. Consider trying this approach first.")
 
     return annotations
 
@@ -379,7 +397,7 @@ def _compose_cerebellum_predictions(
 
     notes: list[str] = []
     for prog in motor_programs[:5]:
-        name = prog.get("name", "?")
+        name = frame_external("motor_program", str(prog.get("name", "?")))
         confidence = prog.get("confidence", 0.0)
         success_rate = prog.get("success_rate", 0.0)
         risks = prog.get("risks", [])
@@ -388,10 +406,11 @@ def _compose_cerebellum_predictions(
             continue
 
         if success_rate < 0.4 and risks:
-            risk_text = ", ".join(risks[:2])
+            risk_text = frame_external("motor_program", ", ".join(str(r) for r in risks[:2]))
             notes.append(f"- {name}: predicted low success ({success_rate:.0%}). Risks: {risk_text}.")
         elif success_rate >= 0.7:
-            goal = prog.get("goal", "")
-            notes.append(f"- {name}: predicted success ({success_rate:.0%})" + (f" — {goal}" if goal else "") + ".")
+            goal = str(prog.get("goal", "") or "")
+            framed_goal = f" — {frame_external('motor_program', goal)}" if goal else ""
+            notes.append(f"- {name}: predicted success ({success_rate:.0%}){framed_goal}.")
 
     return notes

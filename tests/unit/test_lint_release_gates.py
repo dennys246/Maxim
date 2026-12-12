@@ -1312,11 +1312,13 @@ def test_the_real_gate_file_names_what_the_owner_decided():
     assert len(g.items) == 33
     # Owner decision 2026-10-16 (#1323): the three 200-line function entries are retired, and an item bounds them, their
     # split-outs and every def in their files at 1,000 lines.
-    assert {(r["kind"], r["key"].rsplit("/", 1)[1]) for r in g.raw["retired"]} >= {
+    assert {(r["kind"], r["key"].rsplit("/", 1)[1]) for r in g.raw["retired"] if r["kind"] == "function"} >= {
         ("function", "orchestrator.py::start_simulation_mode"),
         ("function", "agent_loop.py::run_agentic_loop"),
         ("function", "tool_dispatch.py::execute_and_learn"),
     }
     assert "at most 1,000 lines" in ids["1323.functions-1000"]["scope"]
+    # Owner decision D5 (2026-12-10): ExecAgent.deliberate has no caller, is Dormant, and its #1288 list is retired.
+    assert ("item", "1288.exec_agent-speak_tools") in {(r["kind"], r["key"]) for r in g.raw["retired"]}
     snapshot = {tuple(p) for p in g.raw["debt_snapshot"]}
     assert ("src/maxim/simulation/orchestrator.py", "start_simulation_mode") in snapshot

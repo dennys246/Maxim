@@ -141,7 +141,8 @@ def test_abandon_drops_the_owed_steps_and_names_each_at_error(caplog: Any) -> No
     ledger.defer_until_ended("cerebellum", lambda: ran.append("cerebellum"))
 
     with caplog.at_level(logging.ERROR, logger="maxim.integration.session_ownership"):
-        ledger.abandon(ticket)
+        assert ledger.begin_end(ticket)  # the ledger half of ``MemoryHub._abandon_ending``
+        ledger.finish_end(ticket, run_after_steps=False)
 
     assert ran == []
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]

@@ -23,6 +23,8 @@ evidence the move kept the seam.
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import logging
 import threading
 import time
@@ -87,6 +89,7 @@ class _Percepts:
 
 def _proposal(tool: str | None = "probe_tool") -> LLMProposal:
     return LLMProposal(
+        origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
         request_id="substrate-probe",
         action={"tool_name": tool, "params": {}} if tool is not None else None,
         reasoning="probe reasoning",

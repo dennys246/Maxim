@@ -95,6 +95,7 @@ EXTRAS: dict[str, tuple[str, ...]] = {
         "tests/unit/test_piper_tts_synthesis.py",
         "tests/unit/test_tts_voice_provisioning.py",
         "scripts/lane_rosters/extras-tts.json",
+        "scripts/ci_apt_install.sh",  # installs the cell's PortAudio + sound server
     ),
 }
 

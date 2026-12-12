@@ -300,6 +300,8 @@ def run_curriculum(
         ``session_id`` / ``session_dir`` / ``turns`` / ``finish_reason``
         attributes (i.e. a :class:`SimulationResult`).
     """
+    from maxim.simulation.sim_teardown import unattended_run
+
     spec = _parse_spec(Path(spec_path))
 
     if sim_runner is None:
@@ -333,7 +335,9 @@ def run_curriculum(
         )
 
         try:
-            sim_result = sim_runner(**kwargs)
+            # A curriculum runs unattended, CLI-launched or not: a ceiling hit aborts it here (#1866 PR 1a)
+            with unattended_run():
+                sim_result = sim_runner(**kwargs)
         except Exception as e:
             stage_record.duration_s = round(time.time() - stage_start, 2)
             stage_record.error = f"{type(e).__name__}: {e}"

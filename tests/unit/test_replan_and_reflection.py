@@ -253,6 +253,7 @@ def _make_link(
 def _make_bridge(hippocampus=None, llm=None):
     from maxim.decisions.nac import NAc
     from maxim.proprioception.pain import PainDetector
+    from maxim.utils.call_identity import CallRole
 
     nac = NAc()
     detector = PainDetector()
@@ -261,6 +262,7 @@ def _make_bridge(hippocampus=None, llm=None):
         pain_detector=detector,
         hippocampus=hippocampus,
         llm=llm,
+        role=CallRole.AGENT if llm is not None else None,  # #1227: required when llm= is given
     )
 
 

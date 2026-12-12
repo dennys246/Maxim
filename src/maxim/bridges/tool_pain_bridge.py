@@ -17,6 +17,7 @@ from maxim.decisions.causal_link import Valence
 from maxim.decisions.nac import NAc
 from maxim.proprioception.pain import PainDetector, PainKind, PainSignal, PainType, failure_pain_kind
 from maxim.memory.encoding import EncodingContractError
+from maxim.utils.call_identity import CallRole, role_scope
 from maxim.utils.logging import log_swallowed_exception
 
 if TYPE_CHECKING:
@@ -72,7 +73,13 @@ class ToolPainBridge:
         tool_index: Any = None,
         distributor: TemporalCreditDistributor | None = None,
         agent_id: str = "",
+        role: CallRole | None = None,
     ) -> None:
+        # ``role``: whose cognition the reflection call is (#1227), required when ``llm`` is given, so a bridge that
+        # thinks never does so unattributed by omission.
+        if llm is not None and not isinstance(role, CallRole):
+            raise TypeError(f"ToolPainBridge: role= must be a CallRole when llm= is given, got {role!r} (#1227)")
+        self.role = role if role is not None else CallRole.UNATTRIBUTED
         self._nac = nac
         self._scn = scn
         self._hippocampus = hippocampus
@@ -803,7 +810,9 @@ class ToolPainBridge:
             f"Reply in 1-2 sentences."
         )
         try:
-            return self._llm.generate(prompt, max_tokens=100)
+            with role_scope(self.role):
+                reflection: str | None = self._llm.generate(prompt, max_tokens=100)
+            return reflection
         except Exception as e:
             logger.debug("LLM reflection generation failed: %s", e)
             return None

@@ -13,6 +13,8 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from maxim.utils.call_identity import CallRole, role_scope
+
 if TYPE_CHECKING:
     from maxim.bridges.pain_bridge import PainCircuitBridge
     from maxim.models.language.router import LLMRouter
@@ -124,16 +126,22 @@ class FearAgent:
         *,
         enabled: bool = True,
         strict_mode: bool = False,
+        role: CallRole | None = None,
     ) -> None:
         """Initialize FearAgent.
 
         Args:
             llm: Optional LLM router for code analysis. If not provided,
                  FearAgent will use pattern matching only (less accurate).
+            role: Whose cognition this gate's LLM calls are (#1227). Required when ``llm`` is given: a gate that
+                thinks must say for whom, so a forgotten role is a ``TypeError``, never a silent ``unattributed``.
             enabled: Whether FearAgent is enabled. Cannot be changed after init.
             strict_mode: If True, block on any finding. Cannot be changed after init.
         """
+        if llm is not None and not isinstance(role, CallRole):
+            raise TypeError(f"FearAgent: role= must be a CallRole when llm= is given, got {role!r} (#1227)")
         self._llm = llm
+        self.role = role if role is not None else CallRole.UNATTRIBUTED
         # Use name-mangled attributes to make them harder to bypass
         self.__enabled = bool(enabled)
         self.__strict_mode = bool(strict_mode)
@@ -314,11 +322,13 @@ class FearAgent:
 
         try:
             # Use deterministic settings for consistent reviews
-            result = self._llm.generate_json(
-                prompt,
-                temperature=0.0,
-                max_tokens=2048,
-            )
+            llm = self._llm
+            with role_scope(self.role):
+                result = llm.generate_json(
+                    prompt,
+                    temperature=0.0,
+                    max_tokens=2048,
+                )
 
             if not result:
                 return []

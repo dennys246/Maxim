@@ -262,7 +262,7 @@ def test_only_the_large_lanes_preflight_declines_count_as_the_routers_model(monk
     declined: set[str] = set()
     large: set[str] = set()
     LB._ensure_lane_profiles_available(lanes, None, None, declined_out=declined, large_declined_out=large)
-    assert declined == {"big-1658", "small-1658"}
+    assert declined == {"big-1658"}  # the small lane serves no call, so it is never checked or declined (#1781)
     assert large == {"big-1658"}
 
 
@@ -544,12 +544,16 @@ def test_a_coroutine_on_the_main_threads_event_loop_is_never_asked() -> None:
 _MAY_ASK = {
     ("src/maxim/runtime/lane_backends.py", "build_run_router"),
     ("src/maxim/cli.py", "_start_server_llm"),
+    # `maxim --generate-simulation` (B0b G7): an operator's CLI command on the main thread, built through the lane
+    # config instead of the private LLMAgent it replaced (which asked too)
+    ("src/maxim/cli.py", "_handle_generate_simulation"),
     ("src/maxim/api.py", "_build_run_router"),
     ("src/maxim/create.py", "router"),
     ("src/maxim/simulation/orchestrator.py", "_build_shared_router"),
     ("src/maxim/simulation/orchestrator.py", "_build_aut_router"),
     ("src/maxim/simulation/research_orchestrator.py", "_build_research_llm"),
-    ("src/maxim/embodied_runtime/agentic_runtime.py", "AgenticRuntimeMixin._start_agentic_runtime"),
+    # the robot's worker build, moved out of _start_agentic_runtime (#1227 rule T)
+    ("src/maxim/embodied_runtime/agentic_runtime.py", "AgenticRuntimeMixin._build_agentic_llm_worker"),
     ("scripts/smoke_test_remote_lane.py", "<module>"),  # an operator's script, run from a terminal
 }
 

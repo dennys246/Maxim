@@ -55,7 +55,7 @@ def test_build_report_reduces_both_endpoints(tmp_path) -> None:
     report = build_report(
         goal="g",
         mode="m",
-        bridge=SimulationBridge(),
+        bridge=SimulationBridge(approval_exempt=True),
         duration_s=1.0,
         finish_reason="completed",
         language_endpoint=SECRET_URL,
@@ -80,7 +80,7 @@ def test_serving_provenance_reduces_entry_endpoints_and_head_keys(monkeypatch) -
     serial = CA.register_router()
     token = SP.capture_serving_start()
     for kind, endpoint in (("other", SECRET_URL), ("peer", "http://u:p@127.0.0.1:8100/v1"), ("llama", "/m/x.gguf")):
-        CA.record_start(serial)
+        CA.record_start(serial, None)
         served = CA.ServedCall(
             provider_key=kind,
             model="m",
@@ -92,7 +92,7 @@ def test_serving_provenance_reduces_entry_endpoints_and_head_keys(monkeypatch) -
             seed_honoured=False,
             temp=0.3,
         )
-        CA.record_outcome(serial, "success", served)
+        CA.record_outcome(serial, "success", served, None)
     router = SimpleNamespace(
         call_serial=serial,
         wait_idle=lambda _t: True,
@@ -100,9 +100,18 @@ def test_serving_provenance_reduces_entry_endpoints_and_head_keys(monkeypatch) -
             {"endpoint": SECRET_URL, "cached_served_id": "", "fresh_served_id": "", "leader_disk_head": "abc"}
         ],
     )
-    monkeypatch.setattr(SP, "BackgroundDigest", lambda _p: SimpleNamespace(result=lambda _t: None))
+    # B0b (i): the llama join reads the load digests, none of which is recorded here (stamps local_file_unhashed).
     prov = SP.serving_provenance(
-        token, llm_worker=SimpleNamespace(router=router), aut_worker=None, resume=None, adopted=False, goal="g"
+        token,
+        llm_worker=SimpleNamespace(router=router),
+        aut_worker=None,
+        llm_router=router,
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="g",
     )
     endpoints = {e["backend_kind"]: e["endpoint"] for e in prov["llm_calls"][str(serial)]["entries"]}
     assert endpoints == {
@@ -243,7 +252,18 @@ def test_the_sampling_problems_keep_no_endpoint_credentials(monkeypatch) -> None
     token = SP.capture_serving_start()
     problem = f"router 1: entry ('p', 'm', 'peer', '{SECRET_URL}') vanished"
     monkeypatch.setattr(CA, "delta", lambda _a, _b: ({}, [problem]))
-    prov = SP.serving_provenance(token, llm_worker=None, aut_worker=None, resume=None, adopted=False, goal="g")
+    prov = SP.serving_provenance(
+        token,
+        llm_worker=None,
+        aut_worker=None,
+        llm_router=None,
+        aut_router=None,
+        finish_reason="completed",
+        aut_agent_id=None,
+        resume=None,
+        adopted=False,
+        goal="g",
+    )
     assert prov["sampling_complete"] is False
     assert prov["sampling_problems"] == [
         "router 1: entry ('p', 'm', 'peer', 'https://leader.example.com:8443') vanished"

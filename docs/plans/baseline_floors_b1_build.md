@@ -84,6 +84,8 @@
 - Rig check through `maxim.utils.http`: the leader proxy's `/v1/debug/status` (`infer_lane.in_flight == 0`) and
   `/v1/debug/last-requests` (no request in 2 min); a missing server passes and is recorded; server TPS by RCON
   `tick query`, refused below 19.5. No auth header or URL in the data.
+  (#1609, 2026-12-05: `infer_lane` was always null, its `total_requests` read raised inside the proxy; #1609 made it
+  non-null, so this check now admits an idle proxy. No effect on B1 data: B1 makes no LLM calls.)
 - Tests: the policies (update order, interval cost, executed-action credit, terminals, truncation, tie-break not by
   name, armed/disarmed, lock), the Williams order, the verdict on synthetic rows (incl. INCOMPLETE and the FEAR
   sanity gate), `train_executed` terminals, one offline test that every `minecraft_player` affordance with

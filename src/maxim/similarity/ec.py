@@ -377,7 +377,7 @@ def _emit_ec_activation(
         # can rebucket at finer or coarser resolution if needed.
         tick = int(elapsed_s)
         activation_strength = 1.0 if is_new else float(similarity)
-        agent_id = _sl._current_agent_id.get(None)
+        agent_id = _sl.current_agent_id()  # the bound RequestContext, the one carrier (#1227, I4)
         modality_tag = _EC_TRACE_MODALITY_TAG_MAP.get(modality, "sensor")
         _sl.sim_log(
             "EC_TRACE",

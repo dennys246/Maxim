@@ -149,7 +149,7 @@ def test_the_tunnel_auto_spawn_names_the_system_path_it_found_nothing_in(tmp_pat
 
     monkeypatch.delenv("MAXIM_AUTO_SPAWN_TUNNEL", raising=False)
     monkeypatch.setenv(_ENV, str(tmp_path / "etc"))
-    monkeypatch.setattr(daemon_spawner, "cloudflared_already_running", lambda: False)
+    monkeypatch.setattr(daemon_spawner, "our_tunnel_running", lambda **kw: False)
     monkeypatch.setattr(daemon_spawner, "resolve_config_path", lambda: None)
     logger = MagicMock()
     daemon_spawner.auto_spawn_tunnel_daemon(logger)

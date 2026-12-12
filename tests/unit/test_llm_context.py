@@ -115,6 +115,10 @@ class TestIsCloudProviderType:
     def test_known_providers_return_true(self, provider: str):
         assert _is_cloud_provider_type(provider) is True
 
+    def test_gpt_is_cloud_like_the_router_says(self):
+        """#1913: a ``type: gpt`` provider is an OpenAI SDK provider, so it gets its own semaphore too."""
+        assert _is_cloud_provider_type("gpt") is True
+
     def test_case_insensitivity(self):
         assert _is_cloud_provider_type("Anthropic") is True
         assert _is_cloud_provider_type("OPENAI") is True

@@ -51,7 +51,7 @@ earlier phases or from parameters (imports excluded; A-DNB1).
 | P1 | build the AUT | 1205–1718 | 514 | 17 |
 | P2a | build the narrator: memory, registry, research tools, LLM worker | 1719–1812 | 94 | 19 |
 | P2b | late AUT wiring: PainDetector, DefaultNetwork, the narrator's executor and instance, the pain layers, the fear gate, the imagination trigger, the scene manifest | 1813–2158 | 346 | ~18 |
-| P3 | banner, telemetry, `_aut_worker`, the AUT thread | 2159–2307 | 149 | |
+| P3 | banner, telemetry, `_aut_worker`, the AUT thread. **Since #1881:** `_aut_worker` is a 29-line closure that calls the module-level `_run_sim_aut` (161 lines, its body as it was); P3 is 71 lines at `3bcea18e` (see below) | 2159–2307 | 149 | |
 | P4 | §9 campaign dispatch | 2308–2440 | 133 | |
 | P5 | goal or resume injection | 2441–2464 | 24 | |
 | P6 | §10 stdin | 2465–2671 | 207 | |
@@ -73,6 +73,21 @@ kwargs in and its unpack out:
 - P2b: about 27.
 
 That is about 130 lines, which puts the function at about 895 lines. Every extracted piece must also be ≤1,000 lines (`split_from`).
+
+**Re-measured at `3bcea18e` (2026-12-07, after #1881, #1865, #1883 and #1926).** The table above stays at
+`70f0fa88`, and its line numbers are from then.
+- **The pin.** `start_simulation_mode` is **1,568** lines (`function_length_baseline.json`), down from 1,816, so
+  **568 lines** must go for `1323.functions-1000`, not 816.
+- **#1885 (#1839 PR B, the §10 slice).** On its merge with main it measured 1,459 lines: the P6 stdin move, minus
+  the ledger's arm lines. Its pin is re-measured on the merge that lands it.
+- **P3 is 71 lines:** the banner, the substrate telemetry, the `aut_error` list, the `_aut_worker` closure and
+  `aut_thread.start()`.
+  - #1881 moved the AUT thread's body into the module-level `_run_sim_aut` under strict rule (d). Every keyword
+    keeps its local name.
+  - **The closure is 29 of P3's 71 lines.** It passes 26 keywords, all read from earlier phases. When the
+    `build_aut` and `wire_aut_late` slices land, it unpacks from `SimAut` and `SimAutLate` instead.
+- **The four builders' "about 895 lines" estimate is from `70f0fa88`.** Their phases have moved since. Each builder
+  re-measures its own span and call site on the merge it lands on, and does not cite this estimate.
 
 ## 2. The front-gate question: why not grow `SimTail`, or reuse `LoopRun`?
 
@@ -177,7 +192,7 @@ Notes on the table:
 - **No field name appears in two bundles** (A-S3). The fear-gate bypass three lenses found is closed by naming
   (E-S1, A-S3, W-S2). The executor before the pain layers and the fear gate is `SimAut.aut_executor_unwrapped`,
   and only `wire_aut_late` may read it. The gated one is `SimAutLate.aut_executor`, which §9 (line 2379),
-  `_aut_worker` (2240) and the `SimTail` helper (2796) read. `aut_router` re-binds through `_warm_aut_router`,
+  `_aut_worker` (2240; since #1881 its closure passes it to `_run_sim_aut`) and the `SimTail` helper (2796) read. `aut_router` re-binds through `_warm_aut_router`,
   which returns its argument, so the object is the same (E-verified). It still gets distinct names:
   `SimRun.aut_router_cold` is readable only by `build_aut`, and `SimAut.aut_router` by everything after.
 - **Re-bound parameters** are returned by the builder that re-binds them and unpacked in the caller under the same
@@ -651,6 +666,21 @@ abort:
 
 This is the interrupt policy's intent, and the same as the normal stopped path. The Q4 note's abandon work covers
 the second case.
+
+**A second residual, accepted in PR B's review (#1885, 2026-12-06): a second Ctrl+C during an abort leaves threads
+alive.**
+- After the second interrupt, PR B's ledger cuts every remaining wait step (`sim_abort._WAIT_STEPS`, which lands with
+  #1885):
+  - `STOP_LLM_WORKER`;
+  - `STOP_PLAN_THREADS`;
+  - the instance shutdowns;
+  - `TEAR_DOWN_SUB_SIMULATION`;
+  - the remaining joins.
+- So the LLM-worker threads and the plan-writer threads (`PlanLogger`, `PlanDashboard`) can outlive the abort.
+- **This is by the interrupt policy (§8.2).** A second Ctrl+C means "stop waiting", so the waits are cut. The
+  releases that do not wait still run, and the ledger's summary names each cut step.
+- **The cost is bounded by the process.** Those threads live until the process ends, unless something else stops
+  them. A CLI run's process ends. A library or console caller whose process lives on keeps them.
 
 **No re-indent.** The later slices move arm lines as move text, unchanged, together with the resource they arm.
 

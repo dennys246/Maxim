@@ -49,6 +49,7 @@ from maxim.agents.llm_worker import (
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.router import LLMRouter
 from maxim.models.language.types import ProviderState
+from maxim.utils.call_identity import CallRole
 
 
 def _make_router() -> LLMRouter:
@@ -74,7 +75,7 @@ def _make_router() -> LLMRouter:
 
 def _make_worker(router: LLMRouter, timeout_s: float) -> LLMWorker:
     """LLMWorker wired to the real router, with a tight agent-level timeout."""
-    worker = LLMWorker(llm=router, llm_timeout_s=timeout_s)
+    worker = LLMWorker(llm=router, llm_timeout_s=timeout_s, role=CallRole.AUT)
     worker.start()
     return worker
 
@@ -373,7 +374,7 @@ def test_llm_worker_uses_env_override(monkeypatch):
     """
     monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "600")
     router = _make_router()
-    worker = LLMWorker(llm=router)  # no explicit llm_timeout_s
+    worker = LLMWorker(llm=router, role=CallRole.AUT)  # no explicit llm_timeout_s
     try:
         assert worker._llm_timeout == 600.0
     finally:
@@ -390,7 +391,7 @@ def test_llm_worker_explicit_arg_wins_over_env(monkeypatch):
     """
     monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "600")
     router = _make_router()
-    worker = LLMWorker(llm=router, llm_timeout_s=45.0)
+    worker = LLMWorker(llm=router, llm_timeout_s=45.0, role=CallRole.AUT)
     try:
         # Explicit arg bypasses the env clamp by design — internal API.
         assert worker._llm_timeout == 45.0
@@ -402,7 +403,7 @@ def test_llm_worker_defaults_to_300s_when_neither_set(monkeypatch):
     """With no env var and no explicit arg, default is 300s."""
     monkeypatch.delenv("MAXIM_LLM_CALL_TIMEOUT_S", raising=False)
     router = _make_router()
-    worker = LLMWorker(llm=router)
+    worker = LLMWorker(llm=router, role=CallRole.AUT)
     try:
         assert worker._llm_timeout == DEFAULT_LLM_CALL_TIMEOUT_S
         assert worker._llm_timeout == 300.0
@@ -410,62 +411,68 @@ def test_llm_worker_defaults_to_300s_when_neither_set(monkeypatch):
         worker.stop()
 
 
-# ─── Plan 4 A.2: set_context boundary binding regression tests ────────────
+# ─── Plan 4 A.2, re-pointed by #1227: the BOUND identity propagates ───────
 
 
 def test_set_context_binding_propagates_into_worker_thread():
-    """**Load-bearing regression guard for Plan 4 A.2.**
+    """**Load-bearing regression guard for Plan 4 A.2, re-pointed by #1227.**
 
-    When ``_call_llm_with_timeout`` binds the normalized RequestContext
-    via ``set_context`` BEFORE ``contextvars.copy_context()`` captures
-    the snapshot, the worker thread's ``current_context()`` call must
-    return a RequestContext with the agent_id from the caller's dict.
+    The caller's boundary-bound RequestContext (``context_scope``) must
+    reach the dispatch thread: ``_call_llm_with_timeout`` runs the call in
+    a ``contextvars.copy_context()`` copy, so the worker thread's
+    ``current_context()`` is the BOUND identity. Before #1227 the worker
+    re-bound the contextvar from the request dict, so the dict's agent
+    label (``llm_worker`` on every AUT planning call) replaced the bound
+    agent_id; that dict-wins re-bind was the defect (owner decision I1).
+    Now the dict only layers its routing fields and names the
+    ``component``, and the worker's own role is claimed by the dispatch.
 
-    Pre-fix (Phase D): the contextvar was never set, so ``peer_backend_call``
-    events logged agent_id=null. Post-fix: the binding lands, copy_context
-    snapshots it, the worker thread's ctx.run inherits it, and
-    _normalize_request_context (or any downstream current_context() read)
-    returns the live RequestContext.
+    Pre-Plan-4 (Phase D): nothing propagated, so ``peer_backend_call``
+    logged agent_id=null. This test fails on both of those shapes.
     """
     import threading
+
+    from maxim.agents.llm_worker import _normalize_request_context
+    from maxim.utils.http import context_scope, new_request_context
 
     router = _make_router()
     worker = _make_worker(router, timeout_s=5.0)
 
-    observed: dict[str, Any] = {"contextvar_ctx": None, "called": threading.Event()}
+    observed: dict[str, Any] = {"contextvar_ctx": None, "normalized": None, "called": threading.Event()}
 
     def fake_invoke_backend(**kwargs):
-        # Read the contextvar INSIDE the worker thread — this is the
-        # critical boundary check. If copy_context() ran before
-        # set_context(), this will return None or a stale context.
+        # Read INSIDE the dispatch thread: the critical boundary check.
         from maxim.utils.http import current_context
 
         observed["contextvar_ctx"] = current_context()
+        observed["normalized"] = _normalize_request_context(kwargs.get("request_context"))
         observed["called"].set()
         return "fake response", {"prompt_tokens": 1, "completion_tokens": 1}
 
     try:
         with patch.object(router, "_invoke_backend", side_effect=fake_invoke_backend):
-            result = worker._call_llm_with_timeout(
-                prompt="hi",
-                temperature=0.0,
-                max_tokens=1,
-                request_context={
-                    "request_id": "r-plan4-a2",
-                    "agent_id": "npc-mother",
-                    "session_id": "sim-42",
-                    "lane": "large",
-                },
-            )
+            with context_scope(new_request_context(agent_id="npc-mother", session_id="sim-42")):
+                result = worker._call_llm_with_timeout(
+                    prompt="hi",
+                    temperature=0.0,
+                    max_tokens=1,
+                    request_context={
+                        "request_id": "r-plan4-a2",
+                        "agent": "llm_worker",
+                        "lane": "large",
+                    },
+                )
             assert observed["called"].wait(timeout=3.0), "mock _invoke_backend was not called"
             ctx = observed["contextvar_ctx"]
-            assert ctx is not None, (
-                "current_context() returned None inside worker thread — set_context was not bound before copy_context()"
-            )
+            assert ctx is not None, "current_context() returned None inside the dispatch thread: the copy lost it"
             assert ctx.agent_id == "npc-mother"
             assert ctx.session_id == "sim-42"
-            assert ctx.request_id == "r-plan4-a2"
-            assert ctx.lane == "large"
+            norm = observed["normalized"]
+            assert norm.agent_id == "npc-mother"  # the bound id, never the dict's label
+            assert norm.component == "llm_worker"
+            assert norm.role == "aut"  # the worker's own role, claimed by the router's dispatch
+            assert norm.request_id == "r-plan4-a2"
+            assert norm.lane == "large"
             # Note: we do not assert on `result` because the fake
             # _invoke_backend returns plain text that the router's JSON
             # extraction can't parse — this test's concern is the
@@ -476,15 +483,18 @@ def test_set_context_binding_propagates_into_worker_thread():
 
 
 def test_set_context_binding_is_reset_between_sequential_calls():
-    """Regression guard: sequential calls must not leak contextvar state.
+    """Regression guard: sequential calls must not leak identity state (#1227 re-point).
 
-    The finally block in ``_call_llm_with_timeout`` calls reset_context
-    to restore the prior binding. Without this, a long-running sim would
-    see every subsequent call inherit the first call's agent_id, which
-    would be worse than the pre-fix null (it would be stale data
-    attributed to the wrong agent).
+    Each call carries the scope bound around IT, and a dict's ``agent_id`` key never becomes the identity: a call
+    with no bound scope is ``unattributed`` even right after a bound one. Leaking the first call's agent_id into
+    later calls would be worse than a blank (stale data attributed to the wrong agent). The caller's own binding
+    is untouched after the calls: the worker no longer writes the contextvar at all.
     """
     import threading
+
+    from maxim.agents.llm_worker import _normalize_request_context
+    from maxim.utils.http import context_scope, current_context, new_request_context
+    from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID
 
     router = _make_router()
     worker = _make_worker(router, timeout_s=5.0)
@@ -493,44 +503,32 @@ def test_set_context_binding_is_reset_between_sequential_calls():
     called = threading.Event()
 
     def fake_invoke_backend(**kwargs):
-        from maxim.utils.http import current_context
-
-        ctx = current_context()
-        observed_agents.append(ctx.agent_id if ctx else None)
+        observed_agents.append(_normalize_request_context(kwargs.get("request_context")).agent_id)
         called.set()
         return "fake", {"prompt_tokens": 1, "completion_tokens": 1}
 
+    def _call(prompt: str, dict_agent: str, request_id: str) -> None:
+        called.clear()
+        worker._call_llm_with_timeout(
+            prompt=prompt,
+            temperature=0.0,
+            max_tokens=1,
+            request_context={"agent_id": dict_agent, "request_id": request_id},
+        )
+        assert called.wait(timeout=3.0)
+
     try:
         with patch.object(router, "_invoke_backend", side_effect=fake_invoke_backend):
-            called.clear()
-            worker._call_llm_with_timeout(
-                prompt="first",
-                temperature=0.0,
-                max_tokens=1,
-                request_context={"agent_id": "agent-A", "request_id": "r1"},
+            with context_scope(new_request_context(agent_id="agent-A")):
+                _call("first", "dict-label-1", "r1")
+            with context_scope(new_request_context(agent_id="agent-B")):
+                _call("second", "dict-label-2", "r2")
+            _call("third", "dict-label-3", "r3")  # nothing bound
+
+            assert observed_agents == ["agent-A", "agent-B", UNATTRIBUTED_AGENT_ID], (
+                f"identity leaked between sequential calls, or a dict key became it: {observed_agents}"
             )
-            assert called.wait(timeout=3.0)
-
-            called.clear()
-            worker._call_llm_with_timeout(
-                prompt="second",
-                temperature=0.0,
-                max_tokens=1,
-                request_context={"agent_id": "agent-B", "request_id": "r2"},
-            )
-            assert called.wait(timeout=3.0)
-
-            # Between the two calls, the main thread's contextvar must
-            # have been reset, so each call sees its own agent_id.
-            assert observed_agents == ["agent-A", "agent-B"], (
-                f"contextvar leaked between sequential calls: {observed_agents}"
-            )
-
-            # And the main thread's contextvar must be empty after the
-            # second call's finally block runs.
-            from maxim.utils.http import current_context
-
-            assert current_context() is None, "reset_context() did not restore the main thread's binding"
+            assert current_context() is None, "the worker left a binding on the caller's thread"
     finally:
         worker.stop()
 

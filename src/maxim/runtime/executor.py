@@ -15,7 +15,7 @@ from maxim.exceptions import ToolEffectRefused
 from maxim.runtime.tool_policy import ToolPolicy, dispatching, effective_ceiling, require_policy
 from maxim.tools.base import GATE_REFUSAL_KINDS, Tool, ToolErrorKind, ToolOutput, effect_names, effect_of, exceeds
 from maxim.utils.logging import log_swallowed_exception
-from maxim.tools.registry import ToolRegistry
+from maxim.tools.registry import _TOOL_ALIASES_LOCK, TOOL_ALIASES, ToolRegistry, resolve_tool_alias
 
 if TYPE_CHECKING:
     from maxim.bridges.tool_pain_bridge import ToolPainBridge
@@ -44,62 +44,8 @@ def speculative_calls() -> Iterator[None]:
         _SPECULATIVE.reset(token)
 
 
-# ── Tool alias map ────────────────────────────────────────────────────────
-# LLMs (especially small ones) hallucinate tool names from their training
-# data rather than using the registered tool list.  This map silently
-# redirects common hallucinations to the correct registered tool.
-#
-# How to expand: add entries mapping the hallucinated name (lowercase) to
-# the registered tool name.  The executor normalises the incoming name to
-# lowercase before lookup, so casing variations are handled automatically.
-#
-# See also: docs/troubleshooting/tool_aliases.md
-TOOL_ALIASES: dict[str, str] = {
-    # Memory / recall → memory_recall
-    "remember": "memory_recall",
-    "recall": "memory_recall",
-    "recall_memory": "memory_recall",
-    "search_memory": "memory_recall",
-    # Speech / dialogue → say
-    "speech_recognition": "say",
-    "speechrecognition": "say",
-    "speech": "say",
-    "dialogue": "say",
-    "talk": "say",
-    # NLP / analysis → think
-    "natural_language_processing": "think",
-    "nlp": "think",
-    "nlp_extractor": "think",
-    "nlp_understanding": "think",
-    "reflection": "think",
-    "analyze_text": "think",
-    "research": "think",
-    # Dialogue parsing → think
-    "dialogue_parser": "think",
-    "dialogueparser": "think",
-    "parse_dialogue": "think",
-    # Internet search → memory_recall (in sim, there's no internet)
-    "internet_search": "memory_recall",
-    "web_search": "memory_recall",
-    # Choice / decision → choose (DM campaigns)
-    "pick": "choose",
-    "select": "choose",
-    "decide": "choose",
-    "choose_option": "choose",
-    "make_choice": "choose",
-    "reflect": "think",
-    # Inspection / observation → examine
-    "inspect": "examine",
-    "look": "examine",
-    "observe": "examine",
-    "look_at": "examine",
-    "investigate": "examine",
-}
-
-# Guard mutations of TOOL_ALIASES for thread safety. Single-key reads
-# (dict.get) are atomic under CPython's GIL, but multi-key mutations
-# (update, pop in a loop) need serialization against concurrent readers.
-_TOOL_ALIASES_LOCK = threading.RLock()
+# The tool alias map and its lock live in ``tools/registry.py`` (#1729: the autonomy controller's tool resolver and
+# this executor share ONE alias resolver, ``resolve_tool_alias``); re-exported here for the existing importers.
 
 
 _log = logging.getLogger(__name__)
@@ -120,6 +66,12 @@ class _OutcomeStart:
     before: dict[str, float]
     window: OutcomeWindow | None = None
 
+
+# The gate kind a voice-gate refusal is booked under where the autonomy check, not the executor, refuses the call (a
+# parallel batch's voice-ceiling or voice rate-cap refusal, #1729): a ceiling refusal, so no NAc. Named here because
+# only this module produces a gate refusal kind (§1A.2, ``test_item3_gate_kinds_constructed_only_in_executor``); the
+# rate cap has no kind of its own and rides this one.
+VOICE_GATE_REFUSAL_KIND: ToolErrorKind = ToolErrorKind.POLICY_CEILING
 
 # The "Only use tools from the list" reply names these when the agent has them (#1042).
 _UNREGISTERED_HINTS = (("memory_recall", "remember"), ("say", "speak aloud"), ("think", "reason"))
@@ -441,12 +393,7 @@ class Executor:
         which tool a recorded call really was, so a ``talk`` that ran as ``say`` is recorded as speech (#1261)
         without a second copy of the table. Reads the registry as it is NOW, so a caller asks before dispatch.
         """
-        if self.registry.find(tool_name) is not None:
-            return tool_name
-        alias_target = TOOL_ALIASES.get(tool_name.lower())
-        if alias_target and self.registry.find(alias_target) is not None:
-            return alias_target
-        return tool_name
+        return resolve_tool_alias(self.registry, tool_name)
 
     def execute(self, action: dict[str, Any]) -> ToolOutput:
         """Execute a tool action, returning raw ToolOutput.

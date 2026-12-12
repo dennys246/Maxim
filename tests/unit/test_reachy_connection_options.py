@@ -113,17 +113,21 @@ def test_host_bypasses_mdns_gate():
     assert mod.ReachyMini.call_args.kwargs["connection_mode"] == "network"
 
 
-def test_tunnel_forces_localhost_only():
+def test_a_tunnel_dials_its_local_end_in_network_mode():
+    """#1806 PR 1b (plan §4.2 M9-2): never ``localhost_only``, whose default/auto media would read THIS host's
+    camera. The probe and the dial both use the tunnel's 127.0.0.1 end."""
     c = ReachyMiniController(host="10.42.0.1", tunnel=True)
     ctx, mod = _mock_sdk()
     with (
         ctx,
         patch.object(ReachyMiniController, "_start_ssh_tunnel", return_value=True) as tun,
-        patch.object(reachy_probe, "tcp_connect_error", return_value=None),
+        patch.object(reachy_probe, "tcp_connect_error", return_value=None) as probe,
     ):
         assert c.connect(timeout=2.0) is True
     tun.assert_called_once()
-    assert mod.ReachyMini.call_args.kwargs["connection_mode"] == "localhost_only"
+    assert probe.call_args.args[0] == "127.0.0.1"
+    assert mod.ReachyMini.call_args.kwargs["connection_mode"] == "network"
+    assert mod.ReachyMini.call_args.kwargs["host"] == "127.0.0.1"
 
 
 def test_localhost_only_probes_localhost_not_mdns():
@@ -243,6 +247,8 @@ def test_tunnel_forwards_port_8000():
     with (
         patch("subprocess.Popen", side_effect=_fake_popen),
         patch.object(ReachyMiniController, "_wait_local_port", return_value=True),
+        # nothing listens on localhost:8000 before the tunnel starts (#1806 PR 1b E6): deterministic on any box
+        patch.object(reachy_probe, "tcp_connect_error", return_value="connection refused"),
     ):
         assert c._start_ssh_tunnel(timeout=1.0) is True
     assert "8000:127.0.0.1:8000" in captured["cmd"]

@@ -37,6 +37,12 @@ thread, client or endpoint.
   - `start_tls` returns a wrapped stream.
   - `close` and `get_extra_info` delegate.
   - With the contextvar `None` it is a pure pass-through, so every existing caller is byte-for-byte unchanged.
+- **Amended by #1902:** every client the endpoint registry builds now takes the deadline backend
+  (`_EndpointRegistry.get_client`), not only the `_external*` ones; only those set a deadline, so for the rest it
+  passes through unless a cancel event is bound. Under a bound cancel event (`utils/cancellation.py`) a read waits in
+  0.25 s slices and raises a typed cancel once the event is set; writes are never sliced (httpcore's sync write loses
+  the bytes it sent when a timeout lands mid-buffer). The TLS-in-TLS residual below also bounds that cancel's latency:
+  its read may flush pending TLS output under a slice's timeout. The paragraph below is the original #1715 scope.
 - **Every backend the `_external*` clients use returns `_DeadlineStream`s** (the registry knows them by name,
   `_DEADLINE_ENDPOINTS`). Other clients, the LLM and peer endpoints and the OpenAI SDK's, are not changed, except
   that their address-checking backend subclasses the deadline backend, which passes through when no deadline is set:

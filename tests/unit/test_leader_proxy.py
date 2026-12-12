@@ -663,11 +663,12 @@ class TestHandleDebugVram:
 
     def test_vram_path_registered_in_is_debug_path(self):
         """Verify /v1/debug/vram is recognized as a debug path."""
-        from maxim.runtime.leader_proxy import _ProxyHandler
+        from maxim.runtime.leader_proxy import _parse_request_target, _ProxyHandler
 
         h = object.__new__(_ProxyHandler)
         assert h._is_debug_path("/v1/debug/vram")
-        assert h._is_debug_path("/v1/debug/vram/")  # trailing slash tolerance
+        # Trailing-slash tolerance lives in the one target parser; routes match its path.
+        assert h._is_debug_path(_parse_request_target("/v1/debug/vram/").path)
 
 
 class TestDebugPathSync:

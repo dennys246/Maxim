@@ -20,6 +20,7 @@ from maxim.mesh.identity import AgentProfile
 from maxim.mesh.message import MeshMessage, MeshMessageType
 from maxim.mesh.bus import LocalMessageBus
 from maxim.models.language.types import BackendError
+from maxim.utils.call_identity import CallRole, role_scope
 from maxim.simulation.research_tools import ExperimentLog
 
 logger = logging.getLogger(__name__)
@@ -230,12 +231,9 @@ class WriterAgent:
         if self.llm is None:
             return ""
         try:
-            text, _usage = self.llm._complete_text(
-                self._WRITER_SYSTEM,
-                prompt,
-                max_tokens=max_tokens,
-                temperature=0.4,
-            )
+            system = self._WRITER_SYSTEM
+            with role_scope(CallRole.AGENT):  # research mode is a standalone agent, not a sim's AUT (#1227)
+                text, _usage = self.llm._complete_text(system, prompt, max_tokens=max_tokens, temperature=0.4)
             return text.strip() if text else ""
         except BackendError as e:  # a failed call (the router returns "" for most); a code defect propagates (#1680)
             logger.warning("Writer: prose generation failed: %s", e)
@@ -412,7 +410,8 @@ class ReviewerAgent:
         )
 
         try:
-            result = self.llm.generate_json(prompt, max_tokens=512)
+            with role_scope(CallRole.AGENT):  # #1227
+                result = self.llm.generate_json(prompt, max_tokens=512)
             if isinstance(result, dict):
                 return result.get("feedback", result.get("content", str(result)))
             return str(result) if result else ""
@@ -466,7 +465,8 @@ class ReviewerAgent:
         )
 
         try:
-            result = self.llm.generate_json(prompt, max_tokens=256)
+            with role_scope(CallRole.AGENT):  # #1227
+                result = self.llm.generate_json(prompt, max_tokens=256)
         except BackendError as e:  # a failed call; a LeaderRefusal or a code defect propagates (#1680)
             logger.warning("Reviewer: verdict generation failed: %s", e)
             result = None

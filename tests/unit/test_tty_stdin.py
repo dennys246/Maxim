@@ -3,21 +3,22 @@
 The module is on the coverage exclusion list: its loops need a real TTY, and no test here drives one. What
 these tests pin instead is the SEAM, structurally:
 
-  - ``orchestrator.py`` no longer defines or imports any raw-mode reader of its own (no
-    ``_stdin_reader_raw``, no ``termios``/``tty``), so the excluded code cannot quietly grow back in the
-    measured file;
+  - ``orchestrator.py`` and ``operator_input.py`` (the stdin phase, since #1839 PR B) define or import no
+    raw-mode reader of their own (no ``_stdin_reader_raw``, no ``termios``/``tty``), so the excluded code cannot
+    quietly grow back in a measured file;
   - the module holds ONLY the TTY loops and their restore state (the exclusion's stated scope, NIT-5);
-  - every call site in ``orchestrator.py`` passes exactly the keyword-only parameters the moved function
-    declares, and the interactive branch is the one that selects the raw reader.
+  - every call site (``orchestrator.py``'s post-sim prompt, ``operator_input.py``'s reader choice) passes exactly
+    the keyword-only parameters the moved function declares, and the interactive branch is the one that selects
+    the raw reader.
 
 The one behaviour a non-TTY test CAN run is the raw reader's fallback head (stdin not a TTY -> the caller's
 line reader), which is pinned below.
 
-The behavioural tests patch ``orchestrator.stdin_reader_raw``/``read_post_sim_goal_raw`` at the IMPORT site,
-unlike agent_loop's precedent of reading the moved function through its module: ``orchestrator.py`` binds
-both names at import time (``from maxim.simulation.tty_stdin import ...``), so the orchestrator's own name
-is what its call sites resolve and the only patch that intercepts them; patching ``tty_stdin`` would let
-the real termios loops run.
+The behavioural tests patch ``operator_input.stdin_reader_raw`` and ``orchestrator.read_post_sim_goal_raw`` at the IMPORT
+sites (the stdin phase moved to ``operator_input.py`` in #1839 PR B), unlike agent_loop's precedent of reading the
+moved function through its module: each module binds its reader at import time (``from maxim.simulation.tty_stdin
+import ...``), so that module's own name is what its call site resolves and the only patch that intercepts it;
+patching ``tty_stdin`` would let the real termios loops run.
 """
 
 from __future__ import annotations
@@ -43,11 +44,12 @@ def _tree(name: str) -> ast.Module:
     return ast.parse((SIMULATION / name).read_text())
 
 
-def _start_simulation_mode() -> ast.FunctionDef:
+def _start_operator_input() -> ast.FunctionDef:
+    """The stdin phase, moved out of ``start_simulation_mode`` to ``operator_input.py`` (#1839 PR B)."""
     (fn,) = [
         n
-        for n in ast.walk(_tree("orchestrator.py"))
-        if isinstance(n, ast.FunctionDef) and n.name == "start_simulation_mode"
+        for n in ast.walk(_tree("operator_input.py"))
+        if isinstance(n, ast.FunctionDef) and n.name == "start_operator_input"
     ]
     return fn
 
@@ -69,8 +71,19 @@ def test_orchestrator_no_longer_defines_a_raw_reader() -> None:
         for alias in (n.names if isinstance(n, ast.Import) else [ast.alias(name=n.module or "")])
     }
     assert not imported & {"termios", "tty"}, "raw-mode terminal code belongs in tty_stdin.py"
-    # The non-TTY fallback and the command parser stay measured in orchestrator.py.
-    assert {"_stdin_reader_line", "_process_line"} <= defs
+    # The non-TTY fallback and the command parser stay measured: in operator_input.py since #1839 PR B, which defines
+    # no raw reader and imports no terminal module either.
+    op_tree = _tree("operator_input.py")
+    op_defs = {n.name for n in ast.walk(op_tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    assert not op_defs & {"_stdin_reader_raw", "stdin_reader_raw", "read_post_sim_goal_raw", "_restore_terminal"}
+    op_imported = {
+        alias.name.split(".")[0]
+        for n in ast.walk(op_tree)
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+        for alias in (n.names if isinstance(n, ast.Import) else [ast.alias(name=n.module or "")])
+    }
+    assert not op_imported & {"termios", "tty"}, "raw-mode terminal code belongs in tty_stdin.py"
+    assert {"_stdin_reader_line", "_process_line"} <= op_defs
 
 
 def test_the_module_holds_only_the_tty_loops() -> None:
@@ -103,7 +116,7 @@ def test_the_module_holds_only_the_tty_loops() -> None:
 def test_the_interactive_reader_call_matches_the_signature() -> None:
     (assign,) = [
         n
-        for n in ast.walk(_start_simulation_mode())
+        for n in ast.walk(_start_operator_input())
         if isinstance(n, ast.Assign) and [ast.unparse(t) for t in n.targets] == ["_stdin_target"]
     ]
     choice = assign.value
@@ -200,6 +213,7 @@ _ONE_TURN = [{"text": "You wake in a quiet room.", "phase": "intro"}]
 
 def _snapshot() -> dict:
     import maxim.runtime.lane_backends as LB
+    from maxim.simulation import operator_input
     from maxim.simulation import orchestrator as orch
     from maxim.simulation import sim_logger as SL
 
@@ -210,7 +224,7 @@ def _snapshot() -> dict:
         "stdin": sys.stdin,
         "cwd": os.getcwd(),
         "maxim_env": {k: v for k, v in os.environ.items() if k.startswith("MAXIM_")},
-        "orch_names": (orch.stdin_reader_raw, orch.read_post_sim_goal_raw, orch._select_aut_prompt_handler),
+        "orch_names": (operator_input.stdin_reader_raw, orch.read_post_sim_goal_raw, orch._select_aut_prompt_handler),
         "router": LB.build_primary_router,
     }
 
@@ -224,6 +238,7 @@ def _run_interactive(work: Path) -> dict:
     assert_this_checkout()
     import maxim.runtime.lane_backends as LB
     from maxim.models.language.cancellation import reset_shutdown
+    from maxim.simulation import operator_input
     from maxim.simulation import orchestrator as orch
     from maxim.simulation import sim_logger as SL
     from maxim.utils.paths import _reset_caches
@@ -249,7 +264,7 @@ def _run_interactive(work: Path) -> dict:
         return out
 
     patches = [
-        (orch, "stdin_reader_raw", fake_reader),
+        (operator_input, "stdin_reader_raw", fake_reader),
         (orch, "read_post_sim_goal_raw", fake_post_sim),
         (orch, "_select_aut_prompt_handler", spy_select),
         (LB, "build_primary_router", lambda *a, **k: (FakeRouter("precampaign"), None)),

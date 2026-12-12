@@ -924,6 +924,12 @@ class SpecModulator:
         return self._affordances
 
     @property
+    def has_backend(self) -> bool:
+        """Whether a real backend (hardware, an LLM) is attached (``attach_backends``), so execution reaches beyond
+        this stub. Read by ``runtime/loop_setup.py::hardware_attached`` (#1729), the one public read of ``_backend``."""
+        return self._backend is not None
+
+    @property
     def sensors(self) -> dict[str, Any]:
         """Per-modulator sensors (may be empty for capability-only modulators)."""
         return self._sensors

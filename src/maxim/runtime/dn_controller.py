@@ -26,16 +26,30 @@ class DefaultNetworkController:
         return self._dn is not None
 
     def start(self) -> bool:
-        """Start the DN. Returns True if started successfully."""
+        """Start the DN. Returns whether it is running: False when ``DefaultNetwork.start()`` reported nothing started
+        (closed, or disabled in config; logged as a refusal, #1866) or raised."""
         if not self.enabled or self._dn is None:
             return False
         try:
-            self._dn.start()
-            log_agentic("default_network", "startup", {"status": "started"}, level="INFO")
-            return True
+            started = self._dn.start()
         except Exception as e:
             logger.warning("Failed to start DefaultNetwork: %s", e)
             return False
+        if started is False:
+            self._log_refused_start("startup")
+            return False
+        log_agentic("default_network", "startup", {"status": "started"}, level="INFO")
+        return True
+
+    def _log_refused_start(self, event: str, **fields: Any) -> None:
+        """A ``start()`` that started nothing: closed (``close()`` is terminal) or disabled in config."""
+        closed = getattr(self._dn, "is_closed", False) is True
+        log_agentic(
+            "default_network",
+            event,
+            {"status": "refused", "reason": "closed" if closed else "not_started", **fields},
+            level="WARNING" if closed else "INFO",
+        )
 
     def stop(self) -> None:
         """Stop the DN if running."""
@@ -68,8 +82,10 @@ class DefaultNetworkController:
                 log_agentic("default_network", "dn_inhibited", {"reason": "mode_disabled", "mode": mode_name})
         else:
             if not self._dn.is_running:
-                self._dn.start()
-                log_agentic("default_network", "dn_released", {"reason": "mode_enabled", "mode": mode_name})
+                if self._dn.start() is False:
+                    self._log_refused_start("dn_release_refused", mode=mode_name)
+                else:
+                    log_agentic("default_network", "dn_released", {"reason": "mode_enabled", "mode": mode_name})
 
             self._dn.clear_behavior_overrides()
             for behavior_name, modifier in dn_config.behavior_priority_modifiers.items():

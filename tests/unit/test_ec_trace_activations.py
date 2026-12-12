@@ -7,8 +7,8 @@ post-hoc co-activation analysis (cross_modal_substrate_binding.md Stage 1
 validation).
 
 These tests cover the env-var resolver, JSONL event shape, modality_tag
-derivation, and multi-agent isolation via the ``_current_agent_id``
-contextvar.
+derivation, and multi-agent isolation via the bound ``RequestContext``
+(#1227: the one agent_id carrier).
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+
+from maxim.utils import http
 
 from maxim.similarity.ec import (
     EntorhinalCortex,
@@ -197,7 +199,7 @@ class TestEmissionGating:
 
 
 class TestMultiAgentIsolation:
-    """``_current_agent_id`` contextvar populates the event's ``agent_id``.
+    """bound ``RequestContext`` (#1227: the one carrier) populates the event's ``agent_id``.
 
     The Roy-4 analyzer groups by agent_id when computing co-activation,
     so two agents firing the same node UUIDs in the same tick MUST emit
@@ -211,7 +213,7 @@ class TestMultiAgentIsolation:
 
         monkeypatch.setattr(sl, "_sim_active", True, raising=False)
         monkeypatch.setattr(sl, "_sim_start", 0.0, raising=False)
-        token = sl._current_agent_id.set("agent-alpha")
+        token = http.set_context(http.new_request_context(agent_id="agent-alpha"))
         try:
             with patch("maxim.simulation.sim_logger.sim_log") as mock_sim_log:
                 _emit_ec_activation(
@@ -223,7 +225,7 @@ class TestMultiAgentIsolation:
                 kwargs = mock_sim_log.call_args.kwargs
                 assert kwargs["agent_id"] == "agent-alpha"
         finally:
-            sl._current_agent_id.reset(token)
+            http.reset_context(token)
 
     def test_two_agent_ids_emit_disjoint_events(self, monkeypatch):
         """Sequential emissions under different agent_id contexts produce events tagged to each agent."""
@@ -233,7 +235,7 @@ class TestMultiAgentIsolation:
         monkeypatch.setattr(sl, "_sim_active", True, raising=False)
         monkeypatch.setattr(sl, "_sim_start", 0.0, raising=False)
         with patch("maxim.simulation.sim_logger.sim_log") as mock_sim_log:
-            token_a = sl._current_agent_id.set("agent-alpha")
+            token_a = http.set_context(http.new_request_context(agent_id="agent-alpha"))
             try:
                 _emit_ec_activation(
                     node_id="n-1",
@@ -242,8 +244,8 @@ class TestMultiAgentIsolation:
                     modality="text",
                 )
             finally:
-                sl._current_agent_id.reset(token_a)
-            token_b = sl._current_agent_id.set("agent-bravo")
+                http.reset_context(token_a)
+            token_b = http.set_context(http.new_request_context(agent_id="agent-bravo"))
             try:
                 _emit_ec_activation(
                     node_id="n-2",
@@ -252,7 +254,7 @@ class TestMultiAgentIsolation:
                     modality="interoception",
                 )
             finally:
-                sl._current_agent_id.reset(token_b)
+                http.reset_context(token_b)
 
             assert mock_sim_log.call_count == 2
             kwargs_a = mock_sim_log.call_args_list[0].kwargs

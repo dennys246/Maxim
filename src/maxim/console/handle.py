@@ -28,7 +28,7 @@ Talk and an adventure are mutually
 exclusive: both drive the same bio-stack, so starting a campaign stops the
 talk loop first (the next ``talk()`` rebuilds it lazily).
 
-The constructor is **body-agnostic**: the embodied (Reachy) flavor is the
+The constructor is **body-agnostic**: the body-wired (Reachy) flavor is the
 same interface with ``body="bodies/reachy_mini"`` — ``RunSurface`` drives a
 HANDLE, not "a robot".
 """
@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from maxim.utils.deadline import Deadline, EndBound
+from maxim.utils.input_source import InputSource
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +115,45 @@ def _describe_silent_turn(turn: dict[str, Any]) -> str:
     return "(no reply — the turn took no action and said nothing)"
 
 
-# The tools a Talk turn may use: reply, read, and introspect — never mutate.
+# The non-speech tools a Talk turn may use: read and introspect — never mutate.
 # Module-level so the tests that pin the derived forbid set import the SAME
 # set the handle uses (a copied literal drifts silently). `list_directory`
 # and `recall` used to be listed here; neither is a registered tool name
 # (`recall` is only an executor alias for `memory_recall`), so they were dead
-# entries — dropped (review finding, sandbox-launch).
-TALK_CONVERSATIONAL_TOOLS: frozenset[str] = frozenset({"respond", "speak", "read_file", "glob", "sense_tools"})
+# entries — dropped (review finding, sandbox-launch). The speech tools are not
+# listed: talk_conversational_tools derives them from the registry (#1288).
+TALK_READ_TOOLS: frozenset[str] = frozenset({"read_file", "glob", "sense_tools"})
+
+
+# The only tool kind whose speech Talk admits: core tools. Body and world affordance tools (``sem-modulator-derived``,
+# embodiment/tool_bridge.py) never count, speech or not: Talk is deliberately disembodied (#1841, owner 2026-11-29),
+# and an affordance's ``speech_param`` is a YAML declaration on a modulator that may also move or reach the network
+# (``Effect.ALL``), so it must not grant Talk permission (#1288 review). An allowlist, so a kind added later is
+# refused until someone decides otherwise (fails closed). By the tool's ``kind``, not by name.
+_TALK_SPEECH_KINDS: frozenset[str] = frozenset({"core-universal"})
+
+
+def talk_conversational_tools(registry: Any) -> frozenset[str]:
+    """The tools a Talk turn may use: :data:`TALK_READ_TOOLS` plus every non-body tool in *registry* that declares
+    speech.
+
+    Speech is read off the tool (``Tool.speech_params``, #1261), never a list of names (#1288, M54; a 1.4.0
+    release-gate item, owner decision 2026-10-15): ``respond``, ``speak``, ``say`` are speech, and a core tool added
+    later that declares speech is speech too. Declaring speech is a Talk permission grant, so only core tools
+    (:data:`_TALK_SPEECH_KINDS`) count: body and world affordance tools never do, even with a YAML ``speech_param``,
+    and Talk stays disembodied (#1841). A tool outside the set is forbidden by ``talk_autonomy``. With no registry
+    there is nothing to derive, and only the read tools are allowed.
+    """
+    if registry is None:
+        return TALK_READ_TOOLS
+    speech = {
+        name
+        for name in registry.list_all()
+        if (tool := registry.find(name)) is not None
+        and tool.speech_params
+        and getattr(tool, "kind", None) in _TALK_SPEECH_KINDS
+    }
+    return TALK_READ_TOOLS | frozenset(speech)
 
 
 def _build_talk_router() -> Any:
@@ -174,11 +207,17 @@ def talk_autonomy(registry: Any) -> Any:
     list into the executor, so the model is never shown, nor suggested, a tool Talk refuses."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints, SupervisionPolicy
 
-    conversational = set(TALK_CONVERSATIONAL_TOOLS)
+    conversational = set(talk_conversational_tools(registry))
     mutating = {t for t in (registry.list_all() if registry else ()) if t not in conversational}
+    from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
+    from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
+
     autonomy = AutonomyController(
         initial_level=AutonomyLevel.AUTONOMOUS,
         supervision_policy=SupervisionPolicy(allowed_tools=set(conversational)),
+        # The voice ceiling reads the Talk registry; with none, every tool is Effect.ALL (fail-closed, #1729)
+        tool_resolver=ToolResolver(registry) if registry is not None else UNBOUND_TOOL_RESOLVER,
+        voice_max_actions_per_minute=resolve_voice_max_actions_per_minute(),
         safety_constraints=SafetyConstraints(
             # Deny-by-default over the CURRENT registry: anything that
             # is not conversational is forbidden for talk turns. Derived
@@ -199,9 +238,19 @@ class MaximHandle:
         home: Persistence directory for the agent. Default: the factory's
             ``~/.maxim/agents/<agent_id>`` home.
         body: Optional SEM component ref (e.g. ``"bodies/reachy_mini"``) for
-            the embodied flavor. The handle wires it at CONSTRUCTION
+            the body-wired flavor. The handle wires it at CONSTRUCTION
             (``AgentConfig.embodiment_ref``) — never via the sim's
-            ``entity_ref``, which is incompatible with injection.
+            ``entity_ref``, which is incompatible with injection. It gives the
+            executor a body (pain bridge, campaigns); :meth:`talk` stays
+            conversational and never embodies its LLM worker (#1841).
+
+    An adventure that ends while its AUT loop is still running (a stop whose join expired, the unattended ceiling)
+    leaves the steps that act on the agent's live state, the tool-lease restore first, owed to that loop's exit
+    (#1866 PR 3). Until they run, :meth:`adventure_still_ending` is True and a new adventure, :meth:`talk` and
+    :meth:`rest` raise :class:`~maxim.exceptions.AdventureStillEnding`; the console answers 409 ("the previous
+    adventure is still ending"), and checks before it starts an adventure's thread. Recovery: the gate opens on its own
+    when the loop exits. A lease restore that failed, or that the run missed, keeps it shut and the message names the
+    step: a new handle (a new registry) is the way out, and :meth:`stop` returns False meanwhile.
     """
 
     def __init__(
@@ -272,6 +321,9 @@ class MaximHandle:
             operational_mode="active",
             response_output=self._response_output,
             allowed_dirs_override=[str(self._workspace)],
+            # The persistent agent's registry serves talk and adopted campaigns, a person's channels, never a clean
+            # sim's: a critical request nobody can answer refuses (#1944 D4b).
+            approval_exempt=False,
         )
         self.instance = factory.create_full_agent(
             config,
@@ -374,6 +426,7 @@ class MaximHandle:
             raise ValueError("talk() requires a non-empty utterance")
         if self._campaign_lock.locked():
             raise RuntimeError("An adventure is running on this handle — talk is unavailable until it ends")
+        self.raise_if_adventure_still_ending()
 
         from maxim.simulation.sim_logger import sim_log
 
@@ -381,7 +434,8 @@ class MaximHandle:
         # The user's own utterance on the wire (CLEAN tier). The web chat
         # echoes locally and dedupes this; a terminal/replay consumer needs it.
         sim_log("USER", text, {"text": text}, agent_id=self.agent_id)
-        result = bridge.send_and_wait(text, timeout=timeout)
+        # A person typed it: OPERATOR, not the clean talk bridge's SIM (#1944)
+        result = bridge.send_and_wait(text, timeout=timeout, origin=InputSource.OPERATOR)
         # The bridge's ``response`` is the agent's words (each speech action's ``utterance``, #1261), so the
         # wire and programmatic callers read the same text with no console-side recovery.
         reply = result.get("response")
@@ -465,13 +519,16 @@ class MaximHandle:
                 return self._talk_bridge  # another caller won the race
 
             from maxim.agents.llm_worker import LLMWorker
+            from maxim.utils.call_identity import CallRole
 
             workspace = self._workspace
             workspace.mkdir(parents=True, exist_ok=True)
 
             generation = config_generation()  # read BEFORE the build: a write during it rebuilds next time
             router = _build_talk_router()
-            worker = LLMWorker(llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter())
+            worker = LLMWorker(
+                llm=router, n_ctx=router.n_ctx, token_counter=router.get_token_counter(), role=CallRole.AGENT
+            )
             worker.start()
             try:
                 bridge = self._launch_talk_loop(worker, workspace)
@@ -490,6 +547,7 @@ class MaximHandle:
         """
         from maxim.agents.maxim_agent import MaximAgent
         from maxim.environment.filesystem_env import FileSystemEnv
+        from maxim.utils.call_identity import CallRole
         from maxim.runtime.bootstrap import build_decision_engine, build_memory, run_loop_stack
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
@@ -527,7 +585,11 @@ class MaximHandle:
         # without it the caller waits the full 180s timeout for a reply
         # that can never come (review finding).
         stop_event = threading.Event()
-        bridge = SimulationBridge(response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event)
+        # Talk is a person's channel, never a clean sim (#1944, owner decision A): with interactive mode off, a plan is
+        # refused at the plan-approval prompt rather than approved by the bridge's response policy.
+        bridge = SimulationBridge(
+            response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event, approval_exempt=False
+        )
 
         # THE memory-read path. `agent_loop` gates its ENTIRE enrichment
         # block (hippocampal recall, ATL concepts, cerebellum predictions)
@@ -541,7 +603,8 @@ class MaximHandle:
         enrichment = getattr(bio_stack, "bio_enrichment_pipeline", None)
         thought_gate = getattr(bio_stack, "thought_gate", None)
 
-        agent = MaximAgent(shared_router=worker.router)  # talk's own router, never a second, private one (#1228)
+        # talk's own router, never a second, private one (#1228); the persistent agent's own cognition (#1227)
+        agent = MaximAgent(shared_router=worker.router, role=CallRole.AGENT)
         if self.instance.memory_hub is not None:
             # Connects MemoryAgent → hippocampus, registers the promotion
             # source + deletion callback. The orchestrator does this for
@@ -555,6 +618,7 @@ class MaximHandle:
                 # The one sanctioned loop caller (docs/plans/loop_stack_builder.md): every stack component is
                 # stated, so what talk leaves out is written down here, not silently absent.
                 run_loop_stack(
+                    identity=self.agent_id,  # #1227: the handle's persistent agent_id, bound on this thread
                     agent=agent,
                     environment=FileSystemEnv(str(workspace)),
                     state=state,
@@ -584,10 +648,18 @@ class MaximHandle:
                     # Persistent agent: its session-end is the explicit
                     # full consolidation, never the sim default.
                     consolidation="full",
-                    # Talk never sets the worker's coach or embodiment, though the handle advertises a body: a
-                    # known gap (#1841; loop_stack_builder.md, open question 1), stated here rather than changed.
+                    # Talk is deliberately disembodied, even with a body (#1841, owner 2026-11-29): is_embodied
+                    # selects the body-only-scene prompt ("You do NOT talk", no generic respond), and talk_autonomy
+                    # hides every body tool (speech affordances too, #1288), so embodying talk would forbid the one tool that
+                    # answers.
                     acting_coach=None,
                     is_embodied=False,
+                    bio=bio_stack,
+                    omitted={
+                        "default_network": "talk is headless: no reactive behaviours are built (#1844)",
+                        "imagination_trigger": "talk builds no component registry or imagination designer (#1844)",
+                    },
+                    optional={},
                     max_steps=0,  # unlimited — ends on bridge.finish()/stop_event
                     stop_event=stop_event,
                     target_hz=2.0,
@@ -595,6 +667,13 @@ class MaximHandle:
                 )
             except Exception:
                 logger.exception("talk loop failed for agent %r", self.agent_id)
+            finally:
+                # This loop's MaximAgent is built per loop: its plan writers end with it (#1263), within a stop's
+                # bound when one was set on this loop's EndBound.
+                try:
+                    agent.stop_plan_threads(deadline=end_bound.get())
+                except Exception:
+                    logger.warning("talk loop's plan writers did not stop for agent %r", self.agent_id, exc_info=True)
 
         thread = threading.Thread(target=_worker, name=f"console.talk.{self.agent_id}", daemon=True)
         self._talk_bridge, self._talk_thread, self._talk_stop, self._talk_worker, self._talk_bound = (
@@ -706,23 +785,37 @@ class MaximHandle:
             _prior_mode = get_interactive_mode()
             set_interactive_mode(InteractiveMode.OFF)
 
-            from maxim.simulation.orchestrator import _CampaignToolLease, start_simulation_mode
+            from maxim.simulation.orchestrator import start_simulation_mode
+            from maxim.simulation.sim_teardown import attended_run, run_writers_for
 
-            # Exception-path safety net (three-lens review, cross-confirmed
-            # Executor #2 / Architecture #2): the orchestrator restores its
-            # tool lease on the normal path, but a mid-sim raise would
-            # otherwise leave the LIVE persistent registry stripped of its
-            # own tools + polluted with sim tools for every later mode.
-            # restore() is an idempotent snapshot-diff, so running it again
-            # after a clean finish is a no-op.
-            _safety_lease = _CampaignToolLease.snapshot(self.instance.tool_registry)
+            # The run's own steps restore the lease and release what it held: its tail, its setup-abort ledger, and
+            # the walk deferred to its AUT's exit (#1866 PR 3). This only reports what that run owes or missed (X8).
+            before = run_writers_for(self.instance.tool_registry)
             try:
-                return start_simulation_mode(persistent_agent=self.instance, **kwargs)
+                with attended_run():  # a console stop ends this run: no inherited unattended scope (#1866 PR 1a)
+                    return start_simulation_mode(persistent_agent=self.instance, **kwargs)
             finally:
-                _restore_campaign_lease(self.instance, _safety_lease)
+                _report_aut_live(self.instance, before)
                 set_interactive_mode(_prior_mode)
         finally:
             self._campaign_lock.release()
+
+    def adventure_still_ending(self) -> bool:
+        """True while this agent's previous adventure still owes the steps that act on its live state (its AUT loop has
+        not exited yet), or one of them failed (#1866 PR 3). While it is True, an adventure, :meth:`talk` and
+        :meth:`rest` raise :class:`~maxim.exceptions.AdventureStillEnding` (the console answers 409). It turns False
+        when the loop exits and the steps run; a failed lease restore keeps it True until a new handle (a new registry)."""
+        from maxim.simulation.sim_teardown import aut_live_failed, aut_live_pending
+
+        registry = self.instance.tool_registry
+        return aut_live_pending(registry) or aut_live_failed(registry) is not None
+
+    def raise_if_adventure_still_ending(self) -> None:
+        """Raise :class:`~maxim.exceptions.AdventureStillEnding` while :meth:`adventure_still_ending` is True (with the
+        failed step named, if one failed). The console's adventure pre-check calls it before it starts a thread."""
+        from maxim.simulation.sim_teardown import refuse_while_adventure_ending
+
+        refuse_while_adventure_ending(self.agent_id, self.instance.tool_registry)
 
     def rest(self, *, cluster: bool = True) -> dict[str, int]:
         """Consolidate memory WITHOUT tearing the agent down (the third mode).
@@ -745,6 +838,7 @@ class MaximHandle:
             raise RuntimeError("MaximHandle is stopped — build a new handle to rest")
         if self._campaign_lock.locked():
             raise RuntimeError("An adventure is running on this handle — rest is unavailable until it ends")
+        self.raise_if_adventure_still_ending()
 
         hippocampus = getattr(self.instance, "hippocampus", None)
         if hippocampus is None:
@@ -801,7 +895,12 @@ class MaximHandle:
         ``deadline`` (#1438 PR 1b): each wait becomes ``min(its cap, a share of what is left)`` and the agent's own
         end gets the rest. It makes NO process stop request (owner decision 2026-10-30: only the process owners do —
         the console lifespan and its drain), so an embedder stopping one handle stops nothing else. A second call
-        returns the first stop's result once it finished, and False while it still runs.
+        returns the first stop's result once it finished, and False while it still runs. Since a campaign's tail
+        joins its AUT until it exits (#1866 PR 1a), a per-handle ``deadline`` does not shorten that join either: it
+        bounds only this call's waits, and a campaign still ending past them is left to finish (a process stop
+        request is what bounds the join). A talk loop whose own end was abandoned (its bound spent) drops the
+        after-steps this stop handed it, so the stop returns False and the caller keeps its process stop request
+        (#1866 PR 1b, S2).
         """
         if self._stopped:
             return self._stop_result is True
@@ -835,35 +934,56 @@ class MaximHandle:
             if talk_thread is not None and talk_thread.is_alive():
                 talk_thread.join(timeout=deadline.cap(0.5) if deadline is not None else 0.5)
             talk_done = talk_thread is None or not talk_thread.is_alive()
-            self._stop_result = bool(acquired and talk_done and ended is True)
+            walk_done = self._wait_for_adventure_walk(deadline)
+            self._stop_result = bool(acquired and talk_done and ended is True and walk_done)
             return self._stop_result
         finally:
             if acquired:
                 self._campaign_lock.release()
 
+    def _wait_for_adventure_walk(self, deadline: Deadline | None) -> bool:
+        """After the shutdown's wait: give the previous adventure's deferred AUT-live walk up to ``deadline.cap(0.5)``
+        (0.5 s with no deadline) to finish. False while it is still owed or its lease restore failed (#1866 PR 3)."""
+        from maxim.simulation.sim_teardown import aut_live_failed, aut_live_settle
 
-def _restore_campaign_lease(instance: Any, lease: Any) -> None:
-    """The campaign's exception-path lease safety net (see ``MaximHandle._run_sim``).
+        registry = self.instance.tool_registry
+        if aut_live_settle(registry, deadline.cap(0.5) if deadline is not None else 0.5):
+            return True
+        failed = aut_live_failed(registry)
+        if failed is not None:
+            logger.warning("MaximHandle.stop(): %r's previous adventure's %s step failed", self.agent_id, failed)
+        else:
+            logger.warning(
+                "MaximHandle.stop(): %r's previous adventure still owes its AUT-live walk (its loop has not exited)",
+                self.agent_id,
+            )
+        return False
 
-    Skipped under a process stop while the agent's memory session is still open or ending (#1438 PR 1c; owner
-    decision 2026-10-30): a stopped sim's bounded AUT join can expire while the campaign loop is still ending its
-    session, and a restore under a live loop is what the sim's own tail refuses too. The probe is broader than that
-    case (an instance's own session, opened before a sim that bailed under the stop, also skips it): the process is
-    stopping, and the lease is in-memory registry state nothing persists."""
-    from maxim.utils.cancellation import yield_requested
 
-    hub = getattr(instance, "memory_hub", None)
-    if yield_requested() and hub is not None and not hub.wait_session_ended(deadline_s=0.0):
-        logger.warning(
-            "Campaign lease safety net skipped: a process stop is requested and %r's memory session is still open or ending",
-            getattr(instance, "agent_id", "?"),
+def _report_aut_live(instance: Any, before: Any) -> None:
+    """H, reporting only (#1866 PR 3, X8): what the run that just returned owes or missed of its AUT-live walk. The run
+    restores the lease itself (its tail, its setup-abort ledger, or the walk deferred to its AUT's exit), so this never
+    restores and reads neither the stop request nor the memory session. ``before`` is
+    ``sim_teardown.run_writers_for(registry)`` before the call: an unchanged entry means this run never adopted the
+    agent, so nothing was leased."""
+    from maxim.simulation.sim_teardown import aut_live_outcome, aut_live_record_missed
+
+    outcome = aut_live_outcome(instance.tool_registry, before)
+    agent_id = getattr(instance, "agent_id", "?")
+    if outcome == "missed":
+        # Fail closed: an interrupt or a fault between handoff(tail) and the release skipped the restore. Recorded as failed, so
+        # the gate stays shut and names it; the next adoption never snapshots a campaign-shaped registry.
+        aut_live_record_missed(instance.tool_registry)
+        logger.error(
+            "aut_live_lease_missed: the adventure on %r returned without running or deferring its tool-lease restore; "
+            "its registry may still be in campaign shape, so the agent is refused until a new handle",
+            agent_id,
         )
-        return
-    dropped, restored = lease.restore(instance.tool_registry)
-    if dropped or restored:
-        logger.warning(
-            "Campaign exited without a clean lease restore — safety net dropped %d "
-            "leaked campaign tools and re-registered %d persistent tools",
-            len(dropped),
-            len(restored),
+    elif outcome == "failed":
+        logger.error(
+            "The adventure on %r failed its tool-lease restore; its registry may still be in campaign shape, so the "
+            "agent is refused until a new handle",
+            agent_id,
         )
+    elif outcome == "owed":
+        logger.info("The adventure on %r returned; its tool-lease restore is owed to the AUT loop's exit", agent_id)

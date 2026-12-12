@@ -102,14 +102,14 @@ class TestEnsureAndRotate:
 
 
 class TestTruncation:
-    def test_truncate_long_key(self):
-        out = keys.truncate_for_display("abcdefghijklmnopqrstuvwxyz", keep=4)
-        assert out.startswith("abcd")
-        assert out.endswith("wxyz")
-        assert "…" in out
+    def test_truncate_shows_only_the_tail(self):
+        """The same rule as ``peer key set``: never the head (GHSA-rm3x follow-up, #1912 PR)."""
+        out = keys.truncate_for_display("abcdefghijklmnopqrstuvwxyz")
+        assert out == "…wxyz"
 
-    def test_truncate_short_key_unchanged(self):
-        assert keys.truncate_for_display("short") == "short"
+    def test_a_short_key_shows_nothing(self):
+        assert keys.truncate_for_display("short") == "…"
+        assert keys.truncate_for_display("abcdefghijklm") == "…jklm"  # 13 characters printed whole before
 
 
 # ─── snippet rendering ────────────────────────────────────────────────────

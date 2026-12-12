@@ -381,3 +381,31 @@ def test_the_shipped_path_handle_stop_bounds_a_live_talk_loops_consolidation(
     assert time.monotonic() - started < 3.5
     path = Path(inst.hippocampus.config.persistence_path).expanduser()
     assert "blue cup" in path.read_text(encoding="utf-8"), "the bounded end did not persist"
+
+
+def test_a_talk_loop_ends_its_agents_plan_writers_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1263 at the console: each talk loop builds a fresh ``MaximAgent`` and a campaign stops and relaunches talk, so
+    a loop that left its agent's ``plan-logger``/``plan-dashboard`` writers running added two threads per campaign to
+    the long-lived console. The real launch and the real stop; only the loop body is a stub."""
+    from maxim.runtime import agent_loop
+
+    opened = threading.Event()
+
+    def loop(*_a: Any, stop_event: threading.Event, **_k: Any) -> None:
+        opened.set()
+        stop_event.wait(10.0)
+
+    monkeypatch.setattr(agent_loop, "run_agentic_loop", loop)
+    before = set(threading.enumerate())
+    h = _handle()
+    h.instance = _agent(tmp_path)
+    with h._talk_lock:
+        worker = MagicMock()
+        worker.acting_coach, worker.is_embodied = None, False
+        h._launch_talk_loop(worker, tmp_path / "ws")
+    assert opened.wait(5.0), "the talk loop never started"
+    talk_thread = h._talk_thread
+    assert h.stop(deadline=Deadline.after(5.0)) is True
+    talk_thread.join(timeout=5.0)
+    added = [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+    assert [n for n in added if n in ("plan-logger", "plan-dashboard")] == [], added

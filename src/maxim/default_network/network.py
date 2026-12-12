@@ -21,7 +21,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from maxim.utils.logging import log_swallowed_exception
 from maxim.default_network.arbiter import ArbiterConfig, PriorityArbiter
@@ -170,6 +170,14 @@ class DefaultNetworkConfig:
     focus_learner: FocusLearnerConfig = field(default_factory=FocusLearnerConfig)
 
 
+#: Which close one loop session's end gives the network (#1866, owner decision 2026-12-07). ``"session"``: the session
+#: ends it for good (``close()``), as the sim AUT's per-run DN wants. ``"owner"``: the session only ``stop()``s it and
+#: its owner's own teardown runs ``close()``, as the robot wants, whose movement code reads the DN's pain bridge for the
+#: whole runtime, not one loop session.
+DNClosedBy = Literal["session", "owner"]
+_DN_CLOSED_BY: tuple[str, ...] = ("session", "owner")
+
+
 class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
     """Reactive behavior layer that generates actions from raw perception.
 
@@ -182,14 +190,15 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
             maxim=maxim_instance,
             bus=agent_bus,
             behaviors=[OrientingResponse(), SocialAttention()],
+            closed_by="owner",
         )
         dn.start()
 
         # Later, when deliberative layer needs focus:
         dn.inhibit(duration=2.0)
 
-        # Cleanup
-        dn.stop()
+        # Cleanup (terminal: start() refuses afterwards)
+        dn.close()
     """
 
     def __init__(
@@ -202,6 +211,8 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
         novelty_tracker: ThreadSafeNoveltyTracker | None = None,
         nac: "NAc | None" = None,
         pain_bus: "PainBus | None" = None,
+        *,
+        closed_by: DNClosedBy,
     ) -> None:
         """Initialize the Default Network.
 
@@ -223,7 +234,12 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
                 DN constructs its own PainBus internally (backward compat
                 for tests and callers that haven't migrated). See
                 ``docs/plans/archive/default_network_unification.md`` Gap B.
+            closed_by: Required keyword: which close a loop session's end gives this network (``DNClosedBy``;
+                ``end_session()`` reads it). Required so no owner, the robot least of all, gets a silent default.
         """
+        if closed_by not in _DN_CLOSED_BY:
+            raise ValueError(f"DefaultNetwork closed_by must be one of {_DN_CLOSED_BY}, got {closed_by!r}")
+        self._closed_by: DNClosedBy = closed_by
         # 1. Core state — config, callbacks, runtime flags, stats
         self._init_core_state(maxim, bus, behaviors, config, fear_agent, novelty_tracker)
 
@@ -285,6 +301,13 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
 
         # Runtime flags
         self._running = False
+        # Terminal close (#1866 Q5 (a)): ``stop()``/``start()`` stay a mode toggle; ``close()`` ends the network for
+        # good (``start()`` refuses after it). ``close()`` sets ``_closed`` under this lock, and ``start()`` holds it
+        # from its closed check until its tick thread and background tasks are running, so a ``start()`` racing a
+        # ``close()`` either refuses or finishes starting before the close's ``stop()`` joins what it started: never
+        # a closed network with a live tick thread holding motor control.
+        self._closed = False
+        self._lifecycle_lock = threading.Lock()
         self._inhibited = False
         self._inhibit_until: float = 0.0
         self._behavior_overrides: dict[str, float] = {}
@@ -327,6 +350,8 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
 
         # Subscribe state — populated by _maybe_subscribe_to_bus
         self._subscribed_to_bus = False
+        # Set by stop(), cleared by the next start(): its input may predate the stop (#1263 part 3)
+        self._stopped_since_start = False
 
     def _init_spatial_subsystems(self) -> None:
         """Gaze history + (optional) spatial map + workspace bounds learner."""
@@ -447,7 +472,8 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
         )
 
     def _maybe_subscribe_to_bus(self) -> None:
-        """Auto-subscribe to ``Percept`` messages if a bus was provided."""
+        """Subscribe ``on_percept`` to ``Percept`` messages if a bus was provided. The constructor subscribes, ``stop()``
+        unsubscribes and ``start()`` subscribes again (#1263 part 3); ``_subscribed_to_bus`` says which holds."""
         if self._bus is None:
             return
         try:
@@ -562,26 +588,47 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
         min_idle = self._config.idle_exploration_min_seconds
         return idle_duration >= min_idle
 
-    def start(self) -> None:
-        """Start the default network processing loop."""
-        if self._running:
-            logger.warning("DefaultNetwork already running")
-            return
+    def start(self) -> bool:
+        """Start the default network processing loop. Returns whether it is running afterwards.
 
-        if not self._config.enabled:
-            logger.info("DefaultNetwork disabled in config")
-            return
+        False when nothing started: after ``close()`` (refused, one WARNING; ``close()`` is terminal) or when the config
+        disables the network. True when it started, or was already running. The closed check, the ``_running`` set and
+        the thread and background-task starts run under ``_lifecycle_lock`` (see ``_init_core_state``)."""
+        with self._lifecycle_lock:
+            if self._closed:
+                logger.warning("DefaultNetwork.start() refused: the network is closed (close() is terminal, #1866)")
+                return False
+            if self._running:
+                logger.warning("DefaultNetwork already running")
+                return True
 
-        self._running = True
-        self._thread = threading.Thread(
-            target=self._run_loop,
-            name="DefaultNetwork",
-            daemon=True,
-        )
-        self._thread.start()
+            if not self._config.enabled:
+                logger.info("DefaultNetwork disabled in config")
+                return False
 
-        # Start background maintenance tasks
-        self._background_tasks.start()
+            if self._stopped_since_start:
+                # After a stop: a publish that copied its handler list before stop()'s unsubscribe may have written a
+                # percept back after stop()'s clear, so clear again before the first tick (#1263 delta review).
+                with self._detection_lock:
+                    self._latest_detections = []
+                    self._latest_percept = None
+                self._stopped_since_start = False
+            self._running = True
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name="DefaultNetwork",
+                daemon=True,
+            )
+            self._thread.start()
+
+            # Start background maintenance tasks
+            self._background_tasks.start()
+
+            # stop() unsubscribes from the bus; a restart (configure_for_mode toggles stop/start) subscribes again, or
+            # the restarted network ticks deaf to every Percept (#1263 part 3). The constructor's subscription stands
+            # on a first start, so this subscribes only when stop() removed it.
+            if not self._subscribed_to_bus:
+                self._maybe_subscribe_to_bus()
 
         # Initial sync with hardware position to start with accurate tracking
         self._last_position_sync = 0.0  # Force immediate sync on first tick
@@ -598,28 +645,78 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
                 logger.debug("Initial position sync failed: %s", e)
 
         logger.info("DefaultNetwork started (%.1f Hz)", self._config.update_hz)
+        return True
 
     def stop(self) -> None:
-        """Stop the default network."""
-        self._running = False
+        """Stop the default network: its tick thread, its background tasks and its bus ``Percept`` subscription.
 
-        # Stop background tasks first
+        ``start()`` restores the subscription (#1263 part 3); the pain bridge stays subscribed until ``close()``
+        (#1866). The last percept and detections are cleared, so a restarted network never acts on input from before
+        the stop (a gaze move toward a target that is gone); ``start()`` clears them again after any stop, for a percept
+        already in flight. The ``_running`` flip, the unsubscribe and the clear run under ``_lifecycle_lock``, the lock
+        ``start()`` checks under, so a concurrent restart never sees a subscription that is being removed. The thread
+        join runs after the lock, so a ``start()`` in that gap can briefly overlap the old tick thread; the one restart
+        path (``DefaultNetworkController.configure_for_mode``) stops and starts on one thread."""
+        with self._lifecycle_lock:
+            self._running = False
+            self._stopped_since_start = True
+            if self._subscribed_to_bus and self._bus is not None:
+                try:
+                    from maxim.agents.bus import Percept
+
+                    self._bus.unsubscribe(Percept, self.on_percept)
+                    self._subscribed_to_bus = False
+                except Exception as e:
+                    logger.warning("DefaultNetwork: unsubscribing from the bus failed: %s", e)
+            with self._detection_lock:
+                self._latest_detections = []
+                self._latest_percept = None
+
         self._background_tasks.stop()
 
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
 
-        # Unsubscribe from bus
-        if self._subscribed_to_bus and self._bus is not None:
-            try:
-                from maxim.agents.bus import Percept
-
-                self._bus.unsubscribe(Percept, self.on_percept)
-                self._subscribed_to_bus = False
-            except Exception:
-                pass
-
         logger.info("DefaultNetwork stopped")
+
+    def close(self) -> None:
+        """End the network for good (#1866 Q5 (a)): ``stop()``, then the pain bridge's unsubscribe, and mark it closed.
+
+        ``stop()`` is also the per-tick mode toggle (``DefaultNetworkController.configure_for_mode``), so it keeps the
+        pain bridge subscribed; only this terminal close removes it. Idempotent; ``start()`` refuses afterwards. It
+        commands no motion: it only stops the tick thread and drops the subscription. The bridge's unsubscribe runs
+        even when ``stop()`` raises."""
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self.stop()
+        finally:
+            if self._pain_bridge is not None:
+                self._pain_bridge.close()
+        logger.info("DefaultNetwork closed")
+
+    @property
+    def is_closed(self) -> bool:
+        """Whether ``close()`` has run (terminal: ``start()`` refuses)."""
+        return self._closed
+
+    @property
+    def closed_by(self) -> DNClosedBy:
+        """Which close a loop session's end gives this network (the constructor's required ``closed_by``)."""
+        return self._closed_by
+
+    def end_session(self) -> Literal["closed", "stopped"]:
+        """One loop session's end for this network (#1866, owner decision 2026-12-07): ``close()`` when
+        ``closed_by == "session"``, else ``stop()`` only, leaving the pain bridge subscribed for the owner's code and
+        the terminal close to the owner's teardown. Returns which ran. Commands no motion: both only stop the tick
+        thread (and the close drops the subscription)."""
+        if self._closed_by == "session":
+            self.close()
+            return "closed"
+        self.stop()
+        return "stopped"
 
     # inhibit, release, boost_behavior, clear_behavior_overrides,
     # set_interests, set_active_goal  →  InhibitionMixin

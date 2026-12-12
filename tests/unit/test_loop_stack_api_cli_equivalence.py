@@ -116,7 +116,7 @@ def test_api_run_states_its_old_arguments_and_nothing_else(
     assert merged["hippocampus"] is None and merged["memory_hub"] is None and merged["pain_bus"] is None
     _assert_rest_is_default(merged, _API_STATES)
     for name in ("bio_enrichment_pipeline", "thought_gate", "default_network", "run_id", "percept_source"):
-        assert merged.get(name) is None, f"api.run gained {name} (#1844 is the owner's call)"
+        assert merged.get(name) is None, f"learning=False api.run got {name} (it builds no bio stack)"
 
 
 def test_api_run_hands_the_loop_the_instances_subsystems_and_the_hub_the_agent_holds(
@@ -124,18 +124,31 @@ def test_api_run_hands_the_loop_the_instances_subsystems_and_the_hub_the_agent_h
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    hub = MagicMock(name="hub")
+    pain = MagicMock(name="pain")
     inst = SimpleNamespace(
-        hippocampus=MagicMock(name="hippocampus"),
-        memory_hub=MagicMock(name="hub"),
-        pain_bus=MagicMock(name="pain"),
+        hippocampus=hub.hippocampus,
+        memory_hub=hub,
+        pain_bus=pain,
+        bio_stack=SimpleNamespace(
+            hippocampus=hub.hippocampus,
+            memory_hub=hub,
+            pain_bus=pain,
+            bio_enrichment_pipeline=MagicMock(name="enrich"),
+            thought_gate=MagicMock(name="gate"),
+            default_network=None,
+        ),
         shutdown=lambda: None,
     )
     merged = _run_api(mocked_run_runtime, monkeypatch, tmp_path, instance=inst)
     assert merged["hippocampus"] is inst.hippocampus
     assert merged["memory_hub"] is inst.memory_hub
     assert merged["pain_bus"] is inst.pain_bus
+    # #1844 (owner 2026-11-28): the memory-read path, from the instance's bio stack as talk and the cli take it
+    assert merged["bio_enrichment_pipeline"] is inst.bio_stack.bio_enrichment_pipeline
+    assert merged["thought_gate"] is inst.bio_stack.thought_gate
     assert getattr(merged["agent"], "memory_hub", inst.memory_hub) is inst.memory_hub  # wired before the call
-    _assert_rest_is_default(merged, _API_STATES)
+    _assert_rest_is_default(merged, _API_STATES | {"bio_enrichment_pipeline", "thought_gate"})
 
 
 # ── cli: _run_cli_agentic_loop ─────────────────────────────────────────────────
@@ -173,14 +186,46 @@ def _worker(*, coach: Any = None, embodied: bool = False) -> Any:
     return w
 
 
-def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: Any = None, agent: Any = None) -> int:
+class _State:
+    """The run state ``run_loop_stack`` records its absent world components in (#1858 R4); compares equal to the
+    string the pre-#1858 fixture passed, so the value pins below stay as they were."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+
+    def __eq__(self, other: object) -> bool:
+        return other == "state" or other is self
+
+    __hash__ = object.__hash__
+
+
+def _cli_hub() -> Any:
+    hub = MagicMock(name="hub")
+    hub.hippocampus = "hippo"
+    return hub
+
+
+def _cli_bio(hub: Any) -> Any:
+    """The CLI's BioStack (``with_bio_stack=True`` always builds one): the helper reads the deliberation pair from it."""
+    return SimpleNamespace(
+        hippocampus="hippo",
+        memory_hub=hub,
+        pain_bus="pain",
+        bio_enrichment_pipeline="enrich",
+        thought_gate="gate",
+        default_network=None,
+    )
+
+
+def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: Any = _MISSING, agent: Any = None) -> int:
     from maxim import cli
 
+    hub = _cli_hub() if hub is _MISSING else hub
     return cli._run_cli_agentic_loop(
         args,
         agent=agent if agent is not None else _Agent(hub),
         environment="env",
-        state="state",
+        state=_State(),
         memory="memory",
         decision_engine="de",
         executor="executor",
@@ -190,8 +235,7 @@ def _cli_call(args: Any, *, llm_worker: Any, embodiment_ref: Any = None, hub: An
         memory_hub=hub,
         pain_bus="pain",
         nac="nac",
-        bio_enrichment_pipeline="enrich",
-        thought_gate="gate",
+        bio=_cli_bio(hub),
         evaluators=["ev"],
         max_steps=7,
         run_id="run-1",
@@ -203,7 +247,7 @@ def test_cli_states_its_old_arguments_and_nothing_else(monkeypatch: pytest.Monke
     calls, loop = _recorder()
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
     worker = _worker()
-    hub = MagicMock(name="hub")
+    hub = _cli_hub()
     rc = _cli_call(SimpleNamespace(), llm_worker=worker, hub=hub)
     assert rc == 0
     [merged] = calls
@@ -269,7 +313,7 @@ def test_cli_hub_mismatch_is_refused_before_the_loop(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
     worker = _worker()
     with pytest.raises(ValueError, match="memory hub"):
-        _cli_call(SimpleNamespace(), llm_worker=worker, hub=MagicMock(name="hub"), agent=_Agent(None))
+        _cli_call(SimpleNamespace(), llm_worker=worker, hub=_cli_hub(), agent=_Agent(None))
     assert calls == []
     worker.stop.assert_called_once_with()  # the finally still stops the worker
 
@@ -311,19 +355,28 @@ def test_cli_sim_run_wires_the_scenario_reuses_the_pain_bus_and_returns_the_verd
     assert merged["state_home"] == "/tmp/sbx"
     assert merged["pain_bus"] == "pain" and args._sim_pain_bus == "pain"  # the bio-stack's bus, reused (F2)
     assert args._sim_hippo == "hippo"
-    assert reports == [{"src": "SRC", "sink": "SINK", "nac": "nac", "memory_hub": None, "executor": "executor"}]
+    [report] = reports
+    assert report == {
+        "src": "SRC",
+        "sink": "SINK",
+        "nac": "nac",
+        "memory_hub": report["memory_hub"],
+        "executor": "executor",
+    }
+    assert report["memory_hub"] is merged["memory_hub"]
     assert order == ["log", "cleanup"]
     worker.stop.assert_called_once_with()
 
 
-def test_cli_sim_pain_bus_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``getattr(args, "_sim_pain_bus", None) or pain_bus``: a bus set on args before the call is the one the loop
-    gets (the reuse step only runs with a sim source)."""
+def test_cli_the_loop_always_gets_the_stacks_bus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old ``getattr(args, "_sim_pain_bus", None) or pain_bus`` indirection is gone (#1858 review): only
+    ``_reuse_bio_pain_bus_for_sim`` set that attribute, to the stack's own bus, so the loop takes the bus it is
+    handed and a stray bus on args never reaches it."""
     calls, loop = _recorder()
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
-    _cli_call(SimpleNamespace(_sim_pain_bus="override"), llm_worker=_worker())
+    _cli_call(SimpleNamespace(_sim_pain_bus="stray"), llm_worker=_worker())
     [merged] = calls
-    assert merged["pain_bus"] == "override"
+    assert merged["pain_bus"] == "pain"
 
 
 def test_main_impl_hands_the_helper_its_own_components() -> None:
@@ -359,10 +412,28 @@ def test_main_impl_hands_the_helper_its_own_components() -> None:
         "memory_hub": "_cli_memory_hub",
         "pain_bus": "_cli_pain_bus",
         "nac": "_cli_nac",
-        "bio_enrichment_pipeline": "_cli_bio_enrichment",
-        "thought_gate": "_cli_thought_gate",
+        "bio": "_cli_bio",
         "evaluators": "evaluators",
         "max_steps": "epochs_value",
         "run_id": "run_id",
         "embodiment_ref": "_embodiment_ref",
     }
+
+
+def test_api_run_learning_hands_the_loop_the_real_bio_stacks_pipeline_and_gate(
+    mocked_run_runtime: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#1844 through the REAL ``AgentFactory`` (only the LLM, agent and loop mocked): a fake instance cannot see a
+    renamed bio-stack field, which ``getattr(..., None)`` would turn into a silent ``None``, and the bio stack builds
+    both under a logged ``except`` that leaves them ``None``."""
+    from maxim.integration.bio_enrichment import BioEnrichmentPipeline
+    from maxim.runtime.thought_gate import ThoughtGate
+
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    mocked_run_runtime.api.run(model="test-profile", goal="look around", home_dir=str(tmp_path / "home"), learning=True)
+    [merged] = calls
+    assert isinstance(merged["bio_enrichment_pipeline"], BioEnrichmentPipeline), merged["bio_enrichment_pipeline"]
+    assert isinstance(merged["thought_gate"], ThoughtGate), merged["thought_gate"]

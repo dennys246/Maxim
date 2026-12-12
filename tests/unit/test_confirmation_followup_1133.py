@@ -50,6 +50,7 @@ def _pending() -> PendingConfirmation:
     data = _confirmation_data()
     return PendingConfirmation.from_proposal(
         LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id="r-1133",
             action=data["action"],
             reasoning=data["reasoning"],
@@ -215,6 +216,7 @@ class TestPlanRejectToolName:
         ctrl = _controller()
         ctrl.pending_confirmation = None
         ctrl.pending_plan_proposal = LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id="r1",
             action=action,
             reasoning="plan",
@@ -266,6 +268,7 @@ class TestReviewPins:
         ctrl = _controller()
         ctrl.pending_confirmation = None
         ctrl.pending_plan_proposal = LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id="r-plan",
             action={"tool_name": "write_file", "params": {}},
             reasoning="plan",
@@ -294,6 +297,7 @@ class TestReviewPins:
         """Same crash surface as the main path: the raise is not swallowed, and the bookkeeping ran."""
         ctrl = _controller()
         ctrl.pending_proposal = LLMProposal(
+            origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
             request_id="newer",
             action={"tool_name": "x"},
             reasoning="",
@@ -336,6 +340,7 @@ class TestReviewPins:
     def test_the_record_names_a_missing_tool_unknown(self, action):
         pc = PendingConfirmation.from_proposal(
             LLMProposal(
+                origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
                 request_id="r",
                 action=action,
                 reasoning="",
@@ -351,6 +356,7 @@ class TestReviewPins:
     def test_non_dict_params_read_as_empty(self, params):
         pc = PendingConfirmation.from_proposal(
             LLMProposal(
+                origin=InputSource.OPERATOR,  # a typed turn's proposal (#1729)
                 request_id="r",
                 action={"tool_name": "t", "params": params},
                 reasoning="",

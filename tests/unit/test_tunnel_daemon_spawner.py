@@ -10,30 +10,10 @@ from unittest.mock import MagicMock, patch
 from maxim.tunnel import daemon_spawner
 from maxim.tunnel.daemon_spawner import (
     TunnelDaemonSpawner,
-    cloudflared_already_running,
     resolve_config_path,
 )
 
-
-# ─── cloudflared process detection ────────────────────────────────────────
-
-
-class TestAlreadyRunning:
-    def test_returns_true_when_pgrep_finds_process(self):
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = "12345 /usr/bin/cloudflared tunnel run maxim-llm\n"
-            assert cloudflared_already_running() is True
-
-    def test_returns_false_when_pgrep_empty(self):
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 1
-            mock_run.return_value.stdout = ""
-            assert cloudflared_already_running() is False
-
-    def test_returns_false_on_exception(self):
-        with patch("subprocess.run", side_effect=OSError("pgrep not found")):
-            assert cloudflared_already_running() is False
+# cloudflared process detection (is OUR tunnel served?) lives in tests/unit/test_tunnel_ours_1899.py.
 
 
 # ─── config path resolution ───────────────────────────────────────────────

@@ -65,15 +65,15 @@ def run_doctor_subcommand(argv: Sequence[str]) -> int:
     )
 
     if as_json:
-        _json_report(sections, info)
+        json_report(sections, info)
     else:
-        _print_report(sections)
+        print_report(sections)
 
     if retry and not as_json:
         return _retry_loop(sections, info, role=role, peer_url=peer_url)
 
     # Exit code reflects the worst status seen
-    worst = _worst_status(sections)
+    worst = worst_status(sections)
     return {"ok": 0, "warn": 0, "fail": 1, "info": 0}[worst]
 
 
@@ -150,7 +150,7 @@ def _parse_as_flag(argv: list[str]) -> tuple[str | None, str | None]:
     return role_str, peer_url
 
 
-def _print_report(sections: list[tuple[str, list[CheckResult]]]) -> None:
+def print_report(sections: list[tuple[str, list[CheckResult]]]) -> None:
     print()
     for name, results in sections:
         print(f"━━━ {name} ━━━")
@@ -162,7 +162,7 @@ def _print_report(sections: list[tuple[str, list[CheckResult]]]) -> None:
         print()
 
 
-def _json_report(sections: list[tuple[str, list[CheckResult]]], info: PlatformInfo) -> None:
+def json_report(sections: list[tuple[str, list[CheckResult]]], info: PlatformInfo) -> None:
     """Print machine-readable JSON to stdout."""
     output = {
         "platform": {
@@ -187,12 +187,12 @@ def _json_report(sections: list[tuple[str, list[CheckResult]]], info: PlatformIn
             }
             for name, results in sections
         ],
-        "worst_status": _worst_status(sections),
+        "worst_status": worst_status(sections),
     }
     print(json.dumps(output, indent=2))
 
 
-def _worst_status(sections: list[tuple[str, list[CheckResult]]]) -> str:
+def worst_status(sections: list[tuple[str, list[CheckResult]]]) -> str:
     worst = "ok"
     for _, results in sections:
         for r in results:

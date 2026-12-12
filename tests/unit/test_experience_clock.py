@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+
 import ast
 import inspect
 import logging
@@ -154,7 +156,7 @@ def test_the_autonomy_controller_accounts_its_paused_time(monkeypatch):
 
     mono = _FakeMonotonic()
     monkeypatch.setattr(autonomy.time, "monotonic", mono)
-    controller = autonomy.AutonomyController()
+    controller = autonomy.AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6)
     controller.emergency_halt("test")
     mono.t += 30.0
     assert controller.paused_seconds_total() == 30.0  # the open pause counts
@@ -175,7 +177,7 @@ def test_every_bridge_turn_moves_the_world(aut_mode):
     # substrate-primary injects no text, but the world still took its turn (round-2 review S1)
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(response_timeout=0.05, settle_s=0.01, aut_mode=aut_mode)
+    bridge = SimulationBridge(approval_exempt=True, response_timeout=0.05, settle_s=0.01, aut_mode=aut_mode)
     before = bridge.percept_source.experience_turns()
     bridge.send_and_wait("the tide comes in", timeout=0.05, settle_s=0.01)
     assert bridge.percept_source.experience_turns() == before + 1

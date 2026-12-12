@@ -148,34 +148,56 @@ def baseline_key(file: str, imported_module: str, scope: str) -> str:
 
 LAYER_RULES: dict[str, dict[str, list[str]]] = {
     "agents": {
-        "must_not_import": ["tools", "environment", "hardware", "conscience", "runtime"],
+        "must_not_import": ["tools", "environment", "hardware", "conscience", "runtime", "devices"],
     },
     "planning": {
-        "must_not_import": ["tools", "environment", "hardware", "runtime"],
+        "must_not_import": ["tools", "environment", "hardware", "runtime", "devices"],
     },
     "environment": {
         "must_not_import": ["tools", "hardware"],
     },
     "tools": {
-        "must_not_import": ["agents", "planning", "environment", "runtime", "conscience"],
+        "must_not_import": ["agents", "planning", "environment", "runtime", "conscience", "devices"],
     },
     "memory": {
-        "must_not_import": ["agents", "planning", "tools", "environment", "runtime"],
+        "must_not_import": ["agents", "planning", "tools", "environment", "runtime", "devices"],
     },
     "runtime": {
-        "must_not_import": ["conscience"],
+        "must_not_import": ["conscience", "devices"],
     },
     "skills": {
         "must_not_import": ["agents", "planning", "runtime", "conscience"],
     },
     "bridges": {
-        "must_not_import": ["agents", "planning", "tools", "runtime", "conscience"],
+        "must_not_import": ["agents", "planning", "tools", "runtime", "conscience", "devices"],
     },
     # #1499 (Architecture scoped S1): the motion types (MotionOutcome, and PR 2's
     # MotionTicket) live in hardware/, so the controller never reaches up into
     # the runtime that drives it.
     "hardware": {
-        "must_not_import": ["embodied_runtime", "tools", "runtime", "agents", "planning"],
+        "must_not_import": ["embodied_runtime", "tools", "runtime", "agents", "planning", "devices"],
+    },
+    # #1806 §3b (b): the embodied runtime may use hardware/, never the operator verbs in maxim.devices (its write
+    # verbs are operator writers, D10). #1808 will add devices -> embodied_runtime, never the reverse.
+    "embodied_runtime": {
+        "must_not_import": ["devices"],
+    },
+    # #1806 §3b (c): the device library depends on no CLI, console or agent layer, so the library is usable without
+    # the CLI. embodied_runtime is left off for #1808. Rules match the first segment exactly, so every cli* module is
+    # named (review 1d-ii A1); the transitive half, lazy imports included, is test_1806_devices_import_closure.py.
+    "devices": {
+        "must_not_import": [
+            "runtime",
+            "tools",
+            "agents",
+            "planning",
+            "console",
+            "cli",
+            "cli_parser",
+            "cli_utils",
+            "cli_device",
+            "cli_signals",
+        ],
     },
     # #1315 §1A.3: the observer (maxim.advisor) composes a sealed executor and a closed backend, never the agent,
     # memory or network layers. runtime.agent_loop cannot be fenced here (the observer needs runtime.executor, and
@@ -307,8 +329,123 @@ def _check_file(
                 if violation:
                     violations.append(violation)
 
+    if DEVICES_LAYER in forbidden_layers:
+        violations.extend(_devices_access_violations(tree, layer, rel_path, package_parts))
     violations.sort(key=lambda v: v.line)
     return violations
+
+
+# #1806 §3b (d): the paths into maxim.devices that are not a static import, flagged receiver-agnostically in every
+# layer that bans it (v6 D4-1, delta-5 D5-1..D5-3). No alias table, so no scope tracking to get wrong. Residual,
+# stated: a COMPUTED name (``getattr(maxim, "dev" + "ices")``).
+DEVICES_LAYER = "devices"
+DEVICES_ACCESS_MARKER = "lazy access"
+
+
+def _names_devices(text: str) -> bool:
+    return text in ("devices", ".devices") or text.startswith(("maxim.devices", ".devices"))
+
+
+def _devices_access_violations(
+    tree: ast.AST, layer: str, rel_path: str, package_parts: list[str]
+) -> list[AuditViolation]:
+    """``<any>.devices`` loaded, ``from maxim import *`` (any spelling), and any string naming ``maxim.devices``."""
+    found: list[AuditViolation] = []
+    for node in ast.walk(tree):
+        what = None
+        if isinstance(node, ast.Attribute) and node.attr == DEVICES_LAYER and isinstance(node.ctx, ast.Load):
+            what = ".devices"
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and any(alias.name == "*" for alias in node.names)
+            and _resolve_from_module(node, package_parts) == "maxim"
+        ):
+            what = "*"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and _names_devices(node.value):
+            what = node.value
+        if what is not None:
+            found.append(
+                AuditViolation(
+                    file=rel_path,
+                    line=getattr(node, "lineno", 0),
+                    layer=layer,
+                    imported_module="maxim.devices",
+                    rule=f"{layer} must_not_import {DEVICES_LAYER} ({DEVICES_ACCESS_MARKER})",
+                    scope=SCOPE_MODULE,
+                    names=(what,),
+                )
+            )
+    return found
+
+
+ROBOTS_WRITER = "write_robots_config"
+# The only src/ modules that may name the robots.yaml writer (#1806 D10, approach note §3b (a)): the operator verbs and
+# this rule. Its definition in hardware/config.py is not a reference (a ``def`` is not flagged), so that file is NOT
+# allowed: select_robot and resolve_robot_connection live beside it (review 2-i delta D1). Paths are relative to
+# src/maxim/.
+ROBOTS_WRITER_ALLOWED = frozenset({"devices/_write.py", "utils/audit.py"})
+
+
+def robots_writer_violations(src_root: str | Path | None = None) -> list[AuditViolation]:
+    """Every reference to ``write_robots_config`` in ``src/maxim`` outside :data:`ROBOTS_WRITER_ALLOWED`.
+
+    C2 for robots.yaml (#1806 PR 2-i): the writer lives in ``hardware/``, which the agent-reachable layers may
+    import, so this is what keeps runtime code from writing the operator's registry. An AST rule, not a grep, so no
+    spelling escapes it: a call, a bare or attribute reference (``f = config.write_robots_config``,
+    ``partial(config.write_robots_config, ...)``), an import of the name (aliased, multi-line, relative), or a string
+    naming it (``getattr``; docstrings are prose, not references). A computed name stays a stated residual. Scans
+    every module, not only the ``LAYER_RULES`` layers.
+    """
+    if src_root is None:
+        src_root = Path(__file__).resolve().parent.parent
+    src_root = Path(src_root)
+    found: list[AuditViolation] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(src_root).as_posix()
+        if rel in ROBOTS_WRITER_ALLOWED:
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError, UnicodeDecodeError) as e:
+            found.append(AuditViolation(rel, 0, "robots_writer", "?", f"unparseable, so unaudited ({e})"))
+            continue
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if id(node) in docstrings:
+                continue
+            hit = (
+                (isinstance(node, ast.Name) and node.id == ROBOTS_WRITER)
+                or (isinstance(node, ast.Attribute) and node.attr == ROBOTS_WRITER)
+                or (isinstance(node, ast.alias) and node.name.split(".")[-1] == ROBOTS_WRITER)
+                or (isinstance(node, ast.Constant) and isinstance(node.value, str) and ROBOTS_WRITER in node.value)
+            )
+            if hit:
+                found.append(
+                    AuditViolation(
+                        file=rel,
+                        line=getattr(node, "lineno", 0),
+                        layer=rel.split("/")[0],
+                        imported_module="maxim.hardware.config",
+                        rule=f"only {sorted(ROBOTS_WRITER_ALLOWED)} may name {ROBOTS_WRITER} (#1806 D10)",
+                        names=(ROBOTS_WRITER,),
+                    )
+                )
+    return found
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    """``id()`` of every module, class and function docstring constant in ``tree``."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                found.add(id(first.value))
+    return found
 
 
 def _resolve_from_module(node: ast.ImportFrom, package_parts: list[str]) -> str:

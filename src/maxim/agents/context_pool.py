@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.net import redact_urls
+from maxim.utils.prompt_text import sourced_line
 
 if TYPE_CHECKING:
     from maxim.agents.bus import Percept
@@ -78,14 +80,23 @@ class ContextPoolConfig:
 
 @dataclass
 class ContextEntry:
-    """A single entry in the context pool."""
+    """A single entry in the context pool.
+
+    How it renders into a prompt (#1943 PR B, point 6) is decided at READ time (``render_entry``), never from the
+    stored ``content``'s shape: ``live`` holds the raw words, their origin and a tool's raw result for an entry made
+    in THIS process, and ``restored`` marks one read back from disk. Neither is written by ``to_dict``, so nothing on
+    disk can claim an origin or a frame: ``from_dict`` always yields a restored entry with no live data."""
 
     timestamp: float
     entry_type: str  # "percept", "outcome", "agent_state", "abstraction", "summary"
     content: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    live: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)  # never persisted
+    restored: bool = field(default=False, compare=False)  # never persisted
 
-    # Estimated token count (rough: ~4 chars per token)
+    # Estimated token count (rough: ~4 chars per token). Counts the stored ``content``, not the rendered line (tags,
+    # quotes, an outcome's frame): summarization triggers a little later than the prompt text's size suggests; the
+    # prompt itself is cut by ``get_context_text(max_tokens=...)`` on what is rendered.
     @property
     def estimated_tokens(self) -> int:
         return max(1, len(self.content) // 4)
@@ -100,11 +111,13 @@ class ContextEntry:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ContextEntry:
+        """An entry read back from a file: restored, whatever type or metadata the file claims (#1943, Q2)."""
         return cls(
             timestamp=float(data.get("timestamp", 0)),
             entry_type=str(data.get("type", "unknown")),
             content=str(data.get("content", "")),
             metadata=dict(data.get("metadata", {})),
+            restored=True,
         )
 
 
@@ -135,6 +148,7 @@ class AgentStateEntry:
                 "state": self.state,
                 "success": self.success,
             },
+            live={"kind": "builder"},  # the agent's own state line (#1943 PR B: rendered defanged, untagged)
         )
 
 
@@ -158,17 +172,21 @@ class AbstractionEntry:
                 "confidence": self.confidence,
                 "source": self.source,
             },
+            live={"kind": "builder"},  # an insight the agent formed (#1943 PR B: rendered defanged, untagged)
         )
 
 
 @dataclass
 class ConversationTurn:
-    """A single turn in the conversation history."""
+    """A single turn in the conversation history. ``user_origin`` (who said ``user_input``, #1943 PR B) and
+    ``restored`` are never persisted: a turn read back from disk is restored, its origin UNKNOWN (owner decision Q2)."""
 
     user_input: str
     assistant_response: str
     timestamp: float = field(default_factory=time.time)
     tool_used: str | None = None  # e.g., "respond", "speak"
+    user_origin: InputSource = InputSource.UNKNOWN
+    restored: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -185,6 +203,7 @@ class ConversationTurn:
             assistant_response=str(data.get("assistant", "")),
             timestamp=float(data.get("timestamp", time.time())),
             tool_used=data.get("tool"),
+            restored=True,
         )
 
     def to_context_entry(self) -> ContextEntry:
@@ -197,7 +216,90 @@ class ConversationTurn:
                 "assistant": self.assistant_response,
                 "tool": self.tool_used,
             },
+            live=(
+                {}
+                if self.restored
+                else {
+                    "kind": "conversation",
+                    "user": self.user_input,
+                    "assistant": self.assistant_response,
+                    "user_origin": self.user_origin,
+                }
+            ),
+            restored=self.restored,
         )
+
+    def lines(self) -> list[str]:
+        """The turn as the two prompt lines of Conversation History, each ONE quoted line (``sourced_line``): the
+        user's tagged by who said it, the reply untagged; both ``[restored, unverified]`` when read back from disk."""
+        return [
+            sourced_line(self.user_input, self.user_origin, lead="User:", restored=self.restored),
+            sourced_line(self.assistant_response, None, lead="Maxim:", restored=self.restored),
+        ]
+
+
+def render_entry(entry: ContextEntry, *, framed: bool = True) -> str:
+    """THE prompt text of one context-pool entry, built at read time (#1943 PR B, point 6), always ONE line.
+
+    A restored entry is its stored ``content`` defanged whole and tagged ``[restored, unverified]``, whatever it
+    claims to be. A live entry renders from its raw words: a percept's ``Heard:`` (voice) and ``User input:`` (its
+    origin) lines tagged, a conversation's ``User:`` tagged and ``Maxim:`` not, an ``add_raw`` entry
+    ``[source unverified]``, a summary with the summary tag, and an outcome's raw result framed as data on the spot
+    (``framed``; a fresh nonce on every read, never stored) or, for a summarizer's input, collapsed unframed. An agent
+    state or an abstraction (``kind`` "builder") is the agent's own text, defanged and collapsed to its line. Any other
+    entry (no ``kind``: an embedder's ``ContextEntry``) is FAIL-CLOSED: ``[source unverified]``, like ``add_raw``."""
+    from maxim.utils.content_safety import one_line_text
+
+    if entry.restored:
+        return sourced_line(entry.content, InputSource.UNKNOWN, restored=True)
+    live = entry.live
+    kind = live.get("kind")
+    if kind == "percept":
+        return _render_percept(live)
+    if kind == "conversation":
+        user = sourced_line(str(live["user"])[:100], live["user_origin"], lead="User:")
+        return f"{user} → {sourced_line(str(live['assistant'])[:100], None, lead='Maxim:')}"
+    if kind == "outcome":
+        return _render_outcome(live, framed=framed)
+    if kind == "raw":
+        return sourced_line(entry.content, InputSource.UNKNOWN)
+    if kind == "summary":
+        return sourced_line(live["summary"], lead="[Previous context summary]", summary=True)
+    if kind == "builder":
+        return one_line_text(entry.content)
+    return sourced_line(entry.content, InputSource.UNKNOWN)
+
+
+def _render_percept(live: dict[str, Any]) -> str:
+    from maxim.utils.content_safety import one_line_text
+
+    parts = []
+    if live.get("transcript"):
+        parts.append(sourced_line(str(live["transcript"])[:100], InputSource.VOICE, lead="Heard:"))
+    if live.get("saw"):
+        parts.append(f"Saw: {one_line_text(', '.join(str(label) for label in live['saw']))}")
+    if live.get("cli_input"):
+        parts.append(sourced_line(str(live["cli_input"])[:100], live.get("origin"), lead="User input:"))
+    parts.extend(live.get("notes", ()))
+    return " | ".join(parts)
+
+
+def _render_outcome(live: dict[str, Any], *, framed: bool) -> str:
+    """``Tool 'x' succeeded: <frame>``: the raw result (or error) cut to 100 characters, collapsed, then framed on ONE
+    physical line, so the line truncators can never orphan a frame body and the words cannot forge a line (B7)."""
+    from maxim.modes.definitions import output_is_external
+    from maxim.utils.content_safety import frame_tool_output, one_line_text, safe_tool_name
+
+    tool = str(live.get("tool", ""))
+    head = f"Tool '{safe_tool_name(tool)}' {'succeeded' if live.get('success') else 'failed'}"
+    raw = str(live.get("raw") or "")
+    if not raw:
+        return head
+    text = one_line_text(raw[:100])
+    if not framed:
+        return f"{head}: {text}"
+    external = output_is_external(tool, untrusted_output=bool(live.get("untrusted_output")))
+    return f"{head}: {frame_tool_output(tool, text, external=external).replace(chr(10), ' ')}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -233,15 +335,13 @@ class ContextPool:
         self._summarizer = summarizer
         self._entries: list[ContextEntry] = []
         self._summaries: list[str] = []  # Accumulated summaries
+        self._restored_summaries = 0  # how many of ``_summaries`` (the first ones) were read back from disk (#1943 Q2)
         self._conversation_history: list[ConversationTurn] = []  # Conversation turns
         self._lock = threading.RLock()  # RLock for reentrant safety
         self._total_observations = 0
 
         # Performance: running token total (O(1) instead of O(n) per add)
         self._total_tokens = 0
-
-        # Performance: cached context text (invalidated on modification)
-        self._cached_context_text: str | None = None
 
         # Load from persistence if configured
         if self.config.persistence_path:
@@ -270,11 +370,13 @@ class ContextPool:
         if percept.cli_input:
             parts.append(f'User input: "{percept.cli_input[:100]}"')
 
+        notes = []  # the builder's own markers, rendered as they are
         if percept.has_maxim_keyword:
-            parts.append("(addressed directly)")
+            notes.append("(addressed directly)")
 
         if percept.novelty > 0.5:
-            parts.append(f"[novelty: {percept.novelty:.1f}]")
+            notes.append(f"[novelty: {percept.novelty:.1f}]")
+        parts.extend(notes)
 
         if not parts:
             return  # Nothing notable to record
@@ -289,6 +391,14 @@ class ContextPool:
                 "salience": percept.salience,
                 "novelty": percept.novelty,
             },
+            live={  # the raw words and who said them, rendered at read time (#1943 PR B; never persisted)
+                "kind": "percept",
+                "transcript": percept.transcript_chunk or "",
+                "saw": [d.get("label", "object") for d in (percept.detections or [])[:5]],
+                "cli_input": percept.cli_input or "",
+                "origin": as_input_source(getattr(percept, "origin", None)),
+                "notes": notes,
+            },
         )
 
         self._add_entry(entry)
@@ -300,23 +410,25 @@ class ContextPool:
         success: bool,
         result_summary: str | None = None,
         error: str | None = None,
+        *,
+        untrusted_output: bool = False,
     ) -> None:
-        """Add a tool execution outcome."""
+        """Add a tool execution outcome. The prompt shows its result framed as data, built at read time from the raw
+        text kept here (``render_entry``, #1943 B7): ``untrusted_output`` frames it external, like a follow-up."""
         if not self.config.include_outcomes:
             return
 
         status = "succeeded" if success else "failed"
         parts = [f"Tool '{tool_name}' {status}"]
-
         if result_summary:
-            parts.append(f": {result_summary[:100]}")
+            raw = result_summary
         elif error:
-            parts.append(f": {redact_urls(error)[:100]}")  # reduce, then cut: this text reaches the prompt (#1801)
+            raw = redact_urls(error)[:100]  # reduce, then cut: this text reaches the prompt (#1801)
+        else:
+            raw = ""
+        if raw:
+            parts.append(f": {raw[:100]}")
         content = "".join(parts)
-        if "TOOL_OUTPUT" in content:  # a cut through a recalled frame never shows its body bare (Session R, rule 2)
-            from maxim.utils.content_safety import drop_unbalanced_frames
-
-            content = drop_unbalanced_frames(content)[0]
 
         entry = ContextEntry(
             timestamp=time.time(),
@@ -325,6 +437,13 @@ class ContextPool:
             metadata={
                 "tool": tool_name,
                 "success": success,
+            },
+            live={
+                "kind": "outcome",
+                "tool": tool_name,
+                "success": success,
+                "raw": raw,
+                "untrusted_output": untrusted_output,
             },
         )
         self._add_entry(entry)
@@ -342,12 +461,13 @@ class ContextPool:
         self._add_entry(abstraction.to_context_entry())
 
     def add_raw(self, entry_type: str, content: str, **metadata: Any) -> None:
-        """Add a raw entry."""
+        """Add a raw entry (embedder API). Nobody can say who wrote it, so it renders ``[source unverified]``."""
         entry = ContextEntry(
             timestamp=time.time(),
             entry_type=entry_type,
             content=content,
             metadata=metadata,
+            live={"kind": "raw"},
         )
         self._add_entry(entry)
 
@@ -356,12 +476,16 @@ class ContextPool:
         user_input: str,
         assistant_response: str,
         tool_used: str | None = None,
+        *,
+        user_origin: InputSource = InputSource.UNKNOWN,
     ) -> None:
-        """Add a conversation turn (user input + assistant response pair)."""
+        """Add a conversation turn (user input + assistant response pair), with who said the input (#1943 PR B;
+        UNKNOWN, rendered unverified, unless the caller says)."""
         turn = ConversationTurn(
             user_input=user_input,
             assistant_response=assistant_response,
             tool_used=tool_used,
+            user_origin=as_input_source(user_origin),
         )
         with self._lock:
             self._conversation_history.append(turn)
@@ -379,17 +503,11 @@ class ContextPool:
             return [turn.to_dict() for turn in turns]
 
     def get_conversation_text(self, max_turns: int = 10) -> str:
-        """Get conversation history formatted as text for prompts."""
+        """Get conversation history formatted as text for prompts: two ONE-line, tagged lines per turn
+        (``ConversationTurn.lines``, #1943 PR B), so a line break in either cannot forge a ``User:`` turn."""
         with self._lock:
             turns = self._conversation_history[-max_turns:]
-            if not turns:
-                return ""
-
-            lines = []
-            for turn in turns:
-                lines.append(f"User: {turn.user_input}")
-                lines.append(f"Maxim: {turn.assistant_response}")
-            return "\n".join(lines)
+            return "\n".join(line for turn in turns for line in turn.lines())
 
     def _add_entry(self, entry: ContextEntry) -> None:
         """Add entry and trigger summarization if needed."""
@@ -398,9 +516,6 @@ class ContextPool:
 
             # O(1) token update instead of O(n) sum
             self._total_tokens += entry.estimated_tokens
-
-            # Invalidate cached context text
-            self._cached_context_text = None
 
             # Check if summarization is needed (now O(1))
             if self._total_tokens > self.config.max_tokens or len(self._entries) > self.config.max_entries:
@@ -441,6 +556,7 @@ class ContextPool:
             entry_type="summary",
             content=f"[Previous context summary] {summary}",
             metadata={"entries_summarized": len(old_entries)},
+            live={"kind": "summary", "summary": summary},
         )
 
         self._entries = [summary_entry] + recent_entries
@@ -448,17 +564,15 @@ class ContextPool:
         # Recalculate token total after major modification
         self._total_tokens = sum(e.estimated_tokens for e in self._entries)
 
-        # Invalidate cached context text
-        self._cached_context_text = None
-
         logger.debug(f"Summarized {len(old_entries)} entries into {summary_entry.estimated_tokens} tokens")
 
     def _fallback_summarize(self, entries: list[ContextEntry]) -> str:
-        """Create a simple summary without LLM."""
+        """Create a simple summary without LLM, from each entry's tagged, unframed render (#1943 PR B: a summary never
+        holds a frame, and the tags of the lines it summarizes ride into it)."""
         # Group by type
         by_type: dict[str, list[str]] = {}
         for entry in entries:
-            by_type.setdefault(entry.entry_type, []).append(entry.content)
+            by_type.setdefault(entry.entry_type, []).append(render_entry(entry, framed=False))
 
         parts = []
         for entry_type, contents in by_type.items():
@@ -475,10 +589,10 @@ class ContextPool:
         return "" if perceived is None else f"[{perceived.strftime('%H:%M:%S')}] "
 
     def _entries_to_text(self, entries: list[ContextEntry]) -> str:
-        """Convert entries to plain text for summarization."""
+        """Convert entries to plain text for summarization: each entry's tagged, unframed render (#1943 PR B, Q3)."""
         lines = []
         for entry in entries:
-            lines.append(f"{self._stamp_prefix(entry)}{entry.content}")
+            lines.append(f"{self._stamp_prefix(entry)}{render_entry(entry, framed=False)}")
         return "\n".join(lines)
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -486,36 +600,36 @@ class ContextPool:
     # ─────────────────────────────────────────────────────────────────────────
 
     def get_context_text(self, max_tokens: int | None = None) -> str:
-        """Get the full context as text for LLM prompts (cached when no truncation)."""
+        """Get the full context as text for LLM prompts, rendered at read time (``render_entry``, #1943 PR B): every
+        line is one entry, tagged by its origin; a summary line carries the summary tag. Never cached: an outcome's
+        frame takes a fresh nonce on every read (B7). ``max_tokens`` keeps the NEWEST whole lines that fit, never a
+        cut through a line: a section header may go while lines under it stay (each carries its own tag), and a single
+        line longer than the whole budget gives an empty text."""
         with self._lock:
-            # Fast path: return cached text if available and no truncation needed
-            if max_tokens is None and self._cached_context_text is not None:
-                return self._cached_context_text
-
-            # Build the text
             parts = []
             if self._summaries:
                 parts.append("=== Historical Context ===")
-                parts.extend(self._summaries[-3:])  # Keep last 3 summaries
+                start = max(0, len(self._summaries) - 3)  # Keep last 3 summaries; a restored one is tagged so
+                parts.extend(
+                    sourced_line(self._summaries[i], summary=True, restored=i < self._restored_summaries)
+                    for i in range(start, len(self._summaries))
+                )
 
             # Add current entries
             if self._entries:
                 parts.append("=== Recent Observations ===")
                 for entry in self._entries:
-                    parts.append(f"{self._stamp_prefix(entry)}{entry.content}")
+                    parts.append(f"{self._stamp_prefix(entry)}{render_entry(entry)}")
 
-            text = "\n".join(parts)
-
-            # Cache the untruncated version
-            if max_tokens is None:
-                self._cached_context_text = text
-            else:
-                # Truncate if needed
-                max_chars = max_tokens * 4
-                if len(text) > max_chars:
-                    text = text[-max_chars:]
-
-            return text
+            if max_tokens is not None:
+                max_chars, kept, size = max_tokens * 4, [], 0
+                for line in reversed(parts):
+                    if size + len(line) + 1 > max_chars:
+                        break
+                    kept.append(line)
+                    size += len(line) + 1
+                parts = kept[::-1]
+            return "\n".join(parts)
 
     def get_recent_entries(self, count: int = 10) -> list[ContextEntry]:
         """Get the most recent entries."""
@@ -558,7 +672,8 @@ class ContextPool:
 
                 check_format_version(data, "context_pool", log=logger)
                 self._entries = [ContextEntry.from_dict(e) for e in data.get("entries", [])]
-                self._summaries = data.get("summaries", [])
+                self._summaries = [str(s) for s in data.get("summaries", [])]
+                self._restored_summaries = len(self._summaries)  # nothing on disk is trusted (#1943 Q2)
                 self._conversation_history = [
                     ConversationTurn.from_dict(t) for t in data.get("conversation_history", [])
                 ]
@@ -602,6 +717,7 @@ class ContextPool:
         with self._lock:
             self._entries.clear()
             self._summaries.clear()
+            self._restored_summaries = 0
             self._conversation_history.clear()
             self._total_observations = 0
 

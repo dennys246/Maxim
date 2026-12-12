@@ -39,12 +39,20 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
-from maxim.exceptions import MotionRefusalKind, MotionRefused
+from maxim.exceptions import (
+    DeviceConfigRefused,
+    DeviceConnectRefused,
+    DeviceUnreachable,
+    MotionRefusalKind,
+    MotionRefused,
+)
 from maxim.hardware.capabilities import (
     RobotCapabilities,
     RobotConnectionState,
     RobotState,
 )
+from maxim.hardware.devices_types import DevicePin
+from maxim.utils.optional_deps import OptionalDependencyError
 from maxim.hardware.streams import AudioStream, VideoStream
 from maxim.utils.logging import log_swallowed_exception
 
@@ -607,6 +615,15 @@ class RobotController(ABC):
         """Check if robot is connected."""
         return self._state.is_connected
 
+    def verified_identity(self) -> DevicePin:
+        """The ``hardware_id:`` pin this controller verified on its current connection (#1806 PR 1b).
+
+        The default verifies nothing: ``DevicePin.UNPINNED``. The registry connects a PINNED entry only through a
+        controller whose constructor takes ``expected_identity`` and whose ``verified_identity()`` equals the pin
+        after ``connect``; a controller that cannot verify one is refused for a pinned entry, never trusted.
+        """
+        return DevicePin.UNPINNED
+
     def reconnect(self, timeout: float = 30.0, max_attempts: int = 3) -> bool:
         """Attempt to reconnect to the robot.
 
@@ -629,8 +646,26 @@ class RobotController(ABC):
             )
 
             self.disconnect()
-            if self.connect(timeout=timeout):
-                return True
+            try:
+                if self.connect(timeout=timeout):
+                    return True
+            except OptionalDependencyError as e:  # the SDK vanished mid-run (review DW7): typed, never a worker crash
+                self.stop_motion()
+                refused = DeviceConfigRefused(str(e))
+                self._update_state(connection_state=RobotConnectionState.ERROR, error_message=str(refused))
+                raise refused from e
+            except DeviceUnreachable as e:  # retryable: this attempt failed, the loop goes on (§4.5)
+                logger.warning(
+                    "Reconnection attempt %d/%d for %s failed: %s", attempt + 1, max_attempts, self._robot_id, e
+                )
+            except DeviceConnectRefused as e:
+                # Any other refusal (a different robot answers, or a local setting refuses) is never retried: latch
+                # the sticky stop, which only a successful wake clears, and re-raise (#1806 §4.5).
+                # ConnectionMixin._soft_reconnect ends the run.
+                logger.error("Reconnect of %s refused, stopping its motion: %s", self._robot_id, e)
+                self.stop_motion()
+                self._update_state(connection_state=RobotConnectionState.ERROR, error_message=str(e))
+                raise
 
         self._update_state(
             connection_state=RobotConnectionState.ERROR,

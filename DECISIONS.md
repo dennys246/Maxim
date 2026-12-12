@@ -2,6 +2,33 @@
 
 This file tracks decisions that affect public behavior, repo structure, and long-term maintenance.
 
+## 2026-12-06 — A voice-origin action above the voice ceiling needs a typed operator (#1729 PR 1, #1519 part b)
+
+### Decision (owner, 2026-11-21 O1-O5 and 2026-12-06; docs/plans/voice_turn_gate_1519_approach.md)
+
+- **Origin is the least-trusted human input rendered as an instruction**, and UNKNOWN counts as VOICE: an origin
+  nobody can name is gated like a room microphone (fail-closed). It is copied request → proposal → follow-up →
+  confirmation → PLANNING proposal, never recomputed.
+- **Only a typed operator confirms** an action above the voice ceiling: `VOICE_CEILING_APPROVERS = {OPERATOR}`, listed
+  member by member, never derived from `HUMAN_APPROVERS` (a sim's, the loop's or a voice "yes" is refused). With no
+  typed channel attached the action is refused at once and the refusal spoken; it is never left waiting.
+- **An origin is never persisted**: not on the percept wire, not restored from a session file or a saved runtime
+  state, so a stored or peer-sent record cannot claim an operator.
+- **The sim exemption is a hardware one**: a sim's words bind SIM only from a source stamped clean
+  (`SimulationBridge`'s, and the sim orchestrator's own narrator since the 2026-12-06 decision) with no hardware behind
+  it (no live robot handle in the tools, no modulator backend on the body). A virtual SEM body is no robot; a live mic
+  binds VOICE by its slot whatever the source says.
+
+### Reason
+
+A room-mic "yes" (or a TV saying "maxim") satisfied every gate a typed one did, and every action ran at AUTONOMOUS.
+
+### Tradeoffs
+
+- The narrator reads the AUT's output, so AUT-injected text can reach SIM trust (recorded residual).
+- Sourceless deferred inputs read UNKNOWN until #1729 PR 2 carries their source; a non-clean sim (the CLI `--sim`
+  scenario, minecraft) gates its effectful actions like voice.
+
 ## 2026-11-16 — The loop's runtime-state file is one per run, in its own root (#1264, D15's CWD-relative half)
 
 ### Decision (owner, 2026-11-16: option A on #1264, then the three-lens review's decisions the same day)

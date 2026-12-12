@@ -102,6 +102,14 @@ ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
             "`ip route` output parsed for an IP: subprocess output parsed for a value, never logged or sent cut",
         ),
     },
+    "src/maxim/tunnel/daemon_spawner.py::_tunnel_run_processes": {
+        "pid, _, args = line.strip().partition(' ')": (
+            1,
+            "`ps -eo pid=,args=` output parsed for a pid and argv (#1899): never logged or sent; only pids are logged",
+        ),
+        "argv[0]": (1, "the same ps line's program name, compared against `cloudflared`, never logged or sent"),
+        "argv[argv.index('tunnel'):]": (1, "the same ps line's argv, searched for `run`, never logged or sent"),
+    },
     "src/maxim/models/language/router.py::LLMRouter._note_provider_down": {
         "f'down_{http_status}'[:200]": (1, "an int HTTP status read off the exception, no text"),
     },

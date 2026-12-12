@@ -19,8 +19,8 @@ the future C3 admin-API dashboard) can depend on this module alone.
    call this helper rather than re-implementing the mapping inline.
 
 2. **Specific-before-general ordering** (Plan 2 R2c). ``auth_rejected``
-   and ``inference_broken`` classify first; everything else falls to the
-   generic network-down bucket. Inverting the order silently re-classifies
+   and ``inference_broken`` classify first, then ``busy`` and ``loading``
+   (#1609); everything else falls to the generic network-down bucket. Inverting the order silently re-classifies
    auth errors as "inference broken".
 
 3. **Callers do NOT override the returned message/fix.** Round 2 review
@@ -67,9 +67,9 @@ def classify_probe_outcome(
     outcome
         The ``ProbeResult.outcome`` literal from
         :meth:`_MaximPeerBackend.health_check`. Known values:
-        ``ok``, ``auth_rejected``, ``inference_broken``, ``timeout``,
-        ``connection_refused``, ``dns_fail``, ``tls_error``,
-        ``http_5xx``, ``other``. Unknown values fall through to a
+        ``ok``, ``auth_rejected``, ``inference_broken``, ``busy``,
+        ``loading`` (#1609), ``timeout``, ``connection_refused``,
+        ``dns_fail``, ``tls_error``, ``http_5xx``, ``other``. Unknown values fall through to a
         ``warn`` with ``unknown outcome`` in the message.
     detail
         Caller-provided context string. Callers that want a richer
@@ -126,6 +126,29 @@ def classify_probe_outcome(
                 "  1. A model is loaded: maxim peer llm --status\n"
                 "  2. Leader logs: maxim peer logs\n"
                 "  3. VRAM pressure: maxim doctor --as leader"
+            ),
+        )
+    # #1609: after inference_broken, before the network bucket. Both are a LIVE leader that answered; neither
+    # verified readiness, so neither is "ok".
+    if outcome == "busy":
+        return ProbeClassification(
+            status="warn",
+            message=f"busy ({url}): {detail}{latency_tag}",
+            fix=(
+                "The leader is generating for other requests, so readiness was not probed (a probe would only queue).\n"
+                "Nothing to fix if that is expected; re-run when it is idle to verify readiness:\n"
+                "  maxim peer llm --status"
+            ),
+        )
+    if outcome == "loading":
+        return ProbeClassification(
+            status="warn",
+            message=f"model loading ({url}): {detail}",
+            fix=(
+                "The leader proxy is up but its LLM server is not ready yet (still loading, or restarting).\n"
+                "Wait for it, then re-run. Check:\n"
+                "  1. maxim peer llm --status\n"
+                "  2. maxim peer logs"
             ),
         )
     # All remaining network-layer outcomes (timeout / connection_refused

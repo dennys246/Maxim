@@ -16,6 +16,7 @@ lower-only, cloud gate removed, exceptions narrowed + logged.
 from __future__ import annotations
 
 from maxim.agents.llm_worker import LLMWorker
+from maxim.utils.call_identity import CallRole
 
 
 class _RouterStub:
@@ -36,7 +37,7 @@ class _RouterStub:
 
 
 def _make_worker(llm, n_ctx: int) -> LLMWorker:
-    return LLMWorker(llm=llm, n_ctx=n_ctx)
+    return LLMWorker(llm=llm, n_ctx=n_ctx, role=CallRole.AUT)
 
 
 class TestNCtxClamp:

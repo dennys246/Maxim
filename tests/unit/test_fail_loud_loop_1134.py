@@ -8,6 +8,8 @@ the Stage-1 report (``log_swallowed_exception``), so a failure there (the shape 
 
 from __future__ import annotations
 
+from maxim.utils.input_source import InputSource
+
 import importlib.util
 from pathlib import Path
 
@@ -94,7 +96,7 @@ def test_a_failing_prompt_reset_is_reported_and_never_raises(monkeypatch: pytest
 def test_a_failing_memory_record_is_reported_and_the_input_still_lands(reports) -> None:
     ctrl = _controller()
     ctrl.memory.record_command.side_effect = RuntimeError("memory down")
-    ctrl.store_user_input("look around", "cli")
+    ctrl.store_user_input("look around", "cli", origin=InputSource.OPERATOR)
     assert ctrl.state.data["pending_user_input"] == "look around"
     assert reports == [{"context": {"source_type": "cli"}}]
 
@@ -106,6 +108,8 @@ def test_a_failing_prefetch_is_reported_and_clears_the_prefetch(reports) -> None
     ctrl.prefetcher = MagicMock()
     ctrl.prefetcher.prefetch_for_input.side_effect = RuntimeError("fs gone")
     ctrl.pending_prefetch = object()
-    ctrl.run_prefetch("open notes.txt")
+    # A turn typed at the local terminal, the only one that reaches the prefetcher (owner decision 2026-12-11)
+    ctrl.state.data.update(pending_user_input="open notes.txt", pending_user_input_origin="operator")
+    ctrl.run_prefetch("open notes.txt", local_cli=True)
     assert ctrl.pending_prefetch is None
     assert len(reports) == 1

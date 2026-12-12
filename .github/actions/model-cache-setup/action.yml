@@ -1,6 +1,6 @@
 # The model-cache setup both nightly lanes share (#1117): `model-cache-tests` and `slow-tests` each `uses:` this after
 # `actions/checkout`, then keep their own run and roster-check steps, so a red still names its lane. The slow lane
-# adds its apt step BEFORE this and its optional backends AFTER it (so they install over the `-e` install).
+# adds its apt step (scripts/ci_apt_install.sh) BEFORE this and its optional backends AFTER it (so they install over the `-e` install).
 name: Model-cache setup
 description: Install the package with the model-test extras, then restore and warm the Hugging Face model cache.
 runs:

@@ -13,7 +13,7 @@ import collections
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.llm_worker import LLMProposal
@@ -29,11 +29,11 @@ from maxim.runtime.loop_types import (
     PendingConfirmation,
     TimeoutRetry,
 )
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
 from maxim.utils.logging import log_swallowed_exception
-from maxim.utils.structured_logging import log_agentic
+from maxim.utils.structured_logging import log_agentic, log_structured
 
 if TYPE_CHECKING:
     from maxim.agents.autonomy import AutonomyController
@@ -43,6 +43,11 @@ if TYPE_CHECKING:
     from maxim.runtime.tool_dispatch import ExecutionOutcome
 
 logger = logging.getLogger(__name__)
+
+# The origin a line typed by a person at the local terminal binds (``LoopController.prefetch_skip_reason``): OPERATOR,
+# for the embodied runtime's console and, since #1944, for the interactive chat's typed line too (its percept is
+# stamped ``origin=OPERATOR`` and the binder honours it in a sim). SIM and UNKNOWN are never a typed line.
+_TYPED_LINE_ORIGINS: frozenset[InputSource] = frozenset({InputSource.OPERATOR})
 
 
 class PlanningLivenessExhausted(RuntimeError):
@@ -148,12 +153,16 @@ class LoopController:
         # set here rather than going through the setter.
         self._pending_proposal: LLMProposal | None = None
         self.pending_next_actions: list[dict[str, Any]] = []
+        # Where the queued ``next_actions`` came from (#1729, O4): their proposal's origin (the least trusted, when
+        # proposals queue behind each other); a step installed from the queue carries it.
+        self.pending_next_actions_origin: InputSource = InputSource.UNKNOWN
         self.pending_plan_proposal: LLMProposal | None = None
         self.pending_action_followup: ActionFollowup | None = None
         # #1413: the rejection follow-ups the current user turn has had (``tool_dispatch.book_hard_rejection``) and
         # that turn's input. A turn starts when a fresh user input arrives (``note_user_input``), never by comparing
         # proposal text: a repeated utterance is a new turn, and deliberated proposals carry no input.
         self.rejection_turn: str | None = None
+        self.rejection_turn_origin: InputSource = InputSource.UNKNOWN  # who said ``rejection_turn`` (#1943)
         self.rejection_followups: int = 0
         # A proposal parked for the user's yes/no (#1133: typed, on the controller, off ``state.data``).
         self.pending_confirmation: PendingConfirmation | None = None
@@ -190,11 +199,12 @@ class LoopController:
         self.dn_ctrl = DefaultNetworkController(default_network)
         self.dn_enabled = self.dn_ctrl.enabled
 
-    def note_user_input(self, text: str) -> None:
+    def note_user_input(self, text: str, origin: InputSource = InputSource.UNKNOWN) -> None:
         """A fresh user input arrived, by any channel (the observation, the interactive CLI, voice, the API seed):
         a new turn, so its rejection count starts again (#1413). Called by ``take_tick_input`` where the loop settles
         the tick's input, never for the loop's own reply to its pending prompt (#1845)."""
         self.rejection_turn, self.rejection_followups = text, 0
+        self.rejection_turn_origin = as_input_source(origin)  # a refusal follow-up's query is labelled by it (#1943)
 
     def take_tick_input(self, cli_text: str, user_input: UserInput, sim: Any) -> None:
         """The tick's settled input (``loop_perception.UserInput``) starts the refusal cap's turn and preempts a
@@ -219,7 +229,7 @@ class LoopController:
         if is_tool_followup(cli_text):
             return
         if not user_input.loop_reply:
-            self.note_user_input(cli_text)  # a new user turn, whatever its channel (#1413)
+            self.note_user_input(cli_text, user_input.source)  # a new user turn, whatever its channel (#1413)
         if self.pending_action_followup:
             _preempted_tool = self.pending_action_followup.tool
             self.pending_action_followup = None
@@ -299,6 +309,7 @@ class LoopController:
         self.state.data.pop("pending_user_input", None)
         self.state.data.pop("pending_user_input_time", None)
         self.state.data.pop("pending_user_input_source", None)
+        self.state.data.pop("pending_user_input_origin", None)
 
     # ── Planning liveness (bugs ledger D13) ──────────────────────────────
 
@@ -507,7 +518,7 @@ class LoopController:
             logger.info("User confirmed action: %s", pc.tool_name)
             log_agentic("agent_loop", "user_confirmed", {"tool": pc.tool_name, "approved": True})
             denial = self.autonomy_controller.approved_action_denial(
-                pc.action, confidence=pc.confidence, approver=answer_source
+                pc.action, confidence=pc.confidence, approver=answer_source, origin=pc.origin
             )
             if denial is not None:
                 self._refuse_confirmed(pc, denial, book_machine_refusal=book_machine_refusal, sim=sim)
@@ -584,6 +595,7 @@ class LoopController:
                 "original_tool_name": pc.tool_name,
                 "user_modification": cli_text,
                 "timestamp": time.time(),
+                "origin": answer_source.value,  # who asked for the change: the revised request's origin (#1729)
             }
             self.pending_confirmation = None
             display_status(f'Modification requested — revising action based on: "{cli_text}"')
@@ -633,7 +645,9 @@ class LoopController:
     def park_confirmation(self, action: dict[str, Any], *, sim: Any) -> None:
         """Park ``pending_proposal`` behind the SUPERVISED confirmation prompt (moved out of
         ``_run_agentic_loop_body``'s §4, rule T for #1185): the sim response policy answers it, or the prompt is
-        shown, or (non-interactive) the policy's auto-yes answers it. The answer arrives as the next tick's input."""
+        shown, or (non-interactive) the policy's auto-yes answers it. The answer arrives as the next tick's input.
+        Under interactive mode OFF outside an approval-exempt clean sim (:func:`refuses_for_no_person`) the policy
+        is ignored, as at the plan gate (#1944, owner decision C1)."""
         # The typed record keeps the proposal as its ``source``, so the confirmed action is
         # credited to the situation it was proposed in (#1133; the proposal itself is cleared
         # below, as for every non-executed branch).
@@ -643,7 +657,14 @@ class LoopController:
         params = action.get("params", {})
 
         # In sim mode, auto-resolve via response policy instead of blocking
-        sim_response = sim.resolve_confirmation(_pending.policy_view())
+        # #1944, owner decision C1: OFF and not approval-exempt (console talk, an adopted campaign), so the policy is
+        # never asked (no auto-resolve log, no policy delay); the loop's own "yes" below (OFF never shows this
+        # prompt) is a MACHINE reply, which handle_confirmation refuses typed (needs_person), a machine refusal
+        if refuses_for_no_person(sim):
+            sim.log("PIPELINE", f"Confirmation for {tool_name}: no person to ask, the policy is not consulted")
+            sim_response = None
+        else:
+            sim_response = sim.resolve_confirmation(_pending.policy_view())
         if sim_response is not None:
             # Inject the response as if the user typed it
             sim.log("PIPELINE", f"Auto-resolved confirmation for {tool_name}: {sim_response}")
@@ -687,15 +708,24 @@ class LoopController:
             self.pending_confirmation = _pending
         self.pending_proposal = None  # parked: the confirmation holds it now, as queue_for_approval's queue does
 
-    def queue_for_approval(self, action: dict[str, Any], *, confidence: float, sim: Any) -> None:
+    def queue_for_approval(
+        self, action: dict[str, Any], *, confidence: float, sim: Any, book_machine_refusal: Callable[..., None]
+    ) -> None:
         """Queue ``pending_proposal`` for approval at PLANNING (moved out of ``_run_agentic_loop_body``'s §4, rule T
         for #1185). An embedder's ``proposal_queue.approve`` approves it. In OFF mode (``interactive="off"``,
-        ``no_person_to_ask``) the approval is the MACHINE's (owner decisions 2026-11-21): it lifts the PLANNING gate
-        only, so the drain refuses what needs a person (``needs_person``). An embedder that wants to approve plans
-        itself runs with ``interactive`` on (a ``maxim.api`` queue-approval surface is #1734)."""
+        ``no_person_to_ask``) only a CLEAN sim's (``machine_may_answer``) is approved, by the MACHINE (owner
+        decisions 2026-11-21): it lifts the PLANNING gate only, so the drain refuses what needs a person
+        (``needs_person``). Anywhere else in OFF mode it is refused typed, ``refused_no_person``, a machine refusal
+        booked through ``book_machine_refusal`` (no NAc), and never queued (#1944, owner decision B, 2026-12-11). An
+        embedder that wants to approve plans itself runs with ``interactive`` on (a ``maxim.api`` queue-approval
+        surface is #1734)."""
         from maxim.agents.autonomy import Proposal
 
         llm_proposal = self._proposal_in_hand()
+        if refuses_for_no_person(sim):
+            self.pending_proposal = None
+            self._refuse_no_person(llm_proposal, book_machine_refusal=book_machine_refusal, sim=sim)
+            return
         proposal = Proposal(
             id=llm_proposal.request_id,
             action=action,
@@ -704,6 +734,7 @@ class LoopController:
             strategy_used=llm_proposal.strategy_used,
             citations=llm_proposal.citations,
             source=llm_proposal,  # its situation is credited at approval (#1083)
+            origin=llm_proposal.origin,  # copied, never recomputed: the drain's verdict reads it (#1729)
         )
         self.autonomy_controller.proposal_queue.submit(proposal)
         self.autonomy_controller.log_action(
@@ -713,7 +744,7 @@ class LoopController:
             mode=operational_mode(self.executor, self.state),
             confidence=confidence,
         )
-        if no_person_to_ask():  # OFF mode: the machine approves (an embedder that approves runs with interactive on)
+        if no_person_to_ask():  # OFF mode in a clean sim: the machine approves (refused above anywhere else)
             self.autonomy_controller.proposal_queue.approve(
                 proposal.id, approved_by="auto:non-interactive", source=InputSource.LOOP
             )
@@ -807,7 +838,13 @@ class LoopController:
 
         - The sim's response policy answers first: its "yes" (``classify_yes_no``, the one reader) runs the plan
           through the SAME approved path as a person's (``_run_approved_plan``, owner decision B); anything else
-          drops it.
+          drops it. With no person to ask (interactive mode OFF) it answers only in an approval-exempt clean sim (``sim.approval_exempt``,
+          #1944, owner decision A, 2026-12-11): a non-clean run with a policy under OFF (console talk, an adopted
+          console campaign) has its plan refused ``refused_no_person`` (``_answer_with_no_person``). Under ON or
+          AUTO the policy answers as before, clean or not.
+        - With no person to ask (interactive mode OFF), a clean sim's plan is machine-approved and any other is
+          refused ``refused_no_person`` (#1944 D4b, ``_answer_with_no_person``). Each refusal is a machine refusal
+          (no NAc).
         - Otherwise the plan is parked for the person in ``pending_plan_proposal`` and its real tool and params are
           shown. While a plan is already waiting, a new one is refused typed (``awaiting_human``, a machine refusal,
           no NAc) and the waiting one keeps the slot (S3), so the person's answer can only ever answer the plan
@@ -818,6 +855,9 @@ class LoopController:
             return False
         self.pending_proposal = None  # from here the plan runs once, waits for the person, or is refused
         run = {"execute_and_learn": execute_and_learn, "book_machine_refusal": book_machine_refusal, "sim": sim}
+        if refuses_for_no_person(sim):  # OFF, not exempt: refused before the policy is asked (D4b, A)
+            self._refuse_no_person(proposal, book_machine_refusal=book_machine_refusal, sim=sim)
+            return True
         sim_plan_response = sim.resolve_plan_approval(proposal.plan_text)
         if sim_plan_response is not None:
             from maxim.runtime.approval import classify_yes_no
@@ -835,11 +875,8 @@ class LoopController:
             else:
                 logger.info("Sim mode: plan auto-rejected")
             return True
-        if no_person_to_ask():  # nobody would answer a parked plan: the machine approval, PLANNING gate only
-            logger.info("Non-interactive: plan machine-approved")
-            self._run_approved_plan(
-                proposal, approved_by="auto:non-interactive", approver=InputSource.LOOP, observation=observation, **run
-            )
+        if no_person_to_ask():  # nobody would answer a parked plan (#1944 D4b)
+            self._answer_with_no_person(proposal, observation=observation, **run)
             return True
         if self.pending_plan_proposal is not None:
             from maxim.runtime.loop_planning import AWAITING_HUMAN, refuse_plan
@@ -871,6 +908,52 @@ class LoopController:
         self.pending_plan_proposal = proposal
         self._show_prompt(self._plan_prompt(proposal), sim=sim)
         return True
+
+    def _answer_with_no_person(
+        self,
+        proposal: LLMProposal,
+        *,
+        execute_and_learn: Callable[..., ExecutionOutcome],
+        book_machine_refusal: Callable[..., None],
+        observation: Any,
+        sim: Any,
+    ) -> None:
+        """A plan no person can answer (#1944 owner decisions D4b and A): interactive mode OFF, with or without a
+        response policy. An approval-exempt clean sim's (``machine_may_answer``: ``sim.approval_exempt``, its source
+        stamped clean and no hardware behind it) is machine-approved, the PLANNING gate only, as before; anywhere
+        else (console talk, a console campaign, the Minecraft harness, a CLI scripted scenario, a headless run) it is
+        refused typed, ``refused_no_person``, booked as a machine refusal (no NAc), never approved."""
+        if not refuses_for_no_person(sim):
+            logger.info("Non-interactive clean sim: plan machine-approved")
+            self._run_approved_plan(
+                proposal,
+                approved_by="auto:non-interactive",
+                approver=InputSource.LOOP,
+                execute_and_learn=execute_and_learn,
+                book_machine_refusal=book_machine_refusal,
+                observation=observation,
+                sim=sim,
+            )
+            return
+        logger.info("Plan refused: no person to answer it, and the run is not a clean sim")
+        self._refuse_no_person(proposal, book_machine_refusal=book_machine_refusal, sim=sim)
+
+    def _refuse_no_person(self, proposal: LLMProposal, *, book_machine_refusal: Callable[..., None], sim: Any) -> None:
+        """Refuse ``proposal`` typed, ``refused_no_person``: no person can answer it and the run is not
+        approval-exempt (:func:`refuses_for_no_person`). A machine refusal (no NAc), shown to the person. The one
+        copy, for the plan gate and the PLANNING queue (#1944)."""
+        from maxim.runtime.loop_planning import NO_PERSON_DETAIL, REFUSED_NO_PERSON, refuse_plan
+
+        refuse_plan(
+            proposal,
+            reason=REFUSED_NO_PERSON,
+            detail=NO_PERSON_DETAIL,
+            autonomy_controller=self.autonomy_controller,
+            book_machine_refusal=book_machine_refusal,
+            executor=self.executor,
+            state=self.state,
+            sim=sim,
+        )
 
     @staticmethod
     def _plan_prompt(plan: LLMProposal) -> str:
@@ -1012,6 +1095,7 @@ class LoopController:
                 "original_tool_name": (plan.action or {}).get("tool_name") or "unknown",
                 "user_modification": modification,
                 "timestamp": time.time(),
+                "origin": answer_source.value,  # who asked for the change: the revised request's origin (#1729)
             }
             self.pending_plan_proposal = None
             self.clear_pending_user_input()
@@ -1078,11 +1162,13 @@ class LoopController:
 
     # ── Phase: Store user input in state and memory ──────────────────────
 
-    def store_user_input(self, cli_text: str, source_type: str) -> None:
-        """Store CLI/voice input in state and memory for LLM processing."""
+    def store_user_input(self, cli_text: str, source_type: str, *, origin: InputSource) -> None:
+        """Store CLI/voice input in state and memory for LLM processing, with its bound origin (#1729, required:
+        ``pending_user_input_origin`` is the request's triggering origin, and memory records it beside the text)."""
         self.state.data["pending_user_input"] = cli_text
         self.state.data["pending_user_input_time"] = time.time()
         self.state.data["pending_user_input_source"] = source_type
+        self.state.data["pending_user_input_origin"] = origin.value
         logger.debug("Agent loop received %s input: %s", source_type, cli_text[:100])
         log_agentic(
             "agent_loop",
@@ -1091,15 +1177,50 @@ class LoopController:
         )
         if hasattr(self.memory, "record_command"):
             try:
-                self.memory.record_command(cli_text)
+                from maxim.runtime.loop_perception import record_command
+
+                record_command(self.memory, cli_text, origin)
                 logger.debug("Recorded %s input to memory: %s", source_type, cli_text[:50])
             except Exception:
                 log_swallowed_exception(context={"source_type": source_type})  # memory is best-effort (#1134)
 
     # ── Phase: Speculative pre-fetch ─────────────────────────────────────
 
-    def run_prefetch(self, cli_text: str) -> None:
-        """Pre-gather file context if user mentions files."""
+    def store_and_prefetch(self, cli_text: str, source_type: str, user_input: UserInput) -> Any:
+        """The tick's new turn (not the answer to a pending prompt): stored with its bound origin, then the speculative
+        prefetch, run only when ``user_input.local_cli`` (typed by a person at the local terminal). Returns the
+        prefetch the loop's body carries (``pending_prefetch``)."""
+        self.store_user_input(cli_text, source_type, origin=user_input.source)
+        self.run_prefetch(cli_text, local_cli=user_input.local_cli)
+        return self.pending_prefetch
+
+    def prefetch_skip_reason(self, cli_text: str, *, local_cli: bool) -> str | None:
+        """Why ``run_prefetch`` must not read files for ``cli_text``, or None when it may (owner decision 2026-12-11,
+        fail-closed). First, the turn must be typed by a person at the local terminal (``local_cli``, from
+        ``loop_perception.take_user_input``; required, so no call site can forget it). Second, ``cli_text`` must be
+        the stored input (``loop_perception.stored_input_origin``) with the origin a typed line binds: OPERATOR (the
+        embodied runtime's console, and the interactive chat's terminal line, stamped OPERATOR since #1944); a SIM,
+        UNKNOWN, VOICE, LOOP or SELF one is never typed, and neither is a text that is not the stored input."""
+        if local_cli is not True:
+            return "not_local_cli"
+        from maxim.runtime.loop_perception import stored_input_origin
+
+        if stored_input_origin(self.state, cli_text) not in _TYPED_LINE_ORIGINS:
+            return "not_stored_typed_input"
+        return None
+
+    def run_prefetch(self, cli_text: str, *, local_cli: bool) -> None:
+        """Pre-gather file context if user mentions files: only for a turn typed by a person at the local terminal
+        (``prefetch_skip_reason``); every other turn gets no prefetch, since it reads workspace files into the
+        prompt, and logs one ``prefetch_skipped`` event with the reason (a level-2 event: DEBUG in the JSONL, kept out
+        of the abstraction buffer's recent events at the default verbosity (1), so it stays out of the prompt unless a
+        run raises the buffer to verbosity 2)."""
+        reason = self.prefetch_skip_reason(cli_text, local_cli=local_cli)
+        if reason is not None:
+            self.pending_prefetch = None
+            # Level 2 (EVENT_VERBOSITY): DEBUG in the JSONL, never the default prompt's recent events
+            log_structured(logger, logging.INFO, "prefetch_skipped", {"reason": reason})
+            return
         try:
             self.pending_prefetch = self.prefetcher.prefetch_for_input(cli_text, cwd=os.getcwd())
             if self.pending_prefetch.discovery_plan:
@@ -1214,29 +1335,50 @@ def _warn_replan_off_once(obj: Any, lacks: str) -> None:
         _loop_logger.warning("%s has no %s: held inputs cannot be re-planned (#1451)", kind, lacks)
 
 
-def is_unread_input(line: Any, processed_cli_inputs: Any) -> bool:
-    """THE test of an input the loop has heard but not yet submitted, shared by the follow-up's fold of held inputs
+def is_unread_input(line: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> bool:
+    """THE test of an input the loop has heard but not yet submitted, shared by all three readers of memory's inputs:
+    the triggering-input scan (``loop_submit._scan_context_inputs``), the follow-up's fold of held inputs
     (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
-    The triggering-input scan's own rules (the ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word) are
-    not applied: they mark such inputs processed as the scan meets them, and a planning-liveness loop's inputs are
-    the narrator's CLI lines, which those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
+    Nor is a text still waiting in ``DEFERRED_INPUT_SLOT`` (``waiting``, REQUIRED: ``loop_perception.
+    waiting_input_texts(state)``, the stripped words as published): memory heard it at arrival, and it is submitted
+    once, when it is taken as a tick's input (#1928); matched by stripped words, so an identical text is held until
+    the waiting entry is taken (dedup by text is pre-existing). The scan applies its own rules on top (the
+    ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word); the fold and the re-plan do not: the scan marks
+    such inputs processed as it meets them, and a planning-liveness loop's inputs are the narrator's CLI lines, which
+    those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
     from maxim.runtime.loop_perception import is_tool_followup
 
-    return bool(line) and line not in processed_cli_inputs and not is_tool_followup(str(line))
+    return (
+        bool(line)
+        and line not in processed_cli_inputs
+        and not is_tool_followup(str(line))
+        and str(line).strip() not in waiting
+    )
 
 
-def _unread_inputs(memory: Any, processed_cli_inputs: Any) -> list[str]:
-    """The inputs ``memory`` heard that the loop has not yet submitted (``is_unread_input``), oldest first. A memory
-    that cannot list what it heard (``recent_cli_inputs``: ``InMemoryMemory``, the narrator's, and ``MemoryAgent``)
-    reads as none, with one WARNING per type: the re-plan is then off for that loop, said aloud."""
-    recent = getattr(memory, "recent_cli_inputs", None)
-    if not callable(recent):
-        _warn_replan_off_once(memory, "recent_cli_inputs()")
-        return []
-    return [c for c in recent() if is_unread_input(c, processed_cli_inputs)]
+def _unread_inputs(
+    memory: Any, processed_cli_inputs: Any, *, waiting: Collection[str]
+) -> list[tuple[str, InputSource]]:
+    """The inputs ``memory`` heard that the loop has not yet submitted (``is_unread_input``), oldest first, each with
+    its origin (#1943, point 5): ``recent_cli_input_entries()`` pairs them by position; a memory with only
+    ``recent_cli_inputs()`` gives UNKNOWN for each (fail-closed). A memory that cannot list what it heard at all
+    (``InMemoryMemory``, the narrator's, and ``MemoryAgent`` can) reads as none, with one WARNING per type: the
+    re-plan is then off for that loop, said aloud."""
+    entries = getattr(memory, "recent_cli_input_entries", None)
+    if callable(entries):
+        heard = [(text, as_input_source(origin)) for text, origin in entries()]
+    else:
+        recent = getattr(memory, "recent_cli_inputs", None)
+        if not callable(recent):
+            _warn_replan_off_once(memory, "recent_cli_inputs()")
+            return []
+        heard = [(text, InputSource.UNKNOWN) for text in recent()]
+    return [(c, o) for c, o in heard if is_unread_input(c, processed_cli_inputs, waiting=waiting)]
 
 
-def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_on: bool) -> None:
+def set_aside_run_end(
+    ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_on: bool, *, waiting: Collection[str]
+) -> None:
     """Re-plan once (#1451; owner decisions 2026-10-30 and 2026-11-01). Called before the pending proposal runs.
     Behaviour tier: invariant (a fixed rule of the loop, not an innate prior or learned).
 
@@ -1266,14 +1408,14 @@ def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_
     if getattr(tool, "ends_run", False) is not True:  # ``is True``: a mock's attribute is not a declaration
         ctrl.run_end_set_aside = False
         return
-    unread = _unread_inputs(memory, ctrl.processed_cli_inputs)
+    unread = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
     if ctrl.run_end_set_aside or not unread:
         if unread:
             _loop_logger.warning(
                 "%s runs with %d input(s) it was not shown, held behind its re-plan; unread at finish: %s (#1451)",
                 tool_name,
                 len(unread),
-                [c[:80] for c in unread],
+                [c[:80] for c, _origin in unread],
             )
         ctrl.run_end_set_aside = False  # let through: the next run-ending answer may be set aside again
         return
@@ -1291,15 +1433,18 @@ def set_aside_run_end(ctrl: Any, memory: Any, executor: Any, sim: Any, liveness_
     sim.log("EXEC", f"SET ASIDE: {tool_name} ({len(unread)} input(s) held behind it; re-planning once, #1451)")
 
 
-def take_replan_inputs(ctrl: Any, memory: Any, liveness_on: bool) -> list[str]:
+def take_replan_inputs(
+    ctrl: Any, memory: Any, liveness_on: bool, *, waiting: Collection[str]
+) -> list[tuple[str, InputSource]]:
     """The re-plan's submit carries EVERY input held behind the set-aside answer (#1451): the scan made the oldest
     unread one this submit's request and marked it processed; the rest ride as the request's held inputs, the way a
     follow-up carries them (#1048), and are marked processed (a refused submit releases them:
-    ``loop_external._release_unsent_deferred_inputs``). Empty unless a run-ending answer was just set aside."""
+    ``loop_external._release_unsent_deferred_inputs``). Empty unless a run-ending answer was just set aside. Each
+    comes with its origin (#1943, point 5), as the follow-up's fold's do."""
     if not liveness_on or not ctrl.run_end_set_aside:
         return []
-    taken = _unread_inputs(memory, ctrl.processed_cli_inputs)
-    ctrl.processed_cli_inputs.extend(taken)
+    taken = _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=waiting)
+    ctrl.processed_cli_inputs.extend(text for text, _origin in taken)
     return taken
 
 
@@ -1424,3 +1569,28 @@ def _params_text(action: dict[str, Any]) -> str:
         return json.dumps(action.get("params", {}), sort_keys=True, default=str)
     except (TypeError, ValueError):
         return repr(action.get("params", {}))
+
+
+def refuses_for_no_person(sim: Any) -> bool:
+    """The loop's one no-person refusal rule (#1944, owner decisions D4b, A, B and C1, 2026-12-11): a gating prompt
+    is critical, so it is ``interactive/prompts.py::refuses_unanswered`` (interactive mode OFF and not
+    approval-exempt), with :func:`machine_may_answer` as the exemption. Every site reads it BEFORE asking the sim's
+    response policy. One rule, two typed endings, each the prompt's own refusal path:
+
+    - the plan gate (``gate_plan_approval``) and the PLANNING queue (``queue_for_approval``) refuse
+      ``refused_no_person`` at once (``_refuse_no_person``);
+    - the SUPERVISED confirmation (``park_confirmation``) is answered by the loop's own "yes", which
+      ``handle_confirmation`` refuses ``needs_person``, as every machine approval of a person's reason is."""
+    from maxim.interactive.prompts import refuses_unanswered
+
+    return refuses_unanswered(critical=True, approval_exempt=machine_may_answer(sim))
+
+
+def machine_may_answer(sim: Any) -> bool:
+    """Whether the machine may answer a gating prompt no person answers (#1944, owner decisions D4b, A and B,
+    2026-12-11): only in an approval-exempt clean sim (``sim.approval_exempt``, read once by
+    ``loop_setup._build_sim_adapter``: its source stamped clean AND exempt, and no hardware behind the executor; an
+    adopted console campaign binds SIM but is not exempt, owner decision C2). The exemption is stamped in two places
+    only: ``SimulationBridge(approval_exempt=)`` and the orchestrator's ``_narrator_source``. Read only through
+    :func:`refuses_for_no_person`."""
+    return getattr(sim, "approval_exempt", False) is True

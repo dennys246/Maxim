@@ -37,6 +37,8 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+from maxim.utils.call_identity import CallRole
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "world_clock_wc5"
 T0 = 1_764_000_000.25  # 2025-11-24 UTC, with unusual sub-seconds
@@ -181,7 +183,9 @@ def _duration_reads(wall: _AdvancingWall, jump_s: float) -> dict[str, list[Any]]
         hippocampus=None,
         memory_hub=MagicMock(),
         result_cache=MagicMock(),
-        autonomy_controller=AutonomyController(initial_level=AutonomyLevel.AUTONOMOUS),
+        autonomy_controller=AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER, initial_level=AutonomyLevel.AUTONOMOUS, voice_max_actions_per_minute=6
+        ),
         rec_outcome=functools.partial(tool_dispatch.record_outcome, drive_relief_only=False),
         recent_outcomes=recent,
         max_recent=10,
@@ -329,6 +333,8 @@ def _prompts(monkeypatch: Any, instant: _dt.datetime | None, builder: Any = None
     from maxim.agents.llm_fallback import ReasoningCarryover
     from maxim.agents.llm_types import LLMRequest, ModeInfo
     from maxim.models.language.token_counter import CharEstimateCounter
+    from maxim.utils.input_source import InputSource
+    from maxim.agents.prompt_builder import original_request_section
 
     class _At(_dt.datetime):
         @classmethod
@@ -364,7 +370,13 @@ def _prompts(monkeypatch: Any, instant: _dt.datetime | None, builder: Any = None
     return {
         "tool_aware": builder.build_prompt(request(tools={"respond", "look"}, use_tool_prompting=True)),
         "answer_only": builder.build_prompt(request(tools=set(), use_tool_prompting=False)),
-        "engage": builder._build_engage_prompt("internet_search", "weather", "rain later", "observe"),
+        # The template takes its query already rendered as its own section (#1943)
+        "engage": builder._build_engage_prompt(
+            "internet_search",
+            original_request_section("weather", InputSource.OPERATOR),
+            "rain later",
+            "observe",
+        ),
     }
 
 
@@ -429,7 +441,7 @@ def test_no_calendar_prompts_leave_their_date_out_and_answer_only_keeps_its_spli
     prompts = _prompts(monkeypatch, None, builder=builder)
     assert "CURRENT DATE/TIME" not in prompts["tool_aware"] and "Today is" not in prompts["tool_aware"]
     assert "CURRENT DATE" not in prompts["engage"]
-    assert "for the user.\n\nOriginal user request" in prompts["engage"]  # the block left out whole, no stray gap
+    assert "for the user.\n\n=== Original Request ===" in prompts["engage"]  # the block left out whole, no stray gap
     payload = prompts["answer_only"]
     assert payload.startswith(f"ANSWER_ONLY|{NO_CALENDAR_ANSWER_CONTEXT}\n\n"), payload
     # The router's split (models/language/router.py, ANSWER_ONLY branch): the first blank line ends the context.
@@ -598,7 +610,7 @@ def _calendar_prompts(monkeypatch: Any, port: Any, *, plant: bool = True) -> lis
         monkeypatch.setattr(time, "time", _AdvancingWall(SENTINEL.timestamp(), step=0.0))
     # spec=[]: a backend with no cost tracker or cloud policy, so the budget section renders nothing (a bare MagicMock
     # answers every probe and breaks build_budget_context).
-    worker = LLMWorker(MagicMock(spec=[]), n_ctx=32000, **_with_port(port))
+    worker = LLMWorker(MagicMock(spec=[]), n_ctx=32000, **_with_port(port), role=CallRole.AUT)
     prompts = _prompts(monkeypatch, SENTINEL if plant else None, builder=worker._prompt_builder)
     pool = ContextPool(**_with_port(port))
     pool.add_raw("observation", "the red mug moved to the shelf")
@@ -744,12 +756,14 @@ def _prompts_in_two_timezones(tmp_path: Path, port_name: str) -> list[str]:
 
 
 _SUB_HOUR = re.compile(r"(\d{1,2}):\d{2}(?::\d{2})?")
+# A frame's nonce is fresh on every read (#1943 B7: the context pool frames an outcome when the prompt is built).
+_NONCE = re.compile(r"\bid=[0-9a-f]{8}\b")
 
 
 def _hours_only(text: str) -> str:
     """Every clock reading cut to its hour: the children run seconds apart on the real clock, and only a timezone moves
     the hour (a minute or second rollover between them must not count as a difference, or as an equality)."""
-    return _SUB_HOUR.sub(r"\1:<mm>", text)
+    return _NONCE.sub("id=<nonce>", _SUB_HOUR.sub(r"\1:<mm>", text))
 
 
 def test_g_tz_setup_the_host_prompt_depends_on_the_timezone(tmp_path: Path) -> None:

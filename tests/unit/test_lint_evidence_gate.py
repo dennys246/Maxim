@@ -25,7 +25,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import _evidence_records as R  # noqa: E402
 import lint_evidence_gate as G  # noqa: E402
-from tests.unit.test_o19_rerun import stable_provenance  # noqa: E402
+from tests.unit.test_o19_rerun import recordable_host, stable_provenance  # noqa: E402, F401 -- recordable_host is autouse
 
 LEDGER = "docs/plans/behavioral_graduation_candidates.md"
 PREREG_CLAUSE = {"id": "x1", "kind": "prereg", "path": "docs/experiments/data/legacy_old.jsonl", "sha256": "s",

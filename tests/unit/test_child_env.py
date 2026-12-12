@@ -294,6 +294,8 @@ def test_the_matplotlib_preflight_gets_child_env(monkeypatch, tmp_path: Path):
     from maxim.utils import plotting
 
     site_dir = _polluted(monkeypatch)
+    # The child runs only where matplotlib is installed (#1906); CI's unit env has none, so pin the branch under test.
+    monkeypatch.setattr(plotting, "_matplotlib_installed", lambda: True)
     envs = _capture_run(monkeypatch, "maxim.utils.plotting")
     plotting.preflight_matplotlib_fonts(cache_dir=tmp_path / "mpl")
     assert envs and envs[0] is not None

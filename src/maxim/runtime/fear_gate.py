@@ -32,7 +32,7 @@ class FearGatedExecutor:
     robot, headless, and simulation.
 
     Example:
-        fear_agent = FearAgent(llm=llm_router)
+        fear_agent = FearAgent(llm=llm_router, role=CallRole.AGENT)
         gated = FearGatedExecutor(executor, fear_agent)
         result = gated.execute({"tool_name": "bash", "params": {"command": "rm -rf /"}})
         # result.success == False, result.error contains rejection reason

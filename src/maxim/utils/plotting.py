@@ -35,6 +35,22 @@ def _matplotlib_preflight_command() -> list[str]:
     return [sys.executable, "-X", "faulthandler", "-c", code]
 
 
+def _matplotlib_installed() -> bool:
+    """Whether matplotlib can be imported here, without importing it (that is what the preflight guards)."""
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("matplotlib") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _last_line(text: str | None) -> str:
+    """The last non-blank line of a child's output: where a Python traceback names its exception."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def preflight_matplotlib_fonts(
     *,
     cache_dir: str | os.PathLike[str] | None = None,
@@ -43,7 +59,17 @@ def preflight_matplotlib_fonts(
     """
     Preflight Matplotlib font loading in a subprocess to avoid hard crashes
     when fonts or caches are corrupted on Linux/WSL.
+
+    Nothing in maxim plots: the font cache is loaded only when a dependency
+    imports matplotlib (ultralytics does, and requires it). Without matplotlib
+    installed there is no font cache to crash on, so the preflight passes
+    rather than stopping a run that never loads it (#1906: the default rtm
+    segmenter needs only the ``vision`` extra).
     """
+    if not _matplotlib_installed():
+        if logger is not None:
+            logger.debug("Matplotlib is not installed: no font cache to preflight.")
+        return True
     if _is_truthy(os.getenv("MAXIM_SKIP_MPL_PREFLIGHT")):
         if cache_dir and not os.getenv("MPLCONFIGDIR"):
             try:
@@ -78,9 +104,13 @@ def preflight_matplotlib_fonts(
     )
 
     if result.returncode != 0:
+        # Name the cause at the level the failure is reported at; "font preflight failed" alone sent the reader
+        # to font caches whatever had actually gone wrong (#1906).
+        cause = _last_line(result.stderr) or _last_line(result.stdout) or "no output"
         warn(
-            "Matplotlib font preflight failed (exit=%s). See README troubleshooting for font/cache fixes.",
+            "Matplotlib font preflight failed (exit=%s): %s. See README troubleshooting for font/cache fixes.",
             result.returncode,
+            cause,
             logger=logger,
         )
         if logger is not None and logger.isEnabledFor(logging.DEBUG):
@@ -104,7 +134,14 @@ def preload_matplotlib_fonts(
     """
     Load Matplotlib + font manager in-process early to lock shared libraries
     before other native deps (e.g., GStreamer/Ultralytics) initialize.
+
+    Without matplotlib installed there is nothing to lock: nothing will load it
+    later either, so that is not a warning (#1906).
     """
+    if not _matplotlib_installed():
+        if logger is not None:
+            logger.debug("Matplotlib is not installed: no fonts to preload.")
+        return True
     if _is_truthy(os.getenv("MAXIM_SKIP_MPL_PRELOAD")):
         if cache_dir and not os.getenv("MPLCONFIGDIR"):
             try:

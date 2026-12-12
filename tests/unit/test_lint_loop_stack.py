@@ -36,7 +36,15 @@ def run_agent_loop():
     pass
 """
 _BOOTSTRAP = """
-LOOP_PARAMETERS = {"agent": "stack", "pain_bus": "stack", "thought_gate": "stack", "max_steps": "run"}
+LOOP_PARAMETERS = {
+    "agent": "stack",
+    "pain_bus": "stack",
+    "thought_gate": "stack",
+    "default_network": "stack",
+    "max_steps": "run",
+}
+WORLD_COMPONENTS = ("pain_bus", "thought_gate", "default_network")
+STACK_SOURCED = ("pain_bus", "thought_gate")
 
 
 def run_loop_stack(**k):
@@ -158,13 +166,16 @@ def test_the_lints_own_name_constants_are_exempt_only_at_module_level(tmp_path: 
 
 # ── run_loop_stack: direct, splat-free calls only ────────────────────────────────────────────────────────
 
+# The world-integration gate's three statements (#1858, S3), for a fixture call that must otherwise pass.
+_STATED = "bio=b, omitted={}, optional={}"
+
 
 @pytest.mark.parametrize(
     "src",
     [
-        "from maxim.runtime.bootstrap import run_loop_stack\ndef f():\n    run_loop_stack(agent=1)\n",
-        "from maxim.runtime.bootstrap import run_loop_stack as rls\ndef f():\n    rls(agent=1)\n",
-        "from maxim.runtime import bootstrap\ndef f():\n    bootstrap.run_loop_stack(agent=1)\n",
+        f"from maxim.runtime.bootstrap import run_loop_stack\ndef f():\n    run_loop_stack(agent=1, {_STATED})\n",
+        f"from maxim.runtime.bootstrap import run_loop_stack as rls\ndef f():\n    rls(agent=1, {_STATED})\n",
+        f"from maxim.runtime import bootstrap\ndef f():\n    bootstrap.run_loop_stack(agent=1, {_STATED})\n",
     ],
 )
 def test_a_splat_free_direct_call_is_allowed_by_name_alias_or_attribute(tmp_path: Path, src: str) -> None:
@@ -206,7 +217,7 @@ def test_any_other_use_of_run_loop_stack_is_a_finding(tmp_path: Path, label: str
 # ── a wrapper that defaults a stack component (review round, exec SF) ─────────────────────────────────
 
 
-_CALL = "    run_loop_stack(agent=1, pain_bus=pain_bus, max_steps=3)\n"
+_CALL = f"    run_loop_stack(agent=1, pain_bus=pain_bus, max_steps=3, {_STATED})\n"
 
 
 @pytest.mark.parametrize(
@@ -233,7 +244,8 @@ def test_a_stack_value_from_a_defaulted_parameter_is_a_finding(tmp_path: Path, l
         ("no default: the requirement moves up", "from b import run_loop_stack\ndef f(pain_bus):\n" + _CALL),
         (
             "a RUN keyword from a default",
-            "from b import run_loop_stack\ndef f(pain_bus, max_steps=3):\n    run_loop_stack(agent=1, pain_bus=pain_bus, max_steps=max_steps)\n",
+            "from b import run_loop_stack\ndef f(pain_bus, max_steps=3):\n"
+            f"    run_loop_stack(agent=1, pain_bus=pain_bus, max_steps=max_steps, {_STATED})\n",
         ),
         (
             "an inner rebinding parameter without a default shadows the outer default",
@@ -256,9 +268,200 @@ def test_the_stack_names_are_read_from_bootstraps_loop_parameters() -> None:
     from maxim.runtime.bootstrap import LOOP_PARAMETERS
 
     bootstrap = L._parse_rel(REPO, L.BOOTSTRAP)
-    expected = {k for k, v in LOOP_PARAMETERS.items() if v == "stack"} | {"acting_coach", "is_embodied"}
+    expected = {k for k, v in LOOP_PARAMETERS.items() if v == "stack"} | {
+        "acting_coach",
+        "is_embodied",
+        "bio",
+        "omitted",
+        "optional",
+    }
     assert L.stack_names(bootstrap) == expected
-    assert L._STATEMENTS == ("acting_coach", "is_embodied")
+    assert L._STATEMENTS == ("acting_coach", "is_embodied", "bio", "omitted", "optional")
+
+
+# ── #1858: the world-integration gate, static half (S1-S4) ───────────────────────────────────────────────
+
+_HEAD = "from b import run_loop_stack\n"
+
+
+def _call(**kw: str) -> str:
+    """A ``run_loop_stack`` call in ``f`` with the given keyword sources (``bio``/``omitted``/``optional`` default to a
+    passing statement; pass ``None`` as the string ``"<drop>"`` to leave a keyword out)."""
+    args = {"agent": "1", "pain_bus": "pb", "thought_gate": "tg", "default_network": "dn", "bio": "b"}
+    args |= {"omitted": "{}", "optional": "{}"}
+    args |= kw
+    body = ", ".join(f"{k}={v}" for k, v in args.items() if v != "<drop>")
+    return f"def f(pb, tg, dn, b):\n    run_loop_stack({body})\n"
+
+
+def _findings(tmp_path: Path, src: str) -> list[str]:
+    sites, builder = L.measure(_tree(tmp_path, {"src/maxim/site.py": src}))
+    assert sites == []
+    return [b.what for b in builder]
+
+
+def test_s_a_fully_stated_call_passes(tmp_path: Path) -> None:
+    assert _findings(tmp_path, _HEAD + _call()) == []
+
+
+@pytest.mark.parametrize("name", ["bio", "omitted", "optional"])
+def test_s3_a_call_missing_a_statement_is_a_finding(tmp_path: Path, name: str) -> None:
+    [f] = _findings(tmp_path, _HEAD + _call(**{name: "<drop>"}))
+    assert f"missing {name}=" in f and "(S3)" in f
+
+
+def test_s1_a_module_level_table_in_the_same_file_is_read(tmp_path: Path) -> None:
+    table = 'OMIT = {"default_network": "headless (#1844)"}\n'
+    assert _findings(tmp_path, _HEAD + table + _call(default_network="None", omitted="OMIT")) == []
+
+
+@pytest.mark.parametrize(
+    ("label", "src", "needle"),
+    [
+        ("a call", _HEAD + _call(omitted="dict(x=1)"), "dict display or a module-level table"),
+        ("an unbound name", _HEAD + _call(omitted="OMIT"), "bound once"),
+        (
+            "a name bound twice",
+            _HEAD + 'OMIT = {"default_network": "x (#1)"}\nOMIT = {}\n' + _call(default_network="None", omitted="OMIT"),
+            "bound once",
+        ),
+        (
+            "a name bound to a call",
+            _HEAD + "OMIT = dict()\n" + _call(omitted="OMIT"),
+            "bound once",
+        ),
+        (
+            "a function-local table",
+            _HEAD + 'def g():\n    OMIT = {"default_network": "x (#1)"}\n' + _call(omitted="OMIT"),
+            "bound once",
+        ),
+        ("a non-literal key", _HEAD + "K = 'pain_bus'\n" + _call(omitted='{K: "x (#1)"}'), "not a string literal"),
+        ("an unknown key", _HEAD + _call(optional='{"cerebellum": "x (#1)"}'), "not in bootstrap.WORLD_COMPONENTS"),
+        (
+            "a reason with no issue ref",
+            _HEAD + _call(default_network="None", omitted='{"default_network": "n/a"}'),
+            "citing an issue",
+        ),
+        (
+            "a computed reason",
+            _HEAD + "R = 'x (#1)'\n" + _call(default_network="None", omitted='{"default_network": R}'),
+            "citing an issue",
+        ),
+        ("a ** in the table", _HEAD + _call(omitted="{**T}"), "not a string literal"),
+        (
+            "a duplicate key",
+            _HEAD + _call(default_network="None", omitted='{"default_network": "a (#1)", "default_network": "b (#1)"}'),
+            "twice",
+        ),
+    ],
+)
+def test_s1_each_unreadable_or_uncited_table_is_a_finding(tmp_path: Path, label: str, src: str, needle: str) -> None:
+    found = _findings(tmp_path, src)
+    assert any(needle in f and "(S1)" in f for f in found), (label, found)
+
+
+_TABLE = 'OMIT = {"default_network": "headless (#1844)"}\n'
+
+
+@pytest.mark.parametrize(
+    ("label", "extra"),
+    [
+        ("an .update() call", "def g():\n    OMIT.update({'imagination_trigger': 'x (#1)'})\n"),
+        ("an item assignment", "def g():\n    OMIT['imagination_trigger'] = 'x (#1)'\n"),
+        ("a module-level item assignment", "OMIT['imagination_trigger'] = 'x (#1)'\n"),
+        ("a del", "def g():\n    del OMIT['default_network']\n"),
+        ("an alias", "ALIAS = OMIT\n"),
+        ("a .pop() call", "def g():\n    OMIT.pop('default_network')\n"),
+        ("a global declaration", "def g():\n    global OMIT\n"),
+    ],
+)
+def test_s1_a_table_referenced_anywhere_else_in_its_file_is_a_finding(tmp_path: Path, label: str, extra: str) -> None:
+    """#1858 review (executor): the table the reader sees at the call is the table it passes, so a mutation or an
+    alias anywhere in the file is refused."""
+    src = _HEAD + _TABLE + extra + _call(default_network="None", omitted="OMIT")
+    found = _findings(tmp_path, src)
+    assert any("absence table OMIT" in f or "declared global" in f for f in found), (label, found)
+
+
+def test_s1_a_table_used_by_two_calls_and_assigned_once_passes(tmp_path: Path) -> None:
+    src = _HEAD + _TABLE + _call(default_network="None", omitted="OMIT")
+    src += _call(default_network="None", omitted="OMIT").replace("def f(", "def f2(")
+    assert _findings(tmp_path, src) == []
+
+
+def test_s1_an_unrelated_name_is_not_policed(tmp_path: Path) -> None:
+    src = _HEAD + _TABLE + "OTHER = {}\nOTHER['x'] = 1\n" + _call(default_network="None", omitted="OMIT")
+    assert _findings(tmp_path, src) == []
+
+
+def test_s1_a_ref_anywhere_in_the_reason_passes_the_named_residual(tmp_path: Path) -> None:
+    """``REF_RE.search``, not ``fullmatch``: prose around the ref passes, and so does "n/a #1" (review is the guard)."""
+    for reason in ("built beside the stack: #1858", "n/a #1", "see https://github.com/o/r/issues/2"):
+        src = _HEAD + _call(default_network="None", omitted=f'{{"default_network": "{reason}"}}')
+        assert _findings(tmp_path / reason.replace("/", "_").replace(" ", "_"), src) == [], reason
+
+
+@pytest.mark.parametrize(
+    ("label", "kw", "needle"),
+    [
+        ("a literal None not omitted", {"default_network": "None"}, "default_network=None is not keyed in omitted="),
+        (
+            "a literal None parked in optional",
+            {"default_network": "None", "optional": '{"default_network": "x (#1)"}'},
+            "is the literal None or missing",
+        ),
+        (
+            "an omitted key whose value is wired",
+            {"omitted": '{"default_network": "x (#1)"}'},
+            "is not the literal None",
+        ),
+        (
+            "an omitted key with no keyword at all",
+            {"default_network": "<drop>", "omitted": '{"default_network": "x (#1)"}'},
+            "is not the literal None",
+        ),
+        (
+            "bio=None without the stack-sourced five omitted",
+            {"bio": "None", "pain_bus": "None", "thought_gate": "None", "omitted": '{"pain_bus": "x (#1)"}'},
+            "the stack-sourced 'thought_gate' must be keyed in omitted=",
+        ),
+    ],
+)
+def test_s2_each_mismatch_between_a_literal_none_and_the_tables_is_a_finding(
+    tmp_path: Path, label: str, kw: dict[str, str], needle: str
+) -> None:
+    found = _findings(tmp_path, _HEAD + _call(**kw))
+    assert any(needle in f and "(S2)" in f for f in found), (label, found)
+
+
+def test_s2_bio_none_with_the_five_omitted_passes(tmp_path: Path) -> None:
+    omitted = '{"pain_bus": "x (#1)", "thought_gate": "x (#1)"}'
+    assert _findings(tmp_path, _HEAD + _call(bio="None", pain_bus="None", thought_gate="None", omitted=omitted)) == []
+
+
+def test_s2_a_non_literal_value_in_optional_passes(tmp_path: Path) -> None:
+    assert _findings(tmp_path, _HEAD + _call(optional='{"default_network": "can be None (#1858)"}')) == []
+
+
+@pytest.mark.parametrize("name", ["bio", "omitted", "optional"])
+def test_s4_a_statement_from_a_defaulted_parameter_is_a_finding(tmp_path: Path, name: str) -> None:
+    src = _HEAD + _call(**{name: name}).replace("def f(pb, tg, dn, b):", f"def f(pb, tg, dn, b, {name}=None):")
+    found = _findings(tmp_path, src)
+    assert any("WITH A DEFAULT" in f and f"({name}=...)" in f for f in found), found
+
+
+def test_the_world_tables_are_read_from_bootstraps_ast() -> None:
+    from maxim.runtime.bootstrap import STACK_SOURCED, WORLD_COMPONENTS
+
+    world = L.world_tables(L._parse_rel(REPO, L.BOOTSTRAP))
+    assert world.components == frozenset(WORLD_COMPONENTS)
+    assert world.stack_sourced == frozenset(STACK_SOURCED)
+
+
+def test_scan_module_takes_the_world_tables_as_a_required_argument() -> None:
+    import inspect
+
+    assert inspect.signature(L.scan_module).parameters["world"].default is inspect.Parameter.empty
 
 
 # ── the ledger: rules 1, 2 and 6 (HEAD) ──────────────────────────────────────────────────────────────────
@@ -489,6 +692,10 @@ def test_the_head_rules_run_even_without_a_base(tmp_path: Path) -> None:
         "no scripts",
         "no LOOP_PARAMETERS",
         "unhashable LOOP_PARAMETERS key",
+        "no WORLD_COMPONENTS",
+        "a computed WORLD_COMPONENTS",
+        "no STACK_SOURCED",
+        "STACK_SOURCED outside WORLD_COMPONENTS",
     ],
 )
 def test_exit_2_cases(tmp_path: Path, breakage: str) -> None:
@@ -504,6 +711,18 @@ def test_exit_2_cases(tmp_path: Path, breakage: str) -> None:
         (root / "src/maxim/runtime/bootstrap.py").write_text('LOOP_PARAMETERS = {"agent": "stack"}\n')
     elif breakage == "unhashable LOOP_PARAMETERS key":
         (root / "src/maxim/runtime/bootstrap.py").write_text('LOOP_PARAMETERS = {["agent"]: "stack"}\n')
+    elif breakage == "no WORLD_COMPONENTS":
+        (root / "src/maxim/runtime/bootstrap.py").write_text(_BOOTSTRAP.replace("WORLD_COMPONENTS =", "OTHER ="))
+    elif breakage == "a computed WORLD_COMPONENTS":
+        (root / "src/maxim/runtime/bootstrap.py").write_text(
+            _BOOTSTRAP.replace('WORLD_COMPONENTS = ("pain_bus",', 'WORLD_COMPONENTS = tuple(["pain_bus"]) + (')
+        )
+    elif breakage == "no STACK_SOURCED":
+        (root / "src/maxim/runtime/bootstrap.py").write_text(_BOOTSTRAP.replace("STACK_SOURCED =", "OTHER ="))
+    elif breakage == "STACK_SOURCED outside WORLD_COMPONENTS":
+        (root / "src/maxim/runtime/bootstrap.py").write_text(
+            _BOOTSTRAP.replace('STACK_SOURCED = ("pain_bus",', 'STACK_SOURCED = ("cerebellum",')
+        )
     elif breakage == "no LOOP_PARAMETERS":
         (root / "src/maxim/runtime/bootstrap.py").write_text("def run_loop_stack(**k):\n    pass\n")
     else:

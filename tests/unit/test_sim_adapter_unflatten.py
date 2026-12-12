@@ -67,6 +67,7 @@ def test_observation_dict_has_only_the_five_scalar_text_keys():
         "cli_input",
         "hard_override",
         "raw_transcript_text",
+        "cli_input_field",  # which field the text came from (#1729): a scalar too
     }
     # No Percept object smuggled onto the dict.
     assert all(not isinstance(v, Percept) for v in obs.values())

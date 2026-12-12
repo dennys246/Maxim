@@ -118,7 +118,7 @@ def test_the_startup_log_prints_the_resolved_name_not_the_parsed_one() -> None:
         if isinstance(node, ast.Call)
         and node.args
         and isinstance(node.args[0], ast.Constant)
-        and str(node.args[0].value).startswith("Starting Maxim (robot_name=")
+        and str(node.args[0].value).startswith("Starting Maxim (robot=")
     ]
     assert len(calls) == 1
     name_arg = calls[0].args[1]
@@ -155,10 +155,16 @@ def test_the_daemon_name_chain_is_one_function_shared_by_selfy_and_the_log(monke
     monkeypatch.setenv("MAXIM_ROBOT_NAME", "alice")
     assert resolve_daemon_name(None) == ("alice", "$MAXIM_ROBOT_NAME")
     assert resolve_daemon_name("bob") == ("bob", "--robot-name")
+    # PR 0 review A12 (#1806 PR 1c): a library caller's name is labelled as an argument, never as a typed flag
+    assert resolve_daemon_name("bob", typed_source="argument") == ("bob", "argument")
 
     import inspect
 
     import maxim.embodied_runtime.selfy as selfy
 
-    assert "resolve_daemon_name(robot_name)" in inspect.getsource(selfy.Maxim.__init__)
-    assert 'os.getenv("MAXIM_ROBOT_NAME"' not in inspect.getsource(selfy.Maxim.__init__)
+    # PR 1c moved selfy's name resolution into Maxim._init_robot_request (the touch rule); it still uses the one chain
+    init_src = inspect.getsource(selfy.Maxim._init_robot_request)
+    assert "resolve_daemon_name(" in init_src and "build_robot_request(" in init_src
+    assert "_init_robot_request(" in inspect.getsource(selfy.Maxim.__init__)
+    for src in (init_src, inspect.getsource(selfy.Maxim.__init__)):
+        assert "os.getenv(" not in src and "os.environ" not in src  # the env is read by the one chain only

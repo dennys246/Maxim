@@ -207,7 +207,7 @@ def test_the_lint_and_its_tests_do_not_match_themselves():
 
 
 def test_an_adversarial_4MB_string_scans_in_bounded_time():
-    """S1: bounded quantifiers. The lint job's timeout is 5 minutes for every step."""
+    """S1: bounded quantifiers. The lint job has one job-level limit (timeout-minutes in test.yml) shared by every step."""
     scan = L.Scan(L.compile_patterns(L.PATTERNS), set())
     for chunk in (b"a" * 4_000_000, b"a@" * 2_000_000, b"a." * 2_000_000, b"x@a." * 1_000_000):
         started = time.monotonic()

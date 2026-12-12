@@ -69,11 +69,20 @@ def _is_call(node: ast.AST, name: str) -> bool:
 
 
 def test_the_run_resolves_its_finish_reason_from_the_operator_stop() -> None:
-    # Walk-only: every part (the tail slice moved the call to sim_teardown.save_run_report).
+    # Walk-only: every part. The tail slice moved the call to sim_teardown.save_run_report; B0b's review fold moved it
+    # into sim_teardown._tail_finish_reason, the one resolution save_run_report and both stopped tails share.
     from tests.unit._orchestrator_source import orchestrator_tree
 
     (call,) = [n for n in ast.walk(orchestrator_tree()) if _is_call(n, "_resolve_finish_reason")]
-    assert [ast.unparse(a) for a in call.args] == ["orch_error", "llm_finish", "operator_stop"]
+    assert [ast.unparse(a) for a in call.args] == [
+        "tail.orch_error",
+        "tail.bridge.finish_context or None",
+        "tail.operator_stop",
+    ]
+    assert {k.arg: ast.unparse(k.value) for k in call.keywords} == {
+        "join_ceiling_hit": "tail.join_ceiling_hit",
+        "join_interrupted": "tail.join_interrupted",
+    }
 
 
 def _calls(fn: ast.AST, name: str) -> list[ast.Call]:
@@ -167,7 +176,9 @@ def _precampaign(tmp_path, monkeypatch, *, fail: bool) -> dict:
         return {"actions": [], "blocked": [], "response": "ok"}
 
     return campaign_runner.run_precampaign_turns(
-        turns=[{"text": "hello"}], bridge=SimpleNamespace(send_and_wait=send), introspector=None
+        turns=[{"text": "hello"}],
+        bridge=SimpleNamespace(send_and_wait=send, hold_dispatch=lambda: True),
+        introspector=None,
     )
 
 
@@ -231,9 +242,29 @@ def test_a_runner_failure_is_recorded_and_a_guard_is_not_overwritten() -> None:
     assert worker.finish_context["status"] == "error"  # the worker thread's caught exception wins
 
 
+def _runs(node: ast.AST, runner: str) -> bool:
+    """``runner(...)`` called directly, or handed to ``_as_sim_orchestrator(session_id, runner, ...)``, which runs it
+    under the orchestrator's identity scope (#1227, option 1a)."""
+    if _is_call(node, runner):
+        return True
+    return (
+        _is_call(node, "_as_sim_orchestrator")
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Name)
+        and node.args[1].id == runner
+    )
+
+
 def test_every_runner_call_records_its_ending() -> None:
-    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop."""
-    fn = _start_simulation_mode()
+    """Each runner's return value reaches _finish_runner under its own name; none ends with a bare stop.
+
+    Walk-only, every part (``orchestrator_tree()``): #1866 PR 1a moved the pre-campaign delivery to
+    ``orchestrator._run_pre_campaign`` and #1227 moved the generative campaign's block to ``_generative_campaign``
+    (rule T both), so both are read wherever they live."""
+    from tests.unit._orchestrator_source import orchestrator_tree
+
+    fn = orchestrator_tree()
+    gen = fn
     pairs = sorted((ast.literal_eval(c.args[2]), ast.unparse(c.args[3])) for c in _calls(fn, "_finish_runner"))
     assert pairs == [
         ("dm_runner", "dm_rollup"),
@@ -242,6 +273,10 @@ def test_every_runner_call_records_its_ending() -> None:
         ("generative_runner", "gen_result"),
         ("precampaign_runner", "campaign_analysis"),
     ]
-    for runner, var in [("_run_gen", "gen_result"), ("_run_pre", "campaign_analysis"), ("_run_fix", "fixture_result")]:
-        (assign,) = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and _is_call(n.value, runner)]
+    for scope, runner, var in [
+        (gen, "_run_gen", "gen_result"),
+        (fn, "_run_pre", "campaign_analysis"),
+        (fn, "_run_fix", "fixture_result"),
+    ]:
+        (assign,) = [n for n in ast.walk(scope) if isinstance(n, ast.Assign) and _runs(n.value, runner)]
         assert ast.unparse(assign.targets[0]) == var

@@ -1162,8 +1162,9 @@ class EpisodicMemory(MemoryRecord):
         """The record's readable TEXT, the one field list the substring search, ``matching_sentence`` and the
         ranker all read (design review S4: two lists drifted, #845): what it heard (``cli_input``, ``transcript``,
         the observation), the rationale and reasoning, and the outcome: its whole result (a stored tool result's
-        output and error, a Reflexion reflection, a pain context) and error. Captures write these;
-        ``observations["text"]``, which the old ranker read, none does."""
+        output and error, a Reflexion reflection, a pain context) and error. Captures write these, and MemoryAgent's
+        staged formation writes a percept's content with no typed input or transcript (a non-addressed world line,
+        #1928) as ``observations["text"]``."""
         return [
             self.perception.cli_input,
             self.perception.transcript,

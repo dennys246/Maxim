@@ -71,7 +71,8 @@ def test_the_checkpoint_names_no_tool_of_the_agent(composed: dict[str, Any]) -> 
     """Read whole, from the follow-up prompt it rode (#1592 executor review: the event text is cut at 240)."""
     assert len(_checkpoints(composed)) == 1
     checkpoint = _held(_retry())
-    assert checkpoint.startswith("DIVERSITY CHECKPOINT") and len(checkpoint) > 240, checkpoint
+    # One quoted line, untagged: the harness's own checkpoint binds SIM in a clean sim (#1943 PR B).
+    assert checkpoint.startswith('"DIVERSITY CHECKPOINT') and len(checkpoint) > 240, checkpoint
     assert _mentions(checkpoint, _narrator_roster()) == [], checkpoint
     assert AGENT_TOOL not in checkpoint, checkpoint
     assert "observe_actions" in checkpoint, "it points at the narrator's own tool for the details"
@@ -216,6 +217,7 @@ def _detector(actions: list[Any]) -> tuple[Any, list[str]]:
     import threading
     from types import SimpleNamespace
 
+    from maxim.simulation.bridge import PauseGate
     from maxim.simulation.stall_detector import StallDetector
 
     injected: list[str] = []
@@ -233,7 +235,7 @@ def _detector(actions: list[Any]) -> tuple[Any, list[str]]:
         max_turns=0,
         is_interactive=False,
         is_observe_only=False,
-        paused=[False],
+        pause_gate=PauseGate(),
         sim_prompt_handler=None,
         display_status=lambda _m: None,
         emit=lambda *_a, **_k: None,

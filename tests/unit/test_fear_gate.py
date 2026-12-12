@@ -159,3 +159,31 @@ class TestExtractCodeContent:
 
     def test_ignores_short_content(self):
         assert _extract_code_content("write_file", {"content": "hi"}) is None
+
+
+class TestFearAgentRole:
+    """#1227: a gate that thinks names whose cognition it is, and binds it around its one router call."""
+
+    def test_llm_without_role_is_a_type_error(self):
+        import pytest
+
+        with pytest.raises(TypeError, match="role="):
+            FearAgent(llm=object())
+
+    def test_pattern_only_gate_needs_no_role(self):
+        assert FearAgent(llm=None).enabled
+
+    def test_review_call_claims_the_bound_role(self):
+        from maxim.utils.call_identity import CallRole, claim_call_role
+
+        claimed: list[CallRole] = []
+
+        class _Router:
+            def generate_json(self, prompt, **_kw):
+                claimed.append(claim_call_role())  # what LLMRouter._complete_text claims at dispatch
+                claimed.append(claim_call_role())  # a second dispatch under the same scope is not lent the role
+                return {"findings": []}
+
+        FearAgent(llm=_Router(), role=CallRole.AUT).review_code("print('hi')")
+        assert claimed == [CallRole.AUT, CallRole.UNATTRIBUTED]
+        assert claim_call_role() is CallRole.UNATTRIBUTED  # the scope ended with the call

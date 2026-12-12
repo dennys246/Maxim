@@ -137,8 +137,8 @@ class TestEntryPointDiscovery:
 
         registry = RobotRegistry()
         # The discovery method exists and is callable
-        assert hasattr(registry, "_discover_entry_point_plugins")
-        assert callable(registry._discover_entry_point_plugins)
+        assert hasattr(registry, "discover_plugins")
+        assert callable(registry.discover_plugins)
 
     def test_discovery_handles_no_plugins_silently(self):
         """In a fresh test env, no plugins registered — must not crash."""
@@ -146,7 +146,7 @@ class TestEntryPointDiscovery:
 
         registry = RobotRegistry()
         # Calling discovery a second time is idempotent (no exceptions)
-        registry._discover_entry_point_plugins()
+        registry.discover_plugins()
 
     def test_discovery_skips_non_controller_subclasses(self, caplog, monkeypatch):
         """If an entry point yields the wrong type, log warning + skip."""
@@ -167,7 +167,7 @@ class TestEntryPointDiscovery:
         monkeypatch.setattr("importlib.metadata.entry_points", fake_eps)
         registry = RobotRegistry()
         with caplog.at_level(logging.WARNING, logger="maxim.hardware.registry"):
-            registry._discover_entry_point_plugins()
+            registry.discover_plugins()
         assert any("did not yield a RobotController subclass" in r.message for r in caplog.records)
         # ``bogus`` should NOT have been registered
         assert "bogus" not in registry.get_controller_types()

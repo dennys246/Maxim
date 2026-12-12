@@ -14,6 +14,9 @@ you observe and one you use. These pin the contract without needing an LLM:
 
 from __future__ import annotations
 
+from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
+from maxim.utils.input_source import InputSource
+
 import threading
 
 import pytest
@@ -51,7 +54,30 @@ def _bare_handle(bridge=None):
     h._talk_worker = None
     h._talk_bound = None  # #1536: set in __init__, so a __new__ handle sets it too
     h._ending_talk_loops = []
+    # talk() and rest() read the adoption gate by the agent's tool registry (#1866 PR 3); weak-referenceable, as the
+    # real ToolRegistry is.
+    h.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
     return h
+
+
+class _NamedRegistry:
+    """A registry of tool names for Talk's derivation: respond and speak are the real tool classes (their own speech
+    declarations), every other name declares none. ``talk_conversational_tools`` runs over it, so these tests run the
+    shipped derivation rather than a copied set (#1288)."""
+
+    def __init__(self, names):
+        from types import SimpleNamespace
+
+        from maxim.tools.response import RespondTool, SpeakTool
+
+        real = {cls.name: cls for cls in (RespondTool, SpeakTool)}
+        self._tools = {n: real.get(n, SimpleNamespace(speech_params=(), kind="core-universal")) for n in names}
+
+    def list_all(self):
+        return list(self._tools)
+
+    def find(self, name):
+        return self._tools.get(name)
 
 
 class _FakeBridge:
@@ -136,16 +162,18 @@ class TestTalkPermissions:
             SupervisionPolicy,
         )
 
-        from maxim.console.handle import TALK_CONVERSATIONAL_TOOLS
+        from maxim.console.handle import talk_conversational_tools
 
-        conversational = set(TALK_CONVERSATIONAL_TOOLS)
+        conversational = set(talk_conversational_tools(_NamedRegistry(registry_tools)))
         mutating = {t for t in registry_tools if t not in conversational}
         return AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,
             supervision_policy=SupervisionPolicy(allowed_tools=set(conversational)),
             safety_constraints=SafetyConstraints(
                 forbidden_tools=frozenset(mutating | set(SafetyConstraints().forbidden_tools))
             ),
+            voice_max_actions_per_minute=6,
         )
 
     @pytest.mark.parametrize(
@@ -164,7 +192,7 @@ class TestTalkPermissions:
     )
     def test_mutating_tools_are_refused_at_autonomous(self, tool):
         ctrl = self._controller({"respond", "bash", "write_file", "edit_file", "git_commit", "search_code", "git_diff"})
-        allowed, reason = ctrl.can_execute_action({"tool_name": tool})
+        allowed, reason = ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is False, f"{tool} must not be reachable from a talk turn"
         assert reason
 
@@ -176,11 +204,13 @@ class TestTalkPermissions:
         from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints
 
         ctrl = AutonomyController(
+            tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,
             safety_constraints=SafetyConstraints(forbidden_tools=frozenset({tool})),
+            voice_max_actions_per_minute=6,
         )
         assert tool in AutonomyController.ALWAYS_ALLOWED_TOOLS
-        allowed, reason = ctrl.can_execute_action({"tool_name": tool})
+        allowed, reason = ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is False
         assert "forbidden" in (reason or "")
 
@@ -188,14 +218,14 @@ class TestTalkPermissions:
     def test_conversational_tools_still_allowed(self, tool):
         # The fix must not break talk's own reply path.
         ctrl = self._controller({"respond", "speak", "read_file", "bash"})
-        allowed, _ = ctrl.can_execute_action({"tool_name": tool})
+        allowed, _ = ctrl.can_execute_action({"tool_name": tool}, origin=InputSource.OPERATOR)
         assert allowed is True
 
     def test_restriction_is_derived_not_enumerated(self):
         # A newly-registered tool is denied by construction, not by someone
         # remembering to add it to a list.
         ctrl = self._controller({"respond", "some_brand_new_tool"})
-        assert ctrl.can_execute_action({"tool_name": "some_brand_new_tool"})[0] is False
+        assert ctrl.can_execute_action({"tool_name": "some_brand_new_tool"}, origin=InputSource.OPERATOR)[0] is False
 
 
 class TestTalkLifecycle:
@@ -209,16 +239,7 @@ class TestTalkLifecycle:
             lambda **kw: "result",
         )
 
-        class _Lease:
-            @staticmethod
-            def snapshot(reg):
-                return _Lease()
-
-            def restore(self, reg):
-                return [], []
-
-        monkeypatch.setattr("maxim.simulation.orchestrator._CampaignToolLease", _Lease)
-        h.instance = type("I", (), {"tool_registry": object()})()
+        h.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
         assert h._run_sim(goal="g") == "result"
         assert stopped == [True]
 
@@ -239,10 +260,11 @@ class TestRespondToolWiring:
         from maxim.runtime.bootstrap import build_tool_registry
         from maxim.utils.response_output import ResponseOutput
 
-        bare = build_tool_registry(internet_launch_enabled=False, operational_mode="active")
+        bare = build_tool_registry(approval_exempt=False, internet_launch_enabled=False, operational_mode="active")
         assert "respond" not in set(bare.list_all())
 
         wired = build_tool_registry(
+            approval_exempt=False,
             internet_launch_enabled=False,
             operational_mode="active",
             response_output=ResponseOutput(sandbox_path=str(tmp_path)),
@@ -367,7 +389,7 @@ class TestRestMode:
 
     def _handle_with_hippo(self, hippo):
         h = _bare_handle()
-        h.instance = type("I", (), {"hippocampus": hippo})()
+        h.instance = type("I", (), {"hippocampus": hippo, "tool_registry": type("Registry", (), {})()})()
         return h
 
     def test_uses_clustering_when_scn_is_wired(self, sim_logging):

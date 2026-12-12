@@ -230,8 +230,10 @@ def generate_candidates(
         List of CandidateSpec instances.
     """
     from maxim.simulation.entity_designer import EntityDesigner
+    from maxim.utils.call_identity import CallRole
 
-    designer = EntityDesigner(llm_router=llm_router)
+    # World assets are the world's, not an agent's (B0 decision D, #1227).
+    designer = EntityDesigner(llm_router=llm_router, role=CallRole.NARRATOR if llm_router is not None else None)
     candidates: list[CandidateSpec] = []
 
     # Determine categories to distribute across

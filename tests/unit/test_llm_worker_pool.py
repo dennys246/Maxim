@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
-
+from maxim.utils.call_identity import CallRole
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -93,7 +93,7 @@ class TestLLMWorkerPoolMode:
         """start() creates an internal WorkerPool with infer lane."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM())
+        worker = LLMWorker(llm=FakeLLM(), role=CallRole.AUT)
         assert worker._pool is None
         assert worker._owns_pool is True
 
@@ -109,7 +109,7 @@ class TestLLMWorkerPoolMode:
         from maxim.agents.llm_worker import LLMWorker
 
         fake = FakeLLM()
-        worker = LLMWorker(llm=fake, stale_threshold_s=10.0)
+        worker = LLMWorker(llm=fake, stale_threshold_s=10.0, role=CallRole.AUT)
         worker.start()
         try:
             assert _submit_test_context(worker) is True
@@ -135,7 +135,7 @@ class TestLLMWorkerPoolMode:
         from maxim.agents.llm_worker import LLMWorker
 
         # Very short stale threshold so request expires by the time it runs
-        worker = LLMWorker(llm=FakeLLM(delay=0.0), stale_threshold_s=0.001)
+        worker = LLMWorker(llm=FakeLLM(delay=0.0), stale_threshold_s=0.001, role=CallRole.AUT)
         worker.start()
         try:
             # Submit and let it go stale
@@ -158,7 +158,7 @@ class TestLLMWorkerPoolMode:
         """get_latest_proposal returns None when no jobs are complete."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM())
+        worker = LLMWorker(llm=FakeLLM(), role=CallRole.AUT)
         worker.start()
         try:
             assert worker.get_latest_proposal() is None
@@ -169,7 +169,7 @@ class TestLLMWorkerPoolMode:
         """Multiple submit_context calls produce multiple proposals."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0)
+        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, role=CallRole.AUT)
         worker.start()
         try:
             for i in range(3):
@@ -193,7 +193,7 @@ class TestLLMWorkerPoolMode:
         """get_all_proposals drains all completed infer jobs."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0)
+        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, role=CallRole.AUT)
         worker.start()
         try:
             for i in range(3):
@@ -211,7 +211,7 @@ class TestLLMWorkerPoolMode:
         """stop() shuts down the internal pool."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM())
+        worker = LLMWorker(llm=FakeLLM(), role=CallRole.AUT)
         worker.start()
         pool = worker._pool
         assert pool is not None
@@ -225,7 +225,7 @@ class TestLLMWorkerPoolMode:
         from maxim.agents.llm_worker import LLMWorker, LLMRequest
         from maxim.agents.autonomy import AutonomyLevel
 
-        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0)
+        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, role=CallRole.AUT)
         worker.start()
         try:
             request = LLMRequest(
@@ -259,7 +259,7 @@ class TestLLMWorkerPoolMode:
         """record_outcome is unchanged and works in pool mode."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM())
+        worker = LLMWorker(llm=FakeLLM(), role=CallRole.AUT)
         worker.start()
         try:
             worker.record_outcome(
@@ -286,7 +286,7 @@ class TestLLMWorkerPoolMode:
         pool.start()
         try:
             # Use very slow LLM to back up the queue
-            worker = LLMWorker(llm=FakeLLM(delay=5.0), stale_threshold_s=30.0, pool=pool)
+            worker = LLMWorker(llm=FakeLLM(delay=5.0), stale_threshold_s=30.0, pool=pool, role=CallRole.AUT)
             worker.start()
 
             # Submit until queue fills
@@ -322,7 +322,7 @@ class TestLLMWorkerExternalPool:
         )
         pool.start()
         try:
-            worker = LLMWorker(llm=FakeLLM(), pool=pool)
+            worker = LLMWorker(llm=FakeLLM(), pool=pool, role=CallRole.AUT)
             assert worker._owns_pool is False
             assert worker._pool is pool
 
@@ -348,7 +348,7 @@ class TestLLMWorkerExternalPool:
         )
         pool.start()
         try:
-            worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, pool=pool)
+            worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, pool=pool, role=CallRole.AUT)
             worker.start()
 
             _submit_test_context(worker)
@@ -410,10 +410,8 @@ class TestLLMWorkerPriority:
             }
         )
 
-        worker = LLMWorker(llm=OrderTrackingLLM(), stale_threshold_s=30.0, pool=pool)
-        worker._llm_executor = __import__("concurrent.futures", fromlist=["ThreadPoolExecutor"]).ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="LLMCall"
-        )
+        worker = LLMWorker(llm=OrderTrackingLLM(), stale_threshold_s=30.0, pool=pool, role=CallRole.AUT)
+        worker._calls_open = True  # calls run before pool.start(), as start() would allow (#1902)
 
         # Submit low priority first, then high priority (before pool starts)
         # Lane.submit works even before pool.start (it registers jobs and queues them)
@@ -446,7 +444,7 @@ class TestLLMPerRequestTimeout:
         """LLMWorker._llm_timeout equals the configured default after construction."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM(), llm_timeout_s=45.0)
+        worker = LLMWorker(llm=FakeLLM(), llm_timeout_s=45.0, role=CallRole.AUT)
         assert worker._llm_timeout == 45.0
 
     def test_retry_does_not_mutate_global_timeout(self):
@@ -455,7 +453,7 @@ class TestLLMPerRequestTimeout:
         from maxim.agents.autonomy import AutonomyLevel
 
         original_timeout = 60.0
-        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, llm_timeout_s=original_timeout)
+        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, llm_timeout_s=original_timeout, role=CallRole.AUT)
         worker.start()
         try:
             request = LLMRequest(
@@ -483,7 +481,7 @@ class TestLLMPerRequestTimeout:
         from maxim.agents.llm_worker import LLMWorker, LLMRequest
         from maxim.agents.autonomy import AutonomyLevel
 
-        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0)
+        worker = LLMWorker(llm=FakeLLM(), stale_threshold_s=30.0, role=CallRole.AUT)
         worker.start()
         try:
             request = LLMRequest(
@@ -588,7 +586,7 @@ class TestSessionIdPlumbing:
         """
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM())
+        worker = LLMWorker(llm=FakeLLM(), role=CallRole.AUT)
         try:
             assert worker._session_id is None
         finally:
@@ -599,7 +597,7 @@ class TestSessionIdPlumbing:
         so both dict-build sites can read it."""
         from maxim.agents.llm_worker import LLMWorker
 
-        worker = LLMWorker(llm=FakeLLM(), session_id="sim-20260414_120000")
+        worker = LLMWorker(llm=FakeLLM(), session_id="sim-20260414_120000", role=CallRole.AUT)
         try:
             assert worker._session_id == "sim-20260414_120000"
         finally:
@@ -649,7 +647,7 @@ class TestSessionIdPlumbing:
         from maxim.agents.llm_worker import LLMWorker
 
         fake = _RequestContextCapturingLLM()
-        worker = LLMWorker(llm=fake, session_id="sim-direct-test")
+        worker = LLMWorker(llm=fake, session_id="sim-direct-test", role=CallRole.AUT)
         worker.start()
         try:
             worker.generate_json_direct(
@@ -677,8 +675,15 @@ class TestSessionIdPlumbing:
         into the typed ``RequestContext.session_id`` field. This is
         the handoff to ``_MaximPeerBackend._log_success`` which reads
         ``context.session_id`` when emitting ``peer_backend_call`` JSONL.
+
+        #1227: the dict's ``"agent"`` label is the ``component``; the
+        agent_id is the bound one (here ``unattributed``: nothing bound).
+        A dict's ``session_id`` still layers over a bound one, and a dict
+        WITHOUT one keeps the bound session rather than blanking it.
         """
         from maxim.agents.llm_worker import _normalize_request_context
+        from maxim.utils.http import context_scope, new_request_context
+        from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID
 
         ctx = _normalize_request_context(
             {
@@ -689,6 +694,10 @@ class TestSessionIdPlumbing:
             }
         )
         assert ctx.session_id == "sim-normalize-test"
-        assert ctx.agent_id == "test"
+        assert ctx.component == "test"
+        assert ctx.agent_id == UNATTRIBUTED_AGENT_ID
         assert ctx.request_id == "r"
         assert ctx.lane == "large"
+        with context_scope(new_request_context(agent_id="sim_aut", session_id="sim-bound")):
+            assert _normalize_request_context({"agent": "test"}).session_id == "sim-bound"
+            assert _normalize_request_context({"session_id": "sim-dict"}).session_id == "sim-dict"

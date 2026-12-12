@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -211,7 +212,65 @@ class TestBannerFlush:
         env["MAXIM_DATA_HOME"] = str(tmp_path / "data")
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=180)
         assert proc.returncode == 7, proc.stderr
-        # Source checkout → no UI bundle → the curl-form handoff line. Either
-        # handoff shape counts; what matters is a token line pre-loop.
-        assert "Authorization: Bearer" in proc.stdout or "#token=" in proc.stdout
+        # A captured stdout is not a terminal, so the handoff is the token-free line naming where to read it
+        # ; what this test pins is that it is flushed pre-loop, and that the token is not in it.
+        assert "--show-token" in proc.stdout, proc.stdout
         assert "127.0.0.1" in proc.stdout
+        token = (tmp_path / "config" / "maxim" / "console_token").read_text(encoding="utf-8").strip()
+        assert token and token not in proc.stdout
+
+
+class TestBannerTokenOnlyToATerminal:
+    """the automatic banner prints the console token only to a terminal. Under the Reachy app
+    runner stdout is the robot's journal, which its daemon serves unauthenticated on the LAN. The explicit asks,
+    ``--show-token`` and ``device_console_handoff``, still hand it over whatever stdout is (pulse pipes both)."""
+
+    PLANTED = "mxc_" + "p" * 43
+
+    @pytest.mark.parametrize("ui_dist", [None, Path("/ui")], ids=["no-ui", "ui"])
+    def test_a_terminal_gets_the_token(self, monkeypatch, capsys, ui_dist):
+        from maxim.console import server
+
+        monkeypatch.setattr(server.sys.stdout, "isatty", lambda: True)
+        server._print_serve_banner(port=8765, token=self.PLANTED, ui_dist=ui_dist)
+        assert self.PLANTED in capsys.readouterr().out
+
+    @pytest.mark.parametrize("ui_dist", [None, Path("/ui")], ids=["no-ui", "ui"])
+    def test_a_redirected_stdout_never_gets_the_token(self, monkeypatch, capsys, ui_dist):
+        from maxim.console import server
+
+        monkeypatch.setattr(server.sys.stdout, "isatty", lambda: False)
+        server._print_serve_banner(port=8765, token=self.PLANTED, ui_dist=ui_dist)
+        out = capsys.readouterr().out
+        assert self.PLANTED not in out
+        assert "--show-token" in out and "console_token" in out
+
+    def test_the_hint_names_the_real_token_file_and_no_terminal(self, monkeypatch, capsys, tmp_path):
+        """The hint reads the token file's real path (``XDG_CONFIG_HOME``/``APPDATA``), never a hardcoded ``~/.config``,
+        and does not say ``--show-token`` needs a terminal: it prints to any stdout (the test below)."""
+        from maxim.console import server
+        from maxim.tunnel.keys import CONSOLE_KEY_NAME, key_file_path
+
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr(server.sys.stdout, "isatty", lambda: False)
+        server._print_serve_banner(port=8765, token=self.PLANTED, ui_dist=None)
+        out = capsys.readouterr().out
+        assert str(key_file_path(CONSOLE_KEY_NAME)) in out and str(tmp_path / "xdg") in out
+        assert "--show-token` in a terminal" not in out
+
+    def test_show_token_prints_the_token_to_a_non_terminal(self, monkeypatch, capsys):
+        from maxim.console import server
+
+        monkeypatch.setattr(server.sys.stdout, "isatty", lambda: False)
+        monkeypatch.setattr(server, "_ensure_token_or_report", lambda: self.PLANTED)
+        assert server.run_serve(["--show-token"]) == 0
+        assert self.PLANTED in capsys.readouterr().out
+
+    def test_the_device_handoff_still_carries_the_token(self, monkeypatch):
+        from maxim.console import server
+        from maxim.tunnel import keys
+
+        monkeypatch.setattr(server.sys.stdout, "isatty", lambda: False)
+        monkeypatch.setattr(keys, "ensure_console_token", lambda: self.PLANTED)
+        handoff = server.device_console_handoff("192.168.1.20", 8765)
+        assert handoff.url.endswith(f"/#token={self.PLANTED}")

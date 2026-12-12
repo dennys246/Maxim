@@ -845,6 +845,9 @@ Owner decisions taken with this path (2026-10-16):
     weak-evidence rule: an override is a committed machine-readable exception), so M25 can refuse a STALE row without
     blocking the path. Writing that exception is each release session's job. "No second release exception" stays a
     1.4.0-only rule.
+  - **D14 confirmed (owner, 2026-12-05):** 1.3.6's `release-1.3.6-T1-2` is the last of these clauses. The evidence
+    path from here to B4's verdict, and the row change each verdict makes, is in
+    [baseline_floors.md](baseline_floors.md) §Stages (T1-2's evidence path to 1.4.0).
 
 ### 1.3.3, "The release pipeline and the pulse seam" (no `nac.py` selection or loop-body moves; split 2026-10-17)
 
@@ -1177,7 +1180,7 @@ Also, an utterance shaped like an instruction appears only inside the frame. Ide
     are lost in the fold.
   - **Talk states and chooses its real toolset** ([#1430](https://github.com/dennys246/Maxim/issues/1430), then
     [#1431](https://github.com/dennys246/Maxim/issues/1431), requested by maxim-pulse). #1430: the Talk prompt names
-    the tools it actually has (from `TALK_CONVERSATIONAL_TOOLS`), so it stops claiming capabilities it lacks. #1431:
+    the tools it actually has (from `talk_conversational_tools(registry)`, #1288), so it stops claiming capabilities it lacks. #1431:
     an MCP-shaped `GET /api/tools?mode=talk` and `POST /api/setup/talk-tools` let the operator add read-only tools
     (web search, page fetch first), default off. The server decides read-only from a declared eligible set, never
     from the tool's own annotations, and enabling a tool never raises the operator's internet switch. A declared
@@ -1223,6 +1226,9 @@ they are ready, and the gate takes the next free number when it is done, still o
     first; the 1.4 memory merge rides `migrate_agent_state` (whole or nothing, refuse on conflict).
 
 ### The orchestrator line (planned as 1.3.5; number at its cut)
+> **1.3.5 itself:** its plan and released block live in [release_1_3_5.md](release_1_3_5.md), and its release notes
+> in [docs/announcements/release_1_3_5.md](../announcements/release_1_3_5.md).
+>
 > **Re-scoped 2026-11-22 (owner decisions D1–D18 in [release_1_3_5.md](release_1_3_5.md)).** This heading read
 > `1.3.5, "The orchestrator"` until 2026-11-22 (no anchor links pointed at it). 1.3.5 ships its lines:
 > the gates that hold (#1185, #1519, atonia 10a/10b, #1414), Overdrive's unfenced asks, the Overdrive bridge as

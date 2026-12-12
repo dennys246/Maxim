@@ -55,6 +55,7 @@ class ATLTracer:
         atl.register_deletion_callback(self._on_concept_deleted)
         self._wrap_recall(atl)
         self._wrap_store(atl)
+        self._wrap_find_or_create(atl)
 
         self._print(f"{_BOLD}[ATL TRACER]{_RESET} Active — tracing concept store, recall, deletion")
 
@@ -112,6 +113,24 @@ class ATLTracer:
             return results
 
         atl.recall = traced  # type: ignore[assignment]
+
+    def _wrap_find_or_create(self, atl: ATL) -> None:
+        """Count ``find_or_create``'s lookup as a recall (#1866 PR 1b): it looks the name up inside its own write
+        section, not through the wrapped ``recall``. A concept it creates is counted by the capture callback."""
+        original = atl.find_or_create
+
+        def traced(name: str, category: str, *args: Any, **kwargs: Any) -> tuple[str, bool]:
+            concept_id, created = original(name, category, *args, **kwargs)
+            self._recall_count += 1
+            self._print(
+                f"{_BLUE}{_ts()} [ATL RECALL]{_RESET} "
+                f"#{self._recall_count} "
+                f"query=(name={_short(str(name), 15)}, category={_short(str(category), 15)}) "
+                f"→ {'created' if created else 'found'}"
+            )
+            return concept_id, created
+
+        setattr(atl, "find_or_create", traced)  # instance patch; mypy forbids method assignment
 
     def summary(self) -> str:
         concept_count = len(self._atl) if hasattr(self._atl, "__len__") else "?"

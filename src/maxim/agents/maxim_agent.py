@@ -21,9 +21,11 @@ from maxim.agents.perception_agent import PerceptionAgent
 from maxim.agents.memory_agent import MemoryAgent
 from maxim.agents.exec_agent import ExecAgent
 from maxim.agents.agentic_goal_agent import AgenticGoalAgent
+from maxim.utils.input_source import InputSource
 
 if TYPE_CHECKING:
     from maxim.runtime.capture import CaptureManager
+    from maxim.utils.call_identity import CallRole
 
 
 class MaximAgent(Agent):
@@ -67,6 +69,7 @@ class MaximAgent(Agent):
         capture_manager: CaptureManager | None = None,
         agent_id: str = "maxim",
         shared_router: Any,
+        role: CallRole,
     ) -> None:
         """``shared_router`` (REQUIRED, keyword-only, #1228) is the router this agent's ExecAgent runs on, a choice every
         caller states: a router (the one its runtime built, so no second one is built), ``None`` (no LLM, and none
@@ -77,7 +80,11 @@ class MaximAgent(Agent):
         In the sim the ExecAgent goal-proposal path is dormant (``_worker_loop`` starts only from :meth:`on_start`,
         which no production runtime calls), so no private router was ever built there; the AUT's ExecAgent slot now
         holds the AUT's router all the same. Its default used to be a lazy build, so the dual-LLM AUT's slot would
-        have built the narrator's profile (#1228)."""
+        have built the narrator's profile (#1228).
+
+        ``role`` (REQUIRED, keyword-only, #1227) is whose cognition its ExecAgent's LLM calls are (``CallRole.AUT`` for
+        a sim's agent under test, ``NARRATOR`` for the orchestrator's, ``AGENT`` for a standalone agent), bound by the
+        component, never inferred from the router it was handed."""
         super().__init__(name=name, enabled=enabled)
         self._agent_id = agent_id
 
@@ -123,6 +130,7 @@ class MaximAgent(Agent):
             quantization=quantization,
             shared_router=shared_router,
             agent_id=agent_id,
+            role=role,
         )
 
         # Wire WorkingMemorySet: Exec owns it, MemoryAgent writes to it (0.8).
@@ -303,12 +311,34 @@ class MaximAgent(Agent):
         self.exec_agent.on_stop(**kwargs)
         self.memory.on_stop(**kwargs)
         self.perception.on_stop(**kwargs)
+        self.stop_plan_threads()  # their handlers go before the bus is cleared (#1263)
         self._bus.clear()
 
-    def publish_arrival(self, state: Any, text: str, *, source: str) -> str | None:
-        """A user's input, published once as it arrives (``PerceptionAgent.publish_arrival``): memory hears it then,
-        not whenever §3's pipeline next runs."""
-        return self.perception.publish_arrival(state, text, source=source)
+    # A plan writer's drain-join, each; a caller's deadline caps it.
+    PLAN_THREADS_JOIN_S = 5.0
+
+    def stop_plan_threads(self, *, deadline: Any = None) -> bool:
+        """Stop the plan dashboard's and plan logger's writer threads, flushing what they hold (#1263). Idempotent.
+
+        Each ``MaximAgent`` starts both in ``__init__`` and nothing else ends them, so every caller that builds an
+        agent per run (a simulation's two agents and its sub-simulations, ``maxim.run()``, the console's talk loop, the
+        Minecraft harness) calls this at the run's end. Each join waits up to ``PLAN_THREADS_JOIN_S``, capped by
+        ``deadline`` (a ``Deadline``; None: no cap) when that join starts, so the pair never outlasts the deadline.
+        Returns whether both ended."""
+        ended = True
+        for writer in (self._plan_dashboard, self._plan_logger):
+            timeout = self.PLAN_THREADS_JOIN_S if deadline is None else deadline.cap(self.PLAN_THREADS_JOIN_S)
+            ended = writer.stop(timeout=timeout) and ended
+        return ended
+
+    def publish_arrival(
+        self, state: Any, text: str, *, source: str, origin: InputSource, addressed: bool
+    ) -> str | None:
+        """An input, published once as it arrives (``PerceptionAgent.publish_arrival``): memory hears it then, not
+        whenever §3's pipeline next runs. ``origin`` is REQUIRED (#1729): the arrival's bound ``InputSource``, passed
+        through, so a subclass that drops it is a ``TypeError``, never a re-derived (trusted) origin. ``addressed`` is
+        REQUIRED (#1928): a non-addressed text is published as observed content, never as typed input."""
+        return self.perception.publish_arrival(state, text, source=source, origin=origin, addressed=addressed)
 
     def propose_intent(self, state: Any, memory: Any, **kwargs: Any) -> dict[str, Any] | None:
         """
@@ -446,9 +476,10 @@ class MaximAgent(Agent):
         """
         self.perception.update_interests(add=add, remove=remove)
 
-    def record_cli_input(self, command: str) -> None:
-        """Record a CLI input for context (flows to abstraction stream)."""
-        self.memory.add_cli_input(command)
+    def record_cli_input(self, command: str, origin: InputSource = InputSource.UNKNOWN) -> None:
+        """Record a CLI input for context (flows to abstraction stream), with who it came from (#1729: UNKNOWN unless
+        the caller says, so a future caller cannot launder an origin)."""
+        self.memory.add_cli_input(command, origin=origin)
 
     def get_current_goal(self) -> str:
         """Get description of current goal."""

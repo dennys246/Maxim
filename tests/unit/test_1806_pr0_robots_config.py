@@ -176,10 +176,8 @@ def _selfy_stub(robot_id=None, name="reachy_mini"):
     from maxim.embodied_runtime.selfy import Maxim
 
     stub = Maxim.__new__(Maxim)
-    stub._simulation = False
-    stub._robot_id = robot_id
-    stub.name = name
     stub.log = logging.getLogger("test.1806_pr0")
+    stub._init_robot_request(name, None, simulation=False, robot_id=robot_id)  # the real request path (PR 1c)
     return stub
 
 
@@ -202,7 +200,8 @@ def test_the_connect_and_the_body_wiring_read_one_entry(data_home, monkeypatch):
     )
     stub = _selfy_stub()
     robot_id, robot_type, connect_config = stub._resolve_robot_connection("default")
-    assert (robot_id, robot_type) == ("reachy_mini", "simulated")
+    # the registry id is the entry's id, not the daemon name it was found by (#1806 PR 1c, architecture R2)
+    assert (robot_id, robot_type) == ("desk", "simulated")
     assert connect_config["host"] == "10.0.0.9" and connect_config["media_backend"] == "default"
     entry = stub._resolved_robot_config
     assert entry is not None and entry.robot_id == "desk"

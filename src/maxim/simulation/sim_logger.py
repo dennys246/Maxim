@@ -17,7 +17,6 @@ Interactive mode (orthogonal to display tier):
 
 from __future__ import annotations
 
-import contextvars
 import enum
 import functools
 import logging
@@ -175,21 +174,43 @@ def _bridge_to_log_file(
     )
 
 
-# ContextVar for implicit agent_id threading. The agent loop sets this
-# once per turn via ``sim_agent_context(agent_id)``; all nested sim_log
-# calls within that scope automatically pick it up without requiring
-# every bio-system to accept and forward agent_id explicitly.
-_current_agent_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("_current_agent_id", default=None)
+# The implicit agent_id of a sim_log line has ONE carrier (#1227, owner decision I4): the RAW
+# ``utils.http.current_context()``, the boundary's ``context_scope``, which the router's helper thread and the LLMWorker
+# pool job carry. The old second contextvar (set by ``sim_agent_context``) is gone, so a log line can never show an id
+# other than the one the call carried (#1227 review, architecture SF-4).
+
+# The orchestrator's own agent_id (bound by ``start_simulation_mode`` on its thread): tagged ``[ORCH]``.
+_ORCHESTRATOR_AGENT_ID = "sim_orchestrator"
 
 
 @contextmanager
 def sim_agent_context(agent_id: str | None) -> Generator[None, None, None]:
-    """Set the implicit agent_id for all sim_log calls within this scope."""
-    token = _current_agent_id.set(agent_id)
-    try:
-        yield
-    finally:
-        _current_agent_id.reset(token)
+    """A no-op kept for the orchestrator's two existing ``with`` sites (inside ``start_simulation_mode``, which rule T
+    would charge for de-indenting): the agent_id a sim_log line carries is the bound ``RequestContext``'s alone
+    (#1227, I4), and both sites sit directly inside a ``context_scope`` with the same id. Carries no state."""
+    yield
+
+
+def current_agent_id() -> str | None:
+    """The agent_id a sim_log line carries implicitly (#1227, I4): the RAW bound ``RequestContext``'s, never a
+    normalized one (an unbound line stays unattributed by omission, not ``"unattributed"``)."""
+    from maxim.utils.http import current_context
+
+    bound = current_context()
+    return bound.agent_id if bound is not None and bound.agent_id else None
+
+
+def _identity_tag(agent_id: str | None) -> str:
+    """``[ORCH]`` / ``[AUT]`` from the line's identity, never its thread name (#1227, I4): the AUT's calls run on pool
+    and router helper threads, and its imagination pre-trigger on the main thread, so a thread name lied both ways.
+    ``[AUT]`` is the id the orchestrator registered under the ``AUT`` nickname."""
+    if agent_id is None:
+        return ""
+    if agent_id == _ORCHESTRATOR_AGENT_ID:
+        return "[ORCH]"
+    if get_agent_nickname(agent_id) == "AUT":
+        return "[AUT]"
+    return ""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1022,8 +1043,9 @@ def sim_log(
         message: Human-readable description of what happened
         data: Optional structured data for detailed inspection
         agent_id: Optional agent identifier — resolved to a nickname via
-            the registry for display. Falls back to the implicit
-            ``_current_agent_id`` contextvar (set by ``sim_agent_context``).
+            the registry for display. Falls back to the bound
+            ``RequestContext``'s agent_id (:func:`current_agent_id`, the one
+            carrier).
             Persisted as-is in JSONL records.
         _force_debug: If True, only show on terminal in debug mode
     """
@@ -1047,22 +1069,14 @@ def sim_log(
     message = url_scrubbed(message)
     data = url_scrubbed(data) if data else data
 
-    # Resolve agent_id: explicit parameter > contextvar > None
+    # Resolve agent_id: explicit parameter > the bound RequestContext > None (#1227, I4: one carrier)
     if agent_id is None:
-        agent_id = _current_agent_id.get(None)
-
-    import threading
+        agent_id = current_agent_id()
 
     elapsed = time.time() - _sim_start
     timestamp = f"{elapsed:7.2f}s"
-    # Tag with thread role so AUT vs orchestrator logs are distinguishable
-    thread_name = threading.current_thread().name
-    if "aut" in thread_name.lower() or "Thread-" in thread_name:
-        thread_tag = "[AUT]"
-    elif "Main" in thread_name:
-        thread_tag = "[ORCH]"
-    else:
-        thread_tag = ""
+    # Tag AUT vs orchestrator lines from the line's identity (#1227, I4), not the thread name
+    thread_tag = _identity_tag(agent_id)
 
     # Resolve agent nickname for display
     nickname = get_agent_nickname(agent_id)
@@ -1866,7 +1880,7 @@ def sim_deliberation_update(
             contributed (e.g. ``{"hippocampus": "2 episodes: ..."}``.
     """
     if agent_id is None:
-        agent_id = _current_agent_id.get(None)
+        agent_id = current_agent_id()
     nickname = get_agent_nickname(agent_id)
 
     display = get_active_display()
@@ -1920,7 +1934,7 @@ def sim_deliberation_end(
     max cycles).  Sets the thinking panel to a completed summary view.
     """
     if agent_id is None:
-        agent_id = _current_agent_id.get(None)
+        agent_id = current_agent_id()
     nickname = get_agent_nickname(agent_id)
 
     display = get_active_display()

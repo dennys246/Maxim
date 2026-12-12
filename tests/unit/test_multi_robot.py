@@ -143,10 +143,8 @@ class TestResolveBodyWiring:
         from maxim.embodied_runtime.selfy import Maxim
 
         stub = Maxim.__new__(Maxim)
-        stub._simulation = False
-        stub._robot_id = robot_id
-        stub.name = name
         stub.log = logging.getLogger("test.resolve_body_wiring")
+        stub._init_robot_request(name, None, simulation=False, robot_id=robot_id)  # the real request path (#1806 PR 1c)
         monkeypatch.setattr(cfg_mod, "load_robots_config", lambda *a, **k: robots_cfg)
         stub._resolve_robot_connection("default")
 

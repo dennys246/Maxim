@@ -41,7 +41,7 @@ def _aut(tmp_path: Any) -> tuple[SimulationBridge, InstrumentedExecutor]:
     registry = ToolRegistry()
     for tool in (RespondTool(out), SpeakTool(out), SayTool()):
         registry.register(tool)
-    bridge = SimulationBridge(response_timeout=5.0, settle_s=0.3)
+    bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     return bridge, executor
 
@@ -57,7 +57,7 @@ def _embodied_aut() -> tuple[SimulationBridge, InstrumentedExecutor, str]:
     registry = ToolRegistry()
     tools = generate_tools_for_entity(ComponentRegistry().instantiate("bodies/base_humanoid"), registry)
     [speak] = [t.name for t in tools if t.name.endswith("_speak")]
-    bridge = SimulationBridge(response_timeout=5.0, settle_s=0.3)
+    bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     return bridge, executor, speak
 
@@ -224,6 +224,8 @@ def test_console_talk_returns_the_words_through_the_real_bridge(tmp_path: Any, m
     h.agent_id = "test_agent"
     h._stopped = False
     h._campaign_lock = threading.Lock()
+    # talk() consults the adoption gate on the agent's registry (#1866 PR 3); a fresh registry owes no walk
+    h.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
     monkeypatch.setattr(MaximHandle, "_ensure_talk_loop", lambda self: bridge)
 
     t = _act_on_next_percept(bridge, _run(executor, ("respond", {"message": _WORDS})))
@@ -499,7 +501,7 @@ def test_a_tool_deregistered_mid_lookup_still_dispatches_and_records(tmp_path: A
             return names
 
     registry = _RacingRegistry([SayTool()])
-    bridge = SimulationBridge(response_timeout=5.0, settle_s=0.3)
+    bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     out = executor.execute({"tool_name": "say", "params": {"text": _SAID}})
 

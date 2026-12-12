@@ -3,7 +3,7 @@
   "generative": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -437,8 +437,13 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "shared_router",
+      "no_completed_aut_dispatch"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
@@ -452,6 +457,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -466,12 +472,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -486,6 +497,7 @@
      "scenario_sha256": "<RECOMPUTED_OK>",
      "serving_captured": true,
      "session_index": 0,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -881,12 +893,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -931,7 +938,7 @@
   "imagination": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -1266,7 +1273,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -1279,7 +1286,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     }
    ],
@@ -1383,8 +1390,13 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "shared_router",
+      "no_completed_aut_dispatch"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
@@ -1398,6 +1410,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -1412,12 +1425,15 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -1440,6 +1456,7 @@
      "scenario_sha256": "<RECOMPUTED_OK>",
      "serving_captured": true,
      "session_index": 0,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -1826,12 +1843,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -1858,7 +1870,7 @@
   "narrator": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -2202,7 +2214,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -2214,7 +2226,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     },
     {
@@ -2229,7 +2241,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 2
     }
    ],
@@ -2318,8 +2330,12 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "no_completed_aut_dispatch"
+     ],
      "aut_profile": "orch-golden-aut",
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-2>",
@@ -2333,6 +2349,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -2347,7 +2364,8 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       },
       "<build-2>": {
        "counts": {
@@ -2357,12 +2375,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -2372,6 +2395,7 @@
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
      "serving_captured": true,
      "session_index": 0,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -2766,12 +2790,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -2816,7 +2835,7 @@
   "new_goal": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -3096,7 +3115,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -3109,7 +3128,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     },
     {
@@ -3120,7 +3139,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check what the agent says next\n\nyou are a simulation orchestrator testing an ai agent. you must use onl"
+     "request": "simulation goal: check what the agent says next\n|\nyou are a simulation orchestrator testing an ai agent. you must use on"
     },
     {
      "answer": {
@@ -3133,7 +3152,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check what the agent says next\n\nYou are a simulation orchestrator testing an AI agent. You MUST use ONL",
+     "request": "SIMULATION GOAL: check what the agent says next\n|\nYou are a simulation orchestrator testing an AI agent. You MUST use ON",
      "turn": 1
     }
    ],
@@ -3223,8 +3242,14 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "shared_router",
+      "no_completed_aut_dispatch",
+      "prior_state"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-2>",
@@ -3238,6 +3263,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -3252,12 +3278,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "resume": {
@@ -3282,6 +3313,7 @@
      "scenario_sha256": "a0edabd717f0b8ed947a3a09c382e510d38ad1cb3839d0f5f8df141d251f3817",
      "serving_captured": true,
      "session_index": 1,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -3755,16 +3787,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -3809,7 +3832,7 @@
   "persistent_agent": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -4161,7 +4184,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -4174,7 +4197,7 @@
      },
      "executed": "send_message",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     }
    ],
@@ -4257,8 +4280,14 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "console_agent",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "shared_router",
+      "no_completed_aut_dispatch",
+      "prior_state"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
@@ -4272,6 +4301,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -4286,12 +4316,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -4301,6 +4336,7 @@
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
      "serving_captured": true,
      "session_index": null,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -4635,12 +4671,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -4667,7 +4698,7 @@
   "precampaign": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -5123,8 +5154,13 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "shared_router",
+      "no_completed_aut_dispatch"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
@@ -5138,6 +5174,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -5152,12 +5189,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -5167,6 +5209,7 @@
      "scenario_sha256": "c46cde14dccfb67b6afa4dbc5eec729813dabe01e4930f15f8439a59829a105f",
      "serving_captured": true,
      "session_index": 0,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -5626,12 +5669,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -5694,7 +5732,7 @@
   "stall": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -6146,7 +6184,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -6158,7 +6196,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     },
     {
@@ -6171,7 +6209,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 2
     },
     {
@@ -6182,7 +6220,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 3
     },
     {
@@ -6191,9 +6229,9 @@
       "tool_name": "observe_actions"
      },
      "executed": "observe_actions",
-     "held_inputs": "DIVERSITY CHECKPOINT (turn 3): the agent under test has taken 2 action(s) with 1 different tool(s); 0 of those tools wer",
+     "held_inputs": "\"DIVERSITY CHECKPOINT (turn 3): the agent under test has taken 2 action(s) with 1 different tool(s); 0 of those tools we",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": null
     },
     {
@@ -6206,9 +6244,9 @@
       "tool_name": "finish_simulation"
      },
      "executed": "observe_actions",
-     "held_inputs": "SYSTEM: Stall detected (<S>s idle, 3 AUT actions so far; its last action was not blocked). Your previous tool call may h",
+     "held_inputs": "\"SYSTEM: Stall detected (<S>s idle, 3 AUT actions so far; its last action was not blocked). Your previous tool call may ",
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": null
     }
    ],
@@ -6303,8 +6341,13 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "shared_router",
+      "no_completed_aut_dispatch"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
@@ -6318,6 +6361,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -6332,12 +6376,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -6347,6 +6396,7 @@
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
      "serving_captured": true,
      "session_index": 0,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -6769,12 +6819,7 @@
    ],
    "stdin_lines": [],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -6837,7 +6882,7 @@
   "stdin": {
    "action_log": [
     {
-     "_format_version": "1.2",
+     "_format_version": "1.3",
      "_record_kind": "header",
      "session_id": "<STAMP>"
     },
@@ -7255,7 +7300,7 @@
       "tool_name": "send_message"
      },
      "kind": "plan",
-     "request": "simulation goal: check how the agent answers two short questions\n\nyou are a simulation orchestrator testing an ai agent."
+     "request": "simulation goal: check how the agent answers two short questions\n|\nyou are a simulation orchestrator testing an ai agent"
     },
     {
      "answer": {
@@ -7267,7 +7312,7 @@
      "executed": "send_message",
      "held_inputs": null,
      "kind": "followup",
-     "request": "SIMULATION GOAL: check how the agent answers two short questions\n\nYou are a simulation orchestrator testing an AI agent.",
+     "request": "SIMULATION GOAL: check how the agent answers two short questions\n|\nYou are a simulation orchestrator testing an AI agent",
      "turn": 1
     }
    ],
@@ -7362,8 +7407,14 @@
     "pain_events_count": 0,
     "prompt_split_refused": 0,
     "provenance": {
+     "aut_agent_id": "sim_aut",
      "aut_budget_n_ctx": 8192,
      "aut_model_attribution": "not_established",
+     "aut_model_attribution_reasons": [
+      "not_citable_finish",
+      "shared_router",
+      "no_completed_aut_dispatch"
+     ],
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
@@ -7377,6 +7428,7 @@
      "executed_git_hash": "<MASKED>",
      "executed_maxim_file": "<MASKED>",
      "global_seed": null,
+     "identity_hash_nonce": "<MASKED>",
      "language_budget_n_ctx": 8192,
      "language_profile": null,
      "language_router_n_ctx": 8192,
@@ -7391,12 +7443,17 @@
         "started": 0,
         "success": 0
        },
-       "entries": []
+       "entries": [],
+       "identities": []
       }
      },
+     "loop_components_absent": [
+      "imagination_trigger"
+     ],
+     "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 2,
+     "provenance_schema": 3,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "sampling_complete": true,
@@ -7406,6 +7463,7 @@
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
      "serving_captured": true,
      "session_index": 0,
+     "window_started_total": 0,
      "working_tree_dirty_src_scripts": "<MASKED>"
     },
     "provider_failures": {},
@@ -7853,12 +7911,7 @@
     }
    ],
    "threads_left_alive": {
-    "added": [
-     "plan-dashboard",
-     "plan-dashboard",
-     "plan-logger",
-     "plan-logger"
-    ]
+    "added": []
    },
    "turns": [
     {
@@ -7912,5 +7965,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "31f03d4dfbe9"
+ "generated_at_commit": "dc617a9da102"
 }

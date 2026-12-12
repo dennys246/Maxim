@@ -21,6 +21,8 @@ from types import SimpleNamespace
 import pytest
 
 from tests.unit.test_prompt_names_own_tools import _mentions, _narrator_registry, _narrator_roster
+from maxim.utils.call_identity import CallRole
+from maxim.utils.input_source import InputSource
 
 DUNGEON = "escape a dungeon with a sleeping guard"
 GARDEN = "you are in a peaceful garden, enjoy the flowers"
@@ -295,19 +297,22 @@ def test_an_input_held_behind_a_job_in_flight_rides_the_next_follow_up() -> None
     checkpoint = "DIVERSITY CHECKPOINT (turn 3): vary your probes"
     context = SimpleNamespace(cli_inputs=[FOLLOWUP, checkpoint])
     processed: list[str] = []  # the loop's processed_cli_inputs is an append-only deque
-    assert _take_deferred_inputs(context, processed, liveness_on=False) == [], "the AUT is unaffected"
-    assert _take_deferred_inputs(context, processed, liveness_on=True) == [checkpoint]
+    assert _take_deferred_inputs(context, processed, liveness_on=False, waiting=()) == [], "the AUT is unaffected"
+    # With its origin (#1943, point 5): this context records none, so UNKNOWN (fail-closed).
+    assert _take_deferred_inputs(context, processed, liveness_on=True, waiting=()) == [
+        (checkpoint, InputSource.UNKNOWN)
+    ]
     assert checkpoint in processed
     request = _narrator_request(followup=True)
     request.deferred_inputs = [checkpoint]
-    assert checkpoint in _prompt(request)
+    assert f'[source unverified] "{checkpoint}"' in _prompt(request)
 
 
 def test_the_worker_records_the_reason_on_the_retry_it_sends(monkeypatch) -> None:
     from maxim.agents.llm_worker import LLMWorker
     from tests.unit.test_planning_liveness import NoneLLM
 
-    worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0)
+    worker = LLMWorker(llm=NoneLLM(), stale_threshold_s=10.0, role=CallRole.AUT)
     monkeypatch.setattr(worker, "_resubmit", lambda request, job_suffix: True)
     request = _narrator_request(followup=False)
     assert worker.requeue_request(request, reason="proposal_not_ready_to_act")
@@ -321,9 +326,9 @@ def test_the_loop_folds_held_inputs_into_the_follow_up_it_submits() -> None:
 
     src = "".join(loop_source().split())  # whitespace-insensitive (ruff wraps); the loop's modules
     for line in (
-        "_deferred_inputs=_take_deferred_inputs(context,processed_cli_inputs,_planning_liveness_on)",
+        "_deferred_inputs=_take_deferred_inputs(context,processed_cli_inputs,_planning_liveness_on,waiting=waiting)",
         "new_cli_input=Noneif_deferred_inputselsenew_cli_input",  # the follow-up keeps its original query
-        "_release_unsent_deferred_inputs(processed_cli_inputs,_deferred_inputs,submitted)",
+        "_release_unsent_deferred_inputs(processed_cli_inputs,_texts,submitted)",  # the pairs' texts (#1943)
     ):
         assert line in src, line
     # The consumer, anchored to the submit itself: since slice 7a, loop_submit's own keyword
@@ -332,7 +337,11 @@ def test_the_loop_folds_held_inputs_into_the_follow_up_it_submits() -> None:
 
     from maxim.runtime.loop_external import submit_tick_context
 
-    assert "deferred_inputs=_deferred_inputs," in "".join(inspect.getsource(submit_tick_context).split())
+    body = "".join(inspect.getsource(submit_tick_context).split())
+    # The pairs are split at the submit (#1943, point 5): the texts, and the origins beside them.
+    assert (
+        "deferred_inputs=_texts," in body and "deferred_input_origins=[originfor_text,originin_deferred_inputs]" in body
+    )
 
 
 def test_the_worker_carries_held_inputs_into_the_follow_up_prompt() -> None:
@@ -344,7 +353,7 @@ def test_the_worker_carries_held_inputs_into_the_follow_up_prompt() -> None:
     from tests.unit.test_planning_liveness import NoneLLM, _make_mode_info, _wait_for_proposal
 
     llm = NoneLLM()
-    worker = LLMWorker(llm=llm, stale_threshold_s=10.0)
+    worker = LLMWorker(llm=llm, stale_threshold_s=10.0, role=CallRole.AUT)
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())

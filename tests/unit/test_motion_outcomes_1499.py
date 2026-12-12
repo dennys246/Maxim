@@ -1395,7 +1395,7 @@ def _dn(look_at):
         yaw = 0.0
         look_at_image = staticmethod(look_at)
 
-    dn = DefaultNetwork(_Host(), config=DefaultNetworkConfig(fear_gate_enabled=False))
+    dn = DefaultNetwork(_Host(), closed_by="owner", config=DefaultNetworkConfig(fear_gate_enabled=False))
     dn._attention_network = None
     dn._spatial_map = _SpyMap()
     return dn
@@ -1575,7 +1575,7 @@ def test_dn_pacing_can_be_turned_off():
             return MotionTicket.resolved(MotionOutcome(ok=True))
 
     config = DefaultNetworkConfig(fear_gate_enabled=False, gaze_salience_enabled=False)
-    dn = DefaultNetwork(_Host(), config=config)
+    dn = DefaultNetwork(_Host(), closed_by="owner", config=config)
     dn._dispatch_action_to_motor(_proposal("look_at"), 0.5)
     assert dn._gaze_history.history_size == 0
 
@@ -1631,7 +1631,7 @@ def test_each_dn_action_type_reaches_its_motor_command_and_is_booked(proposal, e
             calls.append(("turn", angle, duration))
             return MotionOutcome(ok=True)
 
-    dn = DefaultNetwork(_Host(), config=DefaultNetworkConfig(fear_gate_enabled=False))
+    dn = DefaultNetwork(_Host(), closed_by="owner", config=DefaultNetworkConfig(fear_gate_enabled=False))
     ticket = dn._dispatch_action_to_motor(proposal, 0.5)
     assert calls == [expected] and ticket.completed.result(timeout=1.0).ok
 

@@ -517,9 +517,11 @@ def read_mesh_config(path: Path | None = None) -> MeshConfig | None:
     if not config_file_present(p):  # an unreadable config dir raises, never reads as "no mesh.yml" (#1403)
         return None
     try:
-        content = p.read_text()
+        content = p.read_text(encoding="utf-8")
     except OSError:
         return None
+    except UnicodeDecodeError as e:  # not text: malformed, like any other unparseable mesh.yml (#1806 PR 2-i review)
+        raise MeshConfigError(f"not UTF-8 text ({e})") from e
     return parse_mesh_config(content)
 
 

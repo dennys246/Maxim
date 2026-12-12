@@ -113,6 +113,13 @@ class LaneMetrics:
 
         return latency_ms
 
+    def add_tokens(self, *, input_tokens: int = 0, output_tokens: int = 0) -> None:
+        """Add token counts to a job already ended with :meth:`record_end` (the LeaderProxy ends a forward in its
+        ``finally``, then parses the body for usage, #1609)."""
+        with self._lock:
+            self.total_input_tokens += input_tokens
+            self.total_output_tokens += output_tokens
+
     def record_call(
         self,
         latency_ms: float,

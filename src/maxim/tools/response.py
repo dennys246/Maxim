@@ -42,6 +42,22 @@ class RespondTool(Tool):
     }
     # The words are ``message`` (#1261); the output is a delivery receipt, not the words.
     speech_params = ("message",)
+    # One spoken or printed reply: voice-runnable (#1729, O1) when ``effect_for`` narrows out its file write.
+    bounded_actuation = True
+
+    def effect_for(self, params: dict[str, Any]) -> Effect:
+        """What THIS call can cause (#1729), mirroring ``ResponseOutput.output_response``'s own routing exactly: ``"cli"``
+        is ``READ | ACTUATE`` (shown or spoken, never saved); ``"file"`` keeps the declared ``WRITE_LOCAL``; anything
+        else is ``"auto"``, decided by the SAME ``ResponseOutput.is_simple`` predicate on the same stripped text, so a
+        short plain reply is ``READ | ACTUATE`` and one it would save to a file (a code block, a table, a long list or
+        text) keeps ``WRITE_LOCAL``. Only ever narrows (``call_effect_of``)."""
+        mode = params.get("output_type", "auto")
+        text = str(params.get("message") or "").strip()
+        if mode == "file":
+            return self.effect
+        if mode == "cli" or not text or self._response_output.is_simple(text):
+            return Effect.READ | Effect.ACTUATE
+        return self.effect
 
     def __init__(self, response_output: ResponseOutput) -> None:
         """Initialize with a ResponseOutput instance.
@@ -117,6 +133,7 @@ class SpeakTool(Tool):
     }
     # ``execute`` reads ``text``, then the ``message``/``phrase`` aliases (#1261).
     speech_params = ("text", "message", "phrase")
+    bounded_actuation = True  # one utterance: voice-runnable (#1729, O1)
 
     def __init__(self, response_output: ResponseOutput) -> None:
         """Initialize with a ResponseOutput instance.

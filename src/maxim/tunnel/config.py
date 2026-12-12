@@ -56,6 +56,30 @@ def write_config_yml(cfg: TunnelConfig, *, overwrite: bool = False) -> Path:
     return CONFIG_PATH
 
 
+def _yaml_scalar(raw: str) -> str:
+    """A one-line YAML scalar: an inline ``# comment`` and surrounding quotes removed."""
+    value = raw.split(" #", 1)[0].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    return value
+
+
+def config_tunnel_id(config_path: Path) -> str | None:
+    """The top-level ``tunnel:`` value of a cloudflared config file, or None (missing, unreadable, or no such line).
+
+    The one reader of that key: ``read_config_summary`` (``maxim tunnel status``/``start``) and the running-check
+    (``daemon_spawner.our_tunnel_running``, #1899) both use it, so they agree on quoting and comments.
+    """
+    try:
+        text = config_path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in text.splitlines():
+        if line.startswith("tunnel:"):
+            return _yaml_scalar(line.split(":", 1)[1]) or None
+    return None
+
+
 def read_config_summary() -> dict[str, str] | None:
     """Return a lightweight dict of the existing config, or None if not present.
 
@@ -65,12 +89,13 @@ def read_config_summary() -> dict[str, str] | None:
     if not config_exists():
         return None
     summary: dict[str, str] = {}
+    tunnel_id = config_tunnel_id(CONFIG_PATH)
+    if tunnel_id is not None:
+        summary["tunnel"] = tunnel_id
     try:
         for line in CONFIG_PATH.read_text().splitlines():
             stripped = line.strip()
-            if stripped.startswith("tunnel:"):
-                summary["tunnel"] = stripped.split(":", 1)[1].strip()
-            elif stripped.startswith("credentials-file:"):
+            if stripped.startswith("credentials-file:"):
                 summary["credentials_file"] = stripped.split(":", 1)[1].strip()
             elif stripped.startswith("- hostname:"):
                 summary.setdefault("hostname", stripped.split(":", 1)[1].strip())
@@ -85,6 +110,7 @@ __all__ = [
     "CONFIG_PATH",
     "TunnelConfig",
     "config_exists",
+    "config_tunnel_id",
     "render_config_yml",
     "write_config_yml",
     "read_config_summary",

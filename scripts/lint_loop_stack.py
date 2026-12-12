@@ -21,7 +21,26 @@ sees every ``None`` at the call. And a STACK keyword's value may not be a parame
 def (any enclosing function scope): ``def easy_loop(pain_bus=None): run_loop_stack(pain_bus=pain_bus, ...)`` would
 reintroduce the silent omission. A parameter with no default is fine: it pushes the requirement up to the wrapper's
 callers. The STACK names are read from ``bootstrap.LOOP_PARAMETERS`` by parsing its AST (plus ``run_loop_stack``'s
-two worker statements, ``acting_coach`` and ``is_embodied``); an unparsable table exits 2.
+five statements, ``_STATEMENTS``: the worker's ``acting_coach`` and ``is_embodied``, and the world-integration gate's
+``bio``, ``omitted`` and ``optional``, S4); an unparsable table exits 2.
+
+**The world-integration gate, static half** (#1858, docs/plans/world_integration_gate_approach.md §2; the runtime
+half is ``bootstrap.check_world_components``). Per ``run_loop_stack`` call, with ``WORLD_COMPONENTS`` and
+``STACK_SOURCED`` read from bootstrap's AST (missing or non-literal: exit 2):
+
+- S1. ``omitted=`` and ``optional=`` are each a dict display, or a Name bound exactly once, by assignment at module
+  level in the same file, to a dict display. Keys are string literals in ``WORLD_COMPONENTS`` (no duplicates);
+  values are string literals containing an issue ref (``_lint_allowance.REF_RE.search``). A table's name may appear
+  nowhere else in its file (no ``_T.update(...)``, ``_T[k] = ...``, ``del``, alias or ``global``), so the table the
+  reader sees is the table the call passes. Named residuals: a reason such as "n/a #1" passes; another module that
+  imports the table and mutates it (``tools._SUB_AUT_OMITTED.clear()``), or reaches it through ``globals()`` or
+  ``vars()``, is invisible to this per-file read; review is the guard for both.
+- S2. A world-component keyword whose value is the literal ``None`` must be keyed in ``omitted``; a key in
+  ``omitted`` must have a literal ``None`` value; a key in ``optional`` must have a non-literal value. A literal
+  ``bio=None`` must key every ``STACK_SOURCED`` component in ``omitted``.
+- S3. A call missing ``bio=``, ``omitted=`` or ``optional=`` is a finding (statically, not only when a test reaches
+  it).
+- S4. ``bio``, ``omitted`` and ``optional`` are in ``_STATEMENTS``, so the defaulted-parameter rule covers them.
 
 **The ledger** (``{file, qualname, count, ref, reason, permanent, moved_from?}``, keyed by ``file::qualname``):
 
@@ -48,7 +67,11 @@ passes to a helper with that parameter required is not flagged (``minecraft_harn
 ``substrate_telemetry=None``/``substrate_policy=None`` into ``_run_minecraft_loop``: optional per-run instruments
 whose ``None`` is the loop's own default, #1840 PR 5). The rule's scope walk ignores non-parameter bindings, which fails closed: a
 defaulted parameter rebound before the call, a comprehension variable, or an inner def's local that shadows the
-parameter is still flagged. The answer is to rename. **Residual:** the same PR can widen this file's constants and
+parameter is still flagged. The answer is to rename. For S2, which sees only the literal at the call: a wrapper one
+call up (a literal ``None`` passed into ``_run_minecraft_loop``/``_run_embodied_agentic_loop``, whose own call passes
+a Name) is invisible to it, and ``run_loop_stack``'s R2/R3 catch it at run time; and a local bound to ``None``
+(``dn = None; run_loop_stack(default_network=dn, optional={"default_network": ...})``) parks a never-wired component
+in ``optional``, where R4 records it absent on every run, so the run's report shows it. **Residual:** the same PR can widen this file's constants and
 their pins in ``tests/unit/test_lint_loop_stack.py`` together; review is the guard.
 
 Positive control: ``tests/unit/test_lint_loop_stack.py``.
@@ -65,7 +88,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _lint_allowance import ref_ok  # noqa: E402
+from _lint_allowance import REF_RE, ref_ok  # noqa: E402
 from _lint_git import GitUnavailable, base_ref, git, must_not_skip, show  # noqa: E402
 from lint_loop_mode_reads import Module, ScopeError, _is_docstring, _parse  # noqa: E402
 
@@ -82,7 +105,10 @@ BUILDER_NAME = "run_loop_stack"
 SANCTIONED_QUALNAME = "src/maxim/runtime/bootstrap.py::run_loop_stack"
 _SELF_CONSTANTS = frozenset({"NAMES", "BUILDER_NAME", "SANCTIONED_QUALNAME"})
 
-_STATEMENTS = ("acting_coach", "is_embodied")  # run_loop_stack's required worker statements, not loop parameters
+# run_loop_stack's required statements, not loop parameters: the two worker statements and the world-integration
+# gate's three (#1858: the stack the site built and its two absence tables)
+_STATEMENTS = ("acting_coach", "is_embodied", "bio", "omitted", "optional")
+_ABSENCE_TABLES = ("omitted", "optional")
 
 _ENTRY_KEYS = frozenset({"file", "qualname", "count", "ref", "reason", "permanent"})
 
@@ -202,6 +228,126 @@ def stack_names(bootstrap: Module) -> frozenset[str]:
     raise ScopeError(f"{BOOTSTRAP}::LOOP_PARAMETERS is missing")
 
 
+def _literal_tuple(bootstrap: Module, name: str) -> frozenset[str]:
+    """A module-level literal tuple of strings in bootstrap (``WORLD_COMPONENTS``, ``STACK_SOURCED``), read from its
+    AST. A missing or non-literal table is a broken scope."""
+    for stmt in bootstrap.tree.body:
+        target = (
+            stmt.target
+            if isinstance(stmt, ast.AnnAssign)
+            else (stmt.targets[0] if isinstance(stmt, ast.Assign) else None)
+        )
+        if isinstance(target, ast.Name) and target.id == name:
+            try:
+                table = ast.literal_eval(stmt.value) if stmt.value is not None else None
+            except (ValueError, TypeError) as e:
+                raise ScopeError(f"{BOOTSTRAP}::{name} is not a literal tuple ({e})") from e
+            if not isinstance(table, tuple) or not table or not all(isinstance(x, str) for x in table):
+                raise ScopeError(f"{BOOTSTRAP}::{name} is not a non-empty tuple of strings")
+            return frozenset(table)
+    raise ScopeError(f"{BOOTSTRAP}::{name} is missing")
+
+
+@dataclass(frozen=True)
+class World:
+    """The world-integration gate's two tables (#1858), read from bootstrap: every world component, and the five a
+    bio stack sources (which a literal ``bio=None`` must key in ``omitted``)."""
+
+    components: frozenset[str]
+    stack_sourced: frozenset[str]
+
+
+def world_tables(bootstrap: Module) -> World:
+    world = World(_literal_tuple(bootstrap, "WORLD_COMPONENTS"), _literal_tuple(bootstrap, "STACK_SOURCED"))
+    if not world.stack_sourced <= world.components:
+        raise ScopeError(f"{BOOTSTRAP}::STACK_SOURCED is not a subset of WORLD_COMPONENTS")
+    return world
+
+
+def _module_dicts(tree: ast.Module) -> dict[str, ast.Dict | None]:
+    """Module-level names bound by assignment: the dict display a name is bound to when it is bound exactly once to
+    one, else ``None`` (S1: a table must be readable from the AST, so a rebinding or a computed value is a finding)."""
+    seen: dict[str, list[ast.expr | None]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            pairs = [(t, stmt.value) for t in stmt.targets]
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+            pairs = [(stmt.target, stmt.value if isinstance(stmt, ast.AnnAssign) else None)]
+        else:
+            continue
+        for target, value in pairs:
+            for node in ast.walk(target):
+                if isinstance(node, ast.Name):
+                    seen.setdefault(node.id, []).append(value if node is target else None)
+    return {
+        name: values[0] if len(values) == 1 and isinstance(values[0], ast.Dict) else None
+        for name, values in seen.items()
+    }
+
+
+def _is_none(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _table_keys(
+    label: str, value: ast.expr, tables: dict[str, ast.Dict | None], world: World
+) -> tuple[set[str] | None, list[str]]:
+    """S1 for one ``omitted=``/``optional=`` value: (its keys, or None when unreadable; findings)."""
+    display: ast.Dict | None
+    if isinstance(value, ast.Dict):
+        display = value
+    elif isinstance(value, ast.Name):
+        display = tables.get(value.id)
+        if display is None:
+            return None, [
+                f"{label}={value.id} is not a name bound once, at module level in this file, to a dict display (S1)"
+            ]
+    else:
+        return None, [f"{label}= must be a dict display or a module-level table in this file (S1)"]
+    keys: set[str] = set()
+    findings: list[str] = []
+    for k, v in zip(display.keys, display.values, strict=True):
+        if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
+            findings.append(f"{label}= has a key that is not a string literal (S1)")
+            continue
+        if k.value not in world.components:
+            findings.append(f"{label}= key {k.value!r} is not in bootstrap.WORLD_COMPONENTS (S1)")
+        elif k.value in keys:
+            findings.append(f"{label}= keys {k.value!r} twice (S1)")
+        keys.add(k.value)
+        if not (isinstance(v, ast.Constant) and isinstance(v.value, str) and REF_RE.search(v.value)):
+            findings.append(f"{label}[{k.value!r}]'s reason must be a string literal citing an issue (#NNN) (S1)")
+    return keys, findings
+
+
+def statement_findings(call: ast.Call, tables: dict[str, ast.Dict | None], world: World) -> list[str]:
+    """S1-S3 for one ``run_loop_stack`` call (#1858): the gate's three statements are written, each absence table is
+    readable and cites an issue, and every literal ``None`` component is ``omitted`` (and only those)."""
+    kw = {k.arg: k.value for k in call.keywords if k.arg is not None}
+    findings = [f"{BUILDER_NAME}(...) is missing {name}= (S3)" for name in ("bio", *_ABSENCE_TABLES) if name not in kw]
+    keys: dict[str, set[str] | None] = {}
+    for label in _ABSENCE_TABLES:
+        if label in kw:
+            keys[label], found = _table_keys(label, kw[label], tables, world)
+            findings += found
+    omitted, optional = keys.get("omitted"), keys.get("optional")
+    if omitted is not None:
+        for name in sorted(world.components & set(kw)):
+            if _is_none(kw[name]) and name not in omitted:
+                findings.append(f"{name}=None is not keyed in omitted= (S2)")
+        for name in sorted(omitted):
+            if not _is_none(kw.get(name)):
+                findings.append(f"omitted= keys {name!r}, but {name}= is not the literal None (S2)")
+        if _is_none(kw.get("bio")):
+            for name in sorted(world.stack_sourced - omitted):
+                findings.append(f"bio=None: the stack-sourced {name!r} must be keyed in omitted= (S2)")
+    if optional is not None:
+        for name in sorted(optional):
+            if name not in kw or _is_none(kw[name]):
+                findings.append(f"optional= keys {name!r}, but {name}= is the literal None or missing (S2)")
+    return findings
+
+
 def _defaulted_params(fn: ast.AST) -> tuple[set[str], set[str]]:
     """(every parameter name, the ones with a default) of a def or lambda."""
     a = fn.args  # type: ignore[attr-defined]
@@ -230,12 +376,14 @@ def _defaulted_stack_values(m: Module, call: ast.Call, stack: frozenset[str]) ->
     return out
 
 
-def scan_module(rel: str, m: Module, stack: frozenset[str]) -> tuple[list[Site], list[Site]]:
-    """(counted sites of a guarded name, builder findings) in one module. ``stack`` is required, never defaulted:
-    an empty default would switch the defaulted-parameter rule off silently."""
+def scan_module(rel: str, m: Module, stack: frozenset[str], world: World) -> tuple[list[Site], list[Site]]:
+    """(counted sites of a guarded name, builder findings) in one module. ``stack`` and ``world`` are required, never
+    defaulted: an empty default would switch the defaulted-parameter rule or S1-S3 off silently."""
     loop_aliases = _aliases(m.tree, NAMES)
     builder_aliases = _aliases(m.tree, (BUILDER_NAME,))
     exempt_consts = _self_constant_nodes(m.tree) if rel == SELF else set()
+    tables = _module_dicts(m.tree)
+    table_uses: list[ast.Name] = []
     sites: list[Site] = []
     builder: list[Site] = []
     for node in ast.walk(m.tree):
@@ -274,7 +422,40 @@ def scan_module(rel: str, m: Module, stack: frozenset[str]) -> tuple[list[Site],
                         "that defaults a stack component reintroduces the silent omission",
                     )
                 )
+            for finding in statement_findings(call, tables, world):
+                builder.append(Site(rel, qual, line, finding))
+            table_uses += [k.value for k in call.keywords if k.arg in _ABSENCE_TABLES and isinstance(k.value, ast.Name)]
+    for node, what in _table_reference_findings(m, table_uses):
+        builder.append(Site(rel, m.quals.get(node, "<module>"), getattr(node, "lineno", 0), what))
     return sites, builder
+
+
+def _table_reference_findings(m: Module, uses: list[ast.Name]) -> list[tuple[ast.AST, str]]:
+    """S1, the table half (#1858 review): a module-level ``omitted=``/``optional=`` table is referenced only by its
+    one module-level assignment and by those keyword values. Any other reference in the file (``_T.update(...)``,
+    ``_T[k] = ...``, ``del _T[k]``, an alias, a ``global _T``) is a finding: the call site must show every absence."""
+    names = {u.id for u in uses}
+    if not names:
+        return []
+    allowed = {id(u) for u in uses}
+    for stmt in m.tree.body:
+        targets = (
+            stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+        )
+        allowed |= {id(t) for t in targets if isinstance(t, ast.Name) and t.id in names}
+    out: list[tuple[ast.AST, str]] = []
+    for node in ast.walk(m.tree):
+        if isinstance(node, ast.Name) and node.id in names and id(node) not in allowed:
+            out.append(
+                (
+                    node,
+                    f"the absence table {node.id} is referenced other than at its module-level "
+                    f"assignment and as an omitted=/optional= value (S1: a table may not be mutated or aliased)",
+                )
+            )
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and names & set(node.names):
+            out.append((node, f"{sorted(names & set(node.names))}: an absence table declared global (S1)"))
+    return out
 
 
 def measure(root: Path) -> tuple[list[Site], list[Site]]:
@@ -283,8 +464,9 @@ def measure(root: Path) -> tuple[list[Site], list[Site]]:
     files = scan_files(root)
     bootstrap = _parse_rel(root, BOOTSTRAP)
     stack = stack_names(bootstrap)
+    world = world_tables(bootstrap)
     for rel in files:
-        s, b = scan_module(rel, _parse_rel(root, rel), stack)
+        s, b = scan_module(rel, _parse_rel(root, rel), stack, world)
         sites += s
         builder += b
     if not any(
