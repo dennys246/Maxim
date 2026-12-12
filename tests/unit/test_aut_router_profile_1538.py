@@ -271,6 +271,7 @@ PROFILE_ENV_WRITERS = {
     "maxim/cli_utils.py::configure_cloud_solo_auto_detect",
     "maxim/cli_utils.py::configure_cpu_fallback_model",
     "maxim/embodied_runtime/agentic_runtime.py::_apply_llm_backend_fallback",
+    "maxim/runtime/lane_backends.py::apply_llm_profile_pin",  # recorded (#1411); GPU-less fallbacks, before any build
     "maxim/runtime/lane_backends.py::_maybe_pin_pre_upgrade_profile",  # recorded (#1411)
     "maxim/runtime/lane_backends.py::_restore_persisted_profile",  # recorded (#1411)
 }

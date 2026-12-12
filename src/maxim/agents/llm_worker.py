@@ -888,7 +888,7 @@ class LLMWorker:
             # incident degraded silently into _llm_unavailable). Log at ERROR
             # with the actionable pip-install hint, distinct from the generic
             # call-failure path below. The synchronous CLI/API validation
-            # (cli_utils._missing_backend_dependency, api._validate_profile) is
+            # (models/language/config.py::cloud_profile_refusal, asked by the CLI and api._validate_model) is
             # what actually aborts the run before reaching here.
             logger.error(
                 "LLM backend dependency missing — inference cannot run: %s. %s",

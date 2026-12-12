@@ -1291,7 +1291,9 @@ class AgenticRuntimeMixin:
             self.log.warning("No GPU available - agentic runtime will use CPU (slower)")
 
         os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-        if "MAXIM_LLM_PROFILE" in os.environ:  # the operator's profile stands; nothing to announce
+        from maxim.runtime.lane_backends import apply_llm_profile_pin
+
+        if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
             return
         # The served model here comes from build_run_router's load_llm_config fallback (a GPU-less box has no large
         # lane), whose only input for this default is the env, so it reads as a pin: offline a missing default

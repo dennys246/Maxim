@@ -123,7 +123,7 @@ maxim embody <name> [--dry-run] [--unpinned]   # preflight + launch embodied (§
    - **Warn** on `no_media`, or on `media_released` when the run mode needs perception.
    - For a `tunnel:` entry, the same `refusal` runs inside the controller at connect (§4.3 step 1). The plan block says "checked at connect (tunnel)" rather than "verified" (safety N5).
 3. **Plan block.** It shows: the device and the source that selected it, the verified IPv4, `hardware_id` (or **UNPINNED**), the body ref, the run mode, the operational mode and its source (typed flag, or the run-mode default), whether the head will move, the LLM and whether it is a cloud model, and the media backend. `--dry-run` stops here.
-4. **Launch** through the existing robot path, with the **verified address and pin carried forward as typed arguments**; nothing is re-resolved.
+4. **Launch** through the existing robot path, with the **verified address and pin carried forward as typed arguments**; nothing is re-resolved. (*as built:* D29, `RobotRequest.verified`.)
 
 **Unpinned runs follow §3.1's pinned-registry rule** for `embody` as for every other path. `embody` additionally always requires `--unpinned` for an unpinned entry, even in an unpinned registry, because `embody` is the new strict verb (adversarial N3, safety S5, wire W3-3).
 
@@ -562,6 +562,46 @@ Docs updated in the same PRs: `robot-setup.md`, `getting_started.md`, `cli-refer
   - A run enforces it only when its own mode perceives (`modes/definitions.py::PERCEPTION_RUN_MODES`: `exploration`, `live`). A `sleep`, `train` or `reflection` run carries the grant without needing the camera.
   - So a live → sleep → live chain is strict again on the second live hop. The first form, which replayed only into a perception child, lost the grant there; all three lenses found it.
   - A strict-perception run never silently becomes a blind one across any number of re-execs.
+- **D29 (owner, 2026-12-11).** `maxim embody` hands its checked plan to the run **in process, as typed values**
+  (§3a step 4), not by exec'ing a child `maxim --device ...` that re-resolves. *As built (2b-ii):*
+  - `maxim.devices.plan_launch` resolves the entry (as `resolve`), runs the REST/TCP preflight (it refuses for any
+    entry what §3a step 2 refuses: unreachable, era or minor drift, not `running`, an unreadable status, typed as
+    `identity.transport_error` types them; an unpinned connect itself only warns on drift and state) and refuses a
+    plan LLM the run could not load (`models/language/config.py::llm_profile_refusal`, whose key and SDK half,
+    `cloud_profile_refusal`, is the one check `--llm`, `--cloud-lane` and `api._validate_model` also ask); it
+    returns a `LaunchPlan` (`hardware/devices_types.py`, CC3 path (a)). Its LLM line names a model only when one is
+    pinned: typed `--llm`, else `launch.llm`, else the session's `MAXIM_LLM_PROFILE` or `maxim config` `llm.profile`
+    (`cli_device._pinned_llm` reads it, as `devices` may not import `runtime`), the model the run then serves, with
+    its cloud flag. With no pin it says the run chooses at start: that choice (a persisted `--llm`, a leader, the C7a
+    cloud-key auto-detect, tier detection) has no reader without side effects, and projecting it early would change
+    C7a (delta review; the side-effect-free resolver is deferred to #1961, design-pass). A `launch.llm` is never replayed into
+    a re-exec as a typed flag; the child reads the exported `MAXIM_LLM_PROFILE`. `cli_device.plan_embody` prints the plan block
+    and the media warnings, and handles `--dry-run` and `--save-defaults` (`devices.save_launch_defaults`, checked
+    against the planned entry; the launch then carries the saved entry). A `launch.llm` is that entry's default and
+    is not persisted as the box-wide model, as a typed `--llm` is.
+  - `embody` enters at `_main_impl`'s parse seam (`cli._parsed_launch`), not through `_dispatch_tool_cli`, so the
+    run is not re-entered. `cli._adopt_launch_plan` sets the run's `args` from the plan: the device, the run mode,
+    `--unpinned`, the camera requirement (a perception mode without `--no-media`) and the TYPED operational grant
+    only. The grant checks accept a plan as a chosen run mode (`cli._run_mode_chosen`); no `--mode` argv is faked
+    (safety N6).
+  - The run's `RobotRequest.verified` carries the plan's `ResolvedDevice` (built through `robot_request`, so an
+    outranked `$MAXIM_DEVICE` is logged; `RobotRequest` refuses a `verified` whose entry is not its `device`). `select_robot` refuses the run if the
+    entry differs in any field from the one planned (`DeviceSelectionRefused`), and the connect dials the plan's
+    verified IPv4 first for a networked entry (`hardware/config.py::_dial_verified_address`). The connect still
+    checks the pin on its own session (§4.3): the plan carries the address, never the trust.
+  - A runtime mode switch re-execs as an ordinary `--device` run (§3.1's replay), which re-resolves and re-verifies.
+  - `launch.mode` must be an embodied run mode, which the loader enforces (`hardware/config.py::_parse_launch`), so
+    `--save-defaults` cannot write `agentic` (implementer's addition, in the changelog as a load-time refusal).
+  - *Owner-accepted v1 choices (2026-12-11, asked after the 2b-ii review):* unknown `launch:` keys stay refused at
+    load, stricter than §3a's warn; and `embody` takes only its own flags (`--mode`, `--operational-mode`, `--llm`,
+    `--interactive`, `--unpinned`, `--no-media`, `--dry-run`, `--save-defaults`), so everything that launches is in
+    the plan block. Other run flags (`--verbosity`, `--timeout`) are not passed through.
+  - The runtime reads `modes/definitions.py::HEAD_STILL_RUN_MODES` where it decides the wake-up motion and the agent
+    loop (`media_loop`, `connection`), so the plan block's "head moves" and the run cannot disagree.
+- **D30 (owner, 2026-12-11).** `embody` carries the camera requirement in **every** run mode unless `--no-media`,
+  not only when it starts in a perception mode (§3a "Who sets it" said a perception mode). A `sleep`, `train` or
+  `reflection` embody run does not check the camera; a wake word's or mode switch's `live`/`exploration` child
+  does, through D28's replay. So an embody run is strict wherever it perceives, whatever mode it starts in.
 
 ## 10. Disposition of round-1 findings (DRAFT v1)
 

@@ -733,6 +733,78 @@ def get_profile(name: str) -> dict[str, Any] | None:
     return _BUILTIN_PROFILES.get(name)
 
 
+def profile_cloud_flag(profile: str) -> bool | None:
+    """The profile's own ``cloud`` field when it is registered (builtin or ``maxim model add``), else ``None``.
+
+    The one reading: the CLI's cloud auto-detect and ``maxim embody``'s plan block both ask it (#1806 PR 2b-ii)."""
+    entry = get_profile(normalize_llm_profile(profile))
+    return None if entry is None else bool(entry.get("cloud", False))
+
+
+# Cloud backend type → (import name, pyproject extra). Used to validate that an
+# explicitly-requested cloud model's SDK is installed BEFORE any worker thread
+# starts. The openai-compatible providers (gemini/groq/together/fireworks/
+# mistral/deepseek) all route through the ``openai`` SDK. (Moved from ``cli_utils`` so ``maxim embody``'s plan, in
+# ``devices``, can ask it without importing the CLI, #1806 PR 2b-ii delta review.)
+_CLOUD_BACKEND_DEPENDENCY: dict[str, tuple[str, str]] = {
+    "anthropic": ("anthropic", "llm-anthropic"),
+    "claude": ("anthropic", "llm-anthropic"),
+    "openai": ("openai", "llm-openai"),
+    "openai_compatible": ("openai", "llm-openai"),
+    "openai_compat": ("openai", "llm-openai"),
+}
+
+
+def missing_backend_dependency(backend_type: str) -> tuple[str, str] | None:
+    """Return ``(import_name, extra)`` if a cloud backend's SDK is missing.
+
+    Returns ``None`` when the backend has no optional dependency (or the
+    dependency is already importable). Read through :func:`cloud_profile_refusal`, so a
+    requested-but-missing cloud SDK fails loudly + synchronously.
+    """
+    from maxim.utils.optional_deps import optional_dependency_available
+
+    dep = _CLOUD_BACKEND_DEPENDENCY.get(str(backend_type).strip().lower())
+    if dep is None:
+        return None
+    import_name, extra = dep
+    if optional_dependency_available(import_name):
+        return None
+    return import_name, extra
+
+
+def cloud_profile_refusal(profile: dict[str, Any]) -> str | None:
+    """Why a run could not reach the cloud profile ``profile`` (its registry dict), or ``None`` (also for a local
+    one): its API key variable is unset, or its backend's SDK is not installed. The one check: ``--llm``
+    (``cli_utils.normalize_args``), ``--cloud-fallback``/``--cloud-lane`` and ``maxim embody``'s plan
+    (:func:`llm_profile_refusal`) all ask it, each prefixing its own subject (#1806 PR 2b-ii delta review). Without
+    the SDK check a missing package surfaces only as a swallowed worker warning and the run completes with cost=$0
+    and every action an ``_llm_unavailable`` fallback (the 2026-06-05 cloud-dispatch incident)."""
+    if not profile.get("cloud"):
+        return None
+    key = str(profile.get("api_key_env", "") or "")
+    if key and not os.environ.get(key):
+        return f"requires {key} to be set.\n  Fix: export {key}=<your-key>"
+    missing = missing_backend_dependency(str(profile.get("backend", "")))
+    if missing is not None:
+        import_name, extra = missing
+        return f"needs the {import_name!r} package, which is not installed.\n  Fix: pip install 'pymaxim[{extra}]'"
+    return None
+
+
+def llm_profile_refusal(name: str) -> str | None:
+    """Why a run could not load the LLM profile ``name``, or ``None``: not a known profile (builtin, ``maxim model
+    add`` or llm.json), or a cloud profile :func:`cloud_profile_refusal` refuses. Asked by ``maxim embody``'s plan
+    (#1806 PR 2b-ii review) so a plan that cannot launch is refused, not shown; ``normalize_args`` keeps its own
+    unknown-name branch only for its "did you mean" hint, and asks :func:`cloud_profile_refusal` for the rest."""
+    selected = normalize_llm_profile(name)
+    available = list_llm_profiles()
+    if available and selected not in available:
+        return f"unknown LLM profile {name!r} (`maxim --list-models` lists them)"
+    reason = cloud_profile_refusal(get_profile(selected) or {})
+    return None if reason is None else f"LLM profile {name!r} {reason}"
+
+
 def iter_profiles() -> list[tuple[str, dict[str, Any]]]:
     """Every profile as ``(name, profile)`` pairs, sorted by name, with the user's profiles merged in."""
     _ensure_user_profiles()

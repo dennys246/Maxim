@@ -177,7 +177,7 @@ def cloud_env(monkeypatch):
         monkeypatch.setenv(name, "x")  # records the original value for restore
         monkeypatch.delenv(name)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr("maxim.cli_utils._missing_backend_dependency", lambda backend: None)
+    monkeypatch.setattr("maxim.models.language.config.missing_backend_dependency", lambda backend: None)
 
 
 @pytest.mark.parametrize("tier", ["medium", "small", "SMALL", "review"])

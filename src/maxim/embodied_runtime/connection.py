@@ -296,8 +296,10 @@ class ConnectionMixin:
             warn("Failed to start recording after reconnect: %s", e, logger=self.log)
 
         if getattr(self, "_woke_up", False):
+            from maxim.modes.definitions import HEAD_STILL_RUN_MODES
+
             mode = str(getattr(self, "mode", "") or "").strip().lower()
-            if mode != "sleep":
+            if mode not in HEAD_STILL_RUN_MODES:
                 token = robot.stop_token()
                 if self._stopped_during_reconnect():
                     return False

@@ -880,6 +880,13 @@ def _explicit_mode_flag(raw_argv: Sequence[str] | None) -> bool:
     return _explicit_flag(raw_argv, "--mode")
 
 
+def _run_mode_chosen(args: Any, raw_argv: Sequence[str] | None) -> bool:
+    """Whether this launch names its run mode: an explicit ``--mode``, or a ``maxim embody`` plan, whose run mode is
+    typed or saved on the entry and which always launches the robot runtime (#1806 PR 2b-ii). The launch grants
+    (``--operational-mode``, ``--require-media``) need it, so they are never ignored by the menu or server path."""
+    return getattr(args, "_launch_plan", None) is not None or _explicit_mode_flag(raw_argv)
+
+
 def _requested_run_action(args: Any, raw_argv: Sequence[str] | None, *, sim_path: object) -> bool:
     """The quick-start gate (#1806 PR 0): whether the operator TYPED a run, so a bare ``maxim`` shows the menu.
 
@@ -1002,7 +1009,7 @@ def _validate_operational_grant(args: Any, raw_argv: Sequence[str] | None) -> in
         reason = f"--operational-mode is not honoured with --{ignoring[0]} (its agent runs in active mode by design)"
     elif no_agent:
         reason = f"--operational-mode has nothing to grant with --{no_agent[0].replace('_', '-')} (it runs no agent)"
-    elif not _explicit_mode_flag(raw_argv):
+    elif not _run_mode_chosen(args, raw_argv):
         reason = "--operational-mode needs an explicit --mode (e.g. --mode agentic, or a robot run mode)"
     if reason is not None:
         print(f"maxim: error: {reason}", file=sys.stderr)
@@ -1038,12 +1045,67 @@ def _validate_media_requirement(args: Any, raw_argv: Sequence[str] | None) -> in
         reason = f"--require-media has no robot camera to require with --{elsewhere[0]}"
     elif no_agent:
         reason = f"--require-media has nothing to require with --{no_agent[0].replace('_', '-')} (it runs no robot)"
-    elif not _explicit_mode_flag(raw_argv) or mode not in EMBODIED_RUN_MODES:
+    elif not _run_mode_chosen(args, raw_argv) or mode not in EMBODIED_RUN_MODES:
         reason = f"--require-media needs an explicit embodied --mode ({', '.join(sorted(EMBODIED_RUN_MODES))})"
     if reason is None:
         return None
     print(f"maxim: error: {reason}", file=sys.stderr)
     return 2
+
+
+def _parsed_launch(raw_argv: list[str]) -> tuple[Any, int | None]:
+    """The run's parsed ``args`` and an exit code to stop with, or ``None`` to go on (moved out of ``_main_impl``,
+    #1806 PR 2b-ii, the touch rule).
+
+    ``maxim embody <name> ...`` (§3a) is planned here, at the one seam every robot run passes: its resolve,
+    preflight and plan block, and ``--dry-run``/``--save-defaults``, then the plan is adopted onto ``args`` as typed
+    values (owner D29), so the launch is the ordinary robot run and nothing is re-resolved. Any other argv is
+    parsed as before. Then the launch refusals and seeding (:func:`_preflight_args`).
+    """
+    if raw_argv and raw_argv[0] == "embody":
+        from maxim.cli_device import plan_embody
+
+        planned = plan_embody(raw_argv[1:])
+        if isinstance(planned, int):
+            return None, planned
+        args = _build_parser().parse_args([])
+        _adopt_launch_plan(args, planned)
+    else:
+        args = _build_parser().parse_args(raw_argv)
+    return args, _preflight_args(args, raw_argv)
+
+
+def _adopt_launch_plan(args: Any, plan: Any) -> None:
+    """Make ``maxim embody``'s :class:`~maxim.hardware.devices_types.LaunchPlan` this run's typed settings (D29).
+
+    The robot request carries the plan's resolution (``RobotRequest.verified``): the selection refuses an entry edited
+    since the plan block, and the connect dials the verified address. The operational grant is the plan's TYPED grant
+    only (a run-mode default stays implied, as for any run), never a faked ``--mode`` argv (safety N6). A re-exec
+    from this run replays it as a ``--device`` run (§3.1), which re-resolves and re-verifies.
+    """
+    import dataclasses
+
+    from maxim.hardware.config import robot_request
+
+    args.device = plan.name
+    args.unpinned = plan.unpinned
+    args.mode = plan.mode
+    args.require_media = plan.media_required
+    args.operational_mode = plan.operational_mode if plan.operational_source == "typed" else None
+    if plan.llm:
+        args.language_model = plan.llm
+        # an entry's launch.llm is that entry's default: never written as the box-wide model, as a typed --llm is
+        args._persist_language_model = plan.llm_source == "typed"
+    if plan.interactive is not None:
+        args.interactive = "true" if plan.interactive else "false"
+    args._launch_plan = plan
+    built = robot_request(  # the canonical builder, so an outranked $MAXIM_DEVICE is logged as ignored (§3.1)
+        device=plan.name,
+        unpinned=plan.unpinned,
+        media_required=plan.media_required,
+        log=logging.getLogger("maxim"),
+    )
+    args._robot_request = dataclasses.replace(built, device_source="maxim embody", verified=plan.device)
 
 
 def _preflight_args(args: Any, raw_argv: Sequence[str] | None) -> int | None:
@@ -2071,6 +2133,7 @@ _NON_SIM_SUBCOMMANDS = frozenset(
         "doctor",
         "device",
         "connect",
+        "embody",
         "bench",
         "model",
         "config",
@@ -2409,9 +2472,8 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         print(f"  Re-running: {last['command']}")
         raw_argv = last["args"]
 
-    parser = _build_parser()
-    args = parser.parse_args(raw_argv)
-    if (_launch_exit := _preflight_args(args, raw_argv)) is not None:
+    args, _launch_exit = _parsed_launch(raw_argv)
+    if _launch_exit is not None:
         return _launch_exit
 
     _declare_run_mode(args)  # the signal handling's exit codes (#1344); the handler itself is cli.main's

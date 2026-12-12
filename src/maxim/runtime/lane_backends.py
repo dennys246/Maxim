@@ -261,6 +261,29 @@ def _project_env(
         return True
 
 
+def apply_llm_profile_pin() -> bool:
+    """Whether the operator pinned the run's LLM profile, exporting a ``config.json`` pin to ``MAXIM_LLM_PROFILE``.
+
+    For the GPU-less fallbacks (``cli_utils.configure_cpu_fallback_model``, ``AgenticRuntimeMixin.
+    _apply_llm_backend_fallback``), which run before any router build: there the served model comes from
+    ``load_llm_config``, whose only input for the profile is the environment. A ``MAXIM_LLM_PROFILE`` stands as it
+    is; a ``maxim config set llm.profile`` is exported through :func:`_project_env` (marked derived and recorded, so
+    ``resolve_setting`` still reports it as config's own and a later config write undoes it, #1411), so a fallback
+    never replaces it with its own CPU default. Before, both read only the environment, and the projection of the
+    config pin came after the fallback had written its default (#1806 PR 2b-ii delta review). Reading the config
+    here makes an unreadable config directory (``ConfigDirUnreadable``) refuse the start, fail closed as #1403 does."""
+    from maxim.runtime.config_loader import resolve_setting
+
+    if "MAXIM_LLM_PROFILE" in os.environ:
+        return True
+    value, source = resolve_setting("llm.profile")
+    profile = str(value or "").strip()
+    if source != "config" or not profile:
+        return False
+    _project_env("MAXIM_LLM_PROFILE", profile, derived=True)
+    return True
+
+
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
     """:func:`_project_env` for a writer OUTSIDE the projection (the pre-upgrade pin, the CLOUD-cap bump), only while
     the config generation its value was derived at (``derived_at``, from :func:`_project_lane_env_for_build`) is still
@@ -422,7 +445,9 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
     if _lane_env_applied and _lane_env_generation == config_generation():
         return _lane_env_has_remote
-    if _lane_env_applied:  # config.json was written since (#1411): undo our own writes, then project it afresh
+    # config.json was written since (#1411), or a writer before the first build recorded one (the GPU-less fallback's
+    # apply_llm_profile_pin): undo our own writes, then project it afresh (#1806 PR 2b-ii delta review)
+    if _lane_env_applied or _lane_env_written:
         _undo_lane_env_projection()
     _lane_env_applied = True
     _lane_env_generation = config_generation()

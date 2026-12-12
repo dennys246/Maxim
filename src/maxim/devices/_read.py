@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.exceptions import DeviceAddressless, DeviceNotFound, DeviceUnreachable
 from maxim.hardware.config import RobotConfig, RobotRequest, load_robots_config, select_robot
-from maxim.hardware.devices_types import DeviceEntry, ResolvedDevice
+from maxim.hardware.devices_types import DeviceEntry, LaunchPlan, ResolvedDevice
 
 if TYPE_CHECKING:
     from maxim.api import DiagnosticReport
@@ -221,3 +221,158 @@ def open_controller(
     if controller is None:
         raise DeviceUnreachable(f"robot {name!r} did not connect ({SOURCE}.open_controller); see the log above")
     return controller
+
+
+def plan_launch(
+    name: str,
+    *,
+    mode: str | None = None,
+    operational_mode: str | None = None,
+    llm: str | None = None,
+    interactive: bool | None = None,
+    unpinned: bool = False,
+    no_media: bool = False,
+    pinned_llm: tuple[str, str] | None = None,
+    timeout: float = _RESOLVE_TIMEOUT_S,
+) -> LaunchPlan:
+    """What ``maxim embody <name>`` would launch, checked before anything moves (#1806 PR 2b-ii, approach note §3a).
+
+    Resolves and verifies ``name`` as :func:`resolve` does (strict: an unpinned entry needs ``unpinned=True``), then
+    runs the preflight over REST/TCP only, with no SDK session and no tunnel: an unreachable daemon, an era or minor-
+    version mismatch, a daemon not ``running`` or an unreadable status is refused for any entry (an identity
+    mismatch or a simulated daemon is already refused for a pinned one). The run mode is ``mode``, else the entry's
+    ``launch.mode``, else ``exploration``, and must be an embodied run mode (``agentic`` never opens the robot);
+    ``operational_mode`` is the typed grant, else what the run mode implies. Unless ``no_media=True`` the launch
+    carries the camera requirement (owner D30): a perception mode requires a live camera at connect, and a ``sleep``,
+    ``train`` or ``reflection`` run carries it into a later switch to one (D28). The plan's warnings flag what would
+    refuse or degrade it, but the connect is the enforcement point (a tunnel entry, or a later ``wlan_ip`` change, is
+    only seen there).
+    The LLM is ``llm``, else the entry's ``launch.llm``, else ``pinned_llm``: the session's own pin and its label
+    (``MAXIM_LLM_PROFILE`` or ``maxim config``'s ``llm.profile``), which the caller reads, as ``devices`` may not
+    import ``runtime``; the run serves exactly that profile. Any of them the run could not load is refused. With
+    none, the plan names no model: the run chooses it at start (a persisted ``--llm``, a leader, a cloud API key or
+    this host's hardware), and no reader of that chain without side effects exists yet (#1961).
+    Changes nothing. Raises a typed :class:`~maxim.exceptions.DeviceConnectRefused`, or
+    :class:`~maxim.exceptions.InvalidConfigError` for a mode this verb cannot launch.
+    """
+    from maxim.exceptions import InvalidConfigError
+    from maxim.modes.definitions import EMBODIED_RUN_MODES, HEAD_STILL_RUN_MODES, OPERATIONAL_MODES, get_mode
+
+    if operational_mode is not None and operational_mode not in OPERATIONAL_MODES:
+        raise InvalidConfigError(f"operational mode {operational_mode!r} is not one of {sorted(OPERATIONAL_MODES)}")
+    resolved = resolve(name, unpinned=unpinned, timeout=timeout)
+    entry = resolved.entry
+    run_mode, mode_source = _launch_value(mode, entry.launch.get("mode"), "exploration")
+    if run_mode not in EMBODIED_RUN_MODES:
+        raise InvalidConfigError(
+            f"maxim embody launches an embodied run mode {sorted(EMBODIED_RUN_MODES)}, not {run_mode!r} "
+            "(agentic runs the CLI agent loop, which never opens the robot)"
+        )
+    preflight = _preflight(resolved)
+    implied = get_mode(run_mode)
+    chosen_llm, llm_source = _launch_value(llm, entry.launch.get("llm"), None)
+    if chosen_llm:
+        llm_profile, llm_label = chosen_llm, llm_source
+    else:
+        llm_profile, llm_label = pinned_llm or (None, "not pinned")
+    _refuse_unloadable_llm(llm_profile, _LLM_SOURCE_LABEL.get(llm_label, llm_label))
+    chosen_interactive, _ = _launch_value(interactive, entry.launch.get("interactive"), None)
+    media_backend = str(entry.config.get("media_backend", "default"))
+    media_required = not no_media  # every embody run is strict wherever it perceives, a later live included (D30)
+    return LaunchPlan(
+        device=resolved,
+        mode=str(run_mode),
+        mode_source=mode_source,
+        operational_mode=operational_mode or (implied.name if implied is not None else "passive"),
+        operational_source="typed" if operational_mode else "run mode",
+        head_moves=run_mode not in HEAD_STILL_RUN_MODES,
+        llm=chosen_llm,
+        llm_source=llm_label,
+        llm_profile=llm_profile,
+        llm_cloud=_is_cloud_profile(llm_profile),
+        media_backend=media_backend,
+        media_required=media_required,
+        interactive=chosen_interactive,
+        unpinned=unpinned,
+        preflight=preflight,
+        warnings=_media_warnings(resolved, media_backend, perceives=_perceives(run_mode), required=media_required),
+    )
+
+
+def _launch_value(typed: Any, saved: Any, default: Any) -> tuple[Any, str]:
+    """A launch setting and its source: the typed value, else the entry's ``launch:`` value, else the default."""
+    if typed is not None:
+        return typed, "typed"
+    if saved is not None:
+        return saved, "launch:"
+    return default, "default"
+
+
+def _perceives(mode: str) -> bool:
+    from maxim.modes.definitions import PERCEPTION_RUN_MODES
+
+    return mode in PERCEPTION_RUN_MODES
+
+
+def _preflight(resolved: ResolvedDevice) -> str:
+    """§3a step 2 on what :func:`resolve` read: refuse a daemon the connect would refuse anyway, else say how far
+    it was checked. A pinned entry's identity, simulation flags and transport were already refused by ``resolve``;
+    an unpinned entry is refused here for what ``resolve`` only reported (era drift, state, an unreadable status)."""
+    from maxim.hardware.reachy import identity, probe
+
+    if resolved.via == "tunnel":
+        return "checked at connect (tunnel)"
+    outcome = resolved.outcome
+    if outcome is None:
+        return "not probed"
+    if probe.connects_as_given(outcome):
+        return "not probed (IPv6 host:, dialled as given)"
+    refused = identity.transport_error(outcome, label=f"robot {resolved.entry.name!r}")
+    if refused is not None:  # an SDK version drift is DeviceConfigRefused with the pip fix, as at connect
+        raise refused
+    return "verified" if resolved.verified else "reachable, no identity check"
+
+
+def _media_warnings(resolved: ResolvedDevice, backend: str, *, perceives: bool, required: bool) -> tuple[str, ...]:
+    """The plan block's media advisories (§3a step 2): early, never the enforcement point (the connect is)."""
+    warnings = []
+    if backend == "no_media" and required:
+        when = "the connect will refuse" if perceives else "a switch to live or exploration will refuse"
+        warnings.append(
+            f"the entry sets media_backend: no_media, so {when} (the camera is required); add --no-media to run "
+            "without it"
+        )
+    elif backend == "no_media" and perceives:
+        warnings.append("the entry sets media_backend: no_media: this run perceives without the camera")
+    if not perceives:
+        return tuple(warnings)
+    if resolved.outcome is not None and getattr(resolved.outcome, "media_released", None) is True:
+        warnings.append("the daemon reports its media released: another client may hold the camera")
+    if resolved.via == "tunnel" and required:
+        warnings.append("a tunnel entry's camera is checked only at connect (its wlan_ip must be verified then)")
+    return tuple(warnings)
+
+
+_LLM_SOURCE_LABEL = {"typed": "typed --llm", "launch:": "the entry launch.llm"}
+
+
+def _refuse_unloadable_llm(profile: str | None, label: str) -> None:
+    """A plan LLM the run could not load (``models/language/config.py::llm_profile_refusal``) is refused at plan
+    time, not after the plan is shown; ``label`` says where it came from."""
+    if not profile:
+        return
+    from maxim.exceptions import InvalidConfigError
+    from maxim.models.language.config import llm_profile_refusal
+
+    why = llm_profile_refusal(profile)
+    if why is not None:
+        raise InvalidConfigError(f"{label}: {why}")  # the label first: the reason ends in a Fix: command line
+
+
+def _is_cloud_profile(profile: str | None) -> bool | None:
+    """Whether ``profile`` is a cloud model: ``None`` when there is none or it is not registered."""
+    if not profile:
+        return None
+    from maxim.models.language.config import profile_cloud_flag
+
+    return profile_cloud_flag(profile)
