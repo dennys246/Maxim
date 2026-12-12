@@ -131,6 +131,25 @@ class InboundFeed(Protocol):
     def ack(self, ids: list[int]) -> None: ...
 
 
+@dataclass(frozen=True)
+class FollowupView:
+    """A tool follow-up as a prompt renders it (#1943, P3): built ONCE by ``runtime.loop_submit.followup_view``, which
+    shares its framing step with the synthetic ``[ACTION_FOLLOWUP`` string kept for memory and logs. It carries the
+    ALREADY-FRAMED result and the SAFE tool name (``content_safety.safe_tool_name``), never the raw result or the raw
+    tool name, plus the query the follow-up answers and that query's bound origin, so the follow-up prompt's
+    ``=== Original Request ===`` section is labelled by who said it.
+
+    Runtime-ephemeral: built and consumed within one submit (and its deliberation continuations), never persisted
+    and never sent on a wire, so the CC3 forward-compat rule for frozen dataclasses does not apply."""
+
+    followup_type: str  # "process" | "respond" | "engage" | "refused"
+    tool: str  # safe_tool_name(...) of the tool that ran
+    mode: str
+    framed_result: str  # frame_tool_output(...) of the result
+    query: str
+    query_origin: InputSource
+
+
 @dataclass(order=True)
 class LLMRequest:
     """Request for LLM processing."""
@@ -168,14 +187,23 @@ class LLMRequest:
 
     # The user input that triggered this request (for conversation history)
     triggering_input: str = field(default="", compare=False)
-    # Where that input came from, as the loop stored it (``pending_user_input_source``: "CLI" or "voice"), "" when
-    # unknown. A "voice" request is labelled in the prompt as heard on the room mic (#1519, owner decision 2026-11-21).
+    # The channel that input arrived on, as the loop stored it (``pending_user_input_source``: "CLI" or "voice"), ""
+    # when unknown. A channel, not a trust: since #1943 ``src/`` reads it for no trust (the label reads
+    # ``triggering_input_origin`` below; a continuation only copies it through). It stays as embedder-visible data.
     triggering_input_source: str = field(default="", compare=False)
     # A deliberation continuation's task: cycle 1's triggering input and its source, shown as the request but never a
     # fresh input (no conversation turn, no ``answers_a_fresh_input``). Without it a continuation under strict cloud
     # redaction saw no task: the current percept's words are a private section, the request is not.
     carried_request: str = field(default="", compare=False)
     carried_request_source: str = field(default="", compare=False)
+    # Who the shown request's words came from (#1943): the BOUND origin, never the channel strings above (read for no
+    # trust). The User Request label is chosen from these. UNKNOWN
+    # (labelled unverified) by default, so a path that forgets to set one fails closed.
+    triggering_input_origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
+    carried_request_origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
+    # The tool follow-up this request answers (#1943, P3), carried structurally: the prompt renders the follow-up from
+    # it and never re-finds one by a text prefix in ``context.cli_inputs``. None: the request answers no follow-up.
+    followup: FollowupView | None = field(default=None, compare=False)
     # Where the request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it renders
     # as an instruction (the triggering input, every held and deferred input, the context's inputs, a folded
     # follow-up's parent). Copied onto every proposal built from it, never recomputed. UNKNOWN (gated like voice) by
@@ -248,6 +276,9 @@ class LLMRequest:
     # narrator, #1048): a follow-up prompt renders them after the result, so they are not lost to the follow-up
     # branch. Empty for every loop without planning liveness.
     deferred_inputs: list[str] = field(default_factory=list, compare=False)
+    # Who said each of ``deferred_inputs``, by POSITION (#1943, point 5). The prompt pairs them with ``with_origins``,
+    # so a missing or short list leaves the tail UNKNOWN (labelled), never trusted.
+    deferred_input_origins: list[InputSource] = field(default_factory=list, compare=False)
 
     # Inbound comms (#1481): the run's held messages, read when the prompt is BUILT (``InboundFeed.held``). The prompt
     # builder records the nonce of each message frame it rendered; the worker keeps the ids whose frame survived the

@@ -174,7 +174,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
 def tool_result_header(tool_name: str) -> str:
     """The header a follow-up prompt puts above a tool's result. It names the tool's sensitivity
     (``TOOL_SENSITIVITY``), so the filter redacts the result by the class its tool belongs to. A tool missing from
-    the table (or "" for an unparseable follow-up) is private: the filter fails closed. That includes, by intent
+    the table (or "", a follow-up that names no tool) is private: the filter fails closed. That includes, by intent
     (owner decision 2026-11-30, #1752), the tools generated per entity at run time (``sense_<entity>``): they read a
     person's or creature's state, the same class as ``sense_presence``."""
     sensitivity = TOOL_SENSITIVITY.get(tool_name, DataSensitivity.PRIVATE)
@@ -400,6 +400,7 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
         "MARKDOWN & RESEARCH DOCUMENT GUIDELINES",
         "New Instructions",
         "OPERATIONAL STATE",
+        "Original Request",
         "PYTHON BEST PRACTICES",
         "Physical Exploration",
         "Planning Rule",

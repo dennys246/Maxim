@@ -223,6 +223,36 @@ def _append_recent_outcome(
         recent_outcomes.pop(0)
 
 
+def _note_outcome(
+    llm_worker: Any,
+    context_pool: Any,
+    tool_name: str,
+    reasoning: str,
+    success: bool,
+    result_summary: str | None,
+    error: str | None,
+    untrusted_output: bool,
+) -> None:
+    """The worker's outcome log and the context pool's outcome entry (moved out of ``record_outcome`` for #1943 PR B,
+    touch-it-shrink-it). The pool frames the result external in the prompt when the tool's output is untrusted, as
+    its follow-up does (#1943 B7)."""
+    if llm_worker is not None:
+        llm_worker.record_outcome(
+            tool_name=tool_name,
+            reasoning=reasoning,
+            success=success,
+            result_summary=(result_summary or "")[:200],
+        )
+
+    context_pool.add_outcome(
+        tool_name=tool_name,
+        success=success,
+        result_summary=result_summary,
+        error=error,
+        untrusted_output=untrusted_output,
+    )
+
+
 def record_outcome(
     *,
     agent_id: str,
@@ -302,20 +332,7 @@ def record_outcome(
     entry = {"tool": tool_name, "success": success, "result": result_summary, "error": error, "timestamp": ts}
     _append_recent_outcome(recent_outcomes, max_recent, entry, untrusted_output=untrusted_output, refused=refused)
 
-    if llm_worker is not None:
-        llm_worker.record_outcome(
-            tool_name=tool_name,
-            reasoning=reasoning,
-            success=success,
-            result_summary=(result_summary or "")[:200],
-        )
-
-    context_pool.add_outcome(
-        tool_name=tool_name,
-        success=success,
-        result_summary=result_summary,
-        error=error,
-    )
+    _note_outcome(llm_worker, context_pool, tool_name, reasoning, success, result_summary, error, untrusted_output)
 
     # For NAc / cluster / goal LEARNING, an action that harmed the body is a
     # NEGATIVE outcome even if it mechanically "succeeded" — the harm rides in
@@ -1266,6 +1283,20 @@ def _origin_of(proposal: Any) -> InputSource:
     return as_input_source(getattr(proposal, "origin", InputSource.UNKNOWN))
 
 
+def _parent_of(proposal: Any) -> tuple[str, InputSource]:
+    """The query a follow-up of ``proposal`` shows and who said it (#1943, P3), from ONE read of the request the
+    proposal answered: its triggering input with ``triggering_input_origin``, else a deliberation continuation's
+    carried request with ``carried_request_origin``. A proposal with no request falls back to its own
+    ``triggering_input``, UNKNOWN (labelled unverified)."""
+    request = getattr(proposal, "original_request", None)
+    if request is not None:
+        if getattr(request, "triggering_input", ""):
+            return str(request.triggering_input), as_input_source(getattr(request, "triggering_input_origin", None))
+        if getattr(request, "carried_request", ""):
+            return str(request.carried_request), as_input_source(getattr(request, "carried_request_origin", None))
+    return str(getattr(proposal, "triggering_input", "") or ""), InputSource.UNKNOWN
+
+
 def _is_refusal(outcome: dict[str, Any] | None) -> bool:
     """Whether a recent outcome is a refusal that continues a refusal chain: §4's hard rejection (or a batched one,
     #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain."""
@@ -1283,14 +1314,18 @@ def _refusal_followup(
         return None
     if ctrl.rejection_followups < MAX_REJECTION_FOLLOWUPS:
         ctrl.rejection_followups += 1
+        query, query_origin = _parent_of(proposal)
+        if not query:  # the turn's input, with the origin ``note_user_input`` recorded beside it (#1943)
+            query, query_origin = str(ctrl.rejection_turn or ""), as_input_source(ctrl.rejection_turn_origin)
         return ActionFollowup(
             tool=tool_name,
             result=message,
-            original_query=str(getattr(proposal, "triggering_input", "") or ctrl.rejection_turn or ""),
+            original_query=query,
             followup_type="refused",
             mode=operational_mode(ctrl.executor, ctrl.state),
             timestamp=time.time(),
             origin=_origin_of(proposal),  # the parent's (#1729, O4)
+            query_origin=query_origin,
         )
     record_block = getattr(ctrl.executor, "record_block", None)  # the run's InstrumentedExecutor, given a sink
     if callable(record_block):
@@ -1367,14 +1402,16 @@ def batch_followup(
     settles on a record and ``_describe_silent_turn`` names the tool from it); a gate-refused one already has its
     record."""
     if not results or not all(_is_refusal(r) for r in results):
+        query, query_origin = _parent_of(proposal)
         return ActionFollowup(
             tool="batched_exploration",
             result=combined,
-            original_query=str(getattr(proposal, "triggering_input", "") or ""),
+            original_query=query,
             followup_type="process",
             mode=operational_mode(ctrl.executor, ctrl.state),
             timestamp=time.time(),
             origin=_origin_of(proposal),  # the parent's (#1729, O4)
+            query_origin=query_origin,  # who said the shown query (#1943)
         )
     if not _is_refusal(previous):
         ctrl.rejection_followups = 0
@@ -1416,10 +1453,12 @@ def _tool_followup(
     (``Tool.untrusted_output``, Session R): resolved through the executor's one alias resolver, so a ``reflect``
     that ran as ``think`` carries ``think``'s declaration."""
     tool = tool_to_run(executor, tool_name)
+    query, query_origin = _parent_of(proposal)
     return ActionFollowup(
         tool=tool_name,
         result=result_str,
-        original_query=getattr(proposal, "triggering_input", ""),
+        original_query=query,
+        query_origin=query_origin,  # who said the shown query (#1943)
         followup_type=followup_type,
         mode=mode,
         timestamp=time.time(),
@@ -1451,12 +1490,14 @@ def _record_turn_after_effects(*, action: dict[str, Any], success: bool, proposa
         raw_params = action.get("params")
         params = raw_params if isinstance(raw_params, dict) else {}
         response_message = params.get("message") or params.get("text", "")
-        triggering_input = getattr(proposal, "triggering_input", "")
-        if response_message and triggering_input:
+        # The request's words and who said them, from ONE read (#1943 PR B: the turn is tagged by its origin).
+        user_text, user_origin = _parent_of(proposal)
+        if response_message and user_text:
             context_pool.add_conversation_turn(
-                user_input=triggering_input,
+                user_input=user_text,
                 assistant_response=response_message,
                 tool_used=tool_name,
+                user_origin=user_origin,
             )
     return tool_name
 
