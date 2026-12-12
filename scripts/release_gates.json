@@ -235,7 +235,15 @@
           "load_phrase_responses"
         ]
       ],
-      "accepted_new_debt": [],
+      "accepted_new_debt": [
+        {
+          "file": "src/maxim/runtime/agent_loop.py",
+          "qualname": "_run_agentic_loop_body",
+          "reason": "Owner decision 2026-11-22 (release_1_3_5.md D10, superseding the 2026-10-29 decision to leave it unaccepted, register row O21): the former run_agentic_loop body, split out by #1507 (2026-10-27), is accepted as debt for 1.4.0, and 1.5 is the release that repays it (this record class has no repays-in field). It does not lift item 1323.functions-1000: through split_from the body is still held to at most 1,000 lines (865 at the baseline pin on 2026-12-10), and its function-length pin stays, so it may not grow. Landed in its own PR before the 1.4.0 bump PR, never in the bump (M56 item 11).",
+          "ref": "#1323",
+          "date": "2026-12-10"
+        }
+      ],
       "arms": {
         "golden": "tests/fixtures/orchestrator_characterization_golden_v1.json",
         "golden_test": "tests/unit/test_orchestrator_characterization_golden.py::test_orchestrator_run_matches_the_golden",
@@ -433,8 +441,16 @@
           "id": "1288.console-talk-tools",
           "ref": "#1288",
           "scope": "console/handle.py::TALK_CONVERSATIONAL_TOOLS no longer names the speech tools in a literal list: talk()'s speech tools are derived from Tool.speech_params. modes/definitions.py::CORE_TOOLS is exempt: it is a mode-membership list that gates which tools a mode offers, not a reader of what was said (owner decision 2026-10-15).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_talk_speech_tools_1288.py::test_talk_allows_every_registered_speech_tool_and_nothing_else_new",
+            "tests/unit/test_talk_speech_tools_1288.py::test_the_console_handle_names_no_speech_tool_in_a_literal",
+            "tests/unit/test_talk_speech_tools_1288.py::test_talk_with_no_registry_allows_only_the_read_tools",
+            "tests/unit/test_talk_speech_tools_1288.py::test_a_body_speech_affordance_stays_forbidden_in_talk"
+          ],
+          "red_gate": {
+            "commit": "b3dc8c3f787fe233f281b5af8953427e6a037fc4",
+            "nodeid": "tests/unit/test_talk_speech_tools_1288.py::test_talk_allows_every_registered_speech_tool_and_nothing_else_new"
+          }
         },
         {
           "id": "835",

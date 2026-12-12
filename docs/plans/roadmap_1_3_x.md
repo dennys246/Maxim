@@ -1180,7 +1180,7 @@ Also, an utterance shaped like an instruction appears only inside the frame. Ide
     are lost in the fold.
   - **Talk states and chooses its real toolset** ([#1430](https://github.com/dennys246/Maxim/issues/1430), then
     [#1431](https://github.com/dennys246/Maxim/issues/1431), requested by maxim-pulse). #1430: the Talk prompt names
-    the tools it actually has (from `TALK_CONVERSATIONAL_TOOLS`), so it stops claiming capabilities it lacks. #1431:
+    the tools it actually has (from `talk_conversational_tools(registry)`, #1288), so it stops claiming capabilities it lacks. #1431:
     an MCP-shaped `GET /api/tools?mode=talk` and `POST /api/setup/talk-tools` let the operator add read-only tools
     (web search, page fetch first), default off. The server decides read-only from a declared eligible set, never
     from the tool's own annotations, and enabling a tool never raises the operator's internet switch. A declared
