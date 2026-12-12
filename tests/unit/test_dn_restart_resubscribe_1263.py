@@ -105,3 +105,26 @@ def test_a_closed_network_stays_unsubscribed(bus: AgentBus) -> None:
     dn.close()
     assert not dn.start()  # close() is terminal (#1866)
     assert _percept_handlers(bus) == 0
+
+
+def test_a_failed_unsubscribe_is_logged_and_the_stop_completes(bus: AgentBus, caplog, monkeypatch) -> None:
+    """stop()'s unsubscribe handler logs the failure, keeps ``_subscribed_to_bus`` true (so the next start() does not
+    subscribe a second handler) and still clears the stale input."""
+    dn = _dn(bus)
+    try:
+        assert dn.start()
+
+        def broken(*_a: object, **_k: object) -> None:
+            raise RuntimeError("bus is gone")
+
+        monkeypatch.setattr(bus, "unsubscribe", broken)
+        with caplog.at_level("WARNING", logger="maxim.default_network.network"):
+            dn.stop()
+        assert "unsubscribing from the bus failed: bus is gone" in caplog.text
+        assert dn._subscribed_to_bus is True
+        assert dn._latest_percept is None and dn._latest_detections == []
+        monkeypatch.undo()
+        assert dn.start()
+        assert _percept_handlers(bus) == 1  # still the one handler, never two
+    finally:
+        dn.close()
