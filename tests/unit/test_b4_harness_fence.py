@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from tests._child_env import isolation_env
+
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
@@ -103,7 +105,9 @@ def test_the_pinned_config_n_ctx_reaches_the_child(tmp_path: Path) -> None:
     rows = L.prepare_row(tmp_path / "dh_launch", data_home=data_home, pinned_config_dir=pins)
     src = str(Path(__file__).resolve().parents[2] / "src")
     environ = {"PATH": os.environ.get("PATH", ""), "HF_HOME": str(tmp_path / "hf"), "PYTHONPATH": src}
-    env = L.hermetic_env(environ, rows, run_id="r", supervisor_kill_s=60, arm_env={})
+    # The hermetic env drops the suite's isolation vars by design; the test child takes them back so it never reads
+    # the host's cloudflared config or LLM spawn records.
+    env = {**L.hermetic_env(environ, rows, run_id="r", supervisor_kill_s=60, arm_env={}), **isolation_env()}
     code = (
         "import os, json; from maxim.runtime import lane_backends as lb; lb._apply_lane_config_to_env(None); "
         "print(json.dumps([os.environ.get('MAXIM_LLM_N_CTX'), os.environ.get('MAXIM_LLM_PROFILE')]))"
