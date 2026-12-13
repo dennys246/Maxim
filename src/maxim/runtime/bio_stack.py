@@ -109,7 +109,10 @@ class BioStack:
         its DN ``closed_by="owner"``, so a loop that ran it only stopped it and this is its close. End-of-stack, not per
         episode: the DN cannot start again after it. HONESTY NOTE: no production caller builds a stack with
         ``with_default_network=True`` today, so this close has only test callers; it is the owner's close the moment
-        one does. A raise from the close is logged (WARNING), never propagated out of this cleanup.
+        one does. Before one does: ``minecraft_harness.run_minecraft_aut`` calls this at the end of EVERY run, and
+        scripts run several on one AUT, so a stack-built DN there would be closed after run 1 (#1858 PR B review;
+        ``run_loop_stack`` now refuses a closed DN). A raise from the close is logged (WARNING), never propagated out of
+        this cleanup.
         Single call site prevents the N-sites-forget-to-call bug class.
         Idempotent — safe to call multiple times.
         """
