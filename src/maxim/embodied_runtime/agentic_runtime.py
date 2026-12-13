@@ -280,6 +280,26 @@ class AgenticRuntimeMixin:
                 warn("Failed to build comms stack: %s", e, logger=self.log)
         return gateway
 
+    def _runtime_tool_registry(
+        self, response_output: Any, internet_launch_enabled: bool, gateway: Any, granted_mode: Any
+    ) -> Any:
+        """The embodied runtime's tool registry (moved out of ``_start_agentic_runtime``, rule T for #1944's
+        ``approval_exempt``). Never approval-exempt: a person or a robot stands behind this runtime, so a critical
+        ``request_interaction`` nobody can answer refuses (#1944 D4b)."""
+        from maxim.runtime.bootstrap import build_tool_registry
+
+        # Pass maxim=None when headless so robot tools get no-op stubs
+        _maxim_for_tools = self if (hasattr(self, "_capabilities") and self._capabilities.has_robot) else None
+        return build_tool_registry(
+            maxim=_maxim_for_tools,
+            response_output=response_output,
+            internet_launch_enabled=internet_launch_enabled,
+            gateway=gateway,
+            state_manager=self._state_manager,
+            approval_exempt=False,
+            **({"operational_mode": granted_mode} if granted_mode else {}),
+        )
+
     def _build_runtime_executor(
         self,
         *,
@@ -481,12 +501,15 @@ class AgenticRuntimeMixin:
                 default_network=default_network,
                 hippocampus=memory_hub.hippocampus if memory_hub else None,
                 memory_hub=memory_hub,
-                # the bio stack builds a pain bus, enrichment pipeline and thought gate that this loop has never
-                # been handed, and there is no imagination trigger: stated, not changed (owner Q1): #1851; each is
-                # stated in omitted= below (#1858 PR B wires the three)
-                pain_bus=None,
-                bio_enrichment_pipeline=None,
-                thought_gate=None,
+                # #1858 PR B (owner 2026-12-05, closing #1851's gap): the stack's pain bus, enrichment pipeline and
+                # thought gate reach the loop. None of the three dispatches motion itself: the stack's pipeline has no
+                # reflex registry, and the loop hands its pain bus only to a sim adapter, which a robot run (no
+                # percept_source) never builds. The gate and the pipeline do change what the LLM sees and when it
+                # deliberates (up to 2 cycles a turn once the gate passes); its tool calls still reach motion only
+                # through the executor, the fear gate and goto_target. Each is None only with the stack (optional=).
+                pain_bus=bio.pain_bus if bio is not None else None,
+                bio_enrichment_pipeline=bio.bio_enrichment_pipeline if bio is not None else None,
+                thought_gate=bio.thought_gate if bio is not None else None,
                 imagination_trigger=None,
                 evaluators=evaluators,
                 protocol_registry=self._protocol_registry,
@@ -512,14 +535,14 @@ class AgenticRuntimeMixin:
                 is_embodied=llm_worker is not None and getattr(executor, "embodiment", None) is not None,
                 bio=bio,
                 omitted={
-                    "pain_bus": "stack-built, never handed to this loop: wired in #1858 PR B",
-                    "bio_enrichment_pipeline": "stack-built, never handed to this loop: wired in #1858 PR B",
-                    "thought_gate": "stack-built, never handed to this loop: wired in #1858 PR B",
-                    "imagination_trigger": "the robot builds no component registry or imagination designer (#1858)",
+                    "imagination_trigger": "the robot builds no component registry or imagination designer: #1949",
                 },
                 optional={
                     "hippocampus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
                     "memory_hub": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "pain_bus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "bio_enrichment_pipeline": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "thought_gate": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
                     "default_network": "built beside the stack; None when its build fails (warned): #1858",
                 },
                 max_steps=0,  # Unlimited
@@ -633,7 +656,6 @@ class AgenticRuntimeMixin:
                 build_evaluators,
                 build_memory,
                 build_state,
-                build_tool_registry,
             )
             from maxim.runtime import agent_loop  # noqa: F401  (a loop that cannot import refuses here, before startup)
             from maxim.runtime.bootstrap import build_default_network  # noqa: F401  (so does the DN builder)
@@ -824,17 +846,8 @@ class AgenticRuntimeMixin:
         gateway = self._build_runtime_comms(agent, nac)  # MAXIM_COMMS_ENABLED env
 
         _t_tools = time.time()
-        # Pass maxim=None when headless so robot tools get no-op stubs
-        _maxim_for_tools = self if (hasattr(self, "_capabilities") and self._capabilities.has_robot) else None
         _granted_mode = getattr(self, "launch_operational_mode", None)
-        registry = build_tool_registry(
-            maxim=_maxim_for_tools,
-            response_output=response_output,
-            internet_launch_enabled=bool(allow_internet),
-            gateway=gateway,
-            state_manager=self._state_manager,
-            **({"operational_mode": _granted_mode} if _granted_mode else {}),
-        )
+        registry = self._runtime_tool_registry(response_output, bool(allow_internet), gateway, _granted_mode)
         # --- Learned Tool Index ---
         # Keyword-weighted hashtable for tool relevance scoring in prompts.
         # Constructed BEFORE build_executor so we can pass it as a

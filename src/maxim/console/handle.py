@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from maxim.utils.deadline import Deadline, EndBound
+from maxim.utils.input_source import InputSource
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +115,45 @@ def _describe_silent_turn(turn: dict[str, Any]) -> str:
     return "(no reply — the turn took no action and said nothing)"
 
 
-# The tools a Talk turn may use: reply, read, and introspect — never mutate.
+# The non-speech tools a Talk turn may use: read and introspect — never mutate.
 # Module-level so the tests that pin the derived forbid set import the SAME
 # set the handle uses (a copied literal drifts silently). `list_directory`
 # and `recall` used to be listed here; neither is a registered tool name
 # (`recall` is only an executor alias for `memory_recall`), so they were dead
-# entries — dropped (review finding, sandbox-launch).
-TALK_CONVERSATIONAL_TOOLS: frozenset[str] = frozenset({"respond", "speak", "read_file", "glob", "sense_tools"})
+# entries — dropped (review finding, sandbox-launch). The speech tools are not
+# listed: talk_conversational_tools derives them from the registry (#1288).
+TALK_READ_TOOLS: frozenset[str] = frozenset({"read_file", "glob", "sense_tools"})
+
+
+# The only tool kind whose speech Talk admits: core tools. Body and world affordance tools (``sem-modulator-derived``,
+# embodiment/tool_bridge.py) never count, speech or not: Talk is deliberately disembodied (#1841, owner 2026-11-29),
+# and an affordance's ``speech_param`` is a YAML declaration on a modulator that may also move or reach the network
+# (``Effect.ALL``), so it must not grant Talk permission (#1288 review). An allowlist, so a kind added later is
+# refused until someone decides otherwise (fails closed). By the tool's ``kind``, not by name.
+_TALK_SPEECH_KINDS: frozenset[str] = frozenset({"core-universal"})
+
+
+def talk_conversational_tools(registry: Any) -> frozenset[str]:
+    """The tools a Talk turn may use: :data:`TALK_READ_TOOLS` plus every non-body tool in *registry* that declares
+    speech.
+
+    Speech is read off the tool (``Tool.speech_params``, #1261), never a list of names (#1288, M54; a 1.4.0
+    release-gate item, owner decision 2026-10-15): ``respond``, ``speak``, ``say`` are speech, and a core tool added
+    later that declares speech is speech too. Declaring speech is a Talk permission grant, so only core tools
+    (:data:`_TALK_SPEECH_KINDS`) count: body and world affordance tools never do, even with a YAML ``speech_param``,
+    and Talk stays disembodied (#1841). A tool outside the set is forbidden by ``talk_autonomy``. With no registry
+    there is nothing to derive, and only the read tools are allowed.
+    """
+    if registry is None:
+        return TALK_READ_TOOLS
+    speech = {
+        name
+        for name in registry.list_all()
+        if (tool := registry.find(name)) is not None
+        and tool.speech_params
+        and getattr(tool, "kind", None) in _TALK_SPEECH_KINDS
+    }
+    return TALK_READ_TOOLS | frozenset(speech)
 
 
 def _build_talk_router() -> Any:
@@ -174,7 +207,7 @@ def talk_autonomy(registry: Any) -> Any:
     list into the executor, so the model is never shown, nor suggested, a tool Talk refuses."""
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel, SafetyConstraints, SupervisionPolicy
 
-    conversational = set(TALK_CONVERSATIONAL_TOOLS)
+    conversational = set(talk_conversational_tools(registry))
     mutating = {t for t in (registry.list_all() if registry else ()) if t not in conversational}
     from maxim.runtime.config_loader import resolve_voice_max_actions_per_minute
     from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER, ToolResolver
@@ -288,6 +321,9 @@ class MaximHandle:
             operational_mode="active",
             response_output=self._response_output,
             allowed_dirs_override=[str(self._workspace)],
+            # The persistent agent's registry serves talk and adopted campaigns, a person's channels, never a clean
+            # sim's: a critical request nobody can answer refuses (#1944 D4b).
+            approval_exempt=False,
         )
         self.instance = factory.create_full_agent(
             config,
@@ -398,7 +434,8 @@ class MaximHandle:
         # The user's own utterance on the wire (CLEAN tier). The web chat
         # echoes locally and dedupes this; a terminal/replay consumer needs it.
         sim_log("USER", text, {"text": text}, agent_id=self.agent_id)
-        result = bridge.send_and_wait(text, timeout=timeout)
+        # A person typed it: OPERATOR, not the clean talk bridge's SIM (#1944)
+        result = bridge.send_and_wait(text, timeout=timeout, origin=InputSource.OPERATOR)
         # The bridge's ``response`` is the agent's words (each speech action's ``utterance``, #1261), so the
         # wire and programmatic callers read the same text with no console-side recovery.
         reply = result.get("response")
@@ -548,7 +585,11 @@ class MaximHandle:
         # without it the caller waits the full 180s timeout for a reply
         # that can never come (review finding).
         stop_event = threading.Event()
-        bridge = SimulationBridge(response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event)
+        # Talk is a person's channel, never a clean sim (#1944, owner decision A): with interactive mode off, a plan is
+        # refused at the plan-approval prompt rather than approved by the bridge's response policy.
+        bridge = SimulationBridge(
+            response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event, approval_exempt=False
+        )
 
         # THE memory-read path. `agent_loop` gates its ENTIRE enrichment
         # block (hippocampal recall, ATL concepts, cerebellum predictions)
@@ -609,7 +650,8 @@ class MaximHandle:
                     consolidation="full",
                     # Talk is deliberately disembodied, even with a body (#1841, owner 2026-11-29): is_embodied
                     # selects the body-only-scene prompt ("You do NOT talk", no generic respond), and talk_autonomy
-                    # hides every body tool, so embodying talk would forbid the one tool that answers.
+                    # hides every body tool (speech affordances too, #1288), so embodying talk would forbid the one tool that
+                    # answers.
                     acting_coach=None,
                     is_embodied=False,
                     bio=bio_stack,

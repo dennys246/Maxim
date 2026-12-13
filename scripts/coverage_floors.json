@@ -3,8 +3,8 @@
   "band": 1.0,
   "min_package_statements": 200,
   "overall": {
-    "percent": 77.6,
-    "missing": 23986
+    "percent": 78.6,
+    "missing": 23625
   },
   "packages": {
     "maxim/<root>": {
@@ -52,8 +52,8 @@
       "missing": 139
     },
     "maxim/default_network": {
-      "percent": 52.4,
-      "missing": 1068
+      "percent": 55.3,
+      "missing": 1024
     },
     "maxim/devices": {
       "percent": 98.2,
@@ -100,7 +100,7 @@
       "missing": 377
     },
     "maxim/interactive": {
-      "percent": 44.3,
+      "percent": 45.6,
       "missing": 412
     },
     "maxim/math": {
@@ -190,12 +190,12 @@
       "missing": 0
     },
     "src/maxim/console/handle.py": {
-      "percent": 91.1,
-      "missing": 29
+      "percent": 92.1,
+      "missing": 28
     },
     "src/maxim/default_network/network.py": {
-      "percent": 58.0,
-      "missing": 306
+      "percent": 64.0,
+      "missing": 267
     },
     "src/maxim/models/language/call_accounting.py": {
       "percent": 100.0,

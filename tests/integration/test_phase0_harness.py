@@ -531,6 +531,7 @@ class TestSubstrateNarrationSuppression:
         from maxim.simulation.bridge import SimulationBridge
 
         bridge = SimulationBridge(
+            approval_exempt=True,
             response_timeout=0.5,
             settle_s=0.1,
             aut_mode="substrate-primary",
@@ -538,7 +539,7 @@ class TestSubstrateNarrationSuppression:
 
         injected: list[str] = []
 
-        def _spy(text, salience=0.8, novelty=0.7):  # noqa: ANN001 — match real signature
+        def _spy(text, salience=0.8, novelty=0.7, *, origin=None):  # noqa: ANN001 — match real signature
             injected.append(text)
 
         monkeypatch.setattr(bridge.percept_source, "inject_cli", _spy)
@@ -565,6 +566,7 @@ class TestSubstrateNarrationSuppression:
         from maxim.simulation.bridge import SimulationBridge
 
         bridge = SimulationBridge(
+            approval_exempt=True,
             response_timeout=0.5,
             settle_s=0.1,
             # Default aut_mode='llm-primary'
@@ -572,7 +574,7 @@ class TestSubstrateNarrationSuppression:
 
         injected: list[str] = []
 
-        def _spy(text, salience=0.8, novelty=0.7):  # noqa: ANN001
+        def _spy(text, salience=0.8, novelty=0.7, *, origin=None):  # noqa: ANN001
             injected.append(text)
 
         monkeypatch.setattr(bridge.percept_source, "inject_cli", _spy)
@@ -600,6 +602,7 @@ class TestSubstrateNarrationSuppression:
         from maxim.simulation.bridge import SimulationBridge
 
         bridge = SimulationBridge(
+            approval_exempt=True,
             response_timeout=0.3,
             settle_s=0.1,
             aut_mode="substrate-primary",

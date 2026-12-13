@@ -83,11 +83,11 @@ Env vars owned: none.
 
 ## 6. Known gaps, per world
 
-| World | Entry point | State (2026-12-05) |
+| World | Entry point | State (2026-12-10) |
 |---|---|---|
-| Minecraft (survival world, Exp 58/60/61/62) | `simulation/minecraft_harness.py::_run_minecraft_loop` | enrichment pipeline, thought gate and default network never reached the loop (#1858); wired in #1858 PR B. The ledger rows measured before it stay claims about the old composition; a re-run of those rows checks out the pre-merge commit |
-| Robot (Reachy, `embodied_runtime`) | `agentic_runtime.py::_run_embodied_agentic_loop` | pain bus, enrichment pipeline and thought gate are built and never passed (#1851, closed without a fix); owner 2026-12-05: wire them in #1858 PR B (embodiment lens) |
-| Orchestrator sim AUT | `orchestrator.py::_run_sim_aut` | DN and imagination trigger built outside the bio stack and absent when their build fails or no entity is set (`optional`); moving those builds into the stack is mechanization-backlog row M104 |
+| Minecraft (survival world, Exp 58/60/61/62) | `simulation/minecraft_harness.py::_run_minecraft_loop` | the enrichment pipeline and thought gate since #1858 PR B. No DefaultNetwork and no imagination trigger, both `omitted` (#1949, owner 2026-12-10: a headless DN has no input here, no bus, behaviours or motor; it would add only a thread). `run_minecraft_aut` ends EVERY run with `BioStack.on_session_end`, and scripts run several on one AUT, so a stack-built DN would be closed after run 1 (`run_loop_stack` refuses a closed DN). Exp 58/60/61/62 were measured before PR B: those rows stay claims about the old composition, and a re-run of them checks out the commit before it |
+| Robot (Reachy, `embodied_runtime`) | `agentic_runtime.py::_run_embodied_agentic_loop` | pain bus, enrichment pipeline and thought gate wired from the stack since #1858 PR B (the #1851 gap), `optional` because a failed stack build leaves them `None`; none dispatches motion itself (no reflex registry in the stack's pipeline; the loop's pain bus reaches only a sim adapter, never built here), but the gate and pipeline change the LLM's context and when it deliberates. Evidence is the unit pins only: the robot is out of service. No imagination trigger (`omitted`) |
+| Orchestrator sim AUT | `orchestrator.py::_run_sim_aut` | DN and imagination trigger built outside the bio stack and absent when their build fails or no entity is set (`optional`); moving those builds into the stack is mechanization-backlog row M104. The DN is present but inert (no bus, no behaviours, no motor): give it an input or keep it out is #1949 |
 | Sub-sim AUT | the nested `_sub_aut` in `simulation/tools.py::SpawnSubSimulationTool._run_sub_simulation` | no stack by design (a throwaway sandboxed AUT) |
 | api / cli / console | `api.py`, `cli.py`, `console/handle.py` | headless: no default network, no imagination (#1844) |
 | Overdrive | the Overdrive repo's bridge into Maxim | not yet audited against this checklist; the Overdrive line adds its row |
@@ -102,3 +102,9 @@ Env vars owned: none.
   sometimes-absent component is recorded per run, and its failure warns where it happens.
 - 2026-12-05 (#1858 review): a record of what a run lacked must include what the call left out by design, or a run
   missing four components reads as complete. Record the composition, not only the surprises.
+- 2026-12-10 (#1858 PR B): before wiring a component into an embodied loop, trace what it can actuate, directly and
+  through the LLM. The robot's three opened no new motion path (no reflex registry; a pain bus read only by a sim
+  adapter); they change the LLM's context and deliberation, whose motion still goes through the fear gate and
+  `goto_target`. That is what made the wiring safe to land with the robot out of service.
+- 2026-12-10 (#1858 PR B review): "wired" is not "working". Check that a component the loop now gets has an input
+  and something to act on in this world, and that a per-run teardown does not close a per-stack component.
