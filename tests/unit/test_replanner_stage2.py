@@ -22,6 +22,21 @@ from maxim.planning.structural_diff import min_distance_from_prior, plan_distanc
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _real_episode(tool: str, params: dict, *, success: bool | None):
+    """A real ``EpisodicMemory`` as a recall returns it (#845 item 1: a fake episode with a ``.content`` dict hid that
+    the extractor read fields no real record carries)."""
+    import time
+
+    from maxim.memory.types import Action, EpisodicMemory, Outcome
+
+    return EpisodicMemory(
+        id=f"ep-{tool}",
+        timestamp=time.time(),
+        action=Action(tool_name=tool, tool_params=params),
+        outcome=Outcome(success=success),
+    )
+
+
 @dataclass
 class FakeResult:
     success: bool = True
@@ -283,23 +298,10 @@ class TestReplanContextCarriesPriorAttempts:
             error_kind: str = "tool_error"
             output: str = ""
 
-        @dataclass
-        class FakeEpisode:
-            content: dict
-            metadata: dict | None = None
-
         hippo = MagicMock()
         hippo.recall.return_value = [
-            FakeEpisode(
-                content={
-                    "decision": {"action": {"tool_name": "grab", "params": {"obj": "cup"}}},
-                },
-            ),
-            FakeEpisode(
-                content={
-                    "decision": {"action": {"tool_name": "push", "params": {"dir": "left"}}},
-                },
-            ),
+            _real_episode("grab", {"obj": "cup"}, success=False),
+            _real_episode("push", {"dir": "left"}, success=False),
         ]
 
         ctx = _build_replan_context(

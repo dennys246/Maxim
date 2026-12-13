@@ -11,13 +11,13 @@
 > their component sets; the gaps are #1844 (api passed no enrichment pipeline or thought gate; fixed, a
 > `learning=True` run now passes both from its bio stack) and #1841, now decided (api's
 > `robot=` run, like talk, is never marked embodied; decided 2026-11-29: both stay disembodied by design). PR 3 migrates the embodied runtime, whose call now lives in
-> `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap is #1851 (its bio stack's pain bus, enrichment pipeline and
-> thought gate never reach the loop). PR 4 deletes `simulation/interactive.py` instead of migrating it: its
+> `AgenticRuntimeMixin._run_embodied_agentic_loop`; its gap was #1851 (its bio stack's pain bus, enrichment pipeline and
+> thought gate never reached the loop; wired in #1858 PR B). PR 4 deletes `simulation/interactive.py` instead of migrating it: its
 > `run_interactive_sim` has had no caller since e1869d47 (2026-04-19), when `--sim interactive` began redirecting to
 > the generative sim (owner, 2026-11-28). PR 5 migrates the Minecraft harness: `_loop_kwargs` gives way to
 > `minecraft_harness._run_minecraft_loop`, the one explicit call that `run_minecraft_aut` and the tests driving the real
-> loop share (owner, 2026-11-28); its gap is #1858 (its bio stack's default network, enrichment pipeline and thought
-> gate never reach the loop). PR 6 migrates the sub-simulation AUT
+> loop share (owner, 2026-11-28); its gap was #1858 (its bio stack's enrichment pipeline and thought gate never
+> reached the loop; wired in #1858 PR B; a DN is not wired, #1949). PR 6 migrates the sub-simulation AUT
 > (`SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut`) with its component set unchanged (no bio stack:
 > every subsystem stated `None`), and gives `test_noop_bridge` and `test_agent_router_slots_1228` the real `memory_hub`
 > and worker attributes plus the loop-reached assertions this note listed (and `test_sub_sim_aut_error_1843` and the atonia

@@ -31,7 +31,7 @@ def _injected(bridge: SimulationBridge) -> list[str]:
 
 @pytest.fixture
 def bridge(monkeypatch: pytest.MonkeyPatch) -> SimulationBridge:
-    b = SimulationBridge(response_timeout=0.3, settle_s=0.05, stop_event=threading.Event())
+    b = SimulationBridge(approval_exempt=True, response_timeout=0.3, settle_s=0.05, stop_event=threading.Event())
     b._injected = []  # type: ignore[attr-defined]
     monkeypatch.setattr(b.percept_source, "inject_cli", lambda text, **_k: b._injected.append(text))
     monkeypatch.setattr(b.percept_source, "inject_pain", lambda **k: b._injected.append(f"pain:{k['pain_type']}"))
@@ -100,8 +100,8 @@ def test_pause_and_resume_report_whether_the_state_changed(bridge: SimulationBri
 
 
 def test_a_sub_simulation_bridge_sharing_the_gate_is_paused_by_the_same_pause() -> None:
-    parent = SimulationBridge(stop_event=threading.Event())
-    sub = SimulationBridge(stop_event=threading.Event(), pause_gate=parent.pause_gate)
+    parent = SimulationBridge(approval_exempt=True, stop_event=threading.Event())
+    sub = SimulationBridge(approval_exempt=True, stop_event=threading.Event(), pause_gate=parent.pause_gate)
     parent.pause_gate.pause()
     assert sub.paused is True
     parent.pause_gate.resume()
@@ -123,7 +123,7 @@ def test_the_sub_simulation_tool_hands_its_parents_gate_to_the_sub_bridge(monkey
         seen.update(kwargs)
         raise _Captured
 
-    parent = SimulationBridge(stop_event=threading.Event())
+    parent = SimulationBridge(approval_exempt=True, stop_event=threading.Event())
     monkeypatch.setattr(bridge_mod, "SimulationBridge", _capture)
     from maxim.utils.call_identity import CallRole
 

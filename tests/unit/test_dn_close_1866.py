@@ -187,6 +187,30 @@ def test_an_abnormal_loop_exit_still_closes_through_the_session() -> None:
     assert _subs(bus) == baseline
 
 
+def test_a_handed_dn_that_does_not_start_is_recorded_absent() -> None:
+    """#1858 R4 at the seam (PR B review): a DN the loop was handed but could not start (here: disabled in config)
+    joins the run's ``loop_components_absent``, so the record matches what ran; a run with no record keeps ``None``."""
+    from maxim.default_network import DefaultNetworkConfig
+    from maxim.runtime.bio_integration import bio_session
+    from maxim.runtime.loop_setup import _start_default_network
+
+    dn = build_default_network(
+        nac=MagicMock(), maxim=None, pain_bus=_bus(), config=DefaultNetworkConfig(enabled=False), closed_by="session"
+    )
+    assert dn is not None
+    state = SimpleNamespace(data={"maxim_runtime": {"loop_components_absent": ["thought_gate"]}})
+    ctrl = SimpleNamespace(dn_enabled=True, dn_ctrl=DefaultNetworkController(dn), default_network=dn, state=state)
+    with bio_session(memory_hub=None, hippocampus=None, owner=object()) as session:
+        assert _start_default_network(ctrl, session, SimpleNamespace(is_sim_mode=False)) is False
+    assert state.data["maxim_runtime"]["loop_components_absent"] == ["default_network", "thought_gate"]
+    unknown = SimpleNamespace(data={})
+    ctrl = SimpleNamespace(dn_enabled=True, dn_ctrl=DefaultNetworkController(dn), default_network=dn, state=unknown)
+    with bio_session(memory_hub=None, hippocampus=None, owner=object()) as session:
+        assert _start_default_network(ctrl, session, SimpleNamespace(is_sim_mode=False)) is False
+    assert unknown.data == {}
+    dn.close()
+
+
 # ── each production owner returns to its subscriber baseline ───────────────
 
 
@@ -471,7 +495,9 @@ def test_the_controller_reports_a_refused_start(monkeypatch: pytest.MonkeyPatch)
     assert [r[0] for r in records] == ["dn_release_refused"]
     assert records[0][1]["reason"] == "closed" and records[0][2] == "WARNING"
 
-    loop_ctrl = SimpleNamespace(dn_enabled=True, dn_ctrl=DefaultNetworkController(dn), default_network=dn)
+    loop_ctrl = SimpleNamespace(  # a LoopController always carries its run's state (#1858 R4 reads it on a refusal)
+        dn_enabled=True, dn_ctrl=DefaultNetworkController(dn), default_network=dn, state=SimpleNamespace(data={})
+    )
     with bio_session(memory_hub=None, hippocampus=None, owner=object()) as session:
         assert _start_default_network(loop_ctrl, session, SimpleNamespace(is_sim_mode=True)) is False
         assert loop_ctrl.dn_enabled is False and session.stop_default_network is None

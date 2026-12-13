@@ -275,8 +275,14 @@ def _run(
     wake: Callable[[], bool] | None = None,
     skip_fallback: bool = False,
     action_sink: Any = None,
+    local_cli: bool = False,
+    percept_source: Any = None,
 ) -> SimpleNamespace:
-    """Run the real loop for ``steps`` passes (slice 7a's driver, with the 7b collaborators passed in)."""
+    """Run the real loop for ``steps`` passes (slice 7a's driver, with the 7b collaborators passed in). ``local_cli``:
+    each input is also typed at the embodied runtime's local console, through its real reader
+    (``InputHandlerMixin._handle_cli_text``, which writes ``runtime/state.py::LOCAL_CLI_SLOT``), the only kind of turn
+    speculative prefetch runs for (owner decision 2026-12-11). ``percept_source``: a sim's source, so the loop builds
+    its own ``SimulationAdapter`` over it (``response_policy=None``) in place of the harness's production adapter."""
     import maxim.simulation.sim_logger as sim_logger
     import maxim.utils.structured_logging as sl
     from maxim.agents.autonomy import AutonomyController, AutonomyLevel
@@ -355,6 +361,8 @@ def _run(
             if hooks and obs.passes in hooks:
                 hooks[obs.passes](obs)
             text = (inputs or {}).get(obs.passes)
+            if text and local_cli:
+                _console_reader(obs.state)._handle_cli_text(text)  # the embodied console's own reader
             return {**({"cli_input": text} if text else {}), **(observations or {}).get(obs.passes, {})}
 
     class _Adapter(NullSimulationAdapter):
@@ -396,7 +404,11 @@ def _run(
         executor_hook(executor)
     obs.executor = executor
     (tmp_path / "ws").mkdir(exist_ok=True)
-    kwargs: dict[str, Any] = {"sim_adapter": _Adapter()}
+    kwargs: dict[str, Any] = (
+        {"sim_adapter": _Adapter()}
+        if percept_source is None
+        else {"percept_source": percept_source, "response_policy": None}
+    )
     for key, value in (
         ("bio_enrichment_pipeline", pipeline),
         ("thought_gate", gate),
@@ -429,6 +441,22 @@ def _run(
         **kwargs,
     )
     return obs
+
+
+def _console_reader(state: Any) -> Any:
+    """The embodied runtime's console reader (``InputHandlerMixin``) bound to the loop's state, nothing else wired."""
+    from maxim.embodied_runtime.input_handlers import InputHandlerMixin
+
+    class _Host(InputHandlerMixin):
+        def _handle_phrase_text(self, *a: Any, **k: Any) -> None:
+            return None
+
+    host = _Host()
+    host._agentic_state = state
+    host.log = logging.getLogger("test.console_reader")
+    host._cli_logger = None
+    host.key_responses = {}
+    return host
 
 
 def _logs(caplog: Any, *prefixes: str, level: int = logging.DEBUG) -> list[str]:
@@ -555,7 +583,7 @@ def test_the_prefetch_rides_the_submit_of_its_own_pass_only(monkeypatch, tmp_pat
     its ``skip_exploration``; the body then drops its LOCAL copy, so the next submit carries none, but
     ``ctrl.pending_prefetch`` is never cleared (pinned as-is, #1744)."""
     spy = _prefetch_spy(monkeypatch)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, hooks={1: _followup_hook}, steps=3)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, hooks={1: _followup_hook}, steps=3, local_cli=True)
     [(text, result)] = spy.results
     assert text == "open notes.txt" and spy.formatted == [result]
     assert [(s["kw"]["prefetch_context"], s["kw"]["skip_exploration"]) for s in obs.worker.submits] == [
@@ -567,13 +595,13 @@ def test_the_prefetch_rides_the_submit_of_its_own_pass_only(monkeypatch, tmp_pat
 
 def test_a_prefetch_that_says_explore_is_submitted_with_skip_off(monkeypatch, tmp_path):
     _prefetch_spy(monkeypatch, skip=False)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, steps=2)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, steps=2, local_cli=True)
     assert (_kw(obs)["prefetch_context"], _kw(obs)["skip_exploration"]) == ("PREFETCH#1", False)
 
 
 def test_a_new_inputs_prefetch_replaces_the_carried_one(monkeypatch, tmp_path):
     spy = _prefetch_spy(monkeypatch)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "one", 2: "two"}, steps=4)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "one", 2: "two"}, steps=4, local_cli=True)
     assert [s["kw"]["prefetch_context"] for s in obs.worker.submits] == ["PREFETCH#1", "PREFETCH#2"]
     assert spy.formatted == [r for _t, r in spy.results] and obs.ctrl.pending_prefetch is spy.results[1][1]
 
@@ -584,7 +612,15 @@ def test_a_prefetch_consumed_by_a_submit_that_raised_is_not_submitted_again(monk
     executor lens: the carry is returned after the ``except``)."""
     spy = _prefetch_spy(monkeypatch)
     worker = _Worker(raise_on=0)
-    obs = _run(monkeypatch, tmp_path, inputs={0: "open notes.txt"}, hooks={1: _followup_hook}, worker=worker, steps=3)
+    obs = _run(
+        monkeypatch,
+        tmp_path,
+        inputs={0: "open notes.txt"},
+        hooks={1: _followup_hook},
+        worker=worker,
+        steps=3,
+        local_cli=True,
+    )
     assert [s["kw"]["prefetch_context"] for s in obs.worker.submits] == ["PREFETCH#1", ""]
     assert len(spy.formatted) == 1
 
@@ -1125,7 +1161,7 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     _prefetch_spy(monkeypatch)
     second = _proposal(reasoning="now I act", tool=PROBE)
     worker = _Worker(answers=[_proposal(ready=False, reasoning="let me think more"), second])
-    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, worker=worker, pipeline=_Pipeline(), steps=1)
+    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, worker=worker, pipeline=_Pipeline(), steps=1, local_cli=True)
     assert obs.ctrl.pending_proposal is second
     first_kw, second_kw = _kw(obs, 0), _kw(obs, 1)
     shared = (

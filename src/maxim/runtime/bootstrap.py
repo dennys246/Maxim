@@ -71,6 +71,7 @@ def build_tool_registry(
     allowed_dirs_override: list[str] | None = None,
     state_manager: object | None = None,
     prompt_handler: Any = None,
+    approval_exempt: bool,
 ) -> ToolRegistry:
     """Build the tool registry with mode-based filesystem containment.
 
@@ -97,6 +98,9 @@ def build_tool_registry(
         operational_mode: Current operational mode (passive, active, singularity).
         allowed_dirs_override: If set, overrides mode-based allowed_dirs.
             Used by simulation to confine tools to the sandbox tmpdir.
+        approval_exempt: REQUIRED. True only for an approval-exempt sim's AUT (its bridge source stamped exempt, no
+            hardware), where ``request_interaction``'s critical request with nobody to answer keeps its default;
+            elsewhere it refuses (#1944 D4b). Required so no caller can forget it into an exemption.
 
     Returns:
         Configured ToolRegistry with appropriate containment.
@@ -158,7 +162,7 @@ def build_tool_registry(
     from maxim.tools.display import DisplayModeTool, RequestInteractionTool, SetSceneTool
 
     registry.register(DisplayModeTool())
-    registry.register(RequestInteractionTool(prompt_handler=prompt_handler))
+    registry.register(RequestInteractionTool(prompt_handler=prompt_handler, approval_exempt=approval_exempt))
     registry.register(SetSceneTool())
 
     # Register Reachy robot tools
@@ -193,22 +197,7 @@ def build_tool_registry(
         except Exception as e:
             logger.warning("Failed to register Reachy tools: %s", e)
     else:
-        # Register no-op stubs for observation-only mode (no live Maxim instance)
-        from maxim.tools.reachy_stubs import (
-            NoOpFocusInterestsTool,
-            NoOpFocusOnSoundTool,
-            NoOpMaximCommandTool,
-            NoOpMoveTool,
-            NoOpNoveltyTrackTool,
-            NoOpTrackTargetTool,
-        )
-
-        registry.register(NoOpFocusInterestsTool())
-        registry.register(NoOpFocusOnSoundTool())  # Audio orienting (no-op)
-        registry.register(NoOpMaximCommandTool())
-        registry.register(NoOpMoveTool())  # Direct head movement control (no-op)
-        registry.register(NoOpTrackTargetTool())
-        registry.register(NoOpNoveltyTrackTool())
+        _register_noop_robot_stubs(registry)
 
     # Register mode switch tool
     if autonomy_controller is not None:
@@ -326,6 +315,27 @@ def build_tool_registry(
             logger.warning("Failed to register communication tools: %s", e)
 
     return registry
+
+
+def _register_noop_robot_stubs(registry: ToolRegistry) -> None:
+    """The robot tools' no-op stubs, for observation-only mode with no live Maxim instance (moved verbatim out of
+    ``build_tool_registry``, rule T for #1944's ``approval_exempt`` keyword)."""
+    # Register no-op stubs for observation-only mode (no live Maxim instance)
+    from maxim.tools.reachy_stubs import (
+        NoOpFocusInterestsTool,
+        NoOpFocusOnSoundTool,
+        NoOpMaximCommandTool,
+        NoOpMoveTool,
+        NoOpNoveltyTrackTool,
+        NoOpTrackTargetTool,
+    )
+
+    registry.register(NoOpFocusInterestsTool())
+    registry.register(NoOpFocusOnSoundTool())  # Audio orienting (no-op)
+    registry.register(NoOpMaximCommandTool())
+    registry.register(NoOpMoveTool())  # Direct head movement control (no-op)
+    registry.register(NoOpTrackTargetTool())
+    registry.register(NoOpNoveltyTrackTool())
 
 
 def _check_build_executor_args(
@@ -1013,6 +1023,9 @@ def _check_stack_identity(components: dict[str, Any], bio: Any) -> None:
     if hub is not None and hippocampus is not None and hippocampus is not hub.hippocampus:
         raise ValueError("run_loop_stack: hippocampus= is not the memory hub's (memory_hub.hippocampus): R1")
     trigger, dn = components["imagination_trigger"], components["default_network"]
+    if dn is not None and getattr(dn, "is_closed", False) is True:
+        # close() is terminal (#1866): a closed DN would only log a refused start while the run records it present
+        raise ValueError("run_loop_stack: default_network= is closed (close() is terminal): build a live one: R1")
     if trigger is not None and dn is not None and trigger.default_network is not dn:
         raise ValueError("run_loop_stack: the imagination trigger gates on another default network: R1")
 
@@ -1026,7 +1039,8 @@ def check_world_components(
 
     - R5: ``omitted``/``optional`` are mappings keyed by ``WORLD_COMPONENTS``, disjoint, every reason non-blank.
     - R6: with ``bio=None`` the five ``STACK_SOURCED`` components must arrive ``None``.
-    - R1: with ``bio`` given, each set component IS the stack's, the hippocampus included (the default network only
+    - R1: a set default network is not closed (``close()`` is terminal, #1858 PR B). With ``bio`` given, each set
+      component IS the stack's, the hippocampus included (the default network only
       when the stack built one; its pain bus, when it has one, is the stack's); ``hippocampus is
       memory_hub.hippocampus`` and ``imagination_trigger.default_network is default_network`` whenever both are set.
     - R2: a component the stack holds may not arrive ``None`` unless a table states it.

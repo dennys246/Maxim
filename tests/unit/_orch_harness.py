@@ -342,6 +342,18 @@ PROBE_ARMS.update(
             "arc": _GENERATIVE_ARC,
             "events": True,
         },
+        # B0b G5: the narrator arm with no ``aut_model``, so the AUT shares the narrator's router (``shared_router``)...
+        "identity_shared": {"max_turns": 10, "events": True},
+        # ... and the imagination arm with the AUT's EntityDesigner handed the NARRATOR's router (its role literal kept
+        # ``aut``), the mis-wiring the record must refuse (``aut_role_off_aut_router``).
+        "identity_designer_swapped": {
+            "max_turns": 10,
+            "aut_model": "orch-golden-aut",
+            "kwargs": {"entity_ref": "bodies/base_humanoid"},
+            "events": True,
+            "shipped_inputs": ("components/bodies/base_humanoid.yaml", "reflexes/humanoid.yaml"),
+            "designer_on_language_router": True,
+        },
     }
 )
 # A probe arm that runs another arm's script (its narrator, manifest and finish) under its own settings.
@@ -350,6 +362,8 @@ _SCRIPT_OF = {
     "identity_narrator": "narrator",
     "identity_imagination": "imagination",
     "identity_generative": "generative",
+    "identity_shared": "narrator",
+    "identity_designer_swapped": "imagination",
 }
 
 
@@ -1106,9 +1120,36 @@ def _scripted_router_class() -> Any:
     return _SCRIPTED_ROUTER_CLASS
 
 
-def _build_scripted_router(fake: FakeRouter, profile: str | None, records: list[dict[str, Any]]) -> Any:
+_SCRIPTED_LLAMA_CLASS: Any = None
+_BUILT_ROUTERS: dict[int, Any] = {}  # real_routers: serial -> the build, for an arm that re-wires one (B0b G5)
+
+
+def _scripted_llama_backend(fake: FakeRouter, records: list[dict[str, Any]], model: str, gguf: Path) -> Any:
+    """A ``_ScriptedBackend`` that the router books as the in-process llama backend (B0b G5): its served call is
+    ``backend_kind`` ``llama`` with ``gguf`` as its endpoint, and a load digest of ``gguf`` is recorded the way
+    ``_LlamaCppBackend._ensure`` records one, so the report joins a ``local_file`` identity. Only the model's answers
+    and the file's bytes are scripted; the accounting, join and verdict are the shipped code."""
+    global _SCRIPTED_LLAMA_CLASS
+    from types import SimpleNamespace
+
+    from maxim.models.language import call_accounting
+    from maxim.models.language.llama_backend import _LlamaCppBackend
+    from maxim.utils.file_digest import BackgroundDigest
+
+    if _SCRIPTED_LLAMA_CLASS is None:
+        _SCRIPTED_LLAMA_CLASS = type("_ScriptedLlamaBackend", (_ScriptedBackend, _LlamaCppBackend), {})
+    backend = _SCRIPTED_LLAMA_CLASS(fake, records, model)  # _ScriptedBackend.__init__ (first in the MRO)
+    backend.cfg = SimpleNamespace(model_path=str(gguf), seed=-1, quantization=None)
+    call_accounting.record_load_digest(str(gguf), call_accounting.new_load_serial(), BackgroundDigest(str(gguf)))
+    return backend
+
+
+def _build_scripted_router(
+    fake: FakeRouter, profile: str | None, records: list[dict[str, Any]], gguf: Path | None = None
+) -> Any:
     """One build: a real router (its own ``call_serial``, registered by its constructor) over a scripted backend. Its
-    audit log and cost ledger are stubbed and its exit-time ledger flush unregistered: no file outside the run."""
+    audit log and cost ledger are stubbed and its exit-time ledger flush unregistered: no file outside the run.
+    ``gguf``: the backend is booked as the in-process llama backend over that file (B0b G5)."""
     import atexit
     import dataclasses
 
@@ -1130,7 +1171,9 @@ def _build_scripted_router(fake: FakeRouter, profile: str | None, records: list[
     atexit.unregister(router._cost_tracker.flush)
     router._audit_logger.write = lambda _entry: None
     router._cost_tracker.record = lambda **_k: 0.0
-    backend = _ScriptedBackend(fake, records, model)
+    backend = (
+        _ScriptedBackend(fake, records, model) if gguf is None else _scripted_llama_backend(fake, records, model, gguf)
+    )
     backend.serial = router.call_serial
     router._backends["scripted"] = backend
     return router
@@ -1202,8 +1245,12 @@ def run_arm(
         if profile == AUT_BUILD_FAILS:
             raise RuntimeError(f"unknown profile {profile!r}")  # the aut_build_fails arm's AUT build
         if real_routers:
-            real = _build_scripted_router(router, _k.get("profile"), identity_records)
+            gguf = work / "scripted-model.gguf"  # one file both builds load: the report hashes it (B0b G5)
+            if not gguf.exists():
+                gguf.write_bytes(b"scripted model weights\n")
+            real = _build_scripted_router(router, _k.get("profile"), identity_records, gguf)
             builds.append(real.call_serial)
+            _BUILT_ROUTERS[real.call_serial] = real
             return real, None
         serial = call_accounting.register_router()
         builds.append(serial)
@@ -1552,6 +1599,18 @@ def run_arm(
             (NAc, "decay_imagined_links", _record(NAc, "decay_imagined_links", lambda n: n)),
             (ComponentRegistry, "clear_ephemeral", _record(ComponentRegistry, "clear_ephemeral", sorted)),
         ]
+    if spec.get("designer_on_language_router"):
+        from maxim.simulation.entity_designer import EntityDesigner
+
+        orig_designer_init = EntityDesigner.__init__
+
+        def designer_on_language(self: Any, *args: Any, **kwargs: Any) -> None:
+            """B0b G5's mis-wiring: the AUT's designer gets the run's FIRST build (the narrator's router)."""
+            if kwargs.get("llm_router") is not None and builds and real_routers:
+                kwargs["llm_router"] = _BUILT_ROUTERS[builds[0]]
+            orig_designer_init(self, *args, **kwargs)
+
+        patches.append((EntityDesigner, "__init__", designer_on_language))
     patches += extra_patches
     saved = [(obj, name, getattr(obj, name)) for obj, name, _ in patches]
 
@@ -2137,6 +2196,9 @@ _PROVENANCE_MASKED = {
     "end_code_tree_sha256": "the checkout's src/ tree",
     "maxim_version": "moves with every release cut",
     "working_tree_dirty_src_scripts": "a slice's uncommitted work-in-progress tree is dirty, its commit is not",
+    # B0b AT4: drawn from ``secrets`` on every run by design (R3-N-g); the hashed agent ids it salts would move too,
+    # but the fake router books no call, so every serial's ``identities`` is empty here.
+    "identity_hash_nonce": "a per-record random salt (B0b AT4)",
 }
 _MASKED = "<MASKED>"
 

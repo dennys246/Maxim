@@ -406,6 +406,8 @@ class DMRuntime:
                 pass
 
             try:
+                # In-fiction player speech binds the bridge's own sim origin, never OPERATOR (#1944): an OPERATOR
+                # stamp would let role-play text satisfy the human-approver set.
                 self._bridge.send_and_wait(
                     f"[Player says: {value}]",
                     salience=0.8,

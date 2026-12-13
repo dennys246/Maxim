@@ -19,9 +19,15 @@ Per identity (#1227): each router also counts its dispatches per (role, agent_id
 from the caller's ``call_identity.role_scope`` and the boundary-bound ``agent_id`` (``identities``). This is the record B0b
 reads (docs/plans/request_identity_1227_approach.md §3.7); it does not itself decide a claim. Distinct
 ``agent_id``s per router are capped (``MAX_AGENT_IDS_PER_SERIAL``); later ones count as ``OTHER_AGENT_ID``,
-except the reserved ids (``reserve_agent_id``: the stamped AUT id, ``sim_orchestrator``, ``unattributed``), which
-always keep their own key. Calls that bypass the router (``simulation_generator.py``'s ``LLMAgent`` calls ``backend.complete`` directly) are
-not counted.
+except the reserved ids (``reserve_agent_id``: the stamped AUT id, ``sim_orchestrator``, ``unattributed``, and the
+sub-sim AUT's ``sim_sub_aut``, B0b), which always keep their own key. Calls that bypass the router (``agents/llm_agent.py``'s
+``backend.complete``) are not counted; no sim-path class reaches them (B0b G7, ``tests/unit/test_b0b_site_table.py``).
+
+Load digests (B0b, docs/plans/baseline_floors_b0b_approach.md §3 ``local_file`` (i)): in a process that runs sims
+(:func:`request_load_digests`) the in-process llama backend records its model file's stat and a background SHA-256
+at each LOAD (:func:`record_load_digest`), under the served-call endpoint it reports, so a report reads the file the
+backend loaded, never the bytes on disk at report time (:func:`load_digests`); a collected backend's digests are
+dropped at the next sim's start (:func:`prune_dead_load_digests`), never mid-window.
 """
 
 from __future__ import annotations
@@ -82,7 +88,68 @@ _ROUTERS: dict[int, dict[str, Any]] = {}
 # #1227: the per-identity counts' agent_id cap, above a campaign's NPC roster, and the bucket past it.
 MAX_AGENT_IDS_PER_SERIAL = 256
 OTHER_AGENT_ID = "<other>"  # not an identifier, so no real agent id can collide with it
-_RESERVED_AGENT_IDS: set[str] = {"sim_orchestrator", "unattributed"}
+# The code-constant reserved ids: the narrator's main-thread scope, an unbound call, and a spawned sub-sim's AUT
+# (``simulation/tools.py::SUB_SIM_AUT_AGENT_ID``, B0b): each keeps its own key and is persisted verbatim.
+CODE_RESERVED_AGENT_IDS = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut"})
+_RESERVED_AGENT_IDS: set[str] = set(CODE_RESERVED_AGENT_IDS)
+# endpoint (the llama backend's model path, as its ServedCall reports it) -> {(backend load serial, load n): digest}
+_LOAD_DIGESTS: dict[str, dict[tuple[int, int], Any]] = {}
+_LOAD_SERIALS = itertools.count(1)
+_LOAD_COUNTS = itertools.count(1)
+_DEAD_LOAD_SERIALS: set[int] = set()  # backends collected since the last prune (``mark_load_dead``)
+# Set once this process starts a sim (``runtime/llm_server.py::request_spawn_digests``): only then does a llama load
+# re-read its model file (B0's rule: a process that never runs a sim never hashes its GGUF). A load before it records
+# no digest, so its entries join as ``local_file_unhashed`` (fail-closed).
+_load_digests_requested = False
+
+
+def request_load_digests() -> None:
+    """Record llama load digests from now on (a process that runs sims)."""
+    global _load_digests_requested  # noqa: PLW0603
+    _load_digests_requested = True
+
+
+def load_digests_requested() -> bool:
+    return _load_digests_requested
+
+
+def new_load_serial() -> int:
+    """A process-unique key for one backend instance's load digests."""
+    return next(_LOAD_SERIALS)
+
+
+def record_load_digest(endpoint: str, load_serial: int, digest: Any) -> None:
+    """One load's digest, started at that load (it holds the file's stat from then). Every load is kept, so two loads
+    of one path that read different bytes disagree at report time (and refuse)."""
+    with _LOCK:
+        _LOAD_DIGESTS.setdefault(endpoint, {})[(load_serial, next(_LOAD_COUNTS))] = digest
+
+
+def mark_load_dead(load_serial: int) -> None:
+    """A backend instance is gone (its weakref finalizer). Its digests stay readable until the next sim starts
+    (:func:`prune_dead_load_digests`): a backend collected mid-window must not take a digest its report reads."""
+    with _LOCK:
+        _DEAD_LOAD_SERIALS.add(load_serial)
+
+
+def prune_dead_load_digests() -> None:
+    """Drop the digests of every backend collected since the last prune. Called only between sims
+    (``serving_provenance.capture_serving_start``), so the store does not grow for the process's life."""
+    with _LOCK:
+        dead = set(_DEAD_LOAD_SERIALS)
+        _DEAD_LOAD_SERIALS.clear()
+        for endpoint in list(_LOAD_DIGESTS):
+            loads = _LOAD_DIGESTS[endpoint]
+            for key in [k for k in loads if k[0] in dead]:
+                del loads[key]
+            if not loads:
+                del _LOAD_DIGESTS[endpoint]
+
+
+def load_digests(endpoint: str) -> list[Any]:
+    """Every live load's digest for ``endpoint`` in this process (empty: no load was recorded)."""
+    with _LOCK:
+        return list(_LOAD_DIGESTS.get(endpoint, {}).values())
 
 
 def reserve_agent_id(agent_id: str) -> None:
