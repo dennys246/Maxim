@@ -130,24 +130,26 @@ class TestAgentConfig:
 
 
 class TestAgentFactory:
-    def test_create_agent_returns_instance(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_create_agent_returns_instance(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         assert isinstance(instance, AgentInstance)
         assert instance.agent_id == "npc_guard"
         assert instance.role == "npc"
 
-    def test_creates_hippocampus_when_remembers(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_creates_hippocampus_when_remembers(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         assert instance.hippocampus is not None
 
-    def test_skips_hippocampus_when_not_remembers(self, factory):
+    def test_skips_hippocampus_when_not_remembers(self, owned, factory):
         cfg = AgentConfig(agent_id="forgetful", remembers=False, policy=None)
-        instance = factory.create_agent(cfg)
+        instance = owned(factory.create_agent(cfg))
         assert instance.hippocampus is None
 
     @pytest.mark.parametrize("on_corrupt", ["warn", "raise"])
     @pytest.mark.parametrize(("remembers", "learns"), [(False, True), (True, False)])
-    def test_a_deliberate_no_hub_agent_reports_no_corruption(self, factory, caplog, remembers, learns, on_corrupt):
+    def test_a_deliberate_no_hub_agent_reports_no_corruption(
+        self, owned, factory, caplog, remembers, learns, on_corrupt
+    ):
         """#1522: an agent without a Hippocampus or a NAc is a configuration, not a failure. The hub needs both, so
         none is built, and nothing is reported as corrupt (under "raise" that report refused to build the agent)."""
         import logging
@@ -160,7 +162,7 @@ class TestAgentFactory:
             policy=None,
         )
         with caplog.at_level(logging.WARNING, logger="maxim"):
-            instance = factory.create_agent(cfg)
+            instance = owned(factory.create_agent(cfg))
         assert instance.memory_hub is None
         assert (instance.hippocampus is not None) is remembers and (instance.nac is not None) is learns
         assert "memory_hub" not in caplog.text, caplog.text
@@ -240,29 +242,29 @@ class TestAgentFactory:
         finally:
             second.shutdown()
 
-    def test_creates_nac_when_learns(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_creates_nac_when_learns(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         assert instance.nac is not None
 
-    def test_skips_nac_when_not_learns(self, factory, merchant_config):
-        instance = factory.create_agent(merchant_config)
+    def test_skips_nac_when_not_learns(self, owned, factory, merchant_config):
+        instance = owned(factory.create_agent(merchant_config))
         assert instance.nac is None
 
-    def test_creates_memory_hub(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_creates_memory_hub(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         assert instance.memory_hub is not None
 
-    def test_creates_tool_registry(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_creates_tool_registry(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         assert instance.tool_registry is not None
 
-    def test_personality_preserved(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_personality_preserved(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         assert instance.personality == "A stern town guard."
 
-    def test_agents_have_separate_memory(self, factory, guard_config, merchant_config):
-        guard = factory.create_agent(guard_config)
-        merchant = factory.create_agent(merchant_config)
+    def test_agents_have_separate_memory(self, owned, factory, guard_config, merchant_config):
+        guard = owned(factory.create_agent(guard_config))
+        merchant = owned(factory.create_agent(merchant_config))
 
         # Separate hippocampus instances
         assert guard.hippocampus is not merchant.hippocampus
@@ -272,16 +274,18 @@ class TestAgentFactory:
         merchant_path = merchant.hippocampus.config.persistence_path
         assert guard_path != merchant_path
 
-    def test_per_agent_persistence_directory(self, factory, tmp_path):
+    def test_per_agent_persistence_directory(self, owned, factory, tmp_path):
         cfg = AgentConfig(agent_id="test_agent", policy=None)
-        factory.create_agent(cfg)
+        owned(factory.create_agent(cfg))
         agent_dir = tmp_path / "agents" / "test_agent"
         assert agent_dir.is_dir()
 
-    def test_create_npc_agent_convenience(self, factory):
-        instance = factory.create_npc_agent(
-            npc_name="aldric",
-            personality="A battle-hardened captain.",
+    def test_create_npc_agent_convenience(self, owned, factory):
+        instance = owned(
+            factory.create_npc_agent(
+                npc_name="aldric",
+                personality="A battle-hardened captain.",
+            )
         )
         assert instance.agent_id == "npc_aldric"
         assert instance.role == "npc"
@@ -362,24 +366,24 @@ class TestPermissionsArming:
 
 
 class TestAgentInstance:
-    def test_export_memories(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_export_memories(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         export = instance.export_memories()
         assert export["agent_id"] == "npc_guard"
         assert export["role"] == "npc"
         assert export["episodic_memories"] == 0  # the COUNT, not only the key
 
-    def test_export_memories_counts_what_the_hippocampus_holds(self, factory, guard_config):
+    def test_export_memories_counts_what_the_hippocampus_holds(self, owned, factory, guard_config):
         """It read a `.memories` attribute that does not exist and reported 0 behind an except."""
-        instance = factory.create_agent(guard_config)
+        instance = owned(factory.create_agent(guard_config))
         instance.hippocampus.store_observation("a stranger entered the market")
         instance.hippocampus.store_observation("the gate was left open")
         export = instance.export_memories()
         assert export["episodic_memories"] == len(instance.hippocampus) == 2
         assert len(export["memory_summaries"]) == 2
 
-    def test_export_summaries_are_the_newest_twenty(self, factory, guard_config):
-        instance = factory.create_agent(guard_config)
+    def test_export_summaries_are_the_newest_twenty(self, owned, factory, guard_config):
+        instance = owned(factory.create_agent(guard_config))
         ids = [instance.hippocampus.store_observation(f"event {n}") for n in range(25)]
         export = instance.export_memories()
         assert export["episodic_memories"] == 25
@@ -399,14 +403,14 @@ class TestAgentInstance:
 class TestCreateFullAgent:
     """Tests for create_full_agent — the F2 canonical agent construction."""
 
-    def test_full_agent_with_bio_stack(self, factory):
+    def test_full_agent_with_bio_stack(self, owned, factory):
         """Bio-stack is constructed when with_bio_stack=True."""
         cfg = AgentConfig(
             agent_id="full_bio",
             with_bio_stack=True,
             policy=None,
         )
-        instance = factory.create_full_agent(cfg)
+        instance = owned(factory.create_full_agent(cfg))
         assert instance.bio_stack is not None
         assert instance.pain_bus is not None
         assert instance.hippocampus is not None
@@ -440,14 +444,14 @@ class TestCreateFullAgent:
             factory.create_full_agent(cfg)
         assert exc.value.fields == ("learns",)
 
-    def test_full_agent_without_bio_stack(self, factory):
+    def test_full_agent_without_bio_stack(self, owned, factory):
         """Bio-stack is NOT constructed when with_bio_stack=False."""
         cfg = AgentConfig(agent_id="no_bio", policy=None)
-        instance = factory.create_full_agent(cfg)
+        instance = owned(factory.create_full_agent(cfg))
         assert instance.bio_stack is None
         assert instance.pain_bus is None
 
-    def test_full_agent_with_executor(self, factory):
+    def test_full_agent_with_executor(self, owned, factory):
         """Executor is constructed when with_executor=True + tool_registry provided."""
         from maxim.tools.registry import ToolRegistry
 
@@ -458,7 +462,7 @@ class TestCreateFullAgent:
             policy=TEST_POLICY,
         )
         registry = ToolRegistry()
-        instance = factory.create_full_agent(cfg, tool_registry=registry)
+        instance = owned(factory.create_full_agent(cfg, tool_registry=registry))
         assert instance.executor is not None
         assert instance.tool_registry is registry
 
@@ -472,7 +476,7 @@ class TestCreateFullAgent:
         with pytest.raises(ValueError, match="tool_registry"):
             factory.create_full_agent(cfg)
 
-    def test_full_agent_shutdowns_partial_bio_stack_on_executor_failure(self, factory, monkeypatch):
+    def test_full_agent_shutdowns_partial_bio_stack_on_executor_failure(self, owned, factory, monkeypatch):
         """A late factory failure cannot orphan an unreturned bio stack."""
         from maxim.tools.registry import ToolRegistry
 
@@ -501,7 +505,7 @@ class TestCreateFullAgent:
         assert len(shutdown_instances) == 1
         assert shutdown_instances[0].bio_stack is not None
 
-    def test_full_agent_with_fear_gate(self, factory):
+    def test_full_agent_with_fear_gate(self, owned, factory):
         """FearGatedExecutor wraps the executor when with_fear_gate=True."""
         from maxim.tools.registry import ToolRegistry
 
@@ -513,21 +517,21 @@ class TestCreateFullAgent:
             policy=TEST_POLICY,
         )
         registry = ToolRegistry()
-        instance = factory.create_full_agent(cfg, tool_registry=registry)
+        instance = owned(factory.create_full_agent(cfg, tool_registry=registry))
         assert instance.executor is not None
         # FearGatedExecutor wraps the inner executor
         from maxim.runtime.fear_gate import FearGatedExecutor
 
         assert isinstance(instance.executor, FearGatedExecutor)
 
-    def test_full_agent_memory_upgraded_from_bio_stack(self, factory):
+    def test_full_agent_memory_upgraded_from_bio_stack(self, owned, factory):
         """Memory subsystems are upgraded to bio-stack versions."""
         cfg = AgentConfig(
             agent_id="upgraded",
             with_bio_stack=True,
             policy=None,
         )
-        instance = factory.create_full_agent(cfg)
+        instance = owned(factory.create_full_agent(cfg))
         # hippocampus/nac/memory_hub should come from bio-stack
         assert instance.hippocampus is instance.bio_stack.hippocampus
         assert instance.nac is instance.bio_stack.nac
@@ -555,7 +559,7 @@ class TestCreateFullAgent:
         instance.shutdown()
         assert instance.memory_hub._concept_extractor._worker.is_alive() is False
 
-    def test_full_agent_interrupt_during_skeleton_cleanup_unwinds_both_hubs(self, factory, monkeypatch):
+    def test_full_agent_interrupt_during_skeleton_cleanup_unwinds_both_hubs(self, owned, factory, monkeypatch):
         """Ownership transfers before superseded-hub cleanup can be interrupted."""
         import maxim.runtime.bio_stack as bio_stack_module
 
@@ -596,7 +600,7 @@ class TestCreateFullAgent:
         assert skeleton_hubs[0]._concept_extractor._worker.is_alive() is False
         assert returned_bio[0].memory_hub._concept_extractor._worker.is_alive() is False
 
-    def test_full_agent_bio_failure_does_not_persist_empty_skeleton(self, factory, monkeypatch):
+    def test_full_agent_bio_failure_does_not_persist_empty_skeleton(self, owned, factory, monkeypatch):
         """Resource rollback cannot overwrite restored agent memory."""
         from unittest.mock import MagicMock
 
@@ -624,7 +628,7 @@ class TestCreateFullAgent:
         skeleton.nac.save.assert_not_called()
         assert skeleton.memory_hub._concept_extractor._worker.is_alive() is False
 
-    def test_full_agent_pre_built_pain_bus(self, factory):
+    def test_full_agent_pre_built_pain_bus(self, owned, factory):
         """Pre-built PainBus is passed through to build_bio_stack."""
         from maxim.proprioception.pain_bus import PainBus
 
@@ -634,23 +638,23 @@ class TestCreateFullAgent:
             with_bio_stack=True,
             policy=None,
         )
-        instance = factory.create_full_agent(cfg, pain_bus=pre_bus)
+        instance = owned(factory.create_full_agent(cfg, pain_bus=pre_bus))
         assert instance.pain_bus is pre_bus
 
-    def test_full_agent_separate_persistence(self, factory, tmp_path):
+    def test_full_agent_separate_persistence(self, owned, factory, tmp_path):
         """Two full agents get separate persistence directories."""
         cfg_a = AgentConfig(agent_id="agent_a", with_bio_stack=True, policy=None)
         cfg_b = AgentConfig(agent_id="agent_b", with_bio_stack=True, policy=None)
-        a = factory.create_full_agent(cfg_a)
-        b = factory.create_full_agent(cfg_b)
+        a = owned(factory.create_full_agent(cfg_a))
+        b = owned(factory.create_full_agent(cfg_b))
         # Separate hippocampus instances
         assert a.hippocampus is not b.hippocampus
         assert a.nac is not b.nac
 
-    def test_full_agent_backward_compat(self, factory):
+    def test_full_agent_backward_compat(self, owned, factory):
         """create_full_agent with no F2 flags behaves like create_agent."""
         cfg = AgentConfig(agent_id="compat", policy=None)
-        instance = factory.create_full_agent(cfg)
+        instance = owned(factory.create_full_agent(cfg))
         assert instance.bio_stack is None
         assert instance.executor is None
         assert instance.hippocampus is not None  # from create_agent
@@ -662,18 +666,18 @@ class TestCreateFullAgent:
 
 
 class TestAgentPool:
-    def test_add_and_get(self, factory, guard_config):
+    def test_add_and_get(self, owned, factory, guard_config):
         pool = AgentPool()
-        guard = factory.create_agent(guard_config)
+        guard = owned(factory.create_agent(guard_config))
         pool.add(guard)
 
         assert pool.size == 1
         assert "npc_guard" in pool.agent_ids
         assert pool.get_agent("npc_guard") is guard
 
-    def test_remove(self, factory, guard_config):
+    def test_remove(self, owned, factory, guard_config):
         pool = AgentPool()
-        guard = factory.create_agent(guard_config)
+        guard = owned(factory.create_agent(guard_config))
         pool.add(guard)
         pool.remove("npc_guard")
 
@@ -681,14 +685,14 @@ class TestAgentPool:
         with pytest.raises(KeyError):
             pool.get_agent("npc_guard")
 
-    def test_remove_clears_per_agent_stash(self, factory, guard_config):
+    def test_remove_clears_per_agent_stash(self, owned, factory, guard_config):
         """remove() must drop module-level bio_integration stash entries
         so a future agent that reuses the id doesn't inherit stale state.
         """
         from maxim.runtime import bio_integration
 
         pool = AgentPool()
-        guard = factory.create_agent(guard_config)
+        guard = owned(factory.create_agent(guard_config))
         pool.add(guard)
 
         # Seed all three stash dicts for this agent.
@@ -702,9 +706,9 @@ class TestAgentPool:
         assert "npc_guard" not in bio_integration._latest_pain_intensity
         assert "npc_guard" not in bio_integration._latest_substrate_nodes
 
-    def test_run_turn(self, factory, guard_config):
+    def test_run_turn(self, owned, factory, guard_config):
         pool = AgentPool()
-        guard = factory.create_agent(guard_config)
+        guard = owned(factory.create_agent(guard_config))
         pool.add(guard)
 
         result = pool.run_turn("npc_guard", "A stranger approaches the gate.")
@@ -713,10 +717,10 @@ class TestAgentPool:
         assert result.error is None
         assert result.duration_ms > 0
 
-    def test_run_round_sequential(self, factory, guard_config, merchant_config):
+    def test_run_round_sequential(self, owned, factory, guard_config, merchant_config):
         pool = AgentPool()
-        pool.add(factory.create_agent(guard_config))
-        pool.add(factory.create_agent(merchant_config))
+        pool.add(owned(factory.create_agent(guard_config)))
+        pool.add(owned(factory.create_agent(merchant_config)))
 
         results = pool.run_round(
             {
@@ -731,10 +735,10 @@ class TestAgentPool:
         assert results["npc_guard"].error is None
         assert results["npc_merchant"].error is None
 
-    def test_run_round_concurrent(self, factory, guard_config, merchant_config):
+    def test_run_round_concurrent(self, owned, factory, guard_config, merchant_config):
         pool = AgentPool()
-        pool.add(factory.create_agent(guard_config))
-        pool.add(factory.create_agent(merchant_config))
+        pool.add(owned(factory.create_agent(guard_config)))
+        pool.add(owned(factory.create_agent(merchant_config)))
 
         results = pool.run_round(
             {
@@ -748,18 +752,18 @@ class TestAgentPool:
         for result in results.values():
             assert result.error is None
 
-    def test_broadcast_percept(self, factory, guard_config, merchant_config):
+    def test_broadcast_percept(self, owned, factory, guard_config, merchant_config):
         pool = AgentPool()
-        pool.add(factory.create_agent(guard_config))
-        pool.add(factory.create_agent(merchant_config))
+        pool.add(owned(factory.create_agent(guard_config)))
+        pool.add(owned(factory.create_agent(merchant_config)))
 
         results = pool.broadcast_percept("The town bell rings loudly.")
         assert len(results) == 2
 
-    def test_export_all_memories(self, factory, guard_config, merchant_config):
+    def test_export_all_memories(self, owned, factory, guard_config, merchant_config):
         pool = AgentPool()
-        pool.add(factory.create_agent(guard_config))
-        pool.add(factory.create_agent(merchant_config))
+        pool.add(owned(factory.create_agent(guard_config)))
+        pool.add(owned(factory.create_agent(merchant_config)))
 
         pool.get_agent("npc_guard").hippocampus.store_observation("a stranger entered the market")
         exports = pool.export_all_memories()

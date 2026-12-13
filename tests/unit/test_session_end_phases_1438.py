@@ -398,7 +398,7 @@ def test_the_session_start_prune_runs_once_per_hub(tmp_path: Path) -> None:
     hub.on_session_end_lightweight(ticket)
 
 
-def test_a_restored_concept_ref_is_cleaned_when_its_memory_is_deleted_next_session(tmp_path: Path) -> None:
+def test_a_restored_concept_ref_is_cleaned_when_its_memory_is_deleted_next_session(owned: Any, tmp_path: Path) -> None:
     """The reverse index is first built at hub construction, before ATL loads: rebuilt after the load, or a restored
     concept keeps pointing at a memory deleted in the next session."""
     first = _agent(tmp_path)
@@ -407,7 +407,7 @@ def test_a_restored_concept_ref_is_cleaned_when_its_memory_is_deleted_next_sessi
     first.memory_hub.atl.get(concept_id).add_ref("hippocampus", victim)  # by hand: the extractor's index never saw it
     first.shutdown()
 
-    second = _agent(tmp_path)
+    second = owned(_agent(tmp_path))
     atl = second.memory_hub.atl
     assert victim in atl.get(concept_id).memory_refs.get("hippocampus", {})  # precondition: restored, not pruned
 
