@@ -587,13 +587,14 @@ def test_the_preflight_sequence_is_exp60s_in_its_order():
 
 
 @pytest.mark.timeout(120)
-def test_affordances_with_required_params_refuse_empty_params_before_execute(tmp_path):
+def test_affordances_with_required_params_refuse_empty_params_before_execute(tmp_path, owned):
     from maxim.simulation.minecraft_harness import FakeBridgeServer, build_minecraft_aut
 
     srv = FakeBridgeServer(state_interval_s=0.1)
     aut = build_minecraft_aut(
         agent_id="b1_params", bridge_port=srv.port, persistence_dir=str(tmp_path), entity_ref="bodies/minecraft_player"
     )
+    owned(aut.bio)  # #1263: the test stops the hub's extractor worker at its teardown
     try:
         needs = []
         for name in aut.executor.registry.list():
@@ -665,7 +666,7 @@ FAST = {
 }
 
 
-def _trial(tmp_path, arm, seed=99, drain=3.0):
+def _trial(tmp_path, arm, seed=99, drain=3.0, *, owned):
     from maxim.simulation.minecraft_harness import MinecraftSyncPump, build_minecraft_aut
     from survival_world.common import make_fresh_encoder
     from survival_world.scripted_water import ScriptedWaterBridge, ScriptedWaterControl
@@ -677,6 +678,7 @@ def _trial(tmp_path, arm, seed=99, drain=3.0):
     aut = build_minecraft_aut(
         agent_id=agent_id, bridge_port=srv.port, persistence_dir=str(home), entity_ref="bodies/minecraft_player"
     )
+    owned(aut.bio)  # #1263: the test stops the hub's extractor worker at its teardown
     aut.bio.memory_hub.on_session_start(owner=aut)  # the harness owns it, as the scripts do (#1438 PR 0)
     pump = MinecraftSyncPump(aut, interval_s=0.25)
     pump.start()
@@ -708,8 +710,8 @@ def _trial(tmp_path, arm, seed=99, drain=3.0):
 
 
 @pytest.mark.timeout(300)
-def test_the_prior_learner_learns_to_escape_through_the_real_loop(tmp_path):
-    trial, rcon, close = _trial(tmp_path, "q_explore_prior")
+def test_the_prior_learner_learns_to_escape_through_the_real_loop(tmp_path, owned):
+    trial, rcon, close = _trial(tmp_path, "q_explore_prior", owned=owned)
     events: list[tuple[str, float]] = []
     orig_tp, inner = rcon.teleport, trial.armed.inner
     orig_end = inner.end_episode
@@ -753,8 +755,8 @@ def test_the_prior_learner_learns_to_escape_through_the_real_loop(tmp_path):
 
 
 @pytest.mark.timeout(180)
-def test_random_acts_across_the_repertoire_and_fear_runs_without_a_policy(tmp_path):
-    trial, _rcon, close = _trial(tmp_path, "random")
+def test_random_acts_across_the_repertoire_and_fear_runs_without_a_policy(tmp_path, owned):
+    trial, _rcon, close = _trial(tmp_path, "random", owned=owned)
     try:
         trial.resolve_tools()
         trial.deaths0 = trial.deaths()
@@ -766,7 +768,7 @@ def test_random_acts_across_the_repertoire_and_fear_runs_without_a_policy(tmp_pa
     assert out["placements"][0]["end_reason"] in FP.TERMINAL_REASONS
     assert out["shore_roam"]["calls"] is not None
 
-    trial, _rcon, close = _trial(tmp_path, "fear")
+    trial, _rcon, close = _trial(tmp_path, "fear", owned=owned)
     try:
         assert trial.armed is None and trial.substrate_policy is None
         trial.resolve_tools()
@@ -816,10 +818,10 @@ def test_run_arm_seed_end_to_end_writes_a_serialisable_row_and_tears_down(tmp_pa
 
 
 @pytest.mark.timeout(120)
-def test_a_raising_before_rescue_never_skips_the_rescue(tmp_path):
+def test_a_raising_before_rescue_never_skips_the_rescue(tmp_path, owned):
     """The shared WaterTrial.loop_window: a callback that raises still lets the rescue teleport and the loop stop run
     (the bot is never left submerged with its loop alive)."""
-    trial, rcon, close = _trial(tmp_path, "random")
+    trial, rcon, close = _trial(tmp_path, "random", owned=owned)
 
     def boom(samples, t0):
         raise RuntimeError("callback failed")
@@ -852,8 +854,8 @@ def test_a_missing_observation_key_is_a_recorded_violation():
 
 
 @pytest.mark.timeout(120)
-def test_liveness_runs_the_policy_disarmed(tmp_path):
-    trial, _rcon, close = _trial(tmp_path, "random")
+def test_liveness_runs_the_policy_disarmed(tmp_path, owned):
+    trial, _rcon, close = _trial(tmp_path, "random", owned=owned)
     try:
         assert trial.check_liveness() >= 1
     finally:
@@ -863,8 +865,8 @@ def test_liveness_runs_the_policy_disarmed(tmp_path):
 
 
 @pytest.mark.timeout(120)
-def test_a_policy_that_kills_the_loop_refuses_the_window(tmp_path):
-    trial, _rcon, close = _trial(tmp_path, "fear")
+def test_a_policy_that_kills_the_loop_refuses_the_window(tmp_path, owned):
+    trial, _rcon, close = _trial(tmp_path, "fear", owned=owned)
 
     class Bad:  # unwrapped: the hook's validation raises SubstratePolicyError and the loop thread dies
         def select(self, **kw):

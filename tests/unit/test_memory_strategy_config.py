@@ -157,7 +157,7 @@ def test_a_missing_value_still_falls_back_to_the_default():
     assert isinstance(Hippocampus(HippocampusConfig(persistence_path=None))._get_memory_strategy(), AccessBasedStrategy)
 
 
-def test_every_builder_threads_the_one_resolver(monkeypatch, tmp_path):
+def test_every_builder_threads_the_one_resolver(monkeypatch, tmp_path, owned):
     """A builder that forgot the resolver would leave that store on the old model (the
     shared-builder silent no-op): each one is checked on the BUILT object.
 
@@ -183,7 +183,7 @@ def test_every_builder_threads_the_one_resolver(monkeypatch, tmp_path):
     check(create_api.hippocampus())
     assert create_api.atl().config.memory_strategy == "composite"  # ATL takes only the strategy
 
-    bio = build_bio_stack(agent_id="test-agent", persistence_dir=str(tmp_path / "bio"))
+    bio = owned(build_bio_stack(agent_id="test-agent", persistence_dir=str(tmp_path / "bio")))
     check(bio.hippocampus)
     # NOT `or bio.atl is None`: build_bio_stack swallows ATL construction failures, so a dropped
     # kwarg would make that arm pass vacuously.

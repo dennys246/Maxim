@@ -360,10 +360,10 @@ class TestDistributorOscillatorFeedback:
 
 
 class TestBioStackOscillatorEnabled:
-    def test_oscillator_enabled_in_bio_stack(self):
+    def test_oscillator_enabled_in_bio_stack(self, owned):
         """build_bio_stack should enable the SCN oscillator."""
         from maxim.runtime.bio_stack import build_bio_stack
 
-        bio = build_bio_stack(agent_id="default_agent", persistence_dir=None)
+        bio = owned(build_bio_stack(agent_id="default_agent", persistence_dir=None))
         assert bio.scn.oscillator is not None
         assert bio.scn.oscillator._observation_count == 0
