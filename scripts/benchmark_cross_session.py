@@ -582,7 +582,10 @@ def _halt_if_server(interpreter: str, kwargs: Any, port: int, *, pids: list[Any]
     state = _b4_launch.server_state(interpreter, kwargs, port=port, pids=pids)
     reasons = _b4_launch.server_halt_reasons(state, expect_pids=expect_pids)
     if reasons:
-        raise _b4_launch.BlockHalt(f"server check {when} failed: {'; '.join(reasons)}")
+        raise _b4_launch.BlockHalt(
+            f"server check {when} failed: {'; '.join(reasons)}. The operator decides on a reap (`maxim llm reap`); "
+            "until #1944 PR B stamps llm_endpoints pids, every B4 row halts here."
+        )
 
 
 def b4_block_preflight(b4: B4Launch) -> None:
@@ -1521,7 +1524,7 @@ def _launch_dir(data_home: Path) -> Path:
     return launch
 
 
-def copy_home_for_resume(src: Path, dst: Path) -> str | None:
+def copy_home_for_resume(src: Path, dst: Path, *, digest: bool) -> str | None:
     """Copy a prior arm's home for a resumed arm: a FULL copy, links kept as links, nothing skipped.
 
     Both resume sites use this one function, so the B and C copies cannot drift. Lock files are copied too: every
@@ -1533,11 +1536,28 @@ def copy_home_for_resume(src: Path, dst: Path) -> str | None:
     Returns ``stores_digest(dst)`` from #1944's ``store_digest`` module, loaded by path. That module must stay
     stdlib-only, like ``child_env.py``, or loading it here becomes an in-harness import of ``maxim``. Returns None while that
     module is not on this tree; the B4 fence refuses a None digest, so a missing digest is never read as a match.
+
+    ``digest`` is required: only a B4 row reads the copy digest, so a plain Exp 37 run (``digest=False``) never walks
+    the copy. When B4 asks and the walk raises ``OSError`` (a link resolving outside the copied home, which the digest
+    refuses because neither digest would bind the bytes it reads; an unreadable entry), the block halts with the
+    reason: running the row only for the fence to refuse it would waste a sim. A failed copy (``shutil.Error`` is an
+    ``OSError``) halts the same way; a plain run raises it as before.
     """
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst, symlinks=True)
-    return _stores_digest(dst)
+    try:
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst, symlinks=True)
+        if not digest:
+            return None
+        return _stores_digest(dst)
+    except OSError as exc:
+        if not digest:
+            raise
+        raise _b4_launch.BlockHalt(
+            f"copying or digesting the resumed home {dst} failed: {exc}. If it names a link that resolves outside "
+            f"the copy ({dst}), the digest refused it; an absolute link into the prior's home ({src}) counts, because "
+            "the copy keeps link text. Fix or remove it in the prior's home, then restart the block (B4 refuses --resume)."
+        ) from exc
 
 
 def _stores_digest(root: Path) -> str | None:
@@ -1787,7 +1807,7 @@ def run_benchmark(
                     if arm_a_result is None:  # pragma: no cover — guarded above
                         raise RuntimeError(f"{arm} requires Arm A as prior")
                     resume_home = workdir / f"trial{trial_id:03d}_{scenario}_{arm}"
-                    copy_digest = copy_home_for_resume(arm_a_result.data_home, resume_home)
+                    copy_digest = copy_home_for_resume(arm_a_result.data_home, resume_home, digest=b4 is not None)
                     sim = _run_or_record(
                         arm,
                         scenario,
@@ -1851,7 +1871,7 @@ def run_benchmark(
                         observed_max_record_cost = max(observed_max_record_cost, prior_cost)
                         _check_cost(cumulative_cost, cost_cap)
                     c_home = workdir / f"trial{trial_id:03d}_{scenario}_C"
-                    copy_digest = copy_home_for_resume(arm_c_prior.data_home, c_home)
+                    copy_digest = copy_home_for_resume(arm_c_prior.data_home, c_home, digest=b4 is not None)
                     sim = _run_or_record(
                         "C",
                         scenario,
@@ -2056,8 +2076,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     except _b4_launch.BlockHalt as exc:
         print(
-            f"BLOCK HALT: {exc}\nNothing was reaped; the operator decides (e.g. `maxim llm reap`). A row that names "
-            "no server pid also halts: until #1944 PR B stamps llm_endpoints pids, every B4 row does.",
+            f"BLOCK HALT: {exc}\nThe harness reaped nothing; the operator decides the next step.",
             file=sys.stderr,
         )
         return 6
