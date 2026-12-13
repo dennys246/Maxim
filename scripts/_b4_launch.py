@@ -279,7 +279,11 @@ def run_child(cmd: Sequence[str], kwargs: Mapping[str, Any], *, timeout_s: float
         out, err = proc.communicate(timeout=KILL_DRAIN_S)
     except subprocess.TimeoutExpired as exc:
         # A grandchild still holds the pipes: halting beats hanging the harness.
-        raise BlockHalt(f"child killed but its output pipes stayed open {KILL_DRAIN_S}s") from exc
+        raise BlockHalt(
+            f"the row's child (pid {proc.pid}) was killed after its grace, but its output pipes stayed open "
+            f"{KILL_DRAIN_S}s: a grandchild (a sim or a server it spawned) still holds them. It was reparented "
+            "away from the child, so find it by `lsof` on the pipes, and decide whether to stop it (a server: `maxim llm reap`)."
+        ) from exc
     return ChildOutcome(proc.returncode, out, err, timed_out=True, escalated_to_kill=True)
 
 

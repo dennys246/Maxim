@@ -150,8 +150,13 @@ never reap. A missed orphan cannot pass a row anyway: the next row would attach 
      their hashes (round 2, item 7);
    - every path, recorded relative to `$WORKDIR` (round 1, item 10). The absolute `$WORKDIR` is written only to an
      uncommitted `local_root.txt`.
-2. **`copy_home_for_resume(src, dst) -> str`.** It replaces both `copytree` sites with a FULL copy: `symlinks=True`
-   and no ignore list (revision 3, after bc's reply on #1944 PR B).
+2. **`copy_home_for_resume(src, dst, *, digest: bool) -> str | None`.** It replaces both `copytree` sites with a FULL
+   copy: `symlinks=True` and no ignore list (revision 3, after bc's reply on #1944 PR B).
+   - `digest` is required, and both sites pass `b4 is not None`: a plain Exp 37 run never walks the copy and gets None.
+   - #1944 PR B's digest raises `OSError` for a link that resolves outside the home (the excluded `models` link is
+     never examined), because neither digest would bind the bytes it reads. In a B4 run that, or a failed copy, HALTS
+     the block (exit 6) with the reason, before the row spends a sim; a plain run raises as before. The exit-6
+     message names a reap only when the halt was a server check.
    - The June copy ignored `*.lock`/`*.lock.tmp`. Every Maxim lock is a `filelock.FileLock` that leaves an empty
      file behind, and the prior has exited before the copy, so copying them byte-identical is what makes the
      digests agree.

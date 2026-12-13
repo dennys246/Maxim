@@ -306,7 +306,7 @@ def test_copy_home_for_resume_is_a_full_copy(tmp_path: Path, harness: Any) -> No
     dst = tmp_path / "B"
     (dst).mkdir()
     (dst / "stale").write_text("from an earlier attempt")
-    digest = harness.copy_home_for_resume(src, dst)
+    digest = harness.copy_home_for_resume(src, dst, digest=True)
     assert digest is None or isinstance(digest, str)
     assert (dst / "util" / "download.lock").exists() and (dst / "config.json.lock").exists()
     assert (dst / "sim_reports" / "s1" / "report.json").exists()
@@ -323,13 +323,79 @@ def test_the_copy_digest_equals_the_source_digest_across_a_released_lock(tmp_pat
     (src / "util").mkdir(parents=True)
     (src / "util" / "download.lock").write_text("")
     (src / "memory.json").write_text('{"m": 1}')
-    digest = harness.copy_home_for_resume(src, tmp_path / "B")
+    digest = harness.copy_home_for_resume(src, tmp_path / "B", digest=True)
     assert digest is not None and digest == harness._stores_digest(src)
+
+
+def test_a_plain_run_never_walks_the_copy(tmp_path: Path, harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "A"
+    src.mkdir()
+    (src / "memory.json").write_text("{}")
+
+    def _boom(root: Path) -> str:
+        raise AssertionError("a non-B4 copy must not take the stores digest")
+
+    monkeypatch.setattr(harness, "_stores_digest", _boom)
+    assert harness.copy_home_for_resume(src, tmp_path / "B", digest=False) is None
+    assert (tmp_path / "B" / "memory.json").exists()
+
+
+def test_a_digest_oserror_halts_the_block(tmp_path: Path, harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1944's digest raises OSError for a link resolving outside the home; a B4 row halts, it never runs unbound."""
+    src = tmp_path / "A"
+    src.mkdir()
+
+    def _refuse(root: Path) -> str:
+        raise OSError(f"{root}/outbound_link resolves outside the root")
+
+    monkeypatch.setattr(harness, "_stores_digest", _refuse)
+    with pytest.raises(harness._b4_launch.BlockHalt, match="digesting the resumed home"):
+        harness.copy_home_for_resume(src, tmp_path / "B", digest=True)
+
+
+def test_a_failed_b4_copy_halts_and_a_plain_one_raises(tmp_path: Path, harness: Any) -> None:
+    missing = tmp_path / "no_such_prior"
+    with pytest.raises(harness._b4_launch.BlockHalt):
+        harness.copy_home_for_resume(missing, tmp_path / "B", digest=True)
+    with pytest.raises(OSError):
+        harness.copy_home_for_resume(missing, tmp_path / "C", digest=False)
+
+
+def test_no_try_stands_between_a_resume_copy_and_main(harness: Any) -> None:
+    """A copy halt must reach main()'s BlockHalt handler (exit 6): no try in run_benchmark may wrap a copy site,
+    or the halt would become a failed row or a traceback."""
+    import ast
+
+    tree = ast.parse((_SCRIPTS / "benchmark_cross_session.py").read_text())
+    run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_benchmark")
+    wrapped = [
+        call
+        for node in ast.walk(run)
+        if isinstance(node, ast.Try)
+        for stmt in node.body
+        for call in ast.walk(stmt)
+        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "copy_home_for_resume"
+    ]
+    sites = [
+        n for n in ast.walk(run) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "copy_home_for_resume"
+    ]
+    assert len(sites) == 2 and not wrapped
+
+
+def test_the_halt_message_names_no_reap_unless_a_server_halted() -> None:
+    source = (_SCRIPTS / "benchmark_cross_session.py").read_text()
+    handler = source.split("except _b4_launch.BlockHalt as exc:")[1].split("return 6")[0]
+    assert "reap`" not in handler and "killed nothing" not in handler  # the pipe-drain halt fires after a kill
+    drain = (_SCRIPTS / "_b4_launch.py").read_text().split("def run_child")[1].split("\ndef ")[0]
+    assert "maxim llm reap" in drain, "the pipe-drain halt names what to look for"
+    server = source.split("def _halt_if_server")[1].split("def ")[0]
+    assert "maxim llm reap" in server
 
 
 def test_both_resume_sites_use_the_one_copy_function(harness: Any) -> None:
     source = (_SCRIPTS / "benchmark_cross_session.py").read_text()
     assert source.count("copy_home_for_resume(") == 3  # the definition and the B and C sites
+    assert source.count("digest=b4 is not None)") == 2  # both sites digest exactly when the run is B4
     assert "shutil.copytree(" in source.split("def copy_home_for_resume")[1].split("def ")[0]
     assert source.count("shutil.copytree(") == 1
     assert "ignore_patterns" not in source
