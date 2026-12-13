@@ -448,7 +448,7 @@ def b4_row_fence(
 ) -> list[str]:
     """Every reason ``row`` cannot count toward B4. Empty means it passes.
 
-    ``ancestors`` maps executed commit -> descends from :data:`VERSION_BOUNDARY`. The caller computes it with git,
+    ``ancestors`` maps executed commit -> descends from :data:`VERSION_BOUNDARY` AND is on origin/main. The caller computes it with git,
     so this function stays pure. ``rows`` is the whole record file the row came from, which the resume binding
     searches. The prior is checked one hop only.
     """

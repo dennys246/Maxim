@@ -1562,7 +1562,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 6
 
-    if _has_b4_rows(args.in_path):
+    if args.in_path.is_file() and _has_b4_rows(args.in_path):  # a missing file falls through to AnalyzerError
         # B4 rows are not Exp 37 rows: the June verdict must not grade them (prereq 7 owns their verdict).
         if args.b4_fence_pins is None:
             print("ERROR: the input holds B4 rows; the Exp 37 verdict does not grade them.", file=sys.stderr)

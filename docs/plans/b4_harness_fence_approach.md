@@ -172,16 +172,35 @@ never reap. A missed orphan cannot pass a row anyway: the next row would attach 
 
 ## Pins (round 1, items 7 and 8)
 
-`docs/experiments/b4_pins.json` is committed with the prereg. The prereg text states its sha256, and the fence
-refuses a pins file with any other hash. The pins hold:
-- the argv template;
-- `PASSTHROUGH` pairs as `(name, sha256)`;
-- the config files' sha256;
-- the `llm_config` `{path, sha256}`, with the path relative to the repo root: the winning file is the tracked
-  `data/util/llm.json` (round 1, item 2; round 2, item 7);
-- the components set;
-- the tool class allowlist;
-- the endpoint identity as the served-file identity (file sha256, quant, n_ctx), never a path or URL.
+`docs/experiments/b4_pins.json` is committed with the prereg, next to a `config/` dir holding the pinned
+`config.json` and `profiles.yml`. The prereg text states the JSON's sha256, and both the harness
+(`--b4-pins-sha256`) and the fence refuse any other hash. Every key below is required; a missing one fails every
+row (as built; code review delta round):
+
+| Key | Read by | Holds |
+|---|---|---|
+| `language_model` | harness | the profile passed as `--language-model`; `--model` must equal it |
+| `server_port` | harness, fence | the port the run's server listens on; every endpoint must be on it |
+| `supervisor_kill_s` | harness | `MAXIM_SUPERVISOR_KILL_S` (> 3); must equal `--supervisor-kill-s` |
+| `argv_template_by_arm` | fence | `{arm: argv with "{goal}" / "{resume_session}" slots}` |
+| `goal_sha256_by_scenario` | fence | `{scenario: sha256(goal)}` |
+| `passthrough_env` | fence | `{name: sha256(value)}` for the PASSTHROUGH names |
+| `fixed_env_sha256` | fence | `{name: sha256(value)}` for the fixed overrides and `MAXIM_SUPERVISOR_KILL_S` |
+| `arm_env_sha256` | fence | `{arm: {name: sha256(value)}}` |
+| `per_row_vars` | fence | `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID` |
+| `config_files` | fence | `{"config.json": sha256, "profiles.yml": sha256}` |
+| `config_env_files` | fence | the `channels.config.files` map expected (normally `{}`) |
+| `llm_config` | fence | `{path, sha256}`, path repo-relative (the tracked `data/util/llm.json`) |
+| `components` | fence | the `[{path, root, sha256}]` set |
+| `tools_by_arm` | fence | `{arm: [qualified class]}` |
+| `tools_without_backend` | fence | the classes allowed a `None` backend_kind |
+| `semantic_models` | harness, fence | `{"encoder": name, "similarity": name}` (EC's `config.semantic_model`) |
+| `served_identity` | fence | the served-file identity (file sha256, quant, n_ctx); never a path or URL |
+| `binary_sha256` | fence | the `maxim` console script's sha256 |
+| `interpreter_sha256` | fence | its shebang interpreter's sha256 |
+
+`binary_sha256` hashes the console script, whose shebang holds the absolute venv path, so that pin binds ONE venv
+on ONE box (the Linux leader, per D6). A venv rebuild means new pins and a new prereg hash.
 
 ## The fence (a missing value or `None` fails every check)
 
