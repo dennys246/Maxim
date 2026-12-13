@@ -210,14 +210,18 @@ def test_a_spec_cannot_claim_devnull_for_a_stdin_it_did_not_pass(tmp_path: Path)
 def test_timeout_interrupts_first_and_lets_the_child_unwind(tmp_path: Path) -> None:
     marker = tmp_path / "atexit_ran"
     code = f"import atexit, time; atexit.register(lambda: open({str(marker)!r}, 'w').close()); time.sleep(60)"
-    out = L.run_child([sys.executable, "-c", code], {"stdin": subprocess.DEVNULL}, timeout_s=1, grace_s=20)
+    out = L.run_child(
+        [sys.executable, "-c", code], {"env": dict(os.environ), "stdin": subprocess.DEVNULL}, timeout_s=1, grace_s=20
+    )
     assert out.timed_out and not out.escalated_to_kill
     assert marker.exists(), "SIGINT must let atexit run, which is how the spawner reaps its server"
 
 
 def test_timeout_escalates_only_after_the_grace(tmp_path: Path) -> None:
     code = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
-    out = L.run_child([sys.executable, "-c", code], {"stdin": subprocess.DEVNULL}, timeout_s=3, grace_s=1)
+    out = L.run_child(
+        [sys.executable, "-c", code], {"env": dict(os.environ), "stdin": subprocess.DEVNULL}, timeout_s=3, grace_s=1
+    )
     assert out.timed_out and out.escalated_to_kill
 
 
@@ -271,10 +275,12 @@ def test_server_pids_from_report() -> None:
 
 def test_an_unanswered_probe_halts_the_block() -> None:
     with pytest.raises(L.BlockHalt, match="exited 1"):
-        L.probe_in_child(sys.executable, {"stdin": subprocess.DEVNULL}, "raise SystemExit(1)")
+        L.probe_in_child(sys.executable, {"env": dict(os.environ), "stdin": subprocess.DEVNULL}, "raise SystemExit(1)")
     with pytest.raises(L.BlockHalt, match="no JSON"):
-        L.probe_in_child(sys.executable, {"stdin": subprocess.DEVNULL}, "print('hello')")
-    assert L.probe_in_child(sys.executable, {"stdin": subprocess.DEVNULL}, "print('{\"a\": 1}')") == {"a": 1}
+        L.probe_in_child(sys.executable, {"env": dict(os.environ), "stdin": subprocess.DEVNULL}, "print('hello')")
+    assert L.probe_in_child(
+        sys.executable, {"env": dict(os.environ), "stdin": subprocess.DEVNULL}, "print('{\"a\": 1}')"
+    ) == {"a": 1}
 
 
 def test_the_encoder_preflight_needs_both_pinned_models() -> None:

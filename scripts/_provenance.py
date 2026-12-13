@@ -744,7 +744,11 @@ def is_ancestor(repo_root: Path | str, ancestor: str, sha: str) -> bool:
     commit included, reads False."""
     try:
         rc = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", ancestor, sha], cwd=repo_root, capture_output=True, timeout=60
+            ["git", "merge-base", "--is-ancestor", ancestor, sha],
+            cwd=repo_root,
+            env=child_env(),
+            capture_output=True,
+            timeout=60,
         ).returncode
     except (OSError, subprocess.SubprocessError):
         return False

@@ -256,7 +256,15 @@ def run_child(cmd: Sequence[str], kwargs: Mapping[str, Any], *, timeout_s: float
     2. wait ``grace_s``, sized above ``MAXIM_SUPERVISOR_KILL_S``;
     3. only then SIGKILL.
     """
-    proc = subprocess.Popen(list(cmd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
+    proc = subprocess.Popen(
+        list(cmd),
+        env=child_env(kwargs["env"]),  # idempotent on the hermetic env, so the child gets exactly the recorded env
+        cwd=kwargs.get("cwd"),
+        stdin=kwargs.get("stdin"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
     try:
         out, err = proc.communicate(timeout=timeout_s)
         return ChildOutcome(proc.returncode, out, err, timed_out=False, escalated_to_kill=False)
@@ -285,7 +293,14 @@ def probe_in_child(interpreter: str, kwargs: Mapping[str, Any], code: str, *, ti
     A probe that fails to answer raises :class:`BlockHalt`: an unanswered safety question halts the block."""
     try:
         proc = subprocess.run(
-            [interpreter, "-c", code], capture_output=True, text=True, timeout=timeout_s, check=False, **kwargs
+            [interpreter, "-c", code],
+            env=child_env(kwargs["env"]),
+            cwd=kwargs.get("cwd"),
+            stdin=kwargs.get("stdin"),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise BlockHalt(f"probe timed out after {timeout_s}s") from exc
