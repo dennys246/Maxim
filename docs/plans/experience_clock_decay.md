@@ -309,7 +309,7 @@ stays on the wall; the JSON is where each site is placed, and this section defin
 | `motor-io` | motor and IO rate limits and settle times, in real servo seconds (D-WC3, I3) |
 | `real-world-io` | a stamp of the real world the agent touched: a web fetch's `accessed_at`, the workspace's mtimes, robots.txt TTLs |
 | `cost` | `CostTracker`, which runs on the wall in every window (D-WC5) |
-| `pending:<stage>` | a read the plan moves. `<stage>` opens with one of the stages the lint accepts (`PR 2` to `PR 5`, `A-post`, `OD-A7`; `lint_wall_clock_reads.py::PENDING_STAGES`) and says what moves it; the read leaves the entry in that stage's PR. A `saved_at` stamp a loader can read back is `pending:` with the stamp half, and a read that both gates a cadence and writes a stamp is `pending:` with the stamp |
+| `pending:<stage>` | a read the plan moves. `<stage>` opens with one of the stages the lint accepts (`PR 5`, `A-post`, `OD-A7`; `lint_wall_clock_reads.py::PENDING_STAGES`, from which a stage leaves in the PR that empties it) and says what moves it; the read leaves the entry in that stage's PR. A `saved_at` stamp a loader can read back is `pending:` with the stamp half, and a read that both gates a cadence and writes a stamp is `pending:` with the stamp |
 
 ## Tau conversion and recalibration
 

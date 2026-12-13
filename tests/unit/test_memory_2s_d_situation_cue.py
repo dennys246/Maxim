@@ -155,10 +155,10 @@ def test_a_new_session_makes_the_next_cue_an_entry_and_stats_count_what_was_foun
 # ── the hub accessor and the session reset ────────────────────────────────────
 
 
-def test_the_hub_refuses_to_hand_over_a_cue_it_does_not_have_and_resets_at_session_start(tmp_path):
+def test_the_hub_refuses_to_hand_over_a_cue_it_does_not_have_and_resets_at_session_start(tmp_path, owned):
     from maxim.runtime.bio_stack import build_bio_stack
 
-    hub = build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio")).memory_hub
+    hub = owned(build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio"))).memory_hub
     completer = hub._pattern_completer
     assert hub.situation_cue == completer.cue_situation
     completer._last_situation["a"] = {"world": "x"}
@@ -227,13 +227,13 @@ def test_every_production_call_passes_the_cue():
     assert not missing, missing
 
 
-def test_the_real_hub_composes_capture_link_and_cue(tmp_path):
+def test_the_real_hub_composes_capture_link_and_cue(tmp_path, owned):
     """Not a hand-composed chain: the hub's own capture -> ConceptExtractor link -> situation cue."""
     import time
 
     from maxim.runtime.bio_stack import build_bio_stack
 
-    hub = build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio")).memory_hub
+    hub = owned(build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio"))).memory_hub
     water, _ = hub.atl.find_or_create(name="sensors:water", category="sensor", definition="water")
     mid = hub.hippocampus.capture(encoding=EncodingSignals.unmeasured("loop"), situation={"world": water})
     deadline = time.monotonic() + 5.0
@@ -270,10 +270,10 @@ def test_the_stateless_recall_does_not_move_change_detection(world):
     assert completer.situation_cue_stats()["cues"] == 2
 
 
-def test_the_session_end_reports_what_the_cue_found(tmp_path):
+def test_the_session_end_reports_what_the_cue_found(tmp_path, owned):
     from maxim.runtime.bio_stack import build_bio_stack
 
-    hub = build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio")).memory_hub
+    hub = owned(build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio"))).memory_hub
     owner = object()
     ticket = hub.on_session_start(owner=owner)
     hub.situation_cue("a", {"world": "nowhere"})
@@ -285,13 +285,13 @@ def test_the_session_end_reports_what_the_cue_found(tmp_path):
     assert hub.on_session_end_lightweight(ticket)["situation_cue_cues"] == 2  # cumulative for the hub's life
 
 
-def test_the_loop_resolves_its_cue_once_and_degrades_loudly(tmp_path, caplog):
+def test_the_loop_resolves_its_cue_once_and_degrades_loudly(tmp_path, caplog, owned):
     from maxim.runtime.substrate_proposal import NO_SITUATION_CUE
     from maxim.runtime.loop_setup import _resolve_situation_cue
     from maxim.runtime.bio_stack import build_bio_stack
 
     assert _resolve_situation_cue(None) is NO_SITUATION_CUE  # no memory at all: the explicit opt-out
-    hub = build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio")).memory_hub
+    hub = owned(build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio"))).memory_hub
     assert _resolve_situation_cue(hub) == hub.situation_cue
     hub._pattern_completer = None  # a hub whose ATL failed: the loop runs on, but SAYS so
     with caplog.at_level(logging.WARNING):
@@ -299,7 +299,7 @@ def test_the_loop_resolves_its_cue_once_and_degrades_loudly(tmp_path, caplog):
     assert any("no situation cue this run" in r.getMessage() for r in caplog.records)
 
 
-def test_the_loop_sensor_encoder_is_built_only_with_an_ec(tmp_path):
+def test_the_loop_sensor_encoder_is_built_only_with_an_ec(tmp_path, owned):
     from types import SimpleNamespace
 
     from maxim.runtime.loop_setup import _build_loop_sensor_encoder
@@ -308,7 +308,7 @@ def test_the_loop_sensor_encoder_is_built_only_with_an_ec(tmp_path):
 
     assert _build_loop_sensor_encoder(None, nac=None) is None
     assert _build_loop_sensor_encoder(SimpleNamespace(ec=None), nac=None) is None
-    hub = build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio")).memory_hub
+    hub = owned(build_bio_stack(agent_id="a", persistence_dir=str(tmp_path / "bio"))).memory_hub
     assert isinstance(_build_loop_sensor_encoder(hub, nac=None), SensorEncoder)
 
 
