@@ -11,6 +11,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -22,10 +23,11 @@ _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
 def _load(name: str):
-    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
+    private = f"_b4_test_{name}"  # a private name: never replace the scripts' own sys.modules entries
+    spec = importlib.util.spec_from_file_location(private, _SCRIPTS / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    sys.modules[private] = module
     spec.loader.exec_module(module)
     return module
 
@@ -76,7 +78,6 @@ def test_hermetic_env_keeps_only_the_allowlist_and_the_overrides(tmp_path: Path)
         "PYTHONPATH",
         "HF_HOME",
         "MAXIM_ROLE",
-        "MAXIM_DISABLE_PEER_CONFIG",
         "HF_HUB_OFFLINE",
         "HOME",
         "XDG_CONFIG_HOME",
@@ -87,6 +88,30 @@ def test_hermetic_env_keeps_only_the_allowlist_and_the_overrides(tmp_path: Path)
     }
     assert env["HOME"] == str(rows.home) and env["XDG_CONFIG_HOME"] == str(rows.xdg)
     assert env["MAXIM_ROLE"] == "solo" and env["HF_HUB_OFFLINE"] == "1"
+
+
+def test_the_pinned_config_n_ctx_reaches_the_child(tmp_path: Path) -> None:
+    """Wire-lens BLOCKING guard: under the hermetic env the pinned config.json's llm.n_ctx and llm.profile reach
+    the env the server spawns from. MAXIM_DISABLE_PEER_CONFIG would skip that copy, so it must stay out."""
+    assert "MAXIM_DISABLE_PEER_CONFIG" not in L.PINNED_OVERRIDES
+    pins = tmp_path / "pins"
+    pins.mkdir()
+    (pins / "config.json").write_text('{"llm": {"n_ctx": 12345, "profile": "pinned-profile"}}')
+    (pins / "profiles.yml").write_text("profiles: {}\n")
+    data_home = tmp_path / "dh"
+    data_home.mkdir()
+    rows = L.prepare_row(tmp_path / "dh_launch", data_home=data_home, pinned_config_dir=pins)
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    environ = {"PATH": os.environ.get("PATH", ""), "HF_HOME": str(tmp_path / "hf"), "PYTHONPATH": src}
+    env = L.hermetic_env(environ, rows, run_id="r", supervisor_kill_s=60, arm_env={})
+    code = (
+        "import os, json; from maxim.runtime import lane_backends as lb; lb._apply_lane_config_to_env(None); "
+        "print(json.dumps([os.environ.get('MAXIM_LLM_N_CTX'), os.environ.get('MAXIM_LLM_PROFILE')]))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], env=env, cwd=rows.cwd, capture_output=True, text=True, timeout=120
+    )
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == ["12345", "pinned-profile"], out.stderr[-500:]
 
 
 def test_hermetic_env_refuses_without_hf_home(tmp_path: Path) -> None:
@@ -134,6 +159,7 @@ def test_the_spec_is_read_from_the_kwargs_the_child_gets(tmp_path: Path, monkeyp
         rows,
         workdir=tmp_path / "work",
         slots={"goal": "warm the infant", "resume_session": "20261212_010101"},
+        interpreter=sys.executable,
     )
     assert spec["argv"] == ["maxim", "--sim", "{goal}", "--resume-sim", "{resume_session}"]
     assert spec["stdin"] == "DEVNULL"
@@ -145,6 +171,7 @@ def test_the_spec_is_read_from_the_kwargs_the_child_gets(tmp_path: Path, monkeyp
     # Values naming a user or machine path stay out of the row.
     assert "/repo/src" not in json.dumps(spec) and "/cache/hf" not in json.dumps(spec)
     assert local["env_values"]["PYTHONPATH"] == "/repo/src"
+    assert spec["interpreter_sha256"] and local["interpreter"] == sys.executable
 
     seen: dict[str, Any] = {}
 
@@ -159,6 +186,18 @@ def test_the_spec_is_read_from_the_kwargs_the_child_gets(tmp_path: Path, monkeyp
     monkeypatch.setattr(L.subprocess, "Popen", _Popen)
     L.run_child(cmd, kwargs, timeout_s=5, grace_s=5)
     assert seen["env"] == env and seen["cwd"] == str(rows.cwd) and seen["stdin"] is subprocess.DEVNULL
+
+
+def test_argv_slots_are_templated_by_position(tmp_path: Path) -> None:
+    rows = _rows(tmp_path)
+    kwargs = {"env": {}, "cwd": str(rows.cwd), "stdin": subprocess.DEVNULL}
+    cmd = ["maxim", "--sim", "false", "--interactive", "false"]
+    spec, _ = L.launch_spec(cmd, kwargs, rows, workdir=tmp_path / "work", slots={"goal": "false"})
+    assert spec["argv"] == ["maxim", "--sim", "{goal}", "--interactive", "false"]
+
+
+def test_a_path_outside_the_workdir_is_never_recorded_raw(tmp_path: Path) -> None:
+    assert L._rel("/Users/someone/x", tmp_path).startswith("outside:")
 
 
 def test_a_spec_cannot_claim_devnull_for_a_stdin_it_did_not_pass(tmp_path: Path) -> None:
@@ -178,7 +217,7 @@ def test_timeout_interrupts_first_and_lets_the_child_unwind(tmp_path: Path) -> N
 
 def test_timeout_escalates_only_after_the_grace(tmp_path: Path) -> None:
     code = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
-    out = L.run_child([sys.executable, "-c", code], {"stdin": subprocess.DEVNULL}, timeout_s=1, grace_s=1)
+    out = L.run_child([sys.executable, "-c", code], {"stdin": subprocess.DEVNULL}, timeout_s=3, grace_s=1)
     assert out.timed_out and out.escalated_to_kill
 
 
@@ -227,6 +266,7 @@ def test_server_pids_from_report() -> None:
     assert L.server_pids_from_report(_report_with_endpoints([{**ep, "pid": None}])) is None
     assert L.server_pids_from_report(_report_with_endpoints([{**ep, "pid_start_time": None}])) is None
     assert L.server_pids_from_report(_report_with_endpoints([{**ep, "spawned_by_run": False}])) is None
+    assert L.server_pids_from_report(_report_with_endpoints([{**ep, "pid": True}])) is None
 
 
 def test_an_unanswered_probe_halts_the_block() -> None:
@@ -256,11 +296,25 @@ def test_copy_home_for_resume_is_a_full_copy(tmp_path: Path, harness: Any) -> No
     dst = tmp_path / "B"
     (dst).mkdir()
     (dst / "stale").write_text("from an earlier attempt")
-    harness.copy_home_for_resume(src, dst)
+    digest = harness.copy_home_for_resume(src, dst)
+    assert digest is None or isinstance(digest, str)
     assert (dst / "util" / "download.lock").exists() and (dst / "config.json.lock").exists()
     assert (dst / "sim_reports" / "s1" / "report.json").exists()
     assert (dst / "models").is_symlink()
     assert not (dst / "stale").exists()
+
+
+_STORE_DIGEST_LANDED = (_SCRIPTS / "_store_digest.py").is_file()
+
+
+@pytest.mark.xfail(not _STORE_DIGEST_LANDED, reason="#1944 PR B ships scripts/_store_digest.py", strict=True)
+def test_the_copy_digest_equals_the_source_digest_across_a_released_lock(tmp_path: Path, harness: Any) -> None:
+    src = tmp_path / "A"
+    (src / "util").mkdir(parents=True)
+    (src / "util" / "download.lock").write_text("")
+    (src / "memory.json").write_text('{"m": 1}')
+    digest = harness.copy_home_for_resume(src, tmp_path / "B")
+    assert digest is not None and digest == harness._stores_digest(src)
 
 
 def test_both_resume_sites_use_the_one_copy_function(harness: Any) -> None:
@@ -297,6 +351,10 @@ PINS: dict[str, Any] = {
     "tools_by_arm": {"A": ["maxim.tools.Say"], "B": ["maxim.tools.Say"]},
     "semantic_models": {"encoder": "enc", "similarity": "sim"},
     "served_identity": {"file_sha256": "f1", "n_ctx": 8192},
+    "binary_sha256": "bin1",
+    "interpreter_sha256": "py1",
+    "server_port": 8100,
+    "tools_without_backend": ["maxim.tools.Say"],
 }
 
 
@@ -355,6 +413,9 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
             {
                 "harness_run_id": run_id,
                 "executed_git_hash": "abc",
+                "end_executed_git_hash": "abc",
+                "working_tree_dirty_src_scripts": False,
+                "code_changed_during_run": False,
                 "resume": {"resume_loaded": True} if resume else None,
                 "run_evidence": re,
                 F.SEMANTIC_STAMPS_KEY: {
@@ -380,6 +441,8 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
             "copy_stores_digest": "d1" if resume else None,
             "launch_spec": {
                 "stdin": "DEVNULL",
+                "binary_sha256": "bin1",
+                "interpreter_sha256": "py1",
                 "argv": PINS["argv_template_by_arm"][arm],
                 "argv_slots": slots,
                 "env": {
@@ -409,6 +472,7 @@ def _pair() -> list[dict[str, Any]]:
         inherited={
             "harness_run_id": "run-1",
             "session_id": "s_a",
+            "state_dir": "t1_fire_pit_A/sim_reports/s_a",
             "report_sha256": "report-s_a",
             "run_evidence": copy.deepcopy(a_re),
         },
@@ -493,6 +557,26 @@ CH = RE + ".channels"
         ("b4.launch_spec.argv_slots.goal", "another goal"),
         ("b4.launch_spec.cwd", "."),
         ("b4.final_report_sha256", None),
+        ("b4.launch_spec.binary_sha256", "evil"),
+        ("b4.launch_spec.interpreter_sha256", None),
+        ("b4.launch_spec.data_home", "elsewhere"),
+        ("b4.launch_spec.per_row.MAXIM_DATA_HOME", "elsewhere"),
+        ("sims.0.end_executed_git_hash", "def"),
+        ("sims.0.working_tree_dirty_src_scripts", True),
+        ("sims.0.working_tree_dirty_src_scripts", None),
+        ("sims.0.code_changed_during_run", None),
+        ("provenance", {"allow_dirty": True}),
+        (CH + ".argv.sim_script", _DELETE),
+        (CH + ".tools.0.backend_kind", _DELETE),
+        (CH + ".tools.0.registry", "plugin"),
+        (CH + ".components.0.sha256", "other"),
+        (CH + ".components.0", "not-an-object"),
+        (CH + ".components.0.path", None),
+        (CH + ".config.files", {"MAXIM_LLM_CONFIG": {"path": "x", "sha256": "y"}}),
+        (CH + ".llm_endpoints.0.endpoint", "http://127.0.0.1:9100"),
+        (CH + ".llm_endpoints.0.pid_start_time", None),
+        (RE + ".inherited_from.extra", 1),
+        (RE + ".inherited_from.state_dir", _DELETE),
         ("b4.copy_stores_digest", None),
         (RE + ".boot_stores_sha256", "d9"),
         (RE + ".aut_state_origin", "fresh"),
@@ -506,6 +590,53 @@ def test_each_check_fails_the_resumed_row(path: str, value: Any) -> None:
     rows = _pair()
     _set(rows[1], path, value)
     assert F.b4_row_fence(rows[1], rows, PINS, ancestors=ANC), f"{path} = {value!r} passed the fence"
+
+
+def test_the_semantic_models_must_be_pinned() -> None:
+    rows = _pair()
+    pins = {**PINS, "semantic_models": {}}
+    reasons = F.b4_row_fence(rows[1], rows, pins, ancestors=ANC)
+    assert any("no pinned 'encoder'" in r for r in reasons), reasons
+
+
+def test_a_c_row_needs_a_clean_fire_free_prior() -> None:
+    rows = _pair()
+    for row, arm in zip(rows, ("C_prior", "C"), strict=True):
+        row["arm"] = arm
+    pins_c = {
+        **PINS,
+        "argv_template_by_arm": {"C_prior": PINS["argv_template_by_arm"]["A"], "C": PINS["argv_template_by_arm"]["B"]},
+        "tools_by_arm": {"C_prior": ["maxim.tools.Say"], "C": ["maxim.tools.Say"]},
+    }
+    for row in rows:
+        row["b4"]["launch_spec"]["argv"] = pins_c["argv_template_by_arm"][row["arm"]]
+    assert F.b4_row_fence(rows[0], rows, pins_c, ancestors=ANC) == []
+    reasons = F.b4_row_fence(rows[1], rows, pins_c, ancestors=ANC)
+    assert reasons == ["C_prior's fire-free probe is not 'clean'"], reasons
+    rows[0]["b4"]["fire_free_probe"] = "clean"
+    assert F.b4_row_fence(rows[1], rows, pins_c, ancestors=ANC) == []
+
+
+_RUN_EVIDENCE_PROJECTED = '"run_evidence",' in (_SCRIPTS / "_provenance.py").read_text()
+
+
+@pytest.mark.xfail(
+    not _RUN_EVIDENCE_PROJECTED, reason="#1944 PR B adds run_evidence to _EVIDENCE_PROVENANCE", strict=True
+)
+def test_the_harness_row_carries_what_the_fence_reads(tmp_path: Path, harness: Any) -> None:
+    """Composition: a report goes through sim_evidence and build_record, and the fence reads the stamp from the
+    row the harness actually writes, not a hand-built one. Red until #1944 PR B adds run_evidence to the
+    projection."""
+    prov = harness._provenance
+    session = tmp_path / "sim_reports" / "s_a"
+    session.mkdir(parents=True)
+    report = {"provenance": {"run_evidence": _run_evidence("fresh")}}
+    evidence = prov.sim_evidence(session, report)
+    sim = harness.SimResult(session_id="s_a", data_home=tmp_path, report=report, actions=[], evidence=evidence)
+    row = harness.build_record(
+        sim, trial_pair_id=1, arm="A", scenario="fire_pit", prior_session=None, seed=1, model="m", versions={}
+    )
+    assert row["sims"][0]["run_evidence"] == report["provenance"]["run_evidence"]
 
 
 def test_a_prior_that_fails_the_fence_fails_the_resumed_row() -> None:
@@ -552,16 +683,21 @@ def test_pins_are_refused_unless_their_hash_is_the_prereg_s(tmp_path: Path) -> N
     assert pins == PINS and problems == []
 
 
-def test_the_analyzer_appends_a_record_only_section(tmp_path: Path) -> None:
+def test_the_analyzer_reports_b4_rows_record_only_and_never_grades_them(tmp_path: Path) -> None:
     analyzer = _load("analyze_exp37")
     data = tmp_path / "rows.jsonl"
     data.write_text("\n".join(json.dumps(r) for r in _pair()) + "\n")
     pins = tmp_path / "b4_pins.json"
     pins.write_text(json.dumps(PINS))
-    section = analyzer._b4_fence_section(data, pins, F.pins_sha256(pins))
+    # Without the fence flag, B4 rows are refused: the Exp 37 verdict must not grade them.
+    assert analyzer.main(["--in", str(data)]) == 2
+    out = tmp_path / "fence.md"
+    argv = ["--in", str(data), "--out", str(out), "--b4-fence-pins", str(pins)]
+    assert analyzer.main([*argv, "--b4-fence-pins-sha256", F.pins_sha256(pins)]) == 0
+    section = out.read_text()
     assert section.startswith("## B4 row fence (record-only")
-    # 'abc' is no real commit, so git cannot show it descends from the boundary: both rows fail on that.
-    assert "0 of 2 rows pass" in section and "does not descend" in section
+    # 'abc' is no real commit, so git cannot place it on main after the boundary: both rows fail on that.
+    assert "0 of 2 rows pass" in section and "not on main" in section
 
 
 def test_the_version_boundary_is_1965s_merge_commit() -> None:

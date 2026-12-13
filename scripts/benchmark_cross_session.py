@@ -56,6 +56,7 @@ import _provenance  # noqa: E402  (scripts/_provenance.py, loaded from THIS tree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/: _child_env (#1593)
 from _child_env import child_env  # noqa: E402
+import _b4_fence  # noqa: E402
 import _b4_launch  # noqa: E402
 
 # ─── Constants (frozen at v1) ────────────────────────────────────────────
@@ -65,8 +66,11 @@ import _b4_launch  # noqa: E402
 # home inherited); a failed sim is recorded as a status "failed" row before the fire aborts. All ADDITIVE, so
 # SCHEMA_VERSION stays 1.0: the analyzer refuses any other schema, and the committed 1.0 files must still
 # reproduce without a flag.
-HARNESS_VERSION = "1.1"
+HARNESS_VERSION = "1.2"
 SCHEMA_VERSION = "1.0"
+# 1.2 (B4 harness PR): the resume copy is a full copy (lock files carried, nothing skipped), and the opt-in B4
+# launch mode adds a top-level ``b4`` block to its rows. June-mode rows keep the 1.0 shape; the version tells a
+# post-change June row from an earlier one.
 EXPERIMENT_ID = "exp37_cross_session_graduation"
 
 # SCENARIOS is the DEFAULT analyzed set (Exp 37 pair). It is intentionally NOT
@@ -535,9 +539,9 @@ def _real_sim_b4(
     )
     kwargs = _b4_launch.launch_kwargs(env, rows.cwd)
     slots = {"goal": goal, **({"resume_session": resume_session} if resume_session else {})}
-    spec, local = _b4_launch.launch_spec(cmd, kwargs, rows, workdir=b4.workdir, slots=slots)
-    (rows.root / "local_values.json").write_text(json.dumps(local, indent=2, sort_keys=True))
     interpreter = _provenance._shebang_interpreter(cmd[0])
+    spec, local = _b4_launch.launch_spec(cmd, kwargs, rows, workdir=b4.workdir, slots=slots, interpreter=interpreter)
+    (rows.root / "local_values.json").write_text(json.dumps(local, indent=2, sort_keys=True))
     _halt_if_server(interpreter, kwargs, b4.server_port, pids=[], expect_pids=False, when="before the row")
 
     before = _provenance.list_sessions(data_home)
@@ -593,6 +597,11 @@ def b4_block_preflight(b4: B4Launch) -> None:
     )
     kwargs = _b4_launch.launch_kwargs(env, rows.cwd)
     interpreter = _provenance._shebang_interpreter(_resolve_maxim_binary())
+    # The provenance assert ran under the operator's env; ask again under a row's own HOME and cwd.
+    expected = (_REPO_ROOT / "src" / "maxim" / "__init__.py").resolve()
+    got = _b4_launch.maxim_file_in_child(interpreter, kwargs)
+    if got is None or Path(got).resolve() != expected:
+        raise _b4_launch.BlockHalt(f"a B4 row's child imports maxim from {got!r}, not this repo ({expected})")
     models = b4.pins.get("semantic_models") or {}
     failures = _b4_launch.encoder_preflight(
         interpreter,
@@ -1506,7 +1515,7 @@ def _launch_dir(data_home: Path) -> Path:
     """A row's B4 launch dir (HOME, XDG, cwd): a sibling of its data home, never inside it, so the stores digest
     never covers it. A dir left by an earlier attempt at the same row is removed, like the home itself, so nothing
     an earlier child wrote reaches this one."""
-    launch = data_home.with_name(data_home.name + "_launch")
+    launch = _b4_launch.launch_root_for(data_home)
     if launch.exists():
         shutil.rmtree(launch)
     return launch
@@ -1521,7 +1530,8 @@ def copy_home_for_resume(src: Path, dst: Path) -> str | None:
     list must never be used as a copy ignore list: it would drop the prior's ``report.json``, which
     ``--resume-sim`` reads, and the ``models`` link. Design: docs/plans/b4_harness_fence_approach.md.
 
-    Returns ``stores_digest(dst)`` from #1944's ``store_digest`` module, loaded by path. Returns None while that
+    Returns ``stores_digest(dst)`` from #1944's ``store_digest`` module, loaded by path. That module must stay
+    stdlib-only, like ``child_env.py``, or loading it here becomes an in-harness import of ``maxim``. Returns None while that
     module is not on this tree; the B4 fence refuses a None digest, so a missing digest is never read as a match.
     """
     if dst.exists():
@@ -2045,7 +2055,11 @@ def main(argv: list[str] | None = None) -> int:
             b4=b4,
         )
     except _b4_launch.BlockHalt as exc:
-        print(f"BLOCK HALT: {exc}\nNothing was reaped; the operator decides (e.g. `maxim llm reap`).", file=sys.stderr)
+        print(
+            f"BLOCK HALT: {exc}\nNothing was reaped; the operator decides (e.g. `maxim llm reap`). A row that names "
+            "no server pid also halts: until #1944 PR B stamps llm_endpoints pids, every B4 row does.",
+            file=sys.stderr,
+        )
         return 6
     except PreflightError as exc:
         print(f"ABORT: {exc}", file=sys.stderr)
@@ -2069,18 +2083,23 @@ def main(argv: list[str] | None = None) -> int:
 
 def _b4_launch_from_args(args: argparse.Namespace, workdir: Path) -> B4Launch:
     """The B4 mode's inputs, refused unless the pins hash to the sha256 the operator copied from the prereg."""
-    pins_path = args.b4_pins / "b4_pins.json"
-    if not args.b4_pins_sha256:
-        raise _b4_launch.LaunchRefused("--b4-pins needs --b4-pins-sha256 (the hash the prereg states)")
-    actual = _b4_launch.file_sha256(pins_path)
-    if actual != args.b4_pins_sha256:
-        raise _b4_launch.LaunchRefused(f"{pins_path} sha256 {actual} != {args.b4_pins_sha256}")
-    pins = json.loads(pins_path.read_text())
+    pins, problems = _b4_fence.load_pins(args.b4_pins / "b4_pins.json", expected_sha256=args.b4_pins_sha256)
+    if pins is None:
+        raise _b4_launch.LaunchRefused("; ".join(problems))
+    if args.resume:
+        # _complete_clean_groups keys cleanliness on cloud input tokens, which local B4 rows never have, so a
+        # resume would prune every finished B4 group. Run the next block into a new --out instead.
+        raise _b4_launch.LaunchRefused("--resume is not supported in the B4 launch mode")
     for key in ("language_model", "server_port", "supervisor_kill_s"):
         if key not in pins:
             raise _b4_launch.LaunchRefused(f"pins lack {key!r}")
     if int(pins["supervisor_kill_s"]) != args.supervisor_kill_s:
         raise _b4_launch.LaunchRefused("--supervisor-kill-s differs from the pinned value")
+    if args.model != pins["language_model"]:
+        # Rows stamp --model, and the cost/zero-token guards key on it, so it must name what the child runs.
+        raise _b4_launch.LaunchRefused(
+            f"--model {args.model!r} != the pinned language_model {pins['language_model']!r}"
+        )
     return B4Launch(
         pins=pins,
         pinned_config_dir=args.b4_pins / "config",

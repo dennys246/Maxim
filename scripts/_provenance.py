@@ -739,6 +739,18 @@ def stamp_instrument_check(report: dict, *, mock: bool, passed: bool) -> dict:
     return report
 
 
+def is_ancestor(repo_root: Path | str, ancestor: str, sha: str) -> bool:
+    """True only when git says ``ancestor`` is an ancestor of (or equal to) ``sha``. Any git failure, an unknown
+    commit included, reads False."""
+    try:
+        rc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, sha], cwd=repo_root, capture_output=True, timeout=60
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return rc == 0
+
+
 def is_ancestor_of_main(repo_root: Path | str, sha: str) -> bool:
     """True when commit ``sha`` is an ancestor of ``origin/main`` (fetched first, best effort: an offline box
     judges against the ``origin/main`` it has). Any git failure reads False: unknown is never "on main". Lifted

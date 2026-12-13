@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import signal
 import subprocess
@@ -34,8 +33,12 @@ PASSTHROUGH_PREFIXES = ("LC_", "PYTHON")
 # hashes (round 2, item 7).
 LOCAL_VALUE_EXACT = ("PATH", "HF_HOME")
 LOCAL_VALUE_PREFIXES = ("PYTHON",)
-# Fixed overrides every B4 row gets (§Hermetic launch; round 1, item 3; round 2, item 1).
-PINNED_OVERRIDES = MappingProxyType({"MAXIM_ROLE": "solo", "MAXIM_DISABLE_PEER_CONFIG": "1", "HF_HUB_OFFLINE": "1"})
+# Fixed overrides every B4 row gets (§Hermetic launch; round 1, item 3; round 2, item 1). NOT
+# MAXIM_DISABLE_PEER_CONFIG: lane_backends._apply_lane_config_to_env returns early under it, before it copies
+# llm.profile / llm.n_ctx from the pinned config.json, so the server would spawn at the tier's n_ctx while the row
+# claimed the pinned config (code review, wire lens, BLOCKING). The hermetic XDG dir holds no peer.yml, and
+# MAXIM_ROLE=solo outranks every other role signal, so the variable is not needed.
+PINNED_OVERRIDES = MappingProxyType({"MAXIM_ROLE": "solo", "HF_HUB_OFFLINE": "1"})
 # Per-row variables: checked structurally against the row's own paths and run id, never pinned by hash (round 1,
 # item 1).
 PER_ROW_VARS = ("HOME", "XDG_CONFIG_HOME", "MAXIM_DATA_HOME", "MAXIM_HARNESS_RUN_ID")
@@ -44,6 +47,8 @@ SUPERVISOR_KILL_VAR = "MAXIM_SUPERVISOR_KILL_S"
 MIN_SUPERVISOR_KILL_S = 4
 # Grace beyond K: the watchdog fires about 1 s after the cooperative budget (round 4, F1).
 GRACE_MARGIN_S = 10
+# How long to wait for the pipes to close after SIGKILL before halting the block.
+KILL_DRAIN_S = 30
 # The only files the per-row config dir holds (§Hermetic launch).
 CONFIG_FILES = ("config.json", "profiles.yml")
 
@@ -65,9 +70,18 @@ def _local_value(name: str) -> bool:
     return name in LOCAL_VALUE_EXACT or name.startswith(LOCAL_VALUE_PREFIXES)
 
 
+LAUNCH_SUFFIX = "_launch"
+
+
+def launch_root_for(data_home: Path) -> Path:
+    """A row's launch dir is its data home's sibling, ``<data_home>_launch``. The fence checks the same layout."""
+    return data_home.with_name(data_home.name + LAUNCH_SUFFIX)
+
+
 @dataclass(frozen=True)
 class RowDirs:
-    """One row's isolated directories. ``root`` is the row's own directory, and everything else sits inside it.
+    """One row's isolated directories: ``home``, ``xdg`` and ``cwd`` sit inside ``root``; ``data_home`` is
+    ``root``'s sibling (``launch_root_for``), so the stores digest never covers the launch dirs.
 
     Not persisted and never crosses a wire: it is a harness-local value, so CC3 does not apply."""
 
@@ -159,11 +173,13 @@ def file_sha256(path: Path) -> str | None:
 
 
 def _rel(path: str | Path, workdir: Path) -> str:
+    """``path`` relative to ``workdir``. A path outside it is recorded as ``outside:<sha256>``, never as the
+    absolute path, so no machine path reaches a row; the fence never accepts that form for a row path."""
     p = Path(path)
     try:
         return str(p.resolve().relative_to(workdir.resolve()))
     except ValueError:
-        return str(p)
+        return "outside:" + _sha256_text(str(p.resolve()))
 
 
 def launch_spec(
@@ -173,6 +189,7 @@ def launch_spec(
     *,
     workdir: Path,
     slots: Mapping[str, str],
+    interpreter: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """``(spec, local)``. ``spec`` goes into the row; ``local`` goes to the uncommitted local file.
 
@@ -181,13 +198,21 @@ def launch_spec(
     - paths: relative to ``workdir`` (round 1, item 10);
     - env: every name mapped to sha256(value), with the values that name a user or machine path in ``local`` only.
     """
-    by_value = {v: k for k, v in slots.items()}
-    argv_template = [("{" + by_value[a] + "}") if a in by_value else a for a in cmd]
+    argv_template = [Path(cmd[0]).name, *cmd[1:]]
+    for flag, slot in (("--sim", "goal"), ("--resume-sim", "resume_session")):
+        # By position, after its flag, so a slot value that equals another token never templates that token.
+        if slot in slots and flag in argv_template[:-1]:
+            i = argv_template.index(flag) + 1
+            if argv_template[i] != slots[slot]:
+                raise ValueError(f"slot {slot!r} is not the value after {flag}")
+            argv_template[i] = "{" + slot + "}"
     env = kwargs["env"]
+    binary = Path(cmd[0])
     spec = {
-        "argv": [argv_template[0] if not os.path.isabs(cmd[0]) else Path(cmd[0]).name, *argv_template[1:]],
+        "argv": argv_template,
         "argv_slots": dict(slots),
-        "binary_sha256": file_sha256(Path(cmd[0])) if os.path.isabs(cmd[0]) else None,
+        "binary_sha256": file_sha256(binary) if binary.is_absolute() else None,
+        "interpreter_sha256": file_sha256(Path(interpreter)) if interpreter else None,
         "cwd": _rel(kwargs["cwd"], workdir),
         "stdin": "DEVNULL" if kwargs.get("stdin") is subprocess.DEVNULL else repr(kwargs.get("stdin")),
         "env": {name: _sha256_text(env[name]) for name in sorted(env)},
@@ -203,6 +228,7 @@ def launch_spec(
     local = {
         "workdir": str(workdir.resolve()),
         "binary": cmd[0],
+        "interpreter": interpreter,
         "env_values": {name: env[name] for name in sorted(env) if _local_value(name)},
     }
     return spec, local
@@ -241,8 +267,12 @@ def run_child(cmd: Sequence[str], kwargs: Mapping[str, Any], *, timeout_s: float
         return ChildOutcome(proc.returncode, out, err, timed_out=True, escalated_to_kill=False)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, err = proc.communicate()
-        return ChildOutcome(proc.returncode, out, err, timed_out=True, escalated_to_kill=True)
+    try:
+        out, err = proc.communicate(timeout=KILL_DRAIN_S)
+    except subprocess.TimeoutExpired as exc:
+        # A grandchild still holds the pipes: halting beats hanging the harness.
+        raise BlockHalt(f"child killed but its output pipes stayed open {KILL_DRAIN_S}s") from exc
+    return ChildOutcome(proc.returncode, out, err, timed_out=True, escalated_to_kill=True)
 
 
 def grace_for(supervisor_kill_s: int) -> int:
@@ -347,10 +377,12 @@ def server_pids_from_report(report: Mapping[str, Any] | None) -> list[tuple[Any,
     for ep in endpoints:
         if not isinstance(ep, dict) or ep.get("spawned_by_run") is not True:
             continue
-        pid, start = ep.get("pid"), ep.get("pid_start_time")
-        if not isinstance(pid, int) or start is None:
+        pid, start, boot = ep.get("pid"), ep.get("pid_start_time"), ep.get("pid_boot_id")
+        if not isinstance(pid, int) or isinstance(pid, bool) or start is None:
             return None
-        out.append((pid, start, ep.get("pid_boot_id")))
+        if boot is None and sys.platform.startswith("linux"):
+            return None  # on Linux the start time is ticks since boot, so the boot id is part of the identity
+        out.append((pid, start, boot))
     return out or None
 
 
@@ -358,6 +390,17 @@ def server_state(
     interpreter: str, kwargs: Mapping[str, Any], *, port: int, pids: list[tuple[Any, Any, Any]]
 ) -> dict[str, Any]:
     return probe_in_child(interpreter, kwargs, _SERVER_STATE_PROBE.format(port=port, pids=list(pids)))
+
+
+_MAXIM_FILE_PROBE = "import json, maxim; print(json.dumps({'file': maxim.__file__}))"
+
+
+def maxim_file_in_child(interpreter: str, kwargs: Mapping[str, Any]) -> str | None:
+    """``maxim.__file__`` as the row's own child resolves it, with the row's HOME and cwd. The harness's
+    ``assert_repo_interpreter`` answers this for the operator's env, which a hermetic row does not use (code review:
+    architecture 4, wire 3)."""
+    value = probe_in_child(interpreter, kwargs, _MAXIM_FILE_PROBE).get("file")
+    return value if isinstance(value, str) else None
 
 
 _ENCODER_PROBE = r"""

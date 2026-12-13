@@ -7,12 +7,18 @@ closed values follow #1944's run_evidence (rev 17 §Final stamp names, plus the 
 :func:`b4_row_fence` is pure: rows and pins in, reasons out, and an empty list means the row passes. The one rule
 across it: a missing key, ``None``, or any value not listed as closed is a failure. Nothing defaults to closed.
 
-Several inputs do not exist yet, and each fails closed until its producer lands:
-- ``run_evidence``: #1944 PR B;
-- the semantic stamps: prereq 4;
-- the served-file identity: OB4 and #1632.
+The fence is ADDITIVE to the evidence gate (``scripts/_evidence_records.py::judge_sim_fields`` / ``judge_b0_fields``),
+which judges clock, B0 and B0b fields that this module does not repeat. The prereq-7 analyzer must run both.
 
-Until then every row fails, and the reasons say why. ``analyze_exp37.py`` records them without gating; the B4
+Where each stamp is read: ``row["sims"][0][<key>]``, the harness's projection of ``report.provenance[<key>]``
+(``_provenance.sim_evidence``, keys listed in ``_provenance._EVIDENCE_PROVENANCE``). Each producer adds its key to
+that tuple in the PR that writes it:
+- ``run_evidence``: #1944 PR B (agreed 2026-12-12);
+- ``semantic_components`` (provisional name): prereq 4, as a ``report.provenance`` top-level key, NOT under
+  ``run_evidence``, whose key set is pinned;
+- ``served_model_identity`` (provisional name): OB4 / #1632, also top level.
+
+Until each lands, every row fails, and the reasons say why. ``analyze_exp37.py`` records them without gating; the B4
 analyzer (prereq 7) gates on them.
 """
 
@@ -20,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from urllib.parse import urlsplit
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -34,7 +41,8 @@ BARE_ARMS = ("bare_llm", "llm_notes", "bare_C_prior", "llm_notes_C")
 PRIOR_ARM = {"B": "A", "C": "C_prior"}
 FRESH_ARMS = ("A", "C_prior", "maxim_all_off")
 
-# #1944 rev 17 run_evidence keys, plus the diagnostics block and the three stores digests (bc, 2026-12-12).
+# #1944 rev 17 run_evidence keys, plus the diagnostics block and the three stores digests (bc, 2026-12-12). PR B pins
+# the same three sets with a test; a key added on either side fails every row closed until both sides move.
 RUN_EVIDENCE_KEYS = frozenset(
     {
         "sealed",
@@ -82,11 +90,12 @@ CLOSED_LITERALS: Mapping[str, Any] = {
     "comms": 0,
     "prefetch": 0,
 }
-# The realized-state stamps prereq 4 adds (approach note, rounds 4–7). Required: encoder and similarity. Any other
+INHERITED_FROM_KEYS = frozenset({"harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256"})
+# The realized-state stamps prereq 4 adds (PROVISIONAL name until that PR lands) (approach note, rounds 4–7). Required: encoder and similarity. Any other
 # component present (component_index) must be healthy too.
 SEMANTIC_STAMPS_KEY = "semantic_components"
 REQUIRED_SEMANTIC = ("encoder", "similarity")
-# The served-file identity OB4 / #1632 adds. Its name is provisional until that producer lands.
+# The served-file identity OB4 / #1632 adds (PROVISIONAL name until that PR lands).
 SERVED_IDENTITY_KEY = "served_model_identity"
 
 
@@ -163,10 +172,10 @@ def _check_spec(row: Mapping[str, Any], pins: Mapping[str, Any], prior: Mapping[
                 out.append(f"env {name} hash differs from the pin")
     if spec.get("config_files") != pins.get("config_files") or not pins.get("config_files"):
         out.append("config file hashes differ from the pins")
+    for key in ("binary_sha256", "interpreter_sha256"):
+        if not pins.get(key) or spec.get(key) != pins.get(key):
+            out.append(f"{key} differs from the pin (or is unpinned)")
     out.extend(_check_per_row(row, spec))
-    cwd = str(spec.get("cwd") or "")
-    if not cwd.endswith("/cwd"):
-        out.append(f"cwd {cwd!r} is not the row's own empty cwd")
     return out
 
 
@@ -182,8 +191,12 @@ def _check_per_row(row: Mapping[str, Any], spec: Mapping[str, Any]) -> list[str]
         out.append("HOME is not the row's own")
     if per.get("XDG_CONFIG_HOME") != f"{root}/xdg":
         out.append("XDG_CONFIG_HOME is not the row's own")
-    if per.get("MAXIM_DATA_HOME") != spec.get("data_home"):
-        out.append("MAXIM_DATA_HOME is not the row's data home")
+    suffix = "_launch"
+    data_home = root[: -len(suffix)] if root.endswith(suffix) else None
+    if data_home is None or per.get("MAXIM_DATA_HOME") != data_home or spec.get("data_home") != data_home:
+        out.append("MAXIM_DATA_HOME is not the row's own data home (the launch dir's sibling)")
+    if spec.get("cwd") != f"{root}/cwd":
+        out.append(f"cwd {spec.get('cwd')!r} is not the row's own empty cwd")
     if per.get("MAXIM_HARNESS_RUN_ID") != _evidence(row).get("harness_run_id"):
         out.append("MAXIM_HARNESS_RUN_ID does not match the report's run id")
     return out
@@ -203,7 +216,13 @@ def _check_closed_channels(row: Mapping[str, Any], re: Mapping[str, Any], pins: 
             out.append(f"channel {name} = {value!r} is open (closed only at {closed!r})")
     argv = ch.get("argv")
     goal_sha = pins.get("goal_sha256_by_scenario", {}).get(row.get("scenario"))
-    if not isinstance(argv, dict) or argv.get("goal_sha256") != goal_sha or argv.get("sim_script") is not None:
+    if (
+        not isinstance(argv, dict)
+        or not goal_sha
+        or argv.get("goal_sha256") != goal_sha
+        or "sim_script" not in argv
+        or argv["sim_script"] is not None
+    ):
         out.append("channel argv is open (goal hash differs, or a sim script was given)")
     out.extend(_check_tools(row, ch.get("tools"), pins))
     out.extend(_check_components(ch.get("components"), pins))
@@ -211,7 +230,7 @@ def _check_closed_channels(row: Mapping[str, Any], re: Mapping[str, Any], pins: 
     pd = ch.get("prompts_dir")
     if not isinstance(pd, dict) or pd.get("kind") != "bundled":
         out.append("channel prompts_dir is not 'bundled'")
-    out.extend(_check_endpoints(ch.get("llm_endpoints"), ch.get("cloud_allowed")))
+    out.extend(_check_endpoints(ch.get("llm_endpoints"), ch.get("cloud_allowed"), pins.get("server_port")))
     return out
 
 
@@ -230,8 +249,13 @@ def _check_tools(row: Mapping[str, Any], tools: Any, pins: Mapping[str, Any]) ->
             out.append(f"tool class {t.get('class')!r} is not on the pinned allowlist")
         if t.get("registry") not in ("aut", "sub_aut", "reflex"):
             out.append(f"tool {t.get('class')!r} has unknown registry {t.get('registry')!r}")
-        if t.get("backend_kind") not in (None, "sim"):
-            out.append(f"tool {t.get('class')!r} is bound to a {t.get('backend_kind')!r} backend, not 'sim'")
+        backendless = set(pins.get("tools_without_backend") or ())
+        if "backend_kind" not in t:
+            out.append(f"tool {t.get('class')!r} records no backend_kind")
+        elif t["backend_kind"] is None and t.get("class") not in backendless:
+            out.append(f"tool {t.get('class')!r} has no backend but is not pinned as backend-less")
+        elif t["backend_kind"] not in (None, "sim"):
+            out.append(f"tool {t.get('class')!r} is bound to a {t['backend_kind']!r} backend, not 'sim'")
     return out
 
 
@@ -239,10 +263,15 @@ def _check_components(components: Any, pins: Mapping[str, Any]) -> list[str]:
     pinned = pins.get("components")
     if not isinstance(pinned, list) or not isinstance(components, list):
         return ["components missing, or no pinned component set"]
+    if any(not isinstance(c, dict) for c in [*components, *pinned]):
+        return ["a component entry is not an object"]
     out = []
-    if any(not isinstance(c, dict) or c.get("root") == "cwd" for c in components):
+    if any(c.get("root") == "cwd" for c in components):
         out.append("a component was read from the working directory")
-    key = lambda c: (c.get("path"), c.get("root"), c.get("sha256"))  # noqa: E731
+
+    def key(c: Mapping[str, Any]) -> str:
+        return json.dumps([c.get("path"), c.get("root"), c.get("sha256")])
+
     if sorted(map(key, components)) != sorted(map(key, pinned)):
         out.append("components differ from the pinned set")
     return out
@@ -262,7 +291,7 @@ def _check_config(config: Any, pins: Mapping[str, Any]) -> list[str]:
     return out
 
 
-def _check_endpoints(endpoints: Any, cloud_allowed: Any) -> list[str]:
+def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> list[str]:
     """Strict branch only: every endpoint is a local-file server the run spawned (round 2, item 6), with a pid and
     identity (round 7), and no role router may reach a cloud model."""
     if not isinstance(endpoints, list) or not endpoints:
@@ -279,6 +308,12 @@ def _check_endpoints(endpoints: Any, cloud_allowed: Any) -> list[str]:
             out.append(f"{name}: not spawned by this run")
         if not _is_int(ep.get("pid")) or ep.get("pid_start_time") is None:
             out.append(f"{name}: no server pid identity")
+        try:
+            port = urlsplit(str(ep.get("endpoint"))).port
+        except ValueError:
+            port = None
+        if not _is_int(server_port) or port != server_port:
+            out.append(f"{name}: endpoint {ep.get('endpoint')!r} is not on the pinned port {server_port!r}")
     if not isinstance(cloud_allowed, dict) or not cloud_allowed or any(v is not False for v in cloud_allowed.values()):
         out.append(f"cloud_allowed is not False on every role router: {cloud_allowed!r}")
     return out
@@ -295,6 +330,8 @@ def _check_semantic(row: Mapping[str, Any], pins: Mapping[str, Any]) -> list[str
     for comp in REQUIRED_SEMANTIC:
         if comp not in stamps:
             out.append(f"semantic stamp {comp!r} missing")
+        if not pinned.get(comp):
+            out.append(f"no pinned {comp!r} model")
     for comp, stamp in sorted(stamps.items()):
         if not isinstance(stamp, dict):
             out.append(f"semantic stamp {comp!r} is not an object")
@@ -321,12 +358,24 @@ def _check_served_identity(row: Mapping[str, Any], pins: Mapping[str, Any]) -> l
 
 
 def _check_code(row: Mapping[str, Any], ancestors: Mapping[str, bool]) -> list[str]:
-    sha = _evidence(row).get("executed_git_hash")
+    """The code under test: on main, at or after the version boundary, from a clean tree that did not change during
+    the run. ``ancestors[sha]`` is the caller's git answer to "descends from the boundary AND is on origin/main"."""
+    ev = _evidence(row)
+    sha = ev.get("executed_git_hash")
     if not sha:
         return ["no executed_git_hash"]
+    out = []
     if ancestors.get(sha) is not True:
-        return [f"code {sha} does not descend from the version boundary {VERSION_BOUNDARY[:9]}"]
-    return []
+        out.append(f"code {sha} is not on main at or after the version boundary {VERSION_BOUNDARY[:9]}")
+    if ev.get("end_executed_git_hash") != sha:
+        out.append("the code changed during the run (end hash differs)")
+    if ev.get("working_tree_dirty_src_scripts") is not False:
+        out.append("the src/scripts tree was dirty (or unstamped)")
+    if ev.get("code_changed_during_run") is not False:
+        out.append("code_changed_during_run is not False")
+    if (row.get("provenance") or {}).get("allow_dirty") is True:
+        out.append("written with --allow-dirty")
+    return out
 
 
 def find_prior(
@@ -366,6 +415,8 @@ def _check_origin(row, re, prior, rows, pins, ancestors, depth) -> list[str]:  #
     pre = _run_evidence(prior)
     if not isinstance(inh, dict) or pre is None:
         return out + ["inherited_from or the prior's run_evidence missing"]
+    if set(inh) != INHERITED_FROM_KEYS:
+        out.append(f"inherited_from keys differ from rev 17's set: {sorted(set(inh) ^ INHERITED_FROM_KEYS)}")
     if inh.get("harness_run_id") != _evidence(prior).get("harness_run_id") or not inh.get("harness_run_id"):
         out.append("inherited_from.harness_run_id does not name the prior")
     if inh.get("session_id") != prior.get("session_id") or not prior.get("session_id"):

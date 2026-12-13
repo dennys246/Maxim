@@ -39,8 +39,11 @@ the harness's overrides:
 - `PASSTHROUGH` is matched by pattern, not looked up by name (round 2, item 8): `PATH`, `LANG`, `LC_*`, `PYTHON*`
   and `HF_HOME`. The pinned-pairs equality catches any drift. `HF_HOME` is REQUIRED: the harness refuses to start
   without it, and the fence fails a row whose env lacks it.
-- the overrides are `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID`, `MAXIM_ROLE=solo`,
-  `MAXIM_DISABLE_PEER_CONFIG=1` and `HF_HUB_OFFLINE=1`, plus the B4 arm variables.
+- the overrides are `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID`, `MAXIM_ROLE=solo` and
+  `HF_HUB_OFFLINE=1`, plus the B4 arm variables. NOT `MAXIM_DISABLE_PEER_CONFIG` (code review, wire lens,
+  BLOCKING): under it `_apply_lane_config_to_env` returns before copying `llm.n_ctx`/`llm.profile` from the pinned
+  `config.json`, so the server would spawn at the tier's n_ctx. The hermetic XDG dir holds no `peer.yml`, and
+  `MAXIM_ROLE=solo` outranks every role signal.
 
 **Semantic encoder** (round 2, item 1, fail-open). A hermetic HOME would otherwise move the HF cache. On a cache
 miss, the encoder and semantic similarity fall back silently, to hash embeddings and to lexical matching, and a recall
@@ -213,8 +216,21 @@ The spec's `stdin` must be `DEVNULL`, and `cwd` must be the row's empty `cwd/`.
 
 **Unknown channel or `run_evidence` keys fail.**
 
-**Code check.** The row's code commit descends from `c56fb0e03`. This is checked with `_provenance.is_ancestor_of_main`
-plus an ancestry check on the boundary.
+**Code check.** The row's code commit descends from `c56fb0e03` AND is on `origin/main`
+(`_provenance.is_ancestor` and `is_ancestor_of_main`, both in the analyzer). The tree was clean
+(`working_tree_dirty_src_scripts is False`, not `--allow-dirty`), and the code did not change during the run
+(`code_changed_during_run is False`, end hash equal to start hash). The fence is ADDITIVE to the evidence gate
+(`_evidence_records.judge_sim_fields` / `judge_b0_fields`); the prereq-7 analyzer runs both.
+
+**Where the fence reads each stamp** (code review): `row["sims"][0][<key>]`, the projection of
+`report.provenance[<key>]` through `_provenance._EVIDENCE_PROVENANCE`. Each producer adds its key there:
+`run_evidence` (#1944 PR B), `semantic_components` (prereq 4, top level, never under `run_evidence`) and
+`served_model_identity` (OB4 / #1632). A strict-xfail composition test turns green when `run_evidence` is
+projected.
+
+**Harness refusals** (code review): `--model` must equal the pinned `language_model`, `--resume` is refused in the
+B4 mode (resume cleanliness keys on cloud tokens), and a block preflight re-resolves `maxim.__file__` under a row's
+own env.
 
 **Resume chain** (round 1, items 5 and 6). For B the prior is A; for C it is C_prior. The prior is THE unique row
 with the same `(scenario, trial)` and the required arm. Zero candidates or more than one fails the row. The checks:
