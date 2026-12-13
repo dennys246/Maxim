@@ -1166,7 +1166,7 @@ def _default_registry_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     work.mkdir()
     monkeypatch.chdir(work)
     monkeypatch.setenv("HOME", str(tmp_path / "registry_home"))
-    reg = build_tool_registry(internet_launch_enabled=True)
+    reg = build_tool_registry(approval_exempt=False, internet_launch_enabled=True)
     tools = [reg.get(n) for n in reg.list_all()]
     require(len(tools) >= 10, f"the default registry is suspiciously small: {[t.name for t in tools]}")
     for t in tools:

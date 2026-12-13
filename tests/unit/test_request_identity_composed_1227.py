@@ -210,3 +210,50 @@ def test_e_no_call_is_unbound(runs: dict[str, dict[str, Any]], arm: str) -> None
     run = runs[arm]
     unbound = [r for r in run["records"] if r["agent_id"] == UNATTRIBUTED]
     assert not unbound, "calls with no bound agent_id:\n" + _show({"records": unbound})
+
+
+# ── B0b G5: the composed run's REPORT stamps the AUT-model verdict (docs/plans/baseline_floors_b0b_approach.md §7) ──
+# The scripted backend is booked as the in-process llama backend over one scripted file (``_scripted_llama_backend``),
+# so the report's join, the verdict and the record are the shipped code end to end; only answers and bytes are fake.
+_B0B_RUNS: dict[str, dict[str, Any]] = {}
+
+
+def _b0b_report(arm: str, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    if arm in _RUNS:  # the module fixture's arms already ran: read their reports
+        return RUN_SIDE[arm]["identity"]["report"]
+    if arm not in _B0B_RUNS:
+        run_arm(arm, Path(tmp_path_factory.mktemp(arm)), real_routers=True)
+        _B0B_RUNS[arm] = RUN_SIDE[arm]["identity"]["report"]
+    return _B0B_RUNS[arm]
+
+
+@pytest.mark.parametrize("arm", ARMS)
+def test_b0b_the_dual_arms_reports_stamp_established(runs: dict[str, dict[str, Any]], arm: str) -> None:
+    report = RUN_SIDE[arm]["identity"]["report"]
+    prov = report["provenance"]
+    assert prov["provenance_schema"] == 3
+    assert (prov["aut_model_attribution"], prov["aut_model_attribution_reasons"]) == ("established", []), (
+        report["finish_reason"],
+        prov["aut_model_attribution_reasons"],
+    )
+    aut = prov["llm_calls"][str(prov["aut_router_serial"])]
+    assert {e["identity_source"] for e in aut["entries"]} == {"local_file"}
+    assert {(i["role"], i["agent_id"]) for i in aut["identities"]} <= {
+        ("aut", prov["aut_agent_id"]),
+        ("aut", "sim_orchestrator"),
+    }
+
+
+def test_b0b_a_single_model_arm_stamps_shared_router(tmp_path_factory: pytest.TempPathFactory) -> None:
+    prov = _b0b_report("identity_shared", tmp_path_factory)["provenance"]
+    assert prov["aut_router_serial"] == prov["language_router_serial"]
+    assert prov["aut_model_attribution"] == "not_established"
+    assert "shared_router" in prov["aut_model_attribution_reasons"]
+
+
+def test_b0b_the_designer_on_the_narrators_router_stamps_aut_role_off_aut_router(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    prov = _b0b_report("identity_designer_swapped", tmp_path_factory)["provenance"]
+    assert prov["aut_model_attribution"] == "not_established"
+    assert "aut_role_off_aut_router" in prov["aut_model_attribution_reasons"], prov["aut_model_attribution_reasons"]

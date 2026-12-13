@@ -48,7 +48,7 @@ from maxim.runtime.loop_perception import (
     percept_text,
     record_command,
     take_observation,
-    take_user_input,
+    take_sim_user_input,
 )
 
 # Module reference, not a name import: a test that patches the leaf also reaches the loop's call.
@@ -1259,7 +1259,7 @@ def _run_agentic_loop_body(
         seed_runtime_run_mode(state)  # keeps a mode already there (#963 Q5: the run mode, not the operational one)
 
         # The tick's input, read ONCE from every channel and memorized as it arrives (Session R): §1.2 enriches it
-        _user_input = take_user_input(observation, state, agent, sim_mode=sim.is_sim_mode, clean_sim=sim.clean_sim)
+        _user_input = take_sim_user_input(observation, state, agent, sim)
         transcript, hard_override, cli_input, is_agentic_voice_input, _addressed = _user_input[:5]
         _percept_enrichment_text = ""
         _percept_text_for_cycle = ""
@@ -1447,11 +1447,7 @@ def _run_agentic_loop_body(
                 continue
 
             # Store in state and memory (only reached if NOT the answer to a pending prompt)
-            ctrl.store_user_input(cli_text, source_type, origin=_user_input.source)
-
-            # Speculative pre-fetching
-            ctrl.run_prefetch(cli_text)
-            pending_prefetch = ctrl.pending_prefetch
+            pending_prefetch = ctrl.store_and_prefetch(cli_text, source_type, _user_input)
 
         hard_stop_reason = check_hard_stop(transcript, hard_override)
         if hard_stop_reason:

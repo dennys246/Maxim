@@ -276,6 +276,9 @@ class LLMRequest:
     # narrator, #1048): a follow-up prompt renders them after the result, so they are not lost to the follow-up
     # branch. Empty for every loop without planning liveness.
     deferred_inputs: list[str] = field(default_factory=list, compare=False)
+    # Who said each of ``deferred_inputs``, by POSITION (#1943, point 5). The prompt pairs them with ``with_origins``,
+    # so a missing or short list leaves the tail UNKNOWN (labelled), never trusted.
+    deferred_input_origins: list[InputSource] = field(default_factory=list, compare=False)
 
     # Inbound comms (#1481): the run's held messages, read when the prompt is BUILT (``InboundFeed.held``). The prompt
     # builder records the nonce of each message frame it rendered; the worker keeps the ids whose frame survived the
