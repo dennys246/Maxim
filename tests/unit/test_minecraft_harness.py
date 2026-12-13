@@ -60,6 +60,9 @@ class TestLoopKwargsPins:
         hub = _Stub()
         hub.hippocampus = object()  # run_loop_stack checks hippocampus is memory_hub.hippocampus (#1858 R1)
         aut.bio.pain_bus, aut.bio.memory_hub, aut.bio.hippocampus = object(), hub, hub.hippocampus
+        # #1858 PR B: the stack's pipeline and gate reach the loop; it builds no DN (#1949)
+        aut.bio.bio_enrichment_pipeline, aut.bio.thought_gate = object(), object()
+        aut.bio.default_network = None
         aut.bio.on_session_end = lambda: None
         aut.persistence_dir = str(tmp_path / "aut")
         calls: list[dict] = []
@@ -77,10 +80,18 @@ class TestLoopKwargsPins:
         aut, kwargs = self._recorded(tmp_path, monkeypatch)
         assert aut.loop_components_absent == []
         assert kwargs["state"].data["maxim_runtime"]["loop_components_absent"] == []
-        # owner decision 2026-12-05: the stated omissions ride beside it (PR A: the four #1858 PR B wires or keeps)
-        omitted = ["bio_enrichment_pipeline", "default_network", "imagination_trigger", "thought_gate"]
+        # owner decision 2026-12-05: the stated omissions ride beside it; after #1858 PR B, the DN and trigger (#1949)
+        omitted = ["default_network", "imagination_trigger"]
         assert aut.loop_components_omitted == omitted
         assert kwargs["state"].data["maxim_runtime"]["loop_components_omitted"] == omitted
+
+    def test_the_stacks_pipeline_and_gate_reach_the_loop(self, tmp_path, monkeypatch):
+        """#1858 PR B: the enrichment pipeline and thought gate the loop gets are the stack's own, by identity (a stub
+        dropped to ``None`` or swapped for another object fails); no DefaultNetwork (#1949)."""
+        aut, kwargs = self._recorded(tmp_path, monkeypatch)
+        for name in ("bio_enrichment_pipeline", "thought_gate"):
+            assert kwargs[name] is getattr(aut.bio, name), name
+        assert kwargs["default_network"] is None
 
     def test_consolidation_full_and_substrate_primary_are_pinned(self, tmp_path, monkeypatch):
         """The ship gate's second half: the HARNESS passes consolidation=full
@@ -114,6 +125,8 @@ class TestLoopKwargsPins:
             "pain_bus",
             "memory_hub",
             "hippocampus",
+            "bio_enrichment_pipeline",
+            "thought_gate",
             "max_steps",
             "stop_event",
             "target_hz",
@@ -325,6 +338,33 @@ class TestReducedEndToEndSmoke:
             assert not verdict_is_green(verdict), (
                 f"{verdict}: a dead world feed must not smoke GREEN (the vacuity the review demonstrated)"
             )
+        finally:
+            if aut is not None:
+                aut.client.close()
+            server.close()
+
+    def test_two_runs_on_one_aut_record_what_each_ran(self, tmp_path, monkeypatch):
+        """#1858 PR B review: scripts run several loops on one AUT (Exp 58's pre/post probe, water_trial's windows,
+        r3_pilot), and ``run_minecraft_aut`` ends each with the stack's session end. Each run gets the stack's
+        pipeline and gate, the second as the first, and records the same composition; the stack holds no DN that a
+        per-run session end could close (``run_loop_stack`` refuses a closed one, R1)."""
+        monkeypatch.chdir(tmp_path)
+        server = FakeBridgeServer(seed=11, state_interval_s=0.05)
+        aut = None
+        try:
+            aut = build_minecraft_aut(
+                agent_id="two_runs",
+                bridge_port=server.port,
+                persistence_dir=str(tmp_path / "two_runs"),
+                action_timeout_s=2.0,
+            )
+            assert aut.bio.default_network is None
+            assert aut.bio.bio_enrichment_pipeline is not None and aut.bio.thought_gate is not None
+            for _ in range(2):
+                aut.loop_components_absent = aut.loop_components_omitted = None
+                run_minecraft_aut(aut, max_steps=3, target_hz=8.0)
+                assert aut.loop_components_absent == []
+                assert aut.loop_components_omitted == ["default_network", "imagination_trigger"]
         finally:
             if aut is not None:
                 aut.client.close()
@@ -565,7 +605,13 @@ def test_run_minecraft_aut_records_unknown_when_the_loop_refuses_before_the_writ
     aut = MH.MinecraftAut(
         agent_id="u",
         persistence_dir=str(tmp_path),
-        bio=type("B", (), {"memory_hub": None, "hippocampus": None, "pain_bus": None})(),
+        bio=type(
+            "B",
+            (),
+            dict.fromkeys(
+                ("memory_hub", "hippocampus", "pain_bus", "bio_enrichment_pipeline", "thought_gate", "default_network")
+            ),
+        )(),
         executor=None,
         percept_source=None,
     )
