@@ -161,8 +161,9 @@ never reap. A missed orphan cannot pass a row anyway: the next row would attach 
      June `SCHEMA_VERSION` stays 1.0.
 3. **`final_report_sha256`** on every row: the harness's hash of the child's `report.json`, taken after exit and
    before any copy.
-4. **A fire-free C prior per `(scenario, trial)`**, written as its own `arm = "C_prior"` row, never shared across
-   scenarios (round 1, item 5). It carries the fire-free arc's own probe verdict.
+4. **A fire-free C prior per `(scenario, trial)`.** DEFERRED to the arm-list PR (prereq 6). The June loop still
+   shares one prior across scenarios, so this PR cannot place it. The fence already fails every C row whose prior
+   lacks `fire_free_probe == "clean"`, so nothing passes before that PR lands.
 5. **`b4_row_fence(row, rows, pins) -> list[str]`**, pure. It is wired now into `analyze_exp37.py`: every row's
    reason list is recorded there, without gating (round 1, item 11). The B4 analyzer (prereq 7) then gates on it.
 
