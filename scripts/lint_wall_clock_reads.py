@@ -66,9 +66,10 @@ ALLOWLIST_REL = "scripts/wall_clock_allowlist.json"
 FORMAT_VERSION = "1.0"
 COUNTED = frozenset({"wall", "monotonic", "calendar"})
 CATEGORIES = frozenset({"process", "scheduling", "motor-io", "real-world-io", "cost"})
-#: The stages a ``pending:`` read may name (world_clock_a_pre.md §Site families and §Placements): A-pre's PRs 2 to 5,
-#: A-post, and OD-A7 (ids, after the 1.4.0 cut). A new stage is added here, in the plan's own words, or not at all.
-PENDING_STAGES = ("PR 2", "PR 3", "PR 4", "PR 5", "A-post", "OD-A7")
+#: The stages a ``pending:`` read may name (world_clock_a_pre.md §Site families and §Placements): A-pre's PR 5, A-post,
+#: and OD-A7 (ids, after the 1.4.0 cut). A new stage is added here, in the plan's own words, or not at all. A stage
+#: leaves this tuple in the PR that empties it (PRs 2 to 4 have), so nothing is newly placed in a PR that has shipped.
+PENDING_STAGES = ("PR 5", "A-post", "OD-A7")
 _PENDING = re.compile(r"^pending:(?:" + "|".join(re.escape(s) for s in PENDING_STAGES) + r")(?![0-9A-Za-z-])")
 
 

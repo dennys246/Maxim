@@ -417,6 +417,27 @@ PR 0's precondition tests found two premises of this plan false on main:
 - The census's three `PR 3:` rules, which place these consumers' SCN calls, now read `port-gated since PR 3`.
 - PR 3 is stacked on PR 2 (both edit the allowlist).
 
+**Taken at PR 4 (2026-11-29; no owner decision needed, the plan's row decides it):**
+- `Hippocampus.__init__` takes a keyword-only `machinery_clock=` (host default), and `store_observation`'s
+  de-duplication window reads `machinery_clock.now_s()`: under the host default that is the `time.time()` it read
+  before, read at call time (I2). The window never persists, so its stamp and its reader move together as one closed
+  pair (I4), and the allowlist's one `pending:PR 4` entry is gone.
+- `Hippocampus.from_config` and `Hippocampus.empty` build through `cls(...)`, so each takes and passes the same
+  keyword: OD-A10 can hand the clock to whichever constructor it uses. The 8 production construction sites keep the
+  default (D-WC7).
+- G-window, G-pace and G-long's A-pre half flip green (the row names G-window and G-long; G-pace's surface is the same
+  window, §Gates). Each is proven by deletion: with the window back on `time.time()` all three fail, and their setup
+  controls stay green. G-long's full-loop half stays strict red for A-post.
+- **Decided at PR 4's review (owner, 2026-11-29):** a machinery clock that goes backwards (a world that resets
+  its clock, or a wall stepped back) suppresses nothing. A stamp left in the future is outside the window, and the
+  prune drops it (`0 <= now - last_seen < window`; keep `cutoff < t <= now`). The host path changes in that one case
+  only: after a backwards wall step a repeat is stored where it used to be dropped until the wall caught up.
+- The first consumer whose de-duplication moves once OD-A10 passes a clock is `runtime/agent_pool.py`'s NPC percepts
+  (`store_observation`): its 30 s then count world seconds.
+- `scripts/lint_wall_clock_reads.py::PENDING_STAGES` drops `PR 2`, `PR 3` and `PR 4`: a stage leaves it in the PR that
+  empties it, so no new read can be placed in a PR that has shipped.
+- PR 4 is stacked on PR 3 (both edit the allowlist and this plan).
+
 **Exit tests chosen from OD-WC1 to OD-WC7:**
 - **WC5, robots unchanged, is mandatory.** It lands green in PR 0 as characterization:
   - the existing suite on host defaults;
