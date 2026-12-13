@@ -1848,13 +1848,7 @@ def _files(root: Path) -> list[str]:
 
 
 # Threads the run leaves alive that are NOT pinned in ``threads_left_alive``, by name prefix, with the reason.
-_THREADS_EXCLUDED = {
-    "memctx_": "MemoryAgent._context_pool is a CLASS-level ThreadPoolExecutor, created by the first MemoryAgent "
-    "in the PROCESS and never shut down (#1263, its memctx part). Whether THIS run adds its threads, and whether "
-    "the pool is alive at all after it, depends on what ran earlier in the process (test order and selection): "
-    "since #1260 (no AUT follow-up) the precampaign and stdin arms do not start it in a fresh process but see it "
-    "alive after an earlier arm or test started it. Neither is pinned; #1263's memctx owner fix is what pins it.",
-}
+_THREADS_EXCLUDED: dict[str, str] = {}  # empty since #1263's memctx part: the pool is call-scoped, so a run adds none
 
 
 def _threads_left(before: list[threading.Thread]) -> dict[str, Any]:

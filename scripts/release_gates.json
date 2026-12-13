@@ -325,8 +325,15 @@
           "id": "1263.memctx",
           "ref": "#1263",
           "scope": "#1263 part 1: the MemoryAgent memctx_* context pool has an owner that shuts it down; no memctx thread a run started is left running by teardown.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_memctx_pool_owner_1263.py::test_no_memctx_thread_outlives_the_queries_that_started_it",
+            "tests/unit/test_memctx_pool_owner_1263.py::test_while_a_timed_out_calls_queries_run_no_new_pool_starts",
+            "tests/unit/test_orchestrator_characterization_golden.py::test_the_run_leaves_no_memctx_thread_running_1263"
+          ],
+          "red_gate": {
+            "commit": "054af1243d01a2ce6f530fb840db3323a6971a03",
+            "nodeid": "tests/unit/test_memctx_pool_owner_1263.py::test_no_memctx_thread_outlives_the_queries_that_started_it"
+          }
         },
         {
           "id": "1263.teardown-finally",
