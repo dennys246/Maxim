@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import importlib.util
 import json
 import os
 import shutil
@@ -55,6 +56,8 @@ import _provenance  # noqa: E402  (scripts/_provenance.py, loaded from THIS tree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/: _child_env (#1593)
 from _child_env import child_env  # noqa: E402
+import _b4_fence  # noqa: E402
+import _b4_launch  # noqa: E402
 
 # ─── Constants (frozen at v1) ────────────────────────────────────────────
 
@@ -63,8 +66,11 @@ from _child_env import child_env  # noqa: E402
 # home inherited); a failed sim is recorded as a status "failed" row before the fire aborts. All ADDITIVE, so
 # SCHEMA_VERSION stays 1.0: the analyzer refuses any other schema, and the committed 1.0 files must still
 # reproduce without a flag.
-HARNESS_VERSION = "1.1"
+HARNESS_VERSION = "1.2"
 SCHEMA_VERSION = "1.0"
+# 1.2 (B4 harness PR): the resume copy is a full copy (lock files carried, nothing skipped), and the opt-in B4
+# launch mode adds a top-level ``b4`` block to its rows. June-mode rows keep the 1.0 shape; the version tells a
+# post-change June row from an earlier one.
 EXPERIMENT_ID = "exp37_cross_session_graduation"
 
 # SCENARIOS is the DEFAULT analyzed set (Exp 37 pair). It is intentionally NOT
@@ -237,6 +243,22 @@ class SimResult:
     # The report's echoed evidence (_provenance.sim_evidence) and that of every session the home already held.
     evidence: dict[str, Any] = dataclasses.field(default_factory=dict)
     depends_on: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    # B4 launch mode only: the launch spec, the harness's hash of the run's own report, and (for a resumed arm) the
+    # copy's stores digest. Empty for the June modes, whose rows keep their 1.0 shape.
+    b4: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class B4Launch:
+    """The B4 launch mode's inputs (docs/plans/b4_harness_fence_approach.md, §Hermetic launch and §Launch mode).
+    Harness-local and never persisted, so CC3 does not apply."""
+
+    pins: dict[str, Any]
+    pinned_config_dir: Path
+    workdir: Path
+    language_model: str
+    server_port: int
+    supervisor_kill_s: int
 
 
 class CostCapExceeded(RuntimeError):
@@ -306,6 +328,8 @@ def run_one_sim(
     mock: bool = False,
     mock_failure_count: int = 0,
     timeout_s: int = 1800,
+    b4: B4Launch | None = None,
+    row_dir: Path | None = None,
 ) -> SimResult:
     """Run one sim and return the parsed report + actions.
 
@@ -323,7 +347,14 @@ def run_one_sim(
         before = _provenance.list_sessions(data_home)
         _mock_sim(data_home, goal, model, max_turns, resume_session, mock_failure_count, run_id=run_id)
         return _own_session(data_home, run_id, before, returncode=0, resume_session=resume_session)
-    result = _real_sim(data_home, goal, model, max_turns, resume_session, extra_env or {}, timeout_s, run_id)
+    if b4 is not None:
+        if row_dir is None:
+            raise ValueError("the B4 launch mode needs a row_dir")
+        result = _real_sim_b4(
+            data_home, goal, max_turns, resume_session, extra_env or {}, timeout_s, run_id, b4, row_dir
+        )
+    else:
+        result = _real_sim(data_home, goal, model, max_turns, resume_session, extra_env or {}, timeout_s, run_id)
     # Inter-sub-sim pacing (--pace-s): let the cloud provider's per-minute rate
     # bucket recover between sub-sims. Sequential runs of dense-prompt sub-sims
     # otherwise build sustained ITPM that triggers 429s mid-run (the 2026-06-08
@@ -457,6 +488,132 @@ def _is_cloud_model(model: str) -> bool:
     return any(model.startswith(prefix) for prefix in CLOUD_MODEL_PREFIXES)
 
 
+def _link_models(data_home: Path) -> None:
+    """Symlink the models cache so resumed runs don't re-download GGUFs.
+
+    Per CLAUDE.md "Parallel sessions use worktrees", sharing model weights across MAXIM_DATA_HOMEs is safe: it is a
+    binary cache, not substrate state. The B4 fence binds the served file by identity, never by this path.
+    """
+    src_models = Path(os.path.expanduser("~/.maxim/models"))
+    models_link = data_home / "models"
+    if src_models.exists() and not models_link.exists():
+        try:
+            models_link.symlink_to(src_models)
+        except OSError:
+            pass
+
+
+def _real_sim_b4(
+    data_home: Path,
+    goal: str,
+    max_turns: int,
+    resume_session: str | None,
+    extra_env: dict[str, str],
+    timeout_s: int,
+    run_id: str,
+    b4: B4Launch,
+    row_dir: Path,
+) -> SimResult:
+    """One B4 row: an isolated launch, its spec recorded from the kwargs the child got, and a server check before
+    and after (docs/plans/b4_harness_fence_approach.md). A server that may still be alive halts the block
+    (:class:`_b4_launch.BlockHalt`); the harness never reaps."""
+    rows = _b4_launch.prepare_row(row_dir, data_home=data_home, pinned_config_dir=b4.pinned_config_dir)
+    _link_models(data_home)
+    cmd = [
+        _resolve_maxim_binary(),
+        "--sim",
+        goal,
+        "--embodiment",
+        "bodies/infant_humanoid",
+        "--interactive",
+        "false",
+        "--sim-max-turns",
+        str(max_turns),
+        "--language-model",
+        b4.language_model,
+    ]
+    if resume_session is not None:
+        cmd.extend(["--resume-sim", resume_session])
+    env = _b4_launch.hermetic_env(
+        os.environ, rows, run_id=run_id, supervisor_kill_s=b4.supervisor_kill_s, arm_env=extra_env
+    )
+    kwargs = _b4_launch.launch_kwargs(env, rows.cwd)
+    slots = {"goal": goal, **({"resume_session": resume_session} if resume_session else {})}
+    interpreter = _provenance._shebang_interpreter(cmd[0])
+    spec, local = _b4_launch.launch_spec(cmd, kwargs, rows, workdir=b4.workdir, slots=slots, interpreter=interpreter)
+    (rows.root / "local_values.json").write_text(json.dumps(local, indent=2, sort_keys=True))
+    _halt_if_server(interpreter, kwargs, b4.server_port, pids=[], expect_pids=False, when="before the row")
+
+    before = _provenance.list_sessions(data_home)
+    outcome = _b4_launch.run_child(cmd, kwargs, timeout_s=timeout_s, grace_s=_b4_launch.grace_for(b4.supervisor_kill_s))
+    log_path = rows.root / "sim.log"
+    log_path.write_text(
+        f"exit={outcome.returncode} timed_out={outcome.timed_out} killed={outcome.escalated_to_kill}\n"
+        f"cmd={cmd!r}\nstdout:\n{outcome.stdout}\nstderr:\n{outcome.stderr}"
+    )
+    report = _newest_own_report(data_home, run_id, before)
+    pids = _b4_launch.server_pids_from_report(report)
+    _halt_if_server(interpreter, kwargs, b4.server_port, pids=pids or [], expect_pids=True, when="after the row")
+    if outcome.timed_out:
+        raise RuntimeError(f"maxim --sim timed out after {timeout_s}s (resume={resume_session!r}). Log: {log_path}")
+    result = _own_session(data_home, run_id, before, returncode=outcome.returncode or 0, resume_session=resume_session)
+    report_path = data_home / "sim_reports" / result.session_id / "report.json"
+    result.b4.update(
+        {
+            "launch_mode": "b4_local",
+            "row_dir": str(rows.root.resolve().relative_to(b4.workdir.resolve())),
+            "launch_spec": spec,
+            "final_report_sha256": _b4_launch.file_sha256(report_path),
+        }
+    )
+    return result
+
+
+def _newest_own_report(data_home: Path, run_id: str, before: set[str]) -> dict[str, Any] | None:
+    """The run's own report if it wrote one, for its server pids. A timed-out run may have written none, and
+    then the pid is unknown, which halts the block (round 7)."""
+    try:
+        return _provenance.find_own_report(data_home, run_id, before)[1]
+    except _provenance.OwnReportError:
+        return None
+
+
+def _halt_if_server(interpreter: str, kwargs: Any, port: int, *, pids: list[Any], expect_pids: bool, when: str) -> None:
+    state = _b4_launch.server_state(interpreter, kwargs, port=port, pids=pids)
+    reasons = _b4_launch.server_halt_reasons(state, expect_pids=expect_pids)
+    if reasons:
+        raise _b4_launch.BlockHalt(f"server check {when} failed: {'; '.join(reasons)}")
+
+
+def b4_block_preflight(b4: B4Launch) -> None:
+    """Once per block: every pinned semantic model loads through its own loader under a row's own env, and no
+    server is up. Either failure halts the block before any row runs (rounds 3–4)."""
+    row_dir = b4.workdir / f"preflight_{int(time.time() * 1000)}"
+    data_home = row_dir / "data_home"
+    data_home.mkdir(parents=True)
+    rows = _b4_launch.prepare_row(row_dir / "launch", data_home=data_home, pinned_config_dir=b4.pinned_config_dir)
+    env = _b4_launch.hermetic_env(
+        os.environ, rows, run_id=_provenance.harness_run_id(), supervisor_kill_s=b4.supervisor_kill_s, arm_env={}
+    )
+    kwargs = _b4_launch.launch_kwargs(env, rows.cwd)
+    interpreter = _provenance._shebang_interpreter(_resolve_maxim_binary())
+    # The provenance assert ran under the operator's env; ask again under a row's own HOME and cwd.
+    expected = (_REPO_ROOT / "src" / "maxim" / "__init__.py").resolve()
+    got = _b4_launch.maxim_file_in_child(interpreter, kwargs)
+    if got is None or Path(got).resolve() != expected:
+        raise _b4_launch.BlockHalt(f"a B4 row's child imports maxim from {got!r}, not this repo ({expected})")
+    models = b4.pins.get("semantic_models") or {}
+    failures = _b4_launch.encoder_preflight(
+        interpreter,
+        kwargs,
+        encoder_models=[models["encoder"]] if models.get("encoder") else [],
+        similarity_models=[models["similarity"]] if models.get("similarity") else [],
+    )
+    if failures:
+        raise _b4_launch.BlockHalt(f"semantic preflight failed: {'; '.join(failures)}")
+    _halt_if_server(interpreter, kwargs, b4.server_port, pids=[], expect_pids=False, when="at block start")
+
+
 def _real_sim(
     data_home: Path,
     goal: str,
@@ -473,16 +630,7 @@ def _real_sim(
     env.update(extra_env)
     env["MAXIM_HARNESS_RUN_ID"] = run_id
 
-    # Symlink the models cache so resumed runs don't re-download GGUFs.
-    # Per CLAUDE.md "Parallel sessions use worktrees" — sharing model weights
-    # across MAXIM_DATA_HOMEs is safe (binary cache, not substrate state).
-    src_models = Path(os.path.expanduser("~/.maxim/models"))
-    models_link = data_home / "models"
-    if src_models.exists() and not models_link.exists():
-        try:
-            models_link.symlink_to(src_models)
-        except OSError:
-            pass
+    _link_models(data_home)
 
     cmd = [
         _resolve_maxim_binary(),
@@ -1030,6 +1178,7 @@ def build_record(
         "aut_memories_formed": sim.report.get("aut_memories_formed", 0),
         "aut_causal_links": sim.report.get("aut_causal_links", 0),
         "wall_clock_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **({"b4": dict(sim.b4)} if sim.b4 else {}),
         **metrics,
     }
 
@@ -1362,6 +1511,47 @@ def assert_subsim_routed_not_local(data_home: Path, *, lane: str = PREFLIGHT_LAN
 # ─── Orchestration ───────────────────────────────────────────────────────
 
 
+def _launch_dir(data_home: Path) -> Path:
+    """A row's B4 launch dir (HOME, XDG, cwd): a sibling of its data home, never inside it, so the stores digest
+    never covers it. A dir left by an earlier attempt at the same row is removed, like the home itself, so nothing
+    an earlier child wrote reaches this one."""
+    launch = _b4_launch.launch_root_for(data_home)
+    if launch.exists():
+        shutil.rmtree(launch)
+    return launch
+
+
+def copy_home_for_resume(src: Path, dst: Path) -> str | None:
+    """Copy a prior arm's home for a resumed arm: a FULL copy, links kept as links, nothing skipped.
+
+    Both resume sites use this one function, so the B and C copies cannot drift. Lock files are copied too: every
+    Maxim lock is a released ``filelock`` file by the time the prior has exited, and copying it byte for byte is
+    what lets the copy's stores digest equal the prior's ``end_stores_sha256`` (#1944 PR B). The digest exclusion
+    list must never be used as a copy ignore list: it would drop the prior's ``report.json``, which
+    ``--resume-sim`` reads, and the ``models`` link. Design: docs/plans/b4_harness_fence_approach.md.
+
+    Returns ``stores_digest(dst)`` from #1944's ``store_digest`` module, loaded by path. That module must stay
+    stdlib-only, like ``child_env.py``, or loading it here becomes an in-harness import of ``maxim``. Returns None while that
+    module is not on this tree; the B4 fence refuses a None digest, so a missing digest is never read as a match.
+    """
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, symlinks=True)
+    return _stores_digest(dst)
+
+
+def _stores_digest(root: Path) -> str | None:
+    loader = Path(__file__).resolve().parent / "_store_digest.py"
+    if not loader.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_b4_store_digest", loader)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return str(module.stores_digest(root))
+
+
 def run_benchmark(
     *,
     out_path: Path,
@@ -1378,8 +1568,12 @@ def run_benchmark(
     max_consecutive_failures: int = 3,
     resume: bool = False,
     subsim_timeout_s: int = 1800,
+    b4: B4Launch | None = None,
 ) -> dict[str, Any]:
     """Drive paired trials across arms × scenarios. Returns a summary dict.
+
+    ``b4`` selects the B4 launch mode (docs/plans/b4_harness_fence_approach.md): every real row runs isolated and
+    records its launch spec, and the block starts with the semantic and server preflights.
 
     ``cleanup_after_trial=True`` removes per-trial sandboxes once the
     trial's last record is committed to the JSONL. The default preserves
@@ -1389,6 +1583,11 @@ def run_benchmark(
     """
     workdir.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if b4 is not None:
+        if mock:
+            raise ValueError("the B4 launch mode runs real sims only; it has no mock")
+        b4_block_preflight(b4)
 
     arms_set = set(arms)
     unknown = arms_set - set(ARMS)
@@ -1435,11 +1634,6 @@ def run_benchmark(
     # once, before any further sub-sims kick off. Skipped in mock mode (no
     # decision log written).
     preflight_ran = False
-
-    # Skip patterns for substrate copy: omit live filelock files that
-    # may carry stale PIDs from the prior run. Models cache symlink is
-    # preserved by symlinks=True at copytree level.
-    copy_ignore = shutil.ignore_patterns("*.lock", "*.lock.tmp")
 
     def _emit(rec: dict[str, Any]) -> None:
         nonlocal cumulative_cost, records_written, observed_max_record_cost
@@ -1567,8 +1761,11 @@ def run_benchmark(
                         mock=mock,
                         mock_failure_count=4,
                         timeout_s=subsim_timeout_s,
+                        b4=b4,
+                        row_dir=_launch_dir(a_home),
                     )
-                    if not mock and not preflight_ran:
+                    # The B4 mode spawns its own server on purpose; its endpoints are checked per row instead.
+                    if not mock and not preflight_ran and b4 is None:
                         assert_subsim_routed_not_local(arm_a_result.data_home)
                         preflight_ran = True
                     if "A" in arms_set:
@@ -1590,14 +1787,7 @@ def run_benchmark(
                     if arm_a_result is None:  # pragma: no cover — guarded above
                         raise RuntimeError(f"{arm} requires Arm A as prior")
                     resume_home = workdir / f"trial{trial_id:03d}_{scenario}_{arm}"
-                    if resume_home.exists():
-                        shutil.rmtree(resume_home)
-                    shutil.copytree(
-                        arm_a_result.data_home,
-                        resume_home,
-                        symlinks=True,
-                        ignore=copy_ignore,
-                    )
+                    copy_digest = copy_home_for_resume(arm_a_result.data_home, resume_home)
                     sim = _run_or_record(
                         arm,
                         scenario,
@@ -1612,7 +1802,11 @@ def run_benchmark(
                         mock=mock,
                         mock_failure_count=(1 if arm == "B" else 2),
                         timeout_s=subsim_timeout_s,
+                        b4=b4,
+                        row_dir=_launch_dir(resume_home),
                     )
+                    if sim.b4:
+                        sim.b4["copy_stores_digest"] = copy_digest
                     _emit(
                         build_record(
                             sim,
@@ -1646,8 +1840,10 @@ def run_benchmark(
                             mock=mock,
                             mock_failure_count=0,
                             timeout_s=subsim_timeout_s,
+                            b4=b4,
+                            row_dir=_launch_dir(prior_home),
                         )
-                        if not mock and not preflight_ran:
+                        if not mock and not preflight_ran and b4 is None:
                             assert_subsim_routed_not_local(arm_c_prior.data_home)
                             preflight_ran = True
                         prior_cost = float(arm_c_prior.report.get("cost_usd", 0.0))
@@ -1655,14 +1851,7 @@ def run_benchmark(
                         observed_max_record_cost = max(observed_max_record_cost, prior_cost)
                         _check_cost(cumulative_cost, cost_cap)
                     c_home = workdir / f"trial{trial_id:03d}_{scenario}_C"
-                    if c_home.exists():
-                        shutil.rmtree(c_home)
-                    shutil.copytree(
-                        arm_c_prior.data_home,
-                        c_home,
-                        symlinks=True,
-                        ignore=copy_ignore,
-                    )
+                    copy_digest = copy_home_for_resume(arm_c_prior.data_home, c_home)
                     sim = _run_or_record(
                         "C",
                         scenario,
@@ -1676,7 +1865,11 @@ def run_benchmark(
                         mock=mock,
                         mock_failure_count=3,
                         timeout_s=subsim_timeout_s,
+                        b4=b4,
+                        row_dir=_launch_dir(c_home),
                     )
+                    if sim.b4:
+                        sim.b4["copy_stores_digest"] = copy_digest
                     _emit(
                         build_record(
                             sim,
@@ -1787,6 +1980,24 @@ def main(argv: list[str] | None = None) -> int:
         "that died (credit exhaustion, kill) pick up where it left off instead "
         "of a full rerun.",
     )
+    parser.add_argument(
+        "--b4-pins",
+        type=Path,
+        default=None,
+        help="B4 launch mode: the pins dir (b4_pins.json + config/config.json + config/profiles.yml). Each row "
+        "runs isolated and records its launch spec (docs/plans/b4_harness_fence_approach.md).",
+    )
+    parser.add_argument(
+        "--b4-pins-sha256",
+        default=None,
+        help="The b4_pins.json sha256 the prereg states; the harness refuses any other pins.",
+    )
+    parser.add_argument(
+        "--supervisor-kill-s",
+        type=int,
+        default=60,
+        help="B4 mode: MAXIM_SUPERVISOR_KILL_S for each row (> 3); the timeout grace is this plus 10 s.",
+    )
     args = parser.parse_args(argv)
 
     # Provenance guard — refuse to run if the sub-sims would import a `maxim`
@@ -1817,6 +2028,14 @@ def main(argv: list[str] | None = None) -> int:
     scenarios = SCENARIO_SELECTIONS.get(args.scenario, (args.scenario,))
     workdir = args.workdir or Path(tempfile.mkdtemp(prefix="exp37_"))
 
+    b4: B4Launch | None = None
+    if args.b4_pins is not None:
+        try:
+            b4 = _b4_launch_from_args(args, workdir)
+        except _b4_launch.LaunchRefused as exc:
+            print(f"PREFLIGHT FAIL: {exc}", file=sys.stderr)
+            return 3
+
     try:
         summary = run_benchmark(
             out_path=args.out,
@@ -1833,7 +2052,15 @@ def main(argv: list[str] | None = None) -> int:
             max_consecutive_failures=args.max_consecutive_failures,
             resume=args.resume,
             subsim_timeout_s=args.subsim_timeout_s,
+            b4=b4,
         )
+    except _b4_launch.BlockHalt as exc:
+        print(
+            f"BLOCK HALT: {exc}\nNothing was reaped; the operator decides (e.g. `maxim llm reap`). A row that names "
+            "no server pid also halts: until #1944 PR B stamps llm_endpoints pids, every B4 row does.",
+            file=sys.stderr,
+        )
+        return 6
     except PreflightError as exc:
         print(f"ABORT: {exc}", file=sys.stderr)
         return 4
@@ -1852,6 +2079,35 @@ def main(argv: list[str] | None = None) -> int:
         f"(workdir={summary['workdir']}, cost=${summary['cumulative_cost_usd']:.2f})"
     )
     return 0
+
+
+def _b4_launch_from_args(args: argparse.Namespace, workdir: Path) -> B4Launch:
+    """The B4 mode's inputs, refused unless the pins hash to the sha256 the operator copied from the prereg."""
+    pins, problems = _b4_fence.load_pins(args.b4_pins / "b4_pins.json", expected_sha256=args.b4_pins_sha256)
+    if pins is None:
+        raise _b4_launch.LaunchRefused("; ".join(problems))
+    if args.resume:
+        # _complete_clean_groups keys cleanliness on cloud input tokens, which local B4 rows never have, so a
+        # resume would prune every finished B4 group. Run the next block into a new --out instead.
+        raise _b4_launch.LaunchRefused("--resume is not supported in the B4 launch mode")
+    for key in ("language_model", "server_port", "supervisor_kill_s"):
+        if key not in pins:
+            raise _b4_launch.LaunchRefused(f"pins lack {key!r}")
+    if int(pins["supervisor_kill_s"]) != args.supervisor_kill_s:
+        raise _b4_launch.LaunchRefused("--supervisor-kill-s differs from the pinned value")
+    if args.model != pins["language_model"]:
+        # Rows stamp --model, and the cost/zero-token guards key on it, so it must name what the child runs.
+        raise _b4_launch.LaunchRefused(
+            f"--model {args.model!r} != the pinned language_model {pins['language_model']!r}"
+        )
+    return B4Launch(
+        pins=pins,
+        pinned_config_dir=args.b4_pins / "config",
+        workdir=workdir,
+        language_model=str(pins["language_model"]),
+        server_port=int(pins["server_port"]),
+        supervisor_kill_s=args.supervisor_kill_s,
+    )
 
 
 if __name__ == "__main__":
