@@ -418,6 +418,48 @@ B0B_REASONS = (
     "aut_identity_late",
     "prior_state",
 )
+# #1944 PR B (docs/plans/run_evidence_stamps_approach.md §Final stamp names): the run-evidence stamp's exact key sets,
+# restated from ``src/maxim/simulation/run_evidence.py`` (a parity test pins the two). This gate checks the SHAPE only;
+# what the values must be is the B4 fence's question, not every record's.
+RUN_EVIDENCE_KEYS = frozenset(
+    {
+        "sealed",
+        "clean_sim",
+        "loops",
+        "sent_calls",
+        "bound_sends",
+        "derived_calls",
+        "unverified_requests",
+        "aut_state_origin",
+        "inherited_from",
+        "tag_coverage",
+        "operator_injections",
+        "external_tool_results",
+        "channels",
+        "diagnostics",
+        "boot_stores_sha256",
+        "stores_sha256",
+        "end_stores_sha256",
+    }
+)
+RUN_EVIDENCE_CHANNEL_KEYS = frozenset(
+    {
+        "stdin",
+        "argv",
+        "registered_tools",
+        "prompt_handler",
+        "entry",
+        "comms",
+        "tools",
+        "prefetch",
+        "components",
+        "config",
+        "prompts_dir",
+        "llm_endpoints",
+        "cloud_allowed",
+    }
+)
+RUN_EVIDENCE_INHERITED_KEYS = frozenset({"harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256"})
 B0B_COLLIDING_IDS = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut", "<other>"})
 B0B_HASHED_PREFIX = "#"
 
@@ -509,6 +551,8 @@ def judge_b0_fields(sim: dict, j: Judgement, ctx: Ctx, label: str, executed: str
         j.fail(f"{label}: aut_model_attribution {sim.get('aut_model_attribution')!r}")
     if value >= 3:
         judge_b0b_attribution(sim, j, label)
+    if value >= 4:
+        judge_run_evidence_shape(sim.get("run_evidence"), j, label)
     if not isinstance(sim.get("scenario_sha256"), str) or not HEX64.match(sim["scenario_sha256"]):
         j.fail(f"{label}: no scenario_sha256")
     index = sim.get("session_index")
@@ -635,6 +679,26 @@ def b0b_refusals(sim: dict) -> set[str]:
     if type(sim.get("session_index")) is not int or sim.get("session_index") != 0:
         out.add("prior_state")
     return out
+
+
+def judge_run_evidence_shape(evidence, j: Judgement, label: str) -> None:
+    """The run-evidence stamp (schema >= 4) has exactly its key sets: a dict with every top-level key, a ``channels``
+    dict with every channel, a ``diagnostics`` dict, and ``inherited_from`` either None or a dict with exactly its keys.
+    Values are not judged here."""
+    if not isinstance(evidence, dict):
+        j.fail(f"{label}: no run_evidence")
+        return
+    if set(evidence) != RUN_EVIDENCE_KEYS:
+        j.fail(f"{label}: run_evidence keys {sorted(set(evidence) ^ RUN_EVIDENCE_KEYS)} differ from the stamp's")
+        return
+    channels = evidence["channels"]
+    if not isinstance(channels, dict) or set(channels) != RUN_EVIDENCE_CHANNEL_KEYS:
+        j.fail(f"{label}: run_evidence channels are not the stamp's channel set")
+    if not isinstance(evidence["diagnostics"], dict):
+        j.fail(f"{label}: run_evidence diagnostics is not a dict")
+    inherited = evidence["inherited_from"]
+    if inherited is not None and not (isinstance(inherited, dict) and set(inherited) == RUN_EVIDENCE_INHERITED_KEYS):
+        j.fail(f"{label}: run_evidence inherited_from is not None or the stamp's key set")
 
 
 def judge_b0b_attribution(sim: dict, j: Judgement, label: str) -> None:

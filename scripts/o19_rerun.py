@@ -941,13 +941,25 @@ MOCK63B_PHASE2 = {
 _MOCK63B_REPLY = "I listen and keep still."
 
 
+def _mock_run_evidence() -> dict:
+    """The run-evidence stamp with nothing proved, in the shape ``_evidence_records`` checks."""
+    from _evidence_records import RUN_EVIDENCE_CHANNEL_KEYS, RUN_EVIDENCE_KEYS
+
+    stamp: dict = dict.fromkeys(sorted(RUN_EVIDENCE_KEYS))
+    stamp["channels"] = dict.fromkeys(sorted(RUN_EVIDENCE_CHANNEL_KEYS))
+    stamp["diagnostics"] = {}
+    return stamp
+
+
 def _mock_b0_fields(index: int, cap: int) -> dict:
     """The B0 serving fields a sim report stamps (C4''), for one router that served every turn, at the schema the writer
-    stamps (3, B0b): its per-identity counts, the window total, and a verdict the gate can reproduce (one router serves
-    both roles, so ``shared_router``; a resumed phase is ``prior_state`` too)."""
+    stamps (4, #1944 PR B): its per-identity counts, the window total, a verdict the gate can reproduce (one router serves
+    both roles, so ``shared_router``; a resumed phase is ``prior_state`` too), and the run-evidence stamp with nothing
+    proved (every value None, the shape the gate checks)."""
     counts = {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0}
     return {
-        "provenance_schema": 3,
+        "provenance_schema": 4,
+        "run_evidence": _mock_run_evidence(),
         "serving_captured": True,
         "concurrent_sims": False,
         "sampling_complete": True,

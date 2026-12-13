@@ -337,10 +337,10 @@ def test_the_report_carries_the_schema_and_the_b0_fields() -> None:
 
     prov = run_provenance(capture_start_provenance(), llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", resume=None,
                           adopted=False, goal="")  # fmt: skip
-    assert prov["provenance_schema"] == PROVENANCE_SCHEMA == 3
+    assert prov["provenance_schema"] == PROVENANCE_SCHEMA == 4
     assert prov["aut_model_attribution"] == "not_established"  # no routers, no AUT: B0b refuses (its own tests)
     assert prov["aut_model_attribution_reasons"] and "aut_agent_id" in prov
-    assert "serving_token" not in prov
+    assert "serving_token" not in prov and "run_evidence_token" not in prov
     json.dumps(prov)
 
 

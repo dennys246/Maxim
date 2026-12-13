@@ -830,8 +830,9 @@ def shut_down_aut_instance(aut_instance: Any, *, bound: Deadline | None) -> None
 
 def release_start_provenance(start_provenance: Any, *, bound: Deadline | None) -> None:
     """Abort-only: release the serving registration ``capture_start_provenance`` made, so a later sim is not stamped
-    ``concurrent_sims``. On the normal path the report stamp consumes it (``save_run_report`` -> ``run_provenance`` ->
-    ``serving_provenance._release_sim``)."""
+    ``concurrent_sims``, and the run's evidence record. On the normal path the report stamp consumes the first
+    (``save_run_report`` -> ``run_provenance`` -> ``serving_provenance._release_sim``) and ``end_run`` releases the
+    second."""
     from maxim.simulation import report
 
     report.release_start_provenance(start_provenance)
@@ -1409,6 +1410,7 @@ def save_run_report(
 
     report_dir = str(_sim_reports_dir())
     display_status(f"Saving report to {report_dir}/{report.session_id}/...")
+    refresh_report_stamp(tail, report)
     save_report(report, base_dir=report_dir)
 
     action_count = len(bridge.get_all_actions())
@@ -1556,6 +1558,18 @@ def read_aut_state_owed(session_dir: Path) -> frozenset[str]:
         return frozenset(AUT_STATE_STORES)
 
 
+def refresh_report_stamp(tail: SimTail, report: Any) -> None:
+    """Re-stamp ``report.provenance["run_evidence"]`` from the run's record as it stands now, before a save (#1944 PR B,
+    design item 6): a stopped run's provenance is computed once for both its saves, and the roundup re-saves a report
+    built before it, so the stamp is read here, at the save, never only when the provenance was built."""
+    from maxim.simulation import run_evidence
+    from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
+
+    report.provenance["run_evidence"] = run_evidence.stamp_for(
+        (tail.start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY)
+    )
+
+
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
     """Run the LLM roundup into the saved report."""
     from maxim.simulation.report import analyze_simulation, save_report
@@ -1575,6 +1589,7 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
             # The roundup is the world's, on the orchestrator's id (#1227): it runs after every other scope closed.
             with context_scope(new_request_context(agent_id="sim_orchestrator")):
                 analyze_simulation(report, llm_router=llm_router)
+            refresh_report_stamp(tail, report)
             save_report(report, base_dir=report_dir)
         except Exception:
             display_status("LLM roundup skipped (model unavailable after shutdown)")
@@ -1620,13 +1635,19 @@ def end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     too, or the stop path's omission is stated in its docstring.
 
     A KeyboardInterrupt caught in a join slice (#1866 PR 1a) is re-raised here, after the release and the save, so the
-    run is ended and recorded (``cancel``) before the interrupt reaches the caller."""
+    run is ended and recorded (``cancel``) before the interrupt reaches the caller. The run's evidence record
+    (``simulation/run_evidence.py``) is released after its last save, whichever way the end went."""
     try:
         ended = _end_run(tail)
     except Exception as exc:
         if tail.join_interrupted:  # a failed save must not lose the interrupt (NIT-3)
             raise KeyboardInterrupt from exc
         raise
+    finally:
+        from maxim.simulation import run_evidence
+        from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
+
+        run_evidence.release((tail.start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY))
     if tail.join_interrupted:
         raise KeyboardInterrupt
     return ended
