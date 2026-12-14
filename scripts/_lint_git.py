@@ -77,14 +77,21 @@ class GitUnavailable(RuntimeError):
     """Git could not answer — the caller SKIPS the diff-scoped check, never fails it."""
 
 
+def _run_git(
+    repo_root: Path, args: tuple[str, ...], *, timeout: float, raw: bool = False
+) -> subprocess.CompletedProcess:
+    """The one git spawn here: whatever exit code git gives, or :class:`GitUnavailable` if git could not run."""
+    try:
+        return subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=not raw, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitUnavailable(f"git {' '.join(args)}: {exc}") from exc
+
+
 def git(repo_root: Path, *args: str, timeout: float = 60.0, raw: bool = False) -> str:
     """git's stdout. ``raw`` reads BYTES and decodes them as UTF-8 with ``surrogateescape``, so no newline translation
     happens (``text=True`` turns a lone ``\\r`` inside a diff line into ``\\n``) and undecodable bytes survive.
     Opt-in: the coverage lint's diff parser needs it; the other callers keep today's text mode."""
-    try:
-        r = subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=not raw, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitUnavailable(f"git {' '.join(args)}: {exc}") from exc
+    r = _run_git(repo_root, args, timeout=timeout, raw=raw)
     out, err = (
         (r.stdout.decode("utf-8", "surrogateescape"), r.stderr.decode("utf-8", "replace"))
         if raw
@@ -279,12 +286,13 @@ def _push_event(repo_root: Path) -> tuple[str, str]:
     return before, after
 
 
-def _is_ancestor(repo_root: Path, ancestor: str, of: str) -> bool:
-    try:
-        git(repo_root, "merge-base", "--is-ancestor", ancestor, of)
-    except GitUnavailable:
-        return False
-    return True
+def is_ancestor(repo_root: Path, ancestor: str, of: str) -> bool:
+    """Whether ``ancestor`` is an ancestor of ``of``. Only git's own "no" (exit 1) is False; any other failure (a
+    missing object, a timeout, exit 128) raises :class:`GitUnavailable`, never a silent False."""
+    r = _run_git(repo_root, ("merge-base", "--is-ancestor", ancestor, of), timeout=60.0)
+    if r.returncode in (0, 1):
+        return r.returncode == 0
+    raise GitUnavailable(f"git merge-base --is-ancestor {ancestor} {of}: {r.stderr.strip()}")
 
 
 def push_base(repo_root: Path, *, api: Callable[[str], Any] | None = None) -> str:
@@ -296,7 +304,7 @@ def push_base(repo_root: Path, *, api: Callable[[str], Any] | None = None) -> st
     api = api or gh_api  # resolved per call, so a test can substitute the module's gh_api
     before, _after = _push_event(repo_root)
     git(repo_root, "rev-parse", "--verify", "--quiet", f"{before}^{{commit}}")
-    if not _is_ancestor(repo_root, before, "HEAD"):
+    if not is_ancestor(repo_root, before, "HEAD"):
         raise GitUnavailable(f"`before` {before[:12]} is not an ancestor of HEAD: a non-fast-forward push")
     repo = _env("GITHUB_REPOSITORY")
     job = _env("GITHUB_JOB")

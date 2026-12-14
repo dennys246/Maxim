@@ -242,6 +242,25 @@ update.
   ATL relations, and the survival harnesses use the ATL only through `activate_substrate_node` (#812's
   caller grep).
 
+### Trigger walk — 2026-12-10, #1858 PR B (the Minecraft harness loop gets its stack's pipeline and gate)
+
+#1858 PR B hands `minecraft_harness._run_minecraft_loop` the bio stack's enrichment pipeline and thought gate. Every
+`scripts/survival_world/*` run goes through that loop. No DefaultNetwork is wired (owner 2026-12-10, #1949: a headless
+one has no input there). The same PR hands the robot loop its stack's pain bus, pipeline and gate; no robot row is
+measured on that path.
+- **Exp 58 and T1-13/14/15 (Exp 60/61/62):** no `Re-run on:` names the loop's composition, the thought gate or the
+  enrichment pipeline, so none fires by its letter. The composition these rows were measured on has still changed,
+  so per the owner's decision (2026-12-05, `world_integration_gate_approach.md` §5 decision 4) they **stay claims
+  about the pre-#1858 composition**. There is no ablation flag. A re-run of any of them checks out the commit before
+  PR B, and a run on the new composition is a new measurement, not a re-run.
+- What the review traced (wire-integrity lens), not measured: the gate runs only on ticks whose percept has text
+  (the bridge's chat, damage, death, block, spawn and info events) and rejects on an empty working memory; `enrich()`
+  runs only when it passes. Its writes are hippocampus/ATL recall touches and activation counts, read-only EC and
+  NAc lookups, a working-memory THOUGHT entry and sim-log lines. None of the harness verdicts or SubstrateTelemetry
+  reads them, and `_pfc_gate_passed`'s downstream needs an LLM worker these runs lack. This walk does NOT establish
+  that `recommend_action`'s inputs are unchanged on a live run; that belongs to the first post-#1858 run.
+- The #991 walk's Exp 60/61/62 note below ("passes no `bio_enrichment_pipeline`") describes the code before this PR.
+
 ### Trigger walk — 2026-11-29, #1844 + #1054 (maxim.run gets the memory-read path; "think first" is offered per turn)
 
 Three changes. (1) #1844 (owner decision 2026-11-28): `maxim.run(learning=True)` (`api.py::run`) now hands the loop
