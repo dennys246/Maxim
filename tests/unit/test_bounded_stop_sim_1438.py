@@ -726,9 +726,9 @@ def _tail_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     from maxim.models.language.cancellation import reset_shutdown
 
     events: list[tuple[str, Any]] = []
-    report = SimpleNamespace(
-        session_id="tail-test", turns=0, total_actions=0, blocked_actions=0, llm_summary="", provenance={}
-    )
+    from maxim.simulation.report import SimulationReport
+
+    report = SimulationReport(session_id="tail-test")  # the real report: a new field cannot break the fake (#1944)
     monkeypatch.setattr(report_mod, "build_report", lambda **k: events.append(("build_report", k)) or report)
     monkeypatch.setattr(report_mod, "save_report", lambda *a, **k: events.append(("save_report", None)))
     monkeypatch.setattr(report_mod, "save_action_log", lambda *a, **k: events.append(("save_action_log", None)))
@@ -876,7 +876,9 @@ def test_a_stopped_result_skips_the_snapshot_while_the_aut_still_runs(_tail_run:
     gate = threading.Event()  # the AUT still running: a live writer of the run (#1866 PR 3)
     aut = tail.writers.start_writer(tail.writers.writer_thread("sim.aut", gate.wait))
     tail.aut_introspector = MagicMock()
-    report = SimpleNamespace(session_id="s", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    from maxim.simulation.report import SimulationReport
+
+    report = SimulationReport(session_id="s")
     try:
         result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
     finally:
@@ -1017,7 +1019,9 @@ def test_a_stopped_result_skips_the_basic_analysis_while_the_aut_still_runs(_tai
     gate = threading.Event()  # the AUT still running: a live writer of the run (#1866 PR 3)
     aut = tail.writers.start_writer(tail.writers.writer_thread("sim.aut", gate.wait))
     tail.aut_introspector = MagicMock()
-    report = SimpleNamespace(session_id="s", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    from maxim.simulation.report import SimulationReport
+
+    report = SimulationReport(session_id="s")
     try:
         result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
     finally:
@@ -1038,7 +1042,9 @@ def test_a_stopped_interactive_run_prints_its_report_to_the_terminal(monkeypatch
     monkeypatch.setattr(report_mod, "print_report", lambda *a, **k: seen.append(sim_logger.get_active_display()))
     try:
         tail = SimpleNamespace(is_interactive=True)
-        teardown.print_run_report(tail, SimpleNamespace(session_id="s"), "/tmp")  # type: ignore[arg-type]
+        from maxim.simulation.report import SimulationReport
+
+        teardown.print_run_report(tail, SimulationReport(session_id="s"), "/tmp")
     finally:
         sim_logger.set_active_display(None)
     display.stop.assert_called_once()
