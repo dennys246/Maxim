@@ -726,7 +726,9 @@ def _tail_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     from maxim.models.language.cancellation import reset_shutdown
 
     events: list[tuple[str, Any]] = []
-    report = SimpleNamespace(session_id="tail-test", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    report = SimpleNamespace(
+        session_id="tail-test", turns=0, total_actions=0, blocked_actions=0, llm_summary="", provenance={}
+    )
     monkeypatch.setattr(report_mod, "build_report", lambda **k: events.append(("build_report", k)) or report)
     monkeypatch.setattr(report_mod, "save_report", lambda *a, **k: events.append(("save_report", None)))
     monkeypatch.setattr(report_mod, "save_action_log", lambda *a, **k: events.append(("save_action_log", None)))
