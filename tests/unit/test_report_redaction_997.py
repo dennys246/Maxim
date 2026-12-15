@@ -9,6 +9,7 @@ The port is kept: ``scripts/o19_verdict.py`` C4 tells two local servers apart by
 
 from __future__ import annotations
 
+from maxim.simulation.run_evidence import NoRunEvidence
 import ast
 import json
 from pathlib import Path
@@ -55,7 +56,7 @@ def test_build_report_reduces_both_endpoints(tmp_path) -> None:
     report = build_report(
         goal="g",
         mode="m",
-        bridge=SimulationBridge(approval_exempt=True),
+        bridge=SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")),
         duration_s=1.0,
         finish_reason="completed",
         language_endpoint=SECRET_URL,

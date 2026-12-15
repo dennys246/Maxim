@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Any
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.simulation.bridge import SimulationBridge
 from maxim.simulation.instrumented_executor import InstrumentedExecutor
 from tests.policy_helpers import TEST_POLICY
@@ -41,7 +42,9 @@ def _aut(tmp_path: Any) -> tuple[SimulationBridge, InstrumentedExecutor]:
     registry = ToolRegistry()
     for tool in (RespondTool(out), SpeakTool(out), SayTool()):
         registry.register(tool)
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+    bridge = SimulationBridge(
+        approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+    )
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     return bridge, executor
 
@@ -57,7 +60,9 @@ def _embodied_aut() -> tuple[SimulationBridge, InstrumentedExecutor, str]:
     registry = ToolRegistry()
     tools = generate_tools_for_entity(ComponentRegistry().instantiate("bodies/base_humanoid"), registry)
     [speak] = [t.name for t in tools if t.name.endswith("_speak")]
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+    bridge = SimulationBridge(
+        approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+    )
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     return bridge, executor, speak
 
@@ -501,7 +506,9 @@ def test_a_tool_deregistered_mid_lookup_still_dispatches_and_records(tmp_path: A
             return names
 
     registry = _RacingRegistry([SayTool()])
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+    bridge = SimulationBridge(
+        approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+    )
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     out = executor.execute({"tool_name": "say", "params": {"text": _SAID}})
 

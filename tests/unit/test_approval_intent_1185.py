@@ -13,6 +13,7 @@ re-asks. One reader, ``approval.classify_yes_no``, serves every gating prompt.
 
 from __future__ import annotations
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import os
@@ -372,7 +373,9 @@ def _bridge_adapter(policy):
     from maxim.runtime.loop_setup import _build_sim_adapter
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(approval_exempt=True, response_policy=policy)
+    bridge = SimulationBridge(
+        approval_exempt=True, response_policy=policy, loop_slot=NoRunEvidence("test: no run report")
+    )
     return _build_sim_adapter(
         percept_source=bridge.percept_source,
         response_policy=bridge.response_policy,
@@ -538,6 +541,7 @@ def _bridge_with(actions: int, *, reasks: int):
         settle_s=0.1,
         aut_mode="substrate-primary",
         substrate_actions_per_turn=3,
+        loop_slot=NoRunEvidence("test: no run report"),
     )
     adapter = SimulationAdapter(
         percept_source=bridge.percept_source, action_sink=bridge.action_sink, response_policy=bridge.response_policy

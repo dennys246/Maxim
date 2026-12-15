@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.runtime.loop_perception import take_user_input
 from maxim.runtime.state import LOCAL_CLI_SLOT
 from maxim.runtime.state import RuntimeState
@@ -815,7 +816,13 @@ def _console_talk(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:
     from maxim.console.handle import MaximHandle
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(approval_exempt=False, response_timeout=0.1, settle_s=0.0, spinner_prefix="")
+    bridge = SimulationBridge(
+        approval_exempt=False,
+        response_timeout=0.1,
+        settle_s=0.0,
+        spinner_prefix="",
+        loop_slot=NoRunEvidence("test: no run report"),
+    )
     handle = MaximHandle.__new__(MaximHandle)
     handle.agent_id = "test_agent_prefetch"
     handle._stopped = False

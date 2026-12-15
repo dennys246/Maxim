@@ -283,7 +283,7 @@ def test_every_save_re_stamps_the_record_first(data_home: Path) -> None:
         rev.release(token)
 
     tree = ast.parse((REPO / "src" / "maxim" / "simulation" / "sim_teardown.py").read_text())
-    for name in ("save_run_report", "run_roundup"):
+    for name in ("save_run_report", "run_roundup", "seal_run"):  # seal_run: #1944 PR B2
         (fn,) = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name]
         calls = sorted(
             ((n.lineno, n.col_offset, ast.unparse(n.func)) for n in ast.walk(fn) if isinstance(n, ast.Call)),

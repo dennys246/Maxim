@@ -1570,6 +1570,37 @@ def refresh_report_stamp(tail: SimTail, report: Any) -> None:
     )
 
 
+def seal_run(tail: SimTail, report: Any, report_dir: str, finish_reason: str) -> None:
+    """Seal the run's evidence and save the sealed report (#1944 PR B2, the B2 build audit item 7): after the roundup
+    (run or skipped), the run's last model call, on the normal end path only. Closes the run's routers (nothing can be
+    sent after the sealed report is written), stamps the record, and re-saves ``report.json``.
+
+    A stop seen at any point before this step (the stopped paths never reach it; a stop that lands after the report
+    save is re-read here) skips the seal, so the stamp keeps ``sealed`` ``None``; a stop that lands once the seal has
+    started does not unseal it (the run's work had already finished); a typed abort reaches it and stamps
+    ``sealed`` ``False``. A seal that raises is logged and leaves ``sealed`` ``None``: the run's report is already
+    saved and its result still returns. The re-save is not guarded: like the first save, a failure raises, since the
+    report object would otherwise carry a sealed stamp the file on disk does not."""
+    from maxim.simulation import run_evidence
+    from maxim.simulation.report import save_report
+    from maxim.simulation.serving_provenance import ROUTER_IDLE_TIMEOUT_S
+
+    if (stop := _reread_stop(tail)) is not None:
+        logger.warning("run evidence: not sealed, a process stop is requested (%s)", stop.reason)
+        return
+    record = run_evidence.for_start(tail.start_provenance)
+    if record is None:
+        logger.warning("run evidence: no record to seal; the report keeps the empty stamp")
+        return
+    try:
+        record.seal(finish_reason=finish_reason, writers_alive=_writers_alive(tail), timeout_s=ROUTER_IDLE_TIMEOUT_S)
+    except Exception:
+        log_swallowed_exception(site="sim_teardown.py:seal_run")
+        return
+    refresh_report_stamp(tail, report)
+    save_report(report, base_dir=report_dir)
+
+
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
     """Run the LLM roundup into the saved report."""
     from maxim.simulation.report import analyze_simulation, save_report
@@ -1673,6 +1704,7 @@ def _end_run(tail: SimTail) -> tuple[Any, str, float, str]:
         run_roundup(tail, report, report_dir)
     else:
         logger.warning("LLM roundup skipped: a process stop is requested (%s)", stop.reason)
+    seal_run(tail, report, report_dir, finish_reason)
     _reread_stop(tail)
     return report, report_dir, duration, finish_reason
 

@@ -8,6 +8,7 @@ carries them, and its summary names them when nonzero.
 
 from __future__ import annotations
 
+from maxim.simulation.run_evidence import NoRunEvidence
 import logging
 
 import pytest
@@ -150,7 +151,7 @@ def test_build_report_carries_the_guards_into_report_json(tmp_path) -> None:
         report = build_report(
             goal="g",
             mode="m",
-            bridge=SimulationBridge(approval_exempt=True),
+            bridge=SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")),
             duration_s=1.0,
             finish_reason="completed",
             llm_router=router,

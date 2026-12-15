@@ -809,19 +809,56 @@ def _substrate_actions_budget(aut_mode: str) -> int | None:
     return _substrate_budget
 
 
-def _narrator_source() -> Any:
+def _narrator_source(*, loop_slot: Any) -> Any:
     """The narrator's own percept source (receives the goal and the operator's commands), stamped a CLEAN sim's
     (#1729, owner decision 2026-12-06): under the same predicate as ``SimulationBridge``'s source, so its inputs bind
     SIM as before the voice gate. The loop's setup still requires no hardware (``loop_setup.hardware_attached``),
     and a live mic reaches a loop only through ``pending_voice_input``, which binds VOICE whatever this says, so a
     narrator with a robot or a mic stays gated. Residual: the narrator reads the AUT's output (the note's "narrator
-    reads AUT output" residual)."""
+    reads AUT output" residual).
+
+    ``loop_slot`` (#1944 PR B2): the narrator loop's declared run-evidence slot, or ``NoRunEvidence(reason)``;
+    required, so a source built without one is a ``TypeError``."""
     from maxim.simulation.conversational_source import ConversationalSource
+    from maxim.simulation.run_evidence import check_loop_slot
 
     source = ConversationalSource()
     source.clean_sim = True
     source.approval_exempt = True  # the orchestrator's own narrator, never a person's agent (#1944, C2)
+    source.loop_slot = check_loop_slot(loop_slot, where="_narrator_source")
     return source
+
+
+def _build_run_sources(
+    *,
+    start_provenance: dict[str, Any],
+    response_timeout: float,
+    stop_event: Any,
+    aut_mode: str,
+    adopted: bool,
+) -> tuple[Any, Any]:
+    """The run's two percept sources: the AUT's ``SimulationBridge`` and the narrator's source, each with its declared
+    loop slot on the run's evidence record (#1944 PR B2; moved out of ``start_simulation_mode``, which B5 extends with
+    the resume load and the prompt handler; the AUT's substrate budget, read only for the bridge, moved with it). A
+    run whose record is gone declares nothing (``NoRunEvidence``): its stamp
+    is the empty one, which fails closed."""
+    from maxim.simulation.bridge import SimulationBridge
+    from maxim.simulation.run_evidence import NoRunEvidence, for_start
+
+    record = for_start(start_provenance)
+    gone = NoRunEvidence("the run's evidence record is gone")
+    bridge = SimulationBridge(
+        response_timeout=response_timeout,
+        stop_event=stop_event,
+        aut_mode=aut_mode,
+        substrate_actions_per_turn=_substrate_actions_budget(aut_mode),
+        # Approval-exempt (stamped exempt) only for the throwaway AUT: an adopted campaign is a person's agent (#1944).
+        approval_exempt=not adopted,
+        loop_slot=record.declare("aut") if record is not None else gone,
+    )
+    # A clean sim's source: its inputs bind SIM (#1729, owner 2026-12-06)
+    narrator = _narrator_source(loop_slot=record.declare("narrator") if record is not None else gone)
+    return bridge, narrator
 
 
 def _aut_autonomy(aut_registry: Any) -> Any:
@@ -984,6 +1021,11 @@ def _build_run_llms(
 
         release_start_provenance(start_provenance)
         raise
+    from maxim.simulation.run_evidence import for_start
+
+    record = for_start(start_provenance)
+    if record is not None:  # #1944 PR B2: the seal closes these, and a sub-sim finds the record through them
+        record.bind_routers(llm=llm_router, aut=aut_router)
     if llm_router is not None:
         llm_router.warmup()
         logger.info("Shared LLM router initialized")
@@ -1500,7 +1542,6 @@ def start_simulation_mode(
         build_decision_engine,
         build_memory,
     )
-    from maxim.simulation.bridge import SimulationBridge
     from maxim.simulation.introspection import Observer
     from maxim.simulation.tools import DamageComponentTool, InspectAUTTool, SetEntitySensorTool, SpawnSubSimulationTool
     from maxim.utils.call_identity import CallRole
@@ -1558,19 +1599,15 @@ def start_simulation_mode(
     llm_router, aut_router = _build_run_llms(llm_profile, aut_model=aut_model, start_provenance=start_provenance)
 
     # ── Simulation bridge ────────────────────────────────────────────────
-    _substrate_budget = _substrate_actions_budget(aut_mode)
     _await_llm_ready_or_refuse(llm_router, start_provenance)
-    bridge = SimulationBridge(
+    # ── The AUT's bridge and the orchestrator's percept source (goal + user commands) ──
+    bridge, orchestrator_source = _build_run_sources(
+        start_provenance=start_provenance,
         response_timeout=response_timeout,
         stop_event=stop_event,
         aut_mode=aut_mode,
-        substrate_actions_per_turn=_substrate_budget,
-        # Approval-exempt (stamped exempt) only for the throwaway AUT: an adopted campaign is a person's agent (#1944).
-        approval_exempt=_adopted is None,
+        adopted=_adopted is not None,
     )
-
-    # ── Orchestrator percept source (receives goal + user commands) ──────
-    orchestrator_source = _narrator_source()  # a clean sim's source: its inputs bind SIM (#1729, owner 2026-12-06)
     setup_abort.arm_stop(stop_event, bridge, orchestrator_source)
 
     # ── Simulation sandbox ───────────────────────────────────────────────

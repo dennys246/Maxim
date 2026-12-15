@@ -22,6 +22,7 @@ import inspect
 import textwrap
 import time
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.simulation.bridge import SimulationBridge, read_substrate_actions_per_turn_env
 from maxim.simulation.sinks import ActionRecord
 
@@ -77,7 +78,9 @@ class TestEnvParser:
 class TestBridgeGate:
     def test_no_budget_always_allowed(self):
         """Default construction = unbounded = pre-fix behavior."""
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.1)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.1, loop_slot=NoRunEvidence("test: no run report")
+        )
         for _ in range(50):
             _record(bridge)
         assert bridge.substrate_action_allowed() is True
@@ -89,6 +92,7 @@ class TestBridgeGate:
             settle_s=0.1,
             aut_mode="substrate-primary",
             substrate_actions_per_turn=3,
+            loop_slot=NoRunEvidence("test: no run report"),
         )
         assert bridge.substrate_action_allowed() is True
         _record(bridge)
@@ -108,6 +112,7 @@ class TestBridgeGate:
             settle_s=0.1,
             aut_mode="substrate-primary",
             substrate_actions_per_turn=2,
+            loop_slot=NoRunEvidence("test: no run report"),
         )
         _record(bridge)
         _record(bridge)
@@ -132,6 +137,7 @@ class TestBridgeGate:
                 response_timeout=0.5,
                 settle_s=0.1,
                 substrate_actions_per_turn=0,
+                loop_slot=NoRunEvidence("test: no run report"),
             )
 
     def test_denial_is_stateless_readonly_for_counting(self):
@@ -142,6 +148,7 @@ class TestBridgeGate:
             response_timeout=0.5,
             settle_s=0.1,
             substrate_actions_per_turn=1,
+            loop_slot=NoRunEvidence("test: no run report"),
         )
         _record(bridge)
         for _ in range(10):
@@ -166,6 +173,7 @@ class TestBridgeGate:
                 settle_s=0.1,
                 aut_mode="substrate-primary",
                 substrate_actions_per_turn=1,
+                loop_slot=NoRunEvidence("test: no run report"),
             )
             _record(bridge)
             assert bridge.substrate_action_allowed() is False
@@ -193,9 +201,15 @@ class TestApparatusArtifacts:
         from maxim.simulation.report import build_report
 
         bounded = SimulationBridge(
-            approval_exempt=True, response_timeout=0.5, settle_s=0.1, substrate_actions_per_turn=6
+            approval_exempt=True,
+            response_timeout=0.5,
+            settle_s=0.1,
+            substrate_actions_per_turn=6,
+            loop_slot=NoRunEvidence("test: no run report"),
         )
-        unbounded = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.1)
+        unbounded = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.1, loop_slot=NoRunEvidence("test: no run report")
+        )
         r_bounded = build_report(
             goal="g", mode="m", bridge=bounded, duration_s=1.0, finish_reason="done", started_at=0.0, provenance={}
         )

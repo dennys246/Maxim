@@ -551,6 +551,7 @@ class MaximHandle:
         from maxim.runtime.bootstrap import build_decision_engine, build_memory, run_loop_stack
         from maxim.runtime.state import RuntimeState
         from maxim.simulation.bridge import SimulationBridge
+        from maxim.simulation.run_evidence import NoRunEvidence
 
         state = RuntimeState()
         state.data["mode"] = "active"
@@ -588,7 +589,12 @@ class MaximHandle:
         # Talk is a person's channel, never a clean sim (#1944, owner decision A): with interactive mode off, a plan is
         # refused at the plan-approval prompt rather than approved by the bridge's response policy.
         bridge = SimulationBridge(
-            response_timeout=180.0, settle_s=2.0, spinner_prefix="", stop_event=stop_event, approval_exempt=False
+            response_timeout=180.0,
+            settle_s=2.0,
+            spinner_prefix="",
+            stop_event=stop_event,
+            approval_exempt=False,
+            loop_slot=NoRunEvidence("talk: no run report"),  # #1944 PR B2: talk saves no report to stamp
         )
 
         # THE memory-read path. `agent_loop` gates its ENTIRE enrichment

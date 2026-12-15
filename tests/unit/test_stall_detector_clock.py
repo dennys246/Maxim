@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.runtime import llm_call_registry as reg
 from maxim.runtime.stall_threshold import DEFAULT_STALL_FLOOR_S, DEFAULT_STALL_MARGIN_S
 from maxim.simulation import stall_detector as SD
@@ -262,7 +263,9 @@ def test_the_narrators_finish_leaves_the_detector_nothing_to_nudge_1259(monkeypa
     thread = threading.Thread(target=detector.run, name="sim.stall", daemon=True)
     thread.start()
     assert stop.waiting.wait(5.0), "the detector reached its cadence wait"
-    FinishSimulationTool(bridge=SimulationBridge(approval_exempt=False), stop_event=stop).run(reason="done", summary="")
+    FinishSimulationTool(
+        bridge=SimulationBridge(approval_exempt=False, loop_slot=NoRunEvidence("test: no run report")), stop_event=stop
+    ).run(reason="done", summary="")
     thread.join(5.0)
     alive = thread.is_alive()
     detector._stop_event.set()  # a failing run must not leave the detector's thread behind
