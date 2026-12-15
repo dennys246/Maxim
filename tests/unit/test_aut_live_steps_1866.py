@@ -830,7 +830,9 @@ def test_a_partial_save_still_carries_what_landed_to_new(tmp_path: Path, monkeyp
     tail = _snapshot_tail(td.RunWriters(), order, monkeypatch, not_written=(("ec",),))
     tail.persistent_agent = None
     tail.aut_memory_hub = None
-    report = SimpleNamespace(session_id="s1")
+    from maxim.simulation.report import SimulationReport
+
+    report = SimulationReport(session_id="s1")
     assert _save_for_new(tail, report, str(tmp_path)) == "s1"
     assert order == ["snapshot"]
 

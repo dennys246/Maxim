@@ -835,6 +835,8 @@ _EVIDENCE_PROVENANCE = (
     "window_started_total",
     "aut_agent_id",
     "aut_model_attribution_reasons",
+    # #1944 PR B (docs/plans/run_evidence_stamps_approach.md): the run-evidence stamp, copied whole for the B4 fence.
+    "run_evidence",
 )
 _EVIDENCE_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
 

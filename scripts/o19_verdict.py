@@ -1982,6 +1982,18 @@ B0B_REASONS = frozenset(
      "aut_identity_attested", "aut_identity_late", "prior_state"}
 )  # fmt: skip
 _B0B_COLLIDING = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut", "<other>"})
+# #1944 PR B (schema >= 4): the gate's ``judge_run_evidence_shape``, restated (C4'' pattern; a test pins the key sets
+# to the gate's). Shape only: the values are the B4 fence's question.
+RUN_EVIDENCE_KEYS = frozenset(
+    {"sealed", "clean_sim", "loops", "sent_calls", "bound_sends", "derived_calls", "unverified_requests",
+     "aut_state_origin", "inherited_from", "tag_coverage", "operator_injections", "external_tool_results", "channels",
+     "diagnostics", "boot_stores_sha256", "stores_sha256", "end_stores_sha256"}
+)  # fmt: skip
+RUN_EVIDENCE_CHANNEL_KEYS = frozenset(
+    {"stdin", "argv", "registered_tools", "prompt_handler", "entry", "comms", "tools", "prefetch", "components",
+     "config", "prompts_dir", "llm_endpoints", "cloud_allowed"}
+)  # fmt: skip
+RUN_EVIDENCE_INHERITED_KEYS = frozenset({"harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256"})
 _B0B_FINISH_OK = frozenset({"completed", "max_turns", "complete", "all_encounters_complete"})
 
 
@@ -1997,6 +2009,8 @@ def b0_problems(sim: dict, label: str) -> list[str]:
         p.append(f"{label}: aut_model_attribution {sim.get('aut_model_attribution')!r}")
     if schema >= 3:
         p += _b0b_problems(sim, label)
+    if schema >= 4:
+        p += _run_evidence_shape_problems(sim.get("run_evidence"), label)
     if not isinstance(sim.get("scenario_sha256"), str) or not _HEX64.match(sim["scenario_sha256"]):
         p.append(f"{label}: no scenario_sha256")
     index = sim.get("session_index")
@@ -2014,6 +2028,23 @@ def b0_problems(sim: dict, label: str) -> list[str]:
             p.append(f"{label}: {role}_router_serial {serial!r} is not a router in llm_calls")
     for serial, r in calls.items():
         p += _b0_router_problems(r, f"{label} router {serial}")
+    return p
+
+
+def _run_evidence_shape_problems(evidence, label: str) -> list[str]:
+    if not isinstance(evidence, dict):
+        return [f"{label}: no run_evidence"]
+    if set(evidence) != RUN_EVIDENCE_KEYS:
+        return [f"{label}: run_evidence keys differ from the stamp's"]
+    p: list[str] = []
+    channels = evidence["channels"]
+    if not isinstance(channels, dict) or set(channels) != RUN_EVIDENCE_CHANNEL_KEYS:
+        p.append(f"{label}: run_evidence channels are not the stamp's channel set")
+    if not isinstance(evidence["diagnostics"], dict):
+        p.append(f"{label}: run_evidence diagnostics is not a dict")
+    inherited = evidence["inherited_from"]
+    if inherited is not None and not (isinstance(inherited, dict) and set(inherited) == RUN_EVIDENCE_INHERITED_KEYS):
+        p.append(f"{label}: run_evidence inherited_from is not None or the stamp's key set")
     return p
 
 

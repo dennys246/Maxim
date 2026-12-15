@@ -876,6 +876,12 @@ def test_each_abort_only_steps_counterpart_still_releases_on_the_normal_path() -
     assert "_release_sim" in _called(_function(sim / "serving_provenance.py", "serving_provenance"))
     # ... and the abort's own release is that same pop's registration.
     assert "release_serving_start" in _called(_function(sim / "report.py", "release_start_provenance"))
+    # The run-evidence record (#1944 PR B): the normal path releases it in end_run's finally, after the last save; the
+    # abort releases it with the serving registration.
+    end_run = _function(sim / "sim_teardown.py", "end_run")
+    finals = [n for n in ast.walk(end_run) if isinstance(n, ast.Try) and n.finalbody]
+    assert any("run_evidence.release" in _called(ast.Module(body=t.finalbody, type_ignores=[])) for t in finals)
+    assert "run_evidence.release" in _called(_function(sim / "report.py", "release_start_provenance"))
 
 
 def test_the_abort_only_step_functions_release_what_they_name(monkeypatch: pytest.MonkeyPatch) -> None:
