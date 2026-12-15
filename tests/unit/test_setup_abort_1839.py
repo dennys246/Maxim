@@ -81,8 +81,8 @@ def _boundaries() -> dict[str, Callable[[], tuple[tuple[Any, str, Any], ...]]]:
 
 
 def _new_threads_alive(before: list[threading.Thread], timeout_s: float = THREAD_WAIT_S) -> list[str]:
-    """The threads started since ``before`` still alive after ``timeout_s`` (the harness's own and the excluded
-    class-level pool left out)."""
+    """The threads started since ``before`` still alive after ``timeout_s`` (the harness's own left out, and any
+    the harness's ``_THREADS_EXCLUDED`` names, none since #1263's memctx fix)."""
     deadline = time.monotonic() + timeout_s
     while True:
         alive = sorted(
