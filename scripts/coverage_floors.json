@@ -202,8 +202,8 @@
       "missing": 0
     },
     "src/maxim/models/language/router.py": {
-      "percent": 84.1,
-      "missing": 183
+      "percent": 85.5,
+      "missing": 175
     },
     "src/maxim/planning/plan_events.py": {
       "percent": 100.0,
