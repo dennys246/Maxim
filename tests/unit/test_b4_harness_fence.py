@@ -409,6 +409,7 @@ def _sha(text: str) -> str:
 
 
 GOAL = "cradle infant near the fire pit"
+COMMIT = "c" * 40
 PER_ROW = ("HOME", "XDG_CONFIG_HOME", "MAXIM_DATA_HOME", "MAXIM_HARNESS_RUN_ID")
 PINS: dict[str, Any] = {
     "argv_template_by_arm": {
@@ -431,7 +432,19 @@ PINS: dict[str, Any] = {
     "interpreter_sha256": "py1",
     "server_port": 8100,
     "tools_without_backend": ["maxim.tools.Say"],
+    "commit": COMMIT,
+    "fire_id": "b4_fire-1",
+    "arms": ["A", "B"],
+    "ledger_root": "d" * 40,
 }
+
+
+def _p(data: dict[str, Any]) -> Any:
+    """Pins as load_pins returns them: the hash is of the exact bytes the analyzer test writes."""
+    return F.Pins(data=data, sha256=_sha(json.dumps(data)))
+
+
+PIN = _p(PINS)
 
 
 def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: str = "d1") -> dict[str, Any]:
@@ -488,8 +501,8 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
         "sims": [
             {
                 "harness_run_id": run_id,
-                "executed_git_hash": "abc",
-                "end_executed_git_hash": "abc",
+                "executed_git_hash": COMMIT,
+                "end_executed_git_hash": COMMIT,
                 "working_tree_dirty_src_scripts": False,
                 "code_changed_during_run": False,
                 "resume": {"resume_loaded": True} if resume else None,
@@ -512,6 +525,11 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
             }
         ],
         "b4": {
+            "fire_id": "b4_fire-1",
+            "pins_sha256": PIN.sha256,
+            "commit": COMMIT,
+            "harness_run_id": run_id,
+            "attempt": 1,
             "row_dir": root,
             "final_report_sha256": f"report-{session}",
             "copy_stores_digest": "d1" if resume else None,
@@ -559,13 +577,13 @@ def _pair() -> list[dict[str, Any]]:
     return [a, b]
 
 
-ANC = {"abc": True}
+ANC = {COMMIT: True}
 
 
 def test_the_synthetic_pair_passes() -> None:
     rows = _pair()
-    assert F.b4_row_fence(rows[0], rows, PINS, ancestors=ANC) == []
-    assert F.b4_row_fence(rows[1], rows, PINS, ancestors=ANC) == []
+    assert F.b4_row_fence(rows[0], rows, PIN, ancestors=ANC) == []
+    assert F.b4_row_fence(rows[1], rows, PIN, ancestors=ANC) == []
 
 
 def _set(row: dict[str, Any], path: str, value: Any) -> None:
@@ -665,12 +683,12 @@ CH = RE + ".channels"
 def test_each_check_fails_the_resumed_row(path: str, value: Any) -> None:
     rows = _pair()
     _set(rows[1], path, value)
-    assert F.b4_row_fence(rows[1], rows, PINS, ancestors=ANC), f"{path} = {value!r} passed the fence"
+    assert F.b4_row_fence(rows[1], rows, PIN, ancestors=ANC), f"{path} = {value!r} passed the fence"
 
 
 def test_the_semantic_models_must_be_pinned() -> None:
     rows = _pair()
-    pins = {**PINS, "semantic_models": {}}
+    pins = _p({**PINS, "semantic_models": {}})
     reasons = F.b4_row_fence(rows[1], rows, pins, ancestors=ANC)
     assert any("no pinned 'encoder'" in r for r in reasons), reasons
 
@@ -679,13 +697,20 @@ def test_a_c_row_needs_a_clean_fire_free_prior() -> None:
     rows = _pair()
     for row, arm in zip(rows, ("C_prior", "C"), strict=True):
         row["arm"] = arm
-    pins_c = {
-        **PINS,
-        "argv_template_by_arm": {"C_prior": PINS["argv_template_by_arm"]["A"], "C": PINS["argv_template_by_arm"]["B"]},
-        "tools_by_arm": {"C_prior": ["maxim.tools.Say"], "C": ["maxim.tools.Say"]},
-    }
+    pins_c = _p(
+        {
+            **PINS,
+            "argv_template_by_arm": {
+                "C_prior": PINS["argv_template_by_arm"]["A"],
+                "C": PINS["argv_template_by_arm"]["B"],
+            },
+            "tools_by_arm": {"C_prior": ["maxim.tools.Say"], "C": ["maxim.tools.Say"]},
+            "arms": ["C_prior", "C"],
+        }
+    )
     for row in rows:
-        row["b4"]["launch_spec"]["argv"] = pins_c["argv_template_by_arm"][row["arm"]]
+        row["b4"]["launch_spec"]["argv"] = pins_c.data["argv_template_by_arm"][row["arm"]]
+        row["b4"]["pins_sha256"] = pins_c.sha256
     assert F.b4_row_fence(rows[0], rows, pins_c, ancestors=ANC) == []
     reasons = F.b4_row_fence(rows[1], rows, pins_c, ancestors=ANC)
     assert reasons == ["C_prior's fire-free probe is not 'clean'"], reasons
@@ -719,35 +744,35 @@ def test_a_prior_that_fails_the_fence_fails_the_resumed_row() -> None:
     rows = _pair()
     rows[0]["sims"][0]["run_evidence"]["channels"]["prefetch"] = 1
     rows[1]["sims"][0]["run_evidence"]["inherited_from"]["run_evidence"]["channels"]["prefetch"] = 1
-    reasons = F.b4_row_fence(rows[1], rows, PINS, ancestors=ANC)
+    reasons = F.b4_row_fence(rows[1], rows, PIN, ancestors=ANC)
     assert any("prior row fails" in r for r in reasons), reasons
 
 
 def test_the_prior_must_be_unique() -> None:
     rows = _pair()
     rows.append(copy.deepcopy(rows[0]))
-    assert any("exactly one A prior" in r for r in F.b4_row_fence(rows[1], rows, PINS, ancestors=ANC))
-    assert any("found 0" in r for r in F.b4_row_fence(rows[1], [rows[1]], PINS, ancestors=ANC))
+    assert any("exactly one A prior" in r for r in F.b4_row_fence(rows[1], rows, PIN, ancestors=ANC))
+    assert any("found 0" in r for r in F.b4_row_fence(rows[1], [rows[1]], PIN, ancestors=ANC))
 
 
 def test_a_fresh_arm_must_be_fresh() -> None:
     rows = _pair()
     rows[0]["sims"][0]["run_evidence"]["aut_state_origin"] = "resumed"
-    assert F.b4_row_fence(rows[0], rows, PINS, ancestors=ANC)
+    assert F.b4_row_fence(rows[0], rows, PIN, ancestors=ANC)
 
 
 @pytest.mark.parametrize("arm", ["bare_llm", "llm_notes", "bare_C_prior", "llm_notes_C"])
 def test_bare_arms_fail_closed_until_their_stamps_are_pinned(arm: str) -> None:
     rows = _pair()
     rows[0]["arm"] = arm
-    assert F.b4_row_fence(rows[0], rows, PINS, ancestors=ANC)
+    assert F.b4_row_fence(rows[0], rows, PIN, ancestors=ANC)
 
 
 def test_no_pins_and_mock_rows_fail() -> None:
     rows = _pair()
     assert F.b4_row_fence(rows[0], rows, None, ancestors=ANC) == ["no verified pins"]
     rows[0]["mock"] = True
-    assert F.b4_row_fence(rows[0], rows, PINS, ancestors=ANC)
+    assert F.b4_row_fence(rows[0], rows, PIN, ancestors=ANC)
 
 
 def test_pins_are_refused_unless_their_hash_is_the_prereg_s(tmp_path: Path) -> None:
@@ -756,11 +781,21 @@ def test_pins_are_refused_unless_their_hash_is_the_prereg_s(tmp_path: Path) -> N
     assert F.load_pins(path, expected_sha256=None)[0] is None
     assert F.load_pins(path, expected_sha256="0" * 64)[0] is None
     pins, problems = F.load_pins(path, expected_sha256=F.pins_sha256(path))
-    assert pins == PINS and problems == []
+    assert problems == [] and pins is not None
+    assert dict(pins.data) == PINS and pins.sha256 == F.pins_sha256(path) == PIN.sha256
 
 
-def test_the_analyzer_reports_b4_rows_record_only_and_never_grades_them(tmp_path: Path) -> None:
+def test_the_analyzer_reports_b4_rows_record_only_and_never_grades_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     analyzer = _load("analyze_exp37")
+    monkeypatch.syspath_prepend(str(_SCRIPTS))
+    import _b4_attempts
+
+    def no_ledger(repo: Path, fire_id: str, *, root: str) -> Any:
+        raise _b4_attempts.LedgerUnavailable("no network in tests")
+
+    monkeypatch.setattr(_b4_attempts, "read_ledger", no_ledger)
     data = tmp_path / "rows.jsonl"
     data.write_text("\n".join(json.dumps(r) for r in _pair()) + "\n")
     pins = tmp_path / "b4_pins.json"
@@ -772,8 +807,10 @@ def test_the_analyzer_reports_b4_rows_record_only_and_never_grades_them(tmp_path
     assert analyzer.main([*argv, "--b4-fence-pins-sha256", F.pins_sha256(pins)]) == 0
     section = out.read_text()
     assert section.startswith("## B4 row fence (record-only")
-    # 'abc' is no real commit, so git cannot place it on main after the boundary: both rows fail on that.
+    # COMMIT is no real commit, so git cannot place it on main after the boundary: both rows fail on that.
     assert "0 of 2 rows pass" in section and "not on main" in section
+    # The test checkout is not at COMMIT: no attempt verdict off the pinned checkout (OB14), and no ledger read.
+    assert "## B4 attempts (record-only" in section and "No attempt verdict: HEAD" in section
 
 
 def test_the_version_boundary_is_1965s_merge_commit() -> None:

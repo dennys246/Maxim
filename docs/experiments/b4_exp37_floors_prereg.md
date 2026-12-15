@@ -73,6 +73,15 @@ LLM agent. Its record cannot carry a claim today:
     candidate).
   - **OB13:** each candidate's pilot runs on the box its confirmatory run would use; a candidate the Linux leader
     cannot serve is not eligible while D6 stands.
+- **OB17–OB18 (2026-12-15): the strict option on each** (prereq 9's code review; detail in
+  [b4_harness_fence_approach.md](../plans/b4_harness_fence_approach.md) §Owner decisions 2026-12-15):
+  - **OB17:** the `b4-fire-ledger` branch refuses force pushes and deletion for everyone, admins included, with no
+    bypass. The rule is pinned in the repo-settings drift check through a reviewed `--snapshot` PR and is live
+    before the first row of the first block. The harness also reads the live rules before each block's push and
+    refuses without them, and the ledger reader refuses any history that is not append-only from the root the pins
+    name (`ledger_root`).
+  - **OB18:** a sub-sim that crashes (any stop other than the typed causes) stays an untyped stop: the trial is
+    EXHAUSTED under OB16. There is no `sim_failed` cause.
 - **Whole-leader stop per block (confirmed 2026-12-14, as written).** For each block the owner stops the whole
   Linux leader (server, proxy and watchdog) before the first row and restarts it after the block. Peers and
   other consumers have no leader LLM service for the block's duration. The owner resolves every block halt
@@ -181,7 +190,12 @@ and an unknown `run_evidence` or channel key fails too.
   whatever its stamps say. Within one fire, every row's commit equals the commit the pins name (OB10).
 - **Pins.** The pins are `b4_pins.json`, with every key listed in the approach note's §Pins, plus the pinned
   `config.json` and `profiles.yml`, which `b4_pins.json` binds by hash (`config_files`). They are committed with this
-  prereg, and the sha256 of `b4_pins.json` is stated here:
+  prereg, and the sha256 of `b4_pins.json` is stated here. First-time setup runs in this order (OB17):
+  1. The owner creates `b4-fire-ledger` with a signed root commit that adds nothing under `fires/`.
+  2. The owner applies the branch ruleset, and the settings PR pins it.
+  3. The root commit's sha is written into each pilot candidate's pins as `ledger_root`, before that candidate's
+     first pilot row.
+  4. The hash is stated below.
   - `PINS_SHA256 (confirmatory)`: *written at freeze. Until then, no confirmatory row can run: the harness
     (`--b4-pins-sha256`) refuses to start with any other hash. The analyzer (`--b4-fence-pins-sha256`) fails every
     row with "no verified pins" when the hash differs.*

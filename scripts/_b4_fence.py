@@ -24,12 +24,15 @@ analyzer (prereq 7) gates on them.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
-from urllib.parse import urlsplit
+import re as _re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
 
 
 # The version boundary: #1965's merge commit (owner D-boundary, 2026-12-12).
@@ -97,6 +100,37 @@ SEMANTIC_STAMPS_KEY = "semantic_components"
 REQUIRED_SEMANTIC = ("encoder", "similarity")
 # The served-file identity OB4 / #1632 adds (PROVISIONAL name until that PR lands).
 SERVED_IDENTITY_KEY = "served_model_identity"
+# Revision 4 (prereg build prerequisite 9): a trial has at most two attempts, and its result is its last.
+ATTEMPTS = (1, 2)
+_SHA40 = _re.compile(r"[0-9a-f]{40}")
+# The prereg's prereq 7 names the data file with a ``b4_`` prefix, and the fire's file is ``<fire_id>.jsonl``.
+_FIRE_ID = _re.compile(r"b4_[A-Za-z0-9._-]{1,60}")
+
+
+@dataclasses.dataclass(frozen=True)
+class Pins:
+    """The verified pins and the sha256 of the bytes they were parsed from (Revision 4, N1): no caller can pair pins
+    with a hash they did not come from. Harness- and analyzer-local, never persisted, so CC3 does not apply. The
+    nested values are the parsed JSON; nothing writes to them."""
+
+    data: Mapping[str, Any]
+    sha256: str
+
+    @property
+    def commit(self) -> str:
+        return str(self.data["commit"])
+
+    @property
+    def fire_id(self) -> str:
+        return str(self.data["fire_id"])
+
+    @property
+    def arms(self) -> tuple[str, ...]:
+        return tuple(self.data["arms"])
+
+    @property
+    def ledger_root(self) -> str:
+        return str(self.data["ledger_root"])
 
 
 def _is_int(value: Any) -> bool:
@@ -107,16 +141,54 @@ def pins_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[dict[str, Any] | None, list[str]]:
-    """The pins, refused unless their bytes hash to the sha256 the prereg states (round 1, item 8)."""
+def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
+    """The Revision 4 keys every pins file must carry: the full commit (OB10), the fire id (OB15), the arm set (S2)
+    and the ledger's root commit (OB17: a ledger with any other root was recreated). Anything else is refused,
+    never defaulted."""
+    out = []
+    for key in ("commit", "ledger_root"):
+        sha = data.get(key)
+        if not isinstance(sha, str) or not _SHA40.fullmatch(sha):
+            out.append(f"pins {key} {sha!r} is not a full 40-hex sha")
+    fire = data.get("fire_id")
+    if not isinstance(fire, str) or not _FIRE_ID.fullmatch(fire):
+        out.append(f"pins fire_id {fire!r} is not b4_ followed by [A-Za-z0-9._-]{{1,60}}")
+    arms = data.get("arms")
+    if (
+        not isinstance(arms, list)
+        or not arms
+        or len(set(map(str, arms))) != len(arms)
+        or any(a not in MAXIM_ARMS + BARE_ARMS for a in arms)
+    ):
+        out.append(f"pins arms {arms!r} is not a non-empty list of distinct B4 arms")
+    else:
+        missing = sorted({PRIOR_ARM[a] for a in arms if a in PRIOR_ARM} - set(arms))
+        if missing:
+            out.append(f"pins arms lack the priors their resumed arms bind to: {missing}")
+    return out
+
+
+def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[Pins | None, list[str]]:
+    """The pins, refused unless their bytes hash to the sha256 the prereg states (round 1, item 8) and carry the
+    Revision 4 identity keys. Parsed from the very bytes that were hashed (N1)."""
     if expected_sha256 is None:
         return None, ["the prereg states no pins sha256"]
     if not path.is_file():
         return None, [f"pins file {path} is missing"]
-    actual = pins_sha256(path)
+    raw = path.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
     if actual != expected_sha256:
         return None, [f"pins sha256 {actual} != the prereg's {expected_sha256}"]
-    return json.loads(path.read_text()), []
+    try:
+        data = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, [f"pins file is not JSON: {exc}"]
+    if not isinstance(data, dict):
+        return None, ["pins file is not a JSON object"]
+    problems = pins_identity_problems(data)
+    if problems:
+        return None, problems
+    return Pins(data=MappingProxyType(data), sha256=actual), []
 
 
 def _evidence(row: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -357,14 +429,17 @@ def _check_served_identity(row: Mapping[str, Any], pins: Mapping[str, Any]) -> l
     return []
 
 
-def _check_code(row: Mapping[str, Any], ancestors: Mapping[str, bool]) -> list[str]:
-    """The code under test: on main, at or after the version boundary, from a clean tree that did not change during
-    the run. ``ancestors[sha]`` is the caller's git answer to "descends from the boundary AND is on origin/main"."""
+def _check_code(row: Mapping[str, Any], ancestors: Mapping[str, bool], pins: Pins) -> list[str]:
+    """The code under test: the pinned commit (OB10), on main, at or after the version boundary, from a clean tree
+    that did not change during the run. ``ancestors[sha]`` is the caller's git answer to "descends from the boundary
+    AND is a first-parent commit of origin/main"."""
     ev = _evidence(row)
     sha = ev.get("executed_git_hash")
     if not sha:
         return ["no executed_git_hash"]
     out = []
+    if sha != pins.commit:
+        out.append(f"code {sha} is not the pinned commit {pins.commit[:9]}")
     if ancestors.get(sha) is not True:
         out.append(f"code {sha} is not on main at or after the version boundary {VERSION_BOUNDARY[:9]}")
     if ev.get("end_executed_git_hash") != sha:
@@ -378,24 +453,51 @@ def _check_code(row: Mapping[str, Any], ancestors: Mapping[str, bool]) -> list[s
     return out
 
 
+def row_attempt(row: Mapping[str, Any]) -> Any:
+    return _b4(row).get("attempt")
+
+
 def find_prior(
     row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]
 ) -> tuple[Mapping[str, Any] | None, str | None]:
-    """THE unique prior row: same (scenario, trial), the required arm. Zero or more than one is a failure."""
+    """THE unique prior row: same (scenario, trial, attempt), the required arm (Revision 4). Zero or more than one is
+    a failure."""
     want = PRIOR_ARM.get(str(row.get("arm")))
     if want is None:
         return None, None
     found = [
         r
         for r in rows
-        if r.get("arm") == want
+        if r.get("record_kind") == "harness_row"
+        and r.get("arm") == want
         and r.get("scenario") == row.get("scenario")
         and r.get("trial_pair_id") == row.get("trial_pair_id")
+        and row_attempt(r) == row_attempt(row)
         and r.get("status") == "ok"
     ]
     if len(found) != 1:
-        return None, f"expected exactly one {want} prior for this (scenario, trial), found {len(found)}"
+        return None, f"expected exactly one {want} prior for this (scenario, trial, attempt), found {len(found)}"
     return found[0], None
+
+
+def _check_identity(row: Mapping[str, Any], pins: Pins) -> list[str]:
+    """The row belongs to THIS fire's pins (OB11) and names its attempt and the harness run that wrote it
+    (Revision 4)."""
+    b4 = _b4(row)
+    out = []
+    if b4.get("pins_sha256") != pins.sha256:
+        out.append(f"pins_sha256 {b4.get('pins_sha256')!r} is not this fire's pins")
+    if b4.get("fire_id") != pins.fire_id:
+        out.append(f"fire_id {b4.get('fire_id')!r} != the pinned {pins.fire_id!r}")
+    attempt = b4.get("attempt")
+    if not _is_int(attempt) or attempt not in ATTEMPTS:
+        out.append(f"attempt {attempt!r} is not one of {ATTEMPTS}")
+    run_id = b4.get("harness_run_id")
+    if not run_id or run_id != _evidence(row).get("harness_run_id"):
+        out.append("b4.harness_run_id is missing or differs from the report's run id")
+    if row.get("arm") not in pins.arms:
+        out.append(f"arm {row.get('arm')!r} is not in the pinned arm set")
+    return out
 
 
 def _check_origin(row, re, prior, rows, pins, ancestors, depth) -> list[str]:  # noqa: ANN001
@@ -441,16 +543,19 @@ def _check_origin(row, re, prior, rows, pins, ancestors, depth) -> list[str]:  #
 def b4_row_fence(
     row: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
-    pins: Mapping[str, Any] | None,
+    pins: Pins | None,
     *,
     ancestors: Mapping[str, bool],
     _depth: int = 0,
 ) -> list[str]:
     """Every reason ``row`` cannot count toward B4. Empty means it passes.
 
-    ``ancestors`` maps executed commit -> descends from :data:`VERSION_BOUNDARY` AND is on origin/main. The caller computes it with git,
-    so this function stays pure. ``rows`` is the whole record file the row came from, which the resume binding
-    searches. The prior is checked one hop only.
+    ``ancestors`` maps executed commit -> descends from :data:`VERSION_BOUNDARY` AND is a first-parent commit of
+    origin/main. The caller computes it with git, so this function stays pure. ``rows`` is the whole record file the
+    row came from, which the resume binding searches. The prior is checked one hop only.
+
+    Judging one ATTEMPT (completeness, its markers, the evidence gate) is ``_b4_attempts.attempt_verdict``'s job; this
+    is its per-row layer.
     """
     if pins is None:
         return ["no verified pins"]
@@ -465,8 +570,9 @@ def b4_row_fence(
         return ["mock or unmarked row"]
     prior, prior_problem = find_prior(row, rows)
     out: list[str] = [prior_problem] if prior_problem else []
-    out.extend(_check_spec(row, pins, prior))
-    out.extend(_check_code(row, ancestors))
+    out.extend(_check_identity(row, pins))
+    out.extend(_check_spec(row, pins.data, prior))
+    out.extend(_check_code(row, ancestors, pins))
     re = _run_evidence(row)
     if re is None:
         return out + ["no run_evidence (#1944 PR B)"]
@@ -481,9 +587,9 @@ def b4_row_fence(
         out.append(f"unverified_requests = {re.get('unverified_requests')!r}")
     if re.get("tag_coverage") != "A+B":
         out.append(f"tag_coverage = {re.get('tag_coverage')!r}")
-    out.extend(_check_closed_channels(row, re, pins))
-    out.extend(_check_semantic(row, pins))
-    out.extend(_check_served_identity(row, pins))
+    out.extend(_check_closed_channels(row, re, pins.data))
+    out.extend(_check_semantic(row, pins.data))
+    out.extend(_check_served_identity(row, pins.data))
     if not _b4(row).get("final_report_sha256"):
         out.append("no harness hash of the row's own report")
     out.extend(_check_origin(row, re, prior, rows, pins, ancestors, _depth))
@@ -491,7 +597,7 @@ def b4_row_fence(
 
 
 def fence_all(
-    rows: Sequence[Mapping[str, Any]], pins: Mapping[str, Any] | None, *, ancestors: Mapping[str, bool]
+    rows: Sequence[Mapping[str, Any]], pins: Pins | None, *, ancestors: Mapping[str, bool]
 ) -> list[tuple[Mapping[str, Any], list[str]]]:
     """The fence over every harness row in a file, in file order. Failed and non-row records are included, and
     their reason says so."""
@@ -511,7 +617,8 @@ def render_fence_section(results: Sequence[tuple[Mapping[str, Any], list[str]]],
     for problem in pin_problems:
         lines.append(f"- pins: {problem}")
     for row, reasons in results:
-        key = f"{row.get('arm')} / {row.get('scenario')} / trial {row.get('trial_pair_id')}"
+        attempt = (row.get("b4") or {}).get("attempt") if isinstance(row.get("b4"), dict) else None
+        key = f"{row.get('arm')} / {row.get('scenario')} / trial {row.get('trial_pair_id')} / attempt {attempt}"
         if not reasons:
             lines.append(f"- {key}: PASS")
             continue
