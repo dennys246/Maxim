@@ -689,6 +689,13 @@
           "reason": "Owner decision D7 of the 2026-12-10 path-to-1.4.0 review: no CLI or sim run reaches runtime/loop_state.py::_build_replan_context. Its one caller is the public legacy agent_loop.run_agent_loop, and the prior-attempt section renders only when that loop's memory returns failed episodes, in practice a Hippocampus. #845 item 1's fix (#1951) landed as a capability, and the path is marked Dormant since 2026-12-10.",
           "ref": "#845",
           "date": "2026-12-10"
+        },
+        {
+          "kind": "item",
+          "key": "1263.dn-restart-resubscribe",
+          "reason": "Owner decision D8 of the 2026-12-10 path-to-1.4.0 review: no shipped restart path. The only code that starts a DefaultNetwork again after stop() is runtime/dn_controller.py::DefaultNetworkController.configure_for_mode, when one mode disables the network and a later mode enables it; no built-in mode disables it, modes/definitions.py::ModeDefinition.from_dict has no caller outside tests (so no mode file loads), the sim builds a new network per run (with no bus) and the robot one per wake, and nothing builds a stack network. The resubscribe fix (#1956) lands as a capability.",
+          "ref": "#1263",
+          "date": "2026-12-10"
         }
       ]
     }
