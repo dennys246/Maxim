@@ -25,11 +25,13 @@ from maxim.hardware.devices_types import DeviceEntry, LaunchPlan, ResolvedDevice
 if TYPE_CHECKING:
     from maxim.api import DiagnosticReport
     from maxim.hardware.controller import RobotController
+    from maxim.hardware.reachy.discovery import DiscoveryReport
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "maxim.devices"  # the selection source the strict-surface refusals name
 _RESOLVE_TIMEOUT_S = 5.0
+_DISCOVER_TIMEOUT_S = 5.0
 _CONNECT_TIMEOUT_S = 30.0  # $MAXIM_ROBOT_TIMEOUT overrides this default, never an explicit timeout=
 
 
@@ -165,6 +167,37 @@ def _refuse_offline(name: str) -> None:
 
     if _offline.is_offline():
         raise DeviceUnreachable(f"robot {name!r}: refused (offline): resolving a robot needs the network")
+
+
+def _refuse_offline_booked(name: str, site: str) -> None:
+    """While the offline latch is up: :class:`~maxim.exceptions.DeviceUnreachable` chained from the latch's booked
+    ``OfflineRefusal`` (a census site, ``tests/integration/test_offline_latch.py``)."""
+    from maxim import _offline
+
+    try:
+        _offline.refuse_if_offline(site, name)
+    except _offline.OfflineRefusal as e:
+        raise DeviceUnreachable(f"robot {name!r}: refused (offline): {site} needs the network") from e
+
+
+def discover(timeout: float = _DISCOVER_TIMEOUT_S) -> DiscoveryReport:
+    """Browse the LAN for Reachy Mini daemons over mDNS; changes nothing and verifies nothing (#1806 PR 3, §3d).
+
+    Bounded while it runs (owner D31, D35): at most 16 advertised names, one resolve deadline, only private
+    addresses (RFC 1918 or CGNAT), and a TCP check of the daemon port on at most 16 of them; the advertised port is
+    never dialled and no ``ReachyMini`` is opened. Everything in the report is advertised, not verified: its names
+    and TXT values are :class:`~maxim.hardware.reachy.discovery.Advertised` (they print as ``<advertised>``), a
+    ``claimed_id`` is only a claim, and ``truncated`` says something was cut. ``timeout`` (seconds, in (0, 30]) is
+    the browse; the resolves end 8 s after it. Raises :class:`~maxim.exceptions.DiscoveryUnavailable` while the
+    offline latch is up, when no browser can run here, or when the network refuses mDNS, and ``ValueError`` for a
+    bad timeout; a broken robots.yaml (read for the "claims" labels) is :class:`~maxim.exceptions.RobotsConfigError`.
+    """
+    from maxim.hardware.reachy import discovery
+
+    discovery.refuse_if_offline("before the browse")
+    discovery.validate_timeout(timeout)
+    pins = {str(e.pin): e.name for e in entries() if e.pin.is_pinned}
+    return discovery.discover(timeout, pins=pins)
 
 
 def check(name: str | None = None) -> DiagnosticReport:

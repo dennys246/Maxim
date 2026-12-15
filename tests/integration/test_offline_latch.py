@@ -118,6 +118,8 @@ CENSUS_SITES: tuple[str, ...] = (
     "comms.channels.twilio_channel.send",
     "models.vision.rtm_engine[download_vision]",
     "router[cloud lane dispatch]",
+    "devices.discover",  # #1806 PR 3: the mDNS browse (dns-sd child, zeroconf sockets, TCP liveness)
+    "devices.relocate",  # #1806 PR 3: REST reads, then a browse
 )
 
 # HF-backed sites (§6 layer 2): ``local_files_only`` plus ``HF_HUB_OFFLINE`` is their handling, so they also pass on
@@ -804,6 +806,20 @@ def _cloud_lane():
                               "pricing_required": False, "redaction_policy": "standard"}})
     LLMRouter(cfg).generate_json("hello")
 
+def _discover():
+    from maxim import devices
+    devices.discover()
+
+def _relocate():
+    from maxim import devices
+    devices.relocate("rosie", confirm=lambda _context: True)
+
+from maxim.utils.paths import data_home
+_robots_yaml = data_home() / "robots.yaml"
+_robots_yaml.parent.mkdir(parents=True, exist_ok=True)
+_robots_yaml.write_text('robots:\n  rosie:\n    type: reachy_mini\n    hardware_id: "0123456789abcdef"\n'
+                        '    config: {host: 192.168.1.10}\n')
+
 DRIVERS = {
     "utils.http.fetch_url": lambda: http.fetch_url("https://example.com/"),
     "utils.http.download_to_file": lambda: http.download_to_file("https://example.com/f.bin", TMP / "f.bin"),
@@ -825,6 +841,8 @@ DRIVERS = {
     "comms.channels.twilio_channel.send": _twilio,
     "models.vision.rtm_engine[download_vision]": _rtm,
     "router[cloud lane dispatch]": _cloud_lane,
+    "devices.discover": _discover,
+    "devices.relocate": _relocate,
 }
 NEEDS = {
     "similarity.encoder[missing model]": "sentence_transformers",

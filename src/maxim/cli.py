@@ -835,6 +835,10 @@ def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
         from maxim.cli_device import run_connect_subcommand
 
         return run_connect_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "discover":
+        from maxim.cli_device import run_discover_subcommand
+
+        return run_discover_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "bench":
         # Plan 4 B: recovery-time (and future) benchmark harnesses.
         # Entry point lives in maxim.bench.cli — no CUDA imports,
@@ -2133,6 +2137,7 @@ _NON_SIM_SUBCOMMANDS = frozenset(
         "doctor",
         "device",
         "connect",
+        "discover",
         "embody",
         "bench",
         "model",

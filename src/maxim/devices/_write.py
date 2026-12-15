@@ -1,5 +1,5 @@
-"""The write verbs of ``maxim.devices`` (#1806 PR 2-i/2-ii, approach note §3b, §4.2, §7): ``add``, ``rename``,
-``forget``, ``repin``, ``use``.
+"""The write verbs of ``maxim.devices`` (#1806 PR 2-i/2-ii/3, approach note §3b, §3d, §4.2, §7): ``add``,
+``rename``, ``forget``, ``repin``, ``relocate``, ``use``.
 
 Each is one call to ``hardware/config.py::write_robots_config``, the only robots.yaml writer, editing the raw mapping
 under its lock; this module is that writer's only ``src/`` caller (D10, ``utils/audit.py::robots_writer_violations``).
@@ -8,7 +8,8 @@ this package (``utils/audit.py`` ``LAYER_RULES``), and the agent's file tools ma
 
 ``add`` and ``repin`` save an identity read over REST at the address being written
 (``hardware/reachy/identity.py::read_identity``: the connect's own refusals), refuse an id another entry already
-pins, and write ``host:`` as the verified IPv4 literal. Neither records an address in ``device_state.json``: only a
+pins, and write ``host:`` as the verified IPv4 literal. ``relocate`` (PR 3) finds where a pinned robot moved over
+mDNS and lets the REST-reported identity decide (owner D32). None records an address in ``device_state.json``: only a
 session-verified connect does (as for ``use``, owner D25).
 """
 
@@ -17,24 +18,35 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from maxim.exceptions import (
     DeviceAddressless,
     DeviceConfigRefused,
+    DeviceConnectRefused,
+    DeviceIdentityDivergence,
     DeviceIdentityMismatch,
     DeviceNameRefused,
     DeviceNotFound,
     DevicePinTaken,
+    DeviceRelocateDeclined,
     DeviceRepinDeclined,
+    DeviceUnpinned,
+    DeviceUnreachable,
     RobotsConfigError,
 )
 from maxim.hardware.config import RobotConfig, mesh_name_claim, write_robots_config
 from maxim.hardware.devices_types import UNPINNED_LITERAL, DeviceEntry, RepinContext, ResolvedDevice
 
+if TYPE_CHECKING:
+    from maxim.hardware.reachy.discovery import Advertised, DiscoveryReport, RelocateContext
+    from maxim.hardware.reachy.probe import ProbeOutcome
+
 logger = logging.getLogger(__name__)
 
 _PROBE_TIMEOUT_S = 5.0
+_DISCOVER_TIMEOUT_S = 5.0
+RELOCATE_VERIFY_MAX = 4  # addresses relocate reads over REST; more qualifying is refused, never sampled (§3d)
 
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 
@@ -173,7 +185,7 @@ def add(name: str, host: str, *, unpinned: bool = False, timeout: float = _PROBE
     pins is :class:`~maxim.exceptions.DevicePinTaken`. The entry is written with ``host:`` set to the verified IPv4
     literal and ``config.robot_name`` to the daemon's reported name. It is not made primary (``maxim connect`` does
     that), and no address is cached. Refused while the offline latch is up. Picking a discovered candidate instead
-    of a host arrives with discovery (PR 3).
+    of a host is the CLI's (``maxim device add <name>``, PR 3, owner D34): it calls this with the picked literal.
     """
     from maxim.devices._read import _refuse_offline
     from maxim.hardware.reachy import identity, probe
@@ -328,6 +340,212 @@ def repin(
     if entry.pin.is_pinned and not entry.pin.matches(new) and not old_still_pinned:
         device_state.forget_identity(entry.pin)
     return get(name)
+
+
+def relocate(
+    name: str,
+    *,
+    confirm: Callable[[RelocateContext], bool],
+    timeout: float = _PROBE_TIMEOUT_S,
+    discover_timeout: float = _DISCOVER_TIMEOUT_S,
+) -> DeviceEntry:
+    """Find where the pinned robot ``name`` moved (a DHCP change) and save its new address as ``host:`` (#1806 PR 3,
+    §3d; owner D32, D33). Returns the entry, updated or not.
+
+    The identity decides, never the advertisement: only an address whose daemon reports the entry's pin over REST
+    (``identity.read_identity``: the connect's own refusals) can be saved. First the entry's own ``host:`` (else
+    ``hostname:``) is read; if the pin answers there, nothing changes and nothing is browsed. Otherwise
+    :func:`~maxim.devices.discover` runs, and at most 4 answering addresses are read (records claiming the pin
+    first, then records with no claim; records claiming another id are counted, not tried). A cut-short browse, or
+    more qualifying addresses than that, is :class:`~maxim.exceptions.DeviceIdentityDivergence`, as are two robots
+    reporting the pin (different ``wlan_ip``); none is :class:`~maxim.exceptions.DeviceUnreachable`. One robot:
+    ``confirm`` receives the :class:`~maxim.hardware.reachy.discovery.RelocateContext` and must return ``True``
+    (else :class:`~maxim.exceptions.DeviceRelocateDeclined`), the identity is read again at the chosen literal, and
+    ``host:`` is written under the writer's lock (the entry must be unchanged since it was read). A ``hostname:`` is
+    kept; ``host:`` overrides it. No ``device_state.json`` write. Refused for an unpinned entry
+    (:class:`~maxim.exceptions.DeviceUnpinned`: use ``repin <name> <host>``), a tunnel, ``localhost_only`` or
+    non-Reachy entry, and while the offline latch is up. Refusal messages carry only literals, IPv4 addresses,
+    exception class names, counts and 16-hex ids, never advertised or daemon text.
+    """
+    from maxim.devices._read import _refuse_offline_booked, discover, get
+    from maxim.hardware import device_state
+    from maxim.hardware.reachy import identity, probe
+    from maxim.hardware.reachy.discovery import RelocateContext
+
+    entry = get(name)
+    _refuse_unrelocatable(entry)
+    _refuse_offline_booked(name, "devices.relocate")
+    if _pin_answers_at_current_address(entry, timeout):
+        logger.info("robots.yaml entry %r: the pin answers at its current address; nothing to relocate", name)
+        return entry
+    report = discover(discover_timeout)
+    candidates, skipped = _relocate_candidates(report, entry)
+    if report.truncated or len(candidates) > RELOCATE_VERIFY_MAX:
+        raise _relocate_refusal(
+            DeviceIdentityDivergence,
+            f"robot {name!r}: discovery was cut short or offered more than {RELOCATE_VERIFY_MAX} addresses "
+            f"({len(candidates)} qualifying; {report.counts()}; {skipped} claiming another id), so a single match "
+            "cannot be trusted; nothing is written",
+            f"Give the address: `maxim device repin {name} <host>` reads the identity there.",
+        ) from None
+    failures = []
+    matches: list[ProbeOutcome] = []
+    others: list[tuple[str, str]] = []
+    for addr in candidates:
+        try:
+            outcome = identity.read_identity(
+                probe.DialTarget(addr, True), local_link=False, robot_id=name, timeout=timeout
+            )
+        except DeviceConnectRefused as e:
+            failures.append((addr, type(e).__name__))
+            continue
+        if entry.pin.matches(outcome.hardware_id):
+            matches.append(outcome)
+        else:
+            others.append((addr, str(outcome.hardware_id)))
+    for addr, cls in failures:
+        logger.info("relocate %r: %s refused (%s)", name, addr, cls)
+    chosen = _one_robot(name, matches, failures, others, skipped)
+    if chosen == entry.host:
+        logger.info("robots.yaml entry %r already has host: %s; nothing to relocate", name, chosen)
+        return entry
+    verified = next(o for o in matches if o.address == chosen or o.wlan_ip == chosen)
+    context = RelocateContext(
+        name=name,
+        pin=str(entry.pin),
+        old_host=entry.host,
+        old_hostname=entry.hostname,
+        address=chosen,
+        version=verified.version,
+        robot_name=verified.robot_name,
+        wlan_ip=verified.wlan_ip,
+        advertised_name=_advertised_name(report, chosen),
+        last_seen=device_state.last_seen(entry.pin),
+        skipped_other_claim=skipped,
+    )
+    if confirm(context) is not True:
+        raise DeviceRelocateDeclined(f"relocate of {name!r} to {chosen} was not confirmed; nothing was written")
+    again = identity.read_identity(probe.DialTarget(chosen, True), local_link=False, robot_id=name, timeout=timeout)
+    if not entry.pin.matches(again.hardware_id):
+        raise _relocate_refusal(
+            DeviceIdentityDivergence,
+            f"robot {name!r}: {chosen} no longer reports hardware_id {entry.pin} (re-read after confirming); nothing "
+            "is written",
+            f"Check your network or DHCP, then run `maxim device relocate {name}` again.",
+        ) from None
+
+    def edit(data: dict[str, Any]) -> None:
+        raw = _require_unchanged(data, name, entry, "it was being relocated")
+        config = raw.setdefault("config", {})
+        config["host"] = chosen
+
+    write_robots_config(edit)
+    logger.warning("robots.yaml entry %r relocated: host: %s -> %s", name, entry.host or "(none)", chosen)
+    return get(name)
+
+
+def _refuse_unrelocatable(entry: DeviceEntry) -> None:
+    """``relocate`` moves a networked, pinned Reachy entry only (owner D33)."""
+    if entry.robot_type != "reachy_mini":
+        raise DeviceConfigRefused(
+            f"robots.yaml entry {entry.name!r} is type {entry.robot_type!r}: only a Reachy Mini is relocated"
+        )
+    if entry.link in ("tunnel", "localhost_only"):
+        raise DeviceConfigRefused(
+            f"robots.yaml entry {entry.name!r} is a {entry.link} entry: its daemon is reached through this host, so "
+            "there is nothing to relocate"
+        )
+    if not entry.pin.is_pinned:
+        refused = DeviceUnpinned(
+            f"robots.yaml entry {entry.name!r} has no hardware_id: relocate finds a robot by its pinned identity"
+        )
+        refused.fix_hint = f"Give the address instead: `maxim device repin {entry.name} <host>` pins and moves it."
+        raise refused
+
+
+def _pin_answers_at_current_address(entry: DeviceEntry, timeout: float) -> bool:
+    """§3d step 2: does the pin answer at ``host:`` (else ``hostname:``)? Only a ``DeviceConnectRefused`` means "no,
+    browse"; an ``OfflineRefusal`` or anything else propagates. The refusal is logged by class name only (its message
+    may carry daemon text)."""
+    from maxim.hardware.reachy import identity
+
+    if not entry.host and not entry.hostname:
+        return False
+    dial = identity.first_candidate(host=entry.host, hostname=entry.hostname, local_link=False, robot_id=entry.name)
+    try:
+        outcome = identity.read_identity(dial, local_link=False, robot_id=entry.name, timeout=timeout)
+    except DeviceConnectRefused as e:
+        logger.info("relocate %r: its current address did not verify (%s); browsing", entry.name, type(e).__name__)
+        return False
+    return entry.pin.matches(outcome.hardware_id)
+
+
+def _relocate_candidates(report: DiscoveryReport, entry: DeviceEntry) -> tuple[list[str], int]:
+    """Answering addresses to read, records claiming the pin first, then unclaimed ones; and how many records claimed
+    another id (skipped: nothing verifies a TXT ``unit_id``, so they are counted, never silently dropped)."""
+    claiming: list[str] = []
+    unclaimed: list[str] = []
+    skipped = 0
+    for device in report.devices:
+        if device.claimed_id is None:
+            unclaimed.extend(device.reachable)
+        elif entry.pin.matches(device.claimed_id):
+            claiming.extend(device.reachable)
+        else:
+            skipped += 1
+    ordered: list[str] = []
+    for address in claiming + unclaimed:
+        if address not in ordered:
+            ordered.append(address)
+    return ordered, skipped
+
+
+def _one_robot(
+    name: str,
+    matches: list[ProbeOutcome],
+    failures: list[tuple[str, str]],
+    others: list[tuple[str, str]],
+    skipped: int,
+) -> str:
+    """The literal to save when exactly one robot reported the pin, else the refusal (raised here, after the loop,
+    outside any handler). Addresses reporting the pin with the same ``wlan_ip`` are one robot; its ``wlan_ip`` is
+    kept when it was itself verified, else the first verified address."""
+    robots: dict[str, list[str]] = {}
+    for outcome in matches:
+        address = str(outcome.address)
+        robots.setdefault(outcome.wlan_ip or address, []).append(address)
+    tried = ", ".join([f"{a} ({cls})" for a, cls in failures] + [f"{a} (hardware_id {i})" for a, i in others])
+    if not robots:
+        raise _relocate_refusal(
+            DeviceUnreachable,
+            f"robot {name!r}: no discovered address reports its hardware_id (tried: {tried or 'none answering'}; "
+            f"{skipped} record(s) claiming another id not tried); nothing is written",
+            "Check your network or DHCP first: is the robot on, and on this network? Only after an audio-board swap "
+            f"(a new hardware_id) use `maxim device repin {name} <host>`.",
+        ) from None
+    if len(robots) > 1:
+        raise _relocate_refusal(
+            DeviceIdentityDivergence,
+            f"robot {name!r}: {len(robots)} robots report its hardware_id at "
+            f"{', '.join(a for group in robots.values() for a in group)}; nothing is written",
+            f"Find out which one it is, then give its address: `maxim device repin {name} <host>`.",
+        ) from None
+    ((key, addresses),) = robots.items()
+    return key if key in addresses else addresses[0]
+
+
+def _advertised_name(report: DiscoveryReport, address: str) -> Advertised | None:
+    """The advertised name of the record that offered ``address`` (unverified), or ``None``."""
+    for device in report.devices:
+        if address in device.reachable:
+            return device.robot_name or device.instance
+    return None
+
+
+def _relocate_refusal(cls: type[DeviceConnectRefused], message: str, hint: str) -> DeviceConnectRefused:
+    refused = cls(message)
+    refused.fix_hint = hint
+    return refused
 
 
 def use(name: str, *, unpinned: bool = False) -> ResolvedDevice:

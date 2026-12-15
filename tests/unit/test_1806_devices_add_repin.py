@@ -625,4 +625,4 @@ def test_cli_repin_same_id(data_home, probes, monkeypatch, capsys) -> None:
 def test_cli_help_lists_add_and_repin(capsys) -> None:
     assert run_device_subcommand(["--help"]) == 0
     out = capsys.readouterr().out
-    assert "maxim device add <name> <host>" in out and "maxim device repin <name> [<host>] [--yes]" in out
+    assert "maxim device add <name> [<host>]" in out and "maxim device repin <name> [<host>] [--yes]" in out
