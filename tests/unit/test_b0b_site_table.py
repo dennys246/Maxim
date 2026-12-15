@@ -124,6 +124,23 @@ ALLOWLIST: dict[tuple[str, str, str], tuple[tuple[str, ...], str]] = {
         ("llm_router",),
         "the manifest call (its row)",
     ),
+    ("tools.py", "SpawnSubSimulationTool._run_sub_simulation", "_sub_loop_slot"): (
+        ("self._llm_router",),
+        "finds the run's run-evidence record by the router's serial (#1944 PR B2), no dispatch",
+    ),
+}
+
+# Callees OUTSIDE the two scanned files that a router is handed to, so rule 1's "the scan covers its body" cannot hold:
+# (file, qualname, callee) -> (handed, module, attribute path, reason). Each is pinned instead by
+# test_g8_external_callees_never_dispatch, which parses the callee's own body and refuses any call of a router method
+# that reaches the dispatch.
+EXTERNAL_ALLOWLIST: dict[tuple[str, str, str], tuple[tuple[str, ...], str, str, str]] = {
+    ("orchestrator.py", "_build_run_llms", "record.bind_routers"): (
+        ("llm_router", "aut_router"),
+        "maxim.simulation.run_evidence",
+        "RunEvidence.bind_routers",
+        "binds the run's routers to its run-evidence record for the seal (#1944 PR B2); reads call_serial only",
+    ),
 }
 
 # Every rebinding of a router name outside a call's argument list: (file, qualname, unparsed statement head).
@@ -284,10 +301,11 @@ def g8_problems(trees: dict[str, ast.Module] | None = None) -> list[str]:
     for name in SCANNED:
         for c in router_calls(name, tree=trees.get(name)):
             key3 = (c["file"], c["qualname"], c["callee"])
-            if key3 in ALLOWLIST:
+            if key3 in ALLOWLIST or key3 in EXTERNAL_ALLOWLIST:
+                pinned = (ALLOWLIST.get(key3) or EXTERNAL_ALLOWLIST[key3])[0]
                 handed = tuple(expr for _kw, expr in c["hits"])
-                if handed != ALLOWLIST[key3][0]:
-                    problems.append(f"{key3}: handed {handed}, the allowlist pins {ALLOWLIST[key3][0]}")
+                if handed != pinned:
+                    problems.append(f"{key3}: handed {handed}, the allowlist pins {pinned}")
                 continue
             for kw, expr in c["hits"]:
                 site = kw if c["callee"] == "SimTail" else c["site"]
@@ -329,6 +347,50 @@ def test_g8_allowlisted_callees_are_defined_in_the_scanned_files() -> None:
     for key in ALLOWLIST:
         assert key[2] in defined, f"allowlisted callee {key[2]} is not defined in {SCANNED}"
         assert key in used, f"stale allowlist entry: {key}"
+
+
+def _function_nodes(module: str, path: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The function definitions at ``path`` (``"Cls.meth"``, ``"func"``, or ``"Cls"`` for all its methods) in
+    ``module``'s own parsed source."""
+    import importlib
+
+    nodes: list[Any] = ast.parse(inspect.getsource(importlib.import_module(module))).body
+    for part in path.split("."):
+        node = next(
+            n for n in nodes if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == part
+        )
+        nodes = node.body if isinstance(node, ast.ClassDef) else [node]
+    return [n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def _attribute_calls(node: ast.AST) -> set[str]:
+    """The attribute names a definition's own body calls (``x.name(...)``)."""
+    return {n.func.attr for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+
+
+def _router_dispatch_methods() -> set[str]:
+    """Every ``LLMRouter`` method whose own body calls a dispatch (``_complete_text`` or another such method), to a
+    fixed point: the names an external callee must never call."""
+    bodies = {n.name: _attribute_calls(n) for n in _function_nodes("maxim.models.language.router", "LLMRouter")}
+    dispatch = {"_complete_text"}
+    while True:
+        grown = dispatch | {name for name, calls in bodies.items() if calls & dispatch}
+        if grown == dispatch:
+            return dispatch
+        dispatch = grown
+
+
+def test_g8_external_callees_never_dispatch() -> None:
+    """Rule 1's stand-in for a callee outside the scan: its own body calls no router method that reaches the dispatch,
+    and each entry is still used (a stale one fails)."""
+    dispatch = _router_dispatch_methods()
+    assert {"_complete_text", "generate", "generate_json"} <= dispatch  # the fixed point found the public dispatch
+    used = {(c["file"], c["qualname"], c["callee"]) for name in SCANNED for c in router_calls(name)}
+    for key, (_handed, module, path, _reason) in EXTERNAL_ALLOWLIST.items():
+        assert key in used, f"stale external allowlist entry: {key}"
+        (node,) = _function_nodes(module, path)
+        called = _attribute_calls(node)
+        assert not called & dispatch, f"{module}.{path} calls a dispatching router method: {called & dispatch}"
 
 
 def test_g8_every_router_rebinding_is_enumerated() -> None:

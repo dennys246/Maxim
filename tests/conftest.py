@@ -2382,6 +2382,34 @@ def _reset_robot_registry_singleton():
         registry.RobotRegistry.reset_instance()
 
 
+@pytest.fixture(autouse=True)
+def _release_leftover_run_evidence_records():
+    """Release the run-evidence records a test left live (#1944 PR B2).
+
+    ``capture_start_provenance`` opens a process-wide record that the run's last save or its abort path releases. A
+    test that calls it directly (the M1 stamp tests, the harness-identity tests, B0's floor tests) has no such path,
+    and a record left live marks every later run in the process overlapped, so it can never seal (2026-12-14: the
+    M1 tests left eleven, and the B2 composed seal test then failed in that order). Only records opened during the
+    test are released. A leftover record with routers bound is NOT a direct capture: only the run's own
+    ``_build_run_llms`` binds routers, so that is a leak in the shipped run path and fails the test, in every
+    orchestrator test, not only the composed ones.
+    """
+    module = sys.modules.get("maxim.simulation.run_evidence")
+    before = set(module._RECORDS) if module is not None else set()
+    yield
+    module = sys.modules.get("maxim.simulation.run_evidence")
+    if module is None:
+        return
+    leaked_runs = []
+    for token in set(module._RECORDS) - before:
+        record = module._RECORDS.get(token)
+        if record is not None and record._routers:
+            leaked_runs.append(token)
+        module.release(token)
+    if leaked_runs:
+        pytest.fail(f"a run left its run-evidence record live with its routers bound (tokens {leaked_runs})")
+
+
 @pytest.fixture
 def owned(request: pytest.FixtureRequest):
     """#1263: the test owns the background workers of what it builds, and stops them at its own teardown.

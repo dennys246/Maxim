@@ -64,6 +64,9 @@ class ConversationalSource:
         # (``SimulationBridge(approval_exempt=True)``: the throwaway AUT and a sub-simulation; the narrator). An adopted
         # console campaign's and console talk's sources are sim-generated (``clean_sim``) but never exempt.
         self.approval_exempt: bool = False
+        # The loop's run-evidence slot (#1944 PR B2): set only by ``SimulationBridge.__init__`` and the orchestrator's
+        # ``_narrator_source``, which require one; a source nobody stamped declares no loop.
+        self.loop_slot: Any = None
 
     def _origin(self) -> InputSource:
         """The origin of the words this source injects (#1729): SIM when it is a clean sim's, else UNKNOWN."""

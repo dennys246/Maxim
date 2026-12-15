@@ -627,6 +627,103 @@ symlink that resolves outside the data home refuses the digest (`OSError`, so `N
 so it would read bytes outside the copied home that no digest binds. The stamp is re-read before every save of the
 report (`sim_teardown.refresh_report_stamp`), not only when the provenance is built.
 
+## B2 build audit (2026-12-15)
+
+A read-only map of the code at `941f190b5` (B1 merged) found seven places where the note and the code differ. Each is
+resolved here; none needs an owner decision, because every resolution fails closed.
+
+1. **The ExecAgent sends are dormant.** `generate_json_direct`, `_contemplation_llm_call` (with a third caller,
+   `_contemplate_fast`) and `_invoke_llm_for_goal` have no sim-reachable caller: nothing calls `MaximAgent.on_start`,
+   and `_invoke_llm_for_goal` is marked dormant since 2026-10-06. Under the dormancy rule no origin is plumbed into
+   them (§Design item 1's ExecAgent bullet and §Round-2 folds item 6 are withdrawn). Revived, their dispatches carry
+   no origin, so they count as unmarked, which is unverified: they fail the row, never pass it.
+2. **Three D1 derived sites are unreachable in a sim:**
+   - `GenerateScenarioTool` is never constructed in `src/`;
+   - `ToolPainBridge` is built without `llm=`;
+   - the research agents run after `start_simulation_mode` returns, on their own router.
+
+   They get no marker; revived, they count as unmarked. The derived census pins only the reachable sites:
+   - the narrator's three calls (`decide`, `generate`, `generate_single`);
+   - the scene manifest;
+   - the arc bridge;
+   - the DM's choice classifier;
+   - the fear review;
+   - the entity designer;
+   - the roundup.
+3. **The derived marker is a scope, not a request key.** The derived sites call `generate_json` on objects that tests
+   fake with narrow signatures. So the marker is a context-local scope (`input_source.derived_scope()`, read where the
+   dispatch is counted), not a new `request_context` key. Bound sends keep the request key (`origin`, set by
+   `_call_planning_llm` from `LLMRequest.origin`), because `LLMWorker` dispatches on its own thread. A bound origin
+   wins over the scope.
+4. **`UNKNOWN` is bound and unverified.** `LLMRequest.origin` defaults to `InputSource.UNKNOWN`. A bound UNKNOWN or
+   VOICE counts in `bound_sends` and also in `unverified_requests`, as §Stamps says; only SIM, OPERATOR, LOOP and SELF
+   are bound and verified (OPERATOR is counted separately by B3). The verified set is an allow-list
+   (`run_evidence._VERIFIED_BOUND`, member by member), so a future `InputSource` member counts as unverified until it
+   is added there; a test walks every member (review round 1).
+5. **The warm-up `"Hello"` is inside the run's window.** `_warm_default_backend` calls `backend.complete` directly,
+   not through the counted dispatch, during `_build_run_llms`. Its prompt is a constant literal that carries no
+   run text, so it is no instruction channel. The bypass census pins the literal, and any other direct backend call on
+   the sim path fails that census.
+6. **The source construction moves out of `start_simulation_mode` now.** The slot argument is an edit inside the
+   pinned function, so the `SimulationBridge(...)` and `_narrator_source()` construction moves into
+   `_build_run_sources(...)` in B2, not B5. B5 extends the same helper with the resume load and the handler
+   selection. The slot keyword is `loop_slot=`, which takes a `LoopSlot` or `NoRunEvidence(reason)`. `None` and a
+   missing keyword are both a `TypeError`.
+7. **Sealing is one explicit step on the normal end path.** Which save is "last" depends on the path. The roundup
+   may run or be skipped, and when it is skipped the last `report.json` write comes before the `aut_*.json` writes.
+   So the seal is its own step, `sim_teardown.seal_run`, after the roundup (run or skipped) on `_end_run`'s
+   normal path. In order, it:
+   - seals each of the run's routers: it waits on the router's `Condition` for `pending == 0`, within
+     `ROUTER_IDLE_TIMEOUT_S`, then closes the router;
+   - takes the accounting window over the run's own router serials;
+   - re-reads every declared loop;
+   - stamps the record;
+   - re-saves `report.json`.
+
+   A run that never reaches the step (any stop path, an early or late stopped save) keeps `sealed: None`, and so does a
+   run whose stop lands after its report save: `seal_run` re-reads the stop and skips the seal (strict option; review
+   round 1). A seal that raises is logged (`site=`) and also leaves `None`; the run still returns. When a check already
+   fails before the idle wait (a writer alive, a typed abort), the routers are closed with no wait: a dispatch still in
+   flight was sent before the seal and keeps running, and nothing new can be sent. A typed abort
+   reaches it and stamps `sealed: False` (`serving_provenance.finish_ok`). `sealed` is True only if every part holds:
+   - the finish is citable;
+   - `sim_teardown._writers_alive(tail)` is False;
+   - every run router sealed in time;
+   - no other run overlapped this one;
+   - no router outside the run's own serials dispatched in the window;
+   - the run's window balances;
+   - the closed accounting equality holds.
+
+   When `sealed` is not True, every count is None. Reasons go to `diagnostics["seal_problems"]`.
+   - `emit_report_json` writes the report object as last saved, so it carries the sealed stamp unchanged.
+   - `/new`'s `_save_for_new` writes AUT state after the end; that is B5's (the end digest), not B2's.
+8. **Lengths moved:**
+   - `start_simulation_mode` is pinned at 1340, not 1386 (moving `_substrate_actions_budget` into `_build_run_sources` repays the touch);
+   - `_run_sub_simulation` is 198, with room for its one added line;
+   - `start_operator_input` is untouched in B2.
+9. **The run's routers are found by serial.** `_build_run_llms` (which already receives the start provenance) binds the
+   run's routers to its record. The sub-sim tool finds its run's record through its router (`run_evidence.for_router`).
+   A router no run bound gives `NoRunEvidence`, so a sub-sim outside a stamped run declares nothing.
+10. **Audio orient forces `clean_sim` False at the seal** (owner D2; §Carry-over from PR A). `RunEvidence` reads
+    `MAXIM_SIM_AUDIO_ORIENT` through `audio_orient_wiring.audio_orient_enabled` when the record begins and again at
+    the seal; either one on stamps `clean_sim: False`, whatever the loops recorded. (Without it the composite's
+    loop records nothing, so `clean_sim` would be `None`: also not clean, but the rule says False.) `sealed` is
+    unaffected: it is about the accounting. The bound-SIM sends of an audio-orient run therefore still count as
+    verified; the fence's `clean_sim is True` is what refuses the row.
+11. **Seal problems name a router by its role** (`bind_routers(llm=..., aut=...)`; a shared router is `llm/aut`).
+    A serial counts every router the process has built, so it differs by test order and would make the golden
+    differ across processes. A router outside the run is still named by serial: it has no role in this run.
+12. **Two idle reads and two overlap detectors, on purpose.** `serving_provenance` waits on `_inference_lock`
+    (`wait_idle`) at the report save and has its own `concurrent_sims` overlap registry, released at that save; the
+    seal waits on its pending counter at teardown and uses `run_evidence`'s overlap mark. They measure at different
+    times, the counter is strictly stronger (it also sees a dispatch queued on the lock), and each fails closed on
+    its own stamp. Merging them would change the M1/B0 serving path, outside this PR (review delta round 1).
+13. **B0b's G8 site table covers B2's router hand-offs.** `_sub_loop_slot` (defined in `tools.py`, so the scan covers
+    its body) is allowlisted. `RunEvidence.bind_routers` lives outside the two scanned files, so it goes in a new
+    `EXTERNAL_ALLOWLIST`: its entry is pinned by a test that parses the callee's own body and refuses any call of an
+    `LLMRouter` method that reaches `_complete_text` (computed to a fixed point), so the hand-off provably never
+    dispatches (review delta round 1, Wire integrity).
+
 ## Plan
 
 1. Design round 2 on this revision (delta-scoped, with the stop rule). Send the final names to the gates line (its fence answers are folded above).

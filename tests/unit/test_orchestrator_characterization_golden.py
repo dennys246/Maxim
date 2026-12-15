@@ -388,7 +388,15 @@ def test_stall_arm_the_detector_injects_its_checkpoint_and_nudges_the_finished_n
     assert t["result"]["finish_reason"] == "completed"
 
 
-_ONE_RUN_WRITES = ["save_report", "save_action_log", "save_aut_state", "analyze_simulation", "save_report"]
+# The last save_report is sim_teardown.seal_run's, which stamps the sealed run evidence (#1944 PR B2).
+_ONE_RUN_WRITES = [
+    "save_report",
+    "save_action_log",
+    "save_aut_state",
+    "analyze_simulation",
+    "save_report",
+    "save_report",
+]
 
 
 @pytest.mark.timeout(240)

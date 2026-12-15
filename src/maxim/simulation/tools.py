@@ -1432,6 +1432,17 @@ def _aut_error_text(e: Exception) -> str:
     return redact_urls(f"{type(e).__name__}: {e}")[:300]
 
 
+def _sub_loop_slot(router: Any) -> Any:
+    """A sub-simulation's run-evidence slot (#1944 PR B2): the next ``sub_aut:<n>`` loop on the record of the run whose
+    router the sub-AUT uses, or ``NoRunEvidence`` for a sub-sim no stamped run built (its loop is in no report)."""
+    from maxim.simulation.run_evidence import NoRunEvidence, for_router
+
+    record = for_router(router)
+    if record is None:
+        return NoRunEvidence("sub-simulation outside a stamped run")
+    return record.declare_next("sub_aut")
+
+
 class SpawnSubSimulationTool(Tool):
     """Run an isolated sub-simulation with a fresh AUT.
 
@@ -1624,6 +1635,7 @@ class SpawnSubSimulationTool(Tool):
             # One operator /pause holds the sub-simulation's dispatches too (#1262).
             pause_gate=self._parent_bridge.pause_gate if self._parent_bridge else None,
             approval_exempt=True,  # a sub-simulation's throwaway AUT: no person's channel, no robot (#1944)
+            loop_slot=_sub_loop_slot(self._llm_router),  # its run's next sub_aut slot (#1944 PR B2)
         )
         self._sub_bridge = sub_bridge
         sub_env = FileSystemEnv(self._sim_tmpdir)

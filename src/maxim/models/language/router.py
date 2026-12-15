@@ -244,6 +244,11 @@ class LLMRouter:
         self._warmups_running = 0  # warmup threads not yet finished (#1657)
         self._deferred_release: list[Any] = []  # backends unload() left to the last running warmup to release
         self._inference_lock = threading.Lock()  # Serializes inference calls (llama-cpp not thread-safe)
+        # The run-evidence seal (#1944 PR B2, design round-4 item 2): dispatches entered and not yet finished, and
+        # whether the router is closed. Its own Condition, never _inference_lock (held for a whole dispatch).
+        self._seal_cond = threading.Condition()
+        self._pending_dispatches = 0
+        self._closed = False
         self._ready_event = threading.Event()  # Set when warmup completes
         self._warmup_failed = False
         self._drain_constraint = drain_constraint
@@ -1113,7 +1118,10 @@ class LLMRouter:
                 logger.info("LLM call refused: a process stop is requested")
                 return "", None
             self._refuse_offline_lanes("router[dispatch]")
-            if abandons_on_stop():
+            inline = abandons_on_stop()  # read before entering, so nothing can raise between the enter and its exit
+            if not self._enter_dispatch():
+                return "", None
+            if inline:
                 result = self._complete_text_dispatch(system, user, **kwargs)
             else:
                 result = self._complete_text_abandonable(system, user, kwargs)
@@ -1130,15 +1138,6 @@ class LLMRouter:
 
         from maxim.utils.cancellation import current_cancel_event, reset_cancel_event, set_cancel_event, yield_requested
 
-        # An unmarked caller's own cancel event (bound for its timeout) is forwarded: the helper's checkpoints read the
-        # router's event, so that caller's cancel must reach it too.
-        outer = current_cancel_event()
-        cancel_event = threading.Event()
-        token = set_cancel_event(cancel_event)
-        try:
-            ctx = contextvars.copy_context()  # the cancel event and the http context ride into the helper
-        finally:
-            reset_cancel_event(token)
         done = threading.Event()
         outcome: list[Any] = []
 
@@ -1152,8 +1151,25 @@ class LLMRouter:
 
         # Named after the caller, for thread dumps and logs (sim_log's [ORCH] / [AUT] tag now comes from the bound
         # identity, #1227, which the copied context carries).
-        name = f"{threading.current_thread().name}/router.call"
-        threading.Thread(target=ctx.run, args=(_run,), name=name, daemon=True).start()
+        try:
+            name = f"{threading.current_thread().name}/router.call"
+            # An unmarked caller's own cancel event (bound for its timeout) is forwarded: the helper's checkpoints
+            # read the router's event, so that caller's cancel must reach it too.
+            outer = current_cancel_event()
+            cancel_event = threading.Event()
+            token = set_cancel_event(cancel_event)
+            try:
+                ctx = contextvars.copy_context()  # the cancel event and the http context ride into the helper
+            finally:
+                reset_cancel_event(token)
+            threading.Thread(target=ctx.run, args=(_run,), name=name, daemon=True).start()
+        except BaseException:
+            # The helper never ran, so its dispatch's finally never will: every step that can raise between
+            # _complete_text's enter and here is covered (what sits outside this try is already-loaded imports and
+            # plain object builds), so a raise cannot leave the seal waiting on a dispatch that does not exist
+            # (#1944 B2).
+            self._exit_dispatch()
+            raise
         try:
             while not done.wait(0.5):
                 if outer is not None and outer.is_set():
@@ -1171,7 +1187,69 @@ class LLMRouter:
         result: tuple[str, dict[str, Any] | None] = value
         return result
 
+    def _enter_dispatch(self) -> bool:
+        """Count a dispatch as pending, or refuse it because the router is closed (#1944 PR B2, design round-3 item
+        1). The closed check and the increment happen together under the seal's Condition, so a dispatch either
+        enters before :meth:`seal` closes the router, and the seal waits for it, or is refused after."""
+        with self._seal_cond:
+            if self._closed:
+                logger.warning("LLM call refused: router %s is sealed (its run has ended)", self.call_serial)
+                return False
+            self._pending_dispatches += 1
+            return True
+
+    def _exit_dispatch(self) -> None:
+        with self._seal_cond:
+            self._pending_dispatches -= 1
+            self._seal_cond.notify_all()
+
+    @property
+    def closed(self) -> bool:
+        """Whether :meth:`seal` closed this router: it refuses every dispatch."""
+        with self._seal_cond:
+            return self._closed
+
+    def seal(self, timeout: float) -> bool:
+        """Close this router for its run's seal (#1944 PR B2, design round-2 item 1): wait up to ``timeout`` seconds
+        for every pending dispatch to finish, then close it, so nothing can be sent after the sealed report is
+        written. Returns whether it was idle in time; it is closed either way (a dispatch still pending keeps running,
+        and one queued on the inference lock is refused by the re-check there). Idempotent."""
+        with self._seal_cond:
+            idle = self._seal_cond.wait_for(lambda: self._pending_dispatches == 0, timeout=timeout)
+            self._closed = True
+            return bool(idle)
+
     def _complete_text_dispatch(
+        self,
+        system: str,
+        user: str,
+        *,
+        temperature: float,
+        max_tokens: int,
+        provider_hint: str | None = None,
+        request_context: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        thinking: dict[str, Any] | None = None,
+        stream: bool = False,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """A dispatch :meth:`_enter_dispatch` counted pending; uncounted in a ``finally`` around its whole body,
+        whichever of its returns it takes (#1944 PR B2, design round-4 item 2)."""
+        try:
+            return self._complete_text_dispatch_body(
+                system,
+                user,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                provider_hint=provider_hint,
+                request_context=request_context,
+                tools=tools,
+                thinking=thinking,
+                stream=stream,
+            )
+        finally:
+            self._exit_dispatch()
+
+    def _complete_text_dispatch_body(
         self,
         system: str,
         user: str,
@@ -1228,6 +1306,9 @@ class LLMRouter:
             )
             return "", None
         try:
+            if self.closed:  # sealed while this call waited on the lock (#1944 PR B2, design round-3 item 1)
+                logger.warning("LLM call refused: router %s was sealed while the call waited", self.call_serial)
+                return "", None
             result = self._complete_text_locked(
                 system,
                 user,
@@ -1276,7 +1357,8 @@ class LLMRouter:
         a path that names none leaves the router's counts unbalanced, which the report stamps as incomplete.
         """
         identity = call_accounting.current_identity()  # (role, agent_id), read once per dispatch (#1227)
-        call_accounting.record_start(self.call_serial, identity)
+        # #1944 PR B2: the dispatch's origin class, read here, in the dispatching context (design item 1)
+        call_accounting.record_start(self.call_serial, identity, call_accounting.classify_origin(request_context))
         outcome: str | None = None
         served: call_accounting.ServedCall | None = None
         try:

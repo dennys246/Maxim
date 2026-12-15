@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.utils.call_identity import CallRole, role_scope
 
+from maxim.utils.input_source import derived_scope
+
 if TYPE_CHECKING:
     from maxim.bridges.pain_bridge import PainCircuitBridge
     from maxim.models.language.router import LLMRouter
@@ -323,7 +325,7 @@ class FearAgent:
         try:
             # Use deterministic settings for consistent reviews
             llm = self._llm
-            with role_scope(self.role):
+            with role_scope(self.role), derived_scope():  # #1944 PR B2: a derived call (D1)
                 result = llm.generate_json(
                     prompt,
                     temperature=0.0,

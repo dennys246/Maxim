@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.interactive.prompts import (
     CallbackPromptHandler,
     NonInteractiveHandler,
@@ -305,8 +306,10 @@ def test_the_operators_lines_bind_operator_end_to_end(monkeypatch) -> None:
 
     sim_logger.set_interactive_mode(InteractiveMode.OFF)
     monkeypatch.setattr(sys, "stdin", _Tty())  # the line reader with a person at a terminal: a typed channel
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=0.1, spinner_prefix="")
-    narrator = _narrator_source()
+    bridge = SimulationBridge(
+        approval_exempt=True, response_timeout=0.1, spinner_prefix="", loop_slot=NoRunEvidence("test: no run report")
+    )
+    narrator = _narrator_source(loop_slot=NoRunEvidence("test: no run report"))
     process_line = _start_operator_input(monkeypatch, bridge, narrator)
 
     assert process_line("ask it about lanterns") is False  # running: the narrator's USER GUIDANCE
@@ -331,7 +334,13 @@ def test_console_talk_chat_binds_operator(monkeypatch) -> None:
     from maxim.simulation.bridge import SimulationBridge
 
     # talk's own bridge, as talk builds it: a person's channel, not a clean sim (#1944, owner decision A)
-    bridge = SimulationBridge(approval_exempt=False, response_timeout=0.1, settle_s=0.0, spinner_prefix="")
+    bridge = SimulationBridge(
+        approval_exempt=False,
+        response_timeout=0.1,
+        settle_s=0.0,
+        spinner_prefix="",
+        loop_slot=NoRunEvidence("test: no run report"),
+    )
     handle = MaximHandle.__new__(MaximHandle)
     handle.agent_id = "test_agent_1944"
     handle._stopped = False
@@ -531,7 +540,7 @@ def test_an_audio_orient_composite_binds_sim_but_is_never_exempt(exempt: bool) -
     from maxim.simulation.audio_orient_wiring import build_audio_composite
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(approval_exempt=exempt)
+    bridge = SimulationBridge(approval_exempt=exempt, loop_slot=NoRunEvidence("test: no run report"))
     composite = build_audio_composite(bridge.percept_source, lambda: None, agent_id="aut-1944")
     registry = _clean_registry()
     sim = _adapter_over(composite, registry)
@@ -545,7 +554,9 @@ def test_a_composite_with_no_ambient_child_is_exempt_when_every_child_is() -> No
     from maxim.simulation.bridge import SimulationBridge
     from maxim.simulation.composite_source import CompositePerceptSource
 
-    composite = CompositePerceptSource([SimulationBridge(approval_exempt=True).percept_source])
+    composite = CompositePerceptSource(
+        [SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")).percept_source]
+    )
     registry = _clean_registry()
     sim = _adapter_over(composite, registry)
     assert sim.clean_sim is True and sim.approval_exempt is True
@@ -621,10 +632,27 @@ def _calls_in_src(callee: str) -> dict[str, str]:
 
 def test_every_simulation_bridge_states_approval_exempt_by_caller() -> None:
     assert _calls_in_src("SimulationBridge") == {
-        "simulation/orchestrator.py::start_simulation_mode": "_adopted is None",  # throwaway AUT only
+        # throwaway AUT only: the run's sources moved into _build_run_sources (#1944 PR B2), handed the adopted flag
+        "simulation/orchestrator.py::_build_run_sources": "not adopted",
         "simulation/tools.py::SpawnSubSimulationTool._run_sub_simulation": "True",  # a sub-simulation
         "console/handle.py::MaximHandle._launch_talk_loop": "False",  # talk: a person's channel
     }
+
+
+def test_the_run_hands_its_sources_the_adopted_flag() -> None:
+    """The one ``_build_run_sources`` call (#1944 PR B2) passes whether the run adopted a person's agent, so the bridge's
+    ``approval_exempt`` stays ``_adopted is None`` as before the move."""
+    import ast
+    import inspect
+
+    from maxim.simulation import orchestrator
+
+    tree = ast.parse(inspect.getsource(orchestrator.start_simulation_mode).lstrip())
+    calls = [
+        n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_build_run_sources"
+    ]
+    assert len(calls) == 1
+    assert {k.arg: ast.unparse(k.value) for k in calls[0].keywords}["adopted"] == "_adopted is not None"
 
 
 def test_every_registry_derives_approval_exempt_from_its_caller() -> None:
@@ -647,7 +675,9 @@ def test_the_aut_registry_per_caller() -> None:
     from maxim.simulation.orchestrator import _aut_registry
 
     for adopted_agent, expect in ((None, True), ("adopted", False)):
-        bridge = SimulationBridge(approval_exempt=adopted_agent is None)  # as start_simulation_mode builds it
+        bridge = SimulationBridge(
+            approval_exempt=adopted_agent is None, loop_slot=NoRunEvidence("test: no run report")
+        )  # as start_simulation_mode builds it
         adopted = (
             SimpleNamespace(registry=build_tool_registry(internet_launch_enabled=False, approval_exempt=False))
             if adopted_agent
@@ -664,7 +694,7 @@ def test_the_aut_registry_per_caller() -> None:
     with pytest.raises(TypeError):
         _aut_registry(None, aut_response_output=None, sandbox_dirs=None, prompt_handler=None, approval_exempt=True)  # type: ignore[misc]
     with pytest.raises(TypeError):
-        SimulationBridge()  # type: ignore[call-arg]  # approval_exempt= is required
+        SimulationBridge(loop_slot=NoRunEvidence("test: no run report"))  # type: ignore[call-arg]  # approval_exempt= is required
 
 
 # ── decision A: talk and an adopted campaign refuse at plan approval, despite auto_approve ──────────
@@ -724,10 +754,14 @@ def test_an_adopted_campaigns_bridge_refuses_and_a_clean_sims_approves() -> None
     from maxim.simulation.bridge import SimulationBridge
 
     sim_logger.set_interactive_mode(InteractiveMode.OFF)
-    adopted = SimulationBridge(approval_exempt=False)  # an adopted console campaign's bridge (default auto_approve)
+    adopted = SimulationBridge(
+        approval_exempt=False, loop_slot=NoRunEvidence("test: no run report")
+    )  # an adopted console campaign's bridge (default auto_approve)
     handled, ran, book, _ = _plan_gate(adopted.percept_source, adopted.response_policy)
     assert handled is True and ran == [] and book.call_count == 1
-    clean = SimulationBridge(approval_exempt=True)  # the throwaway AUT's
+    clean = SimulationBridge(
+        approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")
+    )  # the throwaway AUT's
     handled, ran, book, _ = _plan_gate(clean.percept_source, clean.response_policy)
     assert handled is True and len(ran) == 1 and book.call_count == 0  # the policy's "yes" runs it once
 
@@ -740,7 +774,13 @@ def test_an_adopted_campaigns_dm_line_binds_sim_but_its_plan_is_still_refused_wh
     from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
     from maxim.simulation.bridge import SimulationBridge
 
-    adopted = SimulationBridge(approval_exempt=False, response_timeout=0.1, settle_s=0.0, spinner_prefix="")
+    adopted = SimulationBridge(
+        approval_exempt=False,
+        response_timeout=0.1,
+        settle_s=0.0,
+        spinner_prefix="",
+        loop_slot=NoRunEvidence("test: no run report"),
+    )
     adopted.send_and_wait("The innkeeper asks you to fix the sign.", timeout=0.1)  # as dm_runtime sends a DM line
     line, _agent = _bind_next(adopted.percept_source)  # the loop's reading: clean (binds SIM) ...
     assert (line.cli_input, line.source) == ("The innkeeper asks you to fix the sign.", InputSource.SIM)
@@ -853,7 +893,9 @@ def test_a_clean_sims_confirmation_under_off_is_unchanged() -> None:
     from maxim.simulation.bridge import SimulationBridge
 
     sim_logger.set_interactive_mode(InteractiveMode.OFF)
-    clean = SimulationBridge(approval_exempt=True)  # the throwaway AUT's
+    clean = SimulationBridge(
+        approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")
+    )  # the throwaway AUT's
     answered_by, run, book = _confirm_through(clean.percept_source, clean.response_policy)
     assert answered_by == InputSource.SIM.value
     run.assert_called_once()
@@ -914,8 +956,10 @@ def test_maxims_own_command_lines_bind_as_the_source_does(monkeypatch) -> None:
 
     sim_logger.set_interactive_mode(InteractiveMode.OFF)
     monkeypatch.setattr(sys, "stdin", _Tty())  # even with a person at the terminal
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=0.1, spinner_prefix="")
-    narrator = _narrator_source()
+    bridge = SimulationBridge(
+        approval_exempt=True, response_timeout=0.1, spinner_prefix="", loop_slot=NoRunEvidence("test: no run report")
+    )
+    narrator = _narrator_source(loop_slot=NoRunEvidence("test: no run report"))
     process_line = _start_operator_input(monkeypatch, bridge, narrator)
     for command in ("/pause", "/resume", "/report"):
         assert process_line(command) is False
@@ -938,8 +982,10 @@ def test_lines_with_no_typed_channel_are_not_stamped_operator(monkeypatch) -> No
 
     sim_logger.set_interactive_mode(InteractiveMode.OFF)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=0.1, spinner_prefix="")
-    narrator = _narrator_source()
+    bridge = SimulationBridge(
+        approval_exempt=True, response_timeout=0.1, spinner_prefix="", loop_slot=NoRunEvidence("test: no run report")
+    )
+    narrator = _narrator_source(loop_slot=NoRunEvidence("test: no run report"))
     process_line = _start_operator_input(monkeypatch, bridge, narrator)
     assert process_line("ask it about lanterns") is False
     guidance, _ = _bind_next(narrator)

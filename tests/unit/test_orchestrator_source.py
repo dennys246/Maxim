@@ -49,6 +49,7 @@ from tests.unit._orchestrator_source import (
     NEW_ORCHESTRATOR_IMPORTS,
     NEW_RUN_SUPPORT,
     NEW_PRE_SLICE_MODULE_FUNCTIONS,
+    NEW_SIMULATION_IMPORTS,
     PARTS,
     PRE_SLICE_SNAPSHOT,
     SIMULATION,
@@ -99,8 +100,15 @@ def test_every_function_of_an_extraction_module_is_a_part() -> None:
 def test_a_new_simulation_import_of_the_orchestrator_is_a_registered_extraction_module() -> None:
     pre = {m for m in _snapshot()["maxim_imports"] if m.startswith(_PREFIX)}
     imported = {m for m in _orchestrator_imports() if m.startswith(_PREFIX)}
-    unregistered = sorted(imported - pre - set(EXTRACTION_MODULES))
-    assert not unregistered, f"orchestrator.py imports {unregistered}: add it to EXTRACTION_MODULES"
+    unregistered = sorted(imported - pre - set(EXTRACTION_MODULES) - set(NEW_SIMULATION_IMPORTS))
+    assert not unregistered, (
+        f"orchestrator.py imports {unregistered}: add it to EXTRACTION_MODULES (run code moved there) or, for new "
+        "support code, to NEW_SIMULATION_IMPORTS with its reason"
+    )
+    assert set(NEW_SIMULATION_IMPORTS) <= imported - pre, (
+        "a NEW_SIMULATION_IMPORTS entry the orchestrator no longer needs"
+    )
+    assert not set(NEW_SIMULATION_IMPORTS) & set(EXTRACTION_MODULES)
     # Each registered module is really reached from the orchestrator (the list does not go stale): imported by it, or
     # by an extraction module it reaches (#1839 PR B: stdin_lines is now read by operator_input and sim_teardown, which
     # took the orchestrator's code that read it, so the orchestrator itself no longer imports it).

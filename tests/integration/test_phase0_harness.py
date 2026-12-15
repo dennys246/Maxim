@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.decisions.nac import NAc, NACConfig
 from maxim.embodiment.component_registry import ComponentRegistry
 from maxim.proprioception.pain_bus import PainBus
@@ -535,6 +536,7 @@ class TestSubstrateNarrationSuppression:
             response_timeout=0.5,
             settle_s=0.1,
             aut_mode="substrate-primary",
+            loop_slot=NoRunEvidence("test: no run report"),
         )
 
         injected: list[str] = []
@@ -569,6 +571,7 @@ class TestSubstrateNarrationSuppression:
             approval_exempt=True,
             response_timeout=0.5,
             settle_s=0.1,
+            loop_slot=NoRunEvidence("test: no run report"),
             # Default aut_mode='llm-primary'
         )
 
@@ -606,6 +609,7 @@ class TestSubstrateNarrationSuppression:
             response_timeout=0.3,
             settle_s=0.1,
             aut_mode="substrate-primary",
+            loop_slot=NoRunEvidence("test: no run report"),
         )
 
         # Drive a few "narration" turns. None should reach the percept

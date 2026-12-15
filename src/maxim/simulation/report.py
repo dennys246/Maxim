@@ -921,6 +921,8 @@ def analyze_simulation(
 
     from maxim.utils.call_identity import CallRole, role_scope
 
+    from maxim.utils.input_source import derived_scope
+
     # Build analysis prompt from report data
     prompt = _build_roundup_prompt(report)
     system = (
@@ -932,7 +934,7 @@ def analyze_simulation(
 
     try:
         # A function, so the role binds at the call: the roundup is narrator wherever it falls (#1227, I7).
-        with role_scope(CallRole.NARRATOR):
+        with role_scope(CallRole.NARRATOR), derived_scope():  # #1944 PR B2: a derived call (D1)
             response = llm_router.generate_json(
                 prompt,
                 system_override=system,

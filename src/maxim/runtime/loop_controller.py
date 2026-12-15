@@ -1591,6 +1591,6 @@ def machine_may_answer(sim: Any) -> bool:
     2026-12-11): only in an approval-exempt clean sim (``sim.approval_exempt``, read once by
     ``loop_setup._build_sim_adapter``: its source stamped clean AND exempt, and no hardware behind the executor; an
     adopted console campaign binds SIM but is not exempt, owner decision C2). The exemption is stamped in two places
-    only: ``SimulationBridge(approval_exempt=)`` and the orchestrator's ``_narrator_source``. Read only through
+    only: ``SimulationBridge(approval_exempt=, loop_slot=)`` and the orchestrator's ``_narrator_source(loop_slot=)``. Read only through
     :func:`refuses_for_no_person`."""
     return getattr(sim, "approval_exempt", False) is True

@@ -24,6 +24,7 @@ import pytest
 import maxim
 from maxim.agents.llm_worker import LLMWorker
 from maxim.simulation import report as report_mod
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.simulation.report import build_report, capture_start_provenance, run_provenance, save_report
 from maxim.utils.call_identity import CallRole
 
@@ -527,7 +528,11 @@ def test_a_caller_cannot_forget_the_stamps() -> None:
         assert params[name].default is inspect.Parameter.empty
     with pytest.raises(TypeError):
         build_report(
-            goal="g", mode="m", bridge=SimulationBridge(approval_exempt=True), duration_s=1.0, finish_reason="completed"
+            goal="g",
+            mode="m",
+            bridge=SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")),
+            duration_s=1.0,
+            finish_reason="completed",
         )
 
 
@@ -539,7 +544,7 @@ def test_the_saved_report_carries_the_stamps_the_prereg_lint_reads(tmp_path) -> 
     report = build_report(
         goal="g",
         mode="m",
-        bridge=SimulationBridge(approval_exempt=True),
+        bridge=SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report")),
         duration_s=1.0,
         finish_reason="completed",
         started_at=1790000000.5,
