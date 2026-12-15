@@ -52,6 +52,33 @@ class _TestRuntime(AgenticRuntimeMixin):
 # ---------------------------------------------------------------------------
 
 
+def _robot_hub(tmp_path, owned):
+    """A real hub with a running ConceptExtractor, as the robot path's bio stack builds it (#1263)."""
+    from maxim.runtime.bio_stack import build_bio_stack
+
+    hub = owned(build_bio_stack(agent_id="robot_1263", persistence_dir=tmp_path)).memory_hub
+    assert hub._concept_extractor.is_running(), "precondition: the builder started the worker"
+    return hub
+
+
+class TestStopAgenticRuntimeConceptExtractor:
+    """#1263: the teardown stops the hub's ConceptExtractor worker, unless a loop still holds the session live."""
+
+    def test_the_teardown_stops_a_worker_no_session_holds(self, tmp_path, owned):
+        rt = _TestRuntime()
+        hub = rt._memory_hub = _robot_hub(tmp_path, owned)
+        rt._stop_agentic_runtime()
+        assert not hub._concept_extractor.is_running()
+
+    def test_the_teardown_leaves_the_worker_of_a_loop_that_still_holds_its_session(self, tmp_path, owned):
+        """A loop that outlived its join still holds a live session: its own end stops the worker."""
+        rt = _TestRuntime()
+        hub = rt._memory_hub = _robot_hub(tmp_path, owned)
+        hub.on_session_start(owner=object(), live=True)
+        rt._stop_agentic_runtime()
+        assert hub._concept_extractor.is_running()
+
+
 class TestStopAgenticRuntime:
     """Tests for _stop_agentic_runtime."""
 

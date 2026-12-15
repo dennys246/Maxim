@@ -3292,13 +3292,13 @@ def test_exp63b_the_smoke_never_reads_r3a_or_r3d(exp63b_phases) -> None:
 
 def test_exp63b_c4_double_prime_is_the_gates_b0(mock_attempt, monkeypatch) -> None:
     """C4'' restates the evidence gate's B0 checks: over the mock's sim and each perturbation of it, ``b0_problems``
-    finds a problem exactly when ``judge_b0_fields`` (with the executed code writing the mock's schema, 3 since B0b)
-    fails it, B0b's ``judge_b0b_attribution`` included."""
+    finds a problem exactly when ``judge_b0_fields`` (with the executed code writing the mock's schema, 4 since #1944
+    PR B) fails it, B0b's ``judge_b0b_attribution`` and the run-evidence shape check included."""
     import _evidence_records as R
 
     rows, _out = _exp63b(mock_attempt, monkeypatch)
     sim = json.loads(rows.read_text().splitlines()[1])["sims"][0]
-    repo = type("FakeRepo", (), {"blob": lambda self, c, p: b"PROVENANCE_SCHEMA = 3\n"})()
+    repo = type("FakeRepo", (), {"blob": lambda self, c, p: b"PROVENANCE_SCHEMA = 4\n"})()
     monkeypatch.setattr(R, "provenance_schema_anchor", lambda repo, base: None)
     ctx = R.Ctx(repo=repo, base="HEAD", ref="HEAD", legacy={}, prereg={}, table={}, retired={})
 
@@ -3311,6 +3311,11 @@ def test_exp63b_c4_double_prime_is_the_gates_b0(mock_attempt, monkeypatch) -> No
     cases = [
         {},
         {"provenance_schema": 1},
+        {"run_evidence": None},
+        {"run_evidence": {**sim["run_evidence"], "extra": 1}},
+        {"run_evidence": {**sim["run_evidence"], "channels": {}}},
+        {"run_evidence": {**sim["run_evidence"], "diagnostics": None}},
+        {"run_evidence": {**sim["run_evidence"], "inherited_from": {"harness_run_id": "x"}}},
         {"concurrent_sims": True},
         {"sampling_complete": None},
         {"model_changed_during_run": True},
@@ -3775,14 +3780,23 @@ def test_c4_double_prime_restates_the_gate_functions_it_was_pinned_against() -> 
     import _evidence_records as R
 
     src = "".join(
-        inspect.getsource(f) for f in (R.judge_b0_fields, R.judge_b0_router, R.judge_b0b_attribution, R.b0b_refusals)
+        inspect.getsource(f)
+        for f in (
+            R.judge_b0_fields,
+            R.judge_b0_router,
+            R.judge_b0b_attribution,
+            R.b0b_refusals,
+            R.judge_run_evidence_shape,
+        )
     )
     assert (
-        hashlib.sha256(src.encode()).hexdigest() == "7648204c14fba220739a76a04603c99bce2c715010c38cf80a39142b2b31ea39"
+        hashlib.sha256(src.encode()).hexdigest() == "4220a824ad48751ad30f47a8a5b8b6beeadc3eaaf8887d1b217346704e3b10ba"
     )
     assert v.B0_OUTCOMES == R.B0_OUTCOMES and v.B0_IDENTITY_SOURCES == R.B0_IDENTITY_SOURCES
     assert v.B0_SHA_SOURCES == R.B0_SHA_SOURCES and v.B0B_VALUES == R.B0B_VALUES
     assert v.B0B_REASONS == set(R.B0B_REASONS) and v._B0B_COLLIDING == R.B0B_COLLIDING_IDS
+    assert v.RUN_EVIDENCE_KEYS == R.RUN_EVIDENCE_KEYS and v.RUN_EVIDENCE_CHANNEL_KEYS == R.RUN_EVIDENCE_CHANNEL_KEYS
+    assert v.RUN_EVIDENCE_INHERITED_KEYS == R.RUN_EVIDENCE_INHERITED_KEYS
     assert v._B0B_FINISH_OK == R.FINISH_OK and R.FINISH_OK_PREFIX == "campaign_end:"
 
 

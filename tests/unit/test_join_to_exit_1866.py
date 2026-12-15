@@ -86,7 +86,9 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
         events=[], alive_at_release=[], unbounded_shutdown_s=0.0, sleeps_to_deadline=False, teardown=teardown
     )
     events = ns.events
-    report = SimpleNamespace(session_id="t1866", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    from maxim.simulation.report import SimulationReport
+
+    report = SimulationReport(session_id="t1866")  # the real report: a new field cannot break the fake (#1944)
     monkeypatch.setattr(report_mod, "build_report", lambda **k: events.append(("build_report", k)) or report)
     monkeypatch.setattr(report_mod, "save_report", lambda *a, **k: events.append(("save_report", None)))
     monkeypatch.setattr(report_mod, "save_action_log", lambda *a, **k: events.append(("save_action_log", None)))
@@ -389,7 +391,9 @@ def test_a_ceiling_hit_reads_no_live_aut_state(run: Any, live_aut: Any) -> None:
     with teardown.unattended_run(ceiling_s=0.2):
         report, report_dir, duration, finish_reason = run.end_run(tail)
     assert "save_aut_state" not in _names(run.events), "the AUT-state snapshot read a live AUT"
-    report = SimpleNamespace(session_id="s", turns=0, total_actions=0, blocked_actions=0, llm_summary="")
+    from maxim.simulation.report import SimulationReport
+
+    report = SimulationReport(session_id="s")
     result = teardown.build_simulation_result(tail, report, "/tmp", duration, finish_reason)
     tail.aut_introspector.benchmark_snapshot.assert_not_called()
     tail.aut_introspector.full_analysis.assert_not_called()
@@ -989,7 +993,9 @@ def test_no_new_prompt_after_a_ceiling_hit_and_nothing_to_carry(monkeypatch: pyt
     monkeypatch.setattr(orchestrator, "_await_aut_session_end_before_new", lambda _hub: None)
     monkeypatch.setattr(orchestrator, "save_session_aut_state", lambda *_a, **_k: False)
     carried = SimpleNamespace(aut_memory_hub=None, persistent_agent=None)
-    assert orchestrator._save_for_new(carried, SimpleNamespace(session_id="s1"), "reports") is None
+    from maxim.simulation.report import SimulationReport
+
+    assert orchestrator._save_for_new(carried, SimulationReport(session_id="s1"), "reports") is None
 
 
 def test_a_stop_with_no_deadline_leaves_the_ceiling_in_force(

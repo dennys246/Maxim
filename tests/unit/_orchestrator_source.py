@@ -249,6 +249,8 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_teardown.py", "run_writers_for"): "#1866 PR 3: the latest run's RunWriters for an agent's registry",
     ("sim_teardown.py", "aut_live_pending"): "#1866 PR 3: whether an agent's AUT-live walk is still owed (the gate)",
     ("sim_teardown.py", "aut_live_failed"): "#1866 PR 3: the AUT-live step that failed for an agent (the gate)",
+    ("sim_teardown.py", "refresh_report_stamp"): '#1944 PR B1: re-stamps report.provenance["run_evidence"] from the '
+    "run's record before every report save",
     ("sim_teardown.py", "refuse_while_adventure_ending"): "#1866 PR 3: the gate the adoption, talk and rest read",
     ("sim_teardown.py", "_run_after_walk"): "#1866 PR 3: runs a callback RunWriters.after_walk stored, logging a fault",
     ("sim_teardown.py", "aut_live_outcome"): "#1866 PR 3: what the run that adopted a registry owes (the handle's H)",

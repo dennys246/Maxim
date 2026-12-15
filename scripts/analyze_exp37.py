@@ -1468,6 +1468,41 @@ def run_analysis(
     )
 
 
+def _has_b4_rows(in_path: Path) -> bool:
+    for line in in_path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # load_records reports the malformed line with its number
+        if isinstance(rec, dict) and "b4" in rec:
+            return True
+    return False
+
+
+def _b4_fence_section(in_path: Path, pins_path: Path, pins_sha256: str | None) -> str:
+    """The B4 fence over every record in ``in_path``, rendered for the report. Record-only: the verdict above
+    does not read it (docs/plans/b4_harness_fence_approach.md, round 1 item 11)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _b4_fence
+
+    rows = [json.loads(line) for line in in_path.read_text().splitlines() if line.strip()]
+    pins, pin_problems = _b4_fence.load_pins(pins_path, expected_sha256=pins_sha256)
+    shas = {((r.get("sims") or [{}])[0] or {}).get("executed_git_hash") for r in rows if isinstance(r, dict)}
+    import _provenance
+
+    repo = Path(__file__).resolve().parents[1]
+    ancestors = {
+        sha: _provenance.is_ancestor(repo, _b4_fence.VERSION_BOUNDARY, sha)
+        and _provenance.is_ancestor_of_main(repo, sha)
+        for sha in shas
+        if isinstance(sha, str) and sha
+    }
+    results = _b4_fence.fence_all([r for r in rows if isinstance(r, dict)], pins, ancestors=ancestors)
+    return _b4_fence.render_fence_section(results, pin_problems=pin_problems)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Exp 37 cross-session graduation analyzer")
     parser.add_argument(
@@ -1503,6 +1538,14 @@ def main(argv: list[str] | None = None) -> int:
         "(e.g., '2026-06-15 run-12') when appending to an experiment doc "
         "that already has a Results section from a prior run.",
     )
+    parser.add_argument(
+        "--b4-fence-pins",
+        type=Path,
+        default=None,
+        help="Append the B4 row fence's per-row reasons (record-only; gates nothing here). Needs "
+        "--b4-fence-pins-sha256, the hash the prereg states.",
+    )
+    parser.add_argument("--b4-fence-pins-sha256", default=None)
     args = parser.parse_args(argv)
 
     arms = tuple(a.strip() for a in args.arms.split(",") if a.strip())
@@ -1519,6 +1562,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 6
 
+    if args.in_path.is_file() and _has_b4_rows(args.in_path):  # a missing file falls through to AnalyzerError
+        # B4 rows are not Exp 37 rows: the June verdict must not grade them (prereq 7 owns their verdict).
+        if args.b4_fence_pins is None:
+            print("ERROR: the input holds B4 rows; the Exp 37 verdict does not grade them.", file=sys.stderr)
+            return 2
+        section = _b4_fence_section(args.in_path, args.b4_fence_pins, args.b4_fence_pins_sha256)
+        if args.out is None:
+            print(section)
+        else:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(section)
+        return 0
+
     try:
         result = run_analysis(
             in_path=args.in_path,
@@ -1532,11 +1588,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    markdown = result.markdown
+    if args.b4_fence_pins is not None:
+        markdown += "\n" + _b4_fence_section(args.in_path, args.b4_fence_pins, args.b4_fence_pins_sha256)
+
     if args.out is None:
-        print(result.markdown)
+        print(markdown)
     else:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(result.markdown)
+        args.out.write_text(markdown)
         print(f"Wrote {args.out} — verdict: {result.overall_label}", file=sys.stderr)
 
     # Exit codes consumed by PR #6 (graduation status flip) and any future

@@ -739,6 +739,22 @@ def stamp_instrument_check(report: dict, *, mock: bool, passed: bool) -> dict:
     return report
 
 
+def is_ancestor(repo_root: Path | str, ancestor: str, sha: str) -> bool:
+    """True only when git says ``ancestor`` is an ancestor of (or equal to) ``sha``. Any git failure, an unknown
+    commit included, reads False."""
+    try:
+        rc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, sha],
+            cwd=repo_root,
+            env=child_env(),
+            capture_output=True,
+            timeout=60,
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return rc == 0
+
+
 def is_ancestor_of_main(repo_root: Path | str, sha: str) -> bool:
     """True when commit ``sha`` is an ancestor of ``origin/main`` (fetched first, best effort: an offline box
     judges against the ``origin/main`` it has). Any git failure reads False: unknown is never "on main". Lifted
@@ -819,6 +835,8 @@ _EVIDENCE_PROVENANCE = (
     "window_started_total",
     "aut_agent_id",
     "aut_model_attribution_reasons",
+    # #1944 PR B (docs/plans/run_evidence_stamps_approach.md): the run-evidence stamp, copied whole for the B4 fence.
+    "run_evidence",
 )
 _EVIDENCE_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
 

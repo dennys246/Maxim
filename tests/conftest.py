@@ -2380,3 +2380,33 @@ def _reset_robot_registry_singleton():
     registry = sys.modules.get("maxim.hardware.registry")
     if registry is not None:
         registry.RobotRegistry.reset_instance()
+
+
+@pytest.fixture
+def owned(request: pytest.FixtureRequest):
+    """#1263: the test owns the background workers of what it builds, and stops them at its own teardown.
+
+    ``owned(obj)`` returns ``obj`` and registers a finalizer that stops the workers ``obj``'s builder started: a
+    ``MemoryHub`` or anything holding one as ``.memory_hub`` (a ``BioStack``, an agent instance, a Minecraft AUT's
+    ``.bio``) runs the hub's ``shutdown()``, and a bare ``ConceptExtractor`` its ``shutdown()``. The hub is resolved
+    NOW, so a test that later swaps ``.memory_hub`` for a spy still stops the real one. An object whose
+    ``memory_hub`` is None has no workers; anything else is a ``TypeError``, never a silent no-op. No sweep by thread
+    name: each test stops what it started. It stops workers only: a stack's full ``on_session_end()`` would also save
+    the cerebellum at every test's teardown (the shipped stop has its own seam test), and a stack-built DefaultNetwork
+    is closed by the test that asked for it.
+    """
+    from maxim.integration.memory_hub import MemoryHub
+    from maxim.memory.concept_extractor import ConceptExtractor
+
+    def _own(obj):
+        if isinstance(obj, (MemoryHub, ConceptExtractor)):
+            request.addfinalizer(obj.shutdown)
+            return obj
+        if not hasattr(obj, "memory_hub"):
+            raise TypeError(f"owned(): {type(obj).__name__} holds no MemoryHub (pass the stack, agent or hub)")
+        hub = obj.memory_hub
+        if hub is not None:
+            request.addfinalizer(hub.shutdown)
+        return obj
+
+    return _own

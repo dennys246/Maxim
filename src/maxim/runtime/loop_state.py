@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 # A tool or param name the replan prompt may print: one identifier-like token, no whitespace or markup. Both come from
 # the model's tool call unchecked and persist across runs, so a name outside it is dropped, never printed (#845 item 1).
+# This guard, _extract_episode_actions and _episode_attempt_summary serve only _build_replan_context, which is Dormant
+# since 2026-12-10 (owner decision D7, 2026-12-10 path-to-1.4.0 review); they are Dormant with it.
 _PROMPT_SAFE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,127}")
 
 
@@ -253,6 +255,13 @@ def _build_replan_context(
     hippocampus: Any = None,
 ) -> Any:
     """Build a ReplanContext from failure information.
+
+    Dormant since 2026-12-10: no CLI or sim run reaches this path (owner decision D7 of the 2026-12-10 path-to-1.4.0
+    review, #845). Its one caller is the public legacy ``agent_loop.run_agent_loop``, and the prior-attempt section
+    renders only when that loop's ``memory`` returns failed episodes, which in practice means a Hippocampus. #845
+    item 1's fix here is a capability, and release-gate item ``845.item1`` is retired rather than evidenced. Build
+    nothing new on this path. Resurrecting it means first wiring a replan context into ``run_agentic_loop``, the loop
+    runs actually take, and re-gating the item there.
 
     The ``hippocampus`` parameter enables B4 prior-attempt retrieval:
     when provided, episodes matching the current goal are retrieved

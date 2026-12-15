@@ -501,12 +501,15 @@ class AgenticRuntimeMixin:
                 default_network=default_network,
                 hippocampus=memory_hub.hippocampus if memory_hub else None,
                 memory_hub=memory_hub,
-                # the bio stack builds a pain bus, enrichment pipeline and thought gate that this loop has never
-                # been handed, and there is no imagination trigger: stated, not changed (owner Q1): #1851; each is
-                # stated in omitted= below (#1858 PR B wires the three)
-                pain_bus=None,
-                bio_enrichment_pipeline=None,
-                thought_gate=None,
+                # #1858 PR B (owner 2026-12-05, closing #1851's gap): the stack's pain bus, enrichment pipeline and
+                # thought gate reach the loop. None of the three dispatches motion itself: the stack's pipeline has no
+                # reflex registry, and the loop hands its pain bus only to a sim adapter, which a robot run (no
+                # percept_source) never builds. The gate and the pipeline do change what the LLM sees and when it
+                # deliberates (up to 2 cycles a turn once the gate passes); its tool calls still reach motion only
+                # through the executor, the fear gate and goto_target. Each is None only with the stack (optional=).
+                pain_bus=bio.pain_bus if bio is not None else None,
+                bio_enrichment_pipeline=bio.bio_enrichment_pipeline if bio is not None else None,
+                thought_gate=bio.thought_gate if bio is not None else None,
                 imagination_trigger=None,
                 evaluators=evaluators,
                 protocol_registry=self._protocol_registry,
@@ -532,14 +535,14 @@ class AgenticRuntimeMixin:
                 is_embodied=llm_worker is not None and getattr(executor, "embodiment", None) is not None,
                 bio=bio,
                 omitted={
-                    "pain_bus": "stack-built, never handed to this loop: wired in #1858 PR B",
-                    "bio_enrichment_pipeline": "stack-built, never handed to this loop: wired in #1858 PR B",
-                    "thought_gate": "stack-built, never handed to this loop: wired in #1858 PR B",
-                    "imagination_trigger": "the robot builds no component registry or imagination designer (#1858)",
+                    "imagination_trigger": "the robot builds no component registry or imagination designer: #1949",
                 },
                 optional={
                     "hippocampus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
                     "memory_hub": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "pain_bus": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "bio_enrichment_pipeline": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
+                    "thought_gate": "None when the robot's build_bio_stack fails (warned at bootstrap): #1858",
                     "default_network": "built beside the stack; None when its build fails (warned): #1858",
                 },
                 max_steps=0,  # Unlimited
@@ -1476,13 +1479,9 @@ class AgenticRuntimeMixin:
         # (session end + consolidation handled by agent_loop.py on_session_end)
         hub = getattr(self, "_memory_hub", None)
         if hub is not None:
-            # Shut down concept extractor worker thread if running
-            extractor = getattr(hub, "_concept_extractor", None)
-            if extractor is not None:
-                try:
-                    extractor.shutdown()
-                except Exception:
-                    pass
+            # The ConceptExtractor worker, if the loop's session end left it running: flushed, then stopped, unless a
+            # loop that outlived its join still holds the session, whose end stops it (#1263; never raised here).
+            hub.stop_background_workers(defer_to_live_session=True)
         self._memory_hub = None
 
         # Persist learned tool index

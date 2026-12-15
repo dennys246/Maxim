@@ -162,12 +162,12 @@ class TestBuildMemoryHub:
 
     # ── Optional bio-systems forwarded ───────────────────────────────────
 
-    def test_atl_forwarded(self, core_systems):
+    def test_atl_forwarded(self, owned, core_systems):
         from maxim.integration.memory_hub import build_memory_hub
         from maxim.memory.atl import ATL, ATLConfig
 
         atl = ATL(config=ATLConfig())
-        hub = build_memory_hub(agent_id="default_agent", **core_systems, atl=atl)
+        hub = owned(build_memory_hub(agent_id="default_agent", **core_systems, atl=atl))
         assert hub.atl is atl
 
     def test_angular_gyrus_forwarded(self, core_systems):
