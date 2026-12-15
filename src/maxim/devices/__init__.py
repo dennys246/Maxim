@@ -54,9 +54,11 @@ from maxim.devices._read import (
 )
 from maxim.devices._write import add, forget, relocate, rename, repin, save_launch_defaults, use, validate_name
 from maxim.hardware.devices_types import LaunchPlan, RepinContext
-from maxim.hardware.reachy.discovery import DiscoveryReport, RelocateContext
+from maxim.hardware.reachy.discovery import Advertised, DiscoveredDevice, DiscoveryReport, RelocateContext
 
 __all__ = [
+    "Advertised",
+    "DiscoveredDevice",
     "DiscoveryReport",
     "LaunchPlan",
     "RelocateContext",

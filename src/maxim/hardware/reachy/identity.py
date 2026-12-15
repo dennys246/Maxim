@@ -26,6 +26,7 @@ from typing import Any
 
 from maxim.exceptions import (
     DeviceConfigRefused,
+    DeviceLocalRefused,
     DeviceConnectRefused,
     DeviceIdentityMismatch,
     DeviceIdentityUnreported,
@@ -94,7 +95,7 @@ def session_outcome(mini: Any, *, address: str, timeout_s: float) -> reachy_prob
     return reachy_probe.outcome_from_status(status, target=address, address=address)
 
 
-def proxy_refusal(address: str) -> DeviceConfigRefused | None:
+def proxy_refusal(address: str) -> DeviceLocalRefused | None:
     """The control-path proxy rule (#1806 PR 1b-ii, §4.2), or ``None``: both SDK control clients must dial direct.
 
     ``utils/http.py::sdk_client_proxies`` asks the SDK's own ``websockets`` and ``requests`` resolvers about the
@@ -107,12 +108,12 @@ def proxy_refusal(address: str) -> DeviceConfigRefused | None:
     if found.direct:
         return None
     if found.proxied:
-        return DeviceConfigRefused(
+        return DeviceLocalRefused(
             f"the robot connection at {address} would go through a proxy ({'; '.join(found.proxied)}): a pinned "
             f"connect is refused, since a proxy could answer for a robot it never reached. Add NO_PROXY={address} "
             "(and no_proxy) for robot runs"
         )
-    return DeviceConfigRefused(
+    return DeviceLocalRefused(
         f"could not ask the SDK's clients whether they would proxy {address} ({'; '.join(found.unanswered)}): a "
         "pinned connect is refused rather than assume they dial direct. Check the reachy extra's install "
         "(pip install 'pymaxim[reachy]')"
@@ -133,7 +134,8 @@ def media_proxy_reason() -> str | None:
 def transport_error(outcome: reachy_probe.ProbeOutcome, *, label: str) -> DeviceConnectRefused | None:
     """``probe.transport_refusal`` as the typed error to raise, or ``None``: the local SDK's era or minor drift
     against a daemon whose status was read is :class:`DeviceConfigRefused` (a setting, not a flaky robot; review
-    DA2/DE6); anything else, an unreadable daemon version included (the daemon's side; review D2E2), is
+    DA2/DE6), and a missing or pre-1.5 local SDK its :class:`DeviceLocalRefused` subset (no robot could pass it;
+    #1806 PR 3); anything else, an unreadable daemon version included (the daemon's side; review D2E2), is
     :class:`DeviceUnreachable`. ``label`` starts the message (``pinned robot 'x'``). Shared by
     :func:`pinned_refusal` and :func:`read_identity`."""
     transport = reachy_probe.transport_refusal(outcome)
@@ -141,9 +143,11 @@ def transport_error(outcome: reachy_probe.ProbeOutcome, *, label: str) -> Device
         return None
     if outcome.status_read and outcome.era in ("era_mismatch", "minor_drift", "sdk_missing"):
         version = outcome.version or "<the daemon's version>"
-        return DeviceConfigRefused(
-            f'{label}: {transport}; install the matching SDK: pip install "reachy_mini=={version}"'
-        )
+        # no local SDK, or one before the 1.5 pivot, refuses every robot; any other mismatch depends on whichever
+        # daemon answered (reviews DX-1, EX2-4)
+        local = outcome.era == "sdk_missing" or reachy_probe.sdk_pre_pivot(outcome.sdk_version)
+        refused = DeviceLocalRefused if local else DeviceConfigRefused
+        return refused(f'{label}: {transport}; install the matching SDK: pip install "reachy_mini=={version}"')
     return DeviceUnreachable(f"{label}: {transport}")
 
 
@@ -155,8 +159,8 @@ def pinned_refusal(
     The ONE preflight reading for a pinned entry (review A5/W2): ``ReachyMiniController`` raises what this returns
     at §4.3 step 1, and ``maxim doctor`` renders it as a fail row, so doctor never reports ``ok`` for a pinned robot
     the run refuses. In order: the transport (``DeviceUnreachable``, retryable; the local SDK's era or minor drift
-    is ``DeviceConfigRefused``), the identity (``probe.IDENTITY_FAILURE_ERRORS``), then the dial hygiene
-    (``DeviceConfigRefused``).
+    is ``DeviceConfigRefused``, a missing or pre-1.5 local SDK ``DeviceLocalRefused``), the identity
+    (``probe.IDENTITY_FAILURE_ERRORS``), then the dial hygiene (``DeviceConfigRefused``).
     """
     transport = transport_error(outcome, label=f"pinned robot {robot_id!r}")
     if transport is not None:

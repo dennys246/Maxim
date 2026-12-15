@@ -553,7 +553,9 @@ def discovery_importer_violations(src_root: str | Path | None = None) -> list[Au
     ``.devices``); and, outside :data:`DISCOVERY_NAMERS` too, a string naming either module. Outside ``cli_device.py``
     itself: an import of ``cli_device`` as a module object, or of a name not in :data:`CLI_DEVICE_SURFACE`. The
     ``Advertised`` type is the first layer (:func:`advertised_reveal_violations`); a value passed on at run time is
-    that layer's to stop. Scans every module.
+    that layer's to stop. Scans every module. The attribute rule is receiver-agnostic on purpose (fail-closed): a
+    future, unrelated ``x.devices`` or ``x.discovery`` anywhere is flagged too, so rename it or extend the allowlist
+    with a reason.
     """
     if src_root is None:
         src_root = Path(__file__).resolve().parent.parent

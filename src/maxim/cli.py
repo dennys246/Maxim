@@ -1218,7 +1218,8 @@ def _run_stopped_on(error: Exception, logger: Any, *, verbosity: int) -> int:
     meaning (exit 2, not a crash), not one raised anywhere else in the CLI. A refused connect to a robots.yaml entry
     that pins ``hardware_id:`` (``DeviceConnectRefused``, #1806 PR 1b, D13') exits 2 the same way, whether ``Maxim(...)``
     raised it or a mid-run reconnect ended the run on the robot's identity. A pinned connect whose SDK is missing raises
-    ``DeviceConfigRefused`` (chained to the ``OptionalDependencyError``), so it exits 2 here too."""
+    ``DeviceLocalRefused`` (a ``DeviceConfigRefused``, chained to the ``OptionalDependencyError``), so it exits 2 here
+    too."""
     from maxim.exceptions import RUN_REFUSALS, DeviceConnectRefused, InvalidConfigError, RobotsConfigError
     from maxim.models.language.types import BackendError
     from maxim.utils.response_output import SpeechOutputUnavailable

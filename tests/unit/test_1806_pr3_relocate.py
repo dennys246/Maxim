@@ -17,10 +17,11 @@ import yaml
 
 from maxim import _offline, devices
 from maxim.cli_device import run_device_subcommand
-from maxim.devices import _read, _write
+from maxim.devices import _read
 from maxim.exceptions import (
     DeviceConfigRefused,
     DeviceIdentityDivergence,
+    DeviceLocalRefused,
     DeviceRelocateDeclined,
     DeviceUnpinned,
     DeviceUnreachable,
@@ -300,12 +301,13 @@ def test_no_device_state_write(home, net, monkeypatch) -> None:
 
 
 def _relocate_tree() -> ast.FunctionDef:
-    tree = ast.parse(textwrap.dedent(inspect.getsource(_write.relocate)))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_read.read_candidates)))
     (fn,) = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
     return fn
 
 
 def test_the_per_address_handler_records_only_a_class_name() -> None:
+    """The shared reader (``devices/_read.py::read_candidates``, relocate's and the host-less add's, review AR-1)."""
     fn = _relocate_tree()
     handled = [t for t in ast.walk(fn) if isinstance(t, (ast.Try, ast.TryStar)) and any(
         isinstance(h.type, ast.Name) and h.type.id == "DeviceConnectRefused" for h in t.handlers
@@ -343,12 +345,16 @@ def test_the_per_address_handler_records_only_a_class_name() -> None:
             "failures.append((addr, type(e).__name__)); logger.exception('x')",
         ),
         ("failures = []", "failures = Recorder()"),
+        (
+            "except DeviceConnectRefused as e:",
+            "except DeviceConnectRefused as e:  # noqa\n            logger.info(str(e))",
+        ),
     ],
 )
 def test_the_handler_guard_sees_a_mutation(mutation, monkeypatch) -> None:
     """Deletion probe: each mutation of the shipped shape turns the guard red."""
     old, new = mutation
-    source = textwrap.dedent(inspect.getsource(_write.relocate))
+    source = textwrap.dedent(inspect.getsource(_read.read_candidates))
     assert old in source
     mutated = ast.parse(source.replace(old, new, 1))
     monkeypatch.setitem(
@@ -379,3 +385,203 @@ def test_cli_relocate_yes_prints_the_context_and_writes(home, net, capsys) -> No
 def test_cli_relocate_refusal_exits_2(home, net, capsys) -> None:
     assert run_device_subcommand(["relocate", "loose", "--yes"]) == 2
     assert "repin loose" in capsys.readouterr().err
+
+
+# ── review folds (WI-2, EX-5, AR-7) ─────────────────────────────────────────────────────────────────────────────
+
+
+def _proxied(monkeypatch, *addresses: str) -> None:
+    def refusal(address: str):
+        return DeviceLocalRefused(f"proxy for {address}") if address in addresses else None
+
+    monkeypatch.setattr(identity, "proxy_refusal", refusal)
+
+
+def test_a_proxy_at_the_current_address_propagates_without_browsing(home, net, monkeypatch) -> None:
+    """WI-2: a local setting every candidate would hit too is said, not mistaken for "the robot moved"."""
+    net["answers"][OLD] = _outcome(OLD)  # the daemon answers; the proxy rule is what refuses
+    _proxied(monkeypatch, OLD)
+    with pytest.raises(DeviceConfigRefused):
+        devices.relocate("rosie", confirm=_never)
+    assert net["discovered"] == 0
+
+
+def test_every_candidate_refused_by_a_local_setting_is_a_config_refusal(home, net, monkeypatch) -> None:
+    net["answers"][NEW] = _outcome(NEW)
+    net["answers"]["192.168.1.21"] = _outcome("192.168.1.21")
+    net["report"] = DiscoveryReport(devices=(_device(NEW), _device("192.168.1.21")))
+    _proxied(monkeypatch, NEW, "192.168.1.21")  # OLD does not answer: unreachable, so relocate browses
+    with pytest.raises(DeviceLocalRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert (
+        type(info.value) is DeviceLocalRefused and "NO_PROXY" in info.value.fix_hint and info.value.__context__ is None
+    )
+    assert net["discovered"] == 1 and {NEW, "192.168.1.21"} <= set(net["probed"])
+
+
+def test_only_true_confirms(home, net) -> None:
+    """EX-5: a truthy non-``True`` answer (a string a caller forgot to parse) declines."""
+    net["answers"][NEW] = _outcome(NEW)
+    net["report"] = DiscoveryReport(devices=(_device(NEW),))
+    before = (home / "robots.yaml").read_text()
+    with pytest.raises(DeviceRelocateDeclined):
+        devices.relocate("rosie", confirm=lambda _c: "yes")  # type: ignore[arg-type,return-value]
+    assert (home / "robots.yaml").read_text() == before
+
+
+@pytest.mark.parametrize("kwargs", [{"discover_timeout": float("nan")}, {"timeout": -1.0}, {"discover_timeout": 0}])
+def test_bad_timeouts_refuse_before_any_probe(home, net, kwargs) -> None:
+    """AR-7/EX-9: both timeouts are validated before the current address is dialled."""
+    with pytest.raises(ValueError):
+        devices.relocate("rosie", confirm=_never, **kwargs)
+    assert net["probed"] == [] and net["discovered"] == 0
+
+
+# ── delta round 1 folds (DX-1/DW-1, DX-2) ───────────────────────────────────────────────────────────────────────
+
+
+def test_another_robot_on_another_sdk_at_the_old_address_still_browses(home, net) -> None:
+    """DX-1/DW-1: DHCP gave the old address to another robot whose daemon is a different minor. That version
+    refusal depends on whoever answers there, so relocate browses and finds the pinned robot; no daemon text."""
+    net["answers"][OLD] = _outcome(OLD, hardware_id=OTHER, version=f"1.9.0-{PLANTED}", era="minor_drift")
+    net["answers"][NEW] = _outcome(NEW)
+    net["report"] = DiscoveryReport(devices=(_device(NEW, claimed=PIN),))
+    entry = devices.relocate("rosie", confirm=lambda _c: True)
+    assert entry.host == NEW and net["discovered"] == 1
+
+
+def test_no_local_sdk_at_the_current_address_refuses_without_browsing(home, net) -> None:
+    net["answers"][OLD] = _outcome(OLD, era="sdk_missing")
+    with pytest.raises(DeviceLocalRefused):
+        devices.relocate("rosie", confirm=_never)
+    assert net["discovered"] == 0
+
+
+def test_version_mismatches_everywhere_are_a_config_verdict_not_dhcp(home, net) -> None:
+    """DX-1/EX2-1: a version refusal is that daemon's, so it never earns the NO_PROXY verdict; but it is raised
+    before the id is compared, so the pinned robot may be the one answering: never "check DHCP" either."""
+    net["answers"][NEW] = _outcome(NEW, version="1.9.0", era="minor_drift")
+    net["report"] = DiscoveryReport(devices=(_device(NEW),))
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused and f"{NEW} (DeviceConfigRefused)" in str(info.value)
+    assert "1.9.0" not in str(info.value) and "NO_PROXY" not in info.value.fix_hint
+    assert info.value.fix_hint.index("maxim device check rosie") < info.value.fix_hint.index("DHCP")
+
+
+def test_a_drifted_robot_that_never_moved_is_not_told_to_check_dhcp(home, net) -> None:
+    """EX2-1: rosie is still at OLD, on a daemon minor the local SDK does not match."""
+    net["answers"][OLD] = _outcome(OLD, version="1.9.0", era="minor_drift")
+    net["report"] = DiscoveryReport(devices=(_device(OLD, claimed=PIN),))
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert net["discovered"] == 1 and "may not have moved" in info.value.fix_hint
+
+
+def test_a_local_and_a_version_refusal_together_are_a_config_verdict(home, net, monkeypatch) -> None:
+    net["answers"][NEW] = _outcome(NEW)
+    net["answers"]["192.168.1.21"] = _outcome("192.168.1.21", version="1.9.0", era="minor_drift")
+    net["report"] = DiscoveryReport(devices=(_device(NEW), _device("192.168.1.21")))
+    _proxied(monkeypatch, NEW)
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused
+
+
+def test_one_proxied_candidate_and_another_robot_is_not_a_local_setting(home, net, monkeypatch) -> None:
+    """DX-2: the local verdict needs EVERY read refused locally and no other robot answering. EX4-1: the proxied
+    daemon may be rosie (the proxy rule runs before the id is compared), so it is the config verdict, never DHCP."""
+    net["answers"][NEW] = _outcome(NEW)
+    net["answers"]["192.168.1.21"] = _outcome("192.168.1.21", hardware_id=OTHER)
+    net["report"] = DiscoveryReport(devices=(_device(NEW), _device("192.168.1.21")))
+    _proxied(monkeypatch, NEW)
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused and "may not have moved" in info.value.fix_hint
+
+
+def test_one_proxied_candidate_and_one_unreachable_is_not_a_local_setting(home, net, monkeypatch) -> None:
+    net["answers"][NEW] = _outcome(NEW)
+    net["report"] = DiscoveryReport(devices=(_device(NEW), _device("192.168.1.21")))
+    _proxied(monkeypatch, NEW)
+    with pytest.raises(DeviceConfigRefused) as info:  # EX4-1: not local, and never DHCP
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused
+
+
+# ── delta round 3 folds (EX3-1/DA3-1, EX3-2) ────────────────────────────────────────────────────────────────────
+
+
+def test_a_drifted_robot_at_its_old_address_and_not_advertised_is_not_told_dhcp(home, net) -> None:
+    """EX3-1: step 2's version refusal counts toward the verdict even when the browse finds nothing."""
+    net["answers"][OLD] = _outcome(OLD, version="1.9.0", era="minor_drift")
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused and f"{OLD} (DeviceConfigRefused)" in str(info.value)
+    assert "may not have moved" in info.value.fix_hint and "1.9.0" not in str(info.value)
+
+
+@pytest.mark.parametrize("other", ["unreachable", "another robot"])
+def test_a_version_refusal_beside_other_outcomes_is_still_the_config_verdict(home, net, other) -> None:
+    """EX3-1 P4/P7, DA3-1: a version refusal ANYWHERE may hide the pin, whatever else answered."""
+    net["answers"][NEW] = _outcome(NEW, version="1.9.0", era="minor_drift")
+    if other == "another robot":
+        net["answers"]["192.168.1.21"] = _outcome("192.168.1.21", hardware_id=OTHER)
+    net["report"] = DiscoveryReport(devices=(_device(NEW), _device("192.168.1.21")))
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused
+
+
+@pytest.mark.parametrize(
+    "over", [{"era": "sdk_missing", "sdk_version": None}, {"era": "era_mismatch", "sdk_version": (1, 4)}]
+)
+def test_a_local_sdk_refusal_at_the_current_address_carries_no_daemon_text(home, net, capsys, over) -> None:
+    """EX3-2: raised again from literals only; the original names the daemon's version (``==<version>``)."""
+    net["answers"][OLD] = _outcome(OLD, version=f"1.9.0-{PLANTED}", **over)
+    with pytest.raises(DeviceLocalRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    text = f"{info.value} {info.value.fix_hint}"
+    assert PLANTED not in text and OLD in str(info.value) and net["discovered"] == 0
+    assert "maxim device check rosie" in info.value.fix_hint  # EX4-6
+    assert info.value.__context__ is None and info.value.__cause__ is None
+    assert run_device_subcommand(["relocate", "rosie", "--yes"]) == 2
+    assert PLANTED not in capsys.readouterr().err
+
+
+def test_every_candidate_local_after_an_unreachable_old_address_is_local(home, net, monkeypatch) -> None:
+    """The local verdict reads the candidates: an old address that merely did not answer does not cancel it."""
+    net["answers"][NEW] = _outcome(NEW)
+    net["report"] = DiscoveryReport(devices=(_device(NEW),))
+    _proxied(monkeypatch, NEW)
+    with pytest.raises(DeviceLocalRefused):
+        devices.relocate("rosie", confirm=_never)
+
+
+def test_a_robot_that_missed_step_2_while_booting_is_found_at_its_old_address(home, net, monkeypatch) -> None:
+    """R5-2: the discovered old address is read again, so one failed read at step 2 is not "check DHCP"."""
+    reads = {"n": 0}
+    real = reachy_probe.probe_daemon
+
+    def booting(target, **kw):
+        if target == OLD:
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return reachy_probe.ProbeOutcome(target=target, failure="tcp", error="booting")
+        return real(target, **kw)
+
+    net["answers"][OLD] = _outcome(OLD)
+    net["report"] = DiscoveryReport(devices=(_device(OLD, claimed=PIN),))
+    monkeypatch.setattr(reachy_probe, "probe_daemon", booting)
+    assert devices.relocate("rosie", confirm=_never).host == OLD
+
+
+def test_a_non_version_refusal_at_the_old_address_beside_local_candidates_is_not_every_address(home, net, monkeypatch):
+    """R5-1: the old address (unreported id) and a proxied candidate: not "a local setting refused every address"."""
+    net["answers"][OLD] = _outcome(OLD, hardware_id=None)
+    net["answers"][NEW] = _outcome(NEW)
+    net["report"] = DiscoveryReport(devices=(_device(OLD), _device(NEW)))
+    _proxied(monkeypatch, NEW)
+    with pytest.raises(DeviceConfigRefused) as info:
+        devices.relocate("rosie", confirm=_never)
+    assert type(info.value) is DeviceConfigRefused and "every" not in str(info.value)

@@ -456,3 +456,315 @@ def test_discover_labels_registered_pins(monkeypatch: pytest.MonkeyPatch, tmp_pa
     finally:
         _reset_caches()
     assert report.devices[0].entry == "rosie" and report.devices[0].reachable == ("192.168.1.2",)
+
+
+# ── review folds (Executor EX-1..EX-7, Wire WI-1, Architecture AR-4/AR-9) ───────────────────────────────────────
+
+
+def _zc_with(listed: list[str], *, on_browse: Any = None, info_for: Any = None) -> Any:
+    class Error(Exception):
+        pass
+
+    class BadTypeInNameException(Error):
+        pass
+
+    calls: list[str] = []
+
+    class Zeroconf:
+        def get_service_info(self, type_: str, name: str, timeout: int = 3000) -> Any:
+            calls.append(name)
+            return info_for(name, BadTypeInNameException) if info_for else None
+
+        def close(self) -> None:
+            return None
+
+    class ServiceBrowser:
+        def __init__(self, zc: Any, type_: str, listener: Any) -> None:
+            for name in listed:
+                listener.add_service(zc, type_, name)
+            if on_browse:
+                on_browse()
+
+        def cancel(self) -> None:
+            return None
+
+    return SimpleNamespace(
+        Zeroconf=Zeroconf, ServiceBrowser=ServiceBrowser, Error=Error,
+        BadTypeInNameException=BadTypeInNameException, IPVersion=SimpleNamespace(V4Only=4), calls=calls,
+    )  # fmt: skip
+
+
+@pytest.fixture
+def linux(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from maxim.utils import optional_deps
+
+    holder: dict[str, Any] = {}
+    monkeypatch.setattr(optional_deps, "require_optional_dependency", lambda name, **_k: holder["zc"])
+    monkeypatch.setattr(discovery.time, "sleep", lambda _s: None)
+    return holder
+
+
+def test_zeroconf_a_spoofed_alias_is_dropped_and_a_bad_name_is_unresolved(linux: Any) -> None:
+    """EX-1: a PTR alias outside the type is dropped before any resolve; a malformed name costs one unresolved."""
+    good = f"robot.{discovery.ZEROCONF_SERVICE_TYPE}"
+    bad = f"bad.{discovery.ZEROCONF_SERVICE_TYPE}"
+
+    def info_for(name: str, bad_type: Any) -> Any:
+        if name == bad:
+            raise bad_type(name)
+        return _FakeInfo(name)
+
+    bare, empty = discovery.ZEROCONF_SERVICE_TYPE, "." + discovery.ZEROCONF_SERVICE_TYPE
+    linux["zc"] = _zc_with([good, "x.y._other._tcp.local.", bare, empty, bad], info_for=info_for)
+    found = discovery._browse_zeroconf(0.01, deadline=1e12)
+    assert [r.name for r in found.records] == ["robot"]
+    assert (found.dropped, found.unresolved) == (3, 1)
+    assert not {bare, empty} & set(linux["zc"].calls)
+    assert "x.y._other._tcp.local." not in linux["zc"].calls
+
+
+def test_zeroconf_deadline_counts_every_name_unresolved(linux: Any) -> None:
+    names = [f"r{i}.{discovery.ZEROCONF_SERVICE_TYPE}" for i in range(5)]
+    linux["zc"] = _zc_with(names, info_for=lambda n, _b: _FakeInfo(n))
+    found = discovery._browse_zeroconf(0.01, deadline=0.0)
+    assert found.unresolved == 5 and found.records == [] and linux["zc"].calls == []
+
+
+def test_zeroconf_offline_after_the_browse_resolves_nothing(linux: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """EX-3: the recheck after the browse (D3d2-6), inside the real browse path."""
+    state = {"offline": False}
+    monkeypatch.setattr(_offline, "is_offline", lambda: state["offline"])
+    linux["zc"] = _zc_with(
+        [f"r.{discovery.ZEROCONF_SERVICE_TYPE}"],
+        on_browse=lambda: state.update(offline=True),
+        info_for=lambda n, _b: _FakeInfo(n),
+    )
+    with pytest.raises(DiscoveryUnavailable) as info:
+        discovery._browse_zeroconf(0.01, deadline=1e12)
+    assert isinstance(info.value.__cause__, _offline.OfflineRefusal) and linux["zc"].calls == []
+
+
+def test_a_missing_extra_is_discovery_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WI-1: a base install refuses with the install hint, never an ImportError traceback."""
+    from maxim.utils import optional_deps
+
+    def missing(name: str, **_k: Any) -> Any:
+        raise optional_deps.OptionalDependencyError(name)
+
+    monkeypatch.setattr(optional_deps, "require_optional_dependency", missing)
+    for browse in (discovery._browse_zeroconf, discovery._browse_dnssd):
+        with pytest.raises(DiscoveryUnavailable) as info:
+            browse(0.01, 1e12)
+        assert isinstance(info.value.__cause__, optional_deps.OptionalDependencyError)
+        assert "pip install" in info.value.fix_hint
+
+
+@pytest.fixture
+def darwin(monkeypatch: pytest.MonkeyPatch) -> Any:
+    sdk = _sdk()
+    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
+    return sdk
+
+
+@pytest.mark.parametrize("error", [UnicodeError("label empty or too long"), OSError("dns-sd -L failed")])
+def test_dnssd_unresolved_and_resolve_errors_are_counted(
+    darwin: Any, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """EX-2/EX-4 (DX-4): a resolve that returns nothing, or raises (UnicodeError on an over-long host, an OSError),
+    is one unresolved."""
+
+    def resolve(name: str, service_type: str) -> Any:
+        if name == "long":
+            raise error
+        return None
+
+    monkeypatch.setattr(darwin, "_dnssd_resolve", resolve)
+    monkeypatch.setattr(discovery, "_browse_dnssd_names", lambda _t: (["none", "long"], 0))
+    found = discovery._browse_dnssd(0.01, deadline=1e12)
+    assert found.unresolved == 2 and found.records == []
+
+
+def test_dnssd_offline_refusal_from_a_resolve_propagates(darwin: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def resolve(name: str, service_type: str) -> Any:
+        raise _offline.OfflineRefusal("offline (test): subprocess.Popen refused")
+
+    monkeypatch.setattr(darwin, "_dnssd_resolve", resolve)
+    monkeypatch.setattr(discovery, "_browse_dnssd_names", lambda _t: (["a"], 0))
+    with pytest.raises(_offline.OfflineRefusal):
+        discovery._browse_dnssd(0.01, deadline=1e12)
+
+
+def test_dnssd_a_renamed_sdk_helper_is_discovery_unavailable(darwin: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(darwin, "_dnssd_resolve")
+    with pytest.raises(DiscoveryUnavailable):
+        discovery._browse_dnssd(0.01, deadline=1e12)
+
+
+def test_dnssd_offline_after_the_browse_resolves_nothing(darwin: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """EX-3: the darwin recheck after the browse."""
+    state = {"offline": False}
+    monkeypatch.setattr(_offline, "is_offline", lambda: state["offline"])
+    monkeypatch.setattr(darwin, "_dnssd_resolve", _forbidden("a resolve after the latch went up"))
+
+    def names(_t: float) -> tuple[list[str], int]:
+        state["offline"] = True
+        return ["a"], 0
+
+    monkeypatch.setattr(discovery, "_browse_dnssd_names", names)
+    with pytest.raises(DiscoveryUnavailable) as info:
+        discovery._browse_dnssd(0.01, deadline=1e12)
+    assert isinstance(info.value.__cause__, _offline.OfflineRefusal)
+
+
+def test_an_add_line_past_the_line_cap_is_counted() -> None:
+    """EX-4: 64 parsed lines (two header lines + 62 rows), then a new "Add" line: it may hold a name, so it is
+    counted as dropped."""
+    recorder = discovery._NameRecorder()
+    lines = _browse_lines(["same"] * (discovery.MAX_BROWSE_LINES - 2) + ["late"])
+    discovery._read_dnssd_lines(io.BytesIO(lines), recorder)
+    assert recorder.snapshot() == (["same"], 1)
+
+
+def test_the_dns_sd_pipe_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """EX-6: the browse child's stdout is closed, not left to the garbage collector."""
+    procs: list[_FakeProc] = []
+
+    def fake_popen(argv: list[str], **_k: Any) -> _FakeProc:
+        procs.append(_FakeProc(argv, _browse_lines(["a"])))
+        return procs[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    assert discovery._browse_dnssd_names(0.01) == (["a"], 0)
+    assert procs[0].terminated and procs[0].stdout.closed
+
+
+def test_addresses_past_the_raw_cap_are_counted() -> None:
+    """EX-7: a record that repeats one address 16 times and then lists more is truncated, never silently cut."""
+    raw = discovery._raw("a", "a.local.", 8000, ["192.168.1.2"] * 16 + ["192.168.1.3", "192.168.1.4"], {})
+    report = build_report(_Browse(records=[raw]), pins={}, dial=lambda *a, **k: None)
+    assert report.devices[0].addresses == ("192.168.1.2",) and report.dropped_addresses == 2 and report.truncated
+
+
+def test_truncated_is_refused_as_an_extra_key() -> None:
+    with pytest.raises(ValueError):
+        DiscoveryReport(extra={"truncated": False})
+
+
+def test_no_robot_session_is_opened_by_discovery_code() -> None:
+    """AR-9 (§7 rules 3 and 4): discovery, relocate and the CLI around them never name ``ReachyMini``."""
+    import ast
+    from pathlib import Path
+
+    import maxim
+
+    src = Path(maxim.__file__).resolve().parent
+    for rel in ("hardware/reachy/discovery.py", "devices/_write.py", "devices/_read.py", "cli_device.py"):
+        tree = ast.parse((src / rel).read_text(encoding="utf-8"))
+        named = [
+            n for n in ast.walk(tree)
+            if (isinstance(n, ast.Name) and n.id == "ReachyMini") or (isinstance(n, ast.Attribute) and n.attr == "ReachyMini")
+            or (isinstance(n, ast.alias) and n.name.split(".")[-1] == "ReachyMini")
+        ]  # fmt: skip
+        assert named == [], rel
+
+
+# ── delta round 1 folds (DX-5, DX-6, DA-2) ─────────────────────────────────────────────────────────────────────
+
+
+class _StuckProc(_FakeProc):
+    def wait(self, timeout: float | None = None) -> int:
+        raise subprocess.TimeoutExpired(self.argv, timeout or 0)
+
+
+def test_a_dns_sd_that_will_not_die_is_refused_and_its_pipe_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AR-8 (DX-5): a child that survives kill is ``DiscoveryUnavailable``, and the reader is still joined and the
+    pipe still closed."""
+    procs: list[_StuckProc] = []
+
+    def fake_popen(argv: list[str], **_k: Any) -> _StuckProc:
+        procs.append(_StuckProc(argv, _browse_lines(["a"])))
+        return procs[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    with pytest.raises(DiscoveryUnavailable) as info:
+        discovery._browse_dnssd_names(0.01)
+    assert isinstance(info.value.__cause__, subprocess.TimeoutExpired) and procs[0].stdout.closed
+
+
+def test_the_offline_refusal_says_what_to_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WI-3 (DX-6): the offline refusal carries its own hint, not the generic connect one."""
+    monkeypatch.setattr(_offline, "is_offline", lambda: True)
+    with pytest.raises(DiscoveryUnavailable) as info:
+        discovery.refuse_if_offline("devices.discover")
+    assert "offline" in info.value.fix_hint and "Go online" in info.value.fix_hint
+
+
+def test_relocate_hints_are_scoped_to_network_entries() -> None:
+    """WI-3 (DX-6, DW-3): the hints name relocate, and only for a network entry."""
+    from maxim.exceptions import DeviceIdentityError, DeviceUnreachable
+
+    for cls in (DeviceUnreachable, DeviceIdentityError):
+        assert "maxim device relocate <name>" in cls.fix_hint and "not a tunnel or onboard" in cls.fix_hint
+
+
+def test_a_property_name_is_refused_as_an_extra_key_everywhere() -> None:
+    """DA-2: ``_check_extra`` refuses any property name, for every type that uses it."""
+    from maxim.hardware.reachy.probe import ProbeOutcome
+
+    with pytest.raises(ValueError):
+        ProbeOutcome(target="192.168.1.2", extra={"reachable": True})
+    assert ProbeOutcome(target="192.168.1.2", extra={"note": 1}).extra["note"] == 1
+    from maxim.hardware.devices_types import DevicePin
+
+    with pytest.raises(ValueError, match="fields or properties"):  # DA2-4: DevicePin's is_pinned too
+        DevicePin(extra={"is_pinned": True})
+
+
+def test_refusal_kind_counts_a_later_subclass() -> None:
+    """DA2-6/EX2-1: the handler records class names, so a later subclass must still count."""
+    from maxim.devices._read import refusal_kind
+    from maxim.exceptions import DeviceLocalRefused
+
+    class DeviceLocalLater(DeviceLocalRefused):
+        pass
+
+    a, b = "192.168.1.2", "192.168.1.3"
+    assert refusal_kind([(a, "DeviceLocalLater"), (b, "DeviceLocalRefused")], answered=False) == "local"
+    assert refusal_kind([(a, "DeviceLocalLater"), (b, "DeviceConfigRefused")], answered=False) == "config"
+    # a local refusal amid other outcomes may hide the pin too (EX4-1)
+    assert refusal_kind([(a, "DeviceLocalLater"), (b, "DeviceUnreachable")], answered=False) == "config"
+    assert refusal_kind([(a, "DeviceLocalRefused")], answered=True) == "config"
+    # step 2's version refusal outranks every-candidate-local (EX3-1)
+    assert refusal_kind([(a, "DeviceLocalRefused")], answered=False, current=(b, "DeviceConfigRefused")) == "config"
+    assert refusal_kind([(a, "DeviceUnreachable")], answered=True) is None
+    assert refusal_kind([], answered=False) is None
+
+
+def test_sdk_pre_pivot_is_false_for_no_sdk() -> None:
+    """EX4-4: a missing SDK is ``sdk_missing``, not "pre-pivot"; the pivot itself is post-pivot."""
+    from maxim.hardware.reachy.probe import sdk_pre_pivot
+
+    assert (sdk_pre_pivot(None), sdk_pre_pivot((1, 4)), sdk_pre_pivot((1, 5))) == (False, True, False)
+
+
+@pytest.mark.parametrize(
+    ("sdk", "daemon", "era", "local"),
+    [
+        (None, (1, 8), "sdk_missing", True),
+        ((1, 4), (1, 8), "era_mismatch", True),
+        ((1, 8), (1, 9), "minor_drift", False),
+        ((1, 5), (1, 6), "minor_drift", False),  # the pivot boundary itself is post-pivot (EX3-3)
+    ],
+)
+def test_only_a_local_sdk_no_robot_could_pass_is_local(sdk, daemon, era, local) -> None:
+    """DX-1/EX2-4: no SDK, or one before the 1.5 pivot, refuses every daemon; a minor drift is that daemon's."""
+    from maxim.exceptions import DeviceConfigRefused, DeviceLocalRefused
+    from maxim.hardware.reachy import identity
+    from maxim.hardware.reachy.probe import ProbeOutcome
+
+    outcome = ProbeOutcome(
+        target="192.168.1.2", address="192.168.1.2", version="1.9.0", state="running", hardware_id="0" * 16,
+        sdk_version=sdk, daemon_version=daemon, era=era,
+    )  # fmt: skip
+    refused = identity.transport_error(outcome, label="pinned robot 'x'")
+    assert isinstance(refused, DeviceConfigRefused) and isinstance(refused, DeviceLocalRefused) is local

@@ -26,6 +26,7 @@ refusal is :class:`~maxim.exceptions.DiscoveryUnavailable` chained from the ``Of
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import ipaddress
 import logging
@@ -34,7 +35,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NoReturn, final
 
@@ -58,6 +59,7 @@ MAX_LINE_BYTES = 512  # one dns-sd line read at most this long; a longer one is 
 MAX_ADDRESSES_PER_RECORD = 4
 MAX_DIALS = 16  # TCP liveness checks per call
 RESOLVE_GRACE_S = 8.0  # the resolves end at timeout + this, measured from the start of the browse
+_FEATURE = "robot discovery (maxim discover)"
 RESOLVE_TIMEOUT_MS = 1000  # zeroconf's per-name resolve
 LIVENESS_TIMEOUT_S = 0.5
 TIMEOUT_MAX_S = 30.0
@@ -210,7 +212,9 @@ class DiscoveryReport:
     ``dropped_records`` (names over :data:`MAX_NAMES`, or browse lines over the cap), ``unresolved_records`` (names
     that returned nothing, or were skipped at the deadline), ``dropped_addresses`` (addresses that were not private,
     failed the dial hygiene or were over the per-record cap) and ``unchecked_addresses`` (kept addresses past
-    :data:`MAX_DIALS`). :attr:`truncated` is true when any count is non-zero: then a single match cannot be trusted.
+    :data:`MAX_DIALS`). :attr:`truncated` is true when any count is non-zero: then a single match cannot be trusted. It
+    is a property, so ``dataclasses.fields``/``asdict`` omit it: a serialiser must write it explicitly (``--json``
+    does).
 
     Forward-compat (CC3): path (a), defaults on every field plus a read-only ``extra`` escape hatch excluded from
     equality and hashing. Runtime-only, never persisted.
@@ -305,7 +309,24 @@ def refuse_if_offline(step: str) -> None:
     try:
         _offline.refuse_if_offline(CENSUS_SITE, step)
     except _offline.OfflineRefusal as e:
-        raise DiscoveryUnavailable(f"discovery refused (offline) {step}: browsing needs the network") from e
+        refused = DiscoveryUnavailable(f"discovery refused (offline) {step}: browsing needs the network")
+        refused.fix_hint = "Maxim is offline: finding, adding or moving a robot needs the network. Go online first."
+        raise refused from e
+
+
+@contextlib.contextmanager
+def _dependency_refusal() -> Iterator[None]:
+    """A missing optional dependency becomes :class:`DiscoveryUnavailable` with its install hint (review WI-1), so
+    the CLI's refusal handler covers a base install too. Each call site names its module as a literal inside the
+    ``with``, where ``scripts/lint_http_surface.py`` sees it (``EGRESS_SDK_IMPORTERS``)."""
+    from maxim.utils.optional_deps import OptionalDependencyError
+
+    try:
+        yield
+    except OptionalDependencyError as e:
+        refused = DiscoveryUnavailable(f"discovery needs {e.import_name}, which is not installed")
+        refused.fix_hint = e.fix_hint
+        raise refused from e
 
 
 def kept_address(value: object) -> str | None:
@@ -334,6 +355,22 @@ class _Raw:
     port: int
     addresses: list[str]
     properties: dict[str, str]
+    over_cap: int = 0  # addresses past the raw cap, never looked at but counted as dropped (review EX-7)
+
+
+_RAW_ADDRESS_CAP = MAX_ADDRESSES_PER_RECORD * 4
+
+
+def _raw(name: str, host: object, port: object, addresses: Any, properties: Mapping[str, str]) -> _Raw:
+    listed = [str(a) for a in addresses]
+    return _Raw(
+        name=name,
+        host=str(host or ""),
+        port=int(port or 0) if isinstance(port, int) else 0,
+        addresses=listed[:_RAW_ADDRESS_CAP],
+        properties={k: v for k, v in properties.items() if k in TXT_KEYS},
+        over_cap=max(0, len(listed) - _RAW_ADDRESS_CAP),
+    )
 
 
 @dataclass
@@ -345,9 +382,12 @@ class _Browse:
 
 class _NameRecorder:
     """Distinct instance names, capped at :data:`MAX_NAMES`; the rest are counted. Thread-safe (zeroconf calls it
-    from its own thread; the dns-sd reader from its reader thread). Never resolves anything itself."""
+    from its own thread; the dns-sd reader from its reader thread). Never resolves anything itself. With ``suffix``,
+    a name outside the service type (a spoofed PTR alias, which zeroconf queues unchecked) is dropped and counted,
+    never resolved (review EX-1)."""
 
-    def __init__(self) -> None:
+    def __init__(self, suffix: str = "") -> None:
+        self._suffix = suffix
         self._lock = threading.Lock()
         self.names: list[str] = []
         self.dropped = 0
@@ -356,7 +396,13 @@ class _NameRecorder:
         with self._lock:
             if name in self.names:
                 return
-            if len(self.names) >= MAX_NAMES or len(name) > _HOST_LIMIT or not name.isprintable():
+            if (
+                len(self.names) >= MAX_NAMES
+                or len(name) > _HOST_LIMIT
+                or not name.isprintable()
+                or not name.endswith(self._suffix)
+                or (bool(self._suffix) and name == self._suffix)  # an empty instance label (review DX-3)
+            ):
                 self.dropped = min(self.dropped + 1, _COUNTER_CAP)
                 return
             self.names.append(name)
@@ -430,8 +476,12 @@ def _browse_dnssd_names(timeout: float) -> tuple[list[str], int]:
     try:
         reader.join(timeout)
     finally:
-        _stop(proc)
-        reader.join(1.0)
+        try:
+            _stop(proc)
+        finally:  # a stuck child still gets the reader joined and the pipe closed (review DX-5)
+            reader.join(1.0)
+            if proc.stdout is not None and not reader.is_alive():
+                proc.stdout.close()  # the pipe, not left to the garbage collector (review EX-6)
     return names.snapshot()
 
 
@@ -442,16 +492,23 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         logger.warning("dns-sd did not exit after terminate; killing it")
         proc.kill()
-        proc.wait(timeout=1.0)
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired as e:
+            raise DiscoveryUnavailable("discovery could not stop its dns-sd browser") from e
 
 
 def _browse_dnssd(timeout: float, deadline: float) -> _Browse:
     """darwin: Maxim's bounded ``dns-sd -B``, then the SDK's ``_dnssd_resolve`` per name until ``deadline``."""
     from maxim.utils.optional_deps import require_optional_dependency
 
-    require_optional_dependency("reachy_mini", feature="robot discovery (maxim discover)")
+    with _dependency_refusal():
+        require_optional_dependency("reachy_mini", feature=_FEATURE)
     from reachy_mini.utils import discovery as sdk_discovery
 
+    resolve = getattr(sdk_discovery, "_dnssd_resolve", None)
+    if not callable(resolve):  # a reachy-mini patch renamed the private helper (pinned by a dev-box test)
+        raise DiscoveryUnavailable("the installed reachy-mini has no _dnssd_resolve; discovery cannot resolve names")
     names, dropped = _browse_dnssd_names(timeout)
     refuse_if_offline("after the browse")
     found = _Browse(dropped=dropped)
@@ -459,19 +516,16 @@ def _browse_dnssd(timeout: float, deadline: float) -> _Browse:
         if time.monotonic() >= deadline:  # checked before each resolve; one resolve may overrun it (stated, §3d)
             found.unresolved += len(names) - i
             break
-        robot = sdk_discovery._dnssd_resolve(name, DNSSD_SERVICE_TYPE)
+        try:
+            robot = resolve(name, DNSSD_SERVICE_TYPE)
+        except (ValueError, OSError) as e:  # an over-long advertised host is a UnicodeError in getaddrinfo (EX-2)
+            logger.info("discovery: an advertised name did not resolve (%s); counted as unresolved", type(e).__name__)
+            robot = None
         if robot is None:
             found.unresolved += 1
             continue
-        found.records.append(
-            _Raw(
-                name=name,
-                host=str(robot.host or ""),
-                port=int(robot.port or 0),
-                addresses=[str(a) for a in list(robot.addresses)[: MAX_ADDRESSES_PER_RECORD * 4]],
-                properties={str(k): str(v) for k, v in dict(robot.properties).items() if k in TXT_KEYS},
-            )
-        )
+        props = {str(k): str(v) for k, v in dict(robot.properties).items()}
+        found.records.append(_raw(name, robot.host, robot.port, robot.addresses, props))
     return found
 
 
@@ -484,13 +538,14 @@ def _browse_zeroconf(timeout: float, deadline: float) -> _Browse:
     ``get_service_info`` per name (:data:`RESOLVE_TIMEOUT_MS`) until ``deadline``."""
     from maxim.utils.optional_deps import require_optional_dependency
 
-    zeroconf = require_optional_dependency("zeroconf", feature="robot discovery (maxim discover)")
+    with _dependency_refusal():
+        zeroconf = require_optional_dependency("zeroconf", feature=_FEATURE)
     try:
         zc = zeroconf.Zeroconf()
     except (zeroconf.Error, OSError) as e:
         raise DiscoveryUnavailable(f"discovery could not start mDNS ({type(e).__name__})") from e
     try:
-        names = _NameRecorder()
+        names = _NameRecorder(suffix="." + ZEROCONF_SERVICE_TYPE)
         browser = zeroconf.ServiceBrowser(zc, ZEROCONF_SERVICE_TYPE, listener=names)
         try:
             time.sleep(timeout)
@@ -503,21 +558,18 @@ def _browse_zeroconf(timeout: float, deadline: float) -> _Browse:
             if time.monotonic() >= deadline:
                 found.unresolved += len(listed) - i
                 break
-            info = zc.get_service_info(ZEROCONF_SERVICE_TYPE, name, timeout=RESOLVE_TIMEOUT_MS)
+            try:
+                info = zc.get_service_info(ZEROCONF_SERVICE_TYPE, name, timeout=RESOLVE_TIMEOUT_MS)
+            except zeroconf.BadTypeInNameException as e:  # one malformed name never sinks the browse (EX-1)
+                logger.info("discovery: an advertised name was malformed (%s); counted as unresolved", type(e).__name__)
+                info = None
             if info is None:
                 found.unresolved += 1
                 continue
             props = {_decoded(k): _decoded(v) for k, v in dict(info.properties or {}).items() if v is not None}
             addresses = info.parsed_addresses(zeroconf.IPVersion.V4Only)
-            found.records.append(
-                _Raw(
-                    name=name.removesuffix("." + ZEROCONF_SERVICE_TYPE),
-                    host=str(info.server or ""),
-                    port=int(info.port or 0),
-                    addresses=[str(a) for a in addresses[: MAX_ADDRESSES_PER_RECORD * 4]],
-                    properties={k: v for k, v in props.items() if k in TXT_KEYS},
-                )
-            )
+            short = name.removesuffix("." + ZEROCONF_SERVICE_TYPE)
+            found.records.append(_raw(short, info.server, info.port, addresses, props))
         return found
     except (zeroconf.Error, OSError) as e:
         raise DiscoveryUnavailable(f"discovery failed during the mDNS browse ({type(e).__name__})") from e
@@ -540,7 +592,7 @@ def _record_addresses(raw: _Raw) -> tuple[tuple[str, ...], int]:
     SDK (it handles robots that share a hostname); either way only private, hygiene-clean literals are kept."""
     offered = [raw.properties["address"]] if "address" in raw.properties else list(raw.addresses)
     kept: list[str] = []
-    dropped = 0
+    dropped = raw.over_cap
     for value in offered:
         address = kept_address(value)
         if address is None or len(kept) >= MAX_ADDRESSES_PER_RECORD:

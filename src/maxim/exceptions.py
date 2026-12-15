@@ -270,21 +270,36 @@ class DeviceUnreachable(DeviceConnectRefused):
     and only this one."""
 
     fix_hint = (
-        "Check that the robot is on and reachable, then run `maxim doctor`. A pinned entry never falls back to "
-        "headless mode."
+        "Check that the robot is on and reachable, then run `maxim doctor`. If DHCP moved a pinned robot on "
+        "the network (not a tunnel or onboard entry), `maxim device relocate <name>` finds it again. A pinned entry never falls back to headless mode."
     )
 
 
 class DeviceConfigRefused(DeviceConnectRefused):
-    """A local setting refuses the connect, whatever the robot does: a proxy the SDK would route the robot connection
+    """A local setting refuses the connect: a proxy the SDK would route the robot connection
     through (or an SDK client that cannot be asked), a dial address that is not
     the robot's (loopback, link-local, multicast), LOCAL media on an entry not proven to run on the robot, a
     ``tunnel: true`` entry without ``host:`` or whose local port is taken, a missing or mismatched local SDK. Raised
     by a pinned connect, and by any controller's ``reconnect`` whose SDK vanished mid-run. Not retryable: the §4.5
-    reconnect ends the run on it, as on an identity failure (reviews A2, D2A3)."""
+    reconnect ends the run on it, as on an identity failure (reviews A2, D2A3). The subset no robot at any address
+    could pass (the proxy rule, a missing or pre-1.5 local SDK) is :class:`DeviceLocalRefused`; an SDK version
+    mismatch against the daemon that answered stays this class, since another robot may not have it."""
 
     fix_hint = (
         "Fix the setting the message names (robots.yaml, the proxy environment or the SDK), then run `maxim doctor`."
+    )
+
+
+class DeviceLocalRefused(DeviceConfigRefused):
+    """A :class:`DeviceConfigRefused` that no robot at any address could avoid: the control-path proxy rule (a proxy
+    the SDK would use, or SDK clients that cannot be asked, ``identity.proxy_refusal``), or a local SDK that is
+    missing or pre-1.5 (a pinned connect, a reconnect, ``identity.transport_error``). Unlike an
+    SDK version mismatch, which depends on whichever daemon answers, it does not say the address is wrong, so
+    ``maxim.devices.relocate`` reports it rather than browse (#1806 PR 3, review DX-1/DW-1)."""
+
+    fix_hint = (
+        "Fix the local setting the message names, then run `maxim doctor`: for a proxy, add the robot's address to "
+        "NO_PROXY and no_proxy; for the SDK, install the reachy extra (pip install 'pymaxim[reachy]')."
     )
 
 
@@ -378,7 +393,8 @@ class DeviceIdentityError(DeviceConnectRefused):
     controller latches its stop (``stop_motion``) and the run ends (§4.5)."""
 
     fix_hint = (
-        "Check your network or DHCP first: another robot (or a simulator) may now answer at this address. Only if "
+        "Check your network or DHCP first: another robot (or a simulator) may now answer at this address; for a "
+        "network entry (not a tunnel or onboard one), `maxim device relocate <name>` finds where the pinned robot went. Only if "
         "this robot's audio board was replaced is the pin itself stale: then `maxim device repin <name>` saves the "
         "new one after showing it."
     )
@@ -1143,6 +1159,7 @@ __all__ = [
     "DeviceConnectRefused",
     "DeviceUnreachable",
     "DeviceConfigRefused",
+    "DeviceLocalRefused",
     "DeviceMediaUnavailable",
     "DeviceSelectionRefused",
     "DeviceSelectionConflict",

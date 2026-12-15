@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from maxim.exceptions import DeviceConnectRefused, RobotsConfigError
 
 if TYPE_CHECKING:
+    from maxim.devices._read import RefusalKind
     from maxim.hardware.devices_types import LaunchPlan, RepinContext
     from maxim.hardware.reachy.discovery import Advertised, DiscoveredDevice, DiscoveryReport, RelocateContext
 
@@ -281,13 +282,11 @@ def _shown(value: Advertised | None) -> str:
     return value.reveal_advertised_text() if value is not None else ""
 
 
-_ADD_PICK_MAX = 4  # answering addresses `maxim device add <name>` reads over REST (§3d)
-
-
 def _add_discovered(name: str, *, unpinned: bool) -> int:
     """``maxim device add <name>`` with no host (owner D34): discover, read each answering address over REST, list
     only the verified rows and add the picked literal (``devices.add`` reads the identity again)."""
     from maxim import devices
+    from maxim.devices._read import VERIFY_MAX
     from maxim.exceptions import DeviceNameRefused
 
     if unpinned:
@@ -304,14 +303,14 @@ def _add_discovered(name: str, *, unpinned: bool) -> int:
         raise DeviceNameRefused(f"robots.yaml already has an entry named {name!r}")
     report = devices.discover()
     answering = [(d, a) for d in report.devices for a in d.reachable]
-    if report.truncated or len(answering) > _ADD_PICK_MAX:
+    if report.truncated or len(answering) > VERIFY_MAX:
         print(
-            f"maxim device add: discovery was cut short or found more than {_ADD_PICK_MAX} answering addresses "
+            f"maxim device add: discovery was cut short or found more than {VERIFY_MAX} answering addresses "
             f"({len(answering)} answering; {report.counts()}); give the host: `maxim device add {name} <host>`",
             file=sys.stderr,
         )
         return 2
-    rows, unpickable = _verified_rows(answering)
+    rows, unpickable, kind = _verified_rows(answering)
     for line in unpickable:
         print(line)
     if rows is None:
@@ -321,6 +320,20 @@ def _add_discovered(name: str, *, unpinned: bool) -> int:
         )
         return 2
     if not rows:
+        if kind is not None:  # a local cause, not the network: the mDNS hint would be wrong (reviews DW-2, EX2-2)
+            cause = (
+                "a local setting refused every address (a proxy: add the robot's address to NO_PROXY and "
+                "no_proxy; or the reachy extra's install)"
+                if kind == "local"
+                else "a local setting or the SDK version refused an address listed above before its id could be read "
+                "(a version mismatch names the SDK to install)"
+            )
+            print(
+                f"No robot could be verified over REST: {cause}. Run `maxim doctor`, or "
+                "`maxim device add <name> <host>` to see the full refusal.",
+                file=sys.stderr,
+            )
+            return 2
         print(f"No robot could be verified over REST.{_no_candidates_hint()}", file=sys.stderr)
         return 2
     for number, (address, outcome, device) in enumerate(rows, 1):
@@ -334,7 +347,7 @@ def _add_discovered(name: str, *, unpinned: bool) -> int:
     except EOFError:
         print()
         answer = ""
-    if not answer.isdigit() or not 1 <= int(answer) <= len(rows):
+    if not answer.isdecimal() or not 1 <= int(answer) <= len(rows):
         print("Nothing added.")
         return 0
     return _add(name, rows[int(answer) - 1][0], unpinned=False)
@@ -342,40 +355,31 @@ def _add_discovered(name: str, *, unpinned: bool) -> int:
 
 def _verified_rows(
     answering: list[tuple[DiscoveredDevice, str]],
-) -> tuple[list[tuple[str, Any, DiscoveredDevice]] | None, list[str]]:
-    """Each answering address read over REST (``identity.read_identity``, the save path's refusals). Returns the
-    pickable rows, one per robot (same id and ``wlan_ip``), or ``None`` when one id answers with different ``wlan_ip``;
-    and the lines for rows that cannot be picked. A refusal is shown by its class name only."""
-    from maxim.exceptions import DeviceConnectRefused
-    from maxim.hardware.reachy import identity, probe
+) -> tuple[list[tuple[str, Any, DiscoveredDevice]] | None, list[str], RefusalKind | None]:
+    """Each answering address read over REST through ``maxim.devices``' own reader (``read_candidates``, the save
+    path's refusals; relocate's too). Returns the pickable rows, one per robot (``robots_by_id``), or ``None`` when one
+    id answers as two robots (different ``wlan_ip``); the lines for rows that cannot be picked (a refusal is shown by
+    its class name only); and, when no row can be picked, the local cause that makes the network hint wrong
+    (``refusal_kind``, relocate's rule too)."""
+    from maxim.devices._read import read_candidates, refusal_kind, robot_literal, robots_by_id
 
-    rows: dict[str, tuple[str, Any, DiscoveredDevice]] = {}
-    wlan: dict[str, str] = {}
-    unpickable: list[str] = []
-    for device, address in answering:
-        try:
-            outcome = identity.read_identity(
-                probe.DialTarget(address, True),
-                local_link=False,
-                robot_id="discovered",
-                allow_unreported=True,
-                timeout=5.0,
-            )
-        except DeviceConnectRefused as e:
-            unpickable.append(f"-  {address}  refused ({type(e).__name__})")
-            continue
-        if outcome.hardware_id is None:
-            unpickable.append(
-                f"-  {address}  unreported hardware_id: use `maxim device add <name> {address} --unpinned`"
-            )
-            continue
-        robot = outcome.wlan_ip or address
-        seen = wlan.setdefault(str(outcome.hardware_id), robot)
-        if seen != robot:
-            return None, unpickable
-        if str(outcome.hardware_id) not in rows or outcome.wlan_ip == address:
-            rows[str(outcome.hardware_id)] = (address, outcome, device)
-    return list(rows.values()), unpickable
+    device_at = {address: device for device, address in answering}
+    outcomes, failures = read_candidates(list(device_at), robot_id="discovered", timeout=5.0, allow_unreported=True)
+    unpickable = [f"-  {address}  refused ({cls})" for address, cls in failures]
+    unpickable += [
+        f"-  {o.address}  unreported hardware_id: use `maxim device add <name> {o.address} --unpinned`"
+        for o in outcomes
+        if o.hardware_id is None
+    ]
+    outcome_at = {str(o.address): o for o in outcomes}
+    rows: list[tuple[str, Any, DiscoveredDevice]] = []
+    for robots in robots_by_id(outcomes).values():
+        if len(robots) > 1:
+            return None, unpickable, None
+        ((key, addresses),) = robots.items()
+        literal = robot_literal(key, addresses)
+        rows.append((literal, outcome_at[literal], device_at[literal]))
+    return rows, unpickable, (refusal_kind(failures, answered=bool(outcomes)) if not rows else None)
 
 
 def _no_candidates_hint() -> str:
@@ -471,17 +475,10 @@ def _report_dict(report: DiscoveryReport, registered: Sequence[Any], nodes: Sequ
 
 
 def _mesh_node_names() -> list[str]:
-    """The mesh node names (one namespace with device names, #1806 §1); none on a solo box. An unreadable mesh.yml
-    is a warning here, never a refusal."""
-    from maxim.exceptions import ConfigDirUnreadable
-    from maxim.peer.mesh_config import MeshConfigError, read_mesh_config
+    """The mesh node names ``maxim discover`` lists (``hardware.config.mesh_node_names``, the one mesh.yml reader)."""
+    from maxim.hardware.config import mesh_node_names
 
-    try:
-        mesh = read_mesh_config()
-    except (MeshConfigError, ConfigDirUnreadable, OSError) as e:
-        print(f"warning: mesh.yml could not be read ({e}); mesh nodes not listed", file=sys.stderr)
-        return []
-    return [node.name for node in mesh.nodes] if mesh is not None else []
+    return mesh_node_names(why="mesh nodes not listed")
 
 
 def _rename(old: str, new: str) -> int:
