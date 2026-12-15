@@ -1,0 +1,608 @@
+"""One B4 block (docs/plans/b4_harness_fence_approach.md, Revision 4): the start checks, the pushed block-open record,
+and the markers the harness writes around each attempt.
+
+The harness half runs ``run_benchmark``'s real loop with the sims stubbed, then hands the file it wrote to
+``_b4_attempts.fire_problems``, the reader the analyzer uses: what the harness writes is what the verdict reads.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests._child_env import isolation_env
+from tests.unit.test_b4_harness_fence import COMMIT, PIN, PINS
+
+_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+import _b4_attempts as A  # noqa: E402
+import _b4_block as B  # noqa: E402
+import _b4_launch as L  # noqa: E402
+
+FIRE = A.FireIdentity.of(PIN)
+RUN = "0" * 32
+
+
+# ─── start checks ────────────────────────────────────────────────────────
+
+
+def test_b4_trials_only_narrows_in_ascending_order() -> None:
+    assert B.requested_pairs(["fire_pit"], 3, None) == [("fire_pit", 1), ("fire_pit", 2), ("fire_pit", 3)]
+    assert B.requested_pairs(["fire_pit", "sharp_rock"], 3, [3, 1]) == [
+        ("fire_pit", 1),
+        ("sharp_rock", 1),
+        ("fire_pit", 3),
+        ("sharp_rock", 3),
+    ]
+    for bad in ([4], [], [0]):
+        with pytest.raises(L.LaunchRefused, match="--b4-trials"):
+            B.requested_pairs(["fire_pit"], 3, bad)
+
+
+def test_the_block_runs_exactly_the_pinned_arms_and_only_built_ones() -> None:
+    B.check_arms(["B", "A"], PIN)
+    with pytest.raises(L.LaunchRefused, match="not the pinned arm set"):
+        B.check_arms(["A"], PIN)
+    pins = B.F.Pins(data={**PINS, "arms": ["A", "maxim_all_off"]}, sha256="x")
+    with pytest.raises(L.LaunchRefused, match="prereq 6"):
+        B.check_arms(["A", "maxim_all_off"], pins)
+
+
+def test_the_emission_check_refuses_until_the_smoke_lane_exists() -> None:
+    import _provenance
+
+    problems = B.emission_problems(_provenance._EVIDENCE_PROVENANCE, smoke_lane=False)
+    assert "the emission check's smoke lane (prereq 6) does not exist yet" in problems
+    assert any("semantic_components" in p for p in problems), problems
+    assert B.emission_problems(B.FENCE_STAMP_KEYS, smoke_lane=True) == []
+
+
+def test_the_harness_always_runs_the_emission_check_with_no_smoke_lane() -> None:
+    """Until prereq 6 builds the lane, the only call site passes smoke_lane=False: no B4 block can start."""
+    source = (_SCRIPTS / "benchmark_cross_session.py").read_text()
+    assert source.count("_b4_block.emission_problems(") == 1
+    assert "emission_problems(_provenance._EVIDENCE_PROVENANCE, smoke_lane=False)" in source
+
+
+def test_a_torn_fire_file_refuses_the_block(tmp_path: Path) -> None:
+    out = tmp_path / "b4_fire-1.jsonl"
+    out.write_text('{"record_kind": "harness_row"}\n{"torn\n')
+    with pytest.raises(L.LaunchRefused, match="line 2 is not JSON"):
+        B.read_fire(out)
+
+
+def test_a_record_from_another_fire_refuses_the_block(tmp_path: Path) -> None:
+    out = tmp_path / "b4_fire-1.jsonl"
+    other = A.FireIdentity(fire_id="b4_fire-1", pins_sha256="0" * 64, commit=COMMIT)
+    out.write_text(json.dumps(A.block_close_record(other, RUN, "complete", [], 1_765_756_800.0)) + "\n")
+    with pytest.raises(L.LaunchRefused, match="not one fire"):
+        B.plan_block(tmp_path, out, PIN, [("fire_pit", 1)], ledger=[], evidence_judge=lambda rows: [])
+
+
+def test_a_block_with_nothing_runnable_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(A, "ancestors_for", lambda repo, shas: {COMMIT: True})
+    ledger = [A.ledger_record(FIRE, RUN, [("fire_pit", 1, 1)], 1_765_756_800.0)]
+    with pytest.raises(L.LaunchRefused, match="no requested trial is runnable"):
+        B.plan_block(tmp_path, tmp_path / "b4_fire-1.jsonl", PIN, [("fire_pit", 1)], ledger=ledger, evidence_judge=list)
+
+
+# ─── the ledger record and its push ──────────────────────────────────────
+
+
+def _good_record() -> dict[str, Any]:
+    pins_sha = "a" * 64
+    fire = A.FireIdentity(fire_id="b4_fire-1", pins_sha256=pins_sha, commit=COMMIT)
+    return A.ledger_record(fire, RUN, [("fire_pit", 1, 1)], 1_765_756_800.0)
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        ({"fire_id": "/Users/someone"}, "fire_id"),
+        ({"harness_run_id": "host.local"}, "harness_run_id"),
+        ({"utc": "today"}, "utc"),
+        ({"planned": [["/tmp/x", 1, 1]]}, "planned entry"),
+        ({"planned": [["fire_pit", 1, 3]]}, "planned entry"),
+        ({"planned": []}, "plans nothing"),
+        ({"host": "box"}, "closed set"),
+    ],
+)
+def test_the_ledger_record_admits_only_closed_values(change: dict[str, Any], fragment: str) -> None:
+    assert B.ledger_value_problems(_good_record(), ["fire_pit"]) == []
+    problems = B.ledger_value_problems({**_good_record(), **change}, ["fire_pit"])
+    assert any(fragment in p for p in problems), problems
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**os.environ, **isolation_env(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _tip(checkout: Path) -> str:
+    return _git(checkout, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def ledger_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A checkout on the ledger branch with a bare origin, signing with a throwaway ssh key."""
+    if shutil.which("ssh-keygen") is None:
+        pytest.skip("ssh-keygen is not installed")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    repo = tmp_path / "ledger"
+    repo.mkdir()
+    key = tmp_path / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    _git(repo, "init", "-q", "-b", A.LEDGER_BRANCH)
+    for name, value in (
+        ("user.email", "t@example.invalid"),
+        ("user.name", "t"),
+        ("gpg.format", "ssh"),
+        ("user.signingkey", str(key)),
+    ):
+        _git(repo, "config", name, value)
+    _git(repo, "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "ledger root")
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "-u", "origin", A.LEDGER_BRANCH)
+    return repo
+
+
+def test_the_block_open_record_is_signed_and_pushed(ledger_checkout: Path) -> None:
+    pushed = B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=_tip(ledger_checkout))
+    assert pushed == _git(ledger_checkout, "rev-parse", f"origin/{A.LEDGER_BRANCH}")
+    assert _git(ledger_checkout, "cat-file", "-p", pushed).count("-----BEGIN SSH SIGNATURE-----") == 1
+    shown = _git(ledger_checkout, "show", f"{pushed}:{A.ledger_path('b4_fire-1', RUN)}")
+    assert json.loads(shown) == _good_record()
+    with pytest.raises(L.LaunchRefused, match="already holds"):
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=_tip(ledger_checkout))
+
+
+def test_a_failed_push_refuses_the_block(ledger_checkout: Path) -> None:
+    _git(ledger_checkout, "remote", "set-url", "origin", str(ledger_checkout.parent / "gone.git"))
+    with pytest.raises(L.LaunchRefused, match="pulling"):
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=_tip(ledger_checkout))
+
+
+def test_the_ledger_checkout_must_be_clean_and_on_the_branch(ledger_checkout: Path) -> None:
+    (ledger_checkout / "stray").write_text("x")
+    with pytest.raises(L.LaunchRefused, match="uncommitted"):
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=_tip(ledger_checkout))
+    (ledger_checkout / "stray").unlink()
+    _git(ledger_checkout, "checkout", "-q", "-b", "other")
+    with pytest.raises(L.LaunchRefused, match="not b4-fire-ledger"):
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=_tip(ledger_checkout))
+
+
+# ─── the harness loop: markers around each attempt ───────────────────────
+
+
+@pytest.fixture(scope="module")
+def harness() -> Any:
+    from tests.unit.test_b4_harness_fence import _load
+
+    return _load("benchmark_cross_session")
+
+
+def _run(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail_on: str | None, exc: Any = None) -> Any:
+    out = tmp_path / "b4_fire-1.jsonl"
+    events: list[str] = []
+    monkeypatch.setattr(harness, "b4_block_preflight", lambda b4: events.append("preflight"))
+    monkeypatch.setattr(harness, "_assert_failure_class_matches_yaml", lambda sc: None)
+    monkeypatch.setattr(harness, "_is_cloud_model", lambda model: False)
+    monkeypatch.setattr(harness, "copy_home_for_resume", lambda src, dst, *, digest: "d1")
+
+    def push(checkout: Path, record: dict[str, Any], scenarios: Any, *, planned_tip: str) -> str:
+        assert planned_tip == "tip"
+        events.append("push")
+        assert not out.exists() or "b4_attempt_open" not in out.read_text()
+        return "tip"
+
+    monkeypatch.setattr(harness._b4_block, "push_block_open", push)
+
+    def sim(**kwargs: Any) -> Any:
+        arm = "B" if kwargs["resume_session"] else "A"
+        if arm == fail_on:
+            raise exc
+        return harness.SimResult(
+            session_id=f"s_{arm}",
+            data_home=kwargs["data_home"],
+            report={"cost_usd": 0.0},
+            actions=[],
+            evidence={"harness_run_id": RUN, "executed_git_hash": COMMIT},
+            b4={"row_dir": "x"},
+        )
+
+    monkeypatch.setattr(harness, "run_one_sim", sim)
+    b4 = harness.B4Launch(
+        pins=PIN,
+        pinned_config_dir=tmp_path,
+        workdir=tmp_path,
+        language_model="m",
+        server_port=8100,
+        supervisor_kill_s=60,
+    )
+    planned = (("fire_pit", 1, 1), ("fire_pit", 2, 2))
+    block = B.Block(fire=FIRE, run_id=RUN, planned=planned, arms=PIN.arms, ledger_tip="tip")
+    kwargs = dict(
+        out_path=out,
+        workdir=tmp_path / "work",
+        arms=("A", "B"),
+        scenarios=("fire_pit",),
+        trials=2,
+        model="m",
+        cost_cap=100.0,
+        max_turns=1,
+        seed_base=0,
+        mock=False,
+        b4=b4,
+        b4_block=block,
+        b4_ledger=tmp_path,
+    )
+    raised = None
+    try:
+        harness.run_benchmark(**kwargs)
+    except BaseException as caught:  # noqa: BLE001 - the test inspects what the loop let through
+        raised = caught
+    records = [json.loads(line) for line in out.read_text().splitlines()]
+    ledger = [A.ledger_record(FIRE, RUN, planned, 1_765_756_800.0)]
+    return events, records, ledger, raised
+
+
+def _kinds(records: list[dict[str, Any]]) -> list[str]:
+    return [f"{r['record_kind']}:{r.get('arm') or (r.get('b4') or {}).get('cause') or ''}" for r in records]
+
+
+def test_a_clean_block_brackets_each_attempt(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events, records, ledger, raised = _run(harness, tmp_path, monkeypatch, fail_on=None)
+    assert raised is None and events == ["preflight", "push"]
+    assert _kinds(records) == [
+        "b4_attempt_open:",
+        "harness_row:A",
+        "harness_row:B",
+        "b4_attempt_close:complete",
+        "b4_attempt_open:",
+        "harness_row:A",
+        "harness_row:B",
+        "b4_attempt_close:complete",
+        "b4_block_close:complete",
+    ]
+    assert [r["b4"]["attempt"] for r in records if r["record_kind"] == "harness_row"] == [1, 1, 2, 2]
+    assert all(r["b4"]["pins_sha256"] == PIN.sha256 and r["b4"]["harness_run_id"] == RUN for r in records)
+    assert records[-1]["b4"]["not_started"] == []
+    assert A.fire_problems(records, ledger, FIRE) == []
+
+
+@pytest.mark.parametrize(
+    ("exc_name", "cause"),
+    [("BlockHalt", "block_halt"), ("SystemicLLMFailure", "systemic_llm"), ("CostCapExceeded", "cost_cap")],
+)
+def test_a_typed_stop_closes_the_attempt_and_lists_the_rest(
+    harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc_name: str, cause: str
+) -> None:
+    exc_type = getattr(harness._b4_launch, exc_name, None) or getattr(harness, exc_name)
+    events, records, ledger, raised = _run(harness, tmp_path, monkeypatch, fail_on="B", exc=exc_type("stop"))
+    assert isinstance(raised, exc_type)
+    assert _kinds(records) == [
+        "b4_attempt_open:",
+        "harness_row:A",
+        "harness_row:B",
+        f"b4_attempt_close:{cause}",
+        f"b4_block_close:{cause}",
+    ]
+    failed = records[2]
+    assert failed["status"] == "failed" and failed["b4"]["attempt"] == 1 and failed["b4"]["fire_id"] == "b4_fire-1"
+    assert records[-1]["b4"]["not_started"] == [["fire_pit", 2, 2]]
+    assert A.fire_problems(records, ledger, FIRE) == []
+    consumed, untyped = A.consumed_attempts(("fire_pit", 2), records, ledger)
+    assert (consumed, untyped) == (set(), set())  # the unopened attempt is returned, not spent
+
+
+def test_an_untyped_stop_writes_no_close(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events, records, ledger, raised = _run(harness, tmp_path, monkeypatch, fail_on="B", exc=KeyboardInterrupt())
+    assert isinstance(raised, KeyboardInterrupt)
+    assert not [r for r in records if r["record_kind"] in (A.CLOSE, A.BLOCK_CLOSE)]
+    assert A.trial_state(("fire_pit", 1), records, ledger, PIN, ancestors={}, evidence_judge=list).state == A.EXHAUSTED
+    assert A.trial_state(("fire_pit", 2), records, ledger, PIN, ancestors={}, evidence_judge=list).state == A.EXHAUSTED
+
+
+def test_a_failed_push_opens_nothing(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> str:
+        raise L.LaunchRefused("push failed")
+
+    monkeypatch.setattr(harness._b4_block, "push_block_open", refuse)
+    monkeypatch.setattr(harness, "b4_block_preflight", lambda b4: None)
+    monkeypatch.setattr(harness, "_assert_failure_class_matches_yaml", lambda sc: None)
+    out = tmp_path / "b4_fire-1.jsonl"
+    b4 = harness.B4Launch(
+        pins=PIN,
+        pinned_config_dir=tmp_path,
+        workdir=tmp_path,
+        language_model="m",
+        server_port=8100,
+        supervisor_kill_s=60,
+    )
+    block = B.Block(fire=FIRE, run_id=RUN, planned=(("fire_pit", 1, 1),), arms=PIN.arms, ledger_tip="tip")
+    with pytest.raises(L.LaunchRefused):
+        harness.run_benchmark(
+            out_path=out,
+            workdir=tmp_path / "w",
+            arms=("A", "B"),
+            scenarios=("fire_pit",),
+            trials=1,
+            model="m",
+            cost_cap=1.0,
+            max_turns=1,
+            seed_base=0,
+            mock=False,
+            b4=b4,
+            b4_block=block,
+            b4_ledger=tmp_path,
+        )
+    assert not out.exists() or out.read_text() == ""
+
+
+def test_every_marker_is_fsynced(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A marker that sits in a buffer when the box dies reads as an untyped stop: each one is synced on write."""
+    synced: list[int] = []
+    real = os.fsync
+    monkeypatch.setattr(B.os, "fsync", lambda fd: (synced.append(fd), real(fd)))
+    _, records, _, _ = _run(harness, tmp_path, monkeypatch, fail_on=None)
+    assert len(synced) == sum(r["record_kind"] in A.MARKER_KINDS for r in records) == 5
+
+
+def test_a_git_failure_never_reads_as_not_on_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Executor/Architecture round: ancestry that cannot be established refuses the block, instead of failing a
+    passing attempt 1 and buying an attempt 2."""
+    monkeypatch.setattr(A, "ancestors_for", lambda repo, shas: {})
+    with pytest.raises(L.LaunchRefused, match="cannot establish"):
+        B.plan_block(tmp_path, tmp_path / "b4_fire-1.jsonl", PIN, [("fire_pit", 1)], ledger=[], evidence_judge=list)
+
+
+def test_block_open_refuses_an_unplanned_or_repeated_attempt(tmp_path: Path) -> None:
+    block = B.Block(
+        fire=FIRE, run_id=RUN, planned=(("fire_pit", 1, 1), ("fire_pit", 2, 1)), arms=PIN.arms, ledger_tip="tip"
+    )
+    with (tmp_path / "f.jsonl").open("a") as out_f:
+        with pytest.raises(RuntimeError, match="not the next planned"):
+            block.open(out_f, ("fire_pit", 3, 1))
+        block.open(out_f, ("fire_pit", 1, 1))
+        with pytest.raises(RuntimeError, match="not the next planned"):
+            block.open(out_f, ("fire_pit", 2, 1))  # the first is still open
+        block.close(out_f, A.COMPLETE)
+        with pytest.raises(RuntimeError, match="not the next planned"):
+            block.open(out_f, ("fire_pit", 1, 1))  # already opened
+
+
+# ─── the pinned checkout (OB10, OB14) ────────────────────────────────────
+
+
+def _pinned_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Any]:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "run"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "scripts" / "x.py").write_text("x = 1\n")
+    (repo / "src" / "y.py").write_text("y = 1\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "--no-gpg-sign", "-m", "root")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", head)
+    monkeypatch.setattr(A.F, "VERSION_BOUNDARY", head)
+    pins = B.F.Pins(data={**PINS, "commit": head}, sha256=PIN.sha256)
+    return repo, pins
+
+
+def test_check_code_passes_only_a_clean_checkout_at_the_pinned_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, pins = _pinned_repo(tmp_path, monkeypatch)
+    B.check_code(repo, pins)
+    (repo / "scripts" / "x.py").write_text("x = 2\n")
+    with pytest.raises(L.LaunchRefused, match="differs from HEAD"):
+        B.check_code(repo, pins)
+    (repo / "scripts" / "x.py").write_text("x = 1\n")
+    other = B.F.Pins(data={**PINS, "commit": "e" * 40}, sha256=PIN.sha256)
+    with pytest.raises(L.LaunchRefused, match="is not the pinned commit"):
+        B.check_code(repo, other)
+    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "commit-tree", "-m", "x", "HEAD^{tree}"))
+    with pytest.raises(L.LaunchRefused, match="first-parent"):
+        B.check_code(repo, pins)
+
+
+# ─── a stranded ledger commit, and a rejected push ───────────────────────
+
+
+def test_a_rejected_push_leaves_nothing_for_the_next_block(ledger_checkout: Path) -> None:
+    """Executor round, blocker 1: the remote refuses the push. The checkout is reset, so the next block's push does
+    not carry the refused record."""
+    origin = ledger_checkout.parent / "origin.git"
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    first = _good_record()
+    before = _git(ledger_checkout, "rev-parse", "HEAD")
+    with pytest.raises(L.LaunchRefused, match="git push"):
+        B.push_block_open(ledger_checkout, first, ["fire_pit"], planned_tip=_tip(ledger_checkout))
+    assert _git(ledger_checkout, "rev-parse", "HEAD") == before
+    assert not (ledger_checkout / A.ledger_path("b4_fire-1", RUN)).exists()
+    hook.unlink()
+    second = {**first, "harness_run_id": "1" * 32}
+    B.push_block_open(ledger_checkout, second, ["fire_pit"], planned_tip=_tip(ledger_checkout))
+    names = _git(ledger_checkout, "ls-tree", "-r", "--name-only", f"origin/{A.LEDGER_BRANCH}").split()
+    assert names == [A.ledger_path("b4_fire-1", "1" * 32)]
+
+
+def test_a_checkout_ahead_of_the_remote_is_refused(ledger_checkout: Path) -> None:
+    _git(ledger_checkout, "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "stranded")
+    with pytest.raises(L.LaunchRefused, match="is not at origin"):
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=_tip(ledger_checkout))
+
+
+# ─── main and the harness's own refusals ─────────────────────────────────
+
+
+def test_a_non_b4_run_refuses_a_fire_file(harness: Any, tmp_path: Path) -> None:
+    out = tmp_path / "b4_fire-1.jsonl"
+    out.write_text(json.dumps(A.block_close_record(FIRE, RUN, "complete", [], 1_765_756_800.0)) + "\n")
+    with pytest.raises(ValueError, match="B4 fire's file"):
+        harness.run_benchmark(
+            out_path=out,
+            workdir=tmp_path / "w",
+            arms=("A",),
+            scenarios=("fire_pit",),
+            trials=1,
+            model="m",
+            cost_cap=1.0,
+            max_turns=1,
+            seed_base=0,
+            mock=True,
+            resume=True,
+        )
+    assert "b4_block_close" in out.read_text() and not (tmp_path / "b4_fire-1.jsonl.resume-bak").exists()
+
+
+def test_a_block_needs_the_b4_mode(harness: Any, tmp_path: Path) -> None:
+    block = B.Block(fire=FIRE, run_id=RUN, planned=(("fire_pit", 1, 1),), arms=PIN.arms, ledger_tip="tip")
+    with pytest.raises(ValueError, match="only in the B4 launch mode"):
+        harness.run_benchmark(
+            out_path=tmp_path / "o.jsonl",
+            workdir=tmp_path / "w",
+            arms=("A",),
+            scenarios=("fire_pit",),
+            trials=1,
+            model="m",
+            cost_cap=1.0,
+            max_turns=1,
+            seed_base=0,
+            mock=True,
+            b4_block=block,
+        )
+
+
+def test_a_duplicate_key_stops_untyped(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """N3: the key carries the attempt, a duplicate raises DuplicateRecord (exit 7), and no close is written."""
+    out = tmp_path / "b4_fire-1.jsonl"
+    # A marker line is skipped by the key loader; the row beside it holds the key the block is about to emit.
+    prior = A.block_close_record(FIRE, "9" * 32, "complete", [], 1_765_756_800.0)
+    row = {
+        "experiment": "exp37_cross_session_graduation",
+        "record_kind": "harness_row",
+        "trial_pair_id": 1,
+        "arm": "A",
+        "scenario": "fire_pit",
+        "b4": {"attempt": 1},
+    }
+    row["experiment"] = harness.EXPERIMENT_ID
+    out.write_text(json.dumps(prior) + "\n" + json.dumps(row) + "\n")
+    _, records, _, raised = _run(harness, tmp_path, monkeypatch, fail_on=None)
+    assert isinstance(raised, harness.DuplicateRecord)
+    assert [r["record_kind"] for r in records[2:]] == ["b4_attempt_open"]
+
+
+@pytest.fixture
+def stub_main(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(harness._provenance, "assert_repo_interpreter", lambda *a, **k: None)
+    monkeypatch.setattr(harness._provenance, "executed_code_provenance", lambda *a, **k: {})
+    monkeypatch.setattr(harness, "_resolve_maxim_binary", lambda: "maxim")
+    monkeypatch.setattr(
+        harness,
+        "_b4_launch_from_args",
+        lambda args, workdir: harness.B4Launch(
+            pins=PIN,
+            pinned_config_dir=workdir,
+            workdir=workdir,
+            language_model="m",
+            server_port=8100,
+            supervisor_kill_s=60,
+        ),
+    )
+    return harness
+
+
+def _argv(tmp_path: Path, *extra: str) -> list[str]:
+    return [
+        "--out",
+        str(tmp_path / "b4_fire-1.jsonl"),
+        "--workdir",
+        str(tmp_path / "w"),
+        "--b4-pins",
+        str(tmp_path),
+        "--arms",
+        "A,B",
+        "--scenario",
+        "fire_pit",
+        *extra,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raise_from", "exc_name", "code"),
+    [
+        ("_b4_block_from_args", "LaunchRefused", 3),
+        ("run_benchmark", "DuplicateRecord", 7),
+        ("run_benchmark", "LaunchRefused", 3),
+    ],
+)
+def test_main_maps_b4_refusals_to_typed_exits(
+    stub_main: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raise_from: str, exc_name: str, code: int
+) -> None:
+    harness = stub_main
+    exc_type = getattr(harness, exc_name, None) or getattr(L, exc_name)
+    block = B.Block(fire=FIRE, run_id=RUN, planned=(("fire_pit", 1, 1),), arms=PIN.arms, ledger_tip="tip")
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise exc_type("x")
+
+    monkeypatch.setattr(harness, "_b4_block_from_args", lambda *a: block)
+    monkeypatch.setattr(harness, "run_benchmark", lambda **k: {})
+    monkeypatch.setattr(harness, raise_from, boom)
+    assert harness.main(_argv(tmp_path)) == code
+
+
+def test_the_block_args_refuse_a_wrong_file_and_allow_dirty(
+    stub_main: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness = stub_main
+    monkeypatch.setattr(harness._b4_block, "check_code", lambda repo, pins: None)
+    seen: list[str] = []
+    monkeypatch.setattr(harness, "run_benchmark", lambda **k: seen.append("ran") or {})
+    ledger = ["--b4-ledger", str(tmp_path)]
+
+    def refusal(argv: list[str]) -> str:
+        assert harness.main(argv) == 3
+        return capsys.readouterr().err
+
+    assert "--allow-dirty is refused" in refusal(_argv(tmp_path, "--allow-dirty", *ledger))
+    argv = _argv(tmp_path, *ledger)
+    argv[1] = str(tmp_path / "other.jsonl")
+    assert "the fire's one file" in refusal(argv)
+    # The right file name gets as far as the emission check, which refuses every block until prereq 6.
+    assert "emission check (S5)" in refusal(_argv(tmp_path, *ledger))
+    assert seen == []
+
+
+def test_a_ledger_that_moved_since_the_plan_refuses_the_block(ledger_checkout: Path) -> None:
+    """Architecture delta round: another block pushed between this one's plan and its push, and may have planned
+    the same attempt. This block is refused and re-plans; nothing of it reaches the ledger."""
+    planned = _tip(ledger_checkout)
+    other = {**_good_record(), "harness_run_id": "2" * 32}
+    B.push_block_open(ledger_checkout, other, ["fire_pit"], planned_tip=planned)
+    with pytest.raises(L.LaunchRefused, match="ledger moved since this block planned"):
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=planned)
+    names = _git(ledger_checkout, "ls-tree", "-r", "--name-only", f"origin/{A.LEDGER_BRANCH}").split()
+    assert names == [A.ledger_path("b4_fire-1", "2" * 32)]

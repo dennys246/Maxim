@@ -12,6 +12,9 @@ Status: revision 3 (2026-12-12). Folded so far:
 
 **Design pass complete.** Any later fold that changes a mechanism gets a delta round.
 
+Revision 4 (2026-12-14, §Revision 4) adds the attempt, commit and pins keys. Design round 1 is folded; OB14–OB16 taken
+2026-12-14 (strict); delta rounds 2 (A–F) and 3 (block_close) folded; delta round 4 (2026-12-14) returned STOP, so no further design round is owed and code may start.
+
 Consumers:
 - the B4 prereg's §Row integrity ([../experiments/b4_exp37_floors_prereg.md](../experiments/b4_exp37_floors_prereg.md));
 - its version boundary, #1965's merge commit `c56fb0e03ad25107baff95c2d740bf5c699b2f7f`.
@@ -277,6 +280,202 @@ A and C_prior rows must be `"fresh"`.
 
 Until prereq 1 pins the bare loop's stamp set in this table, every bare row fails closed, so no bare arm is exempt by
 omission.
+
+## Revision 4: attempt, commit and pins keys (prereg build prerequisite 9; design pass owed before code)
+
+Owner decisions OB9–OB11 (2026-12-14, strict) and the confounding review's S1 add three bindings. Each ties a row to
+ONE attempt of ONE trial of ONE fire. A fire is one data file, appended block by block. Each block is a fresh
+harness run (`--resume` stays refused), and the analyzer reads one file.
+
+**1. Attempt key.** The unit is `(scenario, trial_pair_id)`. A trial has at most two attempts, and its result is its
+LAST attempt.
+- **The harness derives the number and never takes it from the operator.** Before a block runs `(scenario, trial)`,
+  the harness reads the fire's file and runs this fence on that pair's rows, with the pins and git ancestry it
+  already holds. Then:
+  - no rows → attempt 1;
+  - attempt 1 present and every one of its rows passes the fence → the trial is DECIDED, and the harness refuses to
+    run it again;
+  - attempt 1 present and failing → attempt 2;
+  - attempt 2 present → EXHAUSTED, refused. It counts as a failed trial (OB9).
+
+  An attempt with a missing arm, for example one cut off by a block halt, is failing.
+- **Choosing trials.** A new B4-only flag, `--b4-trials <ids>`, selects which trial ids a block runs. Without it,
+  the block runs `1..--trials`. Every selected id goes through the rule above, so a block can only re-run a trial
+  that failed.
+- **Stamp.** Every row carries `b4.attempt` (1 or 2). The duplicate-key guard keys on it as well.
+- **Fence.**
+  - `find_prior` matches `(scenario, trial_pair_id, attempt)`.
+  - A row's `attempt` must be 1 or 2.
+  - Every row of one attempt carries the same `harness_run_id`, so an attempt runs within one block (N2).
+  - An attempt-2 row fails unless the same pair's attempt 1 exists and fails. This blocks running attempt 2 over
+    a passing attempt 1 and keeping the better one.
+  - Two attempt-1 groups for one pair (two files merged, or two concurrent harnesses) fail through the uniqueness
+    rule.
+
+**2. Commit key (OB10).**
+- The pins gain `commit`, a full 40-hex sha.
+- The harness refuses to start unless its own repo's `HEAD` equals that sha, the version boundary is an ancestor,
+  and the sha is on `origin/main`.
+- The fence's code check adds `executed_git_hash == pins["commit"]`. The row's own stamp is the authority; the
+  harness check only refuses early.
+- A code change therefore means new pins, which ends the fire (OB11).
+
+**3. Pins stamp (OB11).**
+- Every B4 row carries `b4.pins_sha256`, the hash of the `b4_pins.json` the harness verified.
+- `b4_row_fence` takes the hash of the pins it was given (new keyword `pins_sha256`) and fails a row whose stamp
+  differs.
+- The rows of one fire must therefore share one pins file. A fire with rows under two pins fails every row from the
+  other pins: the fire ends `INCOMPLETE`, as OB11 requires.
+
+**Design round 1 on Revision 4** (2026-12-14: 2 DO-NOT-BUILD, 5 SHOULD-FIX, 3 NIT). Folded below. Three findings
+need owner decisions, recorded as OB14–OB16 and not presumed.
+
+- **Fire identity is checked at the start, not per row** (D1). Otherwise a pins or commit change turns into re-runs.
+  Under new pins every old row fails, the attempt rule would read that as "attempt 1 failing", and the fire would
+  continue under the new pins: OB11's rejected option. So:
+  - the harness refuses to START if any record in the fire's file carries a `pins_sha256` or `executed_git_hash`
+    other than its own, or lacks one;
+  - the analyzer returns a FIRE-level `INCOMPLETE` when records under two pins or two commits coexist. That is never
+    a per-row failure, so it can never feed the attempt rule.
+- **Attempts are opened before they run** (D2). A failed row written by a block halt carries no `b4` block today
+  (`failed_row`, `build_failed_record`), and a SIGKILL or Ctrl-C during a trial's first sim writes nothing. Either
+  way, "no rows → attempt 1" could repeat without limit. So:
+  - before an attempt's first sim, the harness appends an `attempt_open` record and flushes and fsyncs it. The
+    record holds the pair, the attempt, `harness_run_id`, `pins_sha256`, the commit and the pinned arm list;
+  - attempts are counted from these markers, never from ok rows;
+  - failed rows carry the same `b4` keys;
+  - an attempt whose arm set is incomplete fails.
+- **One verdict function** (S1). The harness's eligibility check and the analyzer use the same callable,
+  `attempt_verdict(pair_rows, …)`. It covers Layer 1, Layer 2 and the evidence gate (`judge_sim_fields`), so a trial
+  that fails Layer 1 is re-run, not DECIDED. Which fence version judges a fire is **OB14**.
+- **The arm set is pinned** (S2). The pins name `arms`. The harness refuses any `--arms` other than that set, and
+  "complete" is measured against the pins, never against `--arms`.
+- **No attempt is spent on an unbuilt check** (S5; delta round 2, B, replacing round 1's synthetic-row test, which
+  passed by construction). Before it pushes the block-open record, the harness runs an EMISSION check at
+  `pins.commit`:
+  - every key the fence reads is projected in `_provenance._EVIDENCE_PROVENANCE`;
+  - one recorded-response smoke row per pinned arm goes through the REAL harness loop and the real verdict, and
+    passes.
+
+  The smoke lane is prereq 6's. Until it exists, B4 refuses to start, so no attempt can be spent on stamps that
+  nothing emits yet (`semantic_components`, `served_model_identity`, the unfilled `run_evidence` fields, `C_prior`
+  rows).
+- **Re-run order is mechanical** (S4). Eligible pairs run in ascending `(trial, scenario)` order, and `--b4-trials`
+  can only narrow that set, never reorder it. The analyzer returns `INCOMPLETE` while any failed attempt 1 lacks its
+  attempt 2. Every attempt ends with an `attempt_close` record that carries a typed cause. How an untyped stop
+  counts is **OB16**.
+- **One file per fire** (S3). Nothing in the code enforces this yet: the analyzer reads one `--in`, and the harness
+  reads only its own `--out`, so a scratch file could preview a trial. How to close that is **OB15**.
+- NITs:
+  - `load_pins` returns a frozen `(pins, sha256)` parsed from the bytes it hashed, so no caller can pair pins with
+    an unverified hash (N1).
+  - "On main" means FIRST-PARENT ancestry of `origin/main`. A rebased main fails the fire closed. The run happens in
+    a detached worktree at `pins.commit`, so the data commits elsewhere (N2).
+  - The duplicate-key guard keys on `attempt` and stops with a typed exit (N3).
+
+**Owner decisions, taken 2026-12-14: the strict option (a) on OB14, OB15 and OB16** (the options are kept for the record):
+- **OB14: which fence judges a fire? TAKEN (a), implemented as (delta round 2, A): the verdict, both layers plus the
+  evidence gate, runs from a temporary detached worktree at `pins.commit` and loads nothing from the current tree.
+  The commit binds every file the verdict reads, so `fence_sha256` is not needed. As offered:** (a) Only the fence at `pins.commit`. The pins carry `fence_sha256` of
+  `_b4_fence.py`, and the analyzer refuses to judge with any other. (b) The analyzer runs both the pinned fence and
+  the current one, and returns `INCOMPLETE` on any disagreement.
+- **OB15: enforcing one file per fire. TAKEN (a).** (a) The pins name a `fire_id` and its one file. Each block, before its
+  first sim, pushes a block-open record to a tracked branch, and the analyzer requires the file to account for
+  every pushed record. (b) Declare a second file out of scope, like row tampering, and say so in the prereg.
+- **OB16: an untyped stop** (operator signal or kill), possibly after visible rows. **TAKEN (a).** (a) The trial is EXHAUSTED, with
+  no re-run. (b) It counts as the trial's one re-run and is reported.
+
+**OB15 and OB16 mechanics** (delta round 2, C–F):
+- **Order at block start:**
+  1. Every preflight runs: the fire-identity check, the emission check, the server and port checks, and the
+     semantic and import-root checks.
+  2. Then the harness pushes the block-open record, and the push must SUCCEED.
+  3. Only then does it write the first `attempt_open`.
+
+  A failed push, or no network, refuses the block with a typed exit before any `attempt_open`. Nothing is pushed
+  and then run unconditionally.
+- **The ledger.** A dedicated branch, `b4-fire-ledger`. The harness pushes it from its own separate checkout,
+  because the run worktree is detached at `pins.commit`. The commits are GPG-signed at block start, when the owner
+  is present anyway to stop the leader. Branch protection is unchanged.
+- **The block-open record** holds only: `fire_id`, the block's `harness_run_id`, `pins_sha256`, the commit, the
+  planned `(scenario, trial, attempt)` list and the UTC time. No host name, path or user name. The private-name
+  scan gates the push (`scan && push`).
+- **Attempt counting** reads the pushed records as well as the file. A preflight halt cannot leave a planned
+  attempt behind, because every preflight runs before the push.
+- **`block_close`** (delta round 3). Every typed stop's handler (exits 6, 3 and 5, including the cost cap's
+  projected "trial NOT started" abort) writes a `block_close` record, flushed and fsynced before the exit. It carries
+  the cause and lists every planned attempt that was never opened as `not_started`. A block that finishes normally
+  writes one too.
+  - A `not_started` attempt is not consumed: the next block opens it with the same attempt number.
+  - A planned attempt with no `attempt_open` counts as an untyped stop, EXHAUSTED (OB16), only when its block has no
+    `block_close`, so the stop really was untyped.
+  - This stays strict against a scratch-file preview. Deleting the file deletes its `block_close`, so every planned
+    attempt is consumed.
+  - Analyzer consistency checks for the code review (round 4, optional hardening). A block has at most one
+    `block_close`, it carries that block's `harness_run_id`, and it comes after the block's last `attempt_close`.
+    `not_started` lists no attempt that has an `attempt_open`. Any violation makes the fire INCOMPLETE.
+- **The analyzer's fetch** of `b4-fire-ledger` must succeed; a failed fetch gives no verdict. The verdict records
+  the ledger tip it read.
+- **Typed stops write `attempt_close` before exiting.** A halt (6), the cost cap (3) or a systemic LLM failure (5)
+  writes `attempt_close` with its cause in the handler, flushed and fsynced, before the exit. A close that is lost
+  anyway, through an OOM kill, power loss or a failed write, reads as untyped: EXHAUSTED. That is strict and
+  accepted.
+
+**Build notes (2026-12-15; the code is `scripts/_b4_attempts.py`, `scripts/_b4_block.py`, and the B4 path of
+`scripts/benchmark_cross_session.py`).** Where the code had to choose, it chose:
+- **No text scan of the ledger record.** A scan would have to list the private names it looks for, in a public file.
+  Instead, every value in the record must match a closed pattern: the fire id pattern, 64- and 40-hex, a 32-hex run
+  id, a known scenario, an attempt in (1, 2) and a UTC stamp (`ledger_value_problems`). A host, path or user name
+  cannot match any of them.
+- **The fire's file is `<fire_id>.jsonl`.** The harness refuses any other `--out` name, so one file is bound to one
+  fire.
+- **The emission check's smoke lane is prereq 6's.** The only call site passes `smoke_lane=False`, so B4 refuses to
+  start until prereq 6 lands, as S5 requires. For the same reason, pins naming any arm other than A and B are
+  refused at start.
+- **The evidence gate's context.** If its own build reports failures (the prereg lint, for example), the harness
+  refuses to start and the analyzer gives no verdict. Otherwise a repo problem would read as a failed attempt 1 and
+  buy an attempt 2.
+- **A duplicate record key exits 7.** That is typed for the process, but it writes no close, so the stop is
+  untyped for the attempt.
+- **A sub-sim that crashes** (any exception other than the three typed stops) writes no close either. Under OB16 the
+  trial is EXHAUSTED. This is the strict reading. The alternative, a typed `sim_failed` cause that would allow the
+  re-run, is left for the owner.
+
+**Code review round 1 (2026-12-15, three lenses; 2 BLOCKER, 8 SHOULD-FIX, 11 NIT): folded.**
+- **The pinned checkout.** The harness refuses to start, and the analyzer gives no verdict, unless HEAD is
+  `pins.commit`, the src/scripts tree is clean by content, and the commit is a first-parent commit of main after the
+  boundary (`pinned_checkout_problems`). `--allow-dirty` is refused in B4 mode. This closes the analyzer's half of
+  OB14 as well as the harness's.
+- **A refused block leaves nothing in the ledger.** A failed add, commit or push resets the ledger checkout to the
+  tip it read before writing. A checkout that is not exactly at the remote tip is refused, so a stranded commit
+  cannot ride out with the next block's push.
+- **The ledger cannot be rewritten silently.** The fetch is not forced, so a force-pushed ledger fails the fetch on
+  any box that read it before.
+- **Git failures never read as "not on main".** Ancestry that cannot be established refuses the block. It never
+  reads as False, which would fail a passing attempt 1 and buy an attempt 2.
+- **Envelope.** The markers and the ledger record carry `_format_version`. The markers also carry `mock: False` and
+  an epoch `ts`, like the rows beside them.
+- **`block_close` checked both ways.** `not_started` must equal exactly that run's planned-but-unopened attempts.
+- **The fire file is guarded.** Outside B4 mode the harness refuses to write to, or `--resume`-prune, a B4 fire's
+  file.
+- **Fire ids** start `b4_`, matching the data-file name prereq 7 requires.
+
+**Owed elsewhere, not folded** (Deferred because):
+- **The evidence gate does not yet accept a fire file.** `_evidence_records.judge_row_file` and the verdict-data
+  kind sets refuse the three marker kinds, and prereq 7's `COMPLETE_RULES` key (arm, scenario, trial) is not unique
+  across two attempts. Until both change, no evidence entry can cite a fire file. This fails closed. Deferred
+  because: `design-pass:` prereq 7's evidence-entry spec, which must name the marker kinds and key on
+  (arm, scenario, trial, attempt). It is a gate change, so it gets its own design round.
+- **Protection for `b4-fire-ledger`** against force pushes and deletion. Deferred because: `owner-decision`. It is
+  a repo setting (the pinned branch-protection snapshot), and the fetch already refuses a rewrite on any box that
+  read the ledger before.
+
+**Design statements (not deferrals).**
+- **One block pushes at a time.** The push refuses if the ledger moved since the block's plan read it
+  (`planned_tip`), and a push racing the other way is a non-fast-forward that git rejects and the unwind undoes. Two
+  operators can therefore never both open the same attempt; the second is refused and re-plans.
+- **Signatures.** The ledger's GPG signatures are provenance for a human reader; `read_ledger` does not verify
+  them.
 
 ## Out of scope (stated in the prereg)
 
