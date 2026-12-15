@@ -557,30 +557,65 @@ def ledger_path(fire_id: str, run_id: str) -> str:
     return f"fires/{fire_id}/{run_id}.json"
 
 
-def read_ledger(repo_root: Path, fire_id: str) -> tuple[list[dict[str, Any]], str]:
-    """(the fire's block-open records, the ledger tip read). The fetch must SUCCEED; a failed fetch, a missing
-    branch, a rewritten branch or an unreadable record raises :class:`LedgerUnavailable`, never an empty ledger.
-    The records' GPG signatures are provenance for a human reader; this reader does not verify them."""
+LEDGER_REF_PREFIX = "refs/b4/ledger/"
+
+
+def ledger_ref(root: str) -> str:
+    """The reader's own ref for the ledger rooted at ``root``. Keyed by root, so a legitimately recreated ledger
+    (a new fire, a new pinned root) starts a new ref instead of failing against the old one forever."""
+    return f"{LEDGER_REF_PREFIX}{root}"
+
+
+def read_ledger(repo_root: Path, fire_id: str, *, root: str) -> tuple[list[dict[str, Any]], str]:
+    """(the fire's block-open records, the ledger tip read). The fetch must SUCCEED, and the ledger must be
+    append-only: a failed fetch, a missing branch, a root other than the pinned ``root``, a merge, any commit that
+    deletes, modifies or renames a record, or an unreadable record raises :class:`LedgerUnavailable`, never an
+    empty or shortened ledger.
+
+    What each check catches (OB17 design pass and delta round 5):
+    - the whole history, not the tip, is checked, so a fast-forward commit deleting or editing a record is refused;
+    - a merge hides its diff from ``git log``, so the history must be linear;
+    - a deleted and recreated branch has a new root;
+    - the fetch goes, unforced, into :func:`ledger_ref`, outside ``refs/remotes/``, which a plain ``git fetch origin``
+      force-updates and so would launder a rewrite. A box that read a later tip therefore refuses a rewind.
+    - replace refs and grafts are ignored or refused, since either can hide a deleting commit.
+
+    What it cannot catch: a force push that rewinds the ledger (or rewrites its tail with additions only), read
+    from a box that never saw the later tip. Only the branch rule (OB17) prevents that. The records' GPG signatures
+    are provenance for a human reader; this reader does not verify them."""
     import _provenance
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(
-                ["git", *args], cwd=repo_root, env=_provenance.child_env(), capture_output=True, text=True, timeout=120
+                ["git", "--no-replace-objects", *args],
+                cwd=repo_root,
+                env=_provenance.child_env(),
+                capture_output=True,
+                text=True,
+                timeout=120,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise LedgerUnavailable(f"git {args[0]} failed: {exc}") from exc
 
-    ref = f"refs/remotes/origin/{LEDGER_BRANCH}"
-    # No forced refspec: a rewritten ledger (a dropped block-open record would un-consume an attempt) fails the
-    # fetch on any box that read the ledger before, instead of being taken silently.
+    shallow = git("rev-parse", "--is-shallow-repository", "--git-path", "info/grafts")
+    lines = shallow.stdout.splitlines()
+    if shallow.returncode != 0 or len(lines) != 2 or lines[0] != "false" or (repo_root / lines[1]).exists():
+        raise LedgerUnavailable("the checkout is shallow or has grafts: the ledger's history cannot be trusted")
+    ref = ledger_ref(root)
     fetched = git("fetch", "-q", "origin", f"refs/heads/{LEDGER_BRANCH}:{ref}")
     if fetched.returncode != 0:
-        raise LedgerUnavailable(f"fetching {LEDGER_BRANCH} failed: {fetched.stderr.strip()[:300]}")
+        raise LedgerUnavailable(
+            f"fetching {LEDGER_BRANCH} into {ref} failed (on a box that read a later tip, a rewound ledger fails "
+            f"here): {fetched.stderr.strip()[:300]}"
+        )
     tip = git("rev-parse", "--verify", ref).stdout.strip()
-    listing = git("ls-tree", "--name-only", ref, f"fires/{fire_id}/")
-    if listing.returncode != 0 or not tip:
-        raise LedgerUnavailable(f"cannot list {LEDGER_BRANCH} at {tip or '?'}")
+    if not tip:
+        raise LedgerUnavailable(f"cannot resolve {ref}")
+    _check_append_only(git, tip, root)
+    listing = git("ls-tree", "--name-only", tip, f"fires/{fire_id}/")
+    if listing.returncode != 0:
+        raise LedgerUnavailable(f"cannot list {LEDGER_BRANCH} at {tip}")
     out: list[dict[str, Any]] = []
     for name in listing.stdout.split():
         blob = git("show", f"{tip}:{name}")
@@ -592,3 +627,31 @@ def read_ledger(repo_root: Path, fire_id: str) -> tuple[list[dict[str, Any]], st
             raise LedgerUnavailable(f"ledger record {name} at {tip[:12]} is unreadable or misnamed")
         out.append(rec)
     return out, tip
+
+
+def _check_append_only(git: Callable[..., subprocess.CompletedProcess[str]], tip: str, root: str) -> None:
+    """The ledger's history at ``tip``: one root, the pinned one; no merges; and under ``fires/`` every change in
+    every commit is an addition (renames are split into a delete and an add, so a rename is refused too)."""
+    roots = git("rev-list", "--max-parents=0", tip)
+    if roots.returncode != 0 or roots.stdout.split() != [root]:
+        raise LedgerUnavailable(
+            f"the ledger's root is {roots.stdout.split() or '?'}, not the pinned {root[:12]}: it was recreated"
+        )
+    merges = git("rev-list", "--min-parents=2", tip)
+    if merges.returncode != 0 or merges.stdout.strip():
+        raise LedgerUnavailable(f"the ledger has merge commits {merges.stdout.split()[:3]}: it must be linear")
+    log = git("log", "--no-renames", "--no-show-signature", "--format=%H", "--name-status", tip, "--", "fires/")
+    if log.returncode != 0:
+        raise LedgerUnavailable(f"cannot read the ledger's history at {tip[:12]}")
+    commit = "?"
+    for line in log.stdout.splitlines():
+        if not line.strip():
+            continue
+        if "\t" not in line:
+            commit = line.strip()
+            continue
+        status, _, path = line.partition("\t")
+        if status != "A":
+            raise LedgerUnavailable(
+                f"ledger commit {commit[:12]} changes {path} ({status}): block-open records may only be added"
+            )

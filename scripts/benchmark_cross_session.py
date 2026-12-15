@@ -2247,6 +2247,10 @@ def _b4_block_from_args(
         raise _b4_launch.LaunchRefused(f"--out must be the fire's one file, {pins.fire_id}.jsonl (OB15)")
     if args.b4_ledger is None or not args.b4_ledger.is_dir():
         raise _b4_launch.LaunchRefused(f"--b4-ledger must name a checkout on {_b4_attempts.LEDGER_BRANCH}")
+    if _b4_block.origin_repo(args.b4_ledger) != _b4_block.origin_repo(repo_root):
+        # The plan reads the ledger from this repo's origin; the push writes to the ledger checkout's. They must be
+        # one repository, or the record that consumes an attempt lands where no reader looks.
+        raise _b4_launch.LaunchRefused("--b4-ledger's origin is not this repository's origin")
     problems = _b4_block.emission_problems(_provenance._EVIDENCE_PROVENANCE, smoke_lane=False)
     if problems:
         raise _b4_launch.LaunchRefused("emission check (S5): " + "; ".join(problems))
@@ -2256,7 +2260,7 @@ def _b4_block_from_args(
         raise _b4_launch.LaunchRefused(f"--b4-trials {args.b4_trials!r} is not a list of ids") from exc
     requested = _b4_block.requested_pairs(scenarios, args.trials, b4_trials)
     try:
-        ledger, tip = _b4_attempts.read_ledger(repo_root, pins.fire_id)
+        ledger, tip = _b4_attempts.read_ledger(repo_root, pins.fire_id, root=pins.ledger_root)
         judge = _b4_attempts.git_evidence_judge(repo_root)
     except (_b4_attempts.LedgerUnavailable, _b4_attempts.EvidenceGateUnavailable) as exc:
         raise _b4_launch.LaunchRefused(str(exc)) from exc

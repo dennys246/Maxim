@@ -13,7 +13,7 @@ Status: revision 3 (2026-12-12). Folded so far:
 **Design pass complete.** Any later fold that changes a mechanism gets a delta round.
 
 Revision 4 (2026-12-14, §Revision 4) adds the attempt, commit and pins keys. Design round 1 is folded; OB14–OB16 taken
-2026-12-14 (strict); delta rounds 2 (A–F) and 3 (block_close) folded; delta round 4 (2026-12-14) returned STOP, so no further design round is owed and code may start.
+2026-12-14 (strict); delta rounds 2 (A–F) and 3 (block_close) folded; delta round 4 (2026-12-14) returned STOP, so no further design round is owed and code may start. OB17 (ledger protection) and OB18 (crashes stay strict) taken 2026-12-15.
 
 Consumers:
 - the B4 prereg's §Row integrity ([../experiments/b4_exp37_floors_prereg.md](../experiments/b4_exp37_floors_prereg.md));
@@ -206,6 +206,10 @@ row (as built; code review delta round):
 | `served_identity` | fence | the served-file identity (file sha256, quant, n_ctx); never a path or URL |
 | `binary_sha256` | fence | the `maxim` console script's sha256 |
 | `interpreter_sha256` | fence | its shebang interpreter's sha256 |
+| `commit` | harness, fence | the fire's one commit, full 40-hex (OB10) |
+| `fire_id` | harness, fence | `b4_` + `[A-Za-z0-9._-]{1,60}`; names the fire's one file (OB15) |
+| `arms` | harness, fence | the fire's distinct arm set, with the priors its resumed arms bind to (S2) |
+| `ledger_root` | harness, analyzer | the root commit of `b4-fire-ledger`, full 40-hex (OB17) |
 
 `binary_sha256` hashes the console script, whose shebang holds the absolute venv path, so that pin binds ONE venv
 on ONE box (the Linux leader, per D6). A venv rebuild means new pins and a new prereg hash.
@@ -348,6 +352,8 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
 - **One verdict function** (S1). The harness's eligibility check and the analyzer use the same callable,
   `attempt_verdict(pair_rows, …)`. It covers Layer 1, Layer 2 and the evidence gate (`judge_sim_fields`), so a trial
   that fails Layer 1 is re-run, not DECIDED. Which fence version judges a fire is **OB14**.
+- **The ledger's root is pinned** (OB17). The pins name `ledger_root`, the 40-hex root commit of `b4-fire-ledger`, set
+  when the branch is created and before the pins hash is frozen.
 - **The arm set is pinned** (S2). The pins name `arms`. The harness refuses any `--arms` other than that set, and
   "complete" is measured against the pins, never against `--arms`.
 - **No attempt is spent on an unbuilt check** (S5; delta round 2, B, replacing round 1's synthetic-row test, which
@@ -396,7 +402,7 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   and then run unconditionally.
 - **The ledger.** A dedicated branch, `b4-fire-ledger`. The harness pushes it from its own separate checkout,
   because the run worktree is detached at `pins.commit`. The commits are GPG-signed at block start, when the owner
-  is present anyway to stop the leader. Branch protection is unchanged.
+  is present anyway to stop the leader. The branch is protected against force pushes and deletion (OB17, below).
 - **The block-open record** holds only: `fire_id`, the block's `harness_run_id`, `pins_sha256`, the commit, the
   planned `(scenario, trial, attempt)` list and the UTC time. No host name, path or user name. The private-name
   scan gates the push (`scan && push`).
@@ -438,8 +444,7 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
 - **A duplicate record key exits 7.** That is typed for the process, but it writes no close, so the stop is
   untyped for the attempt.
 - **A sub-sim that crashes** (any exception other than the three typed stops) writes no close either. Under OB16 the
-  trial is EXHAUSTED. This is the strict reading. The alternative, a typed `sim_failed` cause that would allow the
-  re-run, is left for the owner.
+  trial is EXHAUSTED. This is the strict reading, which the owner took on 2026-12-15 (OB18, below).
 
 **Code review round 1 (2026-12-15, three lenses; 2 BLOCKER, 8 SHOULD-FIX, 11 NIT): folded.**
 - **The pinned checkout.** The harness refuses to start, and the analyzer gives no verdict, unless HEAD is
@@ -449,8 +454,37 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
 - **A refused block leaves nothing in the ledger.** A failed add, commit or push resets the ledger checkout to the
   tip it read before writing. A checkout that is not exactly at the remote tip is refused, so a stranded commit
   cannot ride out with the next block's push.
-- **The ledger cannot be rewritten silently.** The fetch is not forced, so a force-pushed ledger fails the fetch on
-  any box that read it before.
+- **The ledger is append-only, as read** (OB17 design pass and delta round 5, 2026-12-15, folded). An earlier draft
+  claimed the unforced fetch stopped a rewrite on any box that had read the ledger before. That was false: the
+  fetch landed in `refs/remotes/origin/`, which any plain `git fetch origin` force-updates, so the next read took
+  the rewrite. It also read only the tip, so a plain fast-forward commit deleting a record erased it for every
+  reader, with no force push at all. `read_ledger` now:
+  - fetches, unforced, into its own ref `refs/b4/ledger/<ledger_root>`, which a plain fetch never touches, so a box
+    that read a later tip refuses a rewound ledger;
+  - refuses a root other than the pins' `ledger_root` (a deleted and recreated ledger);
+  - refuses any merge, since a merge hides its diff;
+  - refuses any commit, anywhere in the history, that deletes, modifies or renames a record under `fires/`;
+  - ignores replace refs (`--no-replace-objects`) and refuses a shallow or grafted checkout, since either can hide a
+    deleting commit.
+- **The protection is checked where it is used.** Before a block-open record is written, `push_block_open` reads
+  the live rules on `b4-fire-ledger` of the repository the ledger checkout's `origin` names: its fetch URL and every
+  push URL must be github.com URLs naming one repository. gh's own `{owner}/{repo}` would prefer `GH_REPO`, a set
+  default or `upstream`, and a `pushurl` would send the record elsewhere than the reader fetches. The harness also
+  refuses a ledger checkout whose `origin` differs from the run checkout's. GitHub returns only rules from active
+  rulesets there. The block is refused unless `deletion` and `non_fast_forward` are both present. A failed read, a
+  non-list or a missing rule is a refusal, never a pass.
+- **Residuals (accepted, stated).**
+  - **A rewind read from a fresh box.** A force push that rewinds the ledger, or rewrites its tail with additions
+    only, keeps the root, so a reader that never saw the later tip accepts it. An analyzer on a fresh clone is such
+    a reader. Only the branch rule (OB17) prevents it.
+  - **Check, then push.** The rules are read, then the record is pushed. Changing the rule in between takes an
+    admin, and the nightly drift check catches it afterwards, once the OB17 settings PR lands.
+  - **Bypass is not seen at the point of use.** The rules endpoint does not report bypass actors, so "no bypass,
+    admins included" rests on the nightly pin alone.
+  - **Forged appended records.** The reader does not verify signatures, so anyone with write access could append a
+    block-open record. That can only consume attempts (more EXHAUSTED trials), never un-consume one, so it fails
+    closed. Requiring signed commits on the branch is offered to the owner with the ruleset approval.
+  - **`GH_HOST`.** The explicit path still goes to whichever host gh is configured for.
 - **Git failures never read as "not on main".** Ancestry that cannot be established refuses the block. It never
   reads as False, which would fail a passing attempt 1 and buy an attempt 2.
 - **Envelope.** The markers and the ledger record carry `_format_version`. The markers also carry `mock: False` and
@@ -466,9 +500,26 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   across two attempts. Until both change, no evidence entry can cite a fire file. This fails closed. Deferred
   because: `design-pass:`[prereq 7](../experiments/b4_exp37_floors_prereg.md#build-prerequisites-136-after-b2b3-each-src-item-through-its-own-three-lens-review)'s evidence-entry spec, which must name the marker kinds and key on
   (arm, scenario, trial, attempt). It is a gate change, so it gets its own design round.
-- **Protection for `b4-fire-ledger`** against force pushes and deletion. Deferred because: `owner-decision`. It is
-  a repo setting (the pinned branch-protection snapshot), and the fetch already refuses a rewrite on any box that
-  read the ledger before.
+- **Protection for `b4-fire-ledger`** against force pushes and deletion: decided (OB17, below). The live rule and
+  its pin land in their own PR, before the first B4 fire. Deferred because: `fenced:owner`: OB17 is decided, and
+  what remains is the owner applying the live repo setting, which an agent must not do. The pin today covers
+  `main` only, so that PR also teaches `scripts/check_repo_settings.py` to read the ledger branch's effective
+  rules. Its design:
+  `docs/plans/b4_ledger_protection_approach.md`, on its own branch until it merges.
+
+**Owner decisions 2026-12-15, 18:52Z (the strict option on each; re-confirmed the same day):**
+- **OB17: protect the ledger. TAKEN: option 1.** A ruleset on `b4-fire-ledger` blocks deletion and non-fast-forward
+  pushes, for everyone, admins included, with no bypass actors. It is pinned in `scripts/repo_settings_expected.json`
+  and drift-checked nightly, and the harness checks it live before each block's push (above). Without it, a force
+  push could rewind the ledger and erase block-open records. The reader refuses a recreated branch, a merge and any
+  in-place deletion or edit, and a box that read a later tip refuses a rewind. A fresh reader, though, accepts a
+  rewind that keeps the root, so only the rule prevents that (§Residuals). Signatures show only who wrote a
+  record. (The option text put to the owner also claimed the unforced fetch protected a box that had read the
+  ledger before; the design pass showed it did not, and the reader was fixed as above. The choice of option 1 is
+  unaffected.) The rejected options were the same rule with admin bypass, and no protection (which would leave
+  "every opened attempt is counted" operator-attested).
+- **OB18: a crashing sub-sim. TAKEN: strict.** It writes no close, so it is an untyped stop and its trial is EXHAUSTED
+  (OB16). The rejected option was a typed `sim_failed` cause allowing the one re-run.
 
 **Design statements (not deferrals).**
 - **One block pushes at a time.** The push refuses if the ledger moved since the block's plan read it

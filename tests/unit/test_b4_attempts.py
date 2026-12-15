@@ -236,6 +236,8 @@ def test_the_ledger_record_carries_only_the_named_keys() -> None:
     [
         ({"commit": "abc"}, "not a full 40-hex sha"),
         ({"commit": "C" * 40}, "not a full 40-hex sha"),
+        ({"ledger_root": None}, "pins ledger_root None"),
+        ({"ledger_root": "abc"}, "pins ledger_root"),
         ({"fire_id": "../x"}, "fire_id"),
         ({"arms": []}, "non-empty list"),
         ({"arms": ["A", "A"]}, "distinct"),
@@ -326,28 +328,149 @@ def test_ancestry_is_first_parent_of_main(tmp_path: Path, monkeypatch: pytest.Mo
     assert got == {root: True, merge: True, side: False, "e" * 40: False}
 
 
-def test_the_ledger_is_read_from_the_fetched_branch_and_refuses_a_failed_fetch(tmp_path: Path) -> None:
+def _ledger_origin(tmp_path: Path) -> tuple[Path, Path, str]:
+    """(an origin with one block-open record on the ledger branch, a writer clone on that branch, the root)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", str(origin))
-    repo = _repo(tmp_path)
-    _git(repo, "remote", "add", "origin", str(origin))
+    writer = _repo(tmp_path)
+    _git(writer, "remote", "add", "origin", str(origin))
+    _git(writer, "checkout", "-q", "--orphan", A.LEDGER_BRANCH)
+    _add_record(writer, "run-1")
+    return origin, writer, _git(writer, "rev-parse", "HEAD")
+
+
+def _add_record(writer: Path, run_id: str, *, name: str | None = None) -> Path:
+    path = writer / A.ledger_path("b4_fire-1", name or run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_ledger(run_id)))
+    _git(writer, "add", str(path.relative_to(writer)))
+    _git(writer, "commit", "-q", "-m", f"block open {run_id}")
+    _git(writer, "push", "-q", "origin", A.LEDGER_BRANCH)
+    return path
+
+
+def _reader(tmp_path: Path, origin: Path) -> Path:
+    reader = tmp_path / "reader"
+    _git(tmp_path, "clone", "-q", str(origin), str(reader))
+    return reader
+
+
+def test_the_ledger_is_read_from_the_fetched_branch_and_refuses_a_failed_fetch(tmp_path: Path) -> None:
+    origin = tmp_path / "empty.git"
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
     with pytest.raises(A.LedgerUnavailable, match="fetching"):
-        A.read_ledger(repo, "b4_fire-1")
-    entry = _ledger()
-    path = repo / A.ledger_path("b4_fire-1", "run-1")
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(entry))
-    _git(repo, "checkout", "-q", "--orphan", A.LEDGER_BRANCH)
-    _git(repo, "add", "fires")
-    _git(repo, "commit", "-q", "-m", "block open")
-    _git(repo, "push", "-q", "origin", A.LEDGER_BRANCH)
-    tip = _git(repo, "rev-parse", "HEAD")
-    assert A.read_ledger(repo, "b4_fire-1") == ([entry], tip)
-    path.write_text(json.dumps({**entry, "harness_run_id": "run-2"}))
-    _git(repo, "commit", "-q", "-am", "misnamed")
-    _git(repo, "push", "-q", "origin", A.LEDGER_BRANCH)
+        A.read_ledger(_reader(tmp_path, origin), "b4_fire-1", root="d" * 40)
+    origin, writer, root = _ledger_origin(tmp_path / "w")
+    _add_record(writer, "run-2")
+    got, tip = A.read_ledger(_reader(tmp_path / "w", origin), "b4_fire-1", root=root)
+    assert got == [_ledger("run-1"), _ledger("run-2")] and tip == _git(writer, "rev-parse", "HEAD")
+
+
+def test_a_misnamed_record_is_refused(tmp_path: Path) -> None:
+    origin, writer, root = _ledger_origin(tmp_path)
+    _add_record(writer, "run-2", name="run-3")
     with pytest.raises(A.LedgerUnavailable, match="misnamed"):
-        A.read_ledger(repo, "b4_fire-1")
+        A.read_ledger(_reader(tmp_path, origin), "b4_fire-1", root=root)
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        (lambda w, p: _git(w, "rm", "-q", str(p.relative_to(w))), "D"),
+        (lambda w, p: (p.write_text("{}"), _git(w, "add", str(p.relative_to(w)))), "M"),
+        (lambda w, p: _git(w, "mv", str(p.relative_to(w)), str(p.relative_to(w)) + ".old"), "D"),
+    ],
+    ids=["delete", "modify", "rename"],
+)
+def test_a_fast_forward_that_erases_or_edits_a_record_is_refused(tmp_path: Path, change: Any, status: str) -> None:
+    """OB17 design pass, finding 1: a plain fast-forward commit removing a record un-consumes its attempts at the
+    tip, and no branch rule stops it, so the reader refuses the history, not just a bad tip."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    path = _add_record(writer, "run-2")
+    change(writer, path)
+    _git(writer, "commit", "-q", "-m", "erase")
+    _git(writer, "push", "-q", "origin", A.LEDGER_BRANCH)
+    with pytest.raises(A.LedgerUnavailable, match=rf"\({status}\): block-open records may only be added"):
+        A.read_ledger(_reader(tmp_path, origin), "b4_fire-1", root=root)
+
+
+def test_a_recreated_ledger_is_refused_by_its_root(tmp_path: Path) -> None:
+    origin, _, _ = _ledger_origin(tmp_path)
+    with pytest.raises(A.LedgerUnavailable, match="was recreated"):
+        A.read_ledger(_reader(tmp_path, origin), "b4_fire-1", root="d" * 40)
+
+
+def test_a_merge_in_the_ledger_is_refused(tmp_path: Path) -> None:
+    origin, writer, root = _ledger_origin(tmp_path)
+    _git(writer, "checkout", "-q", "-b", "side")
+    _git(writer, "commit", "-q", "--allow-empty", "-m", "side")
+    _git(writer, "checkout", "-q", A.LEDGER_BRANCH)
+    _git(writer, "commit", "-q", "--allow-empty", "-m", "main line")
+    _git(writer, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    _git(writer, "push", "-q", "origin", A.LEDGER_BRANCH)
+    with pytest.raises(A.LedgerUnavailable, match="must be linear"):
+        A.read_ledger(_reader(tmp_path, origin), "b4_fire-1", root=root)
+
+
+def test_a_plain_fetch_cannot_launder_a_force_pushed_ledger(tmp_path: Path) -> None:
+    """OB17 design pass, finding 2: ``git fetch origin`` force-updates ``refs/remotes/origin/*``; the reader's own
+    ref is outside it, so on a box that read the later tip a rewind still fails its unforced fetch."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    _add_record(writer, "run-2")
+    reader = _reader(tmp_path, origin)
+    A.read_ledger(reader, "b4_fire-1", root=root)
+    _git(writer, "reset", "-q", "--hard", root)
+    _git(writer, "commit", "-q", "--allow-empty", "-m", "rewritten")
+    _git(writer, "push", "-q", "--force", "origin", A.LEDGER_BRANCH)
+    _git(reader, "fetch", "-q", "origin")
+    with pytest.raises(A.LedgerUnavailable, match="a rewound ledger fails here"):
+        A.read_ledger(reader, "b4_fire-1", root=root)
+    # The stated residual: a box that never read the later tip accepts the rewound ledger. Only the rule stops it.
+    (tmp_path / "fresh").mkdir()
+    got, _ = A.read_ledger(_reader(tmp_path / "fresh", origin), "b4_fire-1", root=root)
+    assert got == [_ledger("run-1")]
+
+
+def test_a_replace_ref_cannot_hide_a_deleting_commit(tmp_path: Path) -> None:
+    """Delta round 5, executor: a graft over the deleting commit made the reader skip it; replace refs are ignored."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    path = _add_record(writer, "run-2")
+    _git(writer, "rm", "-q", str(path.relative_to(writer)))
+    _git(writer, "commit", "-q", "-m", "erase")
+    _git(writer, "push", "-q", "origin", A.LEDGER_BRANCH)
+    reader = _reader(tmp_path, origin)
+    erase = _git(reader, "rev-parse", f"origin/{A.LEDGER_BRANCH}")
+    _git(reader, "replace", "--graft", erase, root)
+    with pytest.raises(A.LedgerUnavailable, match=r"\(D\): block-open records may only be added"):
+        A.read_ledger(reader, "b4_fire-1", root=root)
+
+
+def test_a_shallow_or_grafted_checkout_is_refused(tmp_path: Path) -> None:
+    origin, writer, root = _ledger_origin(tmp_path)
+    _add_record(writer, "run-2")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", "--branch", A.LEDGER_BRANCH, f"file://{origin}", str(shallow))
+    with pytest.raises(A.LedgerUnavailable, match="shallow or has grafts"):
+        A.read_ledger(shallow, "b4_fire-1", root=root)
+    reader = _reader(tmp_path, origin)
+    (reader / ".git" / "info").mkdir(exist_ok=True)
+    (reader / ".git" / "info" / "grafts").write_text("")
+    with pytest.raises(A.LedgerUnavailable, match="shallow or has grafts"):
+        A.read_ledger(reader, "b4_fire-1", root=root)
+
+
+def test_a_recreated_ledger_for_a_new_fire_reads_under_its_own_ref(tmp_path: Path) -> None:
+    """Delta round 5, executor N2: the reader's ref is keyed by root, so an old ledger's ref never blocks a new one."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    reader = _reader(tmp_path, origin)
+    A.read_ledger(reader, "b4_fire-1", root=root)
+    _git(writer, "checkout", "-q", "--orphan", "fresh")
+    _git(writer, "rm", "-rfq", ".")
+    _git(writer, "commit", "-q", "--allow-empty", "-m", "new root")
+    new_root = _git(writer, "rev-parse", "HEAD")
+    _git(writer, "push", "-q", "--force", "origin", f"fresh:{A.LEDGER_BRANCH}")
+    assert A.read_ledger(reader, "b4_fire-1", root=new_root) == ([], new_root)
 
 
 # ─── guards the executor round found untested ────────────────────────────

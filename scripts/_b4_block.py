@@ -184,6 +184,61 @@ def ledger_value_problems(record: Mapping[str, Any], scenarios: Sequence[str]) -
     return out
 
 
+# The live rules GitHub must report on the ledger branch before a block-open record is pushed (OB17). The snapshot
+# PR's nightly check asserts the same set (it imports this constant).
+LEDGER_PROTECTION_RULES = ("deletion", "non_fast_forward")
+_GITHUB_ORIGIN = re.compile(
+    r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?"
+)
+
+
+def origin_repo(checkout: Path) -> str:
+    """``owner/repo`` (lowercase) of ``checkout``'s ``origin``, the remote the harness fetches from and pushes to.
+    Refused unless the fetch URL and every push URL are github.com URLs naming the same repository: gh's own
+    ``{owner}/{repo}`` resolution prefers ``GH_REPO``, a set default and ``upstream`` over ``origin`` (delta round
+    5), and a ``remote.origin.pushurl`` would send the push elsewhere than the fetch reads (delta round 6)."""
+    found: set[str] = set()
+    for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "--all", "origin")):
+        url = _git(checkout, *args)
+        lines = url.stdout.splitlines() if url.returncode == 0 else []
+        if not lines:
+            raise _b4_launch.LaunchRefused(f"{checkout} has no origin URL ({' '.join(args[1:])})")
+        for line in lines:
+            match = _GITHUB_ORIGIN.fullmatch(line.strip())
+            if match is None:
+                raise _b4_launch.LaunchRefused(f"{checkout}'s origin {line.strip()!r} is not a github.com repository")
+            found.add(f"{match.group(1)}/{match.group(2)}".lower())
+    if len(found) != 1:
+        raise _b4_launch.LaunchRefused(
+            f"{checkout}'s origin fetches and pushes to different repositories: {sorted(found)}"
+        )
+    return found.pop()
+
+
+def ledger_protection_problems(ledger_checkout: Path) -> list[str]:
+    """Empty only when GitHub reports every :data:`LEDGER_PROTECTION_RULES` rule on the ledger branch of the
+    repository the ledger checkout pushes to. A failed read, a non-list or a missing rule is a problem, never a pass.
+
+    What this confirms: the rules exist now, in an ACTIVE ruleset (GitHub's "Get rules for a branch" returns rules
+    from active rulesets only). What it cannot see: bypass actors (the endpoint does not report them) and a change
+    between this read and the push. Both are left to the nightly repo-settings check once the OB17 settings PR
+    lands (docs/plans/b4_harness_fence_approach.md, §Residuals)."""
+    import _lint_git
+
+    repo = origin_repo(ledger_checkout)
+    try:
+        rules = _lint_git.gh_api(f"repos/{repo}/rules/branches/{A.LEDGER_BRANCH}?per_page=100", cwd=ledger_checkout)
+    except _lint_git.GitUnavailable as exc:
+        return [f"cannot read {repo}'s rules on {A.LEDGER_BRANCH}: {exc}"]
+    if not isinstance(rules, list):
+        return [f"{repo}'s rules on {A.LEDGER_BRANCH} are not a list"]
+    have = {rule.get("type") for rule in rules if isinstance(rule, dict)}
+    missing = [t for t in LEDGER_PROTECTION_RULES if t not in have]
+    if missing:
+        return [f"{A.LEDGER_BRANCH} is not protected on {repo}: no active {missing} rule (OB17)"]
+    return []
+
+
 def push_block_open(
     ledger_checkout: Path, record: Mapping[str, Any], scenarios: Sequence[str], *, planned_tip: str
 ) -> str:
@@ -192,8 +247,10 @@ def push_block_open(
 
     ``planned_tip`` is the ledger tip the block's plan read (``_b4_attempts.read_ledger``). If the ledger moved
     since, another block pushed in between and may have planned the same attempt, so this one is refused and
-    re-plans; a push racing the other way is a non-fast-forward, which git rejects and the unwind handles."""
-    problems = ledger_value_problems(record, scenarios)
+    re-plans; a push racing the other way is a non-fast-forward, which git rejects and the unwind handles.
+
+    Before anything else, GitHub must report the ledger branch protected (:func:`ledger_protection_problems`)."""
+    problems = ledger_value_problems(record, scenarios) or ledger_protection_problems(ledger_checkout)
     if problems:
         raise _b4_launch.LaunchRefused("; ".join(problems))
     branch = _git(ledger_checkout, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()

@@ -435,6 +435,7 @@ PINS: dict[str, Any] = {
     "commit": COMMIT,
     "fire_id": "b4_fire-1",
     "arms": ["A", "B"],
+    "ledger_root": "d" * 40,
 }
 
 
@@ -791,7 +792,7 @@ def test_the_analyzer_reports_b4_rows_record_only_and_never_grades_them(
     monkeypatch.syspath_prepend(str(_SCRIPTS))
     import _b4_attempts
 
-    def no_ledger(repo: Path, fire_id: str) -> Any:
+    def no_ledger(repo: Path, fire_id: str, *, root: str) -> Any:
         raise _b4_attempts.LedgerUnavailable("no network in tests")
 
     monkeypatch.setattr(_b4_attempts, "read_ledger", no_ledger)

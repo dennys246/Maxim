@@ -128,6 +128,10 @@ class Pins:
     def arms(self) -> tuple[str, ...]:
         return tuple(self.data["arms"])
 
+    @property
+    def ledger_root(self) -> str:
+        return str(self.data["ledger_root"])
+
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -138,12 +142,14 @@ def pins_sha256(path: Path) -> str:
 
 
 def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
-    """The Revision 4 keys every pins file must carry: the full commit (OB10), the fire id (OB15) and the arm set
-    (S2). Anything else is refused, never defaulted."""
+    """The Revision 4 keys every pins file must carry: the full commit (OB10), the fire id (OB15), the arm set (S2)
+    and the ledger's root commit (OB17: a ledger with any other root was recreated). Anything else is refused,
+    never defaulted."""
     out = []
-    commit = data.get("commit")
-    if not isinstance(commit, str) or not _SHA40.fullmatch(commit):
-        out.append(f"pins commit {commit!r} is not a full 40-hex sha")
+    for key in ("commit", "ledger_root"):
+        sha = data.get(key)
+        if not isinstance(sha, str) or not _SHA40.fullmatch(sha):
+            out.append(f"pins {key} {sha!r} is not a full 40-hex sha")
     fire = data.get("fire_id")
     if not isinstance(fire, str) or not _FIRE_ID.fullmatch(fire):
         out.append(f"pins fire_id {fire!r} is not b4_ followed by [A-Za-z0-9._-]{{1,60}}")

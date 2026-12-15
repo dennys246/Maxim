@@ -1522,7 +1522,7 @@ def _b4_attempts_section(repo: Path, records: list[dict], pins: Any, ancestors: 
         # OB14: the verdict is the pinned commit's, from a clean checkout of it, or there is none.
         return "\n".join([*lines, f"No attempt verdict: {'; '.join(pinned)}", ""])
     try:
-        ledger, tip = A.read_ledger(repo, pins.fire_id)
+        ledger, tip = A.read_ledger(repo, pins.fire_id, root=pins.ledger_root)
         judge = A.git_evidence_judge(repo)
     except (A.LedgerUnavailable, A.EvidenceGateUnavailable) as exc:
         return "\n".join([*lines, f"No attempt verdict: {exc}", ""])

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tests._child_env import isolation_env
-from tests.unit.test_b4_harness_fence import COMMIT, PIN, PINS
+from tests.unit.test_b4_harness_fence import COMMIT, PIN, PINS, _load
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 if str(_SCRIPTS) not in sys.path:
@@ -27,9 +27,31 @@ if str(_SCRIPTS) not in sys.path:
 import _b4_attempts as A  # noqa: E402
 import _b4_block as B  # noqa: E402
 import _b4_launch as L  # noqa: E402
+import _lint_git  # noqa: E402
 
 FIRE = A.FireIdentity.of(PIN)
 RUN = "0" * 32
+_REAL_ORIGIN_REPO = B.origin_repo
+_REAL_GH_API = _lint_git.gh_api
+PROTECTED = [{"type": "deletion", "ruleset_id": 1}, {"type": "non_fast_forward", "ruleset_id": 1}]
+
+
+def _gh_answer(value: Any = PROTECTED, error: str | None = None) -> Any:
+    def gh_api(path: str, *, cwd: Path | None = None) -> Any:
+        assert path == "repos/o/r/rules/branches/b4-fire-ledger?per_page=100"
+        if error is not None:
+            raise _lint_git.GitUnavailable(error)
+        return value
+
+    return gh_api
+
+
+@pytest.fixture(autouse=True)
+def _ledger_protected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches GitHub: the ledger's repository is ``o/r`` and its live rules answer "protected" unless a
+    test says otherwise."""
+    monkeypatch.setattr(B, "origin_repo", lambda checkout: "o/r")
+    monkeypatch.setattr(_lint_git, "gh_api", _gh_answer())
 
 
 # ─── start checks ────────────────────────────────────────────────────────
@@ -156,6 +178,97 @@ def ledger_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(repo, "remote", "add", "origin", str(origin))
     _git(repo, "push", "-q", "-u", "origin", A.LEDGER_BRANCH)
     return repo
+
+
+@pytest.mark.parametrize(
+    ("answer", "fragment"),
+    [
+        (_gh_answer([{"type": "deletion"}]), "no active ['non_fast_forward'] rule"),
+        (_gh_answer([]), "no active ['deletion', 'non_fast_forward'] rule"),
+        (_gh_answer(error="gh api x: HTTP 403"), "cannot read o/r's rules on b4-fire-ledger: gh api x: HTTP 403"),
+        (_gh_answer({}), "not a list"),
+    ],
+    ids=["one-rule", "unprotected", "read-fails", "not-a-list"],
+)
+def test_an_unprotected_or_unreadable_ledger_refuses_the_push(
+    ledger_checkout: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, fragment: str
+) -> None:
+    """OB17: GitHub must report the ledger protected at the point of use; anything else refuses before a commit."""
+    monkeypatch.setattr(_lint_git, "gh_api", answer)
+    before = _tip(ledger_checkout)
+    with pytest.raises(L.LaunchRefused) as refused:
+        B.push_block_open(ledger_checkout, _good_record(), ["fire_pit"], planned_tip=before)
+    assert fragment in str(refused.value)
+    assert _tip(ledger_checkout) == before and not (ledger_checkout / "fires").exists()
+
+
+@pytest.mark.parametrize(
+    ("url", "repo"),
+    [
+        ("https://github.com/dennys246/Maxim.git", "dennys246/maxim"),
+        ("https://github.com/Dennys246/Maxim", "dennys246/maxim"),
+        ("git@github.com:dennys246/Maxim.git", "dennys246/maxim"),
+        ("ssh://git@github.com/dennys246/Maxim.git", "dennys246/maxim"),
+        ("https://example.com/dennys246/Maxim.git", None),
+        ("/tmp/origin.git", None),
+        ("https://github.com/dennys246/Maxim/extra", None),
+    ],
+)
+def test_the_ledger_repository_is_the_origin_on_github(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, repo: str | None
+) -> None:
+    """Delta round 5: gh's ``{owner}/{repo}`` prefers GH_REPO, a set default and ``upstream`` over ``origin``, so
+    the protection check names the repository from ``origin`` itself, the remote the push uses."""
+    monkeypatch.setattr(B, "origin_repo", _REAL_ORIGIN_REPO)
+    checkout = tmp_path / "c"
+    checkout.mkdir()
+    _git(checkout, "init", "-q")
+    _git(checkout, "remote", "add", "origin", url)
+    _git(checkout, "remote", "add", "upstream", "https://github.com/someone/else.git")
+    monkeypatch.setenv("GH_REPO", "someone/else")
+    if repo is None:
+        with pytest.raises(L.LaunchRefused, match="is not a github.com repository"):
+            B.origin_repo(checkout)
+    else:
+        assert B.origin_repo(checkout) == repo
+
+
+def test_a_push_url_elsewhere_refuses_the_origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delta round 6, executor: ``git push origin`` follows ``remote.origin.pushurl``, so the check must vouch for
+    the repository the push goes to, not only the one the fetch reads."""
+    monkeypatch.setattr(B, "origin_repo", _REAL_ORIGIN_REPO)
+    checkout = tmp_path / "c"
+    checkout.mkdir()
+    _git(checkout, "init", "-q")
+    _git(checkout, "remote", "add", "origin", "https://github.com/o/r.git")
+    _git(checkout, "config", "remote.origin.pushurl", "https://github.com/O/R")
+    assert B.origin_repo(checkout) == "o/r"
+    _git(checkout, "config", "--add", "remote.origin.pushurl", "https://github.com/fork/r.git")
+    with pytest.raises(L.LaunchRefused, match="fetches and pushes to different repositories"):
+        B.origin_repo(checkout)
+
+
+def test_the_protection_check_reads_the_rules_of_the_checkouts_own_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, Path | None]] = []
+
+    def gh_api(path: str, *, cwd: Path | None = None) -> Any:
+        asked.append((path, cwd))
+        return PROTECTED
+
+    monkeypatch.setattr(B, "origin_repo", lambda checkout: f"owner/{checkout.name}")
+    monkeypatch.setattr(_lint_git, "gh_api", gh_api)
+    assert B.ledger_protection_problems(tmp_path / "ledger-repo") == []
+    assert asked == [("repos/owner/ledger-repo/rules/branches/b4-fire-ledger?per_page=100", tmp_path / "ledger-repo")]
+
+
+def test_a_missing_gh_refuses_the_push(ledger_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real gh helper, with no gh on PATH: a refusal naming the read, never a pass."""
+    monkeypatch.setattr(_lint_git, "gh_api", _REAL_GH_API)
+    monkeypatch.setenv("PATH", str(ledger_checkout / "no-bin"))
+    problems = B.ledger_protection_problems(ledger_checkout)
+    assert len(problems) == 1 and problems[0].startswith("cannot read o/r's rules on b4-fire-ledger: gh api")
 
 
 def test_the_block_open_record_is_signed_and_pushed(ledger_checkout: Path) -> None:
@@ -594,6 +707,42 @@ def test_the_block_args_refuse_a_wrong_file_and_allow_dirty(
     # The right file name gets as far as the emission check, which refuses every block until prereq 6.
     assert "emission check (S5)" in refusal(_argv(tmp_path, *ledger))
     assert seen == []
+
+
+def test_the_harness_and_the_analyzer_read_the_ledger_from_the_pinned_root(
+    stub_main: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """OB17: both shipped readers pass the pins' ``ledger_root``, so a recreated ledger is refused on both paths."""
+    harness = stub_main
+    roots: list[str] = []
+
+    def read_ledger(repo: Path, fire_id: str, *, root: str) -> Any:
+        roots.append(root)
+        raise A.LedgerUnavailable("stop here")
+
+    monkeypatch.setattr(harness._b4_attempts, "read_ledger", read_ledger)
+    monkeypatch.setattr(harness._b4_block, "check_code", lambda repo, pins: None)
+    monkeypatch.setattr(harness._b4_block, "emission_problems", lambda *a, **k: [])
+    monkeypatch.setattr(harness, "run_benchmark", lambda **k: {})
+    assert harness.main(_argv(tmp_path, "--b4-ledger", str(tmp_path))) == 3
+    assert "stop here" in capsys.readouterr().err
+    analyzer = _load("analyze_exp37")
+    monkeypatch.setattr(A, "pinned_checkout_problems", lambda repo, pins: [])
+    monkeypatch.setattr(A, "read_ledger", read_ledger)
+    assert "No attempt verdict: stop here" in analyzer._b4_attempts_section(tmp_path, [], PIN, {})
+    assert roots == [PIN.ledger_root, PIN.ledger_root]
+
+
+def test_a_ledger_checkout_on_another_repository_refuses_the_block(
+    stub_main: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Delta round 5: the plan reads this repo's origin and the push writes the ledger checkout's; one repository."""
+    harness = stub_main
+    monkeypatch.setattr(harness._b4_block, "check_code", lambda repo, pins: None)
+    monkeypatch.setattr(B, "origin_repo", lambda checkout: "o/r" if checkout == tmp_path else "o/fork")
+    monkeypatch.setattr(harness, "run_benchmark", lambda **k: {})
+    assert harness.main(_argv(tmp_path, "--b4-ledger", str(tmp_path))) == 3
+    assert "--b4-ledger's origin is not this repository's origin" in capsys.readouterr().err
 
 
 def test_a_ledger_that_moved_since_the_plan_refuses_the_block(ledger_checkout: Path) -> None:
