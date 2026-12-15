@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.simulation.sinks import ActionRecord, RecordingSink
 from maxim.utils.call_identity import CallRole
 
@@ -122,7 +123,9 @@ class TestBridgeNoopHandling:
 
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         def fake_aut():
             time.sleep(0.1)

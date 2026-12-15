@@ -12,6 +12,7 @@ from typing import Any
 
 from maxim.simulation.arcs import BUILTIN_ARCS, NarrativeArc, NarrativePhase
 from maxim.utils.call_identity import CallRole, role_scope
+from maxim.utils.input_source import derived_scope
 
 log = logging.getLogger(__name__)
 
@@ -324,8 +325,9 @@ def bridge_and_compress(
     )
 
     try:
-        with role_scope(CallRole.NARRATOR):  # a function, so the role binds at the call: the world's bridge (#1227)
-            result = llm.generate_json(prompt, max_tokens=400)
+        with derived_scope():  # #1944 PR B2: a derived call (D1)
+            with role_scope(CallRole.NARRATOR):  # a function, so the role binds at the call: the world's bridge (#1227)
+                result = llm.generate_json(prompt, max_tokens=400)
         if isinstance(result, dict):
             return {
                 "bridge_narrative": result.get("bridge_narrative", "The journey continues..."),

@@ -27,6 +27,8 @@ from typing import Any
 
 from maxim.utils.call_identity import CallRole, role_scope
 
+from maxim.utils.input_source import derived_scope
+
 log = logging.getLogger(__name__)
 
 # System prompt teaching the LLM the SEM entity schema
@@ -274,8 +276,9 @@ class EntityDesigner:
         system_prompt = "\n".join(prompt_parts)
 
         # Call LLM — prefer medium tier for quality
-        with role_scope(self.role):
-            result = self._llm.generate_json(system_prompt, max_tokens=1000)
+        with derived_scope():  # #1944 PR B2: a derived call (D1)
+            with role_scope(self.role):
+                result = self._llm.generate_json(system_prompt, max_tokens=1000)
 
         if isinstance(result, dict):
             # Validate basic structure

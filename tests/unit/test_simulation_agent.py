@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.simulation.bridge import SimulationBridge
 from maxim.simulation.sinks import ActionRecord, RecordingSink
 from maxim.simulation.conversational_source import ConversationalSource
@@ -34,14 +35,16 @@ def _spoke(tool_name: str, words: str) -> ActionRecord:
 
 class TestSimulationBridge:
     def test_creation(self):
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         assert bridge.turn_count == 0
         assert isinstance(bridge.percept_source, ConversationalSource)
         assert isinstance(bridge.action_sink, RecordingSink)
 
     def test_send_and_wait_timeout(self):
         """send_and_wait returns timed_out=True when no actions appear."""
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        )
         result = bridge.send_and_wait("hello", timeout=0.5)
         assert result["turn"] == 1
         assert result["timed_out"] is True
@@ -50,7 +53,9 @@ class TestSimulationBridge:
 
     def test_send_and_wait_detects_response(self):
         """send_and_wait returns when actions appear in the sink."""
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         # Simulate AUT responding after a short delay
         def fake_aut():
@@ -70,7 +75,9 @@ class TestSimulationBridge:
 
     def test_send_and_wait_settle_captures_multi_action(self):
         """settle detection waits for all actions in a multi-action response."""
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.5)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.5, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         def fake_aut():
             time.sleep(0.1)
@@ -96,7 +103,9 @@ class TestSimulationBridge:
 
     def test_send_and_wait_collects_multiple_responses(self):
         """Response text joins every speech action's utterance (#1261), not its receipt."""
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         def fake_aut():
             time.sleep(0.1)
@@ -115,7 +124,9 @@ class TestSimulationBridge:
     def test_send_and_wait_stop_event(self):
         """send_and_wait returns early when stop_event is set."""
         stop = threading.Event()
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=10.0, stop_event=stop)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=10.0, stop_event=stop, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         def cancel_soon():
             time.sleep(0.3)
@@ -134,7 +145,9 @@ class TestSimulationBridge:
 
     def test_blocked_actions_tracked(self):
         """Blocked actions are returned in the blocked list."""
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=5.0, settle_s=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         def fake_aut():
             time.sleep(0.1)
@@ -160,14 +173,16 @@ class TestSimulationBridge:
         assert "dangerous" in result["blocked"][0].block_reason
 
     def test_turn_count_increments(self):
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.3, settle_s=0.1)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.3, settle_s=0.1, loop_slot=NoRunEvidence("test: no run report")
+        )
         bridge.send_and_wait("turn 1")
         bridge.send_and_wait("turn 2")
         bridge.send_and_wait("turn 3")
         assert bridge.turn_count == 3
 
     def test_inject_pain(self):
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         bridge.inject_pain(pain_type="collision", intensity=0.8)
         assert bridge.turn_count == 1
         percept = bridge.percept_source.next_percept()
@@ -176,18 +191,18 @@ class TestSimulationBridge:
         assert percept.content == "pain_signal"
 
     def test_finish_signals_exhaustion(self):
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         assert not bridge.percept_source.is_exhausted()
         bridge.finish()
         assert bridge.percept_source.is_exhausted()
 
     def test_get_all_actions(self):
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         bridge.action_sink.record(_spoke("respond", "hi"))
         assert len(bridge.get_all_actions()) == 1
 
     def test_get_actions_since(self):
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         bridge.action_sink.record(ActionRecord(timestamp=time.time(), tool_name="a", result_success=True))
         bridge.action_sink.record(ActionRecord(timestamp=time.time(), tool_name="b", result_success=True))
         bridge.action_sink.record(ActionRecord(timestamp=time.time(), tool_name="c", result_success=True))
@@ -201,7 +216,9 @@ class TestSimulationBridge:
 
 class TestSimulationTools:
     def _make_bridge_with_actions(self) -> SimulationBridge:
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.3, settle_s=0.1)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.3, settle_s=0.1, loop_slot=NoRunEvidence("test: no run report")
+        )
         bridge.action_sink.record(_spoke("respond", "Hello"))
         bridge.action_sink.record(
             ActionRecord(
@@ -256,7 +273,7 @@ class TestSimulationTools:
     def test_inject_pain_tool(self):
         from maxim.simulation.tools import InjectPainTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         tool = InjectPainTool(bridge=bridge)
         result = tool.run(pain_type="collision", intensity=0.9)
         assert result.success
@@ -266,7 +283,7 @@ class TestSimulationTools:
     def test_finish_simulation_tool(self):
         from maxim.simulation.tools import FinishSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         orch_source = ConversationalSource()
         stop = threading.Event()
         tool = FinishSimulationTool(bridge=bridge, orchestrator_source=orch_source, stop_event=stop)
@@ -282,13 +299,15 @@ class TestSimulationTools:
         from maxim.simulation.tools import FinishSimulationTool
 
         with pytest.raises(TypeError, match="stop_event"):
-            FinishSimulationTool(bridge=SimulationBridge(approval_exempt=True))  # type: ignore[call-arg]
+            FinishSimulationTool(
+                bridge=SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
+            )  # type: ignore[call-arg]
 
     def test_finish_simulation_stops_the_run_even_when_a_signal_raises_1259(self, monkeypatch):
         """The stop is set in a ``finally``: a failing bridge signal cannot leave the run waiting (#1259)."""
         from maxim.simulation.tools import FinishSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
 
         def boom() -> None:
             raise RuntimeError("bridge down")
@@ -304,7 +323,7 @@ class TestSimulationTools:
         """LLM-initiated finish must write structured status to bridge."""
         from maxim.simulation.tools import FinishSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         tool = FinishSimulationTool(bridge=bridge, stop_event=threading.Event())
         result = tool.run(
             status="aborted",
@@ -320,7 +339,7 @@ class TestSimulationTools:
     def test_finish_simulation_status_defaults_to_completed(self):
         from maxim.simulation.tools import FinishSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         tool = FinishSimulationTool(bridge=bridge, stop_event=threading.Event())
         result = tool.run(reason="done")
         assert result.output["status"] == "completed"
@@ -330,7 +349,7 @@ class TestSimulationTools:
         than raising — we don't want LLM typos to crash the run."""
         from maxim.simulation.tools import FinishSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         tool = FinishSimulationTool(bridge=bridge, stop_event=threading.Event())
         result = tool.run(status="weird_value", reason="done")
         assert result.success
@@ -340,7 +359,7 @@ class TestSimulationTools:
         from maxim.simulation.tools import FinishSimulationTool
 
         for status in FinishSimulationTool.VALID_STATUSES:
-            bridge = SimulationBridge(approval_exempt=True)
+            bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
             tool = FinishSimulationTool(bridge=bridge, stop_event=threading.Event())
             result = tool.run(status=status, reason="test")
             assert result.output["status"] == status, f"status={status!r} should round-trip"
@@ -352,7 +371,7 @@ class TestSimulationTools:
         from maxim.simulation.report import build_report
         from maxim.simulation.tools import FinishSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         tool = FinishSimulationTool(bridge=bridge, stop_event=threading.Event())
         tool.run(
             status="failed",
@@ -377,7 +396,7 @@ class TestSimulationTools:
         """build_report should work fine when llm_finish_context=None."""
         from maxim.simulation.report import build_report
 
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=NoRunEvidence("test: no run report"))
         report = build_report(
             goal="x",
             mode="m",
@@ -393,7 +412,9 @@ class TestSimulationTools:
     def test_send_message_requires_text(self):
         from maxim.simulation.tools import SendMessageTool
 
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
         tool = SendMessageTool(bridge=bridge)
         result = tool.run(text="")
         assert not result.success
@@ -408,7 +429,9 @@ class TestExtendSimulationTool:
         """Without a sub-AUT, extend uses the main bridge."""
         from maxim.simulation.tools import ExtendSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         # Fake a response on the main bridge
         def fake_aut():
@@ -430,8 +453,12 @@ class TestExtendSimulationTool:
         """With an active sub-AUT, extend uses the sub-bridge."""
         from maxim.simulation.tools import ExtendSimulationTool
 
-        main_bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
-        sub_bridge = SimulationBridge(approval_exempt=True, response_timeout=0.5, settle_s=0.2)
+        main_bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        )
+        sub_bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        )
 
         # Fake response on sub-bridge
         def fake_sub_aut():
@@ -459,7 +486,9 @@ class TestExtendSimulationTool:
     def test_extend_requires_goal(self):
         from maxim.simulation.tools import ExtendSimulationTool
 
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
         tool = ExtendSimulationTool(main_bridge=bridge)
         result = tool.run(goal="")
         assert not result.success
@@ -527,7 +556,9 @@ class TestCheckCompletionContinuous:
     def test_continuous_mode_never_completes(self):
         from maxim.simulation.tools import CheckCompletionTool
 
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
         bridge._turn_count = 100  # Even at 100 turns
         tool = CheckCompletionTool(bridge=bridge, goal="test", continuous=True)
         result = tool.run()
@@ -538,7 +569,9 @@ class TestCheckCompletionContinuous:
     def test_non_continuous_completes_at_50(self):
         from maxim.simulation.tools import CheckCompletionTool
 
-        bridge = SimulationBridge(approval_exempt=True, response_timeout=0.3)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
         bridge._turn_count = 50
         tool = CheckCompletionTool(bridge=bridge, goal="test", continuous=False)
         result = tool.run()

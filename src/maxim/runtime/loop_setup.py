@@ -285,6 +285,8 @@ def _build_sim_adapter(
         # A clean sim (#1729, D-E a), read ONCE here: its source stamped clean (SimulationBridge, the narrator), and no
         # HARDWARE behind it (owner decision 3: "a live mic or a robot"; a virtual SEM body is no robot)
         clean_sim = getattr(percept_source, "clean_sim", False) is True and not hardware_attached(executor)
+        # #1944 PR B2: the same value into the loop's declared run-evidence slot, which the run's seal re-reads
+        _record_loop_slot(percept_source, clean_sim, executor)
         # The approval exemption (#1944, C2): a clean sim whose source is ALSO stamped exempt; never an adopted
         # console campaign or console talk, whose words still bind SIM
         exempt = clean_sim and getattr(percept_source, "approval_exempt", False) is True
@@ -318,6 +320,17 @@ def _build_sim_adapter(
 
         withdraw_approval_exemption(getattr(executor, "registry", None) if executor is not None else None)
     return sim
+
+
+def _record_loop_slot(percept_source: Any, clean_sim: bool, executor: Any) -> None:
+    """Record the loop's clean-sim value into its source's run-evidence slot (#1944 PR B2, design item 4). A source
+    with no slot (a Minecraft or scripted source, a composite) declared no loop, so nothing is recorded; a declared
+    loop that never reaches this stays ``None`` and keeps the run's ``clean_sim`` ``None``."""
+    from maxim.simulation.run_evidence import LoopSlot
+
+    slot = getattr(percept_source, "loop_slot", None)
+    if isinstance(slot, LoopSlot):
+        slot.record(clean_sim, source=percept_source, executor=executor)
 
 
 def hardware_attached(executor: Any) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
 
 import ast
@@ -177,7 +178,13 @@ def test_every_bridge_turn_moves_the_world(aut_mode):
     # substrate-primary injects no text, but the world still took its turn (round-2 review S1)
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(approval_exempt=True, response_timeout=0.05, settle_s=0.01, aut_mode=aut_mode)
+    bridge = SimulationBridge(
+        approval_exempt=True,
+        response_timeout=0.05,
+        settle_s=0.01,
+        aut_mode=aut_mode,
+        loop_slot=NoRunEvidence("test: no run report"),
+    )
     before = bridge.percept_source.experience_turns()
     bridge.send_and_wait("the tide comes in", timeout=0.05, settle_s=0.01)
     assert bridge.percept_source.experience_turns() == before + 1

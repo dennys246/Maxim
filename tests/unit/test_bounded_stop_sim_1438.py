@@ -62,6 +62,10 @@ def _bare_router() -> Any:
     router.cfg = SimpleNamespace(enabled=True)
     router._ready_event = threading.Event()
     router._warmup_failed = False
+    # The run-evidence seal's state (#1944 PR B2), which __init__ sets: every dispatch enters and exits it.
+    router._seal_cond = threading.Condition()
+    router._pending_dispatches = 0
+    router._closed = False
     return router
 
 

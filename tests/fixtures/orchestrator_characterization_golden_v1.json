@@ -504,15 +504,23 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -641,6 +649,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -654,6 +675,7 @@
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -1488,15 +1510,23 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -1632,6 +1662,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -1645,6 +1688,7 @@
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -2473,15 +2517,24 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the aut router cannot be sealed",
+        "the llm router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -2605,6 +2658,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -2618,6 +2684,7 @@
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -3424,15 +3491,23 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -3536,6 +3611,19 @@
      },
      "shared_refs": [],
      "writer": "analyze_simulation"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
     },
     {
      "args": [
@@ -3662,6 +3750,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -3676,11 +3777,13 @@
     "save_aut_state",
     "analyze_simulation",
     "save_report",
+    "save_report",
     "save_aut_state",
     "save_report",
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -4480,15 +4583,23 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -4585,6 +4696,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -4597,6 +4721,7 @@
     "save_report",
     "save_action_log",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -5386,15 +5511,23 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -5519,6 +5652,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -5532,6 +5678,7 @@
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -6606,15 +6753,23 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -6739,6 +6894,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -6752,6 +6920,7 @@
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -7706,15 +7875,24 @@
        "stdin": null,
        "tools": null
       },
-      "clean_sim": null,
+      "clean_sim": true,
       "derived_calls": null,
-      "diagnostics": {},
+      "diagnostics": {
+       "origin_classes": {},
+       "seal_problems": [
+        "finish 'cancel' is not citable",
+        "the llm/aut router cannot be sealed"
+       ]
+      },
       "end_stores_sha256": null,
       "external_tool_results": null,
       "inherited_from": null,
-      "loops": null,
+      "loops": {
+       "aut": true,
+       "narrator": true
+      },
       "operator_injections": null,
-      "sealed": null,
+      "sealed": false,
       "sent_calls": null,
       "stores_sha256": null,
       "tag_coverage": null,
@@ -7839,6 +8017,19 @@
       {
        "session_id": "<STAMP>",
        "type": "SimulationReport"
+      }
+     ],
+     "kwargs": {
+      "base_dir": "<WORK>/data/sim_reports"
+     },
+     "shared_refs": [],
+     "writer": "save_report"
+    },
+    {
+     "args": [
+      {
+       "session_id": "<STAMP>",
+       "type": "SimulationReport"
       },
       "<WORK>/report_json.json"
      ],
@@ -7852,6 +8043,7 @@
     "save_action_log",
     "save_aut_state",
     "analyze_simulation",
+    "save_report",
     "save_report",
     "emit_report_json"
    ],
@@ -8229,5 +8421,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "31ccf454abfe"
+ "generated_at_commit": "ef533dd454f4"
 }

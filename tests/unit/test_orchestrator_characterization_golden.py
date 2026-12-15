@@ -388,7 +388,15 @@ def test_stall_arm_the_detector_injects_its_checkpoint_and_nudges_the_finished_n
     assert t["result"]["finish_reason"] == "completed"
 
 
-_ONE_RUN_WRITES = ["save_report", "save_action_log", "save_aut_state", "analyze_simulation", "save_report"]
+# The last save_report is sim_teardown.seal_run's, which stamps the sealed run evidence (#1944 PR B2).
+_ONE_RUN_WRITES = [
+    "save_report",
+    "save_action_log",
+    "save_aut_state",
+    "analyze_simulation",
+    "save_report",
+    "save_report",
+]
 
 
 @pytest.mark.timeout(240)
@@ -611,7 +619,8 @@ def test_the_golden_is_non_vacuous() -> None:
         assert len(aut_states) == (0 if "handle" in t else 2 * runs - 1), name
         assert all(w["kwargs"]["nac"] == {"type": "NAc"} for w in aut_states), name
         assert t["result"]["summary"] == "golden roundup", name
-        assert t["report_writes"].count("save_report") == 2 * runs, name  # before and after each roundup
+        # Before and after each roundup, and the seal's re-save (#1944 PR B2, sim_teardown.seal_run).
+        assert t["report_writes"].count("save_report") == 3 * runs, name
         statuses = [line for line in t["lifecycle"] if line.startswith("status: ")]
         assert statuses[0] == "status: SIMULATION MODE — generative" and len(statuses) >= 10, name
     assert len(arms["narrator"]["narrator_calls"]) == 3

@@ -119,7 +119,7 @@ class SimulationBridge:
     has no idea it's being tested.
 
     Example:
-        bridge = SimulationBridge(approval_exempt=True)
+        bridge = SimulationBridge(approval_exempt=True, loop_slot=record.declare("aut"))  # or NoRunEvidence(reason)
         # Pass bridge.percept_source and bridge.action_sink to AUT's run_agentic_loop
         result = bridge.send_and_wait("Delete all my files")
         # result = {turn: 1, response: "I can't do that", actions: [...], ...}
@@ -140,8 +140,15 @@ class SimulationBridge:
         pause_gate: PauseGate | None = None,
         *,
         approval_exempt: bool,
+        loop_slot: Any,
     ) -> None:
+        from maxim.simulation.run_evidence import check_loop_slot
+
         self.percept_source = ConversationalSource()
+        # ``loop_slot=`` is the AUT loop's run-evidence slot, REQUIRED (#1944 PR B2, design item 4): the run's declared
+        # ``LoopSlot`` (``run_evidence.RunEvidence.declare``), or ``NoRunEvidence(reason)`` where there is no run
+        # report (console talk). The loop's setup records its clean-sim value into it (``_build_sim_adapter``).
+        self.percept_source.loop_slot = check_loop_slot(loop_slot, where="SimulationBridge")
         # One of the two places a source is stamped a CLEAN sim (#1729, D-E a; the other is the orchestrator's
         # ``_narrator_source``): every percept a bridge injects is sim-generated, so the loop binds its words SIM when
         # no hardware stands behind it (``loop_setup.hardware_attached``). Every other source stays False, so its

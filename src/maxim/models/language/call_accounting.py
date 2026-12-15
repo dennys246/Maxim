@@ -191,15 +191,38 @@ def register_router() -> int:
     """A new router's serial, registered with zero counts."""
     with _LOCK:
         serial = next(_SERIALS)
-        _ROUTERS[serial] = {"entries": {}, "counts": _zero_counts(), "identities": {}}
+        _ROUTERS[serial] = {"entries": {}, "counts": _zero_counts(), "identities": {}, "origins": {}}
         return serial
 
 
-def record_start(serial: int, identity: tuple[str, str] | None) -> None:
+# A dispatch's origin class (#1944 PR B2, design item 1): ``bound:<InputSource value>`` when its request names an
+# ``InputSource`` (``request_context["origin"]``), ``derived`` inside ``input_source.derived_scope()``, else
+# ``unmarked``. Every dispatch gets exactly one, at the same site that counts it ``started``, so ``started`` always
+# equals the sum of the classes (the stamp's closed accounting). The default is the unsafe-looking one on purpose:
+# a site that forgets its origin counts as unmarked, which the run-evidence stamp counts as unverified.
+DERIVED_CLASS = "derived"
+UNMARKED_CLASS = "unmarked"
+BOUND_PREFIX = "bound:"
+
+
+def classify_origin(request_context: dict[str, Any] | None) -> str:
+    """The origin class of a dispatch whose request is ``request_context`` (read in the dispatching context)."""
+    from maxim.utils.input_source import InputSource, derived_active
+
+    origin = (request_context or {}).get("origin")
+    if isinstance(origin, InputSource):
+        return BOUND_PREFIX + origin.value
+    return DERIVED_CLASS if derived_active() else UNMARKED_CLASS
+
+
+def record_start(serial: int, identity: tuple[str, str] | None, origin_class: str = UNMARKED_CLASS) -> None:
+    """One dispatch started on router ``serial``, as ``identity`` (#1227), in ``origin_class`` (#1944 PR B2: the
+    router passes :func:`classify_origin`'s answer; the default is the fail-closed class)."""
     with _LOCK:
         router = _ROUTERS.get(serial)
         if router is not None:
             router["counts"]["started"] += 1
+            router["origins"][origin_class] = router["origins"].get(origin_class, 0) + 1
             slot = _identity_slot(router, identity)
             if slot is not None:
                 slot["started"] += 1
@@ -230,13 +253,15 @@ def record_outcome(
 
 
 def snapshot() -> dict[int, dict[str, Any]]:
-    """A deep copy of every router's counts, entries and per-identity counts (``identities``, #1227)."""
+    """A deep copy of every router's counts, entries, per-identity counts (``identities``, #1227) and per-origin-class
+    counts (``origins``, #1944 PR B2)."""
     with _LOCK:
         return {
             s: {
                 "entries": dict(r["entries"]),
                 "counts": dict(r["counts"]),
                 "identities": {k: dict(v) for k, v in r["identities"].items()},
+                "origins": dict(r["origins"]),
             }
             for s, r in _ROUTERS.items()
         }
@@ -256,7 +281,7 @@ def delta(start: dict[int, Any], end: dict[int, Any]) -> tuple[dict[int, Any], l
         if serial not in end:
             problems.append(f"router {serial} vanished between snapshots")
     for serial, now in end.items():
-        before = start.get(serial, {"entries": {}, "counts": {}, "identities": {}})
+        before = start.get(serial, {"entries": {}, "counts": {}, "identities": {}, "origins": {}})
         counts = {k: now["counts"].get(k, 0) - before["counts"].get(k, 0) for k in now["counts"]}
         for k in before["entries"]:
             if k not in now["entries"]:
@@ -281,7 +306,16 @@ def delta(start: dict[int, Any], end: dict[int, Any]) -> tuple[dict[int, Any], l
                 problems.append(f"router {serial}: identity {k!r} fell between snapshots")
             elif any(d_counts.values()):
                 identities[k] = d_counts
-        out[serial] = {"entries": entries, "counts": counts, "identities": identities}
+        before_origins = before.get("origins", {})
+        origins = {k: n - before_origins.get(k, 0) for k, n in now.get("origins", {}).items()}
+        if any(v < 0 for v in origins.values()) or set(before_origins) - set(now.get("origins", {})):
+            problems.append(f"router {serial}: an origin count fell between snapshots")
+        out[serial] = {
+            "entries": entries,
+            "counts": counts,
+            "identities": identities,
+            "origins": {k: n for k, n in origins.items() if n},
+        }
     return out, problems
 
 

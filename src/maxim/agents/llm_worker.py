@@ -1474,6 +1474,8 @@ class LLMWorker:
                 provider_semaphore = self._provider_semaphores[provider_hint]
 
             request_context = {
+                # #1944 PR B2: the send's bound origin (design item 1), counted where the router dispatches it
+                "origin": request.origin,
                 "request_id": request.request_id,
                 "agent": "llm_worker",
                 "lane": request.lane or PLANNING_LANE,
