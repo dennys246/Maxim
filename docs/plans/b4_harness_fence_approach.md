@@ -464,7 +464,7 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
 - **The evidence gate does not yet accept a fire file.** `_evidence_records.judge_row_file` and the verdict-data
   kind sets refuse the three marker kinds, and prereq 7's `COMPLETE_RULES` key (arm, scenario, trial) is not unique
   across two attempts. Until both change, no evidence entry can cite a fire file. This fails closed. Deferred
-  because: `design-pass:` prereq 7's evidence-entry spec, which must name the marker kinds and key on
+  because: `design-pass:`[prereq 7](../experiments/b4_exp37_floors_prereg.md#build-prerequisites-136-after-b2b3-each-src-item-through-its-own-three-lens-review)'s evidence-entry spec, which must name the marker kinds and key on
   (arm, scenario, trial, attempt). It is a gate change, so it gets its own design round.
 - **Protection for `b4-fire-ledger`** against force pushes and deletion. Deferred because: `owner-decision`. It is
   a repo setting (the pinned branch-protection snapshot), and the fetch already refuses a rewrite on any box that

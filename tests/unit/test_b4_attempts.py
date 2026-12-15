@@ -374,7 +374,7 @@ def test_two_block_open_records_for_one_run_are_a_fire_problem() -> None:
 
 @pytest.mark.parametrize("listed", [[], [(*PAIR, 1), ("fire_pit", 2, 1)]])
 def test_not_started_must_be_exactly_the_planned_but_unopened(listed: list[Any]) -> None:
-    """Round 4 hardening, both directions: an omitted attempt would escape consumption, an extra one is returned."""
+    """Round 4 hardening, both directions: an omitted attempt would go uncounted, an extra one is returned."""
     ledger = [_ledger("run-1", (*PAIR, 1), ("fire_pit", 2, 1))]
     records = [A.block_close_record(FIRE, "run-1", "cost_cap", listed, UTC)]
     problems = A.fire_problems(records, ledger, FIRE)
