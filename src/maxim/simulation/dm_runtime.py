@@ -581,8 +581,9 @@ class DMRuntime:
                     f'The player responded: "{response_text[:300]}"\n'
                     f'Which choice did the player pick? Reply with JSON: {{"choice": "<choice_name>"}}'
                 )
-                with role_scope(self.role), derived_scope():  # #1944 PR B2: a derived call (D1)
-                    llm_result = self._llm.generate_json(prompt, max_tokens=30)
+                with derived_scope():  # #1944 PR B2: a derived call (D1)
+                    with role_scope(self.role):
+                        llm_result = self._llm.generate_json(prompt, max_tokens=30)
                 if isinstance(llm_result, dict):
                     picked = llm_result.get("choice", "").lower()
                     for choice in encounter.choices:

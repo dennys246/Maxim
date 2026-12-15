@@ -934,14 +934,15 @@ def analyze_simulation(
 
     try:
         # A function, so the role binds at the call: the roundup is narrator wherever it falls (#1227, I7).
-        with role_scope(CallRole.NARRATOR), derived_scope():  # #1944 PR B2: a derived call (D1)
-            response = llm_router.generate_json(
-                prompt,
-                system_override=system,
-                temperature=0.2,
-                max_tokens=2048,
-                request_context=request_context,
-            )
+        with derived_scope():  # #1944 PR B2: a derived call (D1)
+            with role_scope(CallRole.NARRATOR):
+                response = llm_router.generate_json(
+                    prompt,
+                    system_override=system,
+                    temperature=0.2,
+                    max_tokens=2048,
+                    request_context=request_context,
+                )
 
         if isinstance(response, dict):
             report.llm_summary = str(response.get("summary", ""))

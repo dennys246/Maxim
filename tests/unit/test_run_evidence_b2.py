@@ -584,8 +584,29 @@ def test_release_drops_the_runs_router_entries() -> None:
 # ── Censuses (build audit items 2 and 5) ────────────────────────────────────────────────────────────────────────
 
 
+def _called(expr: ast.expr, name: str) -> bool:
+    return isinstance(expr, ast.Call) and getattr(expr.func, "id", None) == name
+
+
+def _derived_shape_problem(node: ast.With) -> str | None:
+    """A derived site is exactly ``with derived_scope():`` around ``with role_scope(...):`` around ONE statement
+    (lint_request_identity then pins that statement as one router call): a call moved out of the scope, or a second
+    call added inside it, breaks the shape (build audit item 14)."""
+    if len(node.items) != 1:
+        return "derived_scope() shares its with"
+    if len(node.body) != 1 or not isinstance(node.body[0], ast.With):
+        return "derived_scope()'s body is not one with"
+    inner = node.body[0]
+    if len(inner.items) != 1 or not _called(inner.items[0].context_expr, "role_scope"):
+        return "derived_scope()'s body is not a sole role_scope(...)"
+    if len(inner.body) != 1:
+        return "the role_scope's body is not one statement"
+    return None
+
+
 def _derived_sites() -> set[tuple[str, str]]:
-    """Every ``with ... derived_scope() ...:`` in src, as (file, enclosing function)."""
+    """Every ``with ... derived_scope() ...:`` in src, as (file, enclosing function); each must have the derived
+    shape (:func:`_derived_shape_problem`)."""
     found: set[tuple[str, str]] = set()
     for path in SRC.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
@@ -596,12 +617,34 @@ def _derived_sites() -> set[tuple[str, str]]:
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for node in ast.walk(fn):
-                if isinstance(node, ast.With) and any(
-                    isinstance(i.context_expr, ast.Call) and getattr(i.context_expr.func, "id", None) == "derived_scope"
-                    for i in node.items
-                ):
-                    found.add((str(path.relative_to(SRC)), fn.name))
+                if isinstance(node, ast.With) and any(_called(i.context_expr, "derived_scope") for i in node.items):
+                    site = (str(path.relative_to(SRC)), fn.name)
+                    problem = _derived_shape_problem(node)
+                    assert problem is None, f"{site}: {problem}"
+                    found.add(site)
     return found
+
+
+@pytest.mark.parametrize(
+    ("source", "problem"),
+    [
+        ("with derived_scope():\n    with role_scope(r):\n        x = llm.generate(p)\n", None),
+        ("with role_scope(r), derived_scope():\n    x = llm.generate(p)\n", "derived_scope() shares its with"),
+        (
+            "with derived_scope():\n    with role_scope(r):\n        pass\n    y = llm.generate(q)\n",
+            "derived_scope()'s body is not one with",
+        ),
+        ("with derived_scope():\n    x = llm.generate(p)\n", "derived_scope()'s body is not one with"),
+        (
+            "with derived_scope():\n    with role_scope(r):\n        x = llm.generate(p)\n        y = llm.generate(q)\n",
+            "the role_scope's body is not one statement",
+        ),
+    ],
+)
+def test_the_derived_shape_refuses_a_drifted_site(source: str, problem: str | None) -> None:
+    node = ast.parse(source).body[0]
+    assert isinstance(node, ast.With)
+    assert _derived_shape_problem(node) == problem
 
 
 def test_the_derived_sites_are_pinned() -> None:

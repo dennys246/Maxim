@@ -325,12 +325,13 @@ class FearAgent:
         try:
             # Use deterministic settings for consistent reviews
             llm = self._llm
-            with role_scope(self.role), derived_scope():  # #1944 PR B2: a derived call (D1)
-                result = llm.generate_json(
-                    prompt,
-                    temperature=0.0,
-                    max_tokens=2048,
-                )
+            with derived_scope():  # #1944 PR B2: a derived call (D1)
+                with role_scope(self.role):
+                    result = llm.generate_json(
+                        prompt,
+                        temperature=0.0,
+                        max_tokens=2048,
+                    )
 
             if not result:
                 return []

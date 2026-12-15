@@ -215,8 +215,9 @@ class Narrator:
         prompt = f"{system}\n\n{user}"
 
         try:
-            with role_scope(self.role), derived_scope():  # #1944 PR B2: a derived call (D1)
-                result = self._llm.generate_json(prompt, max_tokens=200)
+            with derived_scope():  # #1944 PR B2: a derived call (D1)
+                with role_scope(self.role):
+                    result = self._llm.generate_json(prompt, max_tokens=200)
             if isinstance(result, dict):
                 decision = {
                     "phase": result.get("phase", self.current_phase),
@@ -288,8 +289,9 @@ class Narrator:
             # LLMRouter only has generate_json, not generate_text.
             # We ask for {"narrative": "<text>"} and extract the text.
             prompt = f'{system}\n\nRespond with JSON: {{"narrative": "<your scene text>"}}\n\n{user}'
-            with role_scope(self.role), derived_scope():  # #1944 PR B2: a derived call (D1)
-                result = self._llm.generate_json(prompt, max_tokens=500)
+            with derived_scope():  # #1944 PR B2: a derived call (D1)
+                with role_scope(self.role):
+                    result = self._llm.generate_json(prompt, max_tokens=500)
             text = ""
             if isinstance(result, dict):
                 text = result.get("narrative", "")
@@ -365,8 +367,9 @@ class Narrator:
         prompt = f"{system}\n\n{user}"
 
         try:
-            with role_scope(self.role), derived_scope():  # #1944 PR B2: a derived call (D1)
-                result = self._llm.generate_json(prompt, max_tokens=600)
+            with derived_scope():  # #1944 PR B2: a derived call (D1)
+                with role_scope(self.role):
+                    result = self._llm.generate_json(prompt, max_tokens=600)
             if isinstance(result, dict):
                 narrative = result.get("narrative", "The story continues.")
                 done = bool(result.get("done", False))
@@ -580,8 +583,9 @@ def generate_scene_manifest(
             f'{prompt}\n\nRespond with JSON: {{"entities": ["entity 1 description", "entity 2 description", ...]}}'
         )
         # A function, so the role binds at the call: the manifest is world generation (#1227, B0 decision D).
-        with role_scope(CallRole.NARRATOR), derived_scope():  # #1944 PR B2: a derived call (D1)
-            result = llm.generate_json(request, max_tokens=300)
+        with derived_scope():  # #1944 PR B2: a derived call (D1)
+            with role_scope(CallRole.NARRATOR):
+                result = llm.generate_json(request, max_tokens=300)
         if isinstance(result, dict):
             entities = result.get("entities", [])
             if entities:

@@ -723,6 +723,10 @@ resolved here; none needs an owner decision, because every resolution fails clos
     `EXTERNAL_ALLOWLIST`: its entry is pinned by a test that parses the callee's own body and refuses any call of an
     `LLMRouter` method that reaches `_complete_text` (computed to a fixed point), so the hand-off provably never
     dispatches (review delta round 1, Wire integrity).
+14. **The derived marker wraps the role scope.** `lint_request_identity` (#1227) requires a `role_scope` to be the
+    sole item of its `with` and its body to be one router call, so each derived site reads
+    `with derived_scope():` around the unchanged `with role_scope(...):` and its one call. The marked region is the
+    same single call (caught by prepr after the first commit; delta round 2).
 
 ## Plan
 
