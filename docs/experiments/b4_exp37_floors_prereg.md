@@ -73,6 +73,10 @@ LLM agent. Its record cannot carry a claim today:
     candidate).
   - **OB13:** each candidate's pilot runs on the box its confirmatory run would use; a candidate the Linux leader
     cannot serve is not eligible while D6 stands.
+- **Whole-leader stop per block (confirmed 2026-12-14, as written).** For each block the owner stops the whole
+  Linux leader (server, proxy and watchdog) before the first row and restarts it after the block. Peers and
+  other consumers have no leader LLM service for the block's duration. The owner resolves every block halt
+  (exit 6), including any `maxim llm reap`; the harness and agents never stop, reap or restart the leader.
 
 ## Arms (a new experiment id `b4_exp37_floors` with its own arm list; the June arm set and its files are untouched)
 
@@ -197,7 +201,9 @@ and an unknown `run_evidence` or channel key fails too.
 
   The whole leader (server, proxy and watchdog) is stopped for each block, so every endpoint must be a run-spawned
   local server (`spawned_by_run is True`) on the pinned port, serving the pinned identity. Stopping the leader is an
-  operator action, and **the owner confirms it before the first block**.
+  operator action, confirmed by the owner on 2026-12-14 (§Owner decisions taken): the owner stops the leader
+  before each block and restarts it after, and resolves any block halt; the harness never stops, reaps or
+  restarts it.
 - **In-process stamps.**
   - `run_evidence` (#1944, rev 17): sealed, clean, with every channel closed as the note's §The fence lists.
   - `semantic_components` (prereq 4): every component healthy and bound to the row's own session, with
@@ -344,5 +350,4 @@ Each was the owner's to decide, strict option first; all taken 2026-12-14 as (a)
   - (a) **Strict:** each candidate's pilot runs on the box its confirmatory run would use, stated per candidate.
     A candidate that cannot be served on the Linux leader is not eligible while D6 stands.
   - (b) Amend D6 for that candidate.
-- **Owner confirmation owed before the first block:** stopping the whole leader for each block (§Row integrity,
-  Launch).
+- **Whole-leader stop per block:** confirmed by the owner 2026-12-14, as written (§Owner decisions taken).
