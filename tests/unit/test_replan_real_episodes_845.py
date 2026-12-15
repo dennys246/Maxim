@@ -1,4 +1,4 @@
-"""The replan prompt's prior-attempts section renders from real episodes (#845 item 1, 1.4.0 gate item 845.item1).
+"""The replan prompt's prior-attempts section renders from real episodes (#845 item 1, 1.4.0 gate item 845.item1, retired 2026-12-10 by owner decision D7 of the path-to-1.4.0 review: a capability test, no run reaches this path).
 
 ``runtime/loop_state.py::_extract_episode_actions`` read ``episode.content`` (``EpisodicMemory`` has none) and
 ``metadata["plan_actions"]`` (nothing in ``src/`` writes it), so on a real Hippocampus the "Prior Plan Attempts — ALL
