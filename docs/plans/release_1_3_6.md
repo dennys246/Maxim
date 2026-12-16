@@ -40,6 +40,8 @@ for it. What 1.3.6 must carry is the work 1.3.5 deferred under committed excepti
   outstanding.md M25) gives each of 1.3.3, 1.3.4, 1.3.5 and 1.3.6 one committed T1-2 release exception. 1.3.5's D14
   declined to extend it to a 1.3.7. So 1.3.6 may take `release-1.3.6-T1-2`, and it is the last one. After 1.3.6 a
   STALE T1-2 blocks every release unless the owner makes a new decision, and 1.4.0 takes none (B4 resolves T1-2).
+  *Superseded 2026-12-10 (§Later decisions):* the owner's standing T1-2 rule for patches lets a 1.3.x patch after
+  1.3.6 ship with T1-2 STALE under its conditions; 1.4.0 still takes none.
 - **A new `security` issue arrived with the release.** #1912 (two inline-key shapes still pass as references, the
   edge leaks the GHSA-rm3x fix left) was filed 2026-12-05. Under "Filing is not fixing" it needs a fix or a committed
   owner exception by 2026-12-12.
@@ -68,10 +70,14 @@ owner exception before the bump PR, on purpose and not on the day.
 3. **`release-1.3.6-T1-2` is on `main` before the bump PR**, in `docs/experiments/evidence_exceptions.json`, in the
    `release-1.3.5-T1-2` form. At the bump commit someone re-checks by hand with `scripts/_ledger.py` that T1-2 is the
    only STALE or BROKEN row (M25 is still unbuilt). The clause's `reason` points at the standing patch rule (§Later decisions (2026-12-10)), not at a last per-patch
-   clause.
+   clause. *Cut prep 2026-12-16:* the clause is added by the cut-prep PR, checked by hand on `main` 34eaa0f2d (36
+   rows, T1-2 the only STALE, 0 BROKEN; no row's status moved since v1.3.5). The rule's conditions: the README now
+   shows T1-2 STALE in its claims table (its displayed status is linted); the site and the 1.3.6 release notes are confirmed at the cut.
 4. **T1-2's evidence path is written down** (line 5): which run resolves T1-2 before 1.4.0, under the weak-evidence
    rule, and what the release after 1.3.6 does if B4 has not run by then. This is a plan, not a run; a run on the rig
-   needs the owner first.
+   needs the owner first. *Cut prep 2026-12-16:* [baseline_floors.md](baseline_floors.md) §Stages (T1-2's evidence
+   path to 1.4.0) now carries the standing rule: B4 resolves T1-2, a later 1.3.x patch ships under the same rule if
+   B4 has not run, and 1.4.0 waits for B4.
 5. **The nightly on the merge commit is green** (`check_nightlies.py --at <sha>`, checked by `release.yml`).
 6. **M97:** Overdrive's weekly drift job (`drift.yml`, Mondays 06:17 UTC) has been read, and a red run is named in the
    release check.
@@ -319,6 +325,13 @@ no release could ship until B4 resolves T1-2, and that the decomposition and gat
   "1.3.6 takes the last clause". The strict alternative, security and silent-wrong fixes only, was offered first and
   declined. Planned cadence: 1.3.7 mid-January, 1.3.8 mid-February, 1.3.9 mid-March, 1.4.0 April; the 1.3.7 plan,
   written after this cut, sets each one's scope.
+  *Implementation note (cut prep, 2026-12-16):* the evidence gate (`scripts/lint_evidence_gate.py::release_exception_problem`)
+  holds one row, one status and one release per `kind: "release"` clause, so the rule cannot be "committed once" as
+  one clause without a gate change. It is recorded as exit item 3 states it: one clause per patch
+  (`release-1.3.6-T1-2` first), each citing this rule, with no per-patch owner decision; each release session checks
+  the rule's conditions and commits the clause. This departs from the wording "in place of per-patch clauses"; the
+  owner confirmed it on 2026-12-16 ("per-patch is fine"). A single standing clause (a gate change, M25's form) is for the
+  1.3.7 plan to weigh.
 - **A B4 headroom read now (line 5),** before B2 and B3 are built: planning, not evidence. It is never pooled and
   never moves a row; its only output is the model B4 uses.
 - **Owners:** line 3 takes the 1.4.0 release gate and the decomposition (`start_simulation_mode` to at most 1,000

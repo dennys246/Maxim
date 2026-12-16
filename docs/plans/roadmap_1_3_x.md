@@ -848,6 +848,11 @@ Owner decisions taken with this path (2026-10-16):
   - **D14 confirmed (owner, 2026-12-05):** 1.3.6's `release-1.3.6-T1-2` is the last of these clauses. The evidence
     path from here to B4's verdict, and the row change each verdict makes, is in
     [baseline_floors.md](baseline_floors.md) §Stages (T1-2's evidence path to 1.4.0).
+  - **Superseded 2026-12-10 (owner, "the wider rule"):** "the last of these clauses" no longer holds. Until 1.4.0, a
+    1.3.x patch that moves no ledger row and makes no new behavioural claim may ship with T1-2 STALE, provided the
+    README, the site and the release notes all show T1-2 as STALE. Each such patch still commits its own
+    `release-1.3.x-T1-2` clause (the gate holds one release per clause), citing the rule. 1.4.0 takes none.
+    Decision record: [release_1_3_6.md](release_1_3_6.md) §Later decisions (2026-12-10).
 
 ### 1.3.3, "The release pipeline and the pulse seam" (no `nac.py` selection or loop-body moves; split 2026-10-17)
 
