@@ -40,7 +40,7 @@ LLM agent. Its record cannot carry a claim today:
 | `resume_loaded` proves the carry | It accepts `absent` stores; failed saves are swallowed at debug (wiring D3) | Per-row carry proof: bias maps at save vs load, hard fail on mismatch, `saved_at`, `apply_decay`, for every resumed arm including `llm_notes` |
 | One `_llm_unavailable` voids the fire | 4/60 rows in the heartbeat: a 300-row fire is near-certain void (env DNB-5) | Row-level failure, the whole trial re-run, every attempt recorded; > 10 % trials failing → INCOMPLETE |
 | Holm over G1–G3 × scenarios | Couples the binding gate to the floors; power 0.37–0.44 (conf SF-1) | Fixed-sequence: G1 first at 0.05; G2/G3 as an intersection-union test only if G1 passes |
-| Wilcoxon paired by seed | The peer backend sends no seed; 26 % of B − C pairs tie (conf SF-2, env SF-3, wiring S4) | Unpaired permutation test governs; trials are blocks run close in time; chain order randomized within trial |
+| Wilcoxon paired by seed | The peer backend sends no seed; 26 % of B − C pairs tie (conf SF-2, env SF-3, wiring S4) | Unpaired permutation test governs; trials are blocks run close in time; chain order randomized within each (scenario, trial) (amended 2026-12-16 UTC, pre-data: was "within trial"; prereq 6 design pass SF1) |
 | FearGatedExecutor off everywhere | It is wrapped unconditionally, no switch, no LLM call on cradle tools (conf, wiring S1) | ON in every Maxim arm (shipped behaviour); absent in the bare arms by construction; recorded |
 | Model fixed at Qwen32B | C ≈ 0.80 on today's anchor: no headroom for δ 0.2 (env SF-2) | Model chosen by a pre-registered pilot (OB5) |
 | B2 "dose" arm | Confounded by resume count; a rise is not the biological prediction; the term is undefined in the plans (conf, bio S5, wiring NIT) | Dropped (OB6) |
@@ -82,6 +82,9 @@ LLM agent. Its record cannot carry a claim today:
     name (`ledger_root`).
   - **OB18:** a sub-sim that crashes (any stop other than the typed causes) stays an untyped stop: the trial is
     EXHAUSTED under OB16. There is no `sim_failed` cause.
+- **OB19 (2026-12-16 UTC, owner, in the prereq 6 session): the strict option.** A re-run attempt 2 uses the trial's
+  seed (`seed_base + trial`), so a trial is re-run, never re-rolled; a deterministic seed-caused failure recurs and
+  counts toward the `INCOMPLETE` bound (detail in [b4_prereq6_harness_approach.md](../plans/b4_prereq6_harness_approach.md)).
 - **Whole-leader stop per block (confirmed 2026-12-14, as written).** For each block the owner stops the whole
   Linux leader (server, proxy and watchdog) before the first row and restarts it after the block. Peers and
   other consumers have no leader LLM service for the block's duration. The owner resolves every block halt
@@ -254,8 +257,13 @@ and an unknown `run_evidence` or channel key fails too.
   prerequisites, item 9).
 - **No block starts** (pilot or confirmatory) before `run_evidence` stamps the `llm_endpoints` pids. Until then every
   row halts the block (below), and under OB9 each halt would use up a trial's one re-run (confounding review, S5).
-- **Arm order** stays randomized within each trial, including a trial a new block starts, and a trial's attempt
-  runs entirely within one block (NIT N2).
+- **Chain order** (each resumed arm directly after its prior) is randomized within each (scenario, trial), including
+  a trial a new block starts; scenario order is the plan's (S4); attempt 2 repeats attempt 1's order (OB19); and a
+  trial's attempt runs entirely within one block (NIT N2). *(Amended 2026-12-16 UTC, pre-data, from "Arm order stays
+  randomized within each trial": prereq 6 design pass SF1/SF-b.)* The order ranks the pinned chains by
+  `sha256(f"{seed}:{scenario}:{chain}")`, where a chain is named by its pinned arms joined with `>` (`A>B`,
+  `C_prior>C`); `seed_base` is fixed at pins freeze and never chosen by inspecting the orders it gives. Mechanism:
+  [b4_prereq6_harness_approach.md](../plans/b4_prereq6_harness_approach.md).
 - **Reported:** a table of failures and stops by cause × arm × scenario, for every fire and pilot. G1 is a
   cross-scenario interaction, so a cause that concentrates in one arm or one scenario must be visible (S5).
 - **A block halt** (harness exit 6) is not a row result. The harness halts instead of guessing when:
@@ -296,8 +304,10 @@ and an unknown `run_evidence` or channel key fails too.
    B0b (#1227/#1228) plus the leader report.
 4. The action-bounded AUT turn and its stamp; `require_semantic_encoder`.
 5. The per-row carry proof at save and load.
-6. The harness. Its launch half and row fence are built and merged (#1968, #1972; §Row integrity). Still owed: a new experiment id with its arm list (the June `SCHEMA_VERSION` stays 1.0 and its files reproduce
-   without a flag), `seed=` threaded to `--seed` (it seeds Python-side RNGs only), `MAXIM_DISABLE_IMAGINATION=1`, the
+6. The harness. Its launch half and row fence are built and merged (#1968, #1972; §Row integrity). **6a** (built in
+   the prereq 6a PR; [b4_prereq6_harness_approach.md](../plans/b4_prereq6_harness_approach.md)): a new experiment id
+   with its arm list (the June `SCHEMA_VERSION` stays 1.0 and its files reproduce without a flag), `seed=` threaded to
+   `--seed` (it seeds the global random/numpy/torch streams at process start, whose draws, including default_network's, attention's and spatial's, are NOT paired across arms because call order varies and #1305's owned streams have not landed; and it sets the LSH planes memory retrieval uses, which ARE paired. The served model's sampling stays unseeded; attempt 2 reuses the trial's seed, OB19), `MAXIM_DISABLE_IMAGINATION=1`, the chain order, per-scenario C priors. **6b, still owed:** the
    recorded-response smoke lane, the per-block serving check.
 7. The evidence entry: two pass-table kinds (unqualified and `narrow`), a `COMPLETE_RULES` entry keyed by
    (arm, scenario, trial), numeric `ts` on rows, the `b4_` data-file name, a stamped verdict from the analyzer, the

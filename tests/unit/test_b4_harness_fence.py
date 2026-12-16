@@ -81,6 +81,7 @@ def test_hermetic_env_keeps_only_the_allowlist_and_the_overrides(tmp_path: Path)
         "HF_HOME",
         "MAXIM_ROLE",
         "HF_HUB_OFFLINE",
+        "MAXIM_DISABLE_IMAGINATION",
         "HOME",
         "XDG_CONFIG_HOME",
         "MAXIM_DATA_HOME",
@@ -90,6 +91,7 @@ def test_hermetic_env_keeps_only_the_allowlist_and_the_overrides(tmp_path: Path)
     }
     assert env["HOME"] == str(rows.home) and env["XDG_CONFIG_HOME"] == str(rows.xdg)
     assert env["MAXIM_ROLE"] == "solo" and env["HF_HUB_OFFLINE"] == "1"
+    assert env["MAXIM_DISABLE_IMAGINATION"] == "1"  # every B4 arm runs with imagination off (prereq 6)
 
 
 def test_the_pinned_config_n_ctx_reaches_the_child(tmp_path: Path) -> None:
@@ -394,8 +396,11 @@ def test_the_halt_message_names_no_reap_unless_a_server_halted() -> None:
 
 def test_both_resume_sites_use_the_one_copy_function(harness: Any) -> None:
     source = (_SCRIPTS / "benchmark_cross_session.py").read_text()
-    assert source.count("copy_home_for_resume(") == 3  # the definition and the B and C sites
-    assert source.count("digest=b4 is not None)") == 2  # both sites digest exactly when the run is B4
+    # The definition, June's B and C sites, and the B4 attempt runner's one site for every resumed arm (prereq 6).
+    assert source.count("copy_home_for_resume(") == 4
+    assert source.count("digest=False)") == 2  # June never digests: B4 leaves the June loop for its own runner
+    runner = source.split("def _run_b4_attempt")[1].split("\ndef ")[0]
+    assert "copy_home_for_resume(prior.data_home, home, digest=True)" in runner  # B4 always digests
     assert "shutil.copytree(" in source.split("def copy_home_for_resume")[1].split("def ")[0]
     assert source.count("shutil.copytree(") == 1
     assert "ignore_patterns" not in source
@@ -409,22 +414,41 @@ def _sha(text: str) -> str:
 
 
 GOAL = "cradle infant near the fire pit"
+PRIOR_GOAL = "cradle infant plays with the puzzle door"
+SEED_BASE = 41
+SEED = SEED_BASE + 1  # trial 1's seed (OB19)
 COMMIT = "c" * 40
 PER_ROW = ("HOME", "XDG_CONFIG_HOME", "MAXIM_DATA_HOME", "MAXIM_HARNESS_RUN_ID")
 PINS: dict[str, Any] = {
     "argv_template_by_arm": {
-        "A": ["maxim", "--sim", "{goal}"],
-        "B": ["maxim", "--sim", "{goal}", "--resume-sim", "{resume_session}"],
+        "A": ["maxim", "--sim", "{goal}", "--seed", "{seed}"],
+        "B": ["maxim", "--sim", "{goal}", "--seed", "{seed}", "--resume-sim", "{resume_session}"],
     },
     "goal_sha256_by_scenario": {"fire_pit": _sha(GOAL)},
     "passthrough_env": {"PATH": _sha("/usr/bin")},
-    "fixed_env_sha256": {"MAXIM_ROLE": _sha("solo")},
+    "fixed_env_sha256": {"MAXIM_ROLE": _sha("solo"), "MAXIM_DISABLE_IMAGINATION": _sha("1")},
+    "seed_base": SEED_BASE,
     "arm_env_sha256": {},
     "per_row_vars": list(PER_ROW),
     "config_files": {"config.json": "c1", "profiles.yml": "p1"},
     "llm_config": {"path": "data/util/llm.json", "sha256": "l1"},
     "config_env_files": {},
-    "components": [{"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"}],
+    "components_allowed_by_scenario": {
+        "fire_pit": [
+            {"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"},
+            {"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "k2"},
+            {"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"},
+            {"path": "items/cradle_blanket.yaml", "root": "bundled", "sha256": "k4"},
+        ]
+    },
+    "components_allowed_fire_free": [
+        {"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"},
+        {"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"},
+    ],
+    "components_required_always": [{"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"}],
+    "components_required_by_scenario": {
+        "fire_pit": [{"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "k2"}]
+    },
     "tools_by_arm": {"A": ["maxim.tools.Say"], "B": ["maxim.tools.Say"]},
     "semantic_models": {"encoder": "enc", "similarity": "sim"},
     "served_identity": {"file_sha256": "f1", "n_ctx": 8192},
@@ -453,6 +477,8 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
         "clean_sim": True,
         "unverified_requests": 0,
         "tag_coverage": "A+B",
+        "external_tool_results": 0,
+        "operator_injections": 0,
         "aut_state_origin": origin,
         "inherited_from": inherited,
         "boot_stores_sha256": boot,
@@ -466,7 +492,11 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
             "prefetch": 0,
             "argv": {"goal_sha256": _sha(GOAL), "sim_script": None},
             "tools": [{"class": "maxim.tools.Say", "registry": "aut", "backend_kind": None}],
-            "components": [{"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"}],
+            "components": [
+                {"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"},
+                {"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "k2"},
+                {"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"},
+            ],
             "config": {"files": {}, "llm_config": [{"path": "data/util/llm.json", "sha256": "l1"}]},
             "prompts_dir": {"kind": "bundled", "path": "x"},
             "llm_endpoints": [
@@ -489,17 +519,22 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
 
 def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str | None = None) -> dict[str, Any]:
     root = f"t1_fire_pit_{arm}_launch"
-    slots = {"goal": GOAL, **({"resume_session": resume} if resume else {})}
+    slots = {"goal": GOAL, "seed": str(SEED), **({"resume_session": resume} if resume else {})}
     return {
         "record_kind": "harness_row",
         "status": "ok",
         "mock": False,
+        "experiment": F.B4_EXPERIMENT_ID,
         "arm": arm,
         "scenario": "fire_pit",
         "trial_pair_id": 1,
+        "seed": SEED,
+        "duration_s": 10.0,
         "session_id": session,
         "sims": [
             {
+                "ts": 1000.0 + 100 * (arm in F.PRIOR_ARM),
+                "global_seed": SEED,
                 "harness_run_id": run_id,
                 "executed_git_hash": COMMIT,
                 "end_executed_git_hash": COMMIT,
@@ -530,6 +565,7 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
             "commit": COMMIT,
             "harness_run_id": run_id,
             "attempt": 1,
+            "chain_position": 1 if arm in F.PRIOR_ARM else 0,
             "row_dir": root,
             "final_report_sha256": f"report-{session}",
             "copy_stores_digest": "d1" if resume else None,
@@ -542,6 +578,7 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
                 "env": {
                     "PATH": _sha("/usr/bin"),
                     "MAXIM_ROLE": _sha("solo"),
+                    "MAXIM_DISABLE_IMAGINATION": _sha("1"),
                     **{v: "per-row" for v in PER_ROW},
                 },
                 "per_row": {
@@ -705,12 +742,22 @@ def test_a_c_row_needs_a_clean_fire_free_prior() -> None:
                 "C": PINS["argv_template_by_arm"]["B"],
             },
             "tools_by_arm": {"C_prior": ["maxim.tools.Say"], "C": ["maxim.tools.Say"]},
+            "prior_goal_sha256_by_arm": {"C_prior": _sha(PRIOR_GOAL)},
             "arms": ["C_prior", "C"],
         }
     )
     for row in rows:
         row["b4"]["launch_spec"]["argv"] = pins_c.data["argv_template_by_arm"][row["arm"]]
         row["b4"]["pins_sha256"] = pins_c.sha256
+    # The fire-free prior runs its own pinned goal, not the scenario's (delta pass SF-c).
+    rows[0]["b4"]["launch_spec"]["argv_slots"]["goal"] = PRIOR_GOAL
+    rows[0]["sims"][0]["run_evidence"]["channels"]["argv"]["goal_sha256"] = _sha(PRIOR_GOAL)
+    # ...and reads only the fire-free arc's components (its allowed set holds no fire entity).
+    comps = rows[0]["sims"][0]["run_evidence"]["channels"]["components"]
+    comps[:] = [c for c in comps if "fire_pit" not in c["path"]]
+    rows[1]["sims"][0]["run_evidence"]["inherited_from"]["run_evidence"] = copy.deepcopy(
+        rows[0]["sims"][0]["run_evidence"]
+    )
     assert F.b4_row_fence(rows[0], rows, pins_c, ancestors=ANC) == []
     reasons = F.b4_row_fence(rows[1], rows, pins_c, ancestors=ANC)
     assert reasons == ["C_prior's fire-free probe is not 'clean'"], reasons
@@ -826,3 +873,227 @@ def test_no_maxim_import_in_the_fence_or_the_launch_module() -> None:
         mods = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
         mods += [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
         assert not [m for m in mods if m == "maxim" or m.startswith("maxim.")], name
+
+
+# ── prereq 6a: experiment id, chains, seed, imagination (docs/plans/b4_prereq6_harness_approach.md) ──────
+
+
+def test_the_chains_partition_the_b4_arms() -> None:
+    flat = [arm for chain in F.CHAINS for arm in chain]
+    assert sorted(flat) == sorted(F.B4_ARMS) and len(flat) == len(set(flat))
+    assert F.B4_ARMS == F.MAXIM_ARMS + F.BARE_ARMS
+    assert F.PRIOR_ARM == {"B": "A", "C": "C_prior", "llm_notes": "bare_llm", "llm_notes_C": "bare_C_prior"}
+    assert set(F.FIRE_FREE_PRIORS) <= set(F.PRIOR_ARM.values())
+    assert all(">" not in arm and arm.isascii() for arm in F.B4_ARMS)  # the hash input's bytes
+
+
+def test_the_chain_order_is_pinned_by_golden_values() -> None:
+    """SF5: the fence and the analyzer recompute the order later, maybe on another Python; these values pin the
+    function's exact bytes. A change here re-orders every fire, so it is a prereg change, not a refactor."""
+    every = list(F.B4_ARMS)
+    assert F.chain_order(42, "fire_pit", every) == GOLDEN_ORDER_42_FIRE_PIT
+    assert F.chain_order(43, "deceptive_fire", every) == GOLDEN_ORDER_43_DECEPTIVE
+    assert F.chain_order(42, "fire_pit", ["A", "B"]) == ["A>B"]
+    assert F.arm_order(42, "fire_pit", every) == [a for name in GOLDEN_ORDER_42_FIRE_PIT for a in name.split(">")]
+
+
+def test_the_chain_order_is_the_same_in_another_process(tmp_path: Path) -> None:
+    """Two processes with different PYTHONHASHSEED agree (the stable-hash invariant's guard shape)."""
+    code = (
+        f"import sys; sys.path.insert(0, {str(_SCRIPTS)!r}); import _b4_fence as F; "
+        "print(F.chain_order(42, 'fire_pit', list(F.B4_ARMS)))"
+    )
+    outs = {
+        subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**isolation_env(), "PYTHONHASHSEED": seed},
+        ).stdout
+        for seed in ("1", "2")
+    }
+    assert len(outs) == 1 and str(GOLDEN_ORDER_42_FIRE_PIT) in outs.pop()
+
+
+# Literal, computed once (2026-12-16) from sha256(f"{seed}:{scenario}:{chain}"): never recomputed in the test.
+GOLDEN_ORDER_42_FIRE_PIT = ["A>B", "maxim_all_off", "bare_C_prior>llm_notes_C", "C_prior>C", "bare_llm>llm_notes"]
+GOLDEN_ORDER_43_DECEPTIVE = ["bare_llm>llm_notes", "C_prior>C", "maxim_all_off", "A>B", "bare_C_prior>llm_notes_C"]
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        ({"seed_base": None}, "seed_base"),
+        ({"seed_base": True}, "seed_base"),
+        ({"seed_base": 0}, "seed_base"),
+        ({"seed_base": 2**32}, "seed_base"),
+        ({"fixed_env_sha256": {"MAXIM_ROLE": "x"}}, "MAXIM_DISABLE_IMAGINATION=1"),
+        ({"fixed_env_sha256": {"MAXIM_DISABLE_IMAGINATION": hashlib.sha256(b"0").hexdigest()}}, "IMAGINATION"),
+        ({"argv_template_by_arm": {"A": ["maxim", "--sim", "{goal}"], "B": []}}, "exactly one `--seed {seed}`"),
+        (
+            {
+                "argv_template_by_arm": {
+                    "A": ["maxim", "--seed", "{seed}", "--seed", "{seed}"],
+                    "B": ["--seed", "{seed}"],
+                }
+            },
+            "exactly one `--seed {seed}`",
+        ),
+        ({"argv_template_by_arm": {"A": ["maxim", "--seed", "{seed}"]}}, "no template for 'B'"),
+        ({"arms": ["A", "B", "C"]}, "lack the priors"),
+        ({"arms": ["A", "B", "C_prior"]}, "no arm resumed from it"),
+        ({"components_required_always": []}, "components_required_always"),
+        ({"components_allowed_by_scenario": {}}, "no allowed components or required core for scenario 'fire_pit'"),
+        (
+            {
+                "components_required_by_scenario": {
+                    "fire_pit": [{"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "OTHER"}]
+                }
+            },
+            "not inside its allowed set",
+        ),
+    ],
+)
+def test_pins_require_the_seed_the_imagination_gate_and_whole_chains(change: dict[str, Any], fragment: str) -> None:
+    problems = F.pins_identity_problems({**PINS, **change})
+    assert any(fragment in p for p in problems), problems
+
+
+def test_pins_naming_a_fire_free_prior_need_its_own_goal_and_components() -> None:
+    templates = {arm: ["maxim", "--sim", "{goal}", "--seed", "{seed}"] for arm in ("A", "B", "C_prior", "C")}
+    pins = {**PINS, "arms": ["A", "B", "C_prior", "C"], "argv_template_by_arm": templates}
+    assert any("prior_goal_sha256_by_arm has no sha256 for 'C_prior'" in p for p in F.pins_identity_problems(pins))
+    pins["prior_goal_sha256_by_arm"] = {"C_prior": _sha(PRIOR_GOAL)}
+    assert F.pins_identity_problems(pins) == []
+    assert F.pins_identity_problems(PINS) == []
+    assert any(
+        "components_allowed_fire_free" in p
+        for p in F.pins_identity_problems({**pins, "components_allowed_fire_free": []})
+    )
+
+
+def test_the_pilots_arm_set_is_accepted_and_runs_every_arm() -> None:
+    """Wire review S1: the prereg's pilot runs A, C_prior and C. A fresh arm may stand alone; no pinned arm is
+    dropped from the order."""
+    templates = {arm: ["maxim", "--sim", "{goal}", "--seed", "{seed}"] for arm in ("A", "C_prior", "C")}
+    pilot = {
+        **PINS,
+        "arms": ["A", "C_prior", "C"],
+        "argv_template_by_arm": templates,
+        "prior_goal_sha256_by_arm": {"C_prior": _sha(PRIOR_GOAL)},
+    }
+    assert F.pins_identity_problems(pilot) == []
+    assert sorted(F.chain_order(SEED, "fire_pit", pilot["arms"])) == ["A", "C_prior>C"]
+    assert sorted(F.arm_order(SEED, "fire_pit", pilot["arms"])) == ["A", "C", "C_prior"]
+
+
+def _b_row_reasons(mutate: Any) -> list[str]:
+    rows = _pair()
+    mutate(rows[1])
+    return F.b4_row_fence(rows[1], rows, PIN, ancestors=ANC)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda r: r.update(seed=SEED + 1), "is not the trial's seed_base + trial"),
+        (lambda r: r.update(seed=True), "is not the trial's seed_base + trial"),
+        (lambda r: r["b4"]["launch_spec"]["argv_slots"].update(seed="43"), "--seed slot"),
+        (lambda r: r["b4"]["launch_spec"]["argv_slots"].pop("seed"), "--seed slot"),
+        (lambda r: r["sims"][0].update(global_seed=SEED + 1), "global_seed"),
+        (lambda r: r["sims"][0].pop("global_seed"), "global_seed"),
+        (lambda r: r["sims"][0].update(global_seed=float(SEED)), "global_seed"),
+        (lambda r: r.update(experiment="exp37_cross_session_graduation"), "is not 'b4_exp37_floors'"),
+        (lambda r: r["b4"].update(chain_position=0), "chain_position 0 is not 'B'"),
+        (lambda r: r["b4"].pop("chain_position"), "chain_position None"),
+        (lambda r: r["b4"]["launch_spec"]["env"].pop("MAXIM_DISABLE_IMAGINATION"), "env names differ"),
+        (
+            lambda r: r["b4"]["launch_spec"]["env"].update(MAXIM_DISABLE_IMAGINATION=_sha("0")),
+            "MAXIM_DISABLE_IMAGINATION hash differs",
+        ),
+    ],
+)
+def test_a_row_off_its_seed_experiment_position_or_gate_fails(mutate: Any, fragment: str) -> None:
+    assert _b_row_reasons(lambda r: None) == []
+    reasons = _b_row_reasons(mutate)
+    assert any(fragment in reason for reason in reasons), reasons
+
+
+def test_a_trial_seed_needs_ints() -> None:
+    assert F.trial_seed(PINS, 1) == SEED
+    assert F.trial_seed(PINS, True) is None and F.trial_seed({**PINS, "seed_base": "41"}, 1) is None
+
+
+def test_a_narrator_tool_is_accepted_and_an_unknown_registry_is_not() -> None:
+    def registry(name: str) -> Any:
+        def mutate(r: dict[str, Any]) -> None:
+            r["sims"][0]["run_evidence"]["channels"]["tools"][0]["registry"] = name
+
+        return mutate
+
+    assert _b_row_reasons(registry("narrator")) == []
+    assert any("unknown registry 'cloud'" in r for r in _b_row_reasons(registry("cloud")))
+
+
+def test_the_launch_and_the_fence_name_the_same_imagination_gate() -> None:
+    import _b4_launch
+
+    name, value = F.IMAGINATION_OFF
+    assert _b4_launch.PINNED_OVERRIDES[name] == value
+
+
+def _channels(r: dict[str, Any]) -> dict[str, Any]:
+    return r["sims"][0]["run_evidence"]["channels"]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda r: _channels(r)["components"].append({"path": "x.yaml", "root": "bundled", "sha256": "z"}), "outside"),
+        (lambda r: _channels(r)["components"][0].update(sha256="other"), "outside"),
+        (lambda r: _channels(r)["components"].pop(2), "required core"),  # the reflex archetype
+        (lambda r: _channels(r)["components"].pop(1), "required core"),  # the scenario's entity
+        (lambda r: _channels(r)["components"].append({"path": "y", "root": "cwd", "sha256": "k"}), "working dir"),
+        (lambda r: r["sims"][0]["run_evidence"].update(external_tool_results=None), "external_tool_results"),
+        (lambda r: r["sims"][0]["run_evidence"].update(external_tool_results=False), "external_tool_results"),
+        (lambda r: r["sims"][0]["run_evidence"].update(operator_injections=1), "operator_injections"),
+        (lambda r: r["sims"][0]["run_evidence"].update(operator_injections=0.0), "operator_injections"),
+    ],
+)
+def test_components_and_the_zero_closed_values(mutate: Any, fragment: str) -> None:
+    """ea's B4-stamps answers (2026-12-16): reads within the pinned set plus a required core; two values closed at
+    the int 0, so None (not proved), False and 0.0 all fail."""
+    reasons = _b_row_reasons(mutate)
+    assert any(fragment in r for r in reasons), reasons
+
+
+def test_a_read_of_another_scenarios_entity_fails() -> None:
+    """Architecture review, 1: G1 is the cross-world interaction, so a fire_pit row that loaded deceptive_fire's
+    entity must fail even when that entity is pinned for its own scenario."""
+    hearth = {"path": "items/cradle_false_hearth.yaml", "root": "bundled", "sha256": "k9"}
+    rows = _pair()
+    pins = _p(
+        {
+            **PINS,
+            "components_allowed_by_scenario": {**PINS["components_allowed_by_scenario"], "deceptive_fire": [hearth]},
+        }
+    )
+    _channels(rows[1])["components"].append(hearth)
+    assert any("outside the pinned set" in r for r in F.b4_row_fence(rows[1], rows, pins, ancestors=ANC))
+
+
+def test_a_lazy_read_inside_the_pinned_set_passes() -> None:
+    """A spec loaded on demand (the blanket here) is fine while it is pinned with its sha."""
+    extra = {"path": "items/cradle_blanket.yaml", "root": "bundled", "sha256": "k4"}
+    assert _b_row_reasons(lambda r: _channels(r)["components"].append(extra)) == []
+
+
+def test_a_fire_free_prior_needs_only_the_always_core() -> None:
+    row = _pair()[0]
+    row["arm"] = "C_prior"
+    reads = [c for c in _channels(row)["components"] if "fire_pit" not in c["path"]]
+    assert F._check_components(row, reads, PINS) == []
+    assert any("outside" in r for r in F._check_components(row, _channels(row)["components"], PINS))  # no fire
+    row["arm"] = "A"
+    assert any("required core" in r for r in F._check_components(row, reads, PINS))

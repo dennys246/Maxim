@@ -38,11 +38,61 @@ from urllib.parse import urlsplit
 # The version boundary: #1965's merge commit (owner D-boundary, 2026-12-12).
 VERSION_BOUNDARY = "c56fb0e03ad25107baff95c2d740bf5c699b2f7f"
 
+# B4's own experiment id and arm list (prereg §Arms; wiring review S6): the June constants in
+# benchmark_cross_session.py stay untouched, so the committed 1.0 files reproduce without a flag.
+B4_EXPERIMENT_ID = "b4_exp37_floors"
 MAXIM_ARMS = ("A", "B", "C_prior", "C", "maxim_all_off")
 BARE_ARMS = ("bare_llm", "llm_notes", "bare_C_prior", "llm_notes_C")
-# Which arm each resumed arm binds to, within the same (scenario, trial) (round 1, item 5).
-PRIOR_ARM = {"B": "A", "C": "C_prior"}
-FRESH_ARMS = ("A", "C_prior", "maxim_all_off")
+B4_ARMS = MAXIM_ARMS + BARE_ARMS
+# The chains of one (scenario, trial, attempt): a prior and the arm resumed from it run back to back, and the chains
+# run in an order drawn from the trial's seed (docs/plans/b4_prereq6_harness_approach.md). The ONE chain table:
+# PRIOR_ARM derives from it, and a test holds that the chains partition B4_ARMS.
+CHAINS: tuple[tuple[str, ...], ...] = (
+    ("A", "B"),
+    ("C_prior", "C"),
+    ("bare_llm", "llm_notes"),
+    ("bare_C_prior", "llm_notes_C"),
+    ("maxim_all_off",),
+)
+# Which arm each resumed arm binds to, within the same (scenario, trial, attempt) (round 1, item 5).
+PRIOR_ARM = {chain[1]: chain[0] for chain in CHAINS if len(chain) == 2}
+FRESH_ARMS = ("A", "C_prior", "maxim_all_off", "bare_llm", "bare_C_prior")
+# Priors that run a fire-free arc, not the scenario's goal: their goal is pinned by arm (delta pass SF-c).
+FIRE_FREE_PRIORS = ("C_prior", "bare_C_prior")
+# Every B4 child runs with imagination off (prereg; wiring review S2), pinned and required.
+IMAGINATION_OFF = ("MAXIM_DISABLE_IMAGINATION", "1")
+# A seed must fit numpy's seed and a child's PYTHONHASHSEED (both refuse 2**32 and above), and 0 would collapse to
+# the LSH default 42 (similarity/semantic.py).
+SEED_LIMIT = 2**32
+
+
+def chain_name(chain: Sequence[str]) -> str:
+    return ">".join(chain)
+
+
+def chain_order(seed: int, scenario: str, arms: Sequence[str]) -> list[str]:
+    """The names of the pinned chains, in the order one (scenario, trial) runs them: ranked by
+    ``sha256(f"{seed}:{scenario}:{name}")``, which is stable across processes and Python versions and cannot tie for
+    distinct names. Never ``random.shuffle`` and never ``hash()``. The attempt is not an input, so attempt 2 repeats
+    attempt 1's order (OB19). A chain pinned in part (the pilot's A without B) runs as its pinned arms, named by
+    them, so no pinned arm is ever dropped."""
+    pinned = set(arms)
+    names = [chain_name([a for a in c if a in pinned]) for c in CHAINS if pinned & set(c)]
+    return sorted(names, key=lambda n: hashlib.sha256(f"{seed}:{scenario}:{n}".encode()).hexdigest())
+
+
+def arm_order(seed: int, scenario: str, arms: Sequence[str]) -> list[str]:
+    """The pinned arms in run order: each chain's arms back to back, the chains in :func:`chain_order`."""
+    return [arm for name in chain_order(seed, scenario, arms) for arm in name.split(">")]
+
+
+def trial_seed(pins: Mapping[str, Any], trial: Any) -> int | None:
+    """``seed_base + trial`` for every arm and attempt of a trial (OB19), or None when either is not an int."""
+    base = pins.get("seed_base")
+    if not _is_int(base) or not _is_int(trial):
+        return None
+    return int(base) + int(trial)
+
 
 # #1944 rev 17 run_evidence keys, plus the diagnostics block and the three stores digests (bc, 2026-12-12). PR B pins
 # the same three sets with a test; a key added on either side fails every row closed until both sides move.
@@ -93,6 +143,10 @@ CLOSED_LITERALS: Mapping[str, Any] = {
     "comms": 0,
     "prefetch": 0,
 }
+# run_evidence values closed at the int 0 (ea, #1944 B4-stamps, 2026-12-16): None is "not proved".
+CLOSED_AT_ZERO = ("external_tool_results", "operator_injections")
+# The registries a tool may come from; the narrator's registry is a channel since #1944 round 10 (ea, 2026-12-16).
+TOOL_REGISTRIES = ("aut", "sub_aut", "reflex", "narrator")
 INHERITED_FROM_KEYS = frozenset({"harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256"})
 # The realized-state stamps prereq 4 adds (PROVISIONAL name until that PR lands) (approach note, rounds 4–7). Required: encoder and similarity. Any other
 # component present (component_index) must be healthy too.
@@ -103,6 +157,7 @@ SERVED_IDENTITY_KEY = "served_model_identity"
 # Revision 4 (prereg build prerequisite 9): a trial has at most two attempts, and its result is its last.
 ATTEMPTS = (1, 2)
 _SHA40 = _re.compile(r"[0-9a-f]{40}")
+_SHA64 = _re.compile(r"[0-9a-f]{64}")
 # The prereg's prereq 7 names the data file with a ``b4_`` prefix, and the fire's file is ``<fire_id>.jsonl``.
 _FIRE_ID = _re.compile(r"b4_[A-Za-z0-9._-]{1,60}")
 
@@ -162,9 +217,79 @@ def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
     ):
         out.append(f"pins arms {arms!r} is not a non-empty list of distinct B4 arms")
     else:
-        missing = sorted({PRIOR_ARM[a] for a in arms if a in PRIOR_ARM} - set(arms))
-        if missing:
-            out.append(f"pins arms lack the priors their resumed arms bind to: {missing}")
+        orphans = sorted({a for a in arms if a in PRIOR_ARM and PRIOR_ARM[a] not in arms})
+        if orphans:
+            out.append(f"pins arms lack the priors their resumed arms bind to: {orphans}")
+        # A fire-free prior exists only to be resumed from; a fresh arm such as A may stand alone (the pilot runs
+        # A, C_prior and C: prereg §Model, pilot).
+        idle = sorted(
+            p for p in FIRE_FREE_PRIORS if p in arms and not any(PRIOR_ARM[r] == p for r in arms if r in PRIOR_ARM)
+        )
+        if idle:
+            out.append(f"pins arms name a fire-free prior with no arm resumed from it: {idle}")
+        out.extend(_pinned_component_problems(data, [str(a) for a in arms]))
+        out.extend(_pinned_launch_problems(data, [str(a) for a in arms]))
+    base = data.get("seed_base")
+    if not _is_int(base) or not 1 <= base < SEED_LIMIT:
+        out.append(f"pins seed_base {base!r} is not an int in [1, 2**32)")
+    name, value = IMAGINATION_OFF
+    fixed = data.get("fixed_env_sha256")
+    if not isinstance(fixed, dict) or fixed.get(name) != hashlib.sha256(value.encode()).hexdigest():
+        out.append(f"pins fixed_env_sha256 does not require {name}={value}")
+    return out
+
+
+def _pinned_launch_problems(data: Mapping[str, Any], arms: Sequence[str]) -> list[str]:
+    """Each pinned arm's argv template carries exactly one ``--seed {seed}``, and each fire-free prior has its own
+    pinned goal (delta pass SF-c)."""
+    out = []
+    templates = data.get("argv_template_by_arm")
+    for arm in (a for a in arms if a in MAXIM_ARMS):  # the bare arms' launch is prereq 1's, not designed yet
+        argv = templates.get(arm) if isinstance(templates, dict) else None
+        if not isinstance(argv, list):
+            out.append(f"pins argv_template_by_arm has no template for {arm!r}")
+            continue
+        seeds = [i for i, tok in enumerate(argv) if tok == "--seed"]
+        if len(seeds) != 1 or seeds[0] + 1 >= len(argv) or argv[seeds[0] + 1] != "{seed}":
+            out.append(f"pins argv template for {arm!r} does not carry exactly one `--seed {{seed}}`")
+    goals = data.get("prior_goal_sha256_by_arm")
+    for arm in (a for a in arms if a in FIRE_FREE_PRIORS):
+        sha = goals.get(arm) if isinstance(goals, dict) else None
+        if not isinstance(sha, str) or not _SHA64.fullmatch(sha):
+            out.append(f"pins prior_goal_sha256_by_arm has no sha256 for {arm!r}")
+    return out
+
+
+def _component_keys(entries: Any) -> set[str] | None:
+    if not isinstance(entries, list) or not entries or not all(isinstance(c, dict) for c in entries):
+        return None
+    return {json.dumps([c.get("path"), c.get("root"), c.get("sha256")]) for c in entries}
+
+
+def _pinned_component_problems(data: Mapping[str, Any], arms: Sequence[str]) -> list[str]:
+    """The component pins are checked when the pins load, not first at a row (architecture review, 2): for every
+    pinned scenario an allowed set that holds that scenario's core and the always-core, and the same for the
+    fire-free arc when a fire-free prior is pinned. A pins slip found at row time would spend attempts."""
+    out = []
+    always = _component_keys(data.get("components_required_always"))
+    if always is None:
+        return ["pins components_required_always is not a non-empty list of objects"]
+    allowed = data.get("components_allowed_by_scenario")
+    core = data.get("components_required_by_scenario")
+    scenarios = sorted((data.get("goal_sha256_by_scenario") or {}).keys())
+    if not scenarios:
+        out.append("pins goal_sha256_by_scenario names no scenario")
+    for sc in scenarios:
+        keys = _component_keys(allowed.get(sc) if isinstance(allowed, dict) else None)
+        need = _component_keys(core.get(sc) if isinstance(core, dict) else None)
+        if keys is None or need is None:
+            out.append(f"pins have no allowed components or required core for scenario {sc!r}")
+        elif not (need | always) <= keys:
+            out.append(f"pins' required core for {sc!r} is not inside its allowed set (path, root and sha)")
+    if any(a in FIRE_FREE_PRIORS for a in arms):
+        keys = _component_keys(data.get("components_allowed_fire_free"))
+        if keys is None or not always <= keys:
+            out.append("pins components_allowed_fire_free is missing or does not hold the always-core")
     return out
 
 
@@ -218,9 +343,10 @@ def _check_spec(row: Mapping[str, Any], pins: Mapping[str, Any], prior: Mapping[
     if spec.get("argv") != pins.get("argv_template_by_arm", {}).get(row.get("arm")):
         out.append("argv does not match the pinned template for this arm")
     slots = spec.get("argv_slots") or {}
-    goal_sha = pins.get("goal_sha256_by_scenario", {}).get(row.get("scenario"))
+    goal_sha = _pinned_goal_sha(row, pins)
     if goal_sha is None or hashlib.sha256(str(slots.get("goal", "")).encode()).hexdigest() != goal_sha:
-        out.append("goal slot does not match the scenario's pinned goal")
+        out.append("goal slot does not match the pinned goal (the scenario's, or a fire-free prior's own)")
+    out.extend(_check_seed(row, pins, slots))
     if row.get("arm") in PRIOR_ARM:
         if prior is None or slots.get("resume_session") != prior.get("session_id"):
             out.append("resume_session slot does not name the prior row's session")
@@ -249,6 +375,41 @@ def _check_spec(row: Mapping[str, Any], pins: Mapping[str, Any], prior: Mapping[
             out.append(f"{key} differs from the pin (or is unpinned)")
     out.extend(_check_per_row(row, spec))
     return out
+
+
+def _pinned_goal_sha(row: Mapping[str, Any], pins: Mapping[str, Any]) -> str | None:
+    if row.get("arm") in FIRE_FREE_PRIORS:
+        return (pins.get("prior_goal_sha256_by_arm") or {}).get(row.get("arm"))
+    return (pins.get("goal_sha256_by_scenario") or {}).get(row.get("scenario"))
+
+
+def _check_seed(row: Mapping[str, Any], pins: Mapping[str, Any], slots: Mapping[str, Any]) -> list[str]:
+    """The trial's seed, four ways equal (design pass SF2): the pins' ``seed_base + trial``, the row's ``seed``, the
+    argv slot the child got, and the child's own ``global_seed`` stamp (what ran, not only what was passed)."""
+    want = trial_seed(pins, row.get("trial_pair_id"))
+    seed = row.get("seed")
+    out = []
+    if want is None or not _is_int(seed) or seed != want:
+        out.append(f"seed {seed!r} is not the trial's seed_base + trial ({want!r})")
+    if slots.get("seed") != str(seed):
+        out.append(f"the --seed slot {slots.get('seed')!r} is not the row's seed")
+    stamped = _evidence(row).get("global_seed")
+    if not _is_int(stamped) or stamped != seed:
+        out.append(f"the child's global_seed {stamped!r} is not the row's seed (absent unless serving was captured)")
+    return out
+
+
+def _check_chain_position(row: Mapping[str, Any], pins: Pins) -> list[str]:
+    """The row's place in its attempt matches the order drawn from its seed (the cross-row checks are
+    ``_b4_attempts.attempt_verdict``'s)."""
+    seed = trial_seed(pins.data, row.get("trial_pair_id"))
+    position = _b4(row).get("chain_position")
+    if seed is None or not _is_int(position):
+        return [f"chain_position {position!r} (or the trial's seed) is not an int"]
+    order = arm_order(seed, str(row.get("scenario")), pins.arms)
+    if not 0 <= position < len(order) or order[position] != row.get("arm"):
+        return [f"chain_position {position} is not {row.get('arm')!r}'s place in the drawn order {order}"]
+    return []
 
 
 def _check_per_row(row: Mapping[str, Any], spec: Mapping[str, Any]) -> list[str]:
@@ -287,7 +448,7 @@ def _check_closed_channels(row: Mapping[str, Any], re: Mapping[str, Any], pins: 
         if value != closed or (isinstance(closed, int) and not _is_int(value)):
             out.append(f"channel {name} = {value!r} is open (closed only at {closed!r})")
     argv = ch.get("argv")
-    goal_sha = pins.get("goal_sha256_by_scenario", {}).get(row.get("scenario"))
+    goal_sha = _pinned_goal_sha(row, pins)
     if (
         not isinstance(argv, dict)
         or not goal_sha
@@ -297,7 +458,7 @@ def _check_closed_channels(row: Mapping[str, Any], re: Mapping[str, Any], pins: 
     ):
         out.append("channel argv is open (goal hash differs, or a sim script was given)")
     out.extend(_check_tools(row, ch.get("tools"), pins))
-    out.extend(_check_components(ch.get("components"), pins))
+    out.extend(_check_components(row, ch.get("components"), pins))
     out.extend(_check_config(ch.get("config"), pins))
     pd = ch.get("prompts_dir")
     if not isinstance(pd, dict) or pd.get("kind") != "bundled":
@@ -319,7 +480,7 @@ def _check_tools(row: Mapping[str, Any], tools: Any, pins: Mapping[str, Any]) ->
             continue
         if t.get("class") not in allow:
             out.append(f"tool class {t.get('class')!r} is not on the pinned allowlist")
-        if t.get("registry") not in ("aut", "sub_aut", "reflex"):
+        if t.get("registry") not in TOOL_REGISTRIES:
             out.append(f"tool {t.get('class')!r} has unknown registry {t.get('registry')!r}")
         backendless = set(pins.get("tools_without_backend") or ())
         if "backend_kind" not in t:
@@ -331,11 +492,23 @@ def _check_tools(row: Mapping[str, Any], tools: Any, pins: Mapping[str, Any]) ->
     return out
 
 
-def _check_components(components: Any, pins: Mapping[str, Any]) -> list[str]:
-    pinned = pins.get("components")
-    if not isinstance(pinned, list) or not isinstance(components, list):
-        return ["components missing, or no pinned component set"]
-    if any(not isinstance(c, dict) for c in [*components, *pinned]):
+def _check_components(row: Mapping[str, Any], components: Any, pins: Mapping[str, Any]) -> list[str]:
+    """Every file the run read (``read_recorded``: the header scan and every on-demand spec load) is in its pinned
+    allowed set (per scenario, or the fire-free arc's for a fire-free prior) with its pinned sha, and the required
+    core is present. Not equality: what loads on demand depends on what
+    the AUT does (ea, #1944 B4-stamps, 2026-12-16). The core is the reflex archetype file every run reads, plus the
+    scenario's entity file for every arm but a fire-free prior, which never reaches the scenario."""
+    core = list(pins.get("components_required_always") or [])
+    if row.get("arm") in FIRE_FREE_PRIORS:
+        pinned = pins.get("components_allowed_fire_free")
+    else:
+        # Per scenario: a fire_pit row that read deceptive_fire's entity must fail (architecture review, 1; G1 is the
+        # cross-world interaction, so cross-scenario contamination is exactly what cannot pass).
+        pinned = (pins.get("components_allowed_by_scenario") or {}).get(row.get("scenario"))
+        core += list((pins.get("components_required_by_scenario") or {}).get(row.get("scenario")) or [])
+    if not isinstance(pinned, list) or not isinstance(components, list) or not core:
+        return ["components missing, or no pinned component set or required core"]
+    if any(not isinstance(c, dict) for c in [*components, *pinned, *core]):
         return ["a component entry is not an object"]
     out = []
     if any(c.get("root") == "cwd" for c in components):
@@ -344,8 +517,13 @@ def _check_components(components: Any, pins: Mapping[str, Any]) -> list[str]:
     def key(c: Mapping[str, Any]) -> str:
         return json.dumps([c.get("path"), c.get("root"), c.get("sha256")])
 
-    if sorted(map(key, components)) != sorted(map(key, pinned)):
-        out.append("components differ from the pinned set")
+    allowed, read = set(map(key, pinned)), set(map(key, components))
+    stray = sorted(read - allowed)
+    if stray:
+        out.append(f"components outside the pinned set (or with another sha): {stray[:3]}")
+    missing = sorted(set(map(key, core)) - read)
+    if missing:
+        out.append(f"the required core was not read: {missing}")
     return out
 
 
@@ -497,6 +675,9 @@ def _check_identity(row: Mapping[str, Any], pins: Pins) -> list[str]:
         out.append("b4.harness_run_id is missing or differs from the report's run id")
     if row.get("arm") not in pins.arms:
         out.append(f"arm {row.get('arm')!r} is not in the pinned arm set")
+    if row.get("experiment") != B4_EXPERIMENT_ID:
+        out.append(f"experiment {row.get('experiment')!r} is not {B4_EXPERIMENT_ID!r}")
+    out.extend(_check_chain_position(row, pins))
     return out
 
 
@@ -587,6 +768,10 @@ def b4_row_fence(
         out.append(f"unverified_requests = {re.get('unverified_requests')!r}")
     if re.get("tag_coverage") != "A+B":
         out.append(f"tag_coverage = {re.get('tag_coverage')!r}")
+    for name in CLOSED_AT_ZERO:
+        # type(v) is int: False must not pass as 0; None means not proved (unsealed, or a boundary it cannot tell).
+        if type(re.get(name)) is not int or re.get(name) != 0:
+            out.append(f"{name} = {re.get(name)!r} (closed only at the int 0)")
     out.extend(_check_closed_channels(row, re, pins.data))
     out.extend(_check_semantic(row, pins.data))
     out.extend(_check_served_identity(row, pins.data))

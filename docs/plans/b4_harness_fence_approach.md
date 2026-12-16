@@ -43,7 +43,7 @@ the harness's overrides:
   and `HF_HOME`. The pinned-pairs equality catches any drift. `HF_HOME` is REQUIRED: the harness refuses to start
   without it, and the fence fails a row whose env lacks it.
 - the overrides are `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID`, `MAXIM_ROLE=solo` and
-  `HF_HUB_OFFLINE=1`, plus the B4 arm variables. NOT `MAXIM_DISABLE_PEER_CONFIG` (code review, wire lens,
+  `HF_HUB_OFFLINE=1`, `MAXIM_DISABLE_IMAGINATION=1` (prereq 6a), plus the B4 arm variables. NOT `MAXIM_DISABLE_PEER_CONFIG` (code review, wire lens,
   BLOCKING): under it `_apply_lane_config_to_env` returns before copying `llm.n_ctx`/`llm.profile` from the pinned
   `config.json`, so the server would spawn at the tier's n_ctx. The hermetic XDG dir holds no `peer.yml`, and
   `MAXIM_ROLE=solo` outranks every role signal.
@@ -172,8 +172,8 @@ never reap. A missed orphan cannot pass a row anyway: the next row would attach 
      June `SCHEMA_VERSION` stays 1.0.
 3. **`final_report_sha256`** on every row: the harness's hash of the child's `report.json`, taken after exit and
    before any copy.
-4. **A fire-free C prior per `(scenario, trial)`.** DEFERRED to the arm-list PR (prereq 6). The June loop still
-   shares one prior across scenarios, so this PR cannot place it. The fence already fails every C row whose prior
+4. **A fire-free C prior per `(scenario, trial)`.** Placed by prereq 6a: B4 mode runs each scenario's own prior in
+   that scenario's chain (the June loop keeps its shared prior). The fence already fails every C row whose prior
    lacks `fire_free_probe == "clean"`, so nothing passes before that PR lands.
 5. **`b4_row_fence(row, rows, pins) -> list[str]`**, pure. It is wired now into `analyze_exp37.py`: every row's
    reason list is recorded there, without gating (round 1, item 11). The B4 analyzer (prereq 7) then gates on it.
@@ -190,16 +190,21 @@ row (as built; code review delta round):
 | `language_model` | harness | the profile passed as `--language-model`; `--model` must equal it |
 | `server_port` | harness, fence | the port the run's server listens on; every endpoint must be on it |
 | `supervisor_kill_s` | harness | `MAXIM_SUPERVISOR_KILL_S` (> 3); must equal `--supervisor-kill-s` |
-| `argv_template_by_arm` | fence | `{arm: argv with "{goal}" / "{resume_session}" slots}` |
-| `goal_sha256_by_scenario` | fence | `{scenario: sha256(goal)}` |
+| `argv_template_by_arm` | fence | `{arm: argv with "{goal}" / "{resume_session}" slots}`; each Maxim arm's carries exactly one `--seed {seed}` (prereq 6a) |
+| `goal_sha256_by_scenario` | fence | `{scenario: sha256(goal)}`; its keys are the fire's scenarios |
+| `prior_goal_sha256_by_arm` | fence | `{C_prior / bare_C_prior: sha256(the fire-free arc's goal)}`, required when such a prior is pinned (prereq 6a) |
+| `seed_base` | harness, fence | an int in [1, 2**32); a trial's seed is `seed_base + trial` for every arm and attempt (OB19). Fixed at pins freeze, never chosen by inspecting the orders it gives (prereq 6a) |
 | `passthrough_env` | fence | `{name: sha256(value)}` for the PASSTHROUGH names |
-| `fixed_env_sha256` | fence | `{name: sha256(value)}` for the fixed overrides and `MAXIM_SUPERVISOR_KILL_S` |
+| `fixed_env_sha256` | fence | `{name: sha256(value)}` for the fixed overrides (`MAXIM_DISABLE_IMAGINATION=1` required) and `MAXIM_SUPERVISOR_KILL_S` |
 | `arm_env_sha256` | fence | `{arm: {name: sha256(value)}}` |
 | `per_row_vars` | fence | `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID` |
 | `config_files` | fence | `{"config.json": sha256, "profiles.yml": sha256}` |
 | `config_env_files` | fence | the `channels.config.files` map expected (normally `{}`) |
 | `llm_config` | fence | `{path, sha256}`, path repo-relative (the tracked `data/util/llm.json`) |
-| `components` | fence | the `[{path, root, sha256}]` set |
+| `components_allowed_by_scenario` | fence | `{scenario: [{path, root, sha256}]}`: every file a row reads must be in its scenario's set (prereq 6a; replaces the single `components` set, since on-demand loads depend on what the AUT does) |
+| `components_allowed_fire_free` | fence | the same, for a fire-free prior's arc; required when one is pinned |
+| `components_required_always` | fence | the core every row must read (the reflex archetype file) |
+| `components_required_by_scenario` | fence | `{scenario: [...]}`, the scenario's entity file, required of every arm but a fire-free prior |
 | `tools_by_arm` | fence | `{arm: [qualified class]}` |
 | `tools_without_backend` | fence | the classes allowed a `None` backend_kind |
 | `semantic_models` | harness, fence | `{"encoder": name, "similarity": name}` (EC's `config.semantic_model`) |
@@ -208,7 +213,7 @@ row (as built; code review delta round):
 | `interpreter_sha256` | fence | its shebang interpreter's sha256 |
 | `commit` | harness, fence | the fire's one commit, full 40-hex (OB10) |
 | `fire_id` | harness, fence | `b4_` + `[A-Za-z0-9._-]{1,60}`; names the fire's one file (OB15) |
-| `arms` | harness, fence | the fire's distinct arm set, with the priors its resumed arms bind to (S2) |
+| `arms` | harness, fence | the fire's distinct arm set, with the priors its resumed arms bind to, and no fire-free prior without an arm resumed from it (S2; prereq 6a) |
 | `ledger_root` | harness, analyzer | the root commit of `b4-fire-ledger`, full 40-hex (OB17) |
 
 `binary_sha256` hashes the console script, whose shebang holds the absolute venv path, so that pin binds ONE venv
@@ -436,8 +441,9 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
 - **The fire's file is `<fire_id>.jsonl`.** The harness refuses any other `--out` name, so one file is bound to one
   fire.
 - **The emission check's smoke lane is prereq 6's.** The only call site passes `smoke_lane=False`, so B4 refuses to
-  start until prereq 6 lands, as S5 requires. For the same reason, pins naming any arm other than A and B are
-  refused at start.
+  start until prereq 6b lands, as S5 requires. Pins naming any arm other than A and B are refused at start too, now
+  because those arms' builds wait on prereq 2 (the fire-free arc) and prereq 1 (`--aut-stack`, baseline floors
+  B2/B3).
 - **The evidence gate's context.** If its own build reports failures (the prereg lint, for example), the harness
   refuses to start and the analyzer gives no verdict. Otherwise a repo problem would read as a failed attempt 1 and
   buy an attempt 2.
