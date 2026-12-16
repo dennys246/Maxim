@@ -640,6 +640,7 @@ def _operator_reader(monkeypatch: pytest.MonkeyPatch, source: Any, *, interactiv
         operator_stop=threading.Event(),
         orchestrator_source=MagicMock(),
         stop_event=threading.Event(),
+        count_operator_injection=None,  # no run record here (#1944 PR B3)
     )
     result.stdin_thread.join(timeout=5)
     return captured["process_line"]

@@ -293,6 +293,7 @@ def _start_operator_input(monkeypatch: pytest.MonkeyPatch, bridge: Any, narrator
         operator_stop=threading.Event(),
         orchestrator_source=narrator,
         stop_event=stop,
+        count_operator_injection=None,  # no run record here (#1944 PR B3)
     )
     result.stdin_thread.join(timeout=5)
     return captured["process_line"]
@@ -973,7 +974,8 @@ def test_maxims_own_command_lines_bind_as_the_source_does(monkeypatch) -> None:
 
 
 def test_lines_with_no_typed_channel_are_not_stamped_operator(monkeypatch) -> None:
-    """A scripted run's piped stdin (the line reader, no TTY) is no typed channel: its lines bind as the source's."""
+    """A scripted run's piped stdin (the line reader, no TTY) is no typed channel: its lines bind UNKNOWN, neither the
+    clean sim's SIM nor a person's OPERATOR (owner decision 2026-12-15, #1944 PR B3; composed through the binder)."""
     import io
     import sys
 
@@ -989,10 +991,10 @@ def test_lines_with_no_typed_channel_are_not_stamped_operator(monkeypatch) -> No
     process_line = _start_operator_input(monkeypatch, bridge, narrator)
     assert process_line("ask it about lanterns") is False
     guidance, _ = _bind_next(narrator)
-    assert guidance.source is InputSource.SIM
+    assert guidance.source is InputSource.UNKNOWN
     assert process_line("/new probe the lanterns") is False
     goal, _ = _bind_next(narrator)
-    assert goal.source is InputSource.SIM
+    assert goal.source is InputSource.UNKNOWN
 
 
 @pytest.mark.parametrize(("stdin", "expect"), [("tty", True), ("pipe", False), ("closed", False)])

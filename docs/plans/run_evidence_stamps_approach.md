@@ -596,7 +596,8 @@ Round 7 confirmed that items 2, 3 and 5 of the round-6 folds are safe and can be
 - A caller-registered tool (any name, including a replacement `request_interaction`) counts as external.
 - A built-in `RichPromptHandler` whose `_fallback` is replaced binds UNKNOWN.
 - The scenario allowlist is pinned, and a new tool class is external until it is listed.
-- A DM `[Player says: …]` from a stdin answer binds OPERATOR.
+- A DM `[Player says: …]` from a stdin answer binds OPERATOR. (Superseded by the B3 build audit item 7: PR A's rule
+  keeps in-fiction speech off OPERATOR, so it binds the bridge's own at a terminal and UNKNOWN when piped.)
 - A prompt answer read from stdin counts as operator; an EOF default stays SIM (replaces the old "`request_interaction` under `--interactive false` leaves `operator_injections` at 0" guard).
 - A C home whose boot stores differ from its prior's `end_stores_sha256` fails the binding.
 - Two-run test (gates line): a mock C_prior seals, its home is `copytree`'d, and the mock C's `boot_stores_sha256` equals the prior's `end_stores_sha256`. A one-byte change to any file in the copied session directory except `report.json` breaks the equality. A one-byte change to the copied `report.json`'s `llm_summary` changes `inherited_from.report_sha256`, and the test asserts it differs from the prior's outside hash.
@@ -727,6 +728,90 @@ resolved here; none needs an owner decision, because every resolution fails clos
     sole item of its `with` and its body to be one router call, so each derived site reads
     `with derived_scope():` around the unchanged `with role_scope(...):` and its one call. The marked region is the
     same single call (caught by prepr after the first commit; delta round 2).
+
+## B3 build audit (2026-12-15)
+
+What B3 built, and where it departs from the folds above.
+
+1. **Already shipped in PR A.** D4 (`handler_for_interactive_mode`: under OFF the AUT's handler is
+   `NonInteractiveHandler`), D4b (`refuses_unanswered`, `loop_controller.gate_plan_approval`) and the "No one
+   answered; the default was used" wording all landed with #1965. B3 builds only the answer source, its binding and
+   the counts.
+2. **The answer source.** `PromptResponse.answer_source` (`AnswerSource`: `stdin`, `default`, `unknown`, defaulting to
+   `unknown`). Plain tests the raw `readline()` before `strip()` (`""` is end of input), and its `input()` fallback
+   treats `EOFError` as end of input. Rich reports a returned ask as `stdin` and `EOFError` or `KeyboardInterrupt` as
+   `default`. The non-interactive handler reports `default`. The SimPromptHandler reports `stdin` for a delivered line
+   and `default` for a timeout or a stop. A callback reports nothing (`unknown`).
+3. **The three-part key** (`prompts.reports_its_source`):
+   - the exact type is one of the four built-ins;
+   - the class's `prompt` is the one captured at import;
+   - no instance attribute shadows a class method;
+   - the construction state, captured when the run records the handler (`construction_state`: Rich's
+     `_fallback`, `_console` and `_rich_available`), is unchanged by identity, and Rich's fallback is exactly a Plain
+     handler.
+
+   Round-1 review folds: every function and property of each class is captured at import, not only `prompt` (Rich
+   answers through its `_prompt_*` helpers); Rich's fallback must itself pass the key; and a SimPromptHandler's
+   construction state is its `_on_answer` and `_response_queue`, since its delivery count and its answers depend on
+   them (Executor 2, 3).
+
+   "The handler the run built" is identity on the record: `orchestrator._aut_prompting` calls
+   `RunEvidence.record_prompting(tool=, handler=, builtin=prompt_handler is None)` once the AUT's registry is built.
+4. **Where answers count.**
+   - `RequestInteractionTool.execute` calls `_count_answer` for each answer a handler returns, and counts only when
+     the tool is the run's own (`run_evidence.for_interaction_tool`, by identity).
+   - A believed `stdin` answer counts in `operator_injections`. A believed `default` is the sim's own and is not
+     counted.
+   - Anything else counts in `unverified_requests`, added to the window count at the seal.
+   - The SimPromptHandler counts each delivery through its `on_answer` hook (`RunEvidence.count_operator_injection`),
+     so the tool does not count its `stdin` answers again. `operator_input._process_line` counts every line it takes
+     and delivers with `count=False`, so one line counts once.
+   - A `default` read is no answer to the tool either (round-1 review, Executor 4): a Plain read at end of input
+     used to answer a critical request with "User responded: ", where D4b refuses. Same root as D4b, fixed here.
+5. **Operator lines** (Design item 5). The reader counts every non-empty line it takes, including commands that inject
+   nothing (`/status`, `/help`). That is an overcount, which fails closed against the gates line's fence
+   (`operator_injections == 0`, §Stamps "Fence"); B4 runs with `stdin=DEVNULL`, so its reader takes no line. The
+   counter is passed in: `start_operator_input(count_operator_injection=)` is required (the record's counter, or None
+   for a run without one), and `_aut_prompting` returns it from the same `for_start` lookup as the handler's hook
+   (round-1 review, Architecture S1: no silent lookup through the bridge's slot).
+6. **Owner decision (2026-12-15): piped operator text binds UNKNOWN.**
+   - This replaces Design item 5's "binds OPERATOR". A line read from a stdin that is not a terminal is neither the
+     sim's nor a verified person's.
+   - `operator_input._typed_by` is OPERATOR at a TTY and UNKNOWN otherwise. It was `None`, which bound the source's
+     own SIM on a clean sim.
+   - Text typed at a terminal keeps PR A's rule: OPERATOR for the operator's lines, and the bridge's own for the DM's
+     in-fiction speech, which never binds OPERATOR.
+   - Consequence: actions that piped text triggers are voice-gated, and a piped "yes" is no longer the sim's
+     approval.
+7. **The DM sinks** (§Round-6 folds item 3, departing from its guard "binds OPERATOR": PR A's rule keeps in-fiction
+   speech off OPERATOR). `dm_runtime._prompt_human_choice` returns `(choice, origin)`, and `[Player says: …]` and
+   `[Player chose: …]` bind `_player_origin(response, handler)`:
+   - `None` (the bridge's own) for a default or a line typed at a terminal, from the run's own SimPromptHandler only
+     (round-1 review, Architecture N1);
+   - UNKNOWN otherwise (item 6). `prompts.stdin_origin` is the one rule both readers apply (Wire W3).
+
+   They are counted at delivery (item 4).
+8. **After the seal.** A count after the seal reads the counts (`_counts_taken`, set in the same critical section:
+   round-1 review, Executor 1) stamps `sealed` false and every count null, with a seal problem. `operator_injections`
+   joins the counted keys, so it is null whenever the run is not sealed. Accepted residual (Architecture N3): a line
+   counted after the run's last save (a stdin reader that outlived its join) only logs; the report on disk is not
+   re-saved.
+9. **Function length.**
+   - `start_simulation_mode` goes from 1340 to 1330 lines: the prompt-handler choice, the bridge's prompt gate, the
+     registry build and the user-registered tools' injection (still after the recording) moved to
+     `orchestrator._aut_prompting`, paying for the operator counter's keyword.
+   - `start_operator_input` (at the 200-line threshold, unpinned) stays under it: the interactive hint moved
+     verbatim to `_show_interactive_hint`.
+10. **Not in B3.** A tool that a caller registered in place of the run's `request_interaction` counts nothing here.
+    Its results are `external_tool_results`, which B4-stamps owns (§Round-7 folds item 1).
+11. **The UNKNOWN stamp reaches the binder** (round-1 review, Wire W1, DO-NOT-MERGE before the fold). The sim
+    adapter carried only OPERATOR from a percept (`_operator_origin`), so the binder fell through to the clean sim's
+    SIM and a piped line was still SIM at every gate. `_operator_origin` now carries OPERATOR and UNKNOWN, and
+    `bind_observation_input` honours `"unknown"` (it only tightens). A composed test drives inject → adapter → binder.
+    A percept nobody stamped reads UNKNOWN (`Percept.origin`'s default), so it is carried too. In a clean sim,
+    every text source stamps its own origin (`ConversationalSource._origin` stamps SIM, and the scenario source,
+    never clean, stamps UNKNOWN), so no clean sim's own text changes binding. A future source that forgets to stamp
+    binds UNKNOWN, the fail-closed side (`test_sim_adapter_unflatten.py` pins both).
 
 ## Plan
 
