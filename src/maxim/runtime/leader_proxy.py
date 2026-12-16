@@ -20,11 +20,13 @@ Supersedes debug_status_server.py (which only served /v1/debug/status).
 from __future__ import annotations
 
 import collections
+import io
 import json
 import logging
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -783,6 +785,10 @@ class _Relayed(NamedTuple):
     complete: bool
 
 
+class _ClientStoppedReading(Exception):
+    """A streamed relay's write to the client failed (closed, reset, or one slice unread for the client timeout)."""
+
+
 def _relay_stream_body(
     stream: Any,
     wfile: Any,
@@ -844,8 +850,11 @@ def _relay_stream_body(
                     body_chunks.append(chunk)
                     # One write per frame: per token, three small writes could each wait on Nagle and
                     # the peer's delayed ACK.
-                    wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-                    wfile.flush()
+                    try:
+                        wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                        wfile.flush()
+                    except OSError as client_err:
+                        raise _ClientStoppedReading(client_err) from client_err
             if detector is not None and data_idle_s is not None and time.monotonic() - last_data > data_idle_s:
                 cut = True
                 logger.warning(
@@ -858,6 +867,18 @@ def _relay_stream_body(
                 break
         if on_progress is not None and not cut:
             on_progress()  # a clean end: the request completed
+    except _ClientStoppedReading as gone:
+        failed = True
+        # The client, not the upstream: it closed, or did not read one write slice in _CLIENT_IO_TIMEOUT_S.
+        logger.warning(
+            "Client stopped reading the stream (req=%s peer=%s path=%s chunks=%d elapsed_ms=%.0f): %s",
+            request_id[:8] if request_id else "none",
+            peer_ip,
+            path,
+            len(body_chunks),
+            (time.time() - t0) * 1000,
+            gone.__cause__,
+        )
     except Exception as chunk_err:
         failed = True
         # Mid-stream failure: log with request context so operators
@@ -1166,6 +1187,116 @@ class _UpstreamModelsCache:
             return time.monotonic() - self._last_read >= min_interval_s
 
 
+# ─── client-connection bounds ─────────────────────────────────────────
+# What a client controls before it authenticates is when it sends a request, how slowly it sends the request head,
+# and how many connections it opens; every body read comes after ``_check_auth``. Each is bounded here, so a client
+# that never authenticates cannot hold a handler thread for long, nor many of them.
+_CLIENT_IO_TIMEOUT_S = 30.0  # one recv of a body, or one write slice, on a client connection
+_REQUEST_HEAD_DEADLINE_S = 30.0  # the request line and headers, from their first byte, however slowly they trickle
+# A new connection's wait for its first byte; an authenticated keep-alive connection waits longer, past cloudflared's
+# 90 s pooled-connection timeout, so the proxy does not close a connection cloudflared is about to reuse.
+_FIRST_REQUEST_WAIT_S = 30.0
+_KEEPALIVE_IDLE_S = 100.0
+# The connection cap is this headroom plus the admission cap (MAXIM_PROXY_MAX_CONCURRENT, default 4: 128 in all):
+# cloudflared's default idle pool (100) and the unadmitted GETs (/v1/models, debug, substrate) fit beside the admitted
+# requests, so an operator who raises the admission cap raises this one with it. A request #1762's admission queue
+# holds waiting also holds its connection here: that queue's depth must fit in the headroom.
+_CONNECTION_HEADROOM = 124
+_WRITE_SLICE_BYTES = 64 * 1024  # ``sendall``'s timeout bounds a whole call, so a large body is sent in slices
+
+
+class _ClientSocketIO(socket.SocketIO):
+    """A client connection's raw reader: while a request head is awaited, every recv waits only for the time left.
+
+    ``arm(wait_s)`` starts a request: the first byte must arrive within ``wait_s``, then the whole head within
+    ``_REQUEST_HEAD_DEADLINE_S`` of it; the socket timeout is set to the time left before EACH recv, so a head
+    trickled a byte at a time is still cut at its deadline (a plain socket timeout restarts with every byte).
+    ``disarm()`` ends the head and restores ``_CLIENT_IO_TIMEOUT_S`` for the body reads and the response writes,
+    which share the socket's one timeout."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        super().__init__(sock, "rb")
+        self._conn = sock  # ``SocketIO._sock`` is not typed public
+        self._until: float | None = None
+        self._head_started = False
+
+    def arm(self, wait_s: float) -> None:
+        self._until = time.monotonic() + wait_s
+        self._head_started = False
+
+    def disarm(self) -> None:
+        if self._until is not None:
+            self._until = None
+            self._conn.settimeout(_CLIENT_IO_TIMEOUT_S)
+
+    def readinto(self, b: Any) -> int | None:
+        if self._until is None:
+            return super().readinto(b)
+        left = self._until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request head did not arrive in time")
+        self._conn.settimeout(left)
+        n = super().readinto(b)
+        if n and not self._head_started:
+            self._head_started = True
+            self._until = time.monotonic() + _REQUEST_HEAD_DEADLINE_S
+        return n
+
+
+class _SlicedSocketWriter(io.BufferedIOBase):
+    """A client connection's writer: ``sendall`` in ``_WRITE_SLICE_BYTES`` slices, so ``_CLIENT_IO_TIMEOUT_S``
+    bounds each slice (a stalled reader) and not the whole body (a 16 MB bundle to a slow but live reader)."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: Any) -> int:
+        with memoryview(b) as view, view.cast("B") as data:
+            for start in range(0, len(data), _WRITE_SLICE_BYTES):
+                self._sock.sendall(data[start : start + _WRITE_SLICE_BYTES])
+            return len(data)
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+
+class _LeaderProxyServer(ThreadingMixIn, HTTPServer):
+    """The LeaderProxy's server: a thread per connection (cloudflared's HTTP/2 multiplexing arrives as concurrent
+    connections; plain ``HTTPServer`` would block a POST behind a kept-alive GET), at most ``max_connections``
+    at once. Over the cap a connection is closed unserved, with no thread."""
+
+    daemon_threads = True
+
+    def __init__(self, *args: Any, max_connections: int, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.max_connections = max_connections
+        self._connection_slots = threading.BoundedSemaphore(max_connections)
+        self._last_refusal_log = 0.0
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._connection_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            now = time.monotonic()
+            if now - self._last_refusal_log >= 60.0:
+                self._last_refusal_log = now
+                logger.warning("LeaderProxy: %d client connections open; refusing more", self.max_connections)
+            return
+        try:
+            super().process_request(request, client_address)  # starts the thread; it releases the slot
+        except BaseException:
+            self._connection_slots.release()  # the thread never started (``can't start new thread``)
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
+
 class _ProxyHandler(BaseHTTPRequestHandler):
     """Reverse-proxy handler with auth, logging, and debug endpoints."""
 
@@ -1193,10 +1324,53 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # endpoints. Default None → those routes 404 (no new always-on peer
     # surface on an ordinary leader; `maxim oasis serve` injects a store).
     oasis_store: Any = None
+    # Per connection, set by ``setup``. The class defaults fail closed: a handler built without ``setup`` keeps no
+    # connection alive.
+    _authenticated: bool = False
+    _client_io: _ClientSocketIO | None = None
+    _last_error_log: float = 0.0  # class-wide: rate-limits ``log_error`` across every connection
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # Route to structured logger instead of stderr
         pass
+
+    def log_error(self, format: str, *args: Any) -> None:  # noqa: A002
+        """http.server's own errors (a request head cut at its deadline, a malformed request): one INFO line per
+        10 s at most, so slow or idle clients show in the log without a flood of them filling it."""
+        now = time.monotonic()
+        if now - _ProxyHandler._last_error_log >= 10.0:
+            _ProxyHandler._last_error_log = now
+            logger.info("LeaderProxy client %s: " + format, self.client_address[0], *args)
+
+    # ─── the connection's bounds (``_ClientSocketIO``, ``_SlicedSocketWriter``) ──
+
+    def setup(self) -> None:
+        """A copy of ``socketserver.StreamRequestHandler.setup`` (CPython 3.10–3.13) with this proxy's reader and
+        writer (the bounds above the class); it does not call ``super().setup()``, which would build a second reader."""
+        self.connection = self.request
+        self.connection.settimeout(_CLIENT_IO_TIMEOUT_S)
+        if self.disable_nagle_algorithm:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, True)
+        self._client_io = _ClientSocketIO(self.connection)
+        conn: Any = self.connection
+        conn._io_refs += 1  # as socket.makefile counts its readers (CPython's socket._io_refs)
+        self.rfile = io.BufferedReader(self._client_io)
+        self.wfile = _SlicedSocketWriter(self.connection)
+        self._authenticated = False
+
+    def handle_one_request(self) -> None:
+        """One request, its head bounded in time; a connection stays open only once a request on it authenticated
+        (an unauthenticated keep-alive, an OPTIONS every 29 s, would otherwise hold its thread for good)."""
+        client_io = self._client_io
+        if client_io is not None:
+            client_io.arm(_KEEPALIVE_IDLE_S if self._authenticated else _FIRST_REQUEST_WAIT_S)
+        try:
+            super().handle_one_request()
+        finally:
+            if client_io is not None:
+                client_io.disarm()
+        if not self._authenticated:
+            self.close_connection = True
 
     # ─── admission control (Phase 7b) ────────────────────────────────
 
@@ -1288,7 +1462,13 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         connection closed (``_send_json`` closes on every error), so no unread bytes are parsed as a request.
         """
         self._request_target = None
-        if not super().parse_request():
+        try:
+            parsed = super().parse_request()
+        finally:
+            client_io = self._client_io
+            if client_io is not None:
+                client_io.disarm()  # the head is in: the body and the response get the per-operation timeout
+        if not parsed:
             return False
         refusal = _framing_refusal(self.headers)
         if refusal is None:
@@ -1342,6 +1522,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "proxy auth not configured"})
             return False
         if not self.auth.is_bearer:
+            self._authenticated = True  # the operator's --insecure: every request is admitted
             return True
         api_key = self.auth.key
         assert api_key is not None  # ProxyAuth.__post_init__ guarantees it for the bearer kind
@@ -1361,6 +1542,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             except TypeError:
                 credential_ok = False
             if credential_ok:
+                self._authenticated = True  # this connection may now be kept alive (handle_one_request)
                 return True
             # Log ONLY the peer + a static reason — never key material, not
             # even a prefix or a hash of it. (Logging a prefix trips CodeQL
@@ -3099,6 +3281,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Maxim-Request-Id")
             self.send_header("Access-Control-Max-Age", "86400")
+        if not self._authenticated:
+            self.send_header("Connection", "close")  # unauthenticated: the connection is not kept (handle_one_request)
         self.end_headers()
 
     # ─── helpers ──────────────────────────────────────────────────────
@@ -3345,14 +3529,10 @@ def start_leader_proxy(
         },
     )
 
-    # ThreadingHTTPServer handles concurrent connections from cloudflared's
-    # HTTP/2 multiplexing. Plain HTTPServer is single-threaded and blocks
-    # POST requests while a keep-alive GET connection is open.
-    class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
-        daemon_threads = True
-
     try:
-        server = _ThreadingHTTPServer((bind_host, proxy_port), handler)
+        server = _LeaderProxyServer(
+            (bind_host, proxy_port), handler, max_connections=_CONNECTION_HEADROOM + max(max_concurrent, 0)
+        )
     except OSError as e:
         logger.warning("LeaderProxy port %d in use: %s", proxy_port, e)
         return None
