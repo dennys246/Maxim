@@ -87,7 +87,8 @@ def test_a_sub_aut_whose_loop_dies_is_logged_and_named_in_the_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.ERROR, logger="maxim.simulation.tools"):
-        _tool, report = _spawn_a_dying_sub_aut(tmp_path, monkeypatch)
+        tool, report = _spawn_a_dying_sub_aut(tmp_path, monkeypatch)
+    tool.tear_down_sub()  # #1263: the parent run's end releases the sub-AUT (its agent's plan writers)
     err = report["aut_error"]
     assert err.startswith("RuntimeError: perception trace fault at "), report
     assert _SECRET not in err and len(err) <= 300  # reaches the LLM: reduced, then cut (#1801 F3)

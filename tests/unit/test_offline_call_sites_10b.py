@@ -826,11 +826,11 @@ def test_a_paper_section_refused_mid_write_propagates_through_the_cli(
 # (``MaximAgent(shared_router=)``; tests/unit/test_agent_router_slots_1228.py).
 
 
-def test_a_refused_run_router_ends_the_proposal_worker_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_refused_run_router_ends_the_proposal_worker_by_name(owned, monkeypatch: pytest.MonkeyPatch) -> None:
     from maxim.agents import exec_agent as exec_mod
     from maxim.agents.maxim_agent import MaximAgent
 
-    exec_agent = MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT).exec_agent
+    exec_agent = owned(MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT)).exec_agent
 
     def refused(_ctx: object) -> None:
         raise _offline.OfflineRefusal("router[dispatch] refused: lane-large")
@@ -846,15 +846,18 @@ def test_a_refused_run_router_ends_the_proposal_worker_by_name(monkeypatch: pyte
     assert said == ["ExecAgent stops proposing: router[dispatch] refused: lane-large"]
 
 
-def test_propose_goal_keeps_a_refusal_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_propose_goal_keeps_a_refusal_typed(owned, monkeypatch: pytest.MonkeyPatch) -> None:
     from maxim.agents.maxim_agent import MaximAgent
 
-    exec_agent = MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT).exec_agent
+    exec_agent = owned(MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT)).exec_agent
     exec_agent._run_pre_deliberation = lambda _ctx: ""  # type: ignore[method-assign]
 
     def refused(*_a: object) -> None:
         raise _offline.OfflineRefusal("router[dispatch] refused")
 
     monkeypatch.setattr(exec_agent, "_invoke_llm_for_goal", refused)
-    with pytest.raises(_offline.OfflineRefusal):  # not "Language model error during plan generation"
-        exec_agent._propose_goal(exec_agent._memory.build_context())
+    try:
+        with pytest.raises(_offline.OfflineRefusal):  # not "Language model error during plan generation"
+            exec_agent._propose_goal(exec_agent._memory.build_context())
+    finally:
+        exec_agent.on_stop()  # #1263: stops the LLM worker (and its pool's lane threads) the proposal built lazily

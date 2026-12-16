@@ -80,7 +80,8 @@ class TestThreadRegistry:
         thread.join(timeout=1.0)
 
     def test_stop_all_stops_threads(self):
-        """stop_all terminates running threads."""
+        """stop_all forgets every thread and names the ones it could not stop: its force-kill (an async SystemExit)
+        cannot reach a thread blocked in C, as this one is in ``Event.wait``, so it is reported, not ended."""
         from maxim.utils.thread_manager import ThreadRegistry
 
         registry = ThreadRegistry()
@@ -98,11 +99,13 @@ class TestThreadRegistry:
         registry.register("test", thread)
         thread.start()
 
-        # Stop with short timeout
-        registry.stop_all(timeout=2.0)
-
-        # Should have stopped
-        assert len(registry) == 0
+        try:
+            assert registry.stop_all(timeout=0.5) == ["test"]
+            assert len(registry) == 0
+        finally:
+            stop.set()  # the test ends its own worker (#1263)
+            thread.join(timeout=5.0)
+        assert stopped.is_set()
 
     def test_clear(self):
         """clear removes all threads without stopping."""

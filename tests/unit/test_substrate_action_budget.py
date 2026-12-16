@@ -103,16 +103,18 @@ class TestBridgeGate:
         _record(bridge)  # actions past the bound still count against the window
         assert bridge.substrate_action_allowed() is False
 
-    def test_send_and_wait_opens_new_window(self):
+    def test_send_and_wait_opens_new_window(self, owned):
         """The turn boundary resets the budget — the AUT gets exactly N
         actions per turn regardless of narrator wall-clock."""
-        bridge = SimulationBridge(
-            approval_exempt=True,
-            response_timeout=0.3,
-            settle_s=0.1,
-            aut_mode="substrate-primary",
-            substrate_actions_per_turn=2,
-            loop_slot=NoRunEvidence("test: no run report"),
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True,
+                response_timeout=0.3,
+                settle_s=0.1,
+                aut_mode="substrate-primary",
+                substrate_actions_per_turn=2,
+                loop_slot=NoRunEvidence("test: no run report"),
+            )
         )
         _record(bridge)
         _record(bridge)
@@ -154,7 +156,7 @@ class TestBridgeGate:
         for _ in range(10):
             assert bridge.substrate_action_allowed() is False
 
-    def test_denial_logs_once_per_window(self, tmp_path):
+    def test_denial_logs_once_per_window(self, tmp_path, owned):
         """The S6 visibility channel itself (review fold, Architecture #6):
         the once-per-window sim_log denial must fire exactly once per
         exhausted window and re-arm at the turn boundary — a refactor
@@ -167,13 +169,15 @@ class TestBridgeGate:
         log_path = tmp_path / "sim_log.jsonl"
         enable_sim_logging(log_path=str(log_path))
         try:
-            bridge = SimulationBridge(
-                approval_exempt=True,
-                response_timeout=0.3,
-                settle_s=0.1,
-                aut_mode="substrate-primary",
-                substrate_actions_per_turn=1,
-                loop_slot=NoRunEvidence("test: no run report"),
+            bridge = owned(
+                SimulationBridge(
+                    approval_exempt=True,
+                    response_timeout=0.3,
+                    settle_s=0.1,
+                    aut_mode="substrate-primary",
+                    substrate_actions_per_turn=1,
+                    loop_slot=NoRunEvidence("test: no run report"),
+                )
             )
             _record(bridge)
             assert bridge.substrate_action_allowed() is False
