@@ -249,10 +249,15 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   - n well above 5: arm A's SD within a fire is 0.12–0.27, and its mean drifted 0.42 → 0.75 between fires
     (L8), which is why the gate is a within-fire difference.
   - `run_benchmark`'s arm loop is three hard-coded blocks; B4's frozen arm mapping replaces them.
-- **T1-2's evidence path to 1.4.0 (D14; owner decision 2026-12-05, "record as written").** 1.3.6 is the last patch
-  that may release with T1-2 STALE: it takes `release-1.3.6-T1-2`, written by the 1.3.6 release session under the
-  2026-10-18 amendment ([roadmap_1_3_x.md](roadmap_1_3_x.md) §Path to 1.4.0). A 1.3.7 needs a new owner decision
-  (release_1_3_5.md D14), and 1.4.0 takes no exception. So T1-2 must move on B4's evidence before 1.4.0, and only
+- **T1-2's evidence path to 1.4.0 (D14; owner decision 2026-12-05, "record as written"; amended 2026-12-10).**
+  *Superseded 2026-12-10:* "1.3.6 is the last patch that may release with T1-2 STALE; a 1.3.7 needs a new owner
+  decision." The owner replaced that with a standing rule for patches (release_1_3_6.md §Later decisions
+  (2026-12-10)): until 1.4.0, a 1.3.x patch that moves no ledger row and makes no new behavioural claim may ship with
+  T1-2 STALE, provided the README, the site and the release notes all show T1-2 as STALE. The evidence gate holds one
+  release per clause, so each such patch still commits its own `release-1.3.x-T1-2` clause before its bump, citing
+  the rule (1.3.6's is `release-1.3.6-T1-2`). **If B4 has not run by the next patch,** that patch (1.3.7, planned
+  mid-January, then 1.3.8 and 1.3.9) ships under the same rule; 1.4.0 (planned April) takes no exception and waits
+  for B4. So T1-2 must move on B4's evidence before 1.4.0, and only
   evidence that passes the B4 prereg's §Row integrity counts (CLAUDE.md, weak evidence never gates). The path, in
   dependency order:
   1. **B0b, AUT attribution** (B4 prerequisite 3; the 1.3.6 gates line builds it from 2026-12-05). Without it the
