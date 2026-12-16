@@ -372,7 +372,8 @@ jobs:
   # ── The merge gate's settings (M6 / D63; owner decisions 2026-10-06) ─────────
   # GitHub refuses a merge while a required check is absent, given the settings pinned in
   # scripts/repo_settings_expected.json; this job catches those settings DRIFTING (a removed required check, admins
-  # un-enforced, a new ruleset, CodeQL losing a language, a ruleset bypass USED). "(nightly)" in the name means the
+  # un-enforced, a new ruleset, CodeQL losing a language, a ruleset bypass USED), and the B4 fire ledger's protection
+  # (`b4-fire-ledger`: its rules, ruleset, creation and force-push/deletion activity; OB17). "(nightly)" in the name means the
   # release gate (scripts/check_nightlies.py) refuses to publish while it is red. The token (Administration:
   # Read-only, this repo only) lives in the `settings-check` environment, deployable from `main` only, so no PR run
   # can read it; without it the check exits 2, never passes. GitHub auto-creates a missing environment UNFENCED the

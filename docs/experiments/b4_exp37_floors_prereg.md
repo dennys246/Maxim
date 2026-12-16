@@ -80,6 +80,11 @@ LLM agent. Its record cannot carry a claim today:
     before the first row of the first block. The harness also reads the live rules before each block's push and
     refuses without them, and the ledger reader refuses any history that is not append-only from the root the pins
     name (`ledger_root`).
+    Follow-ups the same day (strict; the owner's answers were relayed by the merge-train session): the branch also
+    requires signed commits, and the harness requires that rule too; the harness's rules read is pinned to
+    github.com. Applied 2026-12-16 UTC (the evening of 12-15, owner's local time). The owner created the branch with
+    root `17d1bc2ff2a1ef7cc8ea02ce03575439f9ad801f` at 00:59:31Z. The merge-train Claude session, on the owner's
+    explicit instruction to it and under the owner's gh login, created ruleset 29647176 at 01:00:16Z.
   - **OB18:** a sub-sim that crashes (any stop other than the typed causes) stays an untyped stop: the trial is
     EXHAUSTED under OB16. There is no `sim_failed` cause.
 - **Whole-leader stop per block (confirmed 2026-12-14, as written).** For each block the owner stops the whole
@@ -192,7 +197,10 @@ and an unknown `run_evidence` or channel key fails too.
   `config.json` and `profiles.yml`, which `b4_pins.json` binds by hash (`config_files`). They are committed with this
   prereg, and the sha256 of `b4_pins.json` is stated here. First-time setup runs in this order (OB17):
   1. The owner creates `b4-fire-ledger` with a signed root commit that adds nothing under `fires/`.
-  2. The owner applies the branch ruleset, and the settings PR pins it.
+  2. The branch ruleset is applied (2026-12-16: by the merge-train session on the owner's explicit instruction), and
+     the settings PR pins it. Every box that runs the harness signs with a key GitHub verifies for the owner (key
+     uploaded, committer email verified): the branch requires signed commits, so an unverified signature is refused
+     at the push, before any row.
   3. The root commit's sha is written into each pilot candidate's pins as `ledger_root`, before that candidate's
      first pilot row.
   4. The hash is stated below.

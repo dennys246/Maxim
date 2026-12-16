@@ -1,5 +1,6 @@
 {
   "acknowledged_bypasses": [],
+  "acknowledged_ledger_activity": [],
   "codeql_default_setup": {
     "languages": [
       "actions",
@@ -37,6 +38,40 @@
       "type": "non_fast_forward"
     }
   ],
+  "ledger_creations": [
+    {
+      "actor": "dennys246",
+      "after": "17d1bc2ff2a1ef7cc8ea02ce03575439f9ad801f",
+      "at": "2026-12-16T00:59:31Z",
+      "before": "0000000000000000000000000000000000000000",
+      "id": 54920455915,
+      "type": "branch_creation"
+    }
+  ],
+  "ledger_effective_rules": [
+    {
+      "parameters": null,
+      "ruleset_id": 29647176,
+      "type": "deletion"
+    },
+    {
+      "parameters": null,
+      "ruleset_id": 29647176,
+      "type": "non_fast_forward"
+    },
+    {
+      "parameters": null,
+      "ruleset_id": 29647176,
+      "type": "required_signatures"
+    }
+  ],
+  "ledger_rulesets": {
+    "29647176": {
+      "current_user_can_bypass": "never",
+      "enforcement": "active",
+      "updated_at": "2026-12-16T01:00:16.243+00:00"
+    }
+  },
   "protection": {
     "allow_deletions": {
       "enabled": false
