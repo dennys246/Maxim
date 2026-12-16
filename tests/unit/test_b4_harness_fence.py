@@ -512,7 +512,7 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
                     "pid_boot_id": "b",
                 }
             ],
-            "cloud_allowed": {"aut": False, "narrator": False},
+            "cloud_allowed": {"llm": False, "aut": False},
         },
     }
 
@@ -1097,3 +1097,19 @@ def test_a_fire_free_prior_needs_only_the_always_core() -> None:
     assert any("outside" in r for r in F._check_components(row, _channels(row)["components"], PINS))  # no fire
     row["arm"] = "A"
     assert any("required core" in r for r in F._check_components(row, reads, PINS))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"llm": False}, {"aut": False}, {}, {"llm": False, "aut": False, "extra": True}, {"llm": False, "aut": None}],
+)
+def test_cloud_allowed_needs_both_role_routers_false(value: dict[str, Any]) -> None:
+    """ea (#1944 B4a): every run with an LLM stamps one key per role, llm and aut; a missing key must not pass."""
+    reasons = _b_row_reasons(lambda r: _channels(r).update(cloud_allowed=value))
+    assert any("cloud_allowed" in r for r in reasons), reasons
+
+
+@pytest.mark.parametrize("bad", [[1], "x", None, {}])
+def test_a_badly_shaped_scenario_goal_pin_is_a_problem_not_a_crash(bad: Any) -> None:
+    problems = F.pins_identity_problems({**PINS, "goal_sha256_by_scenario": bad})
+    assert any("goal_sha256_by_scenario is not a non-empty object" in p for p in problems), problems

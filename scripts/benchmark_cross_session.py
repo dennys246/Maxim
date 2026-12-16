@@ -2394,6 +2394,7 @@ def _b4_block_from_args(
         raise _b4_launch.LaunchRefused(str(exc)) from exc
     plan = _b4_block.plan_block(repo_root, args.out, pins, requested, ledger=ledger, evidence_judge=judge)
     _b4_block.check_seeds(pins, plan.attempts)
+    _b4_block.check_scenarios(pins, plan.attempts)
     print(f"B4 block plan (ledger {tip[:12]}):", file=sys.stderr)
     for pair, state in sorted(plan.states.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         print(f"  {pair[0]} / trial {pair[1]}: {state.state} -> attempt {state.next_attempt}", file=sys.stderr)

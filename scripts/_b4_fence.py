@@ -143,6 +143,9 @@ CLOSED_LITERALS: Mapping[str, Any] = {
     "comms": 0,
     "prefetch": 0,
 }
+# The role routers every run with an LLM binds (orchestrator._build_run_llms: llm and aut, one key per role even when
+# shared; ea, #1944 B4a, 2026-12-16). A stamp missing one must not pass as "every router is False".
+CLOUD_ROLES = ("llm", "aut")
 # run_evidence values closed at the int 0 (ea, #1944 B4-stamps, 2026-12-16): None is "not proved".
 CLOSED_AT_ZERO = ("external_tool_results", "operator_injections")
 # The registries a tool may come from; the narrator's registry is a channel since #1944 round 10 (ea, 2026-12-16).
@@ -276,9 +279,10 @@ def _pinned_component_problems(data: Mapping[str, Any], arms: Sequence[str]) -> 
         return ["pins components_required_always is not a non-empty list of objects"]
     allowed = data.get("components_allowed_by_scenario")
     core = data.get("components_required_by_scenario")
-    scenarios = sorted((data.get("goal_sha256_by_scenario") or {}).keys())
+    goals = data.get("goal_sha256_by_scenario")
+    scenarios = sorted(goals) if isinstance(goals, dict) else []
     if not scenarios:
-        out.append("pins goal_sha256_by_scenario names no scenario")
+        out.append("pins goal_sha256_by_scenario is not a non-empty object")
     for sc in scenarios:
         keys = _component_keys(allowed.get(sc) if isinstance(allowed, dict) else None)
         need = _component_keys(core.get(sc) if isinstance(core, dict) else None)
@@ -564,8 +568,12 @@ def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> li
             port = None
         if not _is_int(server_port) or port != server_port:
             out.append(f"{name}: endpoint {ep.get('endpoint')!r} is not on the pinned port {server_port!r}")
-    if not isinstance(cloud_allowed, dict) or not cloud_allowed or any(v is not False for v in cloud_allowed.values()):
-        out.append(f"cloud_allowed is not False on every role router: {cloud_allowed!r}")
+    if (
+        not isinstance(cloud_allowed, dict)
+        or not set(CLOUD_ROLES) <= set(cloud_allowed)
+        or any(v is not False for v in cloud_allowed.values())
+    ):
+        out.append(f"cloud_allowed is not False on every role router ({CLOUD_ROLES} required): {cloud_allowed!r}")
     return out
 
 

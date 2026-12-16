@@ -88,6 +88,15 @@ def check_seeds(pins: F.Pins, planned: Sequence[A.AttemptKey]) -> None:
         raise _b4_launch.LaunchRefused(f"trials {bad} have a seed outside [1, 2**32) under seed_base")
 
 
+def check_scenarios(pins: F.Pins, planned: Sequence[A.AttemptKey]) -> None:
+    """Every planned scenario has its pinned goal, so a scenario the pins never name is refused before the ledger
+    push instead of failing every row of its attempts (delta review 2, NIT 2)."""
+    named = set(pins.data.get("goal_sha256_by_scenario") or {})
+    unknown = sorted({k[0] for k in planned} - named)
+    if unknown:
+        raise _b4_launch.LaunchRefused(f"scenarios {unknown} are planned but the pins name no goal for them")
+
+
 def emission_problems(projected: Sequence[str], *, smoke_lane: bool) -> list[str]:
     """S5: every stamp the fence reads is projected into a row, and the recorded-response smoke row per pinned arm
     (prereq 6's smoke lane) went through the real loop and the real verdict. ``smoke_lane`` is False until that

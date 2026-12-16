@@ -116,6 +116,9 @@ Arms whose build is missing stay refused at start as today (pins naming any arm 
   - **The `narrator` registry.** The narrator's registry is a channel (round 10). The fence refuses any registry
     other than aut/sub_aut/reflex, so `"narrator"` joins the accepted set, and its tool classes join the pinned
     per-arm allowlist.
+  - **`channels.cloud_allowed`** must hold both role routers, `llm` and `aut`, each False: every run with an LLM binds
+    both (one key per role even when shared; ea, B4a round 1). A stamp missing either no longer passes as "every
+    router is False".
   - **`operator_injections` and `external_tool_results`.** These are fence keys, but only their NAMES were pinned
     (`RUN_EVIDENCE_KEYS`). Both are now closed at the int 0 (`type(v) is int and v == 0`), per ea: None means not
     proved (an unsealed run, or a call whose boundary cannot be told), and False or 0.0 must not pass.
@@ -132,6 +135,9 @@ Arms whose build is missing stay refused at start as today (pins naming any arm 
       parity test on this side: `fenced:ea`. The core is one list for every arm today; it becomes per arm when the
       bare and `maxim_all_off` launches are designed (they may not read the reflex file).
 
+- **Delta review 2 returned STOP; its nits folded:** a badly shaped `goal_sha256_by_scenario` is a pins problem, not
+  a crash; a planned scenario the pins name no goal for is refused before the ledger push; a pilot-shaped attempt is
+  tested end to end.
 - **Review round 1 (three lenses) folded.** The pilot's arm set (A, C_prior, C) is accepted: a fresh arm may stand
   alone, a resumed arm needs its prior, and a fire-free prior needs an arm resumed from it; a chain pinned in part
   runs as its pinned arms. The June loop's unreachable B4 plumbing is removed. Every arm's goal resolves before the

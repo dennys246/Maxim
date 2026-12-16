@@ -802,6 +802,7 @@ def _run_chains(
     *,
     fail_home_suffix: str | None = None,
     prior_goals: dict[str, str] | None = None,
+    arms: tuple[str, ...] = ("A", "B", "C_prior", "C"),
 ) -> tuple[list[dict[str, Any]], Any]:
     """The B4 loop over every Maxim chain whose launch is a plain ``maxim --sim``, two scenarios, a stub child."""
     out = tmp_path / "b4_fire-1.jsonl"
@@ -830,7 +831,6 @@ def _run_chains(
         )
 
     monkeypatch.setattr(harness, "run_one_sim", sim)
-    arms = ("A", "B", "C_prior", "C")
     planned = (("fire_pit", 1, 1), ("deceptive_fire", 1, 2))
     block = B.Block(fire=FIRE, run_id=RUN, planned=planned, arms=arms, ledger_tip="tip", seed_base=500)
     b4 = harness.B4Launch(
@@ -950,7 +950,6 @@ def test_an_unbuilt_arm_is_refused_before_its_attempt_opens(
     harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every arm's goal resolves before the marker: an arm with no build raises with no attempt_open written."""
-    monkeypatch.setattr(harness, "B4_PRIOR_GOAL", {})
     with pytest.raises(RuntimeError, match="prereq 2"):
         _run_chains(harness, tmp_path, monkeypatch, prior_goals={})
     text = (tmp_path / "b4_fire-1.jsonl").read_text() if (tmp_path / "b4_fire-1.jsonl").exists() else ""
@@ -1011,3 +1010,62 @@ def test_a_b4_launch_without_its_seed_is_refused(harness: Any, tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="trial's seed"):
         harness.run_one_sim(data_home=tmp_path, goal="g", model="m", max_turns=1, b4=b4, row_dir=tmp_path, seed=None)
+
+
+def test_a_pilot_shaped_attempt_runs_and_records_every_pinned_arm(
+    harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delta review 2, NIT 3: the pilot pins A, C_prior and C. A stands alone, C_prior>C runs back to back, and the
+    rows sit at positions 0..2 of the drawn order, which the marker records."""
+    pilot = ("A", "C_prior", "C")
+    records, _ = _run_chains(harness, tmp_path, monkeypatch, arms=pilot)
+    rows = [r for r in records if r["record_kind"] == "harness_row" and r["scenario"] == "fire_pit"]
+    order = F.arm_order(501, "fire_pit", pilot)
+    assert [r["arm"] for r in rows] == order and sorted(order) == sorted(pilot)
+    assert [r["b4"]["chain_position"] for r in rows] == [0, 1, 2]
+    assert order.index("C") == order.index("C_prior") + 1
+    opened = [r for r in records if r["record_kind"] == "b4_attempt_open" and r["scenario"] == "fire_pit"]
+    assert opened[0]["b4"]["chain_order"] == F.chain_order(501, "fire_pit", pilot)
+
+
+def test_a_planned_scenario_the_pins_do_not_name_is_refused() -> None:
+    B.check_scenarios(PIN, [("fire_pit", 1, 1)])
+    with pytest.raises(L.LaunchRefused, match="deceptive_fire"):
+        B.check_scenarios(PIN, [("fire_pit", 1, 1), ("deceptive_fire", 1, 1)])
+
+
+@pytest.mark.parametrize(
+    ("planned", "fragment"),
+    [
+        ((("deceptive_fire", 1, 1),), "pins name no goal"),  # PIN names fire_pit only
+        ((("fire_pit", F.SEED_LIMIT, 1),), "outside [1, 2**32)"),
+    ],
+)
+def test_the_block_start_runs_the_scenario_and_seed_checks(
+    harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planned: Any, fragment: str
+) -> None:
+    """Round-3 delta NIT 1: the start checks are CALLED, before the plan becomes a block (and before any push)."""
+    import argparse
+    import types
+
+    monkeypatch.setattr(harness._b4_block, "check_code", lambda root, pins: None)
+    monkeypatch.setattr(harness._b4_block, "check_arms", lambda arms, pins: None)
+    monkeypatch.setattr(harness._b4_block, "origin_repo", lambda checkout: "o/r")
+    monkeypatch.setattr(harness._b4_block, "emission_problems", lambda projected, *, smoke_lane: [])
+    monkeypatch.setattr(harness._b4_attempts, "read_ledger", lambda *a, **k: ([], "tip"))
+    monkeypatch.setattr(harness._b4_attempts, "git_evidence_judge", lambda root: None)
+    monkeypatch.setattr(
+        harness._b4_block, "plan_block", lambda *a, **k: types.SimpleNamespace(attempts=planned, states={})
+    )
+    args = argparse.Namespace(
+        allow_dirty=False,
+        seed_base=None,
+        out=tmp_path / f"{PIN.fire_id}.jsonl",
+        b4_ledger=tmp_path,
+        b4_trials=None,
+        trials=1,
+    )
+    import re
+
+    with pytest.raises(L.LaunchRefused, match=re.escape(fragment)):
+        harness._b4_block_from_args(args, PIN, ("A", "B"), ("fire_pit",), tmp_path)
