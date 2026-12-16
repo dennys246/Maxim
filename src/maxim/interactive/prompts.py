@@ -676,7 +676,7 @@ def _own_methods(cls: type) -> dict[str, object]:
 _OWN_METHODS = {cls: _own_methods(cls) for cls in _SOURCE_REPORTING}
 
 
-def construction_state(handler: PromptHandler) -> tuple[object, ...]:
+def construction_state(handler: object) -> tuple[object, ...]:
     """The instance state a built-in handler's answers rely on, captured when the run records the handler and
     compared by identity at each answer (:func:`reports_its_source`): a :class:`RichPromptHandler` hands off to its
     internal :class:`PlainPromptHandler` and its console, and a :class:`SimPromptHandler` counts each delivery through
@@ -702,7 +702,7 @@ def reports_its_source(handler: object, state: tuple[object, ...]) -> bool:
         return False
     if any(callable(getattr(cls, name, None)) for name in vars(handler)):
         return False
-    now = construction_state(handler)  # type: ignore[arg-type]
+    now = construction_state(handler)
     if len(now) != len(state) or any(a is not b for a, b in zip(now, state)):
         return False
     if cls is RichPromptHandler:
