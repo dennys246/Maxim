@@ -711,7 +711,7 @@ class RobotRequest:
     ``unpinned`` is the operator's typed ``--unpinned`` grant. ``robot_id`` is a library caller's registry id
     override (``Maxim(robot_id=...)``), the legacy lookup key in place of the daemon name. ``media_required`` is the
     typed ``--require-media`` grant (#1806 PR 2b-i): the runtime requires a live camera at connect when its run mode
-    perceives (``selfy.Maxim._camera_required``).
+    perceives (``embodied_runtime.connection.ConnectionMixin._camera_required``).
 
     In-process only (the CLI hands it to ``selfy.Maxim``); it never persists or crosses a wire, so CC3 does not
     apply.

@@ -1022,7 +1022,7 @@ def _validate_media_requirement(args: Any, raw_argv: Sequence[str] | None) -> in
 
     Only a robot run connects the camera: an explicit ``--mode`` that is an embodied run mode
     (``modes/definitions.py::EMBODIED_RUN_MODES``), with no ``--sim``/``--research``/``--benchmark``/``--foundry`` and
-    no one-shot action. The camera is then required only in a perception mode (``selfy.Maxim._camera_required``);
+    no one-shot action. The camera is then required only in a perception mode (``embodied_runtime.connection.ConnectionMixin._camera_required``);
     another embodied mode carries the grant for a later switch (D28 as amended). Returns an exit code to stop with,
     or None to continue.
     """
