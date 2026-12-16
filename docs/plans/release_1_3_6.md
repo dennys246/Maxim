@@ -7,6 +7,24 @@ bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later
 **Revised 2026-12-07** (after this plan merged as #1915): #1912 and #1913 fixed; #1928 added to the exit; the
 2026-12-06 owner decisions and the line 5 measurements recorded (§Later decisions).
 
+> **Released as v1.3.6 "Who said it" (2026-12-17 UTC; cut one day before its target, owner, 2026-12-16;
+> [release_1_3_6.md](../announcements/release_1_3_6.md)).** It ships:
+> - **The exception rows:** #1866 and #1867 (#1866 PR 3), #1609 (#1888), #1729 (#1936, with #1943 PR A and PR B),
+>   #1753 (#1925) and #1806 (PR 1d and PR 2) repaid; #1342, #1632, #1811 and #1825 renewed to 1.3.7 by the owner
+>   (2026-12-07 and 2026-12-09). #1912, #1913 and #1928 are fixed.
+> - **#1944:** PR A (unanswered critical prompts refused outside a clean sim; prefetch only for a line typed at this
+>   machine, #1342 item 2) and the run-evidence stamps B1 and B2.
+> - **What had merged of the lines that do not gate:** the orchestrator slices S0 and S1, #1839 PR B and #1858; world
+>   clock A-pre PRs 2–4; B0b; #1781; the peer and leader fixes #1898, #1899 and #1902; #1263's worker and thread
+>   fixes; #845's and #1288's fixes and dormancy decisions; B4's fence and prereq 9 (scripts and docs only).
+>
+> **Not in it:** #1806 PR 2b and 3, the #1944 stamps B3 and B4, #1263's thread guard, orchestrator S2, #1762's code PRs and the
+> rest of loop phase 2; they carry to the post-cut queue. T1-16 stays EARNED (narrow); T1-2 ships STALE under
+> `release-1.3.6-T1-2`, the first clause under the owner's standing rule for patches (2026-12-10), re-checked by hand
+> at the bump commit as the only STALE or BROKEN row; no new behavioural claim. No new Python warning (§Release
+> notes); the notes name 1.3.5's `CostTracker` `DeprecationWarning` (#1769). `maxim.advisor` is unchanged since
+> v1.3.5, so AvServ needed no §18 notice.
+
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
 and the orchestrator and loop lines take a number when they are ready. [roadmap_1_3_x.md](roadmap_1_3_x.md) §1.3.6
 still names 1.3.6 "the loop, phase 2". This plan keeps that as a line (line 3 below) but does not make the cut wait
