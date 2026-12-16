@@ -36,6 +36,7 @@ functions directly with ``mock=True``; no subprocess, no LLM, no cost.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import importlib.util
 import json
@@ -45,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +58,8 @@ import _provenance  # noqa: E402  (scripts/_provenance.py, loaded from THIS tree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/: _child_env (#1593)
 from _child_env import child_env  # noqa: E402
+import _b4_attempts  # noqa: E402
+import _b4_block  # noqa: E402
 import _b4_fence  # noqa: E402
 import _b4_launch  # noqa: E402
 
@@ -253,7 +257,7 @@ class B4Launch:
     """The B4 launch mode's inputs (docs/plans/b4_harness_fence_approach.md, §Hermetic launch and §Launch mode).
     Harness-local and never persisted, so CC3 does not apply."""
 
-    pins: dict[str, Any]
+    pins: _b4_fence.Pins
     pinned_config_dir: Path
     workdir: Path
     language_model: str
@@ -306,6 +310,10 @@ def _detect_systemic_cause(data_home: Any) -> str | None:
     except Exception:
         return None
     return None
+
+
+class DuplicateRecord(RuntimeError):
+    """A record key the file already holds (I1; in B4 mode the key includes the attempt, N3): a typed exit (7)."""
 
 
 class PreflightError(RuntimeError):
@@ -605,7 +613,7 @@ def b4_block_preflight(b4: B4Launch) -> None:
     got = _b4_launch.maxim_file_in_child(interpreter, kwargs)
     if got is None or Path(got).resolve() != expected:
         raise _b4_launch.BlockHalt(f"a B4 row's child imports maxim from {got!r}, not this repo ({expected})")
-    models = b4.pins.get("semantic_models") or {}
+    models = b4.pins.data.get("semantic_models") or {}
     failures = _b4_launch.encoder_preflight(
         interpreter,
         kwargs,
@@ -1245,12 +1253,23 @@ def _check_cost(cumulative: float, cap: float) -> None:
         raise CostCapExceeded(f"Cumulative cost ${cumulative:.2f} exceeds cap ${cap:.2f}; aborting.")
 
 
-def _load_existing_record_keys(out_path: Path) -> set[tuple[str, int, str, str | None]]:
-    """Build the set of (experiment, trial_pair_id, arm, scenario) tuples
-    already in ``out_path`` so the orchestrator can refuse to re-emit."""
+def _record_key(rec: dict[str, Any]) -> tuple[str, int, str, str | None, Any]:
+    """(experiment, trial_pair_id, arm, scenario, B4 attempt): a B4 trial's two attempts are distinct keys (N3)."""
+    return (
+        rec.get("experiment", ""),
+        int(rec.get("trial_pair_id", -1)),
+        rec.get("arm", ""),
+        rec.get("scenario"),
+        (rec.get("b4") or {}).get("attempt"),
+    )
+
+
+def _load_existing_record_keys(out_path: Path) -> set[tuple[str, int, str, str | None, Any]]:
+    """Build the set of :func:`_record_key` tuples already in ``out_path`` so the orchestrator can refuse to
+    re-emit. B4 markers are not records."""
     if not out_path.exists():
         return set()
-    keys: set[tuple[str, int, str, str | None]] = set()
+    keys: set[tuple[str, int, str, str | None, Any]] = set()
     for line in out_path.read_text().splitlines():
         line = line.strip()
         if not line:
@@ -1259,16 +1278,9 @@ def _load_existing_record_keys(out_path: Path) -> set[tuple[str, int, str, str |
             rec = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if _provenance.is_failed_row(rec):
+        if _provenance.is_failed_row(rec) or rec.get("record_kind") in _b4_attempts.MARKER_KINDS:
             continue  # a failed attempt does not occupy its key: the retry is emitted beside it
-        keys.add(
-            (
-                rec.get("experiment", ""),
-                int(rec.get("trial_pair_id", -1)),
-                rec.get("arm", ""),
-                rec.get("scenario"),
-            )
-        )
+        keys.add(_record_key(rec))
     return keys
 
 
@@ -1572,6 +1584,38 @@ def _stores_digest(root: Path) -> str | None:
     return str(module.stores_digest(root))
 
 
+def _refuse_a_b4_fire_file(out_path: Path) -> None:
+    """Outside the B4 mode, never write into (or ``--resume``-prune) a B4 fire's file: a prune would drop its
+    attempt markers, and an append would add rows from no attempt (wire round, S2)."""
+    for rec in _read_all_records(out_path):
+        if "b4" in rec or rec.get("record_kind") in _b4_attempts.MARKER_KINDS:
+            raise ValueError(f"{out_path} is a B4 fire's file; only the B4 launch mode (--b4-pins) may write to it")
+
+
+# The typed stops (OB16) and the cause each writes into the attempt and block markers.
+_TYPED_STOPS: tuple[tuple[type[BaseException], str], ...] = (
+    (_b4_launch.BlockHalt, "block_halt"),
+    (CostCapExceeded, "cost_cap"),
+    (SystemicLLMFailure, "systemic_llm"),
+)
+
+
+@contextlib.contextmanager
+def _b4_markers(block: _b4_block.Block | None, out_f: Any) -> Iterator[None]:
+    """A B4 block's closing markers: a typed stop closes the open attempt with its cause and writes the block_close,
+    flushed and fsynced, before the exception reaches main's exit code. Anything else (a signal, an uncaught error)
+    writes nothing: an untyped stop, which exhausts the trial (OB16)."""
+    if block is None:
+        yield
+        return
+    try:
+        yield
+    except tuple(t for t, _ in _TYPED_STOPS) as exc:
+        block.finish(out_f, next(cause for t, cause in _TYPED_STOPS if isinstance(exc, t)))
+        raise
+    block.finish(out_f, _b4_attempts.COMPLETE)
+
+
 def run_benchmark(
     *,
     out_path: Path,
@@ -1589,11 +1633,15 @@ def run_benchmark(
     resume: bool = False,
     subsim_timeout_s: int = 1800,
     b4: B4Launch | None = None,
+    b4_block: _b4_block.Block | None = None,
+    b4_ledger: Path | None = None,
 ) -> dict[str, Any]:
     """Drive paired trials across arms × scenarios. Returns a summary dict.
 
     ``b4`` selects the B4 launch mode (docs/plans/b4_harness_fence_approach.md): every real row runs isolated and
-    records its launch spec, and the block starts with the semantic and server preflights.
+    records its launch spec, and the block starts with the semantic and server preflights. ``b4_block`` is the
+    block's plan (Revision 4): the loop runs exactly its attempts, after pushing the block-open record from the
+    ``b4_ledger`` checkout, and writes the attempt and block markers around them.
 
     ``cleanup_after_trial=True`` removes per-trial sandboxes once the
     trial's last record is committed to the JSONL. The default preserves
@@ -1607,7 +1655,13 @@ def run_benchmark(
     if b4 is not None:
         if mock:
             raise ValueError("the B4 launch mode runs real sims only; it has no mock")
+        if b4_block is None or b4_ledger is None:
+            raise ValueError("the B4 launch mode runs a planned block, with its ledger checkout")
         b4_block_preflight(b4)
+    elif b4_block is not None:
+        raise ValueError("a B4 block runs only in the B4 launch mode")
+    else:
+        _refuse_a_b4_fire_file(out_path)
 
     arms_set = set(arms)
     unknown = arms_set - set(ARMS)
@@ -1658,9 +1712,10 @@ def run_benchmark(
     def _emit(rec: dict[str, Any]) -> None:
         nonlocal cumulative_cost, records_written, observed_max_record_cost
         nonlocal consecutive_zero_token
-        key = (rec["experiment"], rec["trial_pair_id"], rec["arm"], rec.get("scenario"))
+        _b4_stamp(rec)
+        key = _record_key(rec)
         if key in existing_keys:
-            raise RuntimeError(
+            raise DuplicateRecord(
                 f"Refusing to re-emit existing record key {key} into {out_path}. "
                 "Re-runs MUST use a different --out file or clear the existing one."
             )
@@ -1706,6 +1761,13 @@ def run_benchmark(
                 f"resume/refill. Raise --max-consecutive-failures to override."
             )
 
+    def _b4_stamp(rec: dict[str, Any]) -> None:
+        if b4_block is None:
+            return
+        if b4_block.current is None:
+            raise RuntimeError("a B4 row outside an open attempt")
+        b4_block.stamp(rec, b4_block.current)
+
     def _project_pair_cost(needs_arm_c_prior: bool) -> float:
         """Worst-case cost of the next trial pair before it starts."""
         target_arm_count = sum(1 for a in arms if a == "A" or a == "B" or a.startswith("B-") or a == "C")
@@ -1727,16 +1789,29 @@ def run_benchmark(
                 model=model,
                 mock=bool(kwargs["mock"]),  # every call site passes it: a missing one is a KeyError, not "real"
             )
+            _b4_stamp(rec)
             out_f.write(json.dumps(rec) + "\n")
             out_f.flush()
             raise
 
-    with out_path.open("a") as out_f:
-        for trial_id in range(1, trials + 1):
+    if b4_block is not None and b4_ledger is not None:
+        _b4_block.push_block_open(
+            b4_ledger,
+            _b4_attempts.ledger_record(b4_block.fire, b4_block.run_id, b4_block.planned, time.time()),
+            ALL_SCENARIOS,
+            planned_tip=b4_block.ledger_tip,
+        )
+    attempt_of = {(k[0], k[1]): k[2] for k in b4_block.planned} if b4_block is not None else {}
+    trial_ids = range(1, trials + 1) if b4_block is None else sorted({k[1] for k in b4_block.planned})
+
+    with out_path.open("a") as out_f, _b4_markers(b4_block, out_f):
+        for trial_id in trial_ids:
             seed = seed_base + trial_id
             arm_c_prior: SimResult | None = None  # shared across scenarios within a trial
+            # B4: only this trial's planned scenarios, in the plan's order (S4).
+            trial_scenarios = scenarios if b4_block is None else [k[0] for k in b4_block.planned if k[1] == trial_id]
 
-            for scenario in scenarios:
+            for scenario in trial_scenarios:
                 # Resume: skip groups already complete+clean in the output. The
                 # group is the atomic unit (B-family arms are chained to their
                 # in-session arm A), so a whole (trial,scenario) is skipped or
@@ -1757,6 +1832,8 @@ def run_benchmark(
                         f"${cost_cap:.2f}. Aborting cleanly between trial pairs — "
                         f"trial {trial_id} scenario {scenario!r} NOT started."
                     )
+                if b4_block is not None:
+                    b4_block.open(out_f, (scenario, trial_id, attempt_of[(scenario, trial_id)]))
 
                 arm_a_result: SimResult | None = None
 
@@ -1902,6 +1979,8 @@ def run_benchmark(
                             versions=versions,
                         )
                     )
+                if b4_block is not None:
+                    b4_block.close(out_f, _b4_attempts.COMPLETE)
 
             # End-of-trial sandbox cleanup (optional — opt-in to preserve
             # debuggability by default).
@@ -2013,6 +2092,19 @@ def main(argv: list[str] | None = None) -> int:
         help="The b4_pins.json sha256 the prereg states; the harness refuses any other pins.",
     )
     parser.add_argument(
+        "--b4-trials",
+        default=None,
+        help="B4 mode: comma-separated trial ids this block runs, narrowing 1..--trials. Each still goes through the "
+        "attempt rule (a DECIDED or EXHAUSTED trial is refused), and the order stays ascending.",
+    )
+    parser.add_argument(
+        "--b4-ledger",
+        type=Path,
+        default=None,
+        help=f"B4 mode: a separate checkout on {_b4_attempts.LEDGER_BRANCH}, from which the block pushes its "
+        "GPG-signed block-open record before any attempt opens.",
+    )
+    parser.add_argument(
         "--supervisor-kill-s",
         type=int,
         default=60,
@@ -2049,9 +2141,11 @@ def main(argv: list[str] | None = None) -> int:
     workdir = args.workdir or Path(tempfile.mkdtemp(prefix="exp37_"))
 
     b4: B4Launch | None = None
+    block: _b4_block.Block | None = None
     if args.b4_pins is not None:
         try:
             b4 = _b4_launch_from_args(args, workdir)
+            block = _b4_block_from_args(args, b4.pins, arms, scenarios, repo_root)
         except _b4_launch.LaunchRefused as exc:
             print(f"PREFLIGHT FAIL: {exc}", file=sys.stderr)
             return 3
@@ -2073,7 +2167,16 @@ def main(argv: list[str] | None = None) -> int:
             resume=args.resume,
             subsim_timeout_s=args.subsim_timeout_s,
             b4=b4,
+            b4_block=block,
+            b4_ledger=args.b4_ledger,
         )
+    except _b4_launch.LaunchRefused as exc:
+        # The block-open push failed: refused before any attempt opened.
+        print(f"PREFLIGHT FAIL: {exc}", file=sys.stderr)
+        return 3
+    except DuplicateRecord as exc:
+        print(f"ABORT: {exc}", file=sys.stderr)
+        return 7
     except _b4_launch.BlockHalt as exc:
         print(
             f"BLOCK HALT: {exc}\nThe harness reaped nothing; the operator decides the next step.",
@@ -2107,25 +2210,70 @@ def _b4_launch_from_args(args: argparse.Namespace, workdir: Path) -> B4Launch:
         raise _b4_launch.LaunchRefused("; ".join(problems))
     if args.resume:
         # _complete_clean_groups keys cleanliness on cloud input tokens, which local B4 rows never have, so a
-        # resume would prune every finished B4 group. Run the next block into a new --out instead.
+        # resume would prune every finished B4 group. The next block appends to the same fire file instead, and
+        # the attempt rule (Revision 4) decides what it may run.
         raise _b4_launch.LaunchRefused("--resume is not supported in the B4 launch mode")
+    data = pins.data
     for key in ("language_model", "server_port", "supervisor_kill_s"):
-        if key not in pins:
+        if key not in data:
             raise _b4_launch.LaunchRefused(f"pins lack {key!r}")
-    if int(pins["supervisor_kill_s"]) != args.supervisor_kill_s:
+    if int(data["supervisor_kill_s"]) != args.supervisor_kill_s:
         raise _b4_launch.LaunchRefused("--supervisor-kill-s differs from the pinned value")
-    if args.model != pins["language_model"]:
+    if args.model != data["language_model"]:
         # Rows stamp --model, and the cost/zero-token guards key on it, so it must name what the child runs.
         raise _b4_launch.LaunchRefused(
-            f"--model {args.model!r} != the pinned language_model {pins['language_model']!r}"
+            f"--model {args.model!r} != the pinned language_model {data['language_model']!r}"
         )
     return B4Launch(
         pins=pins,
         pinned_config_dir=args.b4_pins / "config",
         workdir=workdir,
-        language_model=str(pins["language_model"]),
-        server_port=int(pins["server_port"]),
+        language_model=str(data["language_model"]),
+        server_port=int(data["server_port"]),
         supervisor_kill_s=args.supervisor_kill_s,
+    )
+
+
+def _b4_block_from_args(
+    args: argparse.Namespace, pins: _b4_fence.Pins, arms: tuple[str, ...], scenarios: tuple[str, ...], repo_root: Path
+) -> _b4_block.Block:
+    """The block's start checks before the push (docs/plans/b4_harness_fence_approach.md, Revision 4): the pinned
+    code and arms, the fire's file named by its fire id, the emission check, then the plan."""
+    if args.allow_dirty:
+        raise _b4_launch.LaunchRefused("--allow-dirty is refused in the B4 launch mode (OB14)")
+    _b4_block.check_code(repo_root, pins)
+    _b4_block.check_arms(arms, pins)
+    if args.out.name != f"{pins.fire_id}.jsonl":
+        raise _b4_launch.LaunchRefused(f"--out must be the fire's one file, {pins.fire_id}.jsonl (OB15)")
+    if args.b4_ledger is None or not args.b4_ledger.is_dir():
+        raise _b4_launch.LaunchRefused(f"--b4-ledger must name a checkout on {_b4_attempts.LEDGER_BRANCH}")
+    if _b4_block.origin_repo(args.b4_ledger) != _b4_block.origin_repo(repo_root):
+        # The plan reads the ledger from this repo's origin; the push writes to the ledger checkout's. They must be
+        # one repository, or the record that consumes an attempt lands where no reader looks.
+        raise _b4_launch.LaunchRefused("--b4-ledger's origin is not this repository's origin")
+    problems = _b4_block.emission_problems(_provenance._EVIDENCE_PROVENANCE, smoke_lane=False)
+    if problems:
+        raise _b4_launch.LaunchRefused("emission check (S5): " + "; ".join(problems))
+    try:
+        b4_trials = [int(t) for t in args.b4_trials.split(",")] if args.b4_trials is not None else None
+    except ValueError as exc:
+        raise _b4_launch.LaunchRefused(f"--b4-trials {args.b4_trials!r} is not a list of ids") from exc
+    requested = _b4_block.requested_pairs(scenarios, args.trials, b4_trials)
+    try:
+        ledger, tip = _b4_attempts.read_ledger(repo_root, pins.fire_id, root=pins.ledger_root)
+        judge = _b4_attempts.git_evidence_judge(repo_root)
+    except (_b4_attempts.LedgerUnavailable, _b4_attempts.EvidenceGateUnavailable) as exc:
+        raise _b4_launch.LaunchRefused(str(exc)) from exc
+    plan = _b4_block.plan_block(repo_root, args.out, pins, requested, ledger=ledger, evidence_judge=judge)
+    print(f"B4 block plan (ledger {tip[:12]}):", file=sys.stderr)
+    for pair, state in sorted(plan.states.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        print(f"  {pair[0]} / trial {pair[1]}: {state.state} -> attempt {state.next_attempt}", file=sys.stderr)
+    return _b4_block.Block(
+        fire=_b4_attempts.FireIdentity.of(pins),
+        run_id=_provenance.harness_run_id(),
+        planned=plan.attempts,
+        arms=pins.arms,
+        ledger_tip=tip,
     )
 
 

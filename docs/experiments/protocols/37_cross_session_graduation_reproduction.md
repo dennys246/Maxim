@@ -106,7 +106,7 @@ The `observed_max_record_cost` starts at `0.0` so the first pair's projection al
 
 ### 6. Append-only JSONL idempotency
 
-The output JSONL is append-only across re-runs (matches `scripts/run_v1_phases.sh` precedent), but the harness enforces idempotency by refusing to emit a record whose `(experiment, trial_pair_id, arm, scenario)` key already appears in the file. Recovery flow: pass a different `--out` or delete the existing file. The key tuple is the analyzer's primary dedup unit.
+The output JSONL is append-only across re-runs (matches `scripts/run_v1_phases.sh` precedent), but the harness enforces idempotency by refusing to emit a record whose `(experiment, trial_pair_id, arm, scenario)` key already appears in the file. Recovery flow: pass a different `--out` or delete the existing file. The key tuple is the analyzer's primary dedup unit. In the B4 launch mode the key also carries the row's attempt (`b4.attempt`, 1 or 2), so a trial's re-run is a distinct key, and a duplicate exits with code 7; that mode appends every block to one fire file and decides what may run by the attempt rule (docs/plans/b4_harness_fence_approach.md, Revision 4). Outside the B4 mode the harness refuses to write to a B4 fire's file.
 
 ### 7. Stage-0b actions.jsonl header skip
 

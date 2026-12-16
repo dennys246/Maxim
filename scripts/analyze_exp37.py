@@ -1487,20 +1487,57 @@ def _b4_fence_section(in_path: Path, pins_path: Path, pins_sha256: str | None) -
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import _b4_fence
 
-    rows = [json.loads(line) for line in in_path.read_text().splitlines() if line.strip()]
-    pins, pin_problems = _b4_fence.load_pins(pins_path, expected_sha256=pins_sha256)
-    shas = {((r.get("sims") or [{}])[0] or {}).get("executed_git_hash") for r in rows if isinstance(r, dict)}
-    import _provenance
+    import _b4_attempts
 
+    records = []
+    for n, line in enumerate(in_path.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError as exc:
+            return f"## B4 row fence (record-only; gates nothing here)\n\nINCOMPLETE: line {n} is not JSON ({exc}).\n"
+        if isinstance(rec, dict):
+            records.append(rec)
+    rows = [r for r in records if r.get("record_kind") == "harness_row"]
+    pins, pin_problems = _b4_fence.load_pins(pins_path, expected_sha256=pins_sha256)
+    shas = {((r.get("sims") or [{}])[0] or {}).get("executed_git_hash") for r in rows}
     repo = Path(__file__).resolve().parents[1]
-    ancestors = {
-        sha: _provenance.is_ancestor(repo, _b4_fence.VERSION_BOUNDARY, sha)
-        and _provenance.is_ancestor_of_main(repo, sha)
-        for sha in shas
-        if isinstance(sha, str) and sha
-    }
-    results = _b4_fence.fence_all([r for r in rows if isinstance(r, dict)], pins, ancestors=ancestors)
-    return _b4_fence.render_fence_section(results, pin_problems=pin_problems)
+    ancestors = _b4_attempts.ancestors_for(repo, (s for s in shas if isinstance(s, str)))
+    results = _b4_fence.fence_all(rows, pins, ancestors=ancestors)
+    section = _b4_fence.render_fence_section(results, pin_problems=pin_problems)
+    return section + _b4_attempts_section(repo, records, pins, ancestors)
+
+
+def _b4_attempts_section(repo: Path, records: list[dict], pins: Any, ancestors: dict[str, bool]) -> str:
+    """Each trial's attempt state (docs/plans/b4_harness_fence_approach.md, Revision 4). Record-only, as the fence
+    section above: the B4 analyzer (prereq 7) is the one that gates on it."""
+    import _b4_attempts as A
+
+    lines = ["", "## B4 attempts (record-only; gates nothing here)", ""]
+    if pins is None:
+        return "\n".join([*lines, "No verified pins: no attempt state.", ""])
+    pinned = A.pinned_checkout_problems(repo, pins)
+    if pinned:
+        # OB14: the verdict is the pinned commit's, from a clean checkout of it, or there is none.
+        return "\n".join([*lines, f"No attempt verdict: {'; '.join(pinned)}", ""])
+    try:
+        ledger, tip = A.read_ledger(repo, pins.fire_id, root=pins.ledger_root)
+        judge = A.git_evidence_judge(repo)
+    except (A.LedgerUnavailable, A.EvidenceGateUnavailable) as exc:
+        return "\n".join([*lines, f"No attempt verdict: {exc}", ""])
+    fire = A.FireIdentity.of(pins)
+    lines.append(f"Ledger {A.LEDGER_BRANCH} at {tip}.")
+    problems = A.fire_problems(records, ledger, fire)
+    if problems:
+        lines.append(f"FIRE INCOMPLETE ({len(problems)} fire-level problems):")
+        lines.extend(f"- {p}" for p in problems)
+        return "\n".join([*lines, ""])
+    for pair in A.all_pairs(records, ledger):
+        state = A.trial_state(pair, records, ledger, pins, ancestors=ancestors, evidence_judge=judge)
+        lines.append(f"- {pair[0]} / trial {pair[1]}: {state.state}, result {state.result}")
+        lines.extend(f"  - {reason}" for reason in state.reasons)
+    return "\n".join([*lines, ""])
 
 
 def main(argv: list[str] | None = None) -> int:
