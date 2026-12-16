@@ -128,7 +128,7 @@ atexit.register(shutil.rmtree, _TEST_ISOLATION_ROOT, ignore_errors=True)
 # Multi-agent isolation fixture (P4 rule, CLAUDE.md L43). Importing
 # the module is enough to register the `multi_agent_modes` fixture for
 # all tests via the `pytest_plugins` mechanism below.
-pytest_plugins = ["tests.multi_agent_fixtures"]
+pytest_plugins = ["tests.multi_agent_fixtures", "pytester"]  # pytester: the thread guard's own tests (#1263)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
