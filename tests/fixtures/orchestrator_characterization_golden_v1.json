@@ -447,6 +447,32 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1,
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 2
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "generative"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       30.0
+      ],
+      "timeout_source": [
+       "default"
+      ],
+      "turns": 2,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -482,7 +508,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -536,6 +562,15 @@
       }
      ],
      "scenario_sha256": "<RECOMPUTED_OK>",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 0,
      "window_started_total": 0,
@@ -1455,6 +1490,31 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 1
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 1,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -1488,7 +1548,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -1550,6 +1610,23 @@
       }
      ],
      "scenario_sha256": "<RECOMPUTED_OK>",
+     "semantic_components": {
+      "component_index": {
+       "adopted": false,
+       "fallback_calls": 101,
+       "model_name": null,
+       "model_revision": null,
+       "session_id": "<STAMP>",
+       "using_fallback": true
+      },
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 0,
      "window_started_total": 0,
@@ -2449,6 +2526,32 @@
      "aut_profile": "orch-golden-aut",
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-2>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1,
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 2
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 2,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -2495,7 +2598,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -2545,6 +2648,15 @@
      "scenario_content_sha256": null,
      "scenario_inputs": [],
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 0,
      "window_started_total": 0,
@@ -3419,6 +3531,31 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-2>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 1
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 1,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -3454,7 +3591,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "resume": {
@@ -3518,6 +3655,15 @@
      "scenario_content_sha256": null,
      "scenario_inputs": [],
      "scenario_sha256": "a0edabd717f0b8ed947a3a09c382e510d38ad1cb3839d0f5f8df141d251f3817",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 1,
      "window_started_total": 0,
@@ -4526,6 +4672,31 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 1
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 1,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -4561,7 +4732,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -4610,6 +4781,15 @@
      "scenario_content_sha256": null,
      "scenario_inputs": [],
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": true,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": null,
      "window_started_total": 0,
@@ -5454,6 +5634,33 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1,
+       1,
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 3
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 3,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -5489,7 +5696,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -5538,6 +5745,15 @@
      "scenario_content_sha256": "c38048e2ac10f38e62e98fca45894cffe82456475a23240dcb7482f88a27a224",
      "scenario_inputs": [],
      "scenario_sha256": "c46cde14dccfb67b6afa4dbc5eec729813dabe01e4930f15f8439a59829a105f",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 0,
      "window_started_total": 0,
@@ -6696,6 +6912,33 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1,
+       1,
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 3
+      },
+      "orphan_actions": 0,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 3,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -6731,7 +6974,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -6780,6 +7023,15 @@
      "scenario_content_sha256": null,
      "scenario_inputs": [],
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 0,
      "window_started_total": 0,
@@ -7818,6 +8070,32 @@
      "aut_profile": null,
      "aut_router_n_ctx": 8192,
      "aut_router_serial": "<build-1>",
+     "aut_turn": {
+      "actions_per_turn": [
+       1,
+       1
+      ],
+      "ended_by_counts": {
+       "settled": 2
+      },
+      "orphan_actions": 1,
+      "runner": [
+       "None"
+      ],
+      "settle_s_used": [
+       3.0
+      ],
+      "timeout_s_used": [
+       120.0
+      ],
+      "timeout_source": [
+       "bridge_default"
+      ],
+      "turns": 2,
+      "wait_for_park": [
+       false
+      ]
+     },
      "code_changed_during_run": false,
      "code_tree_sha256": "<MASKED>",
      "concurrent_sims": false,
@@ -7853,7 +8131,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 4,
+     "provenance_schema": 5,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -7903,6 +8181,15 @@
      "scenario_content_sha256": null,
      "scenario_inputs": [],
      "scenario_sha256": "ddbaaa8b22b03ff24cf2b1110001bc84515131f12211ac33738d99f9cf69fb68",
+     "semantic_components": {
+      "ec_similarity": {
+       "adopted": false,
+       "fallback_calls": 0,
+       "mode": "none",
+       "session_id": "<STAMP>",
+       "using_fallback": false
+      }
+     },
      "serving_captured": true,
      "session_index": 0,
      "window_started_total": 0,
@@ -8421,5 +8708,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "ef533dd454f4"
+ "generated_at_commit": "0cbd3ee011ab"
 }
