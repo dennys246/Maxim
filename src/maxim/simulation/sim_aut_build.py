@@ -823,9 +823,11 @@ def _restore_aut_from_session(
         lambda p: aut_nac.load(p, apply_decay=False),
         lambda: f" ({sum(len(v) for v in aut_nac._links.values())} links)",
     )
-    aut_ec = aut_memory_hub.ec if aut_memory_hub is not None else None
+    # Any, as aut_memory_hub's stores are: the lambdas run only after _restore's `store is None` check, which mypy cannot
+    # see into (the build_aut slice moved this helper into a new module, which the mypy ratchet starts at zero errors)
+    aut_ec: Any = aut_memory_hub.ec if aut_memory_hub is not None else None
     _restore("ec", aut_ec, lambda p: aut_ec.load(p), lambda: f" ({len(aut_ec._substrate_nodes)} substrate nodes)")
-    aut_atl = aut_memory_hub.atl if aut_memory_hub is not None else None
+    aut_atl: Any = aut_memory_hub.atl if aut_memory_hub is not None else None
     _restore("atl", aut_atl, lambda p: aut_atl.load(p), lambda: "")
     if carry_from and any(outcome.startswith(("failed", "missing", "owed")) for outcome in stores.values()):
         logger.warning("/new did not carry all of the AUT's memory from %s: %s", carry_from, stores)
