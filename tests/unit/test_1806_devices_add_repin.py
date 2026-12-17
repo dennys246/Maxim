@@ -16,6 +16,7 @@ from maxim.exceptions import (
     DeviceConfigRefused,
     DeviceIdentityMismatch,
     DeviceIdentityUnreported,
+    DeviceLocalRefused,
     DeviceNameRefused,
     DeviceNotFound,
     DevicePinTaken,
@@ -210,7 +211,7 @@ def test_add_writes_nothing_a_pinned_connect_would_refuse(data_home, probes, ove
 def test_add_refuses_the_proxy_the_connect_would_refuse(data_home, probes, monkeypatch) -> None:
     _, answers = probes
     answers["192.0.2.20"] = _outcome("192.0.2.20")
-    monkeypatch.setattr(identity, "proxy_refusal", lambda address: DeviceConfigRefused(f"proxied {address}"))
+    monkeypatch.setattr(identity, "proxy_refusal", lambda address: DeviceLocalRefused(f"proxied {address}"))
     with pytest.raises(DeviceConfigRefused, match="proxied 192.0.2.20"):
         devices.add("newbie", "192.0.2.20")
     assert "newbie" not in _robots(data_home)
@@ -625,4 +626,4 @@ def test_cli_repin_same_id(data_home, probes, monkeypatch, capsys) -> None:
 def test_cli_help_lists_add_and_repin(capsys) -> None:
     assert run_device_subcommand(["--help"]) == 0
     out = capsys.readouterr().out
-    assert "maxim device add <name> <host>" in out and "maxim device repin <name> [<host>] [--yes]" in out
+    assert "maxim device add <name> [<host>]" in out and "maxim device repin <name> [<host>] [--yes]" in out

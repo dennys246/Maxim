@@ -69,6 +69,7 @@ EXTRA_FOR_IMPORT: dict[str, str] = {
     "av": "audio",
     # robot
     "reachy_mini": "reachy",
+    "zeroconf": "reachy",  # reachy-mini depends on it; robot discovery imports it directly (#1806 D35)
     # search
     "ddgs": "search",
     "duckduckgo_search": "search",
