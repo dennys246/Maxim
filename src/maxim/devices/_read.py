@@ -183,14 +183,17 @@ def check(name: str | None = None) -> DiagnosticReport:
     return DiagnosticReport(platform=info, sections=[("Robots", rows)])  # doctor's section label
 
 
-def open_controller(name: str, *, unpinned: bool = False, timeout: float | None = None) -> RobotController:
+def open_controller(
+    name: str, *, unpinned: bool = False, timeout: float | None = None, media_required: bool = False
+) -> RobotController:
     """A live, connected controller for ``name`` through ``RobotRegistry`` and the entry's pin (§3b, §4.3).
 
     A session verb with daemon side effects: it opens an SDK session, turns automatic body yaw off and may release
     the daemon's camera. A pinned entry connects only to the robot it pins (the session's own identity is checked).
     It registers under the entry's name, so a second call reuses the verified controller; the caller disconnects it
-    with ``RobotRegistry().disconnect_robot(name)``. Media is best effort here: a connect that has to drop the camera
-    still connects (a WARNING says so); ``media_required`` arrives with ``embody`` (#1806 PR 2b). ``timeout`` is the
+    with ``RobotRegistry().disconnect_robot(name)``. Media is best effort by default: a connect that has to drop the
+    camera still connects (a WARNING says so); ``media_required=True`` requires a live camera at connect instead, or
+    raises :class:`~maxim.exceptions.DeviceMediaUnavailable` (#1806 PR 2b-i, §3a). ``timeout`` is the
     connect timeout in seconds; when omitted, ``$MAXIM_ROBOT_TIMEOUT`` or 30 s (a malformed variable raises
     :class:`~maxim.exceptions.InvalidConfigError`). Raises a typed :class:`~maxim.exceptions.DeviceConnectRefused`,
     never returns ``None`` (D13').
@@ -200,11 +203,12 @@ def open_controller(name: str, *, unpinned: bool = False, timeout: float | None 
     request = RobotRequest(device=name, device_source=SOURCE, unpinned=unpinned)
     selection, robot_type, connect_config = resolve_robot_connection(request, "default", log=logger)
     pin = _selected(selection.entry, name).hardware_id
-    logger.warning(
-        "maxim.devices.open_controller(%r) opens a daemon session (automatic body yaw off; the camera may be "
-        "released); media is not required, so a connect without the camera still succeeds",
-        name,
-    )
+    if not media_required:
+        logger.warning(
+            "maxim.devices.open_controller(%r) opens a daemon session (automatic body yaw off; the camera may be "
+            "released); media is not required, so a connect without the camera still succeeds",
+            name,
+        )
     registry = _registry()
     controller = registry.connect_robot(
         robot_id=selection.robot_id,
@@ -212,6 +216,7 @@ def open_controller(name: str, *, unpinned: bool = False, timeout: float | None 
         config=connect_config,
         timeout=timeout if timeout is not None else robot_connect_timeout(_CONNECT_TIMEOUT_S),
         expected_identity=pin,
+        media_required=media_required,
     )
     if controller is None:
         raise DeviceUnreachable(f"robot {name!r} did not connect ({SOURCE}.open_controller); see the log above")
