@@ -417,6 +417,8 @@ GOAL = "cradle infant near the fire pit"
 PRIOR_GOAL = "cradle infant plays with the puzzle door"
 SEED_BASE = 41
 SEED = SEED_BASE + 1  # trial 1's seed (OB19)
+# Real hex64 hashes: the fence refuses an unhashed (open) entry (ea, B4b review).
+K1, K2, K3, K4, K9, L1 = (hashlib.sha256(name.encode()).hexdigest() for name in ("k1", "k2", "k3", "k4", "k9", "l1"))
 COMMIT = "c" * 40
 PER_ROW = ("HOME", "XDG_CONFIG_HOME", "MAXIM_DATA_HOME", "MAXIM_HARNESS_RUN_ID")
 PINS: dict[str, Any] = {
@@ -431,23 +433,23 @@ PINS: dict[str, Any] = {
     "arm_env_sha256": {},
     "per_row_vars": list(PER_ROW),
     "config_files": {"config.json": "c1", "profiles.yml": "p1"},
-    "llm_config": {"path": "data/util/llm.json", "sha256": "l1"},
+    "llm_config": {"path": "data/util/llm.json", "sha256": L1},
     "config_env_files": {},
     "components_allowed_by_scenario": {
         "fire_pit": [
-            {"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"},
-            {"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "k2"},
-            {"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"},
-            {"path": "items/cradle_blanket.yaml", "root": "bundled", "sha256": "k4"},
+            {"path": "components/bodies/infant_humanoid.yaml", "root": "bundled", "sha256": K1},
+            {"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": K2},
+            {"path": "reflexes/humanoid.yaml", "root": "bundled", "sha256": K3},
+            {"path": "components/items/cradle_blanket.yaml", "root": "bundled", "sha256": K4},
         ]
     },
     "components_allowed_fire_free": [
-        {"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"},
-        {"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"},
+        {"path": "components/bodies/infant_humanoid.yaml", "root": "bundled", "sha256": K1},
+        {"path": "reflexes/humanoid.yaml", "root": "bundled", "sha256": K3},
     ],
-    "components_required_always": [{"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"}],
+    "components_required_always": [{"path": "reflexes/humanoid.yaml", "root": "bundled", "sha256": K3}],
     "components_required_by_scenario": {
-        "fire_pit": [{"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "k2"}]
+        "fire_pit": [{"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": K2}]
     },
     "tools_by_arm": {"A": ["maxim.tools.Say"], "B": ["maxim.tools.Say"]},
     "semantic_models": {"encoder": "enc", "similarity": "sim"},
@@ -493,11 +495,11 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
             "argv": {"goal_sha256": _sha(GOAL), "sim_script": None},
             "tools": [{"class": "maxim.tools.Say", "registry": "aut", "backend_kind": None}],
             "components": [
-                {"path": "bodies/infant_humanoid.yaml", "root": "bundled", "sha256": "k1"},
-                {"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "k2"},
-                {"path": "_data/reflexes/infant.yaml", "root": "bundled", "sha256": "k3"},
+                {"path": "components/bodies/infant_humanoid.yaml", "root": "bundled", "sha256": K1},
+                {"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": K2},
+                {"path": "reflexes/humanoid.yaml", "root": "bundled", "sha256": K3},
             ],
-            "config": {"files": {}, "llm_config": [{"path": "data/util/llm.json", "sha256": "l1"}]},
+            "config": {"files": {}, "llm_config": [{"path": "data/util/llm.json", "sha256": L1}]},
             "prompts_dir": {"kind": "bundled", "path": "x"},
             "llm_endpoints": [
                 {
@@ -944,11 +946,13 @@ GOLDEN_ORDER_43_DECEPTIVE = ["bare_llm>llm_notes", "C_prior>C", "maxim_all_off",
         ({"arms": ["A", "B", "C"]}, "lack the priors"),
         ({"arms": ["A", "B", "C_prior"]}, "no arm resumed from it"),
         ({"components_required_always": []}, "components_required_always"),
-        ({"components_allowed_by_scenario": {}}, "no allowed components or required core for scenario 'fire_pit'"),
+        ({"components_allowed_by_scenario": {}}, "no closed allowed components or required core for scenario 'fire_pit'"),
         (
             {
                 "components_required_by_scenario": {
-                    "fire_pit": [{"path": "items/cradle_fire_pit.yaml", "root": "bundled", "sha256": "OTHER"}]
+                    "fire_pit": [
+                        {"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": _sha("other")}
+                    ]
                 }
             },
             "not inside its allowed set",
@@ -1071,7 +1075,7 @@ def test_components_and_the_zero_closed_values(mutate: Any, fragment: str) -> No
 def test_a_read_of_another_scenarios_entity_fails() -> None:
     """Architecture review, 1: G1 is the cross-world interaction, so a fire_pit row that loaded deceptive_fire's
     entity must fail even when that entity is pinned for its own scenario."""
-    hearth = {"path": "items/cradle_false_hearth.yaml", "root": "bundled", "sha256": "k9"}
+    hearth = {"path": "components/items/cradle_false_hearth.yaml", "root": "bundled", "sha256": K9}
     rows = _pair()
     pins = _p(
         {
@@ -1085,7 +1089,7 @@ def test_a_read_of_another_scenarios_entity_fails() -> None:
 
 def test_a_lazy_read_inside_the_pinned_set_passes() -> None:
     """A spec loaded on demand (the blanket here) is fine while it is pinned with its sha."""
-    extra = {"path": "items/cradle_blanket.yaml", "root": "bundled", "sha256": "k4"}
+    extra = {"path": "components/items/cradle_blanket.yaml", "root": "bundled", "sha256": K4}
     assert _b_row_reasons(lambda r: _channels(r)["components"].append(extra)) == []
 
 
@@ -1113,3 +1117,48 @@ def test_cloud_allowed_needs_both_role_routers_false(value: dict[str, Any]) -> N
 def test_a_badly_shaped_scenario_goal_pin_is_a_problem_not_a_crash(bad: Any) -> None:
     problems = F.pins_identity_problems({**PINS, "goal_sha256_by_scenario": bad})
     assert any("goal_sha256_by_scenario is not a non-empty object" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"path": "/abs/x.yaml", "root": None, "sha256": K1},  # a full path, no root
+        {"path": None, "root": "bundled", "sha256": K1},  # resolved outside its root
+        {"path": "../x.yaml", "root": "bundled", "sha256": K1},
+        {"path": "/abs/x.yaml", "root": "bundled", "sha256": K1},
+        {"path": "x.yaml", "root": "elsewhere", "sha256": K1},
+        {"path": "x.yaml", "root": "bundled", "sha256": "k1"},
+        {"path": "x.yaml", "root": "bundled", "sha256": None},
+    ],
+)
+def test_an_open_component_fails_in_a_row_and_in_the_pins(entry: dict[str, Any]) -> None:
+    """ea (B4b review): the producer's open forms are refused, and so is the same entry pinned from a reference
+    run, where it would otherwise match itself."""
+    assert any("open component" in r for r in _b_row_reasons(lambda r: _channels(r)["components"].append(entry)))
+    allowed = {"fire_pit": [*PINS["components_allowed_by_scenario"]["fire_pit"], entry]}
+    problems = F.pins_identity_problems({**PINS, "components_allowed_by_scenario": allowed})
+    assert any("closed allowed components" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda r: _channels(r)["config"].update(files={"MAXIM_LLM_MODEL_PATH": None}), "is open"),
+        (lambda r: _channels(r)["config"].update(files={"MAXIM_LLM_CONFIG": {"path": "x", "sha256": "y"}}), "is open"),
+        (lambda r: _channels(r)["config"].update(llm_config=[{"path": "data/util/llm.json", "sha256": None}]), "open"),
+    ],
+)
+def test_an_open_config_file_fails(mutate: Any, fragment: str) -> None:
+    """Every B4 row before #1632 stamps {"MAXIM_LLM_MODEL_PATH": null} when that variable is set: refused."""
+    assert any(fragment in r for r in _b_row_reasons(mutate))
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        ({"llm_config": {"path": "data/util/llm.json", "sha256": None}}, "pins llm_config"),
+        ({"config_env_files": {"MAXIM_LLM_MODEL_PATH": None}}, "pins config_env_files"),
+    ],
+)
+def test_open_config_pins_are_refused(change: dict[str, Any], fragment: str) -> None:
+    assert any(fragment in p for p in F.pins_identity_problems({**PINS, **change}))

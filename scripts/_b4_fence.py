@@ -231,6 +231,7 @@ def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
         if idle:
             out.append(f"pins arms name a fire-free prior with no arm resumed from it: {idle}")
         out.extend(_pinned_component_problems(data, [str(a) for a in arms]))
+        out.extend(_pinned_config_problems(data))
         out.extend(_pinned_launch_problems(data, [str(a) for a in arms]))
     base = data.get("seed_base")
     if not _is_int(base) or not 1 <= base < SEED_LIMIT:
@@ -263,10 +264,51 @@ def _pinned_launch_problems(data: Mapping[str, Any], arms: Sequence[str]) -> lis
     return out
 
 
+# The closed forms of a recorded file (ea, #1944 B4b review, 2026-12-16): the producer also emits OPEN forms, a
+# component with a null root (a full path) or a null path (it resolved outside its root), and a config file whose value
+# is null. Those are refused in rows AND in pins, so an open entry pinned from a reference run cannot pass either.
+COMPONENT_ROOTS = ("bundled", "data_home", "campaign")
+
+
+def _closed_component(c: Any) -> bool:
+    if not isinstance(c, dict) or c.get("root") not in COMPONENT_ROOTS:
+        return False
+    path, sha = c.get("path"), c.get("sha256")
+    return (
+        isinstance(path, str)
+        and bool(path)
+        and not path.startswith("/")
+        and ".." not in path.split("/")
+        and isinstance(sha, str)
+        and bool(_SHA64.fullmatch(sha))
+    )
+
+
+def _closed_file(f: Any) -> bool:
+    """``{path: str, sha256: hex64}``: a config file the run read, never null."""
+    return (
+        isinstance(f, dict)
+        and isinstance(f.get("path"), str)
+        and bool(f.get("path"))
+        and isinstance(f.get("sha256"), str)
+        and bool(_SHA64.fullmatch(f["sha256"]))
+    )
+
+
 def _component_keys(entries: Any) -> set[str] | None:
-    if not isinstance(entries, list) or not entries or not all(isinstance(c, dict) for c in entries):
+    if not isinstance(entries, list) or not entries or not all(_closed_component(c) for c in entries):
         return None
     return {json.dumps([c.get("path"), c.get("root"), c.get("sha256")]) for c in entries}
+
+
+def _pinned_config_problems(data: Mapping[str, Any]) -> list[str]:
+    out = []
+    if not _closed_file(data.get("llm_config")):
+        out.append("pins llm_config is not {path: str, sha256: hex64}")
+    files = data.get("config_env_files")
+    if not isinstance(files, dict) or not all(_closed_file(v) for v in files.values()):
+        out.append("pins config_env_files is not a map of {path: str, sha256: hex64}")
+    return out
 
 
 def _pinned_component_problems(data: Mapping[str, Any], arms: Sequence[str]) -> list[str]:
@@ -276,7 +318,7 @@ def _pinned_component_problems(data: Mapping[str, Any], arms: Sequence[str]) -> 
     out = []
     always = _component_keys(data.get("components_required_always"))
     if always is None:
-        return ["pins components_required_always is not a non-empty list of objects"]
+        return ["pins components_required_always is not a non-empty list of closed entries (root, path, sha256)"]
     allowed = data.get("components_allowed_by_scenario")
     core = data.get("components_required_by_scenario")
     goals = data.get("goal_sha256_by_scenario")
@@ -287,7 +329,7 @@ def _pinned_component_problems(data: Mapping[str, Any], arms: Sequence[str]) -> 
         keys = _component_keys(allowed.get(sc) if isinstance(allowed, dict) else None)
         need = _component_keys(core.get(sc) if isinstance(core, dict) else None)
         if keys is None or need is None:
-            out.append(f"pins have no allowed components or required core for scenario {sc!r}")
+            out.append(f"pins have no closed allowed components or required core for scenario {sc!r}")
         elif not (need | always) <= keys:
             out.append(f"pins' required core for {sc!r} is not inside its allowed set (path, root and sha)")
     if any(a in FIRE_FREE_PRIORS for a in arms):
@@ -517,6 +559,9 @@ def _check_components(row: Mapping[str, Any], components: Any, pins: Mapping[str
     out = []
     if any(c.get("root") == "cwd" for c in components):
         out.append("a component was read from the working directory")
+    open_entries = [c for c in components if not _closed_component(c)]
+    if open_entries:
+        out.append(f"open component entries (root, path or sha256 not closed): {open_entries[:3]}")
 
     def key(c: Mapping[str, Any]) -> str:
         return json.dumps([c.get("path"), c.get("root"), c.get("sha256")])
@@ -535,11 +580,17 @@ def _check_config(config: Any, pins: Mapping[str, Any]) -> list[str]:
     if not isinstance(config, dict):
         return ["channel config missing"]
     out = []
-    pairs = {(c.get("path"), c.get("sha256")) for c in config.get("llm_config") or [] if isinstance(c, dict)}
+    entries = config.get("llm_config") or []
+    if not isinstance(entries, list) or not all(_closed_file(c) for c in entries):
+        out.append(f"an llm_config entry is open (not {{path: str, sha256: hex64}}): {entries!r:.200}")
+        entries = [c for c in entries if isinstance(c, dict)] if isinstance(entries, list) else []
+    pairs = {(c.get("path"), c.get("sha256")) for c in entries}
     pin = pins.get("llm_config") or {}
     if len(pairs) != 1 or pairs != {(pin.get("path"), pin.get("sha256"))}:
         out.append(f"llm_config is not exactly the one pinned pair: {sorted(pairs, key=str)}")
     files = config.get("files")
+    if isinstance(files, dict) and not all(_closed_file(v) for v in files.values()):
+        out.append(f"a config file named by variable is open (null or unhashed): {sorted(files)}")
     if not isinstance(files, dict) or files != (pins.get("config_env_files") or {}):
         out.append("config files named by variable differ from the pins")
     return out
