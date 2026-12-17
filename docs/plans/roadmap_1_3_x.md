@@ -1284,6 +1284,11 @@ they are ready, and the gate takes the next free number when it is done, still o
   no phone work is part of this exit; D6.)*
 
 ### 1.3.6, "The loop, phase 2"
+> **1.3.6 itself shipped as "Who said it" (2026-12-17):** its plan and released block live in
+> [release_1_3_6.md](release_1_3_6.md), and its release notes in
+> [docs/announcements/release_1_3_6.md](../announcements/release_1_3_6.md). Loop phase 2 below did not gate it and
+> continues as a line (release_1_3_6.md line 3).
+>
 - **`run_agentic_loop` and `execute_and_learn`** ([#1150](https://github.com/dennys246/Maxim/issues/1150)) to 1,000 lines or fewer
   (item `1323.functions-1000`; it was 200 until #1323).
 - **[loop_stack_builder.md](loop_stack_builder.md)** (owner decision 2026-10-17): its trigger fired
