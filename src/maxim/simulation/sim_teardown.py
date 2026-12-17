@@ -1519,7 +1519,7 @@ def _session_save_lock(report_dir: str, session_id: str) -> threading.Lock:
 
 # The marker a session snapshot leaves in its session directory while stores are owed (#1867): written naming every
 # store when the snapshot is deferred to the AUT's exit, rewritten naming the stores a partial save did not write,
-# removed by a complete save. ``orchestrator._restore_aut_from_session`` stamps the named stores ``owed`` (never read
+# removed by a complete save. ``sim_aut_build._restore_aut_from_session`` stamps the named stores ``owed`` (never read
 # as "never written") and loads the rest.
 AUT_STATE_OWED_FILE = "aut_state_owed.json"
 AUT_STATE_STORES: tuple[str, ...] = ("hippocampus", "nac", "ec", "atl", "scn")

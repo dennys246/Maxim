@@ -156,7 +156,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1340
+      "lines": 947
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -417,6 +417,7 @@
     "_main_impl tightened 1034 -> 1020 on 2026-12-05 (B0b PR 1, rule T) when the --generate-simulation block moved to _handle_generate_simulation, which builds a router and binds CallRole.AGENT (G7); 1014 at the merge of main after #1858 PR A (its -6), 2026-12-06, measured on the merge; 997 at the merge of main e2719bc1c (main 1011), 2026-12-10, measured on the merge.",
     "2026-12-11 (#1342 item 2, rule T, no exemption): _run_agentic_loop_body 865 -> 861: section 1.6's store-then-prefetch moved to LoopController.store_and_prefetch, paying for the prefetch's required local_cli and the take_user_input call that now reads the sim adapter's typed line through loop_perception.take_sim_user_input (2 lines touched); operator_input.start_operator_input is not pinned (194 on main, 200 with #1944 PR A, at the threshold): the /focus command stays inline (an extraction edits its statements, which the coverage split rule counts as removed).",
     "#1944 PR A (2026-12-11, rule T, no exemption): the required approval_exempt keyword of build_tool_registry / RequestInteractionTool at each registry call site. build_tool_registry 269 -> 258: the no-op robot stubs moved verbatim to bootstrap._register_noop_robot_stubs, paying for the approval_exempt parameter, its docstring and the RequestInteractionTool call; start_simulation_mode 1386 -> 1345: the AUT registry choice (adopted registry with respond/speak leased, or a fresh one) moved to orchestrator._aut_registry, paying for its clean_source, and the substrate action budget's read and log moved verbatim to orchestrator._substrate_actions_budget, paying for SimulationBridge's required approval_exempt=; _start_agentic_runtime 656 -> 646: the registry build moved to AgenticRuntimeMixin._runtime_tool_registry, paying for approval_exempt=False; _main_impl 1011 -> 1006 (992 at the merge of main cfc563733 after #1947, main 997, 2026-12-12, measured on the merge): the CLI prompt-handler choice moved to cli._cli_prompt_handler (now handler_for_interactive_mode), paying for approval_exempt=False.",
+    "The build_aut slice (2026-12-16, docs/plans/orchestrator_simrun_approach.md P1): start_simulation_mode 1340 -> 947. The AUT build (P1, 443 lines) moved verbatim to simulation/sim_aut_build.py in four pieces of 200 lines or fewer (build_aut 175, _build_aut_agent 110, _wire_aut_tools 156, _build_aut_llm 168; owner decision 3, no accepted_new_debt), with the eleven module-level helpers it called (rule (a): nine only it called; _warm_aut_router and _sem_trace, which orchestrator.py imports back); the call site passes 18 keywords and unpacks 24 SimAut fields.",
     "_main_impl 992 -> 986 at the merge of main dbbb75fdc (v1.3.6) into #1958 (2026-12-17, measured on the merge ad5204906): no edit of its own, the merge keeps both sides' cuts from the merge-base ffe106bfc's 1011, #1958's -6 (1005) and main's -19 (992)."
   ],
   "touch_exemptions": [

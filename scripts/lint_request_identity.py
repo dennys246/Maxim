@@ -255,8 +255,9 @@ ROLE_KEYWORDS: dict[str, str] = {
 
 # (file, qualname, callee) -> {the CallRole member a ``role=CallRole.<MEMBER>`` passes: how many such calls} (#1879).
 # The callee is the class for a constructor (``LLMWorker``), the def name otherwise (``create_full_agent``). A dict,
-# not one member: pinned ``start_simulation_mode`` builds both the AUT's and the orchestrator's LLMWorker.
+# not one member: a qualname may build workers for two roles.
 _ORCH = "src/maxim/simulation/orchestrator.py"
+_AUT_BUILD = "src/maxim/simulation/sim_aut_build.py"  # start_simulation_mode's P1, moved (the build_aut slice)
 _AGENTIC = "src/maxim/embodied_runtime/agentic_runtime.py"
 ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
     # the operator's own agent, outside any simulation: the API run, the CLI, the console talk loop, the robot
@@ -276,12 +277,13 @@ ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
     ("src/maxim/simulation/generative_runner.py", "_build_campaign_narrator", "Narrator"): {"NARRATOR": 1},
     (_ORCH, "start_simulation_mode", "MaximAgent"): {"NARRATOR": 1},
     # the agent under test: its cognition, its fear gate, its imagination, its worker, its sub-sim tool;
-    # start_simulation_mode's LLMWorker pair is the AUT's worker and the orchestrator's
+    # start_simulation_mode builds the orchestrator's LLMWorker, sim_aut_build's _build_aut_llm the AUT's
     ("src/maxim/simulation/minecraft_harness.py", "run_minecraft_aut", "MaximAgent"): {"AUT": 1},
-    (_ORCH, "_aut_maxim_agent", "MaximAgent"): {"AUT": 1},
+    (_AUT_BUILD, "_aut_maxim_agent", "MaximAgent"): {"AUT": 1},
+    (_AUT_BUILD, "_build_aut_llm", "LLMWorker"): {"AUT": 1},
     (_ORCH, "_fear_gate_aut_executor", "FearAgent"): {"AUT": 1},
     (_ORCH, "start_simulation_mode", "EntityDesigner"): {"AUT": 1},
-    (_ORCH, "start_simulation_mode", "LLMWorker"): {"AUT": 1, "NARRATOR": 1},
+    (_ORCH, "start_simulation_mode", "LLMWorker"): {"NARRATOR": 1},
     (_ORCH, "start_simulation_mode", "SpawnSubSimulationTool"): {"AUT": 1},
 }
 
