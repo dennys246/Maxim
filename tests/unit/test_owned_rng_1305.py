@@ -304,3 +304,52 @@ def test_the_movement_helpers_take_the_callers_generator() -> None:
         state = random.getstate()
         assert call(rng=random.Random(3)) == call(rng=random.Random(3))
         assert random.getstate() == state
+
+
+def _every_draw_site() -> list[Any]:
+    """One call into each draw site the fix reroutes, from objects built after the seed, recording what it drew."""
+    from maxim.attention.attention_network import AttentionNetwork
+    from maxim.attention.gaze_controller import GazeController
+    from maxim.default_network import DefaultNetwork, DefaultNetworkConfig
+    from maxim.default_network.behaviors.base import BehaviorState
+    from maxim.default_network.behaviors.idle import IdleScan, Microsaccades
+    from maxim.default_network.behaviors.turn_around import TurnAround
+    from maxim.spatial.spatial_map import SpatialMap
+
+    out: list[Any] = []
+    out.append([AttentionNetwork().get_next_target() for _ in range(5)])
+    out.append([GazeController()._sample_fixation_duration() for _ in range(5)])
+    scan = IdleScan(idle_timeout=0.0)
+    out.append([scan._pick_zone_waypoint() for _ in range(5)])
+    scan.evaluate([], BehaviorState())
+    out.append((scan._current_waypoint, scan._waypoint_dwell_time, scan._interpolation_progress))
+    saccade = Microsaccades(fixation_timeout=0.0)
+    out.append(saccade.evaluate([], BehaviorState()).metadata)
+    turn = TurnAround()
+    turn._head_yaw = 0.95 * turn.max_yaw  # at its left limit, with something interesting on the left edge
+    proposal = turn.evaluate([{"class_id": 1, "bbox": [0, 100, 20, 140], "conf": 0.9}], BehaviorState(interests={1}))
+    out.append(proposal.metadata if proposal is not None else None)
+    out.append([SpatialMap().get_safe_exploration_target() for _ in range(5)])
+    dn = DefaultNetwork(None, config=DefaultNetworkConfig(enabled=False), closed_by="session")
+    try:
+        dn._gaze_history.record_gaze((100.0, 120.0))
+        dn._spatial_map = None  # the fallback draws from the network's own generator
+        out.append([dn._generate_exploration_target() for _ in range(3)])
+        dn.look_opposite()  # draws the opposite position and the movement duration, then finds no motor
+        out.append(dn.to_context_str().split("[EXPLORATION]")[1])
+    finally:
+        dn.close()
+    return out
+
+
+def test_every_rerouted_draw_site_replays_and_leaves_the_global_streams_alone() -> None:
+    seed_all(1305)
+    expected_global = (random.random(), np.random.random())
+    seed_all(1305)
+    first = _every_draw_site()
+    assert (random.random(), np.random.random()) == expected_global
+    seed_all(1305)
+    random.random()  # another thread's global draws in between
+    np.random.random()
+    assert _every_draw_site() == first
+    assert first[5] is not None  # the turn really fired and drew its duration
