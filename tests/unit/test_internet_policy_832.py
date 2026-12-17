@@ -188,7 +188,7 @@ def test_the_builder_requires_an_explicit_internet_decision() -> None:
 def test_without_the_launch_grant_no_internet_tool_is_registered(paths) -> None:
     from maxim.runtime.bootstrap import build_tool_registry
 
-    names = set(build_tool_registry(internet_launch_enabled=False).list())
+    names = set(build_tool_registry(approval_exempt=False, internet_launch_enabled=False).list())
     assert not names & {"internet_search", "http_fetch", "internet_access_toggle"}
 
 
@@ -199,7 +199,7 @@ def test_the_builders_tools_read_the_live_persisted_policy(paths, fake_search) -
     policy_path, access_path = paths
     _write_policy(policy_path, block_domains={"blocked.example"})
     fake_search["results"] = _results("https://blocked.example/a", "https://ok.example/c")
-    search = build_tool_registry(internet_launch_enabled=True).get("internet_search")
+    search = build_tool_registry(approval_exempt=False, internet_launch_enabled=True).get("internet_search")
 
     assert _urls(search.execute(query="q")) == ["https://ok.example/c"]  # the operator's list applies
     ia.set_internet_access(False, source="tool", path=access_path)

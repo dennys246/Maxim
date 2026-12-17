@@ -1189,9 +1189,12 @@ def _outcome_result(outcome: dict[str, Any], result: str) -> str:
 
 def _deferred_section(request: Any) -> str:
     """The body of ``NEW_INSTRUCTIONS_HEADER``: the inputs a request carries that arrived while the previous planning
-    job was in flight, a follow-up's (#1048) and a re-plan's (#1451), defanged; empty when it carries none."""
+    job was in flight, a follow-up's (#1048) and a re-plan's (#1451); empty when it carries none. Each item is ONE
+    line (``sourced_line``), tagged by its own origin (#1943, point 5), so a line break or a header inside a held
+    input cannot start another item or end the section."""
     held = getattr(request, "deferred_inputs", None) or []
-    return "\n".join(_defanged(d) for d in held)
+    paired = with_origins(held, getattr(request, "deferred_input_origins", None))
+    return "\n".join(sourced_line(text, origin) for text, origin in paired)
 
 
 def _defanged(text: str) -> str:

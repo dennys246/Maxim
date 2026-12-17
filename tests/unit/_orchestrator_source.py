@@ -90,6 +90,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     # #1396 bullet 2 review round (rule T): both router builds before either warms or the sandbox is up, and the AUT
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
+    ("orchestrator.py", "_build_run_sources"),  # #1944 PR B2: the bridge and narrator-source construction, moved out
     ("orchestrator.py", "_warm_aut_router"),
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
@@ -121,6 +122,9 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "shut_down_run"),
     ("sim_teardown.py", "release_run_resources"),
     ("sim_teardown.py", "save_run_report"),
+    # B0b review fold: the ONE finish-reason resolution for the report and the AUT-model verdict (both join flags),
+    # called by save_run_report and both stopped tails; the finish-reason pins follow it here.
+    ("sim_teardown.py", "_tail_finish_reason"),
     ("sim_teardown.py", "run_roundup"),
     ("sim_teardown.py", "end_run"),
     ("sim_teardown.py", "build_simulation_result"),
@@ -246,6 +250,13 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_teardown.py", "run_writers_for"): "#1866 PR 3: the latest run's RunWriters for an agent's registry",
     ("sim_teardown.py", "aut_live_pending"): "#1866 PR 3: whether an agent's AUT-live walk is still owed (the gate)",
     ("sim_teardown.py", "aut_live_failed"): "#1866 PR 3: the AUT-live step that failed for an agent (the gate)",
+    (
+        "sim_teardown.py",
+        "seal_run",
+    ): "#1944 PR B2: seals the run's evidence (closes its routers, stamps the record) and "
+    "re-saves the sealed report, after the roundup on the normal end path",
+    ("sim_teardown.py", "refresh_report_stamp"): '#1944 PR B1: re-stamps report.provenance["run_evidence"] from the '
+    "run's record before every report save",
     ("sim_teardown.py", "refuse_while_adventure_ending"): "#1866 PR 3: the gate the adoption, talk and rest read",
     ("sim_teardown.py", "_run_after_walk"): "#1866 PR 3: runs a callback RunWriters.after_walk stored, logging a fault",
     ("sim_teardown.py", "aut_live_outcome"): "#1866 PR 3: what the run that adopted a registry owes (the handle's H)",
@@ -265,6 +276,13 @@ PRE_SLICE_SNAPSHOT = Path(__file__).resolve().parents[1] / "fixtures" / "orchest
 
 # A ``maxim`` module ``orchestrator.py`` imports that it did not at 17710609, and that is NOT an extraction
 # module (a fix needing a new dependency), with the reason. Empty at slice 0.
+# A NEW ``maxim.simulation`` module the orchestrator imports that is NOT an extraction module (no run code moved into
+# it), with the reason. Its functions are not the run's code, so they stay out of ``PARTS``.
+NEW_SIMULATION_IMPORTS: dict[str, str] = {
+    "maxim.simulation.run_evidence": "#1944 PR B2: the run-evidence record the run's routers are bound to and its "
+    "sources' loop slots are declared on; new evidence support, not code moved out of the run",
+}
+
 NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.exceptions": "#1438 PR 1c: a simulation started under a process stop request refuses with "
     "StopStillPending (at entry, and again if the stop lands during the model load)",
@@ -289,6 +307,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("tools.py", "_sub_loop_slot"): (
+        "#1944 PR B2: a sub-simulation's run-evidence loop slot, found through its router; evidence support, not "
+        "orchestrator run code"
+    ),
     ("report.py", "_save_aut_store"): (
         "#1867 (#1866 PR 3): save_aut_state's per-store save, which reports whether each store was written; "
         "report persistence, not orchestrator run code"

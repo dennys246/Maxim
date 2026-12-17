@@ -211,37 +211,46 @@ class SimTail:
         return self.run_wait is not None and self.run_wait.interrupted
 
 
-def _sim_provenance(
-    start: dict[str, Any],
-    orch_worker: Any,
-    aut_worker: Any,
-    resume: Any,
-    adopted: Any,
-    goal: str,
-    deadline: Deadline | None = None,
-    *,
-    aut_state: Any,
-) -> dict[str, Any]:
-    """The report's provenance (M1 + baseline floors B0): extracted so ``start_simulation_mode`` does not grow.
+def _sim_provenance(tail: SimTail, finish_reason: str, deadline: Deadline | None = None) -> dict[str, Any]:
+    """The report's provenance (M1 + baseline floors B0 + B0b): extracted so ``start_simulation_mode`` does not grow.
+    The AUT's and the narrator's serials come from the tail's ROUTERS (the objects every slot was handed, #1228),
+    and ``finish_reason`` keys the AUT-model verdict (AT5).
     ``deadline``: a stopped sim's tail bound (``run_provenance`` skips the end code stamp and caps its waits).
-    ``aut_state``: the AUT's run state, whose ``run_loop_stack`` R4 record becomes ``loop_components_absent`` (#1858):
-    the world components the AUT's loop ran without, or null when unknown (no state, or the loop never wrote it);
-    and ``loop_components_omitted``, the components its call stated never wired (owner decision 2026-12-05), null
-    the same way."""
+    The tail's ``aut_state`` (the AUT's run state) supplies its ``run_loop_stack`` R4 record as
+    ``loop_components_absent`` (#1858): the world components the AUT's loop ran without, or null when unknown (no
+    state, or the loop never wrote it); and ``loop_components_omitted``, the components its call stated never wired
+    (owner decision 2026-12-05), null the same way."""
     provenance = run_provenance(
-        start,
-        llm_worker=orch_worker,
-        aut_worker=aut_worker,
-        resume=resume,
-        adopted=adopted is not None,
-        goal=goal,
+        tail.start_provenance,
+        llm_worker=tail.orch_llm_worker,
+        aut_worker=tail.aut_llm_worker,
+        llm_router=tail.llm_router,
+        aut_router=tail.aut_router,
+        finish_reason=finish_reason,
+        resume=tail.resume_record,
+        adopted=tail.adopted is not None,
+        goal=tail.goal,
         deadline=deadline,
     )
     from maxim.runtime.bootstrap import loop_components_absent, loop_components_omitted
 
+    aut_state = tail.aut_state
     provenance["loop_components_absent"] = loop_components_absent(aut_state) if aut_state is not None else None
     provenance["loop_components_omitted"] = loop_components_omitted(aut_state) if aut_state is not None else None
     return provenance
+
+
+def _tail_finish_reason(tail: SimTail) -> str:
+    """How the tail's run ended: ONE resolution for every place that needs it (the report's ``finish_reason``, and the
+    finish reason the AUT-model verdict is keyed on, B0b AT5), so a join interrupt or the join ceiling can never give
+    the provenance a citable reason while the report says ``cancel`` (B0b review, cross-confirmed)."""
+    return _resolve_finish_reason(
+        tail.orch_error,
+        tail.bridge.finish_context or None,
+        tail.operator_stop,
+        join_ceiling_hit=tail.join_ceiling_hit,
+        join_interrupted=tail.join_interrupted,
+    )
 
 
 def _resolve_finish_reason(
@@ -821,8 +830,9 @@ def shut_down_aut_instance(aut_instance: Any, *, bound: Deadline | None) -> None
 
 def release_start_provenance(start_provenance: Any, *, bound: Deadline | None) -> None:
     """Abort-only: release the serving registration ``capture_start_provenance`` made, so a later sim is not stamped
-    ``concurrent_sims``. On the normal path the report stamp consumes it (``save_run_report`` -> ``run_provenance`` ->
-    ``serving_provenance._release_sim``)."""
+    ``concurrent_sims``, and the run's evidence record. On the normal path the report stamp consumes the first
+    (``save_run_report`` -> ``run_provenance`` -> ``serving_provenance._release_sim``) and ``end_run`` releases the
+    second."""
     from maxim.simulation import report
 
     report.release_start_provenance(start_provenance)
@@ -1266,31 +1276,34 @@ def release_run_resources(tail: SimTail) -> None:
 
 
 def save_run_report(
-    tail: SimTail, *, provenance: dict[str, Any] | None = None, partial: bool = False
+    tail: SimTail,
+    *,
+    provenance: dict[str, Any] | None = None,
+    finish_reason: str | None = None,
+    partial: bool = False,
 ) -> tuple[Any, str, float, str]:
     """Build the run's report and save it, its action log, the AUT's state and the experiment log; returns
     ``(report, report_dir, duration, finish_reason)``.
 
-    A stopped tail passes ``provenance`` (computed once, for both its saves; None: computed here) and ``partial`` for
-    its early save, which writes report.json and the action log only."""
+    A stopped tail passes ``provenance`` (computed once, for both its saves; None: computed here) together with the
+    ``finish_reason`` it computed that provenance from, so the report states the reason its provenance was judged on
+    (B0b delta review, all three lenses: a stop landing between the two resolutions gave the provenance ``cancel`` and
+    the report ``yielded``); one without the other is a TypeError. ``partial`` marks its early save, which writes
+    report.json and the action log only."""
+    if (provenance is None) != (finish_reason is None):
+        raise TypeError("save_run_report: pass provenance and the finish_reason it was computed from together")
     from maxim.simulation.sim_logger import display_status
 
     bridge = tail.bridge
     _adopted = tail.adopted
-    aut_llm_worker = tail.aut_llm_worker
-    orch_llm_worker = tail.orch_llm_worker
     aut_nac = tail.aut_nac
     start_time = tail.start_time
-    orch_error = tail.orch_error
-    operator_stop = tail.operator_stop
     goal = tail.goal
     mode = tail.mode
     aut_hippocampus = tail.aut_hippocampus
     aut_memory_hub = tail.aut_memory_hub
     llm_router = tail.llm_router
     session_id = tail.session_id
-    start_provenance = tail.start_provenance
-    resume_record = tail.resume_record
     aut_router = tail.aut_router
     fixture_result = tail.fixture_result
     persistent_agent = tail.persistent_agent
@@ -1305,13 +1318,8 @@ def save_run_report(
 
     duration = time.time() - start_time
     llm_finish = bridge.finish_context if bridge.finish_context else None
-    finish_reason = _resolve_finish_reason(
-        orch_error,
-        llm_finish,
-        operator_stop,
-        join_ceiling_hit=tail.join_ceiling_hit,
-        join_interrupted=tail.join_interrupted,
-    )
+    if finish_reason is None:
+        finish_reason = _tail_finish_reason(tail)
 
     if llm_finish:
         logger.info(
@@ -1389,11 +1397,7 @@ def save_run_report(
         # timestamp and diverge from the JSONL log's session_id field.
         session_id=session_id,
         started_at=start_time,
-        provenance=provenance
-        if provenance is not None
-        else _sim_provenance(
-            start_provenance, orch_llm_worker, aut_llm_worker, resume_record, _adopted, goal, aut_state=tail.aut_state
-        ),
+        provenance=provenance if provenance is not None else _sim_provenance(tail, finish_reason),
     )
 
     # Attach fixture/substrate metrics if present
@@ -1406,6 +1410,7 @@ def save_run_report(
 
     report_dir = str(_sim_reports_dir())
     display_status(f"Saving report to {report_dir}/{report.session_id}/...")
+    refresh_report_stamp(tail, report)
     save_report(report, base_dir=report_dir)
 
     action_count = len(bridge.get_all_actions())
@@ -1553,6 +1558,49 @@ def read_aut_state_owed(session_dir: Path) -> frozenset[str]:
         return frozenset(AUT_STATE_STORES)
 
 
+def refresh_report_stamp(tail: SimTail, report: Any) -> None:
+    """Re-stamp ``report.provenance["run_evidence"]`` from the run's record as it stands now, before a save (#1944 PR B,
+    design item 6): a stopped run's provenance is computed once for both its saves, and the roundup re-saves a report
+    built before it, so the stamp is read here, at the save, never only when the provenance was built."""
+    from maxim.simulation import run_evidence
+    from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
+
+    report.provenance["run_evidence"] = run_evidence.stamp_for(
+        (tail.start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY)
+    )
+
+
+def seal_run(tail: SimTail, report: Any, report_dir: str, finish_reason: str) -> None:
+    """Seal the run's evidence and save the sealed report (#1944 PR B2, the B2 build audit item 7): after the roundup
+    (run or skipped), the run's last model call, on the normal end path only. Closes the run's routers (nothing can be
+    sent after the sealed report is written), stamps the record, and re-saves ``report.json``.
+
+    A stop seen at any point before this step (the stopped paths never reach it; a stop that lands after the report
+    save is re-read here) skips the seal, so the stamp keeps ``sealed`` ``None``; a stop that lands once the seal has
+    started does not unseal it (the run's work had already finished); a typed abort reaches it and stamps
+    ``sealed`` ``False``. A seal that raises is logged and leaves ``sealed`` ``None``: the run's report is already
+    saved and its result still returns. The re-save is not guarded: like the first save, a failure raises, since the
+    report object would otherwise carry a sealed stamp the file on disk does not."""
+    from maxim.simulation import run_evidence
+    from maxim.simulation.report import save_report
+    from maxim.simulation.serving_provenance import ROUTER_IDLE_TIMEOUT_S
+
+    if (stop := _reread_stop(tail)) is not None:
+        logger.warning("run evidence: not sealed, a process stop is requested (%s)", stop.reason)
+        return
+    record = run_evidence.for_start(tail.start_provenance)
+    if record is None:
+        logger.warning("run evidence: no record to seal; the report keeps the empty stamp")
+        return
+    try:
+        record.seal(finish_reason=finish_reason, writers_alive=_writers_alive(tail), timeout_s=ROUTER_IDLE_TIMEOUT_S)
+    except Exception:
+        log_swallowed_exception(site="sim_teardown.py:seal_run")
+        return
+    refresh_report_stamp(tail, report)
+    save_report(report, base_dir=report_dir)
+
+
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
     """Run the LLM roundup into the saved report."""
     from maxim.simulation.report import analyze_simulation, save_report
@@ -1572,6 +1620,7 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
             # The roundup is the world's, on the orchestrator's id (#1227): it runs after every other scope closed.
             with context_scope(new_request_context(agent_id="sim_orchestrator")):
                 analyze_simulation(report, llm_router=llm_router)
+            refresh_report_stamp(tail, report)
             save_report(report, base_dir=report_dir)
         except Exception:
             display_status("LLM roundup skipped (model unavailable after shutdown)")
@@ -1617,13 +1666,19 @@ def end_run(tail: SimTail) -> tuple[Any, str, float, str]:
     too, or the stop path's omission is stated in its docstring.
 
     A KeyboardInterrupt caught in a join slice (#1866 PR 1a) is re-raised here, after the release and the save, so the
-    run is ended and recorded (``cancel``) before the interrupt reaches the caller."""
+    run is ended and recorded (``cancel``) before the interrupt reaches the caller. The run's evidence record
+    (``simulation/run_evidence.py``) is released after its last save, whichever way the end went."""
     try:
         ended = _end_run(tail)
     except Exception as exc:
         if tail.join_interrupted:  # a failed save must not lose the interrupt (NIT-3)
             raise KeyboardInterrupt from exc
         raise
+    finally:
+        from maxim.simulation import run_evidence
+        from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
+
+        run_evidence.release((tail.start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY))
     if tail.join_interrupted:
         raise KeyboardInterrupt
     return ended
@@ -1649,6 +1704,7 @@ def _end_run(tail: SimTail) -> tuple[Any, str, float, str]:
         run_roundup(tail, report, report_dir)
     else:
         logger.warning("LLM roundup skipped: a process stop is requested (%s)", stop.reason)
+    seal_run(tail, report, report_dir, finish_reason)
     _reread_stop(tail)
     return report, report_dir, duration, finish_reason
 
@@ -1667,18 +1723,10 @@ def _end_late_stopped_run(tail: SimTail, bound: Deadline) -> tuple[Any, str, flo
     with provenance bounded by ``bound``. It runs even when the bound is spent: no early report exists, as in
     :func:`_end_stopped_run` when its early save failed. No roundup, no second ``_signal_shutdown`` and no second walk
     of the waits (a second orchestrator ``shutdown()`` would redo its saves)."""
-    provenance = _sim_provenance(
-        tail.start_provenance,
-        tail.orch_llm_worker,
-        tail.aut_llm_worker,
-        tail.resume_record,
-        tail.adopted,
-        tail.goal,
-        deadline=bound,
-        aut_state=tail.aut_state,
-    )
+    finish_reason = _tail_finish_reason(tail)
+    provenance = _sim_provenance(tail, finish_reason, deadline=bound)
     stage = "late" if tail.stop is not None else "interrupted"
-    saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage})
+    saved = save_run_report(tail, provenance={**provenance, "stop_stage": stage}, finish_reason=finish_reason)
     if tail.stop is not None:
         logger.warning("LLM roundup skipped: a process stop is requested (%s)", tail.stop.reason)
     else:
@@ -1698,20 +1746,14 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
     time); a failed late save keeps the early report; only both failing raises, after the release."""
     bound = stop.deadline.share(_SIM_TAIL_SHARE)
     _signal_shutdown(tail)
-    provenance = _sim_provenance(
-        tail.start_provenance,
-        tail.orch_llm_worker,
-        tail.aut_llm_worker,
-        tail.resume_record,
-        tail.adopted,
-        tail.goal,
-        deadline=bound,
-        aut_state=tail.aut_state,
-    )
+    finish_reason = _tail_finish_reason(tail)
+    provenance = _sim_provenance(tail, finish_reason, deadline=bound)
     started = time.monotonic()
     saved: tuple[Any, str, float, str] | None = None
     try:
-        saved = save_run_report(tail, provenance={**provenance, "stop_stage": "early"}, partial=True)
+        saved = save_run_report(
+            tail, provenance={**provenance, "stop_stage": "early"}, finish_reason=finish_reason, partial=True
+        )
     except Exception as e:
         logger.error("Stopped sim: the early report save failed; continuing to the waits and the release: %s", e)
     early_s = time.monotonic() - started
@@ -1719,7 +1761,7 @@ def _end_stopped_run(tail: SimTail, stop: StopRequest) -> tuple[Any, str, float,
     release_run_resources(tail)
     if saved is None or bound.remaining() > max(_LATE_SAVE_FLOOR_S, early_s):
         try:
-            saved = save_run_report(tail, provenance={**provenance, "stop_stage": "late"})
+            saved = save_run_report(tail, provenance={**provenance, "stop_stage": "late"}, finish_reason=finish_reason)
         except Exception as e:
             if saved is None:
                 raise

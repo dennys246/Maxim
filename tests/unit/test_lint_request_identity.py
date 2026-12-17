@@ -1142,19 +1142,25 @@ def test_a_raised_role_site_count_in_the_real_tree_is_stale(real_report):
 def test_the_real_role_constructors_are_the_issues_list(real_report):
     """#1879's list (and create_full_agent's fear_role) is exactly what the derivation watches: a class losing its
     CallRole annotation, or a new role-taking def, moves this set."""
-    assert set(real_report.role_ctors) == {
-        "AgenticMaximAgent",  # maxim_agent.py's module-level alias of MaximAgent (#1879 fold)
-        "LLMWorker",
-        "ExecAgent",
-        "MaximAgent",
-        "Narrator",
-        "DMRuntime",
-        "SpawnSubSimulationTool",
-        "FearAgent",
-        "EntityDesigner",
-        "ToolPainBridge",
-        "create_full_agent",
-    }
+    assert (
+        set(real_report.role_ctors)
+        == {
+            "AgenticMaximAgent",  # maxim_agent.py's module-level alias of MaximAgent (#1879 fold)
+            "LLMWorker",
+            "ExecAgent",
+            "MaximAgent",
+            "Narrator",
+            "DMRuntime",
+            "SpawnSubSimulationTool",
+            "FearAgent",
+            "EntityDesigner",
+            "ToolPainBridge",
+            "create_full_agent",
+            "GenerateScenarioTool",  # B0b G7: the scenario tool's router calls carry its caller's role (dormant: no src construction)
+            "_ScenarioLLM",  # B0b G7: generate_scenario's one router seam (simulation_generator.py)
+            "generate_scenario",  # B0b G7: watched via ROLE_KEYWORDS (role=)
+        }
+    )
 
 
 def test_the_constructor_tables_name_real_members_files_and_reasons():

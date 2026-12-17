@@ -575,7 +575,7 @@ class TestDualPathWiring:
         assert not hub._substrate_enabled
         assert hub._encoder is None
 
-    def test_memory_hub_substrate_enabled_with_flag(self):
+    def test_memory_hub_substrate_enabled_with_flag(self, owned):
         """With env var and ATL, substrate path activates."""
         import os
 
@@ -585,13 +585,15 @@ class TestDualPathWiring:
         try:
             atl = ATL()
             ec = EntorhinalCortex()
-            hub = MemoryHub(
-                hippocampus=Mock(),
-                scn=Mock(register=Mock(), unregister=Mock()),
-                nac=Mock(remove_memory=Mock()),
-                ec=ec,
-                atl=atl,
-                _allow_raw=True,
+            hub = owned(
+                MemoryHub(
+                    hippocampus=Mock(),
+                    scn=Mock(register=Mock(), unregister=Mock()),
+                    nac=Mock(remove_memory=Mock()),
+                    ec=ec,
+                    atl=atl,
+                    _allow_raw=True,
+                )
             )
             assert hub._substrate_enabled
             assert hub._encoder is not None

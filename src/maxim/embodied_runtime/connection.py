@@ -13,12 +13,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional
 
-from maxim.exceptions import DeviceConnectRefused, DeviceIdentityUnverified
+from maxim.exceptions import DeviceConnectRefused, DeviceIdentityUnverified, DeviceSelectionRefused
+from maxim.hardware.config import RobotRequest
 from maxim.hardware.controller import as_outcome
 from maxim.utils.gpu_compat import is_connection_error
 from maxim.utils.logging import warn
 
 if TYPE_CHECKING:
+    from maxim.hardware.config import RobotSelection
     from maxim.hardware.controller import RobotController
 
 logger = logging.getLogger(__name__)
@@ -149,6 +151,12 @@ class ConnectionMixin:
     _reconnect_lock: threading.Lock
     _reconnect_thresholds: dict[str, int]
     _connection_failures: dict[str, dict[str, Any]]
+    # #1806 PR 1c: the resolved selection (D13′ reads its ``strict``); a class default so a runtime built with
+    # ``__new__`` (test fakes) reads as no selection, i.e. the legacy headless fallback.
+    _robot_selection: RobotSelection | None = None
+    # #1806 PR 2b-i: the run's request (the host's ``_init_robot_request`` always sets it); a frozen, empty class
+    # default so a ``__new__``-built fake reads as a request with no --require-media.
+    _robot_request: RobotRequest = RobotRequest()
 
     def _release_cv2(self) -> None:
         try:
@@ -335,6 +343,35 @@ class ConnectionMixin:
         except Exception as e:  # a plugin's stop: this runs on a capture thread, which must not die of it
             self.log.error("Re-latching after the reconnect failed: %s", e, exc_info=True)
         return True
+
+    def _camera_required(self) -> bool:
+        """Whether THIS run's connect requires a live camera (#1806 PR 2b-i; D28 as amended 2026-12-10): the typed
+        ``--require-media`` grant, enforced only in a run mode that perceives through the camera
+        (``PERCEPTION_RUN_MODES``). A sleep/train/reflection run carries the grant (the re-exec replays it) without
+        needing the camera, so a later switch back to a perception mode is strict again."""
+        from maxim.modes.definitions import PERCEPTION_RUN_MODES
+
+        return self._robot_request.media_required and getattr(self, "mode", None) in PERCEPTION_RUN_MODES
+
+    def _refuse_headless_fallback(self) -> None:
+        """The connect returned no robot: end the run rather than fall back to headless mode when either rule holds.
+
+        D13′ (#1806 PR 1c review W1): a strictly selected robot (``--device``/``$MAXIM_DEVICE``, or any robot in a
+        robots.yaml that pins one) did not connect. §3a (PR 2b-i): this run requires its camera; the registry
+        already raises for that, so this is the runtime's own refusal for any registry that returns no robot. It
+        lives on the mixin so it is measured.
+        """
+        selection = self._robot_selection
+        if selection is not None and selection.strict:
+            raise DeviceSelectionRefused(
+                f"robot {selection.robot_id!r} (chosen by {selection.source}) did not connect; a robot chosen by "
+                "--device/$MAXIM_DEVICE, or in a robots.yaml that pins robots, never falls back to headless mode"
+            )
+        if self._camera_required():
+            raise DeviceSelectionRefused(
+                f"no robot connected, and this {getattr(self, 'mode', None)!r} run requires its camera "
+                "(--require-media); it never falls back to headless mode"
+            )
 
     def _end_run_on_refusal(self, error: DeviceConnectRefused) -> None:
         """A mid-run reconnect was refused for good: a different robot (or none provable) answers at the pinned

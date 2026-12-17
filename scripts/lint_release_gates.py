@@ -77,7 +77,12 @@ JUnit report cannot answer in CI. The lint prints every gate's outstanding count
    the working tree. Every gate key, function, required arm and item it had is still present. ``max_lines`` never
    rose. ``debt_snapshot``, each gate's ``decided``/``source``, the arms' golden and test, each arm's scope, and
    each item's ``ref``/``scope``/``site``/``source`` are unchanged. ``retired`` and ``accepted_new_debt`` are
-   append-only (``_lint_allowance.append_only_problem``). Each historical version is read by ITS OWN
+   append-only: a LANDED version (on origin/main's or main's first-parent chain) must be an exact prefix
+   (``_lint_allowance.append_only_problem``); a branch's OWN version only needs its records kept, unchanged and in
+   order, because main's newer records may come first (``subsequence_problem``; two PRs that each append a record
+   could otherwise never both pass locally). A catch-up merge brings main's newest version in on the second parent,
+   which the walk never visits, so each main ref's newest version that HEAD contains is also compared, strictly.
+   Approach: docs/plans/release_gates_rule7_branch_history_approach.md. Each historical version is read by ITS OWN
    ``gate_format_version`` (``HISTORY_VIEWS``), and only those immutable fields are compared, through that format's
    view on both sides: a later key, or a tightened validator, never fails an old version. A historical version that
    is absent (the file deleted on main), unreadable or missing a field its own format defines is a failure, never a
@@ -112,8 +117,18 @@ the header, and that diff stays fully gated. Without git nothing is closed.
 
 **Git and environment.** No environment variable changes the verdict. ``GITHUB_EVENT_NAME`` only picks rule 8's
 base, and ``GITHUB_ACTIONS`` only decides what happens when git cannot answer. In CI, missing git or a shallow
-clone is exit 2, because the history rule would otherwise pass vacuously. Locally, the git-backed rules (3b,
-the close-out check, 7, 8) are skipped with an INFO line.
+clone is exit 2, because the history rule would otherwise pass vacuously. Rule 7 reads ``origin/main`` and
+``main`` (neither resolving is the same exit 2 / skip). A stacked PR (base a sibling branch, D63) sees that branch's
+unlanded commits as its own (subsequence); the gating run is its final PR into main. The merge-base is the base of
+rule 8 and the close-out (rule 7 uses none): a stale merge ref with TWO merge-bases (PR A contains PR B, and B
+lands after A's merge ref was built) could make git pick B's side, but such a ref never gates a merge. main's
+required status checks are ``strict`` (a PR must be up to date with main), so A re-runs on a fresh merge
+ref with one merge-base before it can merge; a push to main uses ``HEAD^1``. Regression guard for that premise:
+``scripts/repo_settings_expected.json`` (``required_status_checks.strict: true``); drift is caught by
+``scripts/check_repo_settings.py``'s nightly live check only (CI runs ``--static``, which does not read
+``strict``), so up to a day of lag. A merge queue (``merge_group``) has no trigger today; enabling one needs a
+decision on these bases first. Locally, the git-backed rules (3b, the close-out check, 7, 8) are skipped with an
+INFO line.
 
 **Residuals (enforced by review only; mechanization backlog M56 in docs/plans/outstanding.md).**
 
@@ -164,8 +179,8 @@ from xml.etree import ElementTree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_function_length as FL  # noqa: E402
 import run_fast_suite as RF  # noqa: E402  (the fast suite's runner owns the measuring step's exact run text)
-from _lint_allowance import append_only_problem, ref_ok  # noqa: E402
-from _lint_git import GitUnavailable, git, show  # noqa: E402
+from _lint_allowance import append_only_problem, ref_ok, subsequence_problem  # noqa: E402
+from _lint_git import GitUnavailable, git, is_ancestor, show  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GATES_REL = "scripts/release_gates.json"
@@ -422,6 +437,7 @@ def _parse_gate(key: str, g: object) -> Gate:
 
     if not isinstance(g["accepted_new_debt"], list):
         raise GateFileError(f"{w}.accepted_new_debt must be a list")
+    seen_debt: set[tuple[str, str]] = set()
     for d in g["accepted_new_debt"]:
         _keys(d, _DEBT_KEYS, f"{w}.accepted_new_debt[]")
         _src_file(d["file"], f"{w}.accepted_new_debt[].file")
@@ -429,6 +445,9 @@ def _parse_gate(key: str, g: object) -> Gate:
         _str(d["reason"], f"{w}.accepted_new_debt[].reason")
         _ref(d["ref"], f"{w}.accepted_new_debt[].ref")
         _date(d["date"], f"{w}.accepted_new_debt[].date")
+        if (d["file"], d["qualname"]) in seen_debt:
+            raise GateFileError(f"{w}.accepted_new_debt[]: {d['file']}::{d['qualname']} accepted twice")
+        seen_debt.add((d["file"], d["qualname"]))
 
     arms = _keys(g["arms"], _ARMS_KEYS, f"{w}.arms")
     _str(arms["golden"], f"{w}.arms.golden")
@@ -866,7 +885,16 @@ def history_views(text: str) -> dict[str, dict]:
         raise GateFileError(f"a field format {fmt} defines is missing or mistyped ({e!r})") from e
 
 
-def compare_views(key: str, o: dict, h: dict, at: str) -> list[str]:
+def compare_views(key: str, o: dict, h: dict, at: str, *, landed: bool = True) -> list[str]:
+    """``o`` (a historical version) against ``h`` (HEAD), both through one format's view. ``landed``: the version is
+    on main's first-parent chain, so ``retired``/``accepted_new_debt`` must be an exact prefix; a branch's own
+    version only needs its records kept, in order (an ordered subsequence: main's newer records may interleave)."""
+
+    def append_only(*, base: list, head: list, what: str) -> str | None:
+        if landed:
+            return append_only_problem(base=base, head=head, what=what, base_name="a version main landed")
+        return subsequence_problem(base=base, head=head, what=what)
+
     out: list[str] = []
     w = f"gate {key}"
     for k in ("decided", "source", "golden", "golden_test"):
@@ -875,7 +903,7 @@ def compare_views(key: str, o: dict, h: dict, at: str) -> list[str]:
     if h["debt_snapshot"] != o["debt_snapshot"]:
         out.append(f"{w}: debt_snapshot changed ({at}); it is immutable (record accepted_new_debt)")
     for k in ("retired", "accepted_new_debt"):
-        if problem := append_only_problem(base=o[k], head=h[k], what=f"{w}: `{k}` is"):
+        if problem := append_only(base=o[k], head=h[k], what=f"{w}: `{k}` is"):
             out.append(f"{problem} ({at})")
     for fk, n in o["functions"].items():
         if fk not in h["functions"]:
@@ -897,36 +925,72 @@ def compare_views(key: str, o: dict, h: dict, at: str) -> list[str]:
     return out
 
 
-def history_problems(root: Path, head: list[Gate]) -> list[str]:
-    shas = git(
-        root,
-        "log",
-        "--first-parent",
-        "--diff-merges=first-parent",
-        "--no-patch",
-        "--format=%H",
-        "HEAD",
-        "--",
-        GATES_REL,
+def _touching(root: Path, ref: str) -> list[str]:
+    """The first-parent commits of ``ref`` that touched the gate file, newest first. ``--no-patch``:
+    ``--diff-merges=first-parent`` prints a merge's patch despite ``--format=%H``."""
+    return git(
+        root, "log", "--first-parent", "--diff-merges=first-parent", "--no-patch", "--format=%H", ref, "--", GATES_REL
     ).split()
+
+
+def main_chains(root: Path) -> dict[str, frozenset[str]]:
+    """{ref: its first-parent chain} for ``origin/main`` and ``main``, whichever resolve: the commits main LANDED on.
+    A merged branch's commits sit on a merge's second parent, so they are not on it. Raises :class:`GitUnavailable`
+    when neither resolves (exit 2 in CI, a skip locally)."""
+    out: dict[str, frozenset[str]] = {}
+    for ref in ("origin/main", "main"):
+        try:
+            out[ref] = frozenset(git(root, "rev-list", "--first-parent", ref).split())
+        except GitUnavailable:
+            continue
+    if not out:
+        raise GitUnavailable("no origin/main or main to read main's first-parent chain from")
+    return out
+
+
+def newest_landed_version(root: Path, ref: str) -> str | None:
+    """The newest first-parent commit of ``ref`` that touched the gate file AND is an ancestor of HEAD: the newest
+    version main held that HEAD contains. A catch-up merge brings it in on the second parent, which the walk never
+    visits, so it is read on its own (approach note F2). Per ref, never across the union (delta SF-1)."""
+    for sha in _touching(root, ref):
+        if is_ancestor(root, sha, "HEAD"):
+            return sha
+    return None
+
+
+def history_problems(root: Path, head: list[Gate]) -> list[str]:
+    """Rule 7 (docs/plans/release_gates_rule7_branch_history_approach.md). Every first-parent commit of HEAD that
+    touched the gate file, plus each main ref's newest version that HEAD contains, is compared with the working
+    tree. A version on main's first-parent chain is LANDED: exact prefix. Any other walked commit is the branch's
+    own: its records kept, in order, while main's newer records may interleave."""
+    chains = main_chains(root)
+    landed_any = frozenset().union(*chains.values())
+    shas = _touching(root, "HEAD")
+    walked = len(shas)
+    for ref in chains:
+        v = newest_landed_version(root, ref)
+        if v is not None and v not in shas:
+            shas.append(v)
     now = {g.key: g.raw for g in head}
     out: list[str] = []
-    for sha in shas:
+    for n, sha in enumerate(shas):
+        landed = sha in landed_any
+        where = "first-parent commit" if n < walked else "main's newest version"
         text = show(root, sha, GATES_REL)
         if not text:
-            out.append(f"{GATES_REL} is absent at first-parent commit {sha[:12]} (deleted on main's history)")
+            out.append(f"{GATES_REL} is absent at {where} {sha[:12]} (deleted on main's history)")
             continue
         try:
             old = history_views(text)
         except GateFileError as e:
-            out.append(f"{GATES_REL} at first-parent commit {sha[:12]} is malformed ({e}) — a failure, never a skip")
+            out.append(f"{GATES_REL} at {where} {sha[:12]} is malformed ({e}) — a failure, never a skip")
             continue
-        at = f"since {sha[:12]}"
+        at = f"since {sha[:12]}" + ("" if landed else ", this branch's own")
         for key, o in old.items():
             if key not in now:
                 out.append(f"gate {key} was removed ({at}); a gate is never removed")
                 continue
-            out += compare_views(key, o, HISTORY_VIEWS[o["fmt"]](now[key]), at)
+            out += compare_views(key, o, HISTORY_VIEWS[o["fmt"]](now[key]), at, landed=landed)
     return out
 
 

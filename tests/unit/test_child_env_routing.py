@@ -46,6 +46,10 @@ _DELETES = re.compile(r"""\bdel\s|\.pop\(|delenv\(""")
 ALLOWED: dict[str, str] = {
     "_child_env.py": "the helper itself",
     "unit/test_child_env_routing.py": "this guard's own patterns, docstring and probes",
+    "unit/test_b4_harness_fence.py": (
+        "the HOME keys are synthetic B4 fence records (launch_spec.per_row) that never reach a process; the file's "
+        "one real maxim child adds isolation_env() to the hermetic env"
+    ),
     "unit/test_ci_workflow_shape.py": "runs a workflow's shell step under stub binaries, not a maxim process",
     "unit/test_e4_text_widening_drift.py": (
         "_clear_maxim_env is monkeypatch-scoped to the pin_environment tests, which spawn nothing (the file's one "

@@ -630,7 +630,7 @@ fewer. The existing callers keep their signatures, so `test_bounded_stop_sim_143
      same order);
    - **two behaviour changes, each with its own test and fragment:**
      - `PlanLogger.stop()` and `PlanDashboard.stop()` (`planning/`, a second subsystem in the review), with
-       `STOP_PLAN_THREADS` on the normal path, `Refs #1263`. The `memctx_*` pool part of #1263 stays open.
+       `STOP_PLAN_THREADS` on the normal path, `Refs #1263`. The `memctx_*` pool part of #1263 stayed open (fixed since by its own PR: the pool is call-scoped).
      - `run_roundup` resets the LLM cancellation on every path through `reset_unless_stopped`, including the
        no-router and cost-ceiling branches. Today those leave the flag set, and the console's talk loop then raises
        `BackendDown` (D1-W2: same pattern, so it is fixed here).

@@ -103,6 +103,12 @@ class SessionOwnership:
     def is_current(self, ticket: SessionTicket | None) -> bool:
         return ticket is not None and ticket is self._ticket
 
+    def held_by_a_loop_or_ending(self) -> bool:
+        """True while a live loop holds the OPEN session, or a session end is running: that generation's own end owns
+        the hub's workers, so nothing outside it may stop them (#1263)."""
+        with self._lock:
+            return self._state == "ENDING" or (self._state == "OPEN" and self._live)
+
     def claim(self, *, owner: Any, live: bool = False, deadline_s: float | None = None) -> SessionTicket:
         """Claim the session for ``owner`` by the rules in the module docstring."""
         return self.claim_reporting(owner=owner, live=live, deadline_s=deadline_s)[0]

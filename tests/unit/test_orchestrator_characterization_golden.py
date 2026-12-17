@@ -104,15 +104,17 @@ SRC BEHAVIOUR THIS GOLDEN PINS AS-IS (findings from building it, 2026-10-12, and
   - #1228 (owner decision C): the report's cost totals include the AUT's own router in a two-model run, split by
     role, so every arm's ``report`` gains ``narrator_*`` and ``aut_*`` cost and token keys (all 0 under the fake
     router). The fixture was regenerated for it in its own commit; nothing else in the trace moved.
-  - #1263: teardown leaves threads running: the ``memctx_*`` pool. Its plan-writer part is FIXED with #1839
+  - #1263: teardown left threads running; the thread-leak parts pinned here are fixed. Its plan-writer part is FIXED with #1839
     PR A: the two agents' ``plan-logger``/``plan-dashboard`` writers are stopped by the tail's
     ``STOP_PLAN_THREADS`` step, so they end with the run (the fixture was regenerated for it in its own commit,
     ``threads_left_alive`` the only key that changed). Its DefaultNetwork part is FIXED with #1281: the loop
     that starts the AUT's DN now stops it in a sim too, so the ``DefaultNetwork`` and ``DN-BackgroundTasks``
     threads end with the run, ``test_the_run_leaves_no_default_network_running_1263``; the fixture was
-    regenerated for it with #1260's. ``threads_left_alive`` pins the threads the run adds; the ``memctx`` pool
-    is class-level and process-wide, so whether a run starts it depends on the process's history, and it is
-    not pinned at all (``_THREADS_EXCLUDED``, #1263's memctx part, still open). The ``sim.*`` threads all exit.
+    regenerated for it with #1260's. Its memctx part is FIXED: the ``memctx`` pool was class-level and
+    process-wide (never pinned, ``_THREADS_EXCLUDED``); it is now owned by the call that fans the memory queries
+    out and shuts it down, so a run whose queries all answer adds none,
+    ``test_the_run_leaves_no_memctx_thread_running_1263`` (a query deadlocked past its timeout keeps its thread,
+    and the run would show it), and ``_THREADS_EXCLUDED`` is empty. ``threads_left_alive`` pins the threads the run adds. The ``sim.*`` threads all exit.
 
 NEUTRALISED, NOT PINNED (the harness takes them out of the trace, so a fix does not change the golden):
 
@@ -375,9 +377,9 @@ def test_stall_arm_the_detector_injects_its_checkpoint_and_nudges_the_finished_n
     assert "respond" not in narrator[1]["text"] and "respond" not in narrator[2]["text"]
     calls = t["narrator_calls"]
     wedged, nudged = [c for c in calls if c.get("executed") == "observe_actions"]
-    assert wedged["held_inputs"].startswith("DIVERSITY CHECKPOINT (turn 3)")  # rode the follow-up (#1048)
+    assert wedged["held_inputs"].startswith('"DIVERSITY CHECKPOINT (turn 3)')  # rode the follow-up (#1048)
     assert wedged["answer"]["tool_name"] == "observe_actions"
-    assert nudged["held_inputs"].startswith("SYSTEM: Stall detected (<S>s idle")  # landed behind the wedged call
+    assert nudged["held_inputs"].startswith('"SYSTEM: Stall detected (<S>s idle')  # landed behind the wedged call
     assert nudged["answer"]["tool_name"] == "finish_simulation" and calls[-1] is nudged  # nothing after the finish
     # The narrator's finish, then teardown's bridge.finish() seeing the same context.
     assert [f.get("reason") for f in t["bridge_finish_calls"]] == ["nudged after a wedged call"] * 2
@@ -386,7 +388,15 @@ def test_stall_arm_the_detector_injects_its_checkpoint_and_nudges_the_finished_n
     assert t["result"]["finish_reason"] == "completed"
 
 
-_ONE_RUN_WRITES = ["save_report", "save_action_log", "save_aut_state", "analyze_simulation", "save_report"]
+# The last save_report is sim_teardown.seal_run's, which stamps the sealed run evidence (#1944 PR B2).
+_ONE_RUN_WRITES = [
+    "save_report",
+    "save_action_log",
+    "save_aut_state",
+    "analyze_simulation",
+    "save_report",
+    "save_report",
+]
 
 
 @pytest.mark.timeout(240)
@@ -559,6 +569,15 @@ def test_the_run_leaves_no_plan_writer_running_1263(arm: str, tmp_path_factory: 
     assert [name for name in added if name in ("plan-logger", "plan-dashboard")] == []
 
 
+@pytest.mark.timeout(240)
+@pytest.mark.parametrize("arm", sorted(ARMS))
+def test_the_run_leaves_no_memctx_thread_running_1263(arm: str, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """MemoryAgent's ``memctx`` pool is owned by the call that fans its queries out (#1263), so a run leaves none of
+    its workers. Read off the live trace like the tests above; ``_THREADS_EXCLUDED`` no longer hides the name."""
+    added = _trace(arm, tmp_path_factory)["threads_left_alive"]["added"]
+    assert [name for name in added if name.startswith("memctx")] == []
+
+
 def test_the_golden_is_non_vacuous() -> None:
     """The pinned traces exercise what the gate claims, and every arm ended clean."""
     arms = _fixture()["arms"]
@@ -600,7 +619,8 @@ def test_the_golden_is_non_vacuous() -> None:
         assert len(aut_states) == (0 if "handle" in t else 2 * runs - 1), name
         assert all(w["kwargs"]["nac"] == {"type": "NAc"} for w in aut_states), name
         assert t["result"]["summary"] == "golden roundup", name
-        assert t["report_writes"].count("save_report") == 2 * runs, name  # before and after each roundup
+        # Before and after each roundup, and the seal's re-save (#1944 PR B2, sim_teardown.seal_run).
+        assert t["report_writes"].count("save_report") == 3 * runs, name
         statuses = [line for line in t["lifecycle"] if line.startswith("status: ")]
         assert statuses[0] == "status: SIMULATION MODE — generative" and len(statuses) >= 10, name
     assert len(arms["narrator"]["narrator_calls"]) == 3

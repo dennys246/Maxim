@@ -1029,7 +1029,7 @@ def _validate_media_requirement(args: Any, raw_argv: Sequence[str] | None) -> in
 
     Only a robot run connects the camera: an explicit ``--mode`` that is an embodied run mode
     (``modes/definitions.py::EMBODIED_RUN_MODES``), with no ``--sim``/``--research``/``--benchmark``/``--foundry`` and
-    no one-shot action. The camera is then required only in a perception mode (``selfy.Maxim._camera_required``);
+    no one-shot action. The camera is then required only in a perception mode (``embodied_runtime.connection.ConnectionMixin._camera_required``);
     another embodied mode carries the grant for a later switch (D28 as amended). Returns an exit code to stop with,
     or None to continue.
     """
@@ -1133,6 +1133,19 @@ def _apply_operational_grant(executor: Any, granted: str | None) -> None:
 def _registry_operational_mode(args: Any, is_sim: bool) -> str:
     """The operational mode the CLI tool registry is built for: the grant, else the historical default."""
     return getattr(args, "operational_mode", None) or ("active" if is_sim else "passive")
+
+
+def _cli_prompt_handler() -> Any:
+    """The CLI agent's ``request_interaction`` handler (moved out of ``_main_impl``, rule T for #1944): the one the
+    interactive mode allows (``prompts.handler_for_interactive_mode``: ``--interactive false`` never reads stdin for
+    a prompt, owner decision D4), or None when none can be built."""
+    try:
+        from maxim.interactive.prompts import handler_for_interactive_mode
+
+        return handler_for_interactive_mode()
+    except Exception as _ph_exc:
+        logging.getLogger("maxim").warning("PromptHandler unavailable: %s", _ph_exc)
+        return None
 
 
 def _current_operational_mode(args: Any) -> str:
@@ -2326,6 +2339,32 @@ def _run_cli_agentic_loop(
     return 0
 
 
+def _handle_generate_simulation(args: Any, gen_description: str) -> NoReturn:
+    """``--generate-simulation``: one scenario through a router this command builds, its calls bound to
+    ``CallRole.AGENT`` (outside a sim; B0b G7, never a private backend that bypasses the router). Exits."""
+    from pathlib import Path
+
+    from maxim.runtime.lane_backends import build_primary_router
+    from maxim.simulation.simulation_generator import generate_scenario
+    from maxim.utils.call_identity import CallRole
+
+    output_path = getattr(args, "output", None)
+    output = Path(output_path) if output_path else None
+    llm_profile = str(getattr(args, "language_model", "") or "").strip() or None
+
+    try:
+        router, _manager = build_primary_router(profile=llm_profile)
+        if router is None:
+            raise RuntimeError(f"no LLM router could be built for profile {llm_profile!r}")
+        yaml_str = generate_scenario(gen_description, llm=router, role=CallRole.AGENT, output_path=output)
+        if output is None:
+            print(yaml_str)
+    except Exception as e:
+        print(f"Error generating scenario: {e}")
+        sys.exit(1)
+    sys.exit(0)
+
+
 def _main_impl(argv: Sequence[str] | None = None) -> int:
     """Original ``main`` body.  Wrapped by :func:`main` for typed-error surfacing."""
     # Detect Blackwell GPU and apply GStreamer guards BEFORE any CUDA-touching
@@ -2523,21 +2562,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     # Scenario generation if requested
     gen_description = getattr(args, "generate_simulation", None)
     if gen_description is not None:
-        from pathlib import Path
-        from maxim.simulation.simulation_generator import generate_scenario
-
-        output_path = getattr(args, "output", None)
-        output = Path(output_path) if output_path else None
-        llm_profile = str(getattr(args, "language_model", "") or "").strip() or None
-
-        try:
-            yaml_str = generate_scenario(gen_description, output_path=output, llm_profile=llm_profile)
-            if output is None:
-                print(yaml_str)
-        except Exception as e:
-            print(f"Error generating scenario: {e}")
-            sys.exit(1)
-        sys.exit(0)
+        _handle_generate_simulation(args, gen_description)
 
     # ── Top-level --benchmark command ─────────────────────────────────
     _benchmark_arg = getattr(args, "benchmark", None)
@@ -3108,13 +3133,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                 _is_sim_mode = getattr(args, "sim", None) is not None
 
                 _operational_mode = _registry_operational_mode(args, _is_sim_mode)
-                try:
-                    from maxim.interactive.prompts import create_handler
-
-                    _prompt_handler = create_handler("auto")
-                except Exception as _ph_exc:
-                    logger.warning("PromptHandler unavailable: %s", _ph_exc)
-                    _prompt_handler = None
+                _prompt_handler = _cli_prompt_handler()
 
                 registry = build_tool_registry(
                     response_output=response_output,
@@ -3122,6 +3141,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     gateway=gateway,
                     operational_mode=_operational_mode,
                     prompt_handler=_prompt_handler,
+                    approval_exempt=False,  # the CLI's agent (a scenario sim's source is not stamped clean): #1944 D4b
                 )
 
                 # ── F2: Full agent construction via AgentFactory ──

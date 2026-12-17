@@ -1,4 +1,84 @@
-# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05 · grounding corrections 2026-12-05)
+# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05 · grounding corrections 2026-12-05 · 1.3.6 refresh 2026-12-17)
+
+## 1.3.6 refresh — 2026-12-17 ("Who said it"; PyPI `upload_time` 2026-12-17T05:06Z, signed tag `v1.3.6` @ `dbbb75fd`)
+
+**Framing rule.** 1.3.6 is the provenance release: the lines that reach the agent's prompt say who their words came
+from, a voice turn cannot run anything above the voice ceiling without a typed "yes", and with interactive mode off a
+critical prompt nobody answers is refused outside a clean simulation. Sim reports carry a sealed run-evidence stamp.
+**It carries no new behavioural claim, and no ledger row changes status.** There is **no new security advisory**; the
+site leads with the notes' Security list (#1729, #1943, #1944, #1609, #1753, #1913, the prefetch half of #1342, #1912).
+Seven changes break on purpose: the five under `### Breaking` (#1781, B0b `generate_scenario`, #1944
+`approval_exempt=`, #1943 `ActionFollowup`, #1943 part 2 held-input origins), plus #1729's embedder keywords and
+#1944's `loop_slot=`. The device registry is described as **experimental** and only with the notes' Devices section.
+The Console is maxim-pulse v0.4.4 (`9af8a57`), contract 0.6.0, unchanged since 1.3.4; no newer pulse release is
+claimed. The run-evidence stamp is described as shipped; the gate that will read it is not. GL0 holds (no cross-modal
+or affordance-transfer framing), and nothing implies the bare-LLM floor B2 has run. Release links:
+[GitHub Release](https://github.com/dennys246/Maxim/releases/tag/v1.3.6) ·
+[PyPI 1.3.6](https://pypi.org/project/pymaxim/1.3.6/). Site fix: **maxim-web `docs/1-3-6`
+([#48](https://github.com/dennys246/Maxim-web/pull/48), draft)**. This section is its engine companion, and **merges
+first**.
+
+**Engine truth, read from the files at `v1.3.6`, not from memory.** `docs/announcements/release_1_3_6.md`; CHANGELOG
+`[1.3.6]` (the intro, `### Breaking`, `### Security` including "Embedder API changes (M105)", the run-evidence and
+B0b entries under Added and Changed, the #1839 Fixed entries); the ledger
+`docs/plans/behavioral_graduation_candidates.md` (v1.3.5 → v1.3.6: trigger walks only, no status change);
+`docs/experiments/evidence_exceptions.json` (`release-1.3.6-T1-2`, the first clause under the owner's standing T1-2
+rule for 1.3.x patches, 2026-12-10); `docs/plans/silent_wrong_exceptions.json`.
+
+**New behaviour the site documents, checked on the wheel.**
+
+- `--cloud-lane small claude-haiku` refuses the run with `CloudLaneUnserved`, exit 2; `--help` says only `large` is
+  accepted.
+- Every breaking keyword is required keyword-only: `approval_exempt` (`RequestInteractionTool`,
+  `build_tool_registry`, `SimulationBridge`), `loop_slot` (`SimulationBridge`), `query_origin` (`ActionFollowup`),
+  `origin` (`provenance_of`, `stored_percept_text`, `make_text_percept`, `PerceptionAgent.process_observation`, the
+  `AutonomyController` verdict methods), `tool_resolver` and `voice_max_actions_per_minute` (`AutonomyController`
+  and `.from_dict`), `role` and `llm` (`generate_scenario`, `GenerateScenarioTool`); `llm_profile=` is gone.
+- `report.py` `PROVENANCE_SCHEMA = 4`; the report provenance carries `run_evidence` and `aut_model_attribution` /
+  `aut_model_attribution_reasons`.
+- `maxim device --help` lists `list | show | check | add | rename | forget | repin`; `maxim connect --help` exists.
+- The response and whisper config read paths, `~/.maxim/config/llm.json` and `~/.maxim/robots.yaml` are unchanged
+  from 1.3.5 (#1825 open).
+
+### Findings (route → claim before → truth source → fix)
+
+| Route | Before | Truth source | Fix |
+|---|---|---|---|
+| `/getting-started/` | Current release 1.3.5 "Quiet room", 2026-12-05 | `release_1_3_6.md` header; PyPI `upload_time` | 1.3.6 "Who said it", 2026-12-17 UTC, links to the Release, CHANGELOG and PyPI 1.3.6; "read upgrading to 1.3.6 first: it breaks in seven places". A caution box names the breaks and the two operator steps; the summary leads with the notes' security items; the evidence line follows the notes' Evidence section. 1.3.5 moves to the release history, its advisory box "fixed in 1.3.5 and later" and its evidence line in the past tense |
+| `/installation/` | "Upgrading to 1.3.5" first | `release_1_3_6.md` §Upgrading and every section after Security; `[1.3.6]` Breaking and Embedder API changes | New **Upgrading to 1.3.6**: the seven breaks first, each with its CHANGELOG migration; the two operator steps (`base_url` in `llm.json`, #1913; restart a leader's LLM server, #1609); Security (no new advisory, the notes' eight items); a prompt nobody can answer; run evidence; devices (experimental); the loop; peers; the Console; new warnings (none; #1769 restated); known open defects (#1788, #1811; #1342 with its prefetch half fixed, #1632, #1825; all but #1788 due by the 1.3.7 cut). 1.3.5's `#breaking-changes`/`#security` become `-1`, 1.3.4's `-2`, and the links follow |
+| `/reference/cli/` | `--cloud-lane TIER MODEL` "(e.g., small claude-haiku)"; "1.3.5 bundles the same v0.4.4"; `phrase_responses.json` "which 1.3.5 reads" | `[1.3.6]` Breaking (#1781); the notes' Devices and Console sections; the wheel | `--cloud-lane large MODEL`, medium or small refuses (exit 2); a short **Device registry (experimental)** section with the notes' commands; 1.3.6 bundles the same v0.4.4; "which 1.3.6 reads" |
+| `/guides/simulation/cli/` | `--cloud-lane LANE MODEL` "Assign a cloud model to one lane" | `[1.3.6]` Breaking (#1781) | Only `large`; `medium`, `small` or a stale `MAXIM_CLOUD_LANE_{MEDIUM,SMALL}_MODEL` refuses the run (exit 2) |
+| `/concepts/operating-modes/` | No 1.3.6 behaviour | Notes §Security and §A prompt nobody can answer; `[1.3.6]` Security (#1729) | New "Since 1.3.6: who said it": the voice ceiling (with no typed channel, refused at once), origin labels, unanswered prompts refused outside a clean sim |
+| `/guides/simulation/interactive/` | No 1.3.6 behaviour; "bare `/new` is not handled" | Notes §A prompt nobody can answer; `[1.3.6]` Fixed (#1839) | A caution box with the notes' rule and the voice ceiling; a bare `/new` or `/display` shows its usage |
+| `/guides/simulation/outputs/` | No `provenance` row | Notes §Run evidence; `[1.3.6]` Added (run-evidence sealing and stamp) and Changed (B0b attribution) | A `provenance` row: `run_evidence` sealed at the end of the run (`sealed`, `clean_sim`, the four counts), a failed seal's `null` counts and `diagnostics.seal_problems`, other keys `null` until proven (most still `null` in 1.3.6); `aut_model_attribution` `established` / `not_established`. The fence that reads it is not described |
+| `/guides/simulation/scenarios/` | "The local model turns the description into a scenario file" | Notes §Run evidence; `[1.3.6]` Breaking (B0b) | The model comes from the lane config, through the router and its call accounting |
+| `/research/evidence/` | T1-2 "1.3.2 … 1.3.5 each shipped with the row stale … (for 1.3.5, `release-1.3.5-T1-2`)" | `evidence_exceptions.json` `release-1.3.6-T1-2`; notes §Evidence | 1.3.6 ships it stale under `release-1.3.6-T1-2`, the first clause under the standing rule (until 1.4.0, a patch that moves no row and makes no new behavioural claim, with README, site and notes all showing T1-2 stale). Plus the notes' re-run note: Exp 60/61/62 (T1-13/14/15) stay partial, runs shift (origin labels; #1858), a re-run checks out the commit before #1858 |
+| `/research/experiments/cross-session-learning/` | "Current as of 2026-12-05 (pymaxim 1.3.5)" | Ledger v1.3.5 → v1.3.6: no status change | "Current as of 2026-12-17 (pymaxim 1.3.6)" |
+| `/configuration/` | "Read from (pymaxim 1.3.5)" | The 1.3.6 wheel | "Read from (pymaxim 1.3.6)"; the locations are unchanged |
+| `/reference/components/` | Generated from the 1.3.5 wheel | The 1.3.6 wheel | Regenerated: 97 components, identical content; label and source links now `v1.3.6` |
+
+### Acceptance checks — 1.3.6
+
+- [x] Version line 1.3.6 "Who said it", 2026-12-17 (UTC upload time), in the `live-site-check` line format; links to
+  the Release, CHANGELOG and PyPI 1.3.6.
+- [x] No new advisory claimed; security leads, with the notes' items and nothing more.
+- [x] Seven breaks lead the upgrade notes, each with its CHANGELOG migration; the two operator steps follow.
+- [x] No ledger status moved; T1-16 EARNED (narrow); T1-2 STALE under `release-1.3.6-T1-2`; T1-13/14/15 PARTIAL; the
+  #1858 re-run note. No JEPA, no B2 or other baseline result implied, no cross-modal framing.
+- [x] Devices experimental; Console v0.4.4, contract 0.6.0.
+- [x] **On the wheel:** clean venv, `pip install 'pymaxim[console]==1.3.6'` from PyPI, scratch HOME; the checks above;
+  `CONSOLE_CONTRACT_VERSION` = 0.6.0; `maxim-ui.json` `describe` v0.4.4 @ `9af8a57`; components regenerated
+  (`--label "pymaxim 1.3.6 (PyPI wheel)"`), 97 entries, content identical.
+- [x] `pnpm build` clean (164 pages); every internal href and fragment in `dist/` resolves (13,035 checked, 0 broken).
+- [x] A different reader checked about 80 changed claims against the notes, CHANGELOG, ledger, exceptions and the
+  wheel. Its fixes are folded: the #1943 part-2 break split out so seven bullets show; #1729's migration and its two
+  keywords in the caution box; the run-evidence row (flags vs counts, failed seal, most keys `null` in 1.3.6); the
+  refusal tied to "interactive mode off"; the no-typed-channel refusal; the device data home. Not folded: its date
+  flag (PyPI shows the upload at 2026-12-17T05:06Z).
+- [ ] **Merge order:** this companion merges first, then the site PR (the owner merges both).
+- [ ] **After deploy:** re-crawl the live sitemap; confirm the version line via `live-site-check`; spot-check
+  `/getting-started/`, `/installation/#upgrading-to-136`, `#breaking-changes`, `#security` and `#breaking-changes-1`.
+- [ ] **Human-only (carried):** visual, mobile and keyboard pass in a real browser of the new caution boxes.
 
 ## Grounding corrections — 2026-12-05 (not a release refresh; owner decision 2026-10-08, GL0)
 

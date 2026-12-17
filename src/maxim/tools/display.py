@@ -92,6 +92,13 @@ class RequestInteractionTool(Tool):
 
     Set ``critical=true`` for decisions that should prompt even when
     ``--interactive false`` (e.g., plan approval before implementation).
+
+    Nobody to answer (#1944, owner decisions D4/D4b 2026-12-11): with interactive mode OFF the run's handler is a
+    ``NonInteractiveHandler`` (or there is none), so no person can answer. A critical request then REFUSES, unless
+    the run is approval-exempt (``approval_exempt``, a required constructor keyword: the orchestrator's throwaway sim
+    AUT or a sub-simulation, whose bridge source is stamped exempt and has no hardware), where the handler's default
+    is used as before. Whenever the answer
+    is a default nobody gave, the result says "No one answered; the default was used: ...", never "User responded".
     """
 
     name = "request_interaction"
@@ -126,8 +133,18 @@ class RequestInteractionTool(Tool):
         "required": ["question"],
     }
 
-    def __init__(self, prompt_handler: Any = None) -> None:
+    def __init__(self, prompt_handler: Any = None, *, approval_exempt: bool) -> None:
+        # ``approval_exempt`` is required with no default (#1944 D4b): forgetting it is a TypeError, never a silent
+        # exemption. Only ``True`` itself counts.
         self._handler = prompt_handler
+        self._approval_exempt = approval_exempt is True
+
+    def withdraw_approval_exemption(self) -> None:
+        """The loop's own reading wins (#1944): ``loop_setup._build_sim_adapter`` calls this when the run is not
+        approval-exempt (its source is not stamped clean and exempt, or hardware stands behind its executor), so a
+        registry built ``approval_exempt=True`` cannot keep the exemption the loop withheld. Tightens only: there is
+        no way back."""
+        self._approval_exempt = False
 
     def execute(
         self,
@@ -137,6 +154,7 @@ class RequestInteractionTool(Tool):
         critical: bool = False,
         **kwargs: Any,
     ) -> ToolOutput:
+        from maxim.interactive.prompts import PromptRequest, PromptType, answers_nothing, refuses_unanswered
         from maxim.simulation.sim_logger import should_prompt
 
         context = "plan_approval" if critical else "agent_request"
@@ -149,45 +167,80 @@ class RequestInteractionTool(Tool):
                 ),
                 metadata={"was_prompted": False, "reason": "interactive_mode_off"},
             )
+        # The ONE predicate for every exit where no answer came (#1944, owner decisions D4b/A): a critical request
+        # with no person to ask, outside an approval-exempt sim, is refused, never answered by a default.
+        refuse = refuses_unanswered(critical=critical, approval_exempt=self._approval_exempt)
 
-        try:
-            # Use PromptHandler if available
-            if self._handler is not None:
-                from maxim.interactive.prompts import PromptRequest, PromptType
-
-                prompt_type = PromptType.SINGLE_CHOICE if options else PromptType.FREEFORM
-                request = PromptRequest(
-                    prompt_type=prompt_type,
-                    question=question,
-                    options=tuple(options) if options else None,
+        prompt_type = PromptType.SINGLE_CHOICE if options else PromptType.FREEFORM
+        request = PromptRequest(
+            prompt_type=prompt_type,
+            question=question,
+            options=tuple(options) if options else None,
+        )
+        if self._handler is not None:
+            try:
+                response = self._handler.prompt(request)
+            except Exception as e:
+                logger.warning("Prompt handler failed: %s — falling back to default", e)
+            else:
+                if answers_nothing(self._handler) or response.timed_out:
+                    return _refused_no_person(question) if refuse else _default_used(response.value, reason="no_answer")
+                return ToolOutput(
+                    success=True,
+                    output=f"User responded: {response.value}",
+                    metadata={"was_prompted": True},
                 )
-                try:
-                    response = self._handler.prompt(request)
-                    return ToolOutput(
-                        success=True,
-                        output=f"User responded: {response.value}",
-                        metadata={"was_prompted": True},
-                    )
-                except Exception as e:
-                    logger.warning("Prompt handler failed: %s — falling back to default", e)
+        if refuse:  # no handler, or it raised: no answer came (the one refusal exit before any prompt, #1944)
+            return _refused_no_person(question)
 
-            # Fallback: print to console but cannot collect response
-            from maxim.simulation.sim_logger import display_scene
+        # No handler (or it failed): show the question, but nobody can answer it here.
+        from maxim.interactive.prompts import NonInteractiveHandler
+        from maxim.simulation.sim_logger import display_scene
 
-            display_scene(f"\n  Agent asks: {question}")
-            if options:
-                for i, opt in enumerate(options, 1):
-                    display_scene(f"    [{i}] {opt}")
+        display_scene(f"\n  Agent asks: {question}")
+        if options:
+            for i, opt in enumerate(options, 1):
+                display_scene(f"    [{i}] {opt}")
+        return _default_used(NonInteractiveHandler().prompt(request).value, reason="no_handler")
 
-            return ToolOutput(
-                success=True,
-                output=(
-                    "Question displayed to user but response could not be collected. Proceed with your best judgment."
-                ),
-                metadata={"was_prompted": False, "reason": "no_handler"},
-            )
-        finally:
-            pass
+
+def withdraw_approval_exemption(registry: Any) -> None:
+    """Withdraw the approval exemption from ``registry``'s ``request_interaction`` tool, if it has one (#1944): the
+    loop calls this when its own reading says the run is not approval-exempt. Tightens only."""
+    find = getattr(registry, "find", None)
+    tool = find("request_interaction") if callable(find) else None
+    if isinstance(tool, RequestInteractionTool):
+        tool.withdraw_approval_exemption()
+
+
+def _default_used(value: Any, *, reason: str) -> ToolOutput:
+    """A default nobody gave (#1944): worded as such, never "User responded"."""
+    shown = value if value not in (None, "", []) else "(none)"
+    return ToolOutput(
+        success=True,
+        output=f"No one answered; the default was used: {shown}",
+        metadata={"was_prompted": False, "reason": reason, "was_default": True},
+    )
+
+
+def _refused_no_person(question: str) -> ToolOutput:
+    """A critical request nobody can answer, outside a clean sim (#1944 D4b): refused, not answered by default.
+
+    ``success=True`` on purpose, with ``metadata["refused"]`` and the outcome NEUTRAL (``side_effects``'s
+    ``outcome_valence``, D53): the tool did its job, which was to say that no one could answer. A ``success=False``
+    would book tool pain and a NEGATIVE NAc link for the agent asking a question at the right moment (the executor's
+    ``_fail_ran``), and only the executor's own gates may claim a gate refusal kind; a plain success would book a
+    POSITIVE link. The text tells the agent not to proceed."""
+    logger.warning("request_interaction refused: critical request with no one to answer (%s)", question[:80])
+    return ToolOutput(
+        success=True,
+        output=(
+            "Refused: this critical request needs a person's answer, and no one was available to answer it "
+            "(interactive mode is off). Do NOT proceed with the action it was asking about."
+        ),
+        metadata={"was_prompted": False, "refused": True, "reason": "refused_no_person"},
+        side_effects={"outcome_valence": "neutral"},
+    )
 
 
 class SetSceneTool(Tool):

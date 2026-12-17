@@ -23,6 +23,704 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-17 — "Who said it"
+
+The provenance release: the lines that reach the agent's prompt now say who their words came from (a person typing
+at this machine, a voice heard in the room, a tool, a simulation), and words nobody can vouch for are labelled
+unverified. A room-mic voice turn can no longer run anything above the voice ceiling without a typed "yes", and with
+interactive mode off a critical prompt that nobody answers is refused instead of approved by default. Sim reports
+carry a sealed run-evidence stamp. It carries no new behavioural claim: T1-2 ships STALE under
+`release-1.3.6-T1-2`, the first clause under the owner's standing rule for 1.3.x patches. Breaking in the five
+places under Breaking, plus two marked in other sections: #1729's embedder keywords (its "Embedder API changes" entry
+under Security) and #1944's required `loop_slot=` (its run-evidence sealing entry under Added), each with its
+migration.
+- **Read the Security section first** (#1609, #1729, #1753, #1912, #1913, #1943, #1944, and the prefetch change).
+  No new advisory ships with 1.3.6; #1912 closes two inline-key shapes the GHSA-rm3x-grr2-hfff fix left.
+- **Breaking:** `--cloud-lane` accepts only `large` (#1781); `generate_scenario` and `GenerateScenarioTool` take the
+  router and a required `role=` (B0b); with interactive mode off, a critical prompt nobody answers is refused outside
+  a clean simulation, `build_tool_registry`, `SimulationBridge` and `RequestInteractionTool` take a required
+  `approval_exempt=`, and `SimulationBridge` and the narrator source a required `loop_slot=` (#1944); `ActionFollowup` needs `query_origin=`, and held inputs and the context pool carry
+  origins (#1943); `AutonomyController` takes required `tool_resolver=` and `voice_max_actions_per_minute=`, its
+  verdict methods, `make_text_percept` and `PerceptionAgent.process_observation` a required `origin=`, and an agent
+  subclass overriding `publish_arrival` must pass `origin=` to `super()` (#1729).
+- **Experiment runs shift:** prompts change for non-clean sims and any run with a transcript (the origin labels,
+  owner decision Q4), and every `scripts/survival_world/*` run now gets the enrichment pipeline and thought gate
+  (#1858), which Exp 58 and 60/61/62 (T1-13/14/15) were measured without. A re-run of those rows checks out the commit
+  before #1858; a run on these paths is a new measurement.
+- **New warnings: none.** 1.3.6 adds no Python `warnings` warning. 1.3.5 added one its notes did not name:
+  `CostTracker.record(timestamp=...)`, `get_totals(now=...)` and `get_per_provider_totals(now=...)` raise a
+  `DeprecationWarning`, and the value is ignored (cost windows run on the wall clock, #1769); drop the argument.
+  The peer.yml key-export notice under Changed is a log and display warning, not a `warnings` warning.
+- **Experimental:** the device registry, `maxim.devices` and `maxim device …` / `maxim connect` (#1806).
+- **Known defects** ship under committed owner exceptions in `docs/plans/silent_wrong_exceptions.json`, each due by
+  the 1.3.7 cut: security #1342, #1632 and #1825, and silent-wrong #1811; silent-wrong #1788 rides A-post with B2.
+
+### Breaking
+
+<!-- changelog.d/1781-unused-lanes.breaking.md -->
+- **Startup prepares only the large lane, and `--cloud-lane` accepts only `large`** (#1781): the large lane is the
+  only one a model call uses, so the router build no longer checks, asks to download or downloads the medium and small
+  lanes' models, or probes their remote URLs, on a leader, solo box or peer.
+  - **What breaks:** `--cloud-lane medium|small` was accepted and never called; it now refuses the run before it
+    starts (`CloudLaneUnserved`, exit 2). So does a stale exported `MAXIM_CLOUD_LANE_MEDIUM_MODEL` /
+    `MAXIM_CLOUD_LANE_SMALL_MODEL`, at the router build. Migrate with `--cloud-lane large <model>` (or
+    `--llm <cloud-model>`), or `--cloud-fallback <model>`, and unset the old variables.
+  - **On a GPU-less box** (no large lane) the medium lane's download no longer stands in for the model calls: the run's
+    fallback router asks for its own model, once, at the same terminal prompt. `maxim.run` / `maxim.create.router()`
+    there no longer download a model before refusing.
+  - The `lanes.medium` and `lanes.small` config entries stay valid. A cloud placement or cloud URL on them is still
+    accepted but never called: it no longer takes a `MAXIM_MAX_CLOUD_LANES` slot or counts as cloud billing, and
+    `maxim doctor` warns about it. Doctor no longer counts a medium or small lane as a route to inference, names the
+    fallback router's model when there is no large lane, and no longer offers to download a medium model nothing
+    loads. The startup banner marks the unused lanes.
+
+<!-- changelog.d/b0b-generate-scenario-router.breaking.md -->
+- **`simulation_generator.generate_scenario` and `GenerateScenarioTool` take the router to use and a required
+  `role=`** (baseline floors B0b G7): they used to build a private `LLMAgent` whose calls bypassed the router and its
+  call accounting. Migrate a direct caller by building a router and passing it:
+  `router, _manager = build_primary_router(profile=...)` (`maxim.runtime.lane_backends`), then
+  `generate_scenario(description, llm=router, role=CallRole.AGENT)`; `GenerateScenarioTool(llm=router,
+  role=CallRole.AGENT)`. The old `llm_profile=` argument is gone. `maxim --generate-simulation` now builds its model
+  through the lane config (`build_primary_router`), like every other command, instead of the old private agent.
+
+<!-- changelog.d/interactive-off-prompts-1944.breaking.md -->
+- **A critical prompt nobody can answer is refused outside a clean simulation** (#1944): with interactive mode off,
+  a critical `request_interaction` (a plan approval or safety decision) that gets no answer (no handler,
+  `NonInteractiveHandler`, a handler that raised or timed out) returns a refusal ("no one was available to answer",
+  `metadata["refused"]`, booked NEUTRAL, no tool pain) unless the run is a clean sim (its bridge stamped clean, no
+  hardware behind its executor; the loop's own reading wins over the registry's). With interactive mode off, outside
+  a clean sim, the loop's three gating prompts follow one rule (`loop_controller.refuses_for_no_person`):
+  - a plan at the plan-approval prompt is refused `refused_no_person` (a machine refusal, no NAc) instead of
+    machine-approved, and a sim's response policy no longer answers it;
+  - at PLANNING, a proposal is refused `refused_no_person` and never queued, instead of machine-approved into the
+    queue;
+  - at SUPERVISED, an action confirmation ignores a sim's response policy (console talk's `auto_approve` answered
+    it as SIM); the loop's own "yes" answers it, which is refused `needs_person` (a machine refusal, no NAc).
+  In a clean sim all three gates behave as before, and with interactive mode on (or auto) nothing changes. Where a
+  default is used because no one answered, the tool now says `No one answered; the default was used: <value>`,
+  never `User responded: ...`.
+  What changes for existing runs:
+  - `--interactive false` CLI scripted scenarios and the Minecraft harness refuse plans at plan approval that were
+    machine-approved before, and a headless PLANNING run refuses what it used to queue as machine-approved;
+  - with interactive mode off, console talk and adopted console campaigns refuse plan approval, queued approvals and
+    SUPERVISED confirmations (their bridge's response policy no longer answers them); with it on, talk is unchanged.
+    Their percepts still bind SIM (an adopted campaign's DM lines are not judged by the voice ceiling);
+  - any experiment re-run on these paths will shift.
+  Migration: `RequestInteractionTool(...)`, `build_tool_registry(...)` and `SimulationBridge(...)` take a required
+  keyword-only `approval_exempt: bool` (a bridge used to stamp every source clean, which also exempted it); it is the
+  approval exemption only: every bridge's source is still stamped sim-generated (`clean_sim`, the SIM binding), and
+  the exemption is the source's new `approval_exempt` stamp, read by the loop as `SimulationAdapter.approval_exempt`
+  (an audio-orient `CompositePerceptSource` now binds SIM, as its bridge's source does, but is never approval-exempt:
+  with `MAXIM_SIM_AUDIO_ORIENT` on the run is never approval-exempt, so under `--interactive false` its plans, PLANNING
+  proposals and confirmations are refused, as before this change). Pass `True` only
+  for a throwaway simulation agent with no person's channel and no hardware. `interactive.prompts.refuses_unanswered`
+  takes `approval_exempt=` and `tools.display.withdraw_clean_sim` is now `withdraw_approval_exemption`.
+
+<!-- changelog.d/voice-render-labels-1943-b.breaking.md -->
+- **Embedder API: held inputs and the context pool carry origins** (#1943, part 2).
+  - **What changes:** `maxim.runtime.loop_controller.take_replan_inputs` and `loop_submit._take_deferred_inputs`
+    return `(text, InputSource)` pairs, and `loop_request.request_origin` takes them. `ContextPool.get_context_text` /
+    `get_conversation_text` render one tagged, quoted line per entry or turn (see the security note), and a
+    `ContextEntry` or `ConversationTurn` built by `from_dict` is restored.
+  - **Migrate:** pass who said each held input as `LLMWorker.submit_context(deferred_input_origins=[...])`, by
+    position (unnamed ones render `[source unverified]`), and who said a conversation turn as
+    `ContextPool.add_conversation_turn(..., user_origin=...)` (default UNKNOWN). A memory used by a planning-liveness
+    loop can add `recent_cli_input_entries()`; one with only `recent_cli_inputs()` gives UNKNOWN origins.
+  - **Behaviour:** a `respond` / `speak` reply given in a deliberation continuation is now recorded in conversation
+    history against the request it continues (it was skipped: the continuation's own triggering input is empty).
+  - **Added:** `LLMRequest.deferred_input_origins`, `ConversationTurn.user_origin` / `restored`,
+    `ContextEntry.live` / `restored` (neither persisted), `ContextPool.add_outcome(untrusted_output=)`,
+    `recent_cli_input_entries()` on `InMemoryMemory` and `MemoryAgent`, `maxim.agents.context_pool.render_entry`,
+    and `maxim.utils.prompt_text.SUMMARY_TAG`.
+
+<!-- changelog.d/voice-render-labels-1943.breaking.md -->
+- **Embedder API: a tool follow-up and a stored percept must say who their words came from** (#1943).
+  - **What breaks:** `ActionFollowup(...)` without `query_origin=` raises `TypeError` (it is a required keyword, an
+    `InputSource`); so do `maxim.utils.prompt_text.provenance_of(source)` and `stored_percept_text(...)` without
+    `origin=`. `PromptBuilder._build_followup_prompt` takes a `FollowupView` instead of the synthetic
+    `[ACTION_FOLLOWUP …]` string, and `LLMWorker._build_followup_prompt(str)` is removed. `VOICE_REQUEST_LABEL` is no
+    longer re-exported from `maxim.agents.prompt_builder`.
+  - **Migrate:** pass the origin of the request the follow-up answers (`InputSource.UNKNOWN` when you cannot say;
+    it is labelled unverified), and the percept's `origin` (`Percept.origin`). Build a follow-up prompt's input with
+    `maxim.runtime.loop_submit.followup_view(followup)`, or set `LLMRequest.followup`. Import the label from
+    `maxim.utils.prompt_text`.
+  - **Added:** `LLMRequest` gains `triggering_input_origin`, `carried_request_origin` and `followup`, and
+    `LLMWorker.submit_context` accepts the same three keywords. A request whose origin is never set is labelled
+    unverified.
+
+### Security
+
+<!-- changelog.d/1609-interrupt-requests.security.md -->
+- **A second request to the LLM server no longer cuts a running stream short** (#1609): the llama-cpp-server Maxim
+  spawns now runs with `--interrupt_requests false`. Before, any request that reached it mid-stream, another peer's
+  completion or a health check, ended the running stream with a normal-looking `[DONE]`, so one client could
+  silently truncate another's output. A second request now **queues** until the running one finishes instead of
+  truncating it. A server started by hand, or an orphan left by an older Maxim, keeps truncating until it is
+  restarted (add `--interrupt_requests false` to a manual start command).
+  - Health probes tolerate the queue. The leader proxy checks its upstream with a keyless request (a 401, or a read
+    timeout from an unkeyed server, means up and loaded; it never waits on the generation lock of a keyed server),
+    and answers `GET /v1/models` itself from a cached list: read keyed when it has none, re-read at most every 30 s
+    while nothing is in flight, and cleared by a model swap or an outage; when it has none and the server is busy it
+    answers a 503 of type `models_unread`, which peers read as `loading` (or `busy`). `/v1/debug/ping` reports
+    `in_flight`, the requests it has forwarded and not yet finished, and `in_flight_idle_s`, the seconds since the
+    server last made progress on them (an SSE data event or a clean end; a stream's headers and its `: ping` comments
+    do not count, since llama sends both before it starts generating; a start from idle restarts the clock, a start
+    behind running work does not).
+  - A streamed request that sends no data event for 300 s is now cut by the proxy. llama's keep-alive pings reset the
+    proxy's 300 s read timeout, so a wedged stream used to hold its proxy slot and the in-flight count forever; this
+    restores the behaviour that read timeout was meant to have. That includes a stream queued behind other
+    generations for more than 300 s with only pings: it is now cut, and the peer gets `BackendDown` and fails over.
+  - A partial completion is never delivered as a normal reply. When the proxy cuts a stream, or the upstream fails
+    mid-stream, it now ends the response without the chunked terminator and closes the connection (it used to end it
+    cleanly, so a peer read the partial text as a success). A peer also refuses a stream that ends with neither `[DONE]`
+    nor a `finish_reason` as truncated (`BackendDown`, logged as `stream_truncated`), which covers older leaders and
+    network cuts; a `finish_reason` without `[DONE]` (older native `llama-server` builds) is still a complete reply.
+  - A peer sends no readiness completion while requests are in flight: the new probe outcome `busy` keeps the
+    leader's lane, as long as the server made progress within the last 120 s. With no progress for longer the leader
+    is treated as wedged (`inference_broken`, the lane is dropped). With nothing in flight a readiness timeout still
+    drops the lane. A ping reporting `llm_ready: false` is the new outcome `loading`, never `ok`. A non-streamed
+    generation longer than 120 s therefore reads as wedged to a peer probing meanwhile (Maxim's own peers always
+    stream).
+  - The proxy's in-flight numbers are real now: `X-Maxim-Queue-Depth` (also on its 429s), `/v1/debug/metrics`, the
+    heartbeat and a report's lane breakdown all read 0 before. That lane latency now covers the whole forward, the
+    stream included, so the heartbeat's and a report's lane p50/p99 in a leader process will rise. An admin model swap
+    now waits (up to 5 s) for in-flight requests to finish before stopping the server, which it never did.
+  - Behaviour changes: a sub-sim that finds the leader's server mid-generation for longer than the spawn budget now
+    exits 2 (`LLMServerPortBusy`) where the stream used to be truncated; an older peer's readiness completion still
+    queues behind a generation. A cached probe result is trusted for `MAXIM_REMOTE_PROBE_CACHE_TTL_S` (0-600 s) when it
+    is `ok` or `auth_rejected`; any other outcome for that or its own shorter window, whichever is less (15 s for
+    `busy`, `loading` and `inference_broken`). An older Maxim sharing `~/.maxim` reads a cached `busy` or `loading` as
+    a failed probe for its own 60 s.
+  - Known gap: the leader's own direct calls to its server bypass the proxy's count, so while one runs a peer's
+    readiness probe is still sent, times out, and drops the lane.
+
+<!-- changelog.d/interactive-off-prompts-1944.security.md -->
+- **`--interactive false` never reads stdin for a prompt, and an operator's typed text is bound to the operator**
+  (#1944): with interactive mode off, the sim AUT's and the CLI agent's `request_interaction` handler is
+  `NonInteractiveHandler` (it used to be the auto handler, which can read stdin). Text a person types into a running
+  simulation (the narrator's `USER GUIDANCE`, lines sent to the agent, the goal of `/new`) binds
+  `InputSource.OPERATOR` on the loop's path when a person can type it (a terminal on stdin, either reader), and
+  console Talk chat binds OPERATOR; the lines Maxim writes for `/pause`, `/resume` and `/report`, piped stdin and
+  in-fiction player speech keep the simulation's own origin.
+
+<!-- changelog.d/line-grammar-1753.security.md -->
+- **One prompt line grammar for untrusted-text framing and cloud redaction** (#1753): `content_safety` held two
+  answers to "is this line a section boundary" (#1519's framing, #1739's redaction), which disagreed at the edges.
+  Now one predicate, `is_prompt_boundary_line` (a `=== X ===` header, an all-caps `NAME:` line or a plain boundary
+  line), one splitter and one break set serve the section renderer, frame quoting, frame pairing and cloud
+  redaction; `is_section_header` and `is_section_boundary_line` are removed, and `frame_spans` returns a `FrameScan`
+  (`spans`, `orphan_openers`, `orphan_closers`, `regions`).
+  - A neutralized body now quotes a whole-line `NAME:` with `| `, including the exec prompt's builder labels inside its
+    redacted tail (`| DEFAULT NETWORK ESCALATION:`, `| SUGGESTED ANALYSES:`). Frame pairing refuses a pair across a
+    plain boundary line or across a `\n` line that is a boundary as a whole (a U+2028 inside a `=== X ===` line).
+  - Cloud redaction no longer ends a private section on a line that touches a frame: one that starts inside a frame
+    and runs past its closer, or one inside a pair refused for crossing a boundary. A forged marker can only lengthen
+    a redaction.
+  - The router's stray-marker pass now runs on what each provider attempt sends, after cloud redaction: run first, it
+    defanged a refused pair into two orphans, so redaction lost the region that kept its lines from ending a private
+    section. Local attempts are still covered, and a fallback attempt does not count its markers twice.
+  - Every `source="data"` prompt section has all its line breaks turned into `\n`, not only `\x1e`, and a header-less
+    data section that opens with its own header is refused unless it is a builder composite
+    (`prompt_budgeter.SELF_HEADED_SECTIONS`).
+  - The data sections whose own `=== X ===` header was written into their content now pass it as `header=`, so a line
+    break in a stored field cannot forge a section line: User Request, New Instructions (both prompt paths), Active
+    Protocols, Current Observation, Agent States, What you perceive right now, Statistical Patterns, Body State (the
+    header now comes from `Embodiment.body_state_prompt_parts`, carried as `StructuredContext.body_state_header`) and
+    the SEM entity context (`build_entity_context_section` now returns `(header, body)`). `build_observation_section`
+    now returns the body without its header.
+  - Prefetched workspace file contents and summaries are framed as untrusted data, as a `read_file` result is (the
+    frame counts toward prefetch's character budget), every file name, directory, topic and glob pattern prefetch
+    shows is flattened to one line (git allows a line break in a path), and the modification section's original
+    reasoning is neutralized.
+  - Rendered prompt bytes change once (prompt-cache prefixes flip). Among them: a header-separate body marks its blank
+    lines with `|`, so a multi-line request (the orchestrator narrator's kickoff goal) now shows `|` on its blank lines.
+- Prefetch's priority (CRITICAL when it carries a discovery plan) is decided from the text outside tool-output frames only, so a workspace file containing "DISCOVERY PLAN" cannot raise it (#823's rule).
+
+<!-- changelog.d/openai-base-url-explicit-1913.security.md -->
+- An OpenAI or Anthropic provider with no `base_url` now always dials the SDK's default endpoint
+  (`https://api.openai.com/v1`, `https://api.anthropic.com`), passed explicitly, so the SDKs no longer read
+  `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` (#1913). A value left in the environment by another tool (a gateway, a
+  proxy) used to receive the prompt and the API key with no validation. To use another endpoint, set `base_url` on
+  the provider entry in llm.json, where it is validated like any other; an Anthropic provider now accepts one (and
+  `allow_local_endpoints`), held to the same address check as an OpenAI provider's.
+  - **New warning:** `OPENAI_BASE_URL is set but not read: a provider with no base_url dials
+    https://api.openai.com/v1 ...` (and the same for `ANTHROPIC_BASE_URL`), logged once per process per variable,
+    the first time such a provider builds its client while the variable is set. A strict warnings-as-errors setup
+    does not see it: it is a log line (printed when logging is not configured), not a Python `warnings` warning.
+  - `maxim doctor` gains one "OpenAI endpoint (<provider>)" or "Anthropic endpoint (<provider>)" row per such
+    provider in llm.json, naming the endpoint it will dial (its origin only) and where that came from, and warning
+    when the variable is set and ignored.
+  - A provider of type `gpt` now counts as a cloud provider, so the cloud opt-in gate and its
+    `max_concurrent_requests` limit apply to it, as they already did to type `openai`.
+
+<!-- changelog.d/prefetch-local-typed-only.security.md -->
+- **Context prefetch reads working-directory files into the prompt only for a line a person typed at this machine**
+  (Part of #1342, item 2): the speculative prefetcher (`runtime/prefetch.py`) used to run on every user input, so
+  text nobody typed locally could pull files from the process's working directory into the model's context. That
+  includes a wake-word voice transcript, an `api.run` goal, console Talk chat, a mailbox entry, a simulated or
+  LLM-written turn, a scenario line and the loop's own replies. With a cloud model, those file contents then left
+  the machine. Prefetch now runs only for a line typed at the local terminal: the embodied runtime's console reader,
+  or the interactive chat (`maxim --sim ... --interactive true`) with a real TTY on stdin. Every other turn skips it
+  and logs one `prefetch_skipped` event (verbosity 2). The gate has two layers: the loop must take the typed line
+  itself (an in-process marker that no observation, saved state or other channel can set), and the stored input
+  must be bound to the operator. `LoopController.run_prefetch` now takes a required keyword-only `local_cli: bool`.
+  Item 1 of #1342 (`maxim.run()` writing under the working directory) is not changed here.
+
+<!-- changelog.d/secret-reference-shapes-1912.security.md -->
+- `maxim config set`/`get`/`list`, `maxim doctor` (and so `GET /api/diagnose`) and the loader's log lines no longer print two
+  shapes of API key placed in `lanes.<tier>.remote_api_key_ref` or `MAXIM_LANE_<TIER>_REMOTE_API_KEY` (#1912, a
+  follow-up to GHSA-rm3x-grr2-hfff):
+  - a key starting with `/` or `~`, which counted as a file path. A path now prints only when its file exists; doctor's
+    "file missing" row no longer shows the value or puts it in its fix command;
+  - `keyring:<service>:<account>` with a key in either part. A keyring URI now prints only when both parts are
+    non-empty and neither looks like a key.
+- A `remote_api_key_ref` starting with `~` and a user name that does not exist no longer crashes `maxim doctor` or
+  the key resolution.
+- Smaller redaction fixes:
+  - the router build's copy of a key file or keyring entry into `MAXIM_LANE_<TIER>_REMOTE_API_KEY` is marked as derived, so `config
+    get` and doctor report the configured reference with source `config`, with no shadowing warning and no "inline key
+    from env" row;
+  - fields whose names end in `_key`, `password` or `credential` are redacted;
+  - `PeerConfig.api_key`, `LLMConfig.api_key`, `LLMConfig.providers` and `ProviderPlacement.api_key` are left out of
+    their reprs;
+  - `maxim serve`'s hint names the console token's real file (`XDG_CONFIG_HOME` or `APPDATA` apply) and no longer
+    says that `--show-token` needs a terminal;
+  - every redacting site uses the one `<redacted>` marker;
+  - `maxim tunnel key rotate` shows the new and old keys as their last 4 characters, like `maxim peer key set`. It
+    showed the first and last 6, and a key of 13 characters or fewer whole.
+
+<!-- changelog.d/voice-render-labels-1943-b.security.md -->
+- **Held inputs, conversation history and the context pool are labelled by who said them** (#1943, part 2 of 2;
+  completes it with part 1).
+  - **Held inputs:** the inputs a follow-up or a re-plan carries (`=== New Instructions ===`) travel with their own
+    origin from where they were heard to the request. Each renders as ONE quoted line, tagged `[voice, unverified]` or
+    `[source unverified]` like the other list lines, so a line break or a header inside one cannot start another item.
+    The request's composite origin now counts each held input's real origin instead of an UNKNOWN placeholder, so
+    typed-only held inputs no longer make a request unverified.
+  - **Conversation history:** each `User:` / `Maxim:` line is ONE quoted line, the user's tagged by who said it (the
+    model's own reply is collapsed to its line too, so it cannot be talked into forging a `User:` turn).
+  - **Context pool ("Recent Observations"):** every entry is rendered when the prompt is built, from the raw words,
+    never from the stored line: a percept's `Heard:` and `User input:` and a conversation entry are tagged, an
+    `add_raw` entry is `[source unverified]`, and a tool outcome's result is framed as data on its own line with a
+    fresh nonce (it was shown raw), external for a tool whose output is untrusted. A summary line carries
+    `[summary, may include unverified speech]`, and the summarizer is given the tagged lines.
+  - **Restored context pool:** nothing on disk can claim an origin. Every entry and turn read back from a saved
+    context pool renders as one line tagged `[restored, unverified]`, whatever the file claims, and an origin is never
+    written to the file. Restored summaries under "Historical Context" are
+    tagged restored too.
+  - **Context pool entries an embedder builds** without a known kind render `[source unverified]`, as `add_raw` does.
+  - `get_context_text(max_tokens=…)` keeps the newest whole lines that fit, never a cut through a line, and is no
+    longer cached (an outcome's frame takes a fresh nonce on every read).
+
+<!-- changelog.d/voice-render-labels-1943.security.md -->
+- **Voice and unverified text is labelled in the request and in the current-turn prompt lines, not only in a live voice
+  User Request** (#1943, part 1 of 2): the label is now chosen from who the words came from (the input's bound origin),
+  never from the "CLI"/"voice" channel string, which also carried transcript-merged and unknown-origin text.
+  - The User Request section (including the wake-word fallback that stands in for it) and a tool follow-up's request
+    take a long label on their own line above the request: the voice one as before, and a new one for text nobody can
+    attribute. The follow-up's request moves out of its
+    loose `Original request: "…"` line into its own `=== Original Request ===` section, rendered like the User Request
+    (line breaks kept, frame markers defanged as before, and every line neutralized, the first and last included, so
+    a header line in the request cannot end or forge the section).
+  - List-like lines take a short inline tag, `[voice, unverified]` or `[source unverified]`, and are rendered as ONE
+    line (`utils/prompt_text.py::sourced_line`), so line breaks, quotes, a fake `User:` line, a header or a tag inside
+    the words stay inside the quoted line: the current percept's `User input:` / `Heard:` lines, Recent Speech, a
+    requested change and ExecAgent's lists.
+  - A tool follow-up now reaches the prompt as structured data on the request (`LLMRequest.followup`), not as text
+    the prompt builder looks for by a `[ACTION_FOLLOWUP` prefix. The unused `[SEARCH RESULT` reader is removed, so an
+    outside line with either prefix is never taken for a follow-up, and an observation text starting
+    `[ACTION_FOLLOWUP` now counts as unverified rather than as the agent's own output.
+  - Working memory treats `cli` text as the operator's only when its origin is the operator or a clean sim's
+    narrator; voice-merged and unknown text there is framed as external.
+  - State restored with `RuntimeState.load_json` no longer brings back a waiting input, the operator slot, the
+    loop's own reply or a requested change's origin.
+  - Not yet labelled (#1943 part 2): inputs held while a submit is in flight, the deferred `=== New Instructions ===`,
+    conversation history and summaries.
+- **Sims and experiment prompts change** (owner decision Q4, 2026-12-09): a non-clean `--sim` scenario line or game
+  chat line has no known origin, so the prompt lines above carry `[source unverified]` for it and working memory frames
+  it as external. A clean sim's typed narrator line is unchanged, but its `transcript` percepts are room-mic text
+  (they bind VOICE), so their `Heard:` / `User input:` lines and the User Request now carry the voice tag or label.
+  Prompts under the experiment baselines (BF2) shift for non-clean runs and for any run with a transcript.
+
+<!-- changelog.d/voice-turn-gate-1729.security.md -->
+- **A room-mic voice turn can no longer run anything above the voice ceiling without a typed confirmation**
+  (#1729, #1519 part b). A wake-word turn (`pending_voice_input`) was bound as a typed operator, so a room-mic or TV
+  "yes" approved writes, and every action ran at AUTONOMOUS. Voice turns now bind `InputSource.VOICE`, and every
+  action carries the least-trusted human input rendered as an instruction in the request that proposed it (an
+  origin nobody can name counts as voice). Single bounded motions and speech (`move`, `track_target`,
+  `focus_on_sound`, `novelty_track`, `respond` unless it writes a file, `speak`) still run; anything else
+  (`use`, `maxim_command`, `focus_interests`, file writes, shells) needs a typed operator's "yes". New user-visible
+  refusals and messages:
+  - the confirm reason `voice turn: <tool> above the voice ceiling` (`unverified request: ...` when the origin is
+    UNKNOWN); a voice, loop or sim "yes" to it is refused `needs_person` ("a voice answer cannot approve it, so it
+    was refused");
+  - `voice rate cap`: at most `voice.max_actions_per_minute` voice-origin actions per minute (default 6, follow-ups
+    included; env `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE`; config format 1.6), the next is refused;
+  - with no typed channel attached (no interactive TTY or display; interactive mode merely on is not one), such an
+    action is refused at once as `refused_no_operator_channel` ("<tool> was not run: a voice turn asked for <tool>,
+    and no typed channel is attached to confirm it. Type the request to have it run.", "an unverified request" in
+    place of "a voice turn" for an UNKNOWN origin), spoken through `respond`;
+  - with one, it parks behind the confirmation prompt and the robot says "I need a typed confirmation to run <tool>:
+    a voice turn cannot approve it." (or "an unverified request cannot approve it.")
+  - A sim's words bind SIM only from a clean sim's source (a `SimulationBridge`'s, or the sim orchestrator's own
+    narrator source) with no hardware behind it (a live robot or a modulator backend; a virtual body is fine); the CLI `--sim` scenario, minecraft chat and other sims bind UNKNOWN and are
+    gated like voice.
+  - The agent fallback and a parallel batch cannot ask a typed confirmation, so there such an action is refused (a
+    machine refusal, spoken; `refused_voice_ceiling`), and a voice rate-cap refusal (`refused_voice_rate_cap`) books
+    no NAc negative. `respond` counts as a bounded reply when it would not save a file (`output_type="cli"`, or `"auto"` with a short
+    plain reply, by `ResponseOutput`'s own routing); a code block, table or long reply is gated.
+  - Two new WARNINGs: "Cannot read the signature of ... it is not passed origin=" (an agent whose `publish_arrival`
+    signature `inspect` cannot read) and "<Tool>.effect_for failed (...): judged by its declared effect".
+  - A voice action over the rate cap is refused before the plan-approval prompt (never parked behind it or
+    auto-approved), and a parallel batch says the cap's own refusal ("... Wait a minute, or type the request.")
+    rather than asking for a typed request. The spoken gate messages are not agent actions: they no longer appear
+    as `respond` actions in a sim's action record or count as a rewarded `respond`.
+  - A tool class that holds a live robot handle declares `holds_hardware = True` (`maxim.tools.base.Tool`); a sim
+    whose tools include one, or whose body has a backend attached (`SpecModulator.has_backend`), is gated like voice.
+- **Embedder API changes (M105).** `AutonomyController(...)` and `AutonomyController.from_dict(...)` take required
+  keywords `tool_resolver=` (`maxim.runtime.tool_policy.ToolResolver(registry)`, or `UNBOUND_TOOL_RESOLVER`, which
+  gates every tool) and `voice_max_actions_per_minute=`; its
+  `action_verdict`, `can_execute_action` and `approved_action_denial` take a required keyword `origin=`
+  (`maxim.utils.input_source.InputSource`). `make_text_percept` and `PerceptionAgent.process_observation` take a
+  required keyword `origin=`. An agent's `publish_arrival(state, text, *, source)` is now passed `origin=` (the
+  arrival's bound `InputSource`) when its signature accepts it; an embedder agent written without it keeps working,
+  and what it contributes counts as UNKNOWN. **An `Agent` or `MaximAgent` subclass that overrides `publish_arrival`
+  with the old signature and calls `super().publish_arrival(...)` without `origin` now raises `TypeError`** (the base
+  `Agent.publish_arrival` takes `origin=` as a required keyword too). A third-party tool
+  whose effect includes `ACTUATE` is gated on voice turns unless its class declares `bounded_actuation = True`; a tool
+  class may define `effect_for(params)` to narrow (never widen) one call's declared effect.
+
+### Added
+
+<!-- changelog.d/1944-run-evidence-sealing.added.md -->
+- **A sim report's run evidence is now sealed, and its request counts close** (#1944, PR B2): at the end of a
+  normal run the run's own LLM routers are drained and closed, and `report.provenance["run_evidence"]` stamps
+  `sealed`, the counts (`sent_calls`, `bound_sends`, `derived_calls`, `unverified_requests`), each loop's clean
+  value (`loops`) and `clean_sim`.
+  - Every send is classed: bound to its input source, marked derived at the census sites (owner decision D1), or
+    unmarked. Only bound SIM, operator, loop and self sends count as verified; bound voice/unknown (or any future
+    source) and unmarked sends count in `unverified_requests`.
+  - Any doubt (a writer still alive, an overlapping run in the same process, a router that did not go idle,
+    foreign traffic, unbalanced counts, a finish that is not citable) stamps `sealed` false and every count null,
+    with the reasons in `diagnostics.seal_problems`. A stop seen before the seal step, or a seal that raises, keeps `sealed` null.
+  - `clean_sim` is the AND of every declared loop, re-read at the seal; null if a loop never recorded, and false
+    whenever `MAXIM_SIM_AUDIO_ORIENT` is on.
+  - `SimulationBridge` and the narrator source now require a keyword-only `loop_slot=` (a `LoopSlot` or
+    `NoRunEvidence(reason)`); anything else is a `TypeError`.
+
+<!-- changelog.d/1944-run-evidence-stamp.added.md -->
+- **Sim reports carry a run-evidence stamp** (#1944): `report.provenance["run_evidence"]` holds the fixed set of keys
+  an experiment fence reads to decide whether a run was a clean sim (sealing, call accounting, the input channels,
+  where the AUT's state came from, and digests of the data home's stores). Every value starts as `null` and is
+  set only from what the run can prove. This change fills `boot_stores_sha256` for runs a harness spawned
+  (`MAXIM_HARNESS_RUN_ID` set; other runs skip the walk of the data home and stamp `null`); later changes fill the
+  rest. The provenance schema is now 4. `maxim.utils.store_digest` (stdlib only, also loadable by path from
+  `scripts/_store_digest.py`) is the one definition of the stores digest and its exclusion list.
+
+<!-- changelog.d/device-registry-1d-i.added.md -->
+- A pinned robot now remembers the address its identity was last verified at (`<data home>/util/device_state.json`) and tries it as a second candidate when its `host:`/`hostname:` is unreachable (#1806). An identity refusal at the first address never falls back. The cached address passes the same identity checks as any other, and only a session-verified networked connect writes it.
+- The agent's file tools can no longer write `util/active_llm_model*.txt` (which LLM the next start loads) or `util/drained_nodes.<role>.txt` (which peers serve its calls) (#1806 D22). A test now classifies every file Maxim builds under its data home as denied or not control plane.
+
+<!-- changelog.d/device-registry-1d-ii.added.md -->
+- **`maxim.devices` and `maxim device list | show | check`** (experimental, #1806 PR 1d-ii). The device registry as a library first: `entries()`/`get()` return read-only `DeviceEntry` copies of the robots.yaml entries. `resolve()` finds and verifies an entry over REST without connecting, at `host:`/`hostname:` and then the identity's last verified address. It is strict: an unpinned entry needs `unpinned=True`, and it never guesses a `<name>.local`. `check()` gives doctor's robot rows as a `DiagnosticReport`, and `open_controller()` opens a live controller through the registry and the entry's pin. The CLI is a thin plain-text shell over these: an unknown name or a broken robots.yaml exits 2, and `check` exits 1 on a failing row. The controller's §4.2 candidate walk moved verbatim into `hardware/reachy/identity.py::probe_candidates` so `resolve` and the connect share one copy.
+- `maxim doctor`'s robot row now tries a pinned robot at its last verified address when `host:` does not answer, as the connect does (#1806 PR 1d-ii), and says so in the row. The candidate walk's fallback WARNING/ERROR now log under `maxim.hardware.reachy.identity` instead of `maxim.hardware.reachy.controller`.
+
+<!-- changelog.d/device-registry-2-i.added.md -->
+- **`maxim connect <name>` and `maxim device rename | forget`** (experimental, #1806 PR 2-i), with `maxim.devices.use`, `rename`, `forget` and `validate_name`.
+  - `connect` checks the entry over REST, as `resolve` does, and makes it the only primary robot. It opens no robot session and does not write the cached address (owner D25). When a run with no robot named would still pick another entry (`$MAXIM_DEVICE`, `$MAXIM_ROBOT_NAME`, or an entry named `reachy_mini` come first), it says so.
+  - `rename` keeps the entry's position and its `primary:` marker.
+  - `forget` on the primary entry clears the marker and marks no other entry (a run with no name still uses the only entry when exactly one is left), and it drops the identity's cached address unless another entry still pins the robot.
+- **robots.yaml has a writer**, `hardware/config.py::write_robots_config`. It edits the raw mapping under a lock and refuses a broken or newer file, or any edit that would leave one. It writes root `_format_version` and an explicit `hardware_id:` on every entry, and saves a hand-written file once as `robots.yaml.bak` before its first rewrite, because comments do not survive a rewrite. An AST rule over every module (`utils/audit.py::robots_writer_violations`, run by the unit tests over `src/maxim` and `scripts/`) keeps `maxim/devices/_write.py` its only caller.
+- **One name namespace:** a device name that is also a mesh node's name is refused when an entry is renamed, and when it is selected to be used: by `--device`, `$MAXIM_DEVICE`, `maxim connect` or `maxim.devices.resolve`/`use`/`open_controller` (#1806 §1). Listing, showing, checking or forgetting such an entry still works. A malformed mesh.yml only warns.
+
+<!-- changelog.d/device-registry-2-ii.added.md -->
+- **`maxim device add <name> <host>` and `maxim device repin <name> [<host>]`** (experimental, #1806 PR 2-ii), with `maxim.devices.add`, `repin` and `RepinContext`.
+  - Both read the robot's `hardware_id` over REST at the address being written, never from an mDNS advertisement, and judge it as the prospective pin by the pinned connect's own check, so they refuse whatever such a connect would refuse: a simulator, a daemon that is not running or is on another SDK version line, a loopback or link-local address, a proxy in the way, or for a `localhost_only` entry a host camera that is not provably the robot's. An id that another entry already pins is refused.
+  - When an `add` changes which robot a run with no robot named picks (or makes it refused, because the registry now pins robots), it says so.
+  - `add` pins the reported id and saves `host:` as the verified IP and `config.robot_name` as the daemon's name. A daemon that reports no id (it is null off Linux) needs `--unpinned`. The new entry is not made primary.
+  - `repin` saves a new id after an audio-board swap. It reads it where a pinned entry is looked for (`host:`/`hostname:`, never a `<name>.local` or the cached address), so an entry with neither needs a host. It shows the old and new identity and asks before writing: at a terminal, with `--yes`, or through the `confirm=` callback in Python, which receives the same `RepinContext`; `expected_new=` refuses any other id. With a host it also rewrites `host:`. A tunnel entry is refused. It drops the replaced id's cached address unless another entry still pins it.
+  - Neither command records an address in `device_state.json`; the next session-verified connect does that.
+- The fix hints for an unpinned or addressless entry, an identity mismatch and a pinned entry with no address now name `maxim device add`/`repin` instead of hand-editing robots.yaml.
+
+<!-- changelog.d/world-clock-hippocampus-window.added.md -->
+- **The Hippocampus observation window counts the machinery clock** (world clock A-pre PR 4, OD-A5's window half).
+  `Hippocampus`, `Hippocampus.from_config` and `Hippocampus.empty` take a keyword-only `machinery_clock=` (default: the
+  host wall clock, so `store_observation`'s 30 s de-duplication is unchanged). An embedded agent's window then counts
+  its own world seconds rather than the host's. No production caller passes a non-default clock yet, so this is
+  capability until OD-A10's embedded entry point supplies it.
+  A clock that goes backwards no longer suppresses repeats until it catches up: a stamp left in the future is outside
+  the window and is pruned (on the host, this changes only what follows a backwards wall-clock step).
+
+<!-- changelog.d/world-clock-prompt-port.added.md -->
+- **Prompts and two tool results render time through the perceived-time port** (world clock A-pre PR 2, OD-A3).
+  `LLMWorker`, `PromptBuilder`, `ContextPool`, `MemoryRecallTool` and `SceneSummaryTool` take a keyword-only `port=`
+  (default: the host's local calendar, so robots and the CLI render every date and time exactly as before). Under
+  `NO_CALENDAR` no datetime section, `CURRENT DATE` block, `[HH:MM:SS]` context stamp or raw epoch reaches the model,
+  and ANSWER_ONLY's first block reads "No calendar date or time is available." `build_identity_section` drops its
+  unused `date_str`/`time_str` parameters. The `internet_search` and `web_search` descriptions ask for the date given
+  in the prompt, when there is one, instead of always "the CURRENT DATE", and their examples drop a fixed date. No
+  production caller passes a non-default port yet, so the `NO_CALENDAR` behaviour is capability until OD-A10's
+  embedded entry point supplies it.
+
+<!-- changelog.d/world-clock-scn-renders.added.md -->
+- **SCN-derived renders follow the perceived-time port** (world clock A-pre PR 3, D-WC2 revised). `StatisticianAgent`,
+  `TemporalPatternsTool`, `TemporalReferenceSignal` and the simulation `Observer` take a keyword-only `port=` (default:
+  the host's local calendar, so every output is unchanged). Under `NO_CALENDAR` no `[TEMPORAL]` line, rhythm or bin
+  query, `current_phase` or relative date ("yesterday", "last Tuesday") is produced; the SCN's registration and NAc are
+  untouched. `TemporalSignature.from_datetime` is new. No production caller passes a non-default port yet, so this is
+  capability until OD-A10's embedded entry point supplies it.
+
+### Changed
+
+<!-- changelog.d/1288-exec-deliberate-dormant.changed.md -->
+- **`ExecAgent.deliberate` and its intent types are Dormant** (#1288, owner decision 2026-12-10). Nothing calls `ExecAgent.deliberate`, and nothing but it produces `SpeakIntent`, `ActionIntent` or `NoOpIntent`. They stay exported, but nothing new should build on them. Release-gate item `1288.exec_agent-speak_tools` is retired for that reason instead of being converged.
+
+<!-- changelog.d/1288-talk-speech-tools.changed.md -->
+- **Talk derives its speech tools from `Tool.speech_params`** (#1288). Talk's allowed tools are its read tools plus every registered tool that declares speech, not a fixed `respond`/`speak` list, so a core speech tool such as `say` is allowed when registered. Body and world affordance tools stay forbidden even when their YAML declares `speech_param`: Talk remains disembodied (#1841). `maxim.console.handle.TALK_CONVERSATIONAL_TOOLS` is replaced by `TALK_READ_TOOLS` and `talk_conversational_tools(registry)`.
+
+<!-- changelog.d/1839-stdin-slice.changed.md -->
+- **The simulation's operator input moves to its own module** (#1839): the stdin phase of `start_simulation_mode`
+  (the operator command parser, the stdin reader thread, the interactive DM thread's start and the interactive hint)
+  moved verbatim to `maxim.simulation.operator_input.start_operator_input`. No behaviour change; a test that fakes
+  the run's stdin reader now patches `operator_input.read_operator_lines` / `operator_input.stdin_reader_raw`.
+
+<!-- changelog.d/1856-orphan-lint-dotted-paths.changed.md -->
+- **The orphan-module lint keys modules on dotted paths and matches references as whole tokens** (#1856); `maxim.memory.spatial` (`SpatialContext`, never imported) is marked dormant.
+
+<!-- changelog.d/1858-world-integration-gate.changed.md -->
+- **Every agent-loop entry point states each world component it leaves out** (#1858, the world-integration gate):
+  `run_loop_stack` takes `bio=` (the stack the site built), `omitted=` (components never wired) and `optional=`
+  (components that can be `None` at run time), each absence with a reason citing an issue. It refuses a component
+  that is not the stack's own object (a second pain bus, a look-alike thought gate or hippocampus, a default network
+  on a learner-less bus) and any unstated drop, and records in the run's state the components a run lacked
+  (`maxim_runtime.loop_components_absent`) and the ones its call stated never wired (`loop_components_omitted`);
+  the sim report's provenance and the Minecraft harness's `smoke_verdict` now carry both (`null` when unknown).
+  `scripts/lint_loop_stack.py` checks the same statements at each call. The sim AUT now always takes the pain bus
+  its bio stack built (an early sandbox-bus failure left it with none), and that failure and the sim AUT's
+  DefaultNetwork build failure now log a WARNING (they were DEBUG).
+
+<!-- changelog.d/845-legacy-replan-dormant.changed.md -->
+- **The legacy loop's replan context is Dormant** (#845, owner decision 2026-12-10). No CLI or sim run reaches `runtime/loop_state.py::_build_replan_context`: its one caller is the public legacy `run_agent_loop`, and the prior-attempt section renders only when that loop's `memory` returns failed episodes, in practice a Hippocampus. It stays wired, but nothing new should build on it. Release-gate item `845.item1` is retired for that reason; #845 item 1's fix stays in as a capability.
+
+<!-- changelog.d/b0b-aut-attribution.changed.md -->
+- **A sim report now says whether it establishes the model the agent under test ran on** (baseline floors B0b PR 1,
+  `docs/plans/baseline_floors_b0b_approach.md`): `report.json` provenance moves to `provenance_schema: 3`.
+  `aut_model_attribution` is `established` or `not_established` (the old spelling, so a pre-B0b reader still reads
+  "no claim"), with every refusal listed in the new `aut_model_attribution_reasons` (a closed set: the six
+  attribution rules of #1227's decision I7, a citable finish, one hashed local model file on the AUT's router, a fresh
+  session). Each `llm_calls` router also carries its per-(role, agent id) counts (`identities`; ids other than the
+  AUT's and the reserved ones are hashed with a per-record salt, `identity_hash_nonce`), plus `window_started_total`.
+  The AUT's and narrator's router serials are read from the routers the run handed out, not from their workers. The
+  evidence gate recomputes the verdict and refuses an `established` it cannot reproduce; schema-2 records judge as
+  before. All new keys are additive (`_format_version` unchanged).
+- The in-process llama model file is now hashed from when it is loaded (in a process that runs sims), not at report
+  time; a local server's calls take its file hash only when the server reports serving that file (otherwise the
+  window is stamped incomplete, naming the unverified join); and a server hashed only after it began serving, or
+  whose model file changed between its launch and its hash, is stamped `local_file_late` (still valid for B0,
+  refused for the AUT claim).
+
+<!-- changelog.d/device-registry-1d-i-builtins.changed.md -->
+- Built-in controller types (`reachy_mini`, `simulated`) now always win over a plugin or caller registered under the same name (#1806 D18). An entry-point plugin named after one is not loaded, with one WARNING, and `RobotRegistry.register_controller_type` raises the new `BuiltinControllerTypeTaken` (a `ConfigurationError`) for any other class under a built-in name. Before, a plugin could replace the Reachy controller and its motion-safety clamps. `RobotRegistry._discover_entry_point_plugins` is renamed `discover_plugins`.
+
+<!-- changelog.d/peer-yml-key-export-warning.changed.md -->
+- When a router build falls back to the deprecated `peer.yml` for the large lane, it exports the leader key to
+  `MAXIM_LANE_LARGE_REMOTE_API_KEY`, where child processes inherit it. Maxim now says so, with the fix.
+  - **New warning:** `The leader key comes from the deprecated peer.yml and is exported to
+    MAXIM_LANE_LARGE_REMOTE_API_KEY, which child processes inherit.` with a fix: `maxim peer connect <url>`, or, on a machine with a cloudflared config (likely a leader), deleting the
+    stale peer.yml. It is
+    logged once per process (a user warning in the display and a log line, event `peer_yml_key_export`, not a Python
+    `warnings` warning), and it never includes the key.
+
+### Fixed
+
+<!-- changelog.d/1263-concept-extractor-owned.fixed.md -->
+- **A bio stack's end stops the ConceptExtractor worker its builder started** (#1263): `BioStack.on_session_end()`
+  now flushes and stops it through the new `MemoryHub.stop_background_workers()`, the counterpart of
+  `start_background_workers()`, which the hub's session end and `MemoryHub.shutdown()` now use too. It leaves the worker
+  alone while a live loop holds the session, and the stop is not terminal: a fresh session open restarts it. Before
+  this, survival-world harness teardowns that ended a still-open harness session through the stack's end alone (after
+  the water trial's reopen, for one) left one worker running per row in a multi-row process. The robot runtime's
+  teardown now flushes before it stops the worker and logs a failure instead of swallowing it. The tests that build
+  stacks, hubs and agents now stop what they build through a new `owned` fixture; a fast run of them used to leave
+  about 150 workers alive.
+
+<!-- changelog.d/1263-dn-restart-resubscribe.fixed.md -->
+- **A restarted DefaultNetwork hears the bus again and never acts on input from before the stop** (#1263 part 3). `DefaultNetwork.stop()` unsubscribed `on_percept` from the agent bus, and `start()` never subscribed it back, so a DefaultNetwork restarted with a bus ran deaf to every `Percept`. A stop also left the last percept and detections in place, so a restarted network's first ticks could aim a gaze at a target from before the stop. `start()` now restores the subscription. `stop()` clears the stale input, and the next `start()` clears it again for any percept still in flight. This is a capability, not a fix to a shipped run. No shipped path restarts the same instance: the built-in modes never disable the network, the robot and the sim build a new one per run, and nothing builds a stack network.
+
+<!-- changelog.d/1263-memctx-pool-owner.fixed.md -->
+- **MemoryAgent's `memctx` worker threads no longer outlive a run** (#1263, its memctx part). The pool that runs the memory queries in parallel was one class-level `ThreadPoolExecutor`, created by the first MemoryAgent in the process and never shut down, so its four workers outlived every run's teardown. Each call that fans the queries out now owns its pool and shuts it down before it returns. A query that times out is not waited for: one that had not started is dropped, and a running one keeps its thread until it returns, for good if it is deadlocked. While such a query still runs, the agent's next calls raise `TimeoutError` at once instead of starting more threads, so a hang holds at most four.
+
+<!-- changelog.d/1839-bare-new-display.fixed.md -->
+- **`/new` and `/display` with nothing after them reach their own commands** (#1839): typed alone during a
+  simulation, they used to go to the narrator as operator guidance (`USER GUIDANCE: /new`). Each now shows its usage
+  (`Usage: /new <goal>`, `Usage: /display clean|bio|debug`).
+
+<!-- changelog.d/1839-setup-abort.fixed.md -->
+- **A simulation whose setup fails releases what its setup started** (#1839): a run that raised before its main loop
+  (a model refusal, a stop during the model load, a Ctrl+C, a defect in a builder) used to leave behind its threads,
+  its LLM workers, its sandbox, sim logging, the LLM cancellation flag, an adopted agent's tool lease and pain-bus
+  subscriber, and its serving registration, which stamped every later sim in a long-lived process `concurrent_sims`.
+  Each resource is now registered as it is started, and a failed setup releases them in the run's own teardown
+  order, then re-raises the original error unchanged. A pending stop bounds every wait, and a second Ctrl+C cuts the
+  waits but not the releases. One log line names what was released: WARNING for a typed
+  refusal, a Ctrl+C or a clean exit, ERROR otherwise.
+
+<!-- changelog.d/1858-world-wiring.fixed.md -->
+- **The Minecraft harness and the robot now hand their loops the enrichment pipeline and thought gate their bio stack builds, and the robot its pain bus** (#1858 PR B; closes #1858, and the robot gap #1851 named).
+  - Minecraft (`simulation/minecraft_harness.py`): the loop gets the stack's enrichment pipeline and thought gate. Every `scripts/survival_world/*` run is affected. Exp 58 and 60/61/62 were measured without them, so their ledger rows remain claims about that earlier composition. A re-run of those rows checks out the commit before this change. There is no flag to restore the old composition (owner, 2026-12-05). The DefaultNetwork stays out: a headless one has no input in this world (no bus, behaviours or motor), so it is stated `omitted` pending #1949.
+  - Robot (`embodied_runtime/agentic_runtime.py`): the loop gets the stack's pain bus, enrichment pipeline and thought gate. Each is `None` only when the stack's build failed, and the run records that absence. None of the three dispatches motion itself: the stack's pipeline has no reflex registry, and the loop hands its pain bus only to a sim adapter, which a robot run never builds. The gate and the pipeline do change what the LLM sees and when it deliberates (up to two cycles a turn once the gate passes); its tool calls still reach motion only through the executor, the fear gate and `goto_target`. The robot is out of service, so this rests on the unit pins alone, with no run behind it.
+  - Each run's `loop_components_omitted` record now lists `default_network` and `imagination_trigger` for Minecraft, and `imagination_trigger` for the robot.
+  - `run_loop_stack` now refuses a closed DefaultNetwork (`close()` is terminal), and a DefaultNetwork the loop is handed but cannot start is recorded in the run's `loop_components_absent`, so the record matches what ran (orchestrator sim AUT included).
+
+<!-- changelog.d/1866-aut-live-walk.fixed.md -->
+- **A persistent agent's tools are restored after an adventure even when its loop outlives the run** (#1866, #1867):
+  when an adventure ended while the agent's loop was still running (a stop whose join expired, or the unattended
+  ceiling), the tool-lease restore, the default network's pain-bridge close and imagination's link decay were
+  skipped for good, leaving the agent's tool registry in campaign shape. They now run once, in order, when that loop
+  exits.
+  - Until they run, a new adventure, `talk()` and `rest()` raise `AdventureStillEnding`, and the console answers 409
+    ("the previous adventure is still ending"). `MaximHandle.adventure_still_ending()` reports it, and
+    `MaximHandle.stop()` returns False while it is owed. A lease restore that failed keeps the agent refused, naming
+    the step; restart the console (or build a new handle) to recover.
+  - The unattended 300 s join ceiling now applies to a persistent agent's run too.
+  - A simulation's session snapshot (what `--resume-sim` and `/new` read) is never taken while the AUT still runs:
+    it is taken when the AUT exits, after imagination's decay, so resumed runs no longer carry imagined links at full
+    strength (#1867). A session whose snapshot is still owed (the process exited before the AUT did, or a store failed
+    to save) names the owed stores, and `--resume-sim` and `/new` start without those, saying so, instead of reading
+    a missing store as "never written".
+  - An abandoned memory session now stops the concept extractor without a flush while it is still ending, so a new
+    session's extractor is never stopped by an old session's abandon. `SessionOwnership.abandon` is removed; the one
+    abandon is `MemoryHub.abandon_session`.
+  - The default network's pain bridge is closed when its owner is done with it (`DefaultNetwork.close()`): a
+    simulation's at its loop's end, the robot's at runtime teardown, and a robot wake no longer leaves the previous
+    wake's dead pain subscriber behind.
+
+<!-- changelog.d/1866-extractor-one-consumer.fixed.md -->
+- **A persistent agent's concept extraction no longer stops for a whole session** (#1866): when a session end's
+  stop of the ConceptExtractor timed out, the next session's restart saw the old worker still alive and started none,
+  and the old worker then exited, so the agent captured episodes with no concepts extracted until its next session.
+  Each worker now has its own stop signal, a restart starts a new one, and a worker told to stop no longer counts as
+  running (so a shutdown no longer waits out a 5 s flush on it).
+  - The extractor processes one capture at a time, and the next session restarts it only after the ATL, Angular Gyrus
+    and cross-layer graph have reloaded and the reverse index is rebuilt. Before, captures queued since the last end
+    could land in the ATL while the reload was clearing it, and be lost.
+  - `ATL.find_or_create` looks up and stores in one locked step, so two threads naming the same new concept make one
+    concept instead of two. The extractor's relationship formation does the same for its edges, through the new
+    `ATL.find_or_define_relationship`.
+  - An agent shutdown that hands its after-steps (stopping the memory workers, saving the cerebellum) to a running
+    loop's session end now waits for that session's own end, and reports failure (`session_after_steps_dropped`)
+    when that end was abandoned and the steps never ran. Before, it could report success. A console handle's
+    `stop(deadline=)` then returns False.
+
+<!-- changelog.d/1866-join-to-exit.fixed.md -->
+- **A simulation's end waits for its agent to finish before it releases anything** (#1866): with no stop request, the
+  tail joins the AUT and DM threads until they exit. Before, it waited 5 s (300 s for an adopted agent), then restored
+  the persistent agent's tool lease and decayed imagination beside a loop that was still running. A stop request that
+  arrives during the waits or the release now bounds everything after it and skips the roundup and the `/new`
+  prompt, and no tail snapshots the AUT's state while its thread still runs (a stopped run's late save included).
+  - Unattended runs get a 300 s ceiling (`sim_teardown.unattended_run()`): `maxim.imagine`, `maxim.campaign`,
+    `maxim.research`, `run_campaign`, curricula, Roy arms, and a CLI sim with interactive mode OFF (a harness's
+    `maxim --sim --interactive false`; owner decision 2026-11-30: such a run has no human to stop it). A console
+    run stays attended. A join still running at the ceiling ends the run as the new typed abort
+    `aut_join_ceiling` (exit 4), with no roundup; a CLI curriculum that hits it stops at that stage (`aborted_at`) and
+    exits 1.
+  - A Ctrl+C that lands while the tail is joining the AUT (a notebook's `maxim.imagine`) ends that run as `cancel`
+    after its report is saved, and makes no process stop request, so the next run in the process starts unstopped.
+    The interrupt is still re-raised, so it still ends a curriculum or Roy batch that called the run.
+  - The CLI's campaign menu re-raises a pending stop (`EXPECTED_RUN_STOPS`) instead of printing "Failed to load
+    campaign".
+
+<!-- changelog.d/1898-proxy-stream-relay.fixed.md -->
+- **A streamed completion through the leader proxy now reaches the peer as it is generated** (#1898): the proxy
+  relayed the upstream body re-chunked to 16 KB, so a reply arrived in 16 KB bursts, and a reply under 16 KB all at
+  once at the end, over the tunnel and over the LAN alike. Each upstream read is now forwarded and flushed as it
+  arrives.
+  - Time-to-first-token and pacing measured through a leader proxy before this fix measured the batching, not the
+    model: do not compare them with measurements taken after it.
+  - The proxy no longer forwards an upstream `Content-Encoding` header: the body it relays is already decoded.
+
+<!-- changelog.d/1899-tunnel-autospawn-ours.fixed.md -->
+- **A leader now starts its own cloudflared tunnel when the machine runs cloudflared for other tunnels** (#1899).
+  The auto-spawn skipped whenever any `cloudflared tunnel run` process existed, so a leader on a box serving other
+  tunnels reported ready while its own tunnel answered HTTP 530.
+  - Only a process that provably serves the tunnel in the leader's config counts: its tunnel UUID on the command
+    line, or an absolute `--config` naming it. One that cannot be identified does not count, so the leader
+    spawns. That covers a `--token` run, a run by tunnel name, and a bare `cloudflared tunnel run`, which is
+    what the official Docker image runs with `TUNNEL_TOKEN`. At worst Cloudflare runs a second connector for
+    the same tunnel.
+  - `maxim tunnel start` no longer refuses, and `maxim tunnel status` no longer reports "running", because of
+    another tunnel's cloudflared or service.
+
+<!-- changelog.d/1902-sdk-transport-deadline.fixed.md -->
+- An abandoned OpenAI or Anthropic call now ends its blocked read within a quarter second on every transport, not
+  just the leader's (#1902 follow-up). Before, the SDK read until its own timeout (60 s by default), holding the
+  inference lock past a stop, on: the default endpoint (an OpenAI provider with no `base_url`, and every Anthropic
+  provider), a provider with `strict_address_check` and no address policy, and any provider reached through an
+  HTTP(S) proxy. Both backends now hand their SDK a client Maxim builds; for the default endpoint it reads the
+  environment's proxy and CA settings as the SDK's own client did.
+  It also sets the TCP keepalive the Anthropic SDK sets on its own client (idle 60 s, then a probe every 60 s, 5
+  probes) on direct connections, so a long call behind a NAT or firewall idle cutoff fails when the OS notices
+  instead of hanging until the SDK timeout.
+
+<!-- changelog.d/1906-matplotlib-preflight.fixed.md -->
+- **A robot run no longer stops at "Matplotlib font preflight failed" on a host without matplotlib** (#1906). Nothing
+  in maxim plots, and the default `rtm` segmenter needs only the `vision` extra, yet the embodied runtime refused to
+  build its segmenter unless matplotlib's font cache loaded. With matplotlib not installed, the preflight and preload
+  now pass (a DEBUG line, no warning): there is no font cache to crash on. When the preflight does fail, its warning
+  now names the cause, the child's last stderr line, instead of only an exit code that left the reader at font caches.
+
+<!-- changelog.d/845-replan-real-episodes.fixed.md -->
+- **The replan prior-attempt extractor reads real episodes** (#845 item 1). `runtime/loop_state.py::_build_replan_context` now builds the "Prior Plan Attempts — ALL FAILED" list from the failed episodes the Hippocampus recalls for the goal (queried with `success=False`). Each entry carries the episode's tool and params, summarised by tool and param names only, never stored text. Before, it read fields no real episode carries. No CLI or sim path reaches this site yet: its one caller is the public legacy `run_agent_loop`, and only when it is handed a Hippocampus as `memory`. Tool and param names that are not plain identifiers are dropped before they reach the prompt. The long-term promotion headline's preview now names the episode's tool and goal instead of always being empty.
+
+<!-- changelog.d/device-registry-1d-i-probe-cache.fixed.md -->
+- A probe-cache entry (`util/last_probe_status.json`) stamped in the future is no longer fresh forever (#1806). Before, one planted entry could strip a remote route on every start.
+
+<!-- changelog.d/peer-yml-migration-deadlock.fixed.md -->
+- A peer whose first run migrated `peer.yml` into `config.json` (config.json absent, peer.yml present, no
+  cloudflared config) hung forever at its first config read: the migration's write cleared the config cache while
+  the read still held its lock. The lock is re-entrant now.
+
+<!-- changelog.d/reachy-sdk-pin-1806.fixed.md -->
+- The `reachy` extra now installs `reachy-mini>=1.8.3,<1.9`, the minor line of the daemon Maxim is tested against. The old `<2.0` range resolved reachy-mini 1.15, which a pinned robot then refused as SDK/daemon minor drift, so a fresh install could not connect to a pinned robot (#1806). The `maxim doctor` and controller fix hints now name the same range and drop the `[gstreamer]` extra, which reachy-mini never declared.
+
+<!-- changelog.d/swap-cache-clear-before-send.fixed.md -->
+- A leader's model hot swap (`maxim peer llm <model>`) now clears the proxy's cached model list before it answers,
+  on every outcome. Before, the answer went out first, so a peer that read `/v1/models` right after the swap could be
+  served the old model's list.
+
+<!-- changelog.d/waiting-input-consume-1928.fixed.md -->
+- **An observation text no longer waits in a slot a later tick can overwrite** (#1928): the agentic loop used to
+  leave a text that did not address the agent (a sim's vision or scenario line, game chat) in `state.data["cli_input"]`
+  until §3 published it, and any later merge carrying a `cli_input` key (None or a new line) erased it before memory
+  heard it. Every observation text is now published when it arrives, and the observation's `cli_input` set leaves
+  `state.data` at arrival, by identity. Behaviour changes:
+  - Non-addressed observation text is published to memory when it arrives, under its own source (`minecraft`,
+    `vision`, ...; a source spelled `comms:` becomes `observed:comms:...`), as observed content (`Percept.content`),
+    never as `cli_input`. It used to be published only if it survived until §3, and then stamped `"cli"`.
+  - A non-addressed text no longer triggers ExecAgent's urgent proposal, the wake word, the 0.9 salience boost or a
+    hard override (a game chat line "time to sleep" is no `request_sleep`); the salience and novelty triggers still
+    apply. The double turn (a text taken at §1.2 and fired again at §3) is gone.
+  - `ReachyEnv.step` no longer consumes the cli-log tail (`observe(consume_input=False)` omits `cli_input`); the next
+    tick's `observe()` delivers a line typed during a tool run as operator input. The agentic loop's follow-up merges
+    strip a `cli_input` / `cli_input_field`, with one WARNING per environment type when the dropped text is truthy.
+  - Provenance: sim text §3 used to stamp `"cli"` now renders as external.
+  - A non-addressed text's arrival publish never adds it to memory's typed inputs (`_cli_inputs`), so the publish alone
+    puts nothing in `loop_submit`'s held-input fold or new-input scan; once taken it is the tick's input as before
+    (`store_user_input` -> `record_command`). It does not count as `had_user_input` in consolidation; staged episodic
+    formation keeps its words in `Perception.observations["text"]` (only for such an arrival percept, marked by
+    `Percept.observed_arrival`, which never crosses a wire), which recall and search read.
+  - A text waiting in the deferred input slot is submitted once, when it is taken, not also by the scan, the follow-up
+    fold or the #1451 re-plan. A restored `RuntimeState` no longer carries a `cli_input`.
+  - The context scan moved onto the shared `is_unread_input`, so it now skips `[ACTION_FOLLOWUP` lines too.
+  - A raising `publish_arrival` is logged (Stage-1 `swallowed_exception`) and the input kept, on the addressed path
+    too, instead of raising out of the tick.
+  - `run_agent_loop` over a `ReachyEnv`: the episode snapshot after a step keeps the tick's `cli_input` (`step` no
+    longer returns `cli_input: None`).
+  - Embedder API: `publish_arrival` takes a new required keyword `addressed=` (on `Agent`, `PerceptionAgent` and
+    `MaximAgent`); an override that does not accept it is still called for addressed arrivals, and is not called for
+    non-addressed ones. `loop_controller.is_unread_input`, `set_aside_run_end` and `take_replan_inputs` take a
+    required keyword `waiting=`.
+
 ## [1.3.5] - 2026-12-05 — "Quiet room"
 
 The gates release: plan approval, the framing of untrusted text and an offline mode the process enforces now hold,

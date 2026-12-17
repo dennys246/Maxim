@@ -618,6 +618,7 @@ def _full_default_registry(tmp_path: Path) -> Any:
 
     try:
         return build_tool_registry(
+            approval_exempt=False,
             internet_launch_enabled=True,
             autonomy_controller=AutonomyController(tool_resolver=UNBOUND_TOOL_RESOLVER, voice_max_actions_per_minute=6),
             response_output=ResponseOutput(sandbox_path=str(tmp_path)),

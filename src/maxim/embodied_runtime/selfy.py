@@ -41,11 +41,9 @@ from maxim.models.vision.registry import build_segmentation_model
 # Hardware abstraction layer for multi-robot support
 from maxim.hardware import RobotRegistry
 from maxim.hardware.controller import RobotController
-from maxim.exceptions import DeviceSelectionRefused
 from maxim.hardware.config import (
     DEFAULT_ROBOT_NAME,
     RobotRequest,
-    RobotSelection,
     resolve_daemon_name,
     resolve_robot_connection,
     robot_connect_timeout,
@@ -130,12 +128,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
     A class for orchestracting models and agents with Reachy-Mini's.
     """
 
-    # #1806 PR 1c: the resolved selection (D13′ reads its ``strict``); a class default so a runtime built with
-    # ``__new__`` (test fakes) reads as no selection, i.e. the legacy headless fallback.
-    _robot_selection: "RobotSelection | None" = None
-    # #1806 PR 2b-i: the run's request (``_init_robot_request`` always sets it); a frozen, empty class default so a
-    # ``__new__``-built fake reads as a request with no --require-media.
-    _robot_request: RobotRequest = RobotRequest()
+    # ``_robot_selection`` and ``_robot_request`` (and their ``__new__``-safe class defaults) live on ConnectionMixin.
 
     def __init__(
         self,
@@ -409,8 +402,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
         )
 
         if self._robot is None:
-            self._refuse_headless_for_a_strict_selection()
-            self._refuse_headless_without_the_required_camera()
+            self._refuse_headless_fallback()  # ConnectionMixin: D13′ strict selection, §3a required camera
             self.log.warning("No robot connected — running in headless mode")
         else:
             self._capabilities.has_robot = True
@@ -432,33 +424,6 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
                     " or ".join(n for n, ok in (("camera", _has_vision), ("audio", _has_audio)) if not ok),
                 )
             self._capabilities.robot_type = robot_type
-
-    def _camera_required(self) -> bool:
-        """Whether THIS run's connect requires a live camera (#1806 PR 2b-i; D28 as amended 2026-12-10): the typed
-        ``--require-media`` grant, enforced only in a run mode that perceives through the camera
-        (``PERCEPTION_RUN_MODES``). A sleep/train/reflection run carries the grant (the re-exec replays it) without
-        needing the camera, so a later switch back to a perception mode is strict again."""
-        from maxim.modes.definitions import PERCEPTION_RUN_MODES
-
-        return self._robot_request.media_required and getattr(self, "mode", None) in PERCEPTION_RUN_MODES
-
-    def _refuse_headless_without_the_required_camera(self) -> None:
-        """§3a: a run that requires the camera never falls back to headless (the registry already raises; this is
-        the runtime's own refusal for any registry that returns no robot)."""
-        if self._camera_required():
-            raise DeviceSelectionRefused(
-                f"no robot connected, and this {self.mode!r} run requires its camera (--require-media); it never falls "
-                "back to headless mode"
-            )
-
-    def _refuse_headless_for_a_strict_selection(self) -> None:
-        """D13′ (#1806 PR 1c review W1): a failed connect of a strictly selected robot ends the run, never headless."""
-        selection = self._robot_selection
-        if selection is not None and selection.strict:
-            raise DeviceSelectionRefused(
-                f"robot {selection.robot_id!r} (chosen by {selection.source}) did not connect; a robot chosen by "
-                "--device/$MAXIM_DEVICE, or in a robots.yaml that pins robots, never falls back to headless mode"
-            )
 
     def _resolve_robot_connection(self, media_backend: str) -> "tuple[str, str, dict[str, Any]]":
         """Resolve this run's robot id, controller type and connect config, ONCE (#1806 PR 0).

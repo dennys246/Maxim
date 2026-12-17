@@ -55,7 +55,7 @@ from maxim.memory.types import (
 )
 from maxim.memory.association_index import AssociationIndex
 from maxim.memory.text import normalize_tokens
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, with_origins
 from maxim.utils.prompt_text import Provenance, provenance_of
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
@@ -1151,8 +1151,11 @@ class MemoryAgent(Agent, AgentOutputMixin):
         entries.sort(key=lambda e: e["modified"], reverse=True)
         return entries[: self.WORKSPACE_FILE_CAP]
 
-    # Shared thread pool for parallel memory queries (4 workers = 4 query types)
-    _context_pool: Any = None
+    # Each query's wait in ``_run_parallel_memory_queries``, seconds. The waits run one after another, so a call
+    # that times out on every query takes up to five times this.
+    CONTEXT_QUERY_TIMEOUT_S = 2.0
+    # The queries a timed-out call left running (#1263). While any still runs, a call starts no new pool.
+    _hung_context_queries: tuple[Any, ...] = ()
 
     def recent_cli_inputs(self) -> list[str]:
         """The CLI inputs this agent has heard, oldest first (the same bounded window ``build_context`` hands the
@@ -1161,6 +1164,12 @@ class MemoryAgent(Agent, AgentOutputMixin):
         keeps the two context-building memories alike."""
         with self._lock:
             return list(self._cli_inputs)
+
+    def recent_cli_input_entries(self) -> list[tuple[str, InputSource]]:
+        """``recent_cli_inputs`` with who said each, paired by position under one lock (#1943, point 5), as
+        ``InMemoryMemory.recent_cli_input_entries``."""
+        with self._lock:
+            return with_origins(self._cli_inputs, self._cli_input_origins)
 
     def build_context(self, persist_snapshot: bool = False) -> StructuredContext:
         """Build structured context for goal proposal.
@@ -1269,10 +1278,10 @@ class MemoryAgent(Agent, AgentOutputMixin):
         det_objects: list[Any],
         det_people: list[Any],
     ) -> dict[str, Any]:
-        """Fan out the four memory-subsystem queries on the shared pool.
+        """Fan out the five memory-subsystem queries on a pool this call owns and shuts down.
 
         Each call acquires its own subsystem lock internally; running them in
-        parallel collapses ~4x15ms sequential into ~15ms wall-clock.
+        parallel collapses ~5x15ms sequential into ~15ms wall-clock.
 
         Dormant since 2026-10-06: these queries fill ``relevant_memories``,
         ``concept_context``, ``knowledge_context``, ``valence_context`` and
@@ -1292,28 +1301,60 @@ class MemoryAgent(Agent, AgentOutputMixin):
         on #845 (the knowledge lookup itself was fixed so the code is correct if
         revived).
         """
-        from concurrent.futures import ThreadPoolExecutor
+        import concurrent.futures
 
-        if MemoryAgent._context_pool is None:
-            MemoryAgent._context_pool = ThreadPoolExecutor(
-                max_workers=4,
-                thread_name_prefix="memctx",
+        # The pool is this call's own (#1263): it was class-level, made by the first MemoryAgent in the process and
+        # never shut down, so its workers outlived every run's teardown. Once every result is in, the workers are idle
+        # and the shutdown joins them at once. A query that times out is not waited for: cancel_futures drops what
+        # has not started, and a running one keeps its thread until it returns, for good if it is deadlocked. So
+        # while a timed-out call's queries still run, a call starts no new pool and raises TimeoutError at once (as
+        # the old shared pool, all four workers blocked, raised after its wait): the threads stay bounded at four.
+        still_running = [f for f in self._hung_context_queries if not f.done()]
+        self._hung_context_queries = tuple(still_running)
+        if still_running:
+            raise concurrent.futures.TimeoutError(
+                f"{len(still_running)} memory context queries from an earlier call are still running"
             )
-        pool = MemoryAgent._context_pool
-
-        fut_memories = pool.submit(self._get_relevant_memories, current)
-        fut_knowledge = pool.submit(self._build_knowledge_context)
-        fut_concepts = pool.submit(self._build_concept_context, det_objects, det_people)
-        fut_causal = pool.submit(self._build_causal_context)
-        fut_valence = pool.submit(self._build_valence_context)
-
-        return {
-            "relevant_memories": fut_memories.result(timeout=2.0),
-            "knowledge_context": fut_knowledge.result(timeout=2.0),
-            "concept_context": fut_concepts.result(timeout=2.0),
-            "causal_context": fut_causal.result(timeout=2.0),
-            "valence_context": fut_valence.result(timeout=2.0),
-        }
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="memctx")
+        futures: list[concurrent.futures.Future[Any]] = []
+        abandoned = False
+        try:
+            # One at a time, so the finally sees what was submitted. A submit that raises (no thread left to start)
+            # has already queued its query (CPython queues, then starts a thread), so the call is abandoned: what is
+            # still queued is dropped, and one a worker already took runs untracked until it returns.
+            futures.append(pool.submit(self._get_relevant_memories, current))
+            futures.append(pool.submit(self._build_knowledge_context))
+            futures.append(pool.submit(self._build_concept_context, det_objects, det_people))
+            futures.append(pool.submit(self._build_causal_context))
+            futures.append(pool.submit(self._build_valence_context))
+            timeout = self.CONTEXT_QUERY_TIMEOUT_S
+            memories, knowledge, concepts, causal, valence = (f.result(timeout=timeout) for f in futures)
+            return {
+                "relevant_memories": memories,
+                "knowledge_context": knowledge,
+                "concept_context": concepts,
+                "causal_context": causal,
+                "valence_context": valence,
+            }
+        except BaseException as exc:
+            # A timeout, an interrupt or a failed submit is not waited out; any other exception is a query's own.
+            abandoned = (
+                isinstance(exc, concurrent.futures.TimeoutError)
+                or not isinstance(exc, Exception)
+                or len(futures) < 5  # a submit raised
+            )
+            raise
+        finally:
+            if not abandoned:  # success, or one raised: let the others finish within their own wait, then join
+                concurrent.futures.wait(futures, timeout=self.CONTEXT_QUERY_TIMEOUT_S)
+            pool.shutdown(wait=False, cancel_futures=True)
+            running = [f for f in futures if not f.done()]
+            if running:
+                self._hung_context_queries = tuple(running)
+            # Every tracked worker is idle: join them now. An abandoned call never joins: an orphan a failed submit
+            # queued could be running, untracked, and its idle workers exit on the shutdown already made.
+            elif not abandoned:
+                pool.shutdown(wait=True)
 
     def _enrich_with_embodiment(self, sync_fields: dict[str, Any]) -> None:
         """Add motor-program suggestions + body-state interoception when present.
