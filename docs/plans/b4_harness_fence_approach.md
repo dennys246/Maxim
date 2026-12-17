@@ -48,6 +48,16 @@ the harness's overrides:
   `config.json`, so the server would spawn at the tier's n_ctx. The hermetic XDG dir holds no `peer.yml`, and
   `MAXIM_ROLE=solo` outranks every role signal.
 
+> **Superseded in part by prereq 4 (2026-12-17; [b4_prereq4_stamps_approach.md](b4_prereq4_stamps_approach.md)).** The
+> shipped AUT builds neither the encoder nor neural semantic similarity (owner decision: the stamps certify the
+> SHIPPED AUT, pinned). `semantic_models` and `REQUIRED_SEMANTIC` gave way to `semantic_components_by_arm`: the exact
+> built set per arm (`component_index` with its model and snapshot revision, `ec_similarity` with mode `none`), and the
+> set must match exactly. Round 7's "captured at build, never filled in at seal" is revised: the stamps are read AT
+> SEAL from live, never-persisted fields of this run's own objects (`SimTail`'s AUT hub and trigger), because a
+> process builds several ECs and a build-time stamp could record the wrong one. That binds by object identity. The
+> preflight now probes only the pinned `component_index` model, through `ComponentIndex`'s own loader. Text below
+> this note is the history it replaced.
+
 **Semantic encoder** (round 2, item 1, fail-open). A hermetic HOME would otherwise move the HF cache. On a cache
 miss, the encoder and semantic similarity fall back silently, to hash embeddings and to lexical matching, and a recall
 row passes. `MAXIM_OFFLINE` cannot be used, because it rules out auto-spawn. So:
@@ -207,7 +217,8 @@ row (as built; code review delta round):
 | `components_required_by_scenario` | fence | `{scenario: [...]}`, the scenario's entity file, required of every arm but a fire-free prior |
 | `tools_by_arm` | fence | `{arm: [qualified class]}` |
 | `tools_without_backend` | fence | the classes allowed a `None` backend_kind |
-| `semantic_models` | harness, fence | `{"encoder": name, "similarity": name}` (EC's `config.semantic_model`) |
+| `semantic_components_by_arm` | harness, fence | per Maxim arm, the exact built set: `component_index: {model_name, model_revision (40-hex)}`, `ec_similarity: {mode: "none"}` (prereq 4) |
+| `aut_turn` | fence | `{timeout_s (in [5, 1800]), settle_s, runner: "generative"}`; every turn must end `settled` and the timeout's source is `config` (prereq 4) |
 | `served_identity` | fence | the served-file identity (file sha256, quant, n_ctx); never a path or URL |
 | `binary_sha256` | fence | the `maxim` console script's sha256 |
 | `interpreter_sha256` | fence | its shebang interpreter's sha256 |

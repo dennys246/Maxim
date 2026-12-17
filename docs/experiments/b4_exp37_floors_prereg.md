@@ -302,7 +302,13 @@ and an unknown `run_evidence` or channel key fails too.
 2. A fire-free cradle arc selectable by name for the C priors.
 3. Leader-side attestation of the served model (file hash, n_ctx, KV type) reaching each sim's provenance (OB4), i.e.
    B0b (#1227/#1228) plus the leader report.
-4. The action-bounded AUT turn and its stamp; `require_semantic_encoder`.
+4. The action-bounded AUT turn and its stamp; `require_semantic_encoder`. Built in the prereq 4 PR
+   ([b4_prereq4_stamps_approach.md](../plans/b4_prereq4_stamps_approach.md)). **Owner decision 2026-12-17:** the
+   semantic stamps certify the SHIPPED AUT, pinned. It builds no neural encoder and no EC similarity (`enable_semantic`
+   is False everywhere; the encoder needs `MAXIM_SUBSTRATE_PATH`, which no arm sets); its one sentence model is
+   `ComponentIndex`'s, bound by name and HF snapshot. A turn counts as `settled` only once the AUT loop has parked (no
+   wake source, its last LLM job consumed). Any `settle_cut`, `action_cap`, `deadline` or `stopped` turn, or an action
+   landing between turns, fails the row. The pinned timeout comes from the pinned config.
 5. The per-row carry proof at save and load.
 6. The harness. Its launch half and row fence are built and merged (#1968, #1972; §Row integrity). **6a** (built in
    the prereq 6a PR; [b4_prereq6_harness_approach.md](../plans/b4_prereq6_harness_approach.md)): a new experiment id

@@ -277,7 +277,15 @@ def test_every_save_re_stamps_the_record_first(data_home: Path) -> None:
     token = rev.begin(harness_run=True)
     try:
         report = SimpleNamespace(provenance={"run_evidence": rev.empty_stamp()})
-        sim_teardown.refresh_report_stamp(SimpleNamespace(start_provenance={RUN_EVIDENCE_TOKEN_KEY: token}), report)
+        tail = SimpleNamespace(
+            start_provenance={RUN_EVIDENCE_TOKEN_KEY: token},
+            aut_memory_hub=None,
+            aut_imagination_trigger=None,
+            bridge=None,
+            adopted=None,
+            session_id="s1",
+        )
+        sim_teardown.refresh_report_stamp(tail, report)
         assert isinstance(report.provenance["run_evidence"]["boot_stores_sha256"], str)
     finally:
         rev.release(token)

@@ -489,6 +489,12 @@ class MemoryHub:
         return {f"situation_cue_{k}": v for k, v in self._pattern_completer.situation_cue_stats().items()}
 
     @property
+    def linguistic_encoder(self) -> Any:
+        """The substrate path's ``LinguisticEncoder``, or ``None`` when ``MAXIM_SUBSTRATE_PATH`` is unset (read by the
+        B4 prereq-4 seal stamp, which refuses a built encoder as unpinned)."""
+        return self._encoder
+
+    @property
     def situation_cue(self) -> "Callable[[str, Mapping[str, str] | None], tuple[str, ...]]":
         """The 2S-d situation cue for ``propose_via_substrate(situation_cue=...)``.
 

@@ -426,42 +426,79 @@ def maxim_file_in_child(interpreter: str, kwargs: Mapping[str, Any]) -> str | No
 
 _ENCODER_PROBE = r"""
 import json
-from maxim.similarity.encoder import require_semantic_encoder
-from maxim.similarity import semantic
-out = {{"encoder": {{}}, "similarity": {{}}}}
-for name in {encoder_models!r}:
+from maxim.similarity.encoder import _get_encoder, loaded_model_identity, require_semantic_encoder
+out = {{}}
+for name in {models!r}:
     try:
         require_semantic_encoder(name, context="b4 preflight")
-        out["encoder"][name] = "ok"
+        loaded, revision = loaded_model_identity(_get_encoder(name))
+        out[name] = {{"ok": True, "model_name": loaded, "model_revision": revision}}
     except Exception as exc:  # the answer IS the failure: reported, never swallowed
-        out["encoder"][name] = f"{{type(exc).__name__}}: {{exc}}"
-for name in {similarity_models!r}:
-    try:
-        model = semantic._get_or_load_model(name)
-        out["similarity"][name] = "ok" if model is not None else "None"
-    except Exception as exc:  # reported as the answer
-        out["similarity"][name] = f"{{type(exc).__name__}}: {{exc}}"
+        out[name] = {{"ok": False, "error": f"{{type(exc).__name__}}: {{exc}}"}}
 print(json.dumps(out))
 """
 
 
+_TURN_PROBE = r"""
+import inspect, json
+from maxim.runtime.config_loader import resolve_setting
+from maxim.simulation.bridge import SimulationBridge
+value, source = resolve_setting("sim.aut_turn_timeout_s")
+wait, wait_source = resolve_setting("sim.aut_turn_wait_for_park")
+settle = inspect.signature(SimulationBridge.__init__).parameters["settle_s"].default
+print(json.dumps({"timeout_s": value, "source": source, "settle_s": settle, "wait_for_park": [wait, wait_source]}))
+"""
+
+
+def turn_preflight(interpreter: str, kwargs: Mapping[str, Any], pin: Mapping[str, Any]) -> list[str]:
+    """Ask a child with a row's own env what the AUT turn will use: the resolved ``sim.aut_turn_timeout_s`` and its
+    source (the pinned config.json copied into the row's XDG dir), and the bridge's settle window (B4 prereq 4, §2).
+    A mismatch would surface only at the row fence after the attempts were spent, so it halts the block here (code
+    review, wire SHOULD-FIX). The resolver clamps to [5, 1800], so the pins loader refuses a pin outside it."""
+    got = probe_in_child(interpreter, kwargs, _TURN_PROBE)
+    out = []
+    if got.get("source") != "config" or got.get("timeout_s") != pin.get("timeout_s"):
+        out.append(
+            f"aut turn timeout resolves to {got.get('timeout_s')!r} from {got.get('source')!r}, "
+            f"not the pinned {pin.get('timeout_s')!r} from 'config'"
+        )
+    if got.get("wait_for_park") != [True, "config"]:
+        out.append(f"sim.aut_turn_wait_for_park resolves to {got.get('wait_for_park')!r}, not [True, 'config']")
+    if got.get("settle_s") != pin.get("settle_s"):
+        out.append(f"the bridge's settle window is {got.get('settle_s')!r}, not the pinned {pin.get('settle_s')!r}")
+    return out
+
+
 def encoder_preflight(
-    interpreter: str, kwargs: Mapping[str, Any], *, encoder_models: Sequence[str], similarity_models: Sequence[str]
+    interpreter: str, kwargs: Mapping[str, Any], *, component_index: Sequence[Mapping[str, Any]]
 ) -> list[str]:
-    """Load every pinned semantic model through ITS OWN loader, in a child with the row's kwargs (round 3; round
-    4, F4). Returns the failures. Any failure halts the block, because the run's fallback would be silent."""
-    if not encoder_models or not similarity_models:
-        return ["no pinned encoder or similarity model to preflight"]
-    answer = probe_in_child(
-        interpreter,
-        kwargs,
-        _ENCODER_PROBE.format(encoder_models=list(encoder_models), similarity_models=list(similarity_models)),
-    )
+    """Load each pinned ``component_index`` model, in a child with the row's kwargs, through the loader
+    ``ComponentIndex`` itself uses (``similarity/encoder.py::_get_encoder``, via ``require_semantic_encoder``), and
+    check the snapshot that loaded against the pin (B4 prereq 4, §1). Returns the failures; any failure halts the
+    block, because the run's fallback would be silent.
+
+    Semantic similarity (``similarity/semantic.py``) is never probed: the shipped AUT builds none, the pins refuse a
+    neural EC, and its loader is a singleton that ignores the name after the first load, so a probe of a second name
+    would pass against whatever loaded first (prereq 4 fixed that hole by removing the probe, not by trusting it).
+    """
+    if not component_index:
+        return ["no pinned component_index model to preflight"]
+    names = sorted({str(spec["model_name"]) for spec in component_index})
+    answer = probe_in_child(interpreter, kwargs, _ENCODER_PROBE.format(models=names))
     failures = []
-    for kind in ("encoder", "similarity"):
-        for name, verdict in sorted((answer.get(kind) or {}).items()):
-            if verdict != "ok":
-                failures.append(f"{kind} {name}: {verdict}")
-        missing = set(encoder_models if kind == "encoder" else similarity_models) - set(answer.get(kind) or {})
-        failures.extend(f"{kind} {name}: not answered" for name in sorted(missing))
+    for spec in component_index:
+        name = str(spec["model_name"])
+        got = answer.get(name)
+        if not isinstance(got, dict):
+            failures.append(f"component_index {name}: not answered")
+        elif got.get("ok") is not True:
+            failures.append(f"component_index {name}: {got.get('error')}")
+        elif got.get("model_name") != name:
+            # The stamp's name is the loaded object's (``sentence-transformers/<model>``), so a pin in another form
+            # would pass this probe and then fail every row (code review, wire SHOULD-FIX).
+            failures.append(f"component_index {name}: loaded {got.get('model_name')!r}, not the pinned name")
+        elif got.get("model_revision") != spec["model_revision"]:
+            failures.append(
+                f"component_index {name}: loaded snapshot {got.get('model_revision')!r} != pin {spec['model_revision']!r}"
+            )
     return failures

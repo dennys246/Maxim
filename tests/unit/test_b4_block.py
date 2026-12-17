@@ -87,10 +87,12 @@ def test_the_emission_check_refuses_until_the_smoke_lane_exists() -> None:
     projected = (*_provenance._EVIDENCE_TOP, *_provenance._EVIDENCE_PROVENANCE)
     problems = B.emission_problems(projected, smoke_lane=False)
     assert "the emission check's smoke lane (prereq 6b) does not exist yet" in problems
-    assert any("semantic_components" in p for p in problems), problems
+    # served_model_identity (#1632) is the one stamp still unprojected; prereq 4's two are projected now.
+    assert any("served_model_identity" in p for p in problems), problems
+    assert not any("semantic_components" in p or "aut_turn" in p for p in problems), problems
     assert B.emission_problems(B.FENCE_STAMP_KEYS, smoke_lane=True) == []
-    # The fence reads sims[0].ts and sims[0].global_seed (prereq 6a): dropping either from the projection refuses.
-    for key in ("ts", "global_seed"):
+    # The fence reads these from sims[0] (prereq 6a, prereq 4): dropping any from the projection refuses.
+    for key in ("ts", "global_seed", "provenance_schema", "semantic_components", "aut_turn"):
         assert key in B.FENCE_STAMP_KEYS
         assert any(key in p for p in B.emission_problems([k for k in B.FENCE_STAMP_KEYS if k != key], smoke_lane=True))
 

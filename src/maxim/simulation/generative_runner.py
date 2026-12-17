@@ -25,6 +25,8 @@ from typing import Any
 
 import yaml
 
+from maxim.utils.logging import log_swallowed_exception
+
 # Default AUT per-turn response timeout for the generative runner. 30s
 # keeps narrator pacing snappy for fast models — a confused/frozen infant
 # (deliberation converges to no-action after being burned) shouldn't stall
@@ -60,10 +62,10 @@ def resolve_mother_credit_mode(log=None) -> str:
     return mode
 
 
-def _aut_turn_timeout_s() -> float:
-    """AUT per-turn response timeout, resolved via the config precedence chain.
+def _aut_turn_timeout() -> tuple[float, str]:
+    """``(timeout_s, source)``: the AUT per-turn response timeout and where it came from (B4 prereq 4, §2).
 
-    Reads ``sim.aut_turn_timeout_s`` through
+    Resolved via the config precedence chain. Reads ``sim.aut_turn_timeout_s`` through
     :func:`maxim.runtime.config_loader.resolve_setting` — precedence
     CLI > ``MAXIM_SIM_AUT_TURN_TIMEOUT_S`` env > ``config.json`` >
     builtin 30s default. Operators set a persistent value via
@@ -76,14 +78,32 @@ def _aut_turn_timeout_s() -> float:
     The resolver clamps to [5, 1800]; any resolution error (malformed
     value, config-loader import failure in a stripped env) falls back to
     the 30s default rather than crashing the sim.
+
+    ``source`` is ``resolve_setting``'s (``"cli"``, ``"env"``, ``"config"`` or ``"default"``). A resolution error is
+    logged, not swallowed, and reads ``"error"`` while the 30 s default still applies, so a sim outside B4 behaves as
+    before and the B4 fence (which pins the source) refuses the row.
     """
     try:
         from maxim.runtime.config_loader import resolve_setting
 
-        value, _ = resolve_setting("sim.aut_turn_timeout_s")
-        return float(value)
+        value, source = resolve_setting("sim.aut_turn_timeout_s")
+        return float(value), str(source)
     except Exception:
-        return _DEFAULT_AUT_TURN_TIMEOUT_S
+        log_swallowed_exception(site="generative_runner.py:_aut_turn_timeout")
+        return _DEFAULT_AUT_TURN_TIMEOUT_S, "error"
+
+
+def _send_aut_turn(bridge: Any, narrative: str) -> dict[str, Any]:
+    """One AUT turn through the bridge, with this runner's resolved timeout and its source recorded (prereq 4)."""
+    timeout_s, source = _aut_turn_timeout()
+    return bridge.send_and_wait(
+        narrative,
+        salience=0.8,
+        novelty=0.7,
+        timeout=timeout_s,
+        timeout_source=source,
+        runner="generative",
+    )
 
 
 from maxim.simulation.arcs import (
@@ -614,25 +634,15 @@ def run_generative_campaign(
         # with the next scene rather than waiting. Overridable via
         # MAXIM_SIM_AUT_TURN_TIMEOUT_S for slow/reasoning models whose
         # per-action thinking exceeds the 30s default (see
-        # ``_aut_turn_timeout_s``).
-        aut_timeout = _aut_turn_timeout_s()
+        # ``_aut_turn_timeout``).
         try:
-            bridge_result = bridge.send_and_wait(
-                narrative,
-                salience=0.8,
-                novelty=0.7,
-                timeout=aut_timeout,
-            )
+            bridge_result = _send_aut_turn(bridge, narrative)
             if bridge_result.get("not_sent"):  # the run ended during the operator's pause
                 finish_reason = "yielded"
                 break
             last_aut_response = bridge_result.get("response", "") or ""
             if bridge_result.get("timed_out"):
-                log.info(
-                    "AUT went IDLE on turn %d (no action within %.0fs) — narrator continuing",
-                    turn_idx + 1,
-                    aut_timeout,
-                )
+                log.info("AUT went IDLE on turn %d (no action in the window) — narrator continuing", turn_idx + 1)
             elif last_aut_response:
                 # Surface the AUT's textual reply so users can see what the
                 # agent actually said.  Captured into ``last_aut_response``

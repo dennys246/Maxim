@@ -59,6 +59,7 @@ from maxim.runtime.loop_state import (
     shutdown_requested,
 )
 from maxim.utils.cancellation import yield_requested
+from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
 
 if TYPE_CHECKING:
@@ -236,6 +237,11 @@ def pre_tick_gate(
     )
 
     _wake = _has_pending_input or _has_pending_work or _has_sim_percept or _has_carried_percept
+    _note_parked(
+        percept_source,
+        llm_worker,
+        _wake or _is_first_step or _substrate_tick_due(aut_mode, ctrl, ctrl.llm_submit_interval),
+    )
     if _loop_is_idle(
         _wake, _is_first_step, _awaiting_llm, _substrate_tick_due(aut_mode, ctrl, ctrl.llm_submit_interval)
     ):
@@ -360,6 +366,30 @@ def _loop_live_tick(executor: Any, aut_mode: str, experience_driver: Any) -> Non
     """
     tick_embodiment_drift(executor, aut_mode)
     experience_driver.on_live_pass()
+
+
+def _note_parked(percept_source: Any | None, llm_worker: Any | None, woken: object) -> None:
+    """Tell the percept source the loop is PARKED: nothing wakes it and its last LLM job is done (B4 prereq 4, §2).
+
+    Computed on every pass, apart from the sleep decision: the sleep gate's ``_awaiting_llm`` is, for a loop without
+    planning liveness (the sim AUT), the legacy 120 s ``_submitted_recently`` window, which would report "parked"
+    during a call longer than 120 s and "busy" for 120 s after every consumed one. This reads the exact WorkerPool
+    state instead: only ``NONE`` or ``CONSUMED`` is parked; ``COMPLETED`` (not yet consumed), ``FAILED`` and
+    ``MISSING`` are not, so a turn ending there reads ``settle_cut`` and fails the B4 fence closed. Reading the state
+    changes no lifecycle policy. A source without ``note_parked`` (any but ``ConversationalSource``) is skipped.
+    """
+    note = getattr(percept_source, "note_parked", None)
+    if note is None or woken:
+        return
+    if llm_worker is not None:
+        try:
+            attempt = llm_worker.latest_attempt_state()
+        except Exception:  # not parked: the turn reads settle_cut, never settled on an unknown state
+            log_swallowed_exception(site="loop_gates.py:_note_parked")
+            return
+        if attempt not in (LLMAttemptState.NONE, LLMAttemptState.CONSUMED):
+            return
+    note()
 
 
 def _loop_is_idle(*wake_sources: object) -> bool:

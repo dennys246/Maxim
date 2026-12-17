@@ -1530,6 +1530,26 @@ class EntorhinalCortex(StoreFileOwnership):
         """Check if neural semantic similarity is available."""
         return self._neural_embedder is not None and self._neural_embedder.is_healthy
 
+    def similarity_stamp(self) -> dict[str, Any]:
+        """The similarity this EC BUILT, for ``report.provenance["semantic_components"]`` (B4 prereq 4, §1).
+
+        Derived from the built objects, never from ``config.enable_semantic`` (``load()`` sets that from the file
+        without rebuilding) and never from ``_encoder_provenance`` (persisted and restored wholesale):
+
+        - ``"neural"``: a ``NeuralSemanticLSH`` was built; ``using_fallback`` is its health after init.
+        - ``"word_lsh"``: only a neural request that failed (its build raised, or neural support could not be
+          imported) builds the word ``SemanticLSH``, so it is a fallback.
+        - ``"none"``: no similarity object at all, the shipped default (``enable_semantic=False``); healthy by design.
+
+        ``fallback_calls`` is ``0`` here: the neural path's per-call degradations are not counted because the B4 pins
+        refuse ``"neural"`` outright (approach note §1, out of scope).
+        """
+        if self._neural_embedder is not None:
+            return {"mode": "neural", "using_fallback": not self._neural_embedder.is_healthy, "fallback_calls": 0}
+        if self._semantic_hasher is not None:
+            return {"mode": "word_lsh", "using_fallback": True, "fallback_calls": 0}
+        return {"mode": "none", "using_fallback": False, "fallback_calls": 0}
+
     # ─────────────────────────────────────────────────────────────────────────
     # Structural Queries
     # ─────────────────────────────────────────────────────────────────────────

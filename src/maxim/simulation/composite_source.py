@@ -183,6 +183,19 @@ class CompositePerceptSource:
             if callable(method):
                 method()
 
+    def note_parked(self) -> None:
+        """Forward the loop's park mark to every child that records it (the bridge's ``ConversationalSource``), so
+        a turn under the audio-orient composite can still read ``settled`` (B4 prereq 4, code review NIT)."""
+        for c in self._children:
+            method = getattr(c, "note_parked", None)
+            if callable(method):
+                method()
+
+    def parked_at(self) -> float | None:
+        """The latest park any child recorded, or ``None``."""
+        marks = [m() for c in self._children if callable(m := getattr(c, "parked_at", None))]
+        return max((t for t in marks if t is not None), default=None)
+
     def has_pending(self) -> bool:
         """True if any child (definitely or possibly) has a percept queued.
 

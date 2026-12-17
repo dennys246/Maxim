@@ -289,9 +289,10 @@ def test_an_unanswered_probe_halts_the_block() -> None:
     ) == {"a": 1}
 
 
-def test_the_encoder_preflight_needs_both_pinned_models() -> None:
-    assert L.encoder_preflight(sys.executable, {}, encoder_models=[], similarity_models=["m"])
-    assert L.encoder_preflight(sys.executable, {}, encoder_models=["m"], similarity_models=[])
+def test_the_encoder_preflight_needs_a_pinned_component_index_model() -> None:
+    assert L.encoder_preflight(sys.executable, {}, component_index=[]) == [
+        "no pinned component_index model to preflight"
+    ]
 
 
 # ─── resume copy ─────────────────────────────────────────────────────────
@@ -420,6 +421,7 @@ SEED = SEED_BASE + 1  # trial 1's seed (OB19)
 # Real hex64 hashes: the fence refuses an unhashed (open) entry (ea, B4b review).
 K1, K2, K3, K4, K9, L1 = (hashlib.sha256(name.encode()).hexdigest() for name in ("k1", "k2", "k3", "k4", "k9", "l1"))
 COMMIT = "c" * 40
+REV = "e8c3b32edf5434bc2275fc9bab85f82640a19130"  # a real snapshot commit shape (prereq 4, S5)
 PER_ROW = ("HOME", "XDG_CONFIG_HOME", "MAXIM_DATA_HOME", "MAXIM_HARNESS_RUN_ID")
 PINS: dict[str, Any] = {
     "argv_template_by_arm": {
@@ -451,17 +453,53 @@ PINS: dict[str, Any] = {
     "components_required_by_scenario": {
         "fire_pit": [{"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": K2}]
     },
-    "tools_by_arm": {"A": ["maxim.tools.Say"], "B": ["maxim.tools.Say"]},
-    "semantic_models": {"encoder": "enc", "similarity": "sim"},
+    # (class, registry) pairs (ea, #1944 B4c): the narrator pair is what lets a narrator-registry Say pass.
+    "tools_by_arm": {
+        arm: [["maxim.tools.speech::Say", "aut"], ["maxim.tools.speech::Say", "narrator"]] for arm in ("A", "B")
+    },
+    "semantic_components_by_arm": {
+        arm: {
+            "component_index": {"model_name": "sentence-transformers/all-mpnet-base-v2", "model_revision": REV},
+            "ec_similarity": {"mode": "none"},
+        }
+        for arm in F.MAXIM_ARMS
+    },
+    "aut_turn": {"timeout_s": 600, "settle_s": 3.0, "runner": "generative"},
     "served_identity": {"file_sha256": "f1", "n_ctx": 8192},
     "binary_sha256": "bin1",
     "interpreter_sha256": "py1",
     "server_port": 8100,
-    "tools_without_backend": ["maxim.tools.Say"],
+    "tools_without_backend": ["maxim.tools.speech::Say"],
     "commit": COMMIT,
     "fire_id": "b4_fire-1",
     "arms": ["A", "B"],
     "ledger_root": "d" * 40,
+}
+
+
+def _semantic(session: str) -> dict[str, Any]:
+    """The prereq-4 semantic stamps the shipped AUT seals (approach note §1): its index and its EC, nothing else."""
+    common = {"session_id": session, "adopted": False, "using_fallback": False, "fallback_calls": 0}
+    return {
+        "component_index": {
+            **common,
+            "model_name": "sentence-transformers/all-mpnet-base-v2",
+            "model_revision": REV,
+        },
+        "ec_similarity": {**common, "mode": "none"},
+    }
+
+
+AUT_TURN = {
+    "turns": 3,
+    "ended_by_counts": {"settled": 3},
+    "orphan_actions": 0,
+    "timeout_s_used": [600],
+    "settle_s_used": [3.0],
+    "wait_for_park": [True],
+    "timeout_source": ["config"],
+    "runner": ["generative"],
+    "actions_per_turn": [1, 2, 1],
 }
 
 
@@ -493,7 +531,9 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
             "comms": 0,
             "prefetch": 0,
             "argv": {"goal_sha256": _sha(GOAL), "sim_script": None},
-            "tools": [{"class": "maxim.tools.Say", "registry": "aut", "backend_kind": None}],
+            "tools": [
+                {"class": "maxim.tools.speech::Say", "registry": "aut", "backend_kind": None, "effects": ["COMMS"]}
+            ],
             "components": [
                 {"path": "components/bodies/infant_humanoid.yaml", "root": "bundled", "sha256": K1},
                 {"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": K2},
@@ -544,20 +584,9 @@ def _row(arm: str, session: str, run_id: str, re: dict[str, Any], *, resume: str
                 "code_changed_during_run": False,
                 "resume": {"resume_loaded": True} if resume else None,
                 "run_evidence": re,
-                F.SEMANTIC_STAMPS_KEY: {
-                    "encoder": {
-                        "session_id": session,
-                        "using_fallback": False,
-                        "fallback_calls": 0,
-                        "model_name": "enc",
-                    },
-                    "similarity": {
-                        "session_id": session,
-                        "using_fallback": False,
-                        "fallback_calls": 0,
-                        "model_name": "sim",
-                    },
-                },
+                "provenance_schema": F.MIN_PROVENANCE_SCHEMA,
+                F.SEMANTIC_STAMPS_KEY: _semantic(session),
+                F.AUT_TURN_KEY: copy.deepcopy(AUT_TURN),
                 F.SERVED_IDENTITY_KEY: {"file_sha256": "f1", "n_ctx": 8192},
             }
         ],
@@ -673,10 +702,52 @@ CH = RE + ".channels"
         (CH + ".llm_endpoints.0.pid", None),
         (CH + ".cloud_allowed.aut", True),
         (CH + ".cloud_allowed", {}),
-        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".encoder.using_fallback", True),
-        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".similarity.fallback_calls", 2),
-        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".similarity", _DELETE),
-        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".encoder.session_id", "s_a"),
+        # prereq 4 §1: the shipped AUT's index and EC, healthy, unadopted, matching the pins; nothing else built.
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.using_fallback", True),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.using_fallback", None),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.fallback_calls", 2),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.fallback_calls", False),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.model_revision", "f" * 40),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.model_revision", None),
+        (
+            "sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.model_name",
+            "sentence-transformers/paraphrase-mpnet-base-v2",
+        ),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index.adopted", True),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".component_index", _DELETE),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".ec_similarity.mode", "neural"),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".ec_similarity.mode", "word_lsh"),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".ec_similarity", _DELETE),
+        ("sims.0." + F.SEMANTIC_STAMPS_KEY + ".ec_similarity.session_id", "s_a"),
+        (
+            "sims.0." + F.SEMANTIC_STAMPS_KEY + ".linguistic_encoder",
+            {"session_id": "s_b", "adopted": False, "using_fallback": False, "fallback_calls": 0},
+        ),
+        ("sims.0.provenance_schema", 4),
+        ("sims.0.provenance_schema", None),
+        # prereq 4 §2: every turn settled, no orphans, the pinned timeout, its source, the settle window, the runner.
+        ("sims.0." + F.AUT_TURN_KEY + ".ended_by_counts", {"settled": 2, "settle_cut": 1}),
+        ("sims.0." + F.AUT_TURN_KEY + ".ended_by_counts", {"settled": 2, "deadline": 1}),
+        ("sims.0." + F.AUT_TURN_KEY + ".ended_by_counts", {"settled": 2, "action_cap": 1}),
+        ("sims.0." + F.AUT_TURN_KEY + ".ended_by_counts", {"settled": 2, "stopped": 1}),
+        ("sims.0." + F.AUT_TURN_KEY + ".ended_by_counts", {"settled": 2}),
+        ("sims.0." + F.AUT_TURN_KEY + ".turns", 0),
+        ("sims.0." + F.AUT_TURN_KEY + ".orphan_actions", 1),
+        ("sims.0." + F.AUT_TURN_KEY + ".orphan_actions", None),
+        ("sims.0." + F.AUT_TURN_KEY + ".timeout_s_used", [30.0]),
+        ("sims.0." + F.AUT_TURN_KEY + ".timeout_s_used", [600, 120]),
+        ("sims.0." + F.AUT_TURN_KEY + ".timeout_source", ["env"]),
+        ("sims.0." + F.AUT_TURN_KEY + ".timeout_source", ["config", "bridge_default"]),
+        ("sims.0." + F.AUT_TURN_KEY + ".settle_s_used", [1.0]),
+        ("sims.0." + F.AUT_TURN_KEY + ".wait_for_park", [False]),
+        ("sims.0." + F.AUT_TURN_KEY + ".wait_for_park", [False, True]),
+        ("sims.0." + F.AUT_TURN_KEY + ".runner", ["generative", "dm"]),
+        ("sims.0." + F.AUT_TURN_KEY, _DELETE),
+        # prereq 4 §5: a tool that can reach the data home (#1944 B5's premise).
+        ("sims.0.run_evidence.channels.tools.0.class", "maxim.tools.filesystem::BashTool"),
+        ("sims.0.run_evidence.channels.tools.0.effects", sorted(F.EFFECT_ALL_NAMES)),
+        ("sims.0.run_evidence.channels.tools.0.effects", None),
+        ("sims.0.run_evidence.channels.tools.0.effects", _DELETE),
         ("sims.0." + F.SERVED_IDENTITY_KEY, None),
         ("sims.0.executed_git_hash", "zzz"),
         ("sims.0.resume.resume_loaded", False),
@@ -725,11 +796,11 @@ def test_each_check_fails_the_resumed_row(path: str, value: Any) -> None:
     assert F.b4_row_fence(rows[1], rows, PIN, ancestors=ANC), f"{path} = {value!r} passed the fence"
 
 
-def test_the_semantic_models_must_be_pinned() -> None:
+def test_the_semantic_components_must_be_pinned_for_the_arm() -> None:
     rows = _pair()
-    pins = _p({**PINS, "semantic_models": {}})
+    pins = _p({**PINS, "semantic_components_by_arm": {}})
     reasons = F.b4_row_fence(rows[1], rows, pins, ancestors=ANC)
-    assert any("no pinned 'encoder'" in r for r in reasons), reasons
+    assert any("no pinned semantic component set for arm 'B'" in r for r in reasons), reasons
 
 
 def test_a_c_row_needs_a_clean_fire_free_prior() -> None:
@@ -743,7 +814,10 @@ def test_a_c_row_needs_a_clean_fire_free_prior() -> None:
                 "C_prior": PINS["argv_template_by_arm"]["A"],
                 "C": PINS["argv_template_by_arm"]["B"],
             },
-            "tools_by_arm": {"C_prior": ["maxim.tools.Say"], "C": ["maxim.tools.Say"]},
+            "tools_by_arm": {
+                "C_prior": [["maxim.tools.speech::Say", "aut"]],
+                "C": [["maxim.tools.speech::Say", "aut"]],
+            },
             "prior_goal_sha256_by_arm": {"C_prior": _sha(PRIOR_GOAL)},
             "arms": ["C_prior", "C"],
         }
@@ -1040,6 +1114,8 @@ def test_a_narrator_tool_is_accepted_and_an_unknown_registry_is_not() -> None:
         return mutate
 
     assert _b_row_reasons(registry("narrator")) == []
+    # The pair, not the class: a sub_aut Say is not on this allowlist even though the class is.
+    assert any("not on the pinned allowlist" in r for r in _b_row_reasons(registry("sub_aut")))
     assert any("unknown registry 'cloud'" in r for r in _b_row_reasons(registry("cloud")))
 
 

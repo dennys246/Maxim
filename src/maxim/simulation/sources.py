@@ -49,6 +49,16 @@ some integrations benefit:
   on (a new message), not a delivered percept. Absent means a real-time
   world (the default). See ``runtime/experience_time.py``.
 
+- ``note_parked() -> None`` plus ``parked_at() -> float | None`` — the
+  agent loop calls ``note_parked`` on every pass where it is PARKED (no
+  wake source and its last LLM job consumed or never submitted;
+  ``runtime/loop_gates.py::_note_parked``), and the sim bridge reads
+  ``parked_at`` (wall time) to call a turn ``settled`` only when the loop
+  parked after the turn's injection and its last action (B4 prereq 4).
+  Absent means the bridge can never prove the AUT finished, so every
+  settle break reads ``settle_cut``. ``ConversationalSource`` implements
+  both.
+
 These extensions are optional and additive; new ones may be introduced
 post-1.0 with the same duck-typed-with-default pattern. Adapters that
 do not implement them get sensible defaults at the call sites.

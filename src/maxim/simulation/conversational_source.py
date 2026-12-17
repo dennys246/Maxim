@@ -53,6 +53,7 @@ class ConversationalSource:
         # narrator message (``inject_cli``) or an explicit ``mark_turn()`` -- never a pain or sensor
         # injection inside a turn, and not tied to delivery (a turn may carry no percept at all).
         self._turns: int = 0
+        self._parked_at: float | None = None  # B4 prereq 4: when the AUT loop last parked (note_parked)
         self._transcript_path = transcript_path
         self._transcript_percepts: list[dict[str, Any]] = []
         # A clean simulation's source (#1729, D-E a): its words bind SIM, not UNKNOWN. False here; only
@@ -258,6 +259,20 @@ class ConversationalSource:
     # Turn-based world (``runtime/experience_time.py``): how much experience one delivered turn is
     # worth. A calibration constant (memory-strength Phase 5), not a measurement.
     experience_us_per_turn: int = 5_000_000
+
+    def note_parked(self) -> None:
+        """The AUT loop parked: no wake source and its last LLM job consumed (``runtime/loop_gates._note_parked``).
+
+        The bridge reads :meth:`parked_at` to call a turn ``settled`` only when the loop parked after both the turn's
+        injection and its last action (B4 prereq 4, §2). Wall time, to compare with ``ActionRecord.timestamp``.
+        """
+        with self._lock:
+            self._parked_at = time.time()
+
+    def parked_at(self) -> float | None:
+        """When the loop last parked (``time.time()``), or ``None`` if it never has."""
+        with self._lock:
+            return self._parked_at
 
     def experience_turns(self) -> int:
         """Monotonic count of world turns so far (the experience clock's source)."""

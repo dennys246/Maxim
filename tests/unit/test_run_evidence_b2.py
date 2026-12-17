@@ -400,6 +400,11 @@ def _seal_run(monkeypatch: pytest.MonkeyPatch, token: int, *, stop: Any = None) 
         writers=None,
         aut_thread=None,
         dm_thread=None,
+        aut_memory_hub=None,
+        aut_imagination_trigger=None,
+        bridge=None,
+        adopted=None,
+        session_id="s1",
     )
     report = SimpleNamespace(provenance={})
     sim_teardown.seal_run(tail, report, "dir", "completed")
