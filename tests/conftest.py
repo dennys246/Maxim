@@ -1519,6 +1519,16 @@ def _isolate_maxim_nac_cluster_reward_bias_decay_tau_env():
             os.environ["MAXIM_NAC_CLUSTER_REWARD_BIAS_DECAY_TAU"] = saved
 
 
+def _reset_auto_detected_llm_profile() -> None:
+    """Forget the C7a auto-detect's process-scoped record of the profile it exported (``cli_utils``), which a plan's
+    LLM label reads: a test that ran the auto-detect would otherwise label a later test's pin (#1806 PR 2b-ii)."""
+    import sys
+
+    module = sys.modules.get("maxim.cli_utils")
+    if module is not None:
+        module._auto_detected_profile = None
+
+
 @pytest.fixture(autouse=True)
 def _isolate_config_json_env():
     """Scrub every env var absorbed by ``runtime/config_loader`` AND clear
@@ -1571,6 +1581,7 @@ def _isolate_config_json_env():
     _reset_warned_envs()
     reset_config_cache()
     _reset_lane_env_applied()
+    _reset_auto_detected_llm_profile()
     _reset_proxy_context_window_cache_for_test()
     _clean_disk_state()
     try:
@@ -1583,6 +1594,7 @@ def _isolate_config_json_env():
         _reset_warned_envs()
         reset_config_cache()
         _reset_lane_env_applied()
+        _reset_auto_detected_llm_profile()
         _reset_proxy_context_window_cache_for_test()
         _clean_disk_state()
 

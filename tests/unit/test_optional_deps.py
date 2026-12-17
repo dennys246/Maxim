@@ -242,7 +242,7 @@ class TestBackendsRaiseOnMissingDep:
 
 class TestCliMissingBackendDependency:
     def test_returns_tuple_when_missing(self):
-        from maxim.cli_utils import _missing_backend_dependency
+        from maxim.models.language.config import missing_backend_dependency as _missing_backend_dependency
 
         saved = sys.modules.pop("anthropic", None)
         try:
@@ -256,13 +256,13 @@ class TestCliMissingBackendDependency:
         # Env-independent: force the availability probe to report the SDK as
         # importable (CI does not install the llm-anthropic extra, so we can't
         # rely on `anthropic` actually being present here).
-        from maxim.cli_utils import _missing_backend_dependency
+        from maxim.models.language.config import missing_backend_dependency as _missing_backend_dependency
 
         with patch("maxim.utils.optional_deps.optional_dependency_available", return_value=True):
             assert _missing_backend_dependency("anthropic") is None
 
     def test_none_for_unknown_backend(self):
-        from maxim.cli_utils import _missing_backend_dependency
+        from maxim.models.language.config import missing_backend_dependency as _missing_backend_dependency
 
         assert _missing_backend_dependency("some_local_backend") is None
 

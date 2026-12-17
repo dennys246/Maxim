@@ -527,6 +527,10 @@ RUN_MODES: tuple[str, ...] = ("live", "train", "reflection", "sleep", "agentic",
 EMBODIED_RUN_MODES: frozenset[str] = frozenset({"exploration", "live", "sleep", "train", "reflection"})
 # The embodied run modes that perceive through the robot's camera (#1806 §3a): a run in one of these may require it.
 PERCEPTION_RUN_MODES: frozenset[str] = frozenset({"exploration", "live"})
+# The embodied run modes that start with the head still: no wake-up motion and no agent loop
+# (``embodied_runtime/media_loop.py::_effective_wake_up``), until a wake word switches the run to ``live``.
+# ``maxim embody``'s plan block reads it to say whether the head will move (#1806 PR 2b-ii).
+HEAD_STILL_RUN_MODES: frozenset[str] = frozenset({"sleep"})
 
 
 # ─────────────────────────────────────────────────────────────────────────────

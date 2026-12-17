@@ -25,37 +25,6 @@ def normalize_epoch_value(value: object) -> int:
     return epochs if epochs > 0 else 0
 
 
-# Cloud backend type → (import name, pyproject extra). Used to validate that an
-# explicitly-requested cloud model's SDK is installed BEFORE any worker thread
-# starts. The openai-compatible providers (gemini/groq/together/fireworks/
-# mistral/deepseek) all route through the ``openai`` SDK.
-_CLOUD_BACKEND_DEPENDENCY: dict[str, tuple[str, str]] = {
-    "anthropic": ("anthropic", "llm-anthropic"),
-    "claude": ("anthropic", "llm-anthropic"),
-    "openai": ("openai", "llm-openai"),
-    "openai_compatible": ("openai", "llm-openai"),
-    "openai_compat": ("openai", "llm-openai"),
-}
-
-
-def _missing_backend_dependency(backend_type: str) -> tuple[str, str] | None:
-    """Return ``(import_name, extra)`` if a cloud backend's SDK is missing.
-
-    Returns ``None`` when the backend has no optional dependency (or the
-    dependency is already importable). Used by :func:`apply_cli_overrides` to
-    fail loudly + synchronously on a requested-but-missing cloud SDK.
-    """
-    from maxim.utils.optional_deps import optional_dependency_available
-
-    dep = _CLOUD_BACKEND_DEPENDENCY.get(str(backend_type).strip().lower())
-    if dep is None:
-        return None
-    import_name, extra = dep
-    if optional_dependency_available(import_name):
-        return None
-    return import_name, extra
-
-
 # Default flow-shape label when --sim-mode is not passed. The persona
 # system (and the --persona/--sim-persona flags) was hard-removed in 1.1
 # per docs/plans/archive/persona_cleanup_and_mode_transition.md Stages
@@ -124,34 +93,22 @@ def normalize_args(args: argparse.Namespace) -> None:
                     print(f"  Did you mean: {', '.join(close)}?\n")
                 raise SystemExit(1)
             os.environ["MAXIM_LLM_PROFILE"] = selected
-            # Validate API key early for cloud models
-            from maxim.models.language.config import get_profile
+            # Validate the API key and the SDK early for cloud models: fail loudly + synchronously, before any
+            # worker thread starts (the one check, shared with --cloud-lane and maxim embody's plan).
+            from maxim.models.language.config import cloud_profile_refusal, get_profile
 
-            profile = get_profile(selected) or {}
-            if profile.get("cloud"):
-                api_key_env = profile.get("api_key_env", "")
-                if api_key_env and not os.environ.get(api_key_env):
-                    raise SystemExit(
-                        f"Error: {language_model} requires {api_key_env}.\n  Fix: export {api_key_env}=<your-key>"
-                    )
-                # Fail loudly + synchronously when the cloud SDK is missing,
-                # before any worker thread starts (otherwise it degrades into a
-                # swallowed warning + _llm_unavailable fallback — the
-                # 2026-06-05 cloud-dispatch incident).
-                _missing = _missing_backend_dependency(profile.get("backend", ""))
-                if _missing is not None:
-                    _import_name, _extra = _missing
-                    raise SystemExit(
-                        f"Error: {language_model} needs the {_import_name!r} package, which is "
-                        f"not installed.\n  Fix: pip install 'pymaxim[{_extra}]'"
-                    )
-            # Persist across sessions so the user doesn't need --llm every time
-            try:
-                from maxim.runtime.lane_backends import _write_persisted_model
+            refusal = cloud_profile_refusal(get_profile(selected) or {})
+            if refusal is not None:
+                raise SystemExit(f"Error: {language_model} {refusal}")
+            # Persist across sessions so the user doesn't need --llm every time (a typed --llm only: maxim embody's
+            # entry launch.llm is that entry's default, #1806 PR 2b-ii review)
+            if getattr(args, "_persist_language_model", True):
+                try:
+                    from maxim.runtime.lane_backends import _write_persisted_model
 
-                _write_persisted_model(selected)
-            except Exception:
-                pass
+                    _write_persisted_model(selected)
+                except Exception:
+                    pass
         args.language_model = selected
 
     # ── --auto-download flag (peer_leader_flexibility_plan P5) ──────────
@@ -186,7 +143,7 @@ def normalize_args(args: argparse.Namespace) -> None:
             raise CloudLaneUnserved(cloud_lane[0], source="--cloud-lane")
 
     if cloud_fallback or cloud_lane:
-        from maxim.models.language.config import get_profile, normalize_llm_profile
+        from maxim.models.language.config import cloud_profile_refusal, get_profile, normalize_llm_profile
 
         for label, model_name in [
             ("--cloud-fallback", cloud_fallback),
@@ -201,25 +158,10 @@ def normalize_args(args: argparse.Namespace) -> None:
                     f"{label} {model_name!r} is not a cloud profile. "
                     f"Use a cloud model like claude-sonnet, claude-haiku, gpt-4o, gpt-4o-mini."
                 )
-            api_key_env = profile.get("api_key_env", "")
-            if api_key_env and not os.environ.get(api_key_env):
-                raise SystemExit(
-                    f"{label} {model_name!r} requires {api_key_env} to be set.\n  export {api_key_env}=<your-key>"
-                )
-            # Fail loudly + synchronously (main thread, before any worker
-            # threads spin up) when the cloud backend's optional SDK is not
-            # installed. Without this the missing package surfaces only as a
-            # swallowed worker warning and the run completes with cost=$0 and
-            # every action an _llm_unavailable fallback — the 2026-06-05
-            # cloud-dispatch incident. SystemExit gives a clean CLI message
-            # (no traceback) consistent with the checks above.
-            _missing = _missing_backend_dependency(profile.get("backend", ""))
-            if _missing is not None:
-                _import_name, _extra = _missing
-                raise SystemExit(
-                    f"{label} {model_name!r} needs the {_import_name!r} package, which is not "
-                    f"installed.\n  Fix: pip install 'pymaxim[{_extra}]'"
-                )
+            # Key and SDK: the one check (models/language/config.py::cloud_profile_refusal), shared with --llm.
+            refusal = cloud_profile_refusal(profile)
+            if refusal is not None:
+                raise SystemExit(f"{label} {model_name!r} {refusal}")
 
         if cloud_fallback:
             resolved = normalize_llm_profile(cloud_fallback)
@@ -462,7 +404,26 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
     _setdefault_with_log("MAXIM_MAX_CLOUD_LANES", "cloud.max_lanes", str(min(n_keys_present, 3)))
     _setdefault_with_log("MAXIM_LLM_REDACTION_POLICY", "cloud.redaction_policy", "standard")
     _setdefault_with_log("MAXIM_CLOUD_SESSION_BUDGET", "cloud.session_budget_usd", "5.0")
+    llm_profile_was_set = bool(os.environ.get("MAXIM_LLM_PROFILE", "").strip())
     _setdefault_with_log("MAXIM_LLM_PROFILE", "llm.profile", chosen_profile)
+    if not llm_profile_was_set:  # who chose it, for a reader of the plan (maxim embody, #1806 PR 2b-ii delta review)
+        _record_auto_detected_profile(configured is not None, os.environ["MAXIM_LLM_PROFILE"])
+
+
+_auto_detected_profile: tuple[str, str] | None = None
+
+
+def _record_auto_detected_profile(from_config: bool, profile: str) -> None:
+    """Record the profile C7a exported and who chose it: ``config.json``'s own cloud pin, or C7a's pick from a
+    provider key. Process-scoped, like the export itself; a plan names its source by it (:func:`auto_detected_llm_profile`)."""
+    global _auto_detected_profile
+    _auto_detected_profile = (profile, "maxim config llm.profile" if from_config else "cloud API key auto-detect")
+
+
+def auto_detected_llm_profile() -> tuple[str, str] | None:
+    """``(profile, source label)`` for the ``MAXIM_LLM_PROFILE`` the C7a cloud auto-detect exported in this process,
+    if it exported one."""
+    return _auto_detected_profile
 
 
 def _env_text(value) -> str:
@@ -485,10 +446,9 @@ def _config_value(field_path: str):
 
 def _registered_cloud_flag(profile: str) -> bool | None:
     """The profile's own ``cloud`` field when it is registered (builtin or ``maxim model add``), else None."""
-    from maxim.models.language.config import get_profile, normalize_llm_profile
+    from maxim.models.language.config import profile_cloud_flag
 
-    entry = get_profile(normalize_llm_profile(profile))
-    return None if entry is None else bool(entry.get("cloud", False))
+    return profile_cloud_flag(profile)
 
 
 def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data") -> None:
@@ -501,7 +461,9 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         return
 
     os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-    if "MAXIM_LLM_PROFILE" in os.environ:  # the operator's profile stands; nothing to announce
+    from maxim.runtime.lane_backends import apply_llm_profile_pin
+
+    if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
         return
     logger.warning(
         "No GPU detected; falling back to smaller model (smollm-1.7b-instruct) "
@@ -585,8 +547,11 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
 
     if getattr(args, "require_media", False) is True and mode in EMBODIED_RUN_MODES:
         argv.append("--require-media")
+    # Only a TYPED --llm is replayed: an entry's launch.llm (maxim embody, args._persist_language_model False) reaches
+    # the child as the MAXIM_LLM_PROFILE normalize_args exported, in the same child_env(), so the child never reads it
+    # as typed and writes it as the box-wide model (#1806 PR 2b-ii delta review).
     language_model = str(getattr(args, "language_model", "") or "").strip()
-    if language_model:
+    if language_model and getattr(args, "_persist_language_model", True):
         argv.extend(["--language-model", language_model])
     segmentation_model = str(getattr(args, "segmentation_model", "") or "").strip()
     if segmentation_model:

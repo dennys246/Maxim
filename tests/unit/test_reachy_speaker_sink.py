@@ -354,8 +354,12 @@ def test_media_start_runs_before_the_agentic_runtime_can_speak():
 
     from maxim.embodied_runtime.media_loop import MediaLoopMixin
 
+    # #1806 PR 2b-ii moved the agent-loop start into ``_start_agentic_unless_head_still`` (the touch rule): the order
+    # in ``live`` is now media first, then that helper, which is the only place the runtime is started from
     src = inspect.getsource(MediaLoopMixin.live)
-    assert src.index("self._start_media_audio()") < src.index("self._start_agentic_runtime()")
+    assert src.index("self._start_media_audio()") < src.index("self._start_agentic_unless_head_still(")
+    assert "self._start_agentic_runtime()" not in src
+    assert "self._start_agentic_runtime()" in inspect.getsource(MediaLoopMixin._start_agentic_unless_head_still)
 
 
 def test_a_soft_reconnect_starts_the_new_handles_player():
