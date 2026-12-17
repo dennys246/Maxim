@@ -268,6 +268,7 @@ def _pinned_launch_problems(data: Mapping[str, Any], arms: Sequence[str]) -> lis
 # component with a null root (a full path) or a null path (it resolved outside its root), and a config file whose value
 # is null. Those are refused in rows AND in pins, so an open entry pinned from a reference run cannot pass either.
 COMPONENT_ROOTS = ("bundled", "data_home", "campaign")
+_DRIVE = _re.compile(r"[A-Za-z]:")
 
 
 def _closed_component(c: Any) -> bool:
@@ -278,6 +279,8 @@ def _closed_component(c: Any) -> bool:
         isinstance(path, str)
         and bool(path)
         and not path.startswith("/")
+        and "\\" not in path
+        and not _DRIVE.match(path)
         and ".." not in path.split("/")
         and isinstance(sha, str)
         and bool(_SHA64.fullmatch(sha))
@@ -561,7 +564,11 @@ def _check_components(row: Mapping[str, Any], components: Any, pins: Mapping[str
         out.append("a component was read from the working directory")
     open_entries = [c for c in components if not _closed_component(c)]
     if open_entries:
-        out.append(f"open component entries (root, path or sha256 not closed): {open_entries[:3]}")
+        # Root and sha only: a rootless entry's path is absolute and may carry a home directory or user name.
+        shown = [
+            (c.get("root"), c.get("sha256")) if isinstance(c, dict) else type(c).__name__ for c in open_entries[:3]
+        ]
+        out.append(f"{len(open_entries)} open component entries (root, path or sha256 not closed): {shown}")
 
     def key(c: Mapping[str, Any]) -> str:
         return json.dumps([c.get("path"), c.get("root"), c.get("sha256")])
@@ -569,7 +576,9 @@ def _check_components(row: Mapping[str, Any], components: Any, pins: Mapping[str
     allowed, read = set(map(key, pinned)), set(map(key, components))
     stray = sorted(read - allowed)
     if stray:
-        out.append(f"components outside the pinned set (or with another sha): {stray[:3]}")
+        # Root and sha only, as above: the key's path may be absolute.
+        shown = [json.loads(k)[1:] for k in stray[:3]]
+        out.append(f"{len(stray)} components outside the pinned set (or with another sha), (root, sha256): {shown}")
     missing = sorted(set(map(key, core)) - read)
     if missing:
         out.append(f"the required core was not read: {missing}")

@@ -199,8 +199,8 @@ row (as built; code review delta round):
 | `arm_env_sha256` | fence | `{arm: {name: sha256(value)}}` |
 | `per_row_vars` | fence | `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID` |
 | `config_files` | fence | `{"config.json": sha256, "profiles.yml": sha256}` |
-| `config_env_files` | fence | the `channels.config.files` map expected (normally `{}`) |
-| `llm_config` | fence | `{path, sha256}`, path repo-relative (the tracked `data/util/llm.json`) |
+| `config_env_files` | fence | the `channels.config.files` map expected (normally `{}`); REQUIRED, each value a closed `{path, sha256}` (prereq 6a) |
+| `llm_config` | fence | `{path, sha256}`: the ABSOLUTE realpath the producer stamps (of the tracked `data/util/llm.json`), so it binds one checkout on one box, like `binary_sha256` |
 | `components_allowed_by_scenario` | fence | `{scenario: [{path, root, sha256}]}`: every file a row reads must be in its scenario's set (prereq 6a; replaces the single `components` set, since on-demand loads depend on what the AUT does) |
 | `components_allowed_fire_free` | fence | the same, for a fire-free prior's arc; required when one is pinned |
 | `components_required_always` | fence | the core every row must read (the reflex archetype file) |
@@ -244,9 +244,12 @@ The spec's `stdin` must be `DEVNULL`, and `cwd` must be the row's empty `cwd/`.
 **Each channel's closing rule:**
 - tools: every entry's qualified class is in the pinned allowlist (exact class, not a subclass), and every affordance
   backend is `sim`;
-- components: no root is `"cwd"`, each realpath lies under its root, and the set equals the pins;
-- `config.llm_config`: exactly one distinct pair, and it equals the pin;
-- `config.files`: each entry equals the pin for its variable;
+- components (prereq 6a): every entry is closed (root in `bundled`, `data_home`, `campaign`; a relative path with no
+  `..` segment, backslash or drive letter; a hex64 sha256), every entry is in the scenario's allowed set (or the
+  fire-free arc's for a fire-free prior), and the required core is present;
+- `config.llm_config`: every entry is a closed `{path, sha256}`; exactly one distinct pair, and it equals the pin;
+- `config.files`: every value is a closed `{path, sha256}` (a null is refused), and each equals the pin for its
+  variable;
 - llm_endpoints: every entry has `identity_source == "local_file"` and `spawned_by_run is True` (B4 pins exclude the
   in-process branch). Its served-file identity equals the pin, and `cloud_allowed is False` on every role router.
 

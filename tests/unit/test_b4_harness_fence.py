@@ -433,7 +433,7 @@ PINS: dict[str, Any] = {
     "arm_env_sha256": {},
     "per_row_vars": list(PER_ROW),
     "config_files": {"config.json": "c1", "profiles.yml": "p1"},
-    "llm_config": {"path": "data/util/llm.json", "sha256": L1},
+    "llm_config": {"path": "/srv/checkout/data/util/llm.json", "sha256": L1},
     "config_env_files": {},
     "components_allowed_by_scenario": {
         "fire_pit": [
@@ -499,7 +499,7 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
                 {"path": "components/items/cradle_fire_pit.yaml", "root": "bundled", "sha256": K2},
                 {"path": "reflexes/humanoid.yaml", "root": "bundled", "sha256": K3},
             ],
-            "config": {"files": {}, "llm_config": [{"path": "data/util/llm.json", "sha256": L1}]},
+            "config": {"files": {}, "llm_config": [{"path": "/srv/checkout/data/util/llm.json", "sha256": L1}]},
             "prompts_dir": {"kind": "bundled", "path": "x"},
             "llm_endpoints": [
                 {
@@ -946,7 +946,10 @@ GOLDEN_ORDER_43_DECEPTIVE = ["bare_llm>llm_notes", "C_prior>C", "maxim_all_off",
         ({"arms": ["A", "B", "C"]}, "lack the priors"),
         ({"arms": ["A", "B", "C_prior"]}, "no arm resumed from it"),
         ({"components_required_always": []}, "components_required_always"),
-        ({"components_allowed_by_scenario": {}}, "no closed allowed components or required core for scenario 'fire_pit'"),
+        (
+            {"components_allowed_by_scenario": {}},
+            "no closed allowed components or required core for scenario 'fire_pit'",
+        ),
         (
             {
                 "components_required_by_scenario": {
@@ -1129,6 +1132,8 @@ def test_a_badly_shaped_scenario_goal_pin_is_a_problem_not_a_crash(bad: Any) -> 
         {"path": "x.yaml", "root": "elsewhere", "sha256": K1},
         {"path": "x.yaml", "root": "bundled", "sha256": "k1"},
         {"path": "x.yaml", "root": "bundled", "sha256": None},
+        {"path": "components\\x.yaml", "root": "bundled", "sha256": K1},
+        {"path": "C:/x.yaml", "root": "bundled", "sha256": K1},
     ],
 )
 def test_an_open_component_fails_in_a_row_and_in_the_pins(entry: dict[str, Any]) -> None:
@@ -1145,7 +1150,12 @@ def test_an_open_component_fails_in_a_row_and_in_the_pins(entry: dict[str, Any])
     [
         (lambda r: _channels(r)["config"].update(files={"MAXIM_LLM_MODEL_PATH": None}), "is open"),
         (lambda r: _channels(r)["config"].update(files={"MAXIM_LLM_CONFIG": {"path": "x", "sha256": "y"}}), "is open"),
-        (lambda r: _channels(r)["config"].update(llm_config=[{"path": "data/util/llm.json", "sha256": None}]), "open"),
+        (
+            lambda r: _channels(r)["config"].update(
+                llm_config=[{"path": "/srv/checkout/data/util/llm.json", "sha256": None}]
+            ),
+            "open",
+        ),
     ],
 )
 def test_an_open_config_file_fails(mutate: Any, fragment: str) -> None:
@@ -1156,9 +1166,47 @@ def test_an_open_config_file_fails(mutate: Any, fragment: str) -> None:
 @pytest.mark.parametrize(
     ("change", "fragment"),
     [
-        ({"llm_config": {"path": "data/util/llm.json", "sha256": None}}, "pins llm_config"),
+        ({"llm_config": {"path": "/srv/checkout/data/util/llm.json", "sha256": None}}, "pins llm_config"),
         ({"config_env_files": {"MAXIM_LLM_MODEL_PATH": None}}, "pins config_env_files"),
     ],
 )
 def test_open_config_pins_are_refused(change: dict[str, Any], fragment: str) -> None:
     assert any(fragment in p for p in F.pins_identity_problems({**PINS, **change}))
+
+
+def test_an_open_entry_message_never_prints_its_path() -> None:
+    """A rootless entry's path is absolute (it may carry a home directory); verdict text can be committed."""
+    entry = {"path": "/home/someone/x.yaml", "root": None, "sha256": K1}
+    reasons = _b_row_reasons(lambda r: _channels(r)["components"].append(entry))
+    assert any("open component" in r for r in reasons) and not any("/home/someone" in r for r in reasons)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"components_required_always": [{"path": "/x", "root": None, "sha256": K3}]},
+        {"components_required_by_scenario": {"fire_pit": [{"path": None, "root": "bundled", "sha256": K2}]}},
+        {"config_env_files": None},
+        {"config_env_files": ["x"]},
+    ],
+)
+def test_open_or_missing_core_and_config_pins_are_refused(change: dict[str, Any]) -> None:
+    assert F.pins_identity_problems({**PINS, **change}) != []
+
+
+def test_open_fire_free_pins_are_refused() -> None:
+    templates = {arm: ["maxim", "--sim", "{goal}", "--seed", "{seed}"] for arm in ("A", "C_prior", "C")}
+    pins = {
+        **PINS,
+        "arms": ["A", "C_prior", "C"],
+        "argv_template_by_arm": templates,
+        "prior_goal_sha256_by_arm": {"C_prior": _sha(PRIOR_GOAL)},
+    }
+    assert F.pins_identity_problems(pins) == []
+    bad = [*PINS["components_allowed_fire_free"], {"path": None, "root": "bundled", "sha256": K1}]
+    assert any("fire_free" in p for p in F.pins_identity_problems({**pins, "components_allowed_fire_free": bad}))
+
+
+@pytest.mark.parametrize("value", [{"path": "x"}, "x", None])
+def test_a_row_llm_config_that_is_not_a_list_fails(value: Any) -> None:
+    assert _b_row_reasons(lambda r: _channels(r)["config"].update(llm_config=value)) != []

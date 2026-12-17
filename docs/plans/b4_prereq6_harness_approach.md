@@ -116,6 +116,13 @@ Arms whose build is missing stay refused at start as today (pins naming any arm 
   - **The `narrator` registry.** The narrator's registry is a channel (round 10). The fence refuses any registry
     other than aut/sub_aut/reflex, so `"narrator"` joins the accepted set, and its tool classes join the pinned
     per-arm allowlist.
+  - **Closed forms only (ea's wire review, B4b round 1).** The producer also emits OPEN forms: a component with a
+    null root (a full path) or a null path (it resolved outside its search directory), and a config file whose value
+    is null (every pre-#1632 row stamps `{"MAXIM_LLM_MODEL_PATH": null}` when that variable is set). The fence refuses
+    them in rows AND in pins, so an open entry pinned from a reference run cannot match itself. A component needs a
+    root in {bundled, data_home, campaign}, a relative path with no `..` segment, backslash or drive letter, and a hex64
+    sha256; a config file or `llm_config` entry needs `{path: str, sha256: hex64}`. `llm_config` is the absolute
+    realpath. Problem messages print root and sha only, never a path that could carry a home directory.
   - **`channels.cloud_allowed`** must hold both role routers, `llm` and `aut`, each False: every run with an LLM binds
     both (one key per role even when shared; ea, B4a round 1). A stamp missing either no longer passes as "every
     router is False".
@@ -130,9 +137,11 @@ Arms whose build is missing stay refused at start as today (pins naming any arm 
     - The required core is `components_required_always` (the reflex archetype file every run reads) plus
       `components_required_by_scenario[scenario]` (the entity file), except for a fire-free prior, which never
       reaches the scenario and is held to the "always" core only.
-    - ea's B4b ships a test that measures the lists from dry builds; the pins take those. Until a producer emits
-      these values (#1944 B4-stamps), the narrator literal, the int-0 values and the component entry shape have no
-      parity test on this side: `fenced:ea`. The core is one list for every arm today; it becomes per arm when the
+    - ea's B4b ships a test that measures the lists from dry builds; the pins take those (measured 2026-12-16: 105
+      entries, all root `bundled`, paths relative to `_data`: `components/...`, `reflexes/humanoid.yaml`). Until a
+      producer emits these values on main (#1944 B4-stamps), the narrator literal, the int-0 values and the component
+      entry shape have no producer-parity test on this side: `fenced:ea`. The entry SHAPE is closed at the fence
+      (next bullet). The core is one list for every arm today; it becomes per arm when the
       bare and `maxim_all_off` launches are designed (they may not read the reflex file).
 
 - **Delta review 2 returned STOP; its nits folded:** a badly shaped `goal_sha256_by_scenario` is a pins problem, not
