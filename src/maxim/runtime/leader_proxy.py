@@ -1266,11 +1266,19 @@ class _SlicedSocketWriter(io.BufferedIOBase):
 class _LeaderProxyServer(ThreadingMixIn, HTTPServer):
     """The LeaderProxy's server: a thread per connection (cloudflared's HTTP/2 multiplexing arrives as concurrent
     connections; plain ``HTTPServer`` would block a POST behind a kept-alive GET), at most ``max_connections``
-    at once. Over the cap a connection is closed unserved, with no thread."""
+    at once. Over the cap a connection is closed unserved, with no thread. ``server_close`` ends every client
+    connection still open: a handler waiting on its client (a kept-alive connection, which would otherwise wait out
+    its idle timeout) exits at once; one waiting on the upstream is not interrupted, and ``server_close`` waits up to
+    ``_CLOSE_WAIT_S`` for it, then logs a warning."""
 
     daemon_threads = True
+    _CLOSE_WAIT_S = 2.0  # how long ``server_close`` waits for the handlers of the connections it closed
 
     def __init__(self, *args: Any, max_connections: int, **kwargs: Any) -> None:
+        # Set before ``super().__init__``: a failed bind calls ``server_close`` from inside it.
+        self._open_requests: set[Any] = set()
+        self._open_changed = threading.Condition()
+        self._closed = False
         super().__init__(*args, **kwargs)
         self.max_connections = max_connections
         self._connection_slots = threading.BoundedSemaphore(max_connections)
@@ -1284,9 +1292,12 @@ class _LeaderProxyServer(ThreadingMixIn, HTTPServer):
                 self._last_refusal_log = now
                 logger.warning("LeaderProxy: %d client connections open; refusing more", self.max_connections)
             return
+        with self._open_changed:
+            self._open_requests.add(request)
         try:
             super().process_request(request, client_address)  # starts the thread; it releases the slot
         except BaseException:
+            self._forget(request)
             self._connection_slots.release()  # the thread never started (``can't start new thread``)
             raise
 
@@ -1294,7 +1305,42 @@ class _LeaderProxyServer(ThreadingMixIn, HTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self._forget(request)
             self._connection_slots.release()
+
+    def shutdown_request(self, request: Any) -> None:
+        self._forget(request)  # before the close, so ``server_close`` never shuts down a reused fd
+        super().shutdown_request(request)
+
+    def _forget(self, request: Any) -> None:
+        with self._open_changed:
+            self._open_requests.discard(request)
+            self._open_changed.notify_all()
+
+    def server_close(self) -> None:
+        """Stop listening, then end every open client connection and wait (bounded) for its handler to exit. A
+        second call only stops listening."""
+        super().server_close()
+        with self._open_changed:
+            if self._closed:
+                return
+            self._closed = True
+            open_requests = list(self._open_requests)
+        for request in open_requests:
+            try:
+                request.shutdown(socket.SHUT_RDWR)  # wakes a handler blocked in recv or send
+            except OSError as e:  # its handler closed it first
+                logger.debug("LeaderProxy: a connection was already closed at server_close: %s", e)
+        deadline = time.monotonic() + self._CLOSE_WAIT_S
+        with self._open_changed:
+            while self._open_requests and (left := deadline - time.monotonic()) > 0:
+                self._open_changed.wait(left)
+            if self._open_requests:
+                logger.warning(
+                    "LeaderProxy: %d connection handler(s) still running %.0f s after server_close",
+                    len(self._open_requests),
+                    self._CLOSE_WAIT_S,
+                )
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):

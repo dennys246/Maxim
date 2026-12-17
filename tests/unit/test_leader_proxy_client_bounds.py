@@ -122,6 +122,90 @@ def test_an_authenticated_client_keeps_its_connection_across_requests(proxy) -> 
         conn.close()
 
 
+def test_server_close_ends_a_kept_alive_connection_and_its_handler() -> None:
+    """A pooled client keeps its authenticated connection open after the response; closing the server must end
+    that connection and its handler thread, not leave them waiting out the keep-alive idle."""
+    port = _free_port()
+    server = start_leader_proxy(
+        auth=ProxyAuth.bearer(KEY), bind_host="127.0.0.1", proxy_port=port, upstream_port=_free_port()
+    )
+    assert isinstance(server, lp._LeaderProxyServer)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/v1/debug/ping", headers=AUTH)
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200
+        assert len(server._open_requests) == 1  # kept alive, its handler waiting for the next request
+        server.shutdown()
+        start = time.monotonic()
+        server.server_close()
+        assert time.monotonic() - start < lp._LeaderProxyServer._CLOSE_WAIT_S
+        assert not server._open_requests  # the handler exited before server_close returned
+        _slots_free(server, server.max_connections, within_s=0.5)
+        assert _closed_by_server(conn.sock, within_s=2.0) < 2.0
+    finally:
+        conn.close()
+
+
+def test_server_close_waits_bounded_for_a_handler_waiting_on_the_upstream(monkeypatch, caplog) -> None:
+    """A handler waiting on the upstream is not interrupted by closing its client: ``server_close`` waits
+    ``_CLOSE_WAIT_S`` for it, warns, and returns; a second call returns at once."""
+    monkeypatch.setattr(lp._LeaderProxyServer, "_CLOSE_WAIT_S", 0.5)
+    release = threading.Event()
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            release.wait(10.0)
+            body = b'{"choices":[]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    upstream_thread.start()
+    port = _free_port()
+    server = start_leader_proxy(
+        auth=ProxyAuth.bearer(KEY), bind_host="127.0.0.1", proxy_port=port, upstream_port=upstream.server_port
+    )
+    assert isinstance(server, lp._LeaderProxyServer)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("POST", "/v1/chat/completions", body=b"{}", headers={**AUTH, "Content-Type": "application/json"})
+        deadline = time.monotonic() + 3.0
+        while not server._open_requests and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)  # the handler is now waiting on the upstream
+        server.shutdown()
+        with caplog.at_level("WARNING", logger=lp.logger.name):
+            start = time.monotonic()
+            server.server_close()
+            took = time.monotonic() - start
+        assert 0.4 < took < 1.5
+        assert any("still running" in r.getMessage() for r in caplog.records)
+        with pytest.raises((http.client.HTTPException, OSError)):
+            conn.getresponse().read()  # the client's connection was ended
+        start = time.monotonic()
+        server.server_close()
+        assert time.monotonic() - start < 0.2
+    finally:
+        conn.close()
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while server._open_requests and time.monotonic() < deadline:
+            time.sleep(0.02)
+        upstream.shutdown()
+        upstream.server_close()
+        upstream_thread.join(5.0)
+
+
 def test_an_unauthenticated_options_does_not_keep_the_connection(proxy) -> None:
     """A CORS preflight needs no key; were its connection kept, one OPTIONS every 29 s would hold a thread."""
     _, port = proxy
