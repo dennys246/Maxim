@@ -43,6 +43,20 @@ class _ReadOnlyDict(dict[str, Any]):
         return (type(self), (dict(self),))
 
 
+# ``_check_extra`` and ``_ReadOnlyDict`` are the CC3 path (a) helpers of the device-registry value types; ``DevicePin``,
+# the discovery types (``hardware/reachy/discovery.py``, #1806 PR 3) and ``ProbeOutcome`` use them too (``embodiment/sem.py``
+# has its own check).
+def _check_extra(owner: Any, extra: Mapping[str, Any]) -> None:
+    """CC3 path (a): an ``extra`` key may not name a declared field or a property (a derived value is part of the
+    shape too, review PR 3 AR-4/DA-2), so a serialiser that merges ``extra`` can never shadow either."""
+    derived = {name for klass in type(owner).__mro__ for name, v in vars(klass).items() if isinstance(v, property)}
+    clash = set(extra) & ({f.name for f in fields(owner)} | derived)
+    if clash:
+        raise ValueError(
+            f"{type(owner).__name__}.extra keys collide with declared fields or properties: {sorted(clash)}"
+        )
+
+
 @dataclass(frozen=True)
 class DevicePin:
     """A robots.yaml entry's identity pin: the daemon ``hardware_id`` it must report, or none.
@@ -52,7 +66,7 @@ class DevicePin:
     not authentication.
 
     Forward-compat (CC3): path (a), defaults on every field plus an ``extra`` escape hatch excluded from
-    equality and hashing; ``extra`` keys may not collide with field names, and it is read-only.
+    equality and hashing; ``extra`` keys may not name a field or a property, and it is read-only.
     """
 
     hardware_id: str | None = None
@@ -61,9 +75,7 @@ class DevicePin:
     UNPINNED: ClassVar[DevicePin]
 
     def __post_init__(self) -> None:
-        clash = set(self.extra) & {f.name for f in fields(self)}
-        if clash:
-            raise ValueError(f"DevicePin.extra keys collide with declared fields: {sorted(clash)}")
+        _check_extra(self, self.extra)  # fields and properties (``is_pinned``; review DA2-4)
         # Read-only, so the shared UNPINNED sentinel's extra can never leak a write into every unpinned entry.
         object.__setattr__(self, "extra", _ReadOnlyDict(self.extra))
         if self.hardware_id is not None and (
@@ -84,12 +96,6 @@ class DevicePin:
 
 
 DevicePin.UNPINNED = DevicePin()
-
-
-def _check_extra(owner: Any, extra: Mapping[str, Any]) -> None:
-    clash = set(extra) & {f.name for f in fields(owner)}
-    if clash:
-        raise ValueError(f"{type(owner).__name__}.extra keys collide with declared fields: {sorted(clash)}")
 
 
 @dataclass(frozen=True)

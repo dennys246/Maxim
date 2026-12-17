@@ -16,20 +16,32 @@ Nothing here writes robots.yaml or ``device_state.json``: only a session-verifie
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
-from maxim.exceptions import DeviceAddressless, DeviceNotFound, DeviceUnreachable
+from maxim.exceptions import (
+    DeviceAddressless,
+    DeviceConfigRefused,
+    DeviceConnectRefused,
+    DeviceLocalRefused,
+    DeviceNotFound,
+    DeviceUnreachable,
+)
 from maxim.hardware.config import RobotConfig, RobotRequest, load_robots_config, select_robot
 from maxim.hardware.devices_types import DeviceEntry, LaunchPlan, ResolvedDevice
 
 if TYPE_CHECKING:
     from maxim.api import DiagnosticReport
     from maxim.hardware.controller import RobotController
+    from maxim.hardware.reachy.discovery import DiscoveryReport
+    from maxim.hardware.reachy.probe import ProbeOutcome
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "maxim.devices"  # the selection source the strict-surface refusals name
 _RESOLVE_TIMEOUT_S = 5.0
+_DISCOVER_TIMEOUT_S = 5.0
+VERIFY_MAX = 4  # discovered addresses read over REST per relocate or host-less add; more is refused, never sampled
 _CONNECT_TIMEOUT_S = 30.0  # $MAXIM_ROBOT_TIMEOUT overrides this default, never an explicit timeout=
 
 
@@ -165,6 +177,130 @@ def _refuse_offline(name: str) -> None:
 
     if _offline.is_offline():
         raise DeviceUnreachable(f"robot {name!r}: refused (offline): resolving a robot needs the network")
+
+
+def _refuse_offline_booked(name: str, site: str) -> None:
+    """While the offline latch is up: :class:`~maxim.exceptions.DeviceUnreachable` chained from the latch's booked
+    ``OfflineRefusal`` (a census site, ``tests/integration/test_offline_latch.py``)."""
+    from maxim import _offline
+
+    try:
+        _offline.refuse_if_offline(site, name)
+    except _offline.OfflineRefusal as e:
+        raise DeviceUnreachable(f"robot {name!r}: refused (offline): {site} needs the network") from e
+
+
+def discover(timeout: float = _DISCOVER_TIMEOUT_S) -> DiscoveryReport:
+    """Browse the LAN for Reachy Mini daemons over mDNS; changes nothing and verifies nothing (#1806 PR 3, §3d).
+
+    Bounded while it runs (owner D31, D35): at most 16 advertised names, one resolve deadline, only private
+    addresses (RFC 1918 or CGNAT), and a TCP check of the daemon port on at most 16 of them; the advertised port is
+    never dialled and no ``ReachyMini`` is opened. Everything in the report is advertised, not verified: its names
+    and TXT values are :class:`~maxim.hardware.reachy.discovery.Advertised` (they print as ``<advertised>``), a
+    ``claimed_id`` is only a claim, and ``truncated`` says something was cut. ``timeout`` (seconds, in (0, 30]) is
+    the browse; the resolves end 8 s after it. Raises :class:`~maxim.exceptions.DiscoveryUnavailable` while the
+    offline latch is up, when no browser can run here, or when the network refuses mDNS, and ``ValueError`` for a
+    bad timeout; a broken robots.yaml (read for the "claims" labels) is :class:`~maxim.exceptions.RobotsConfigError`.
+    """
+    from maxim.hardware.reachy import discovery
+
+    discovery.refuse_if_offline("before the browse")
+    discovery.validate_timeout(timeout)
+    pins = {str(e.pin): e.name for e in entries() if e.pin.is_pinned}
+    return discovery.discover(timeout, pins=pins)
+
+
+def read_candidates(
+    addresses: Sequence[str], *, robot_id: str, timeout: float, allow_unreported: bool = False
+) -> tuple[list[ProbeOutcome], list[tuple[str, str]]]:
+    """Each discovered address read over REST as an identity to save (``identity.read_identity``: the connect's own
+    refusals), for ``relocate`` and ``maxim device add <name>`` with no host (#1806 PR 3, §3d step 4).
+
+    Returns the outcomes that passed and, for each refused address, ``(address, exception class name)``. Only the
+    class name is kept: a refusal's message and hint can embed daemon text, so the handler never reads them (an AST
+    guard pins its shape, ``tests/unit/test_1806_pr3_relocate.py``). An ``OfflineRefusal`` (a ``RuntimeError``)
+    propagates. The caller bounds ``addresses`` (:data:`VERIFY_MAX`).
+    """
+    from maxim.hardware.reachy import identity, probe
+
+    failures = []
+    outcomes: list[ProbeOutcome] = []
+    for addr in addresses:
+        try:
+            outcome = identity.read_identity(
+                probe.DialTarget(addr, True),
+                local_link=False,
+                robot_id=robot_id,
+                timeout=timeout,
+                allow_unreported=allow_unreported,
+            )
+        except DeviceConnectRefused as e:
+            failures.append((addr, type(e).__name__))
+            continue
+        outcomes.append(outcome)
+    for addr, cls in failures:
+        logger.info("%s: %s refused (%s)", robot_id, addr, cls)
+    return outcomes, failures
+
+
+RefusalKind = Literal["local", "config"]
+
+
+def _class_names(cls: type[Exception]) -> set[str]:
+    """``cls`` and every subclass, by name: the handler records only class names (review DA2-6)."""
+    names, stack = {cls.__name__}, [cls]
+    while stack:
+        for sub in stack.pop().__subclasses__():
+            names.add(sub.__name__)
+            stack.append(sub)
+    return names
+
+
+def refusal_kind(
+    failures: Sequence[tuple[str, str]], *, answered: bool, current: tuple[str, str] | None = None
+) -> RefusalKind | None:
+    """When no address verified the id: the local cause that makes "check network or DHCP" the wrong verdict, else
+    ``None``. The one rule ``relocate`` and the host-less ``add`` share (reviews WI-2, DX-1, EX2-1, EX3-1, EX4-1).
+
+    ``failures`` are the candidates' refusals, ``answered`` whether any daemon answered without one, ``current``
+    ``relocate``'s step-2 refusal at the entry's own address. Every ``DeviceConfigRefused`` is raised by
+    ``read_identity`` before it compares the id (a version mismatch, or the proxy rule after the status read), so
+    the pinned robot may be the daemon refused there:
+
+    - ``"config"``: any refusal was a version-like ``DeviceConfigRefused`` (not a ``DeviceLocalRefused``);
+    - ``"local"``: otherwise, every candidate was refused with ``DeviceLocalRefused`` and nothing else answered;
+    - ``"config"``: otherwise, any refusal was local (a proxy may hide the pin among other outcomes);
+    - ``None``: no refusal could hide the pin.
+    """
+    every = {cls for _, cls in failures} | ({current[1]} if current else set())
+    candidates = {cls for _, cls in failures}
+    local = _class_names(DeviceLocalRefused)
+    if every & (_class_names(DeviceConfigRefused) - local):
+        return "config"
+    if candidates and candidates <= local and not answered:
+        return "local"
+    if every & local:
+        return "config"
+    return None
+
+
+def robots_by_id(outcomes: Sequence[ProbeOutcome]) -> dict[str, dict[str, list[str]]]:
+    """``hardware_id`` -> one robot per key -> its verified addresses. Addresses that report the same id and the same
+    REST ``wlan_ip`` are one robot (keyed by that ``wlan_ip``; with none reported, each address is its own robot).
+    Outcomes with no id are left out."""
+    robots: dict[str, dict[str, list[str]]] = {}
+    for outcome in outcomes:
+        if outcome.hardware_id is None:
+            continue
+        address = str(outcome.address)
+        robots.setdefault(str(outcome.hardware_id), {}).setdefault(outcome.wlan_ip or address, []).append(address)
+    return robots
+
+
+def robot_literal(key: str, addresses: Sequence[str]) -> str:
+    """The literal to save for one robot: its ``wlan_ip`` when that address was itself verified, else the first
+    verified address (an unverified ``wlan_ip`` is never saved, §3d)."""
+    return key if key in addresses else addresses[0]
 
 
 def check(name: str | None = None) -> DiagnosticReport:

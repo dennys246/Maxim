@@ -54,6 +54,13 @@ for verb, call in (("ADD", lambda: pkg.add("newbie", "192.0.2.20")), ("REPIN", l
         call()
     except Exception as e:
         print(verb, type(e).__name__)
+from maxim.hardware.reachy import discovery
+discovery._browse = lambda timeout: discovery._Browse()
+print("DISCOVER", len(pkg.discover(1.0).devices))
+try:
+    pkg.relocate("rosie", confirm=bool)
+except Exception as e:
+    print("RELOCATE", type(e).__name__)
 pkg.rename("rosie", "rosa"); pkg.forget("rosa"); pkg.validate_name("x")
 banned = ("maxim.cli", "maxim.console", "maxim.peer.cli")
 loaded = sorted(m for m in sys.modules if m.startswith(banned))
@@ -77,6 +84,7 @@ def test_devices_imports_no_cli_or_console_module_even_when_called() -> None:
     assert "RESOLVE DeviceUnreachable" in stdout  # resolve ran to its (faked) network outcome
     assert "USE DeviceUnreachable" in stdout  # so did use, through the same resolve
     assert "ADD DeviceUnreachable" in stdout and "REPIN DeviceUnreachable" in stdout  # PR 2-ii's identity reads
+    assert "DISCOVER 0" in stdout and "RELOCATE DeviceUnreachable" in stdout  # PR 3: browse faked, nothing found
     assert stdout.rstrip().endswith("BANNED"), stdout
 
 

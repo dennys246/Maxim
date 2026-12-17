@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from maxim.exceptions import (
-    DeviceConfigRefused,
+    DeviceLocalRefused,
     DeviceConnectRefused,
     DeviceUnreachable,
     MotionRefusalKind,
@@ -655,7 +655,7 @@ class RobotController(ABC):
                     return True
             except OptionalDependencyError as e:  # the SDK vanished mid-run (review DW7): typed, never a worker crash
                 self.stop_motion()
-                refused = DeviceConfigRefused(str(e))
+                refused = DeviceLocalRefused(str(e))  # no robot could pass it (review DA2-1)
                 self._update_state(connection_state=RobotConnectionState.ERROR, error_message=str(refused))
                 raise refused from e
             except DeviceUnreachable as e:  # retryable: this attempt failed, the loop goes on (§4.5)

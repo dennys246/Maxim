@@ -11,6 +11,9 @@ Read verbs, which change nothing:
   needs ``unpinned=True``.
 - :func:`check`: the layered REST/TCP diagnosis, as a ``maxim.diagnose()`` ``DiagnosticReport``; never actuates.
 - :func:`bare_run_entry`: which entry a run with no robot named would select here, or why it would be refused.
+- :func:`discover` (PR 3): a bounded mDNS browse for Reachy Mini daemons, as a
+  :class:`~maxim.hardware.reachy.discovery.DiscoveryReport`. Advertised, never verified: names and TXT values are
+  :class:`~maxim.hardware.reachy.discovery.Advertised` and print as ``<advertised>``.
 
 The launch planner :func:`plan_launch` (PR 2b-ii) resolves an entry, runs the REST/TCP preflight and returns the
 :class:`~maxim.hardware.devices_types.LaunchPlan` ``maxim embody`` prints and launches; it changes nothing.
@@ -26,6 +29,9 @@ Write verbs (PR 2-i), each one call to the only robots.yaml writer (``hardware/c
 - :func:`add` / :func:`repin` (PR 2-ii): save the identity a daemon reports over REST at the address being written,
   through a pinned connect's refusals; an id another entry pins is refused. ``repin`` needs a ``confirm=``
   callback, which receives the :class:`~maxim.hardware.devices_types.RepinContext` the CLI prints.
+- :func:`relocate` (PR 3): find where a pinned robot moved over mDNS and save its new ``host:``; only an address
+  whose daemon reports the pin over REST qualifies (D32), and ``confirm=`` receives the
+  :class:`~maxim.hardware.reachy.discovery.RelocateContext`.
 - :func:`save_launch_defaults` (PR 2b-ii): ``maxim embody --save-defaults``, an entry's ``launch:`` mode, LLM and
   interactive setting (never the operational mode, D8).
 
@@ -36,21 +42,37 @@ this package out of the agent-reachable layers and keeps the CLI and console out
 
 from __future__ import annotations
 
-from maxim.devices._read import bare_run_entry, check, entries, get, open_controller, plan_launch, resolve
-from maxim.devices._write import add, forget, rename, repin, save_launch_defaults, use, validate_name
+from maxim.devices._read import (
+    bare_run_entry,
+    check,
+    discover,
+    entries,
+    get,
+    open_controller,
+    plan_launch,
+    resolve,
+)
+from maxim.devices._write import add, forget, relocate, rename, repin, save_launch_defaults, use, validate_name
 from maxim.hardware.devices_types import LaunchPlan, RepinContext
+from maxim.hardware.reachy.discovery import Advertised, DiscoveredDevice, DiscoveryReport, RelocateContext
 
 __all__ = [
+    "Advertised",
+    "DiscoveredDevice",
+    "DiscoveryReport",
     "LaunchPlan",
+    "RelocateContext",
     "RepinContext",
     "add",
     "bare_run_entry",
     "check",
+    "discover",
     "entries",
     "forget",
     "get",
     "open_controller",
     "plan_launch",
+    "relocate",
     "rename",
     "repin",
     "resolve",

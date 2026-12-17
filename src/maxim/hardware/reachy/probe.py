@@ -29,8 +29,8 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from dataclasses import dataclass, field, fields
-from typing import TYPE_CHECKING, Any, Literal
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 from maxim.exceptions import (
     DeviceIdentityError,
@@ -39,7 +39,7 @@ from maxim.exceptions import (
     MaximConnectionError,
 )
 
-from maxim.hardware.devices_types import DevicePin, sanitise_reported
+from maxim.hardware.devices_types import DevicePin, _check_extra, sanitise_reported
 
 if TYPE_CHECKING:
     from maxim.hardware.config import RobotConfig
@@ -73,7 +73,7 @@ class ProbeOutcome:
 
     CC3 path (a) (docs/agents/persistence-config.md §3): every field is defaulted and ``extra`` is the escape hatch,
     because #1806 PR 1 carries this outcome into the device registry's preflight and the controller's step 1, and
-    later PRs add fields. ``__post_init__`` refuses an ``extra`` key that collides with a declared field.
+    later PRs add fields. ``__post_init__`` refuses an ``extra`` key that names a declared field or a property.
 
     ``failure`` is the first stage that failed (``None``: the status was read). ``address`` is the IPv4 literal the
     TCP and status stages dialled (``None`` when resolution failed). ``error`` is a bounded, printable description
@@ -101,9 +101,7 @@ class ProbeOutcome:
     extra: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
 
     def __post_init__(self) -> None:
-        clash = set(self.extra) & {f.name for f in fields(self)}
-        if clash:
-            raise ValueError(f"ProbeOutcome.extra keys collide with declared fields: {sorted(clash)}")
+        _check_extra(self, self.extra)  # fields and properties (review PR 3 DA-2)
 
     @property
     def reachable(self) -> bool:
@@ -277,13 +275,18 @@ def _flag(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def sdk_pre_pivot(version: tuple[int, int] | None) -> TypeGuard[tuple[int, int]]:
+    """``version`` is before the v1.5.0 zenoh->WebSocket pivot: no daemon this controller speaks to accepts it."""
+    return version is not None and version < (1, 5)
+
+
 def _era(sdk: tuple[int, int] | None, daemon: tuple[int, int] | None) -> EraVerdict:
-    """The v1.5.0 zenoh->WebSocket pivot rule doctor has always applied, now in one place."""
+    """The v1.5.0 zenoh->WebSocket pivot rule doctor has always applied, now in one place (:func:`sdk_pre_pivot`)."""
     if sdk is None:
         return "sdk_missing"
     if daemon is None:
         return "unknown"
-    if (sdk < (1, 5)) != (daemon < (1, 5)) or sdk < (1, 5):
+    if sdk_pre_pivot(sdk) != sdk_pre_pivot(daemon) or sdk_pre_pivot(sdk):
         return "era_mismatch"
     if daemon != sdk:
         return "minor_drift"
