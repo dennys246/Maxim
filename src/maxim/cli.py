@@ -1054,13 +1054,15 @@ def _validate_media_requirement(args: Any, raw_argv: Sequence[str] | None) -> in
 
 
 def _parsed_launch(raw_argv: list[str]) -> tuple[Any, int | None]:
-    """The run's parsed ``args`` and an exit code to stop with, or ``None`` to go on (moved out of ``_main_impl``,
-    #1806 PR 2b-ii, the touch rule).
+    """The run's parsed ``args`` and an exit code to stop with, or ``None`` to go on, declaring the run mode on a
+    launch that goes on (moved out of ``_main_impl``, #1806 PR 2b-ii, the touch rule).
 
     ``maxim embody <name> ...`` (§3a) is planned here, at the one seam every robot run passes: its resolve,
     preflight and plan block, and ``--dry-run``/``--save-defaults``, then the plan is adopted onto ``args`` as typed
     values (owner D29), so the launch is the ordinary robot run and nothing is re-resolved. Any other argv is
-    parsed as before. Then the launch refusals and seeding (:func:`_preflight_args`).
+    parsed as before. Then the launch refusals and seeding (:func:`_preflight_args`), and on a launch that goes on,
+    the run mode's declaration for the signal handling's exit codes (:func:`_declare_run_mode`, #1344; moved here
+    from ``_main_impl`` at the merge of #1958, the touch rule).
     """
     if raw_argv and raw_argv[0] == "embody":
         from maxim.cli_device import plan_embody
@@ -1072,7 +1074,10 @@ def _parsed_launch(raw_argv: list[str]) -> tuple[Any, int | None]:
         _adopt_launch_plan(args, planned)
     else:
         args = _build_parser().parse_args(raw_argv)
-    return args, _preflight_args(args, raw_argv)
+    launch_exit = _preflight_args(args, raw_argv)
+    if launch_exit is None:
+        _declare_run_mode(args)  # the signal handling's exit codes (#1344); the handler itself is cli.main's
+    return args, launch_exit
 
 
 def _adopt_launch_plan(args: Any, plan: Any) -> None:
@@ -2514,8 +2519,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     args, _launch_exit = _parsed_launch(raw_argv)
     if _launch_exit is not None:
         return _launch_exit
-
-    _declare_run_mode(args)  # the signal handling's exit codes (#1344); the handler itself is cli.main's
 
     # ── Early leader proxy bootstrap (before _normalize_args; see _early_leader_boot) ──
     _boot_rc = _early_leader_boot()
