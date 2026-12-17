@@ -96,6 +96,9 @@ _STATE_FULL_QUERY = (
 )
 # The daemon's media re-acquire endpoint (E2, #1806 PR 1b-ii; the SDK's own acquire_media() POSTs the same path).
 MEDIA_ACQUIRE_PATH = "/api/media/acquire"
+# #1806 PR 2b-i (approach note §3a, safety delta-6 H1): a connect with media_required must see a frame this soon
+CAMERA_LIVENESS_DEADLINE_S = 5.0
+_CAMERA_LIVENESS_POLL_S = 0.1
 # A retained axis whose readback is this far from the last command is refused
 # and forgotten (decision 3), and the per-chunk re-check and the final-target
 # check use the same tolerance. Provisional 5°: end-of-move lag plus a margin.
@@ -258,6 +261,9 @@ class ReachyMiniController(RobotController):
     # two rules can never disagree (review A4/W10).
     _connected_streams: tuple[bool, bool] = (False, False)
     _streams_required_on_reconnect: tuple[bool, bool] = (False, False)
+    # #1806 PR 2b-i (§3a "Perception without media"): set by connect(media_required=True) for THAT call only and
+    # cleared when it returns, so reconnect() (which calls connect() without it) never inherits it (safety delta-5 N2).
+    _media_required_now: bool = False
 
     @property
     def _connected_with_media(self) -> bool:
@@ -607,19 +613,51 @@ class ReachyMiniController(RobotController):
         finally:
             self._tunnel_proc = None
 
-    def connect(self, timeout: float = 30.0) -> bool:
+    def connect(self, timeout: float = 30.0, *, media_required: bool = False) -> bool:
         """Connect to the Reachy Mini.
 
         An entry that pins ``hardware_id:`` (``expected_identity``) takes :meth:`_connect_pinned`, which verifies the
         robot's identity and RAISES a typed :class:`~maxim.exceptions.DeviceConnectRefused` on any failure, never
         returning ``False`` (#1806 PR 1b). An unpinned entry connects as before and returns ``False`` on failure.
 
+        ``media_required`` (#1806 PR 2b-i, approach note §3a): this run needs the robot's camera, so a connect that
+        would go without it raises :class:`~maxim.exceptions.DeviceMediaUnavailable` instead, pinned or not: a
+        configured ``no_media`` before anything is dialled, a forced one at its decision (before any SDK handle
+        exists, so nothing is released), and after ``ReachyMini(`` returns a handle with no camera, or a camera that
+        yields no frame within :data:`CAMERA_LIVENESS_DEADLINE_S` (on top of ``timeout``). A connect that fails for
+        any other reason still returns ``False`` unpinned; ``RobotRegistry`` turns that into a refusal when media is
+        required, so the run never goes headless. It holds for this call only; :meth:`reconnect` connects without it
+        (D16 governs a reconnect).
+
         Args:
             timeout: Connection timeout in seconds.
+            media_required: Refuse rather than connect without a live camera.
 
         Returns:
             True if connection successful.
         """
+        self._media_required_now = media_required
+        try:
+            self._refuse_configured_no_media()
+            return self._connect(timeout)
+        finally:
+            self._media_required_now = False
+
+    def _refuse_configured_no_media(self) -> None:
+        """§3a (review R-SF4): a configured ``no_media`` is a fact of this controller, so a connect that requires media
+        refuses it before any tunnel, REST probe or SDK handle; a configured ``no_media`` is not a grant (G1)."""
+        if not (self._media_required_now and self._media_backend == "no_media"):
+            return
+        refused = DeviceMediaUnavailable(
+            f"robot {self._robot_id!r}: this run requires the robot's camera, but its robots.yaml entry sets "
+            "media_backend: no_media; drop --require-media to run without the camera"
+        )
+        logger.error("Refused to connect Reachy Mini %s: %s", self._robot_id, refused)
+        self._update_state(connection_state=RobotConnectionState.ERROR, error_message=str(refused))
+        raise refused
+
+    def _connect(self, timeout: float) -> bool:
+        """:meth:`connect`'s body, with ``_media_required_now`` set for exactly this call."""
         self._verified_identity = DevicePin.UNPINNED
         self._proven_onboard = False
         self._update_state(connection_state=RobotConnectionState.CONNECTING)
@@ -676,11 +714,18 @@ class ReachyMiniController(RobotController):
                 automatic_body_yaw=False,
             )
             self._media_released_by_connect = self._connect_released_media(media_released_before)
+            self._require_live_camera(media)  # after the release is recorded, so the cleanup re-acquires it (N3)
             self._assert_auto_yaw_off()
             self._probe_state_shape()
             self._clear_latch_after_connect()
             self._finish_connect(media)
             return True
+
+        except DeviceMediaUnavailable as e:
+            # media_required (§3a): typed, through the normal cleanup, and never False (D13′: the run exits 2)
+            logger.error("Refused to connect Reachy Mini %s: %s", self._robot_id, e)
+            self._fail_connect(str(e))
+            raise
 
         except ImportError:
             logger.error("reachy-mini SDK not installed")
@@ -706,6 +751,7 @@ class ReachyMiniController(RobotController):
         """
         if self._media_backend == "no_media":
             return "no_media"
+        self._refuse_media_off("no_media", "an unpinned SSH tunnel carries :8000 only, never the robot's media")
         logger.warning(
             "Tunnel entry %s: media_backend %r forced to no_media: no camera and no robot microphone (the SSH tunnel "
             "carries :8000 only, so the media would not come from the robot). no_media releases them daemon-wide until "
@@ -804,6 +850,54 @@ class ReachyMiniController(RobotController):
         _has_aud = not (hasattr(_media, "audio") and _media.audio is None) if _media is not None else True
         return _has_cam, _has_aud
 
+    def _refuse_media_off(self, media: str, reason: str) -> None:
+        """§3a (#1806 PR 2b-i): a connect that requires media refuses a FORCED ``no_media`` at its decision, before any
+        SDK handle exists, so nothing is released daemon-wide (a configured one is refused at :meth:`connect` entry)."""
+        if self._media_required_now and media == "no_media":
+            raise DeviceMediaUnavailable(
+                f"robot {self._robot_id!r}: this run requires the robot's camera, but this connect would go without it "
+                f"({reason}); drop --require-media to run without the camera"
+            )
+
+    def _require_live_camera(self, media: str) -> None:
+        """§3a postcondition and liveness (safety delta-5 G1, delta-6 H1, delta-7 N7-2), for ``media_required`` only.
+
+        The SDK also picks NO_MEDIA unforced (the daemon reports ``no_media``), and a camera can be constructed but
+        dead (LOCAL's ``open()`` waits up to 2 s for a first frame and returns either way; a WebRTC producer whose
+        video never flows only reaches PLAYING). So the handle must have a camera, and ``media.get_frame()`` must
+        return a frame within :data:`CAMERA_LIVENESS_DEADLINE_S`; any exception from it counts as no camera. Runs
+        before CONNECTED and before the motion latch clears; the raise takes the connect's normal cleanup.
+        Residuals, stated: liveness is checked at connect only, and the deadline is checked between polls, so it
+        holds only while ``get_frame()`` itself returns (the SDK's GStreamer pull is bounded at 20 ms; a plugin
+        camera whose read blocks would hold the connect). Only the camera is checked, never the microphone.
+        """
+        if not self._media_required_now:
+            return
+        has_camera = media != "no_media" and self._media_devices()[0]
+        media_manager = getattr(self._mini, "media", None)
+        if not has_camera or media_manager is None:
+            raise DeviceMediaUnavailable(
+                f"robot {self._robot_id!r}: the session came up without a camera (media_backend {media!r}); "
+                "this run requires it (drop --require-media to run without the camera)"
+            )
+        deadline = time.monotonic() + CAMERA_LIVENESS_DEADLINE_S
+        while True:
+            try:
+                frame = media_manager.get_frame()
+            except Exception as e:  # noqa: BLE001 - re-raised typed: any failure is "no live camera" (N7-2)
+                raise DeviceMediaUnavailable(
+                    f"robot {self._robot_id!r}: reading a camera frame failed ({type(e).__name__}: {e}); "
+                    "this run needs a live camera"
+                ) from e
+            if frame is not None:
+                return
+            if time.monotonic() >= deadline:
+                raise DeviceMediaUnavailable(
+                    f"robot {self._robot_id!r}: the camera gave no frame within {CAMERA_LIVENESS_DEADLINE_S:.0f} s; "
+                    "this run requires a live camera (drop --require-media to run without the camera)"
+                )
+            time.sleep(_CAMERA_LIVENESS_POLL_S)
+
     def _refuse_lost_streams(self, media: str) -> None:
         """D19 (#1806 PR 1c): a pinned RECONNECT that connected but came back without a camera or microphone stream
         the run had raises :class:`~maxim.exceptions.DeviceMediaUnavailable`, and the run ends (D16 extended past
@@ -896,6 +990,7 @@ class ReachyMiniController(RobotController):
         if not local_link:  # the session-verified literal becomes this identity's second candidate (§4.2)
             device_state.record_last_good(pin, str(outcome.address))
         self._refuse_lost_streams(media)  # D19: before the latch clears, so nothing moves on a blind reconnect
+        self._require_live_camera(media)  # §3a: after the session is verified, so frames come from the pinned robot
         self._assert_auto_yaw_off()
         self._probe_state_shape()
         self._clear_latch_after_connect()
@@ -994,7 +1089,9 @@ class ReachyMiniController(RobotController):
         return f"the media target wlan_ip {wlan_ip} did not verify as the pinned robot ({refused})"
 
     def _forced_no_media(self, media: str, reason: str, address: str) -> str:
-        """``no_media`` for this connect, with the E5 WARNING; ``DeviceMediaUnavailable`` on a reconnect (D16)."""
+        """``no_media`` for this connect, with the E5 WARNING; ``DeviceMediaUnavailable`` on a reconnect (D16), or
+        when this connect requires media (§3a), before anything is released."""
+        self._refuse_media_off("no_media", reason)
         if self._media_required_on_reconnect:
             raise DeviceMediaUnavailable(
                 f"pinned robot {self._robot_id!r}: the reconnect would lose its media, the camera or microphone the run "
