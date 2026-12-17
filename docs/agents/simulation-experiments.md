@@ -118,6 +118,22 @@ Core retains the three session-killing bullets (`--interactive false` from scrip
     (`test_an_injected_origin_binds_through_the_sim_adapter`) +
     [tests/unit/test_interactive_off_prompts_1944.py](../../tests/unit/test_interactive_off_prompts_1944.py)
     (`test_lines_with_no_typed_channel_are_not_stamped_operator`).
+- **[engineering] A harness-spawned sim's data home must hold nothing at boot but the CLI's own writes, and nothing may
+  write into it after the sealed save** (#1944 PR B5).
+  - `aut_state_origin` is `"fresh"` only when the boot digest saw no store. A store the harness puts in the home
+    before boot stamps `"imported"`, and a symlink counts too.
+  - `end_stores_sha256` is taken inside the sealed save (`sim_teardown.seal_run`'s `before_write`). A file written
+    into the data home after it breaks a resumed run's chain (boot digest == the prior's end digest). That includes
+    an `atexit` hook, unless the path is in `utils/store_digest.py::STORES_DIGEST_EXCLUDES` with its reason.
+  - The resume prompt binds UNKNOWN unless the prior's own stamp reads sealed, clean and 0 unverified (owner decision
+    2026-12-17, the strict option). So resuming a run that was stopped, aborted, written before #1944's stamps, or
+    not a clean sim gates the narrator's actions above the voice ceiling (its `send_message` is one) until a typed
+    operator confirms. With `--interactive false` such a resume can stall on its opening turn. A harness that
+    resumes must resume a normally completed clean prior.
+  - Regression guard: [tests/unit/test_run_evidence_b5.py](../../tests/unit/test_run_evidence_b5.py)
+    (`test_a_sealed_runs_end_digest_is_its_copys_boot_digest_after_atexit`) +
+    [tests/unit/test_voice_turn_gate_1729.py](../../tests/unit/test_voice_turn_gate_1729.py)
+    (`test_a_resume_prompt_from_an_unclean_prior_gates_the_narrators_effectful_tool`).
 - **[engineering] A timing test's failure message is written for a QUIET box — read contention
   first.** 2026-09-22, a full-suite run on big-mac-mini while a sim was live: `test_water_trial_smoke`
   and `test_r3_pilot` failed with `bridge state cadence 0.1539s > 0.15s — restart the bridge with

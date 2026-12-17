@@ -26,8 +26,16 @@ What this module computes today:
   ``request_interaction`` tool read through the built-in handler the run built (:meth:`RunEvidence.record_answer`).
   A caller's handler is not believed, so each of its answers counts as unverified. Anything counted after the seal
   unseals the stamp.
-What the process wrote to the data home before that point (the CLI's sandbox, a persistent agent's home) is inside
-it; the dry boot that lists exactly what exists there is owed by the slice that stamps the end digest. The digest is
+- (B5, state origin) ``aut_state_origin`` and ``inherited_from``, set once by :meth:`RunEvidence.record_origin` from
+  what the run did (``orchestrator._inject_opening``, after the store restore and the resume read): ``"adopted"``,
+  ``"carried"``, ``"resumed"`` (bound to its prior by content: the prior's harness run id, session, own stamp, and the
+  hash of the report bytes the resume parsed), else ``"imported"`` or ``"fresh"`` from the boot digest's entries. And
+  ``end_stores_sha256``, taken inside the sealed save after the session directory's last write other than
+  ``report.json`` (``sim_teardown.seal_run``) and stamped only when the run sealed. ``stores_sha256`` stays ``None``:
+  nothing reads it, and the end digest binds the session directory.
+What the process wrote to the data home before the boot digest is inside it. The dry boot (the B4 row's argv
+through the real CLI into an empty home) found exactly the CLI's own writes from that argv, which the digest excludes
+by name (``utils/store_digest.py``). The digest is
 taken only for a run a harness spawned (``MAXIM_HARNESS_RUN_ID`` set): it walks and hashes the whole data home, its
 only reader is a harness's fence, and a harness gives each trial its own fresh home. Any other run stamps ``None``,
 which fails closed. A digest that cannot be read is ``None`` too.
@@ -41,19 +49,24 @@ through ``report.release_start_provenance``. A token with no record (released, o
 
 Why a token registry and not a field on the run's tail object: the record must exist before
 ``start_simulation_mode`` builds anything (the boot digest is first), and that function is pinned over the
-function-length limit, so carrying a new object through it costs an extraction; #1944's resume slice does that
-extraction (``_build_run_sources``) and can move the record onto the tail then.
+function-length limit, so carrying a new object through it costs an extraction. The registry stays: every helper the
+run hands its start provenance to (``_build_run_sources``, ``_aut_prompting``, ``_inject_opening``, the teardown)
+finds the record through the token, so no signature carries it, and a lost record still stamps the empty stamp.
 """
 
 from __future__ import annotations
 
+import copy
 import itertools
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from maxim.utils.input_source import InputSource
+
+if TYPE_CHECKING:
+    from maxim.simulation.sim_types import ResumeReport
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +194,13 @@ class RunEvidence:
 
         self._lock = threading.Lock()
         self._boot_stores_sha256: str | None = None
+        # Whether the boot digest saw no entry (after the exclusions): "fresh" needs it True. None when not taken.
+        self._boot_empty: bool | None = None
+        # How the AUT's state began, and what a resume inherited (#1944 PR B5), set once by :meth:`record_origin`.
+        self._origin_recorded = False
+        self._origin: str | None = None
+        self._inherited_from: dict[str, Any] | None = None
+        self._end_stores_sha256: str | None = None
         # The accounting store at the run's start: the seal's window starts here, so a router built later (the run's
         # own) counts from zero.
         self._start_calls = call_accounting.snapshot()
@@ -209,15 +229,89 @@ class RunEvidence:
         """Digest the data home's stores now, at the run's start. A digest that cannot be taken stays ``None``
         (any ``OSError``: an unreadable entry, a symlink out of the home, a path too deep)."""
         from maxim.utils.paths import data_home
-        from maxim.utils.store_digest import stores_digest
+        from maxim.utils.store_digest import digest_entries, stores_entries
 
         try:
-            digest: str | None = stores_digest(data_home())
+            entries = stores_entries(data_home())
         except OSError as e:
             logger.warning("run evidence: boot stores digest not taken (%s: %s)", type(e).__name__, e)
-            digest = None
+            return
         with self._lock:
-            self._boot_stores_sha256 = digest
+            self._boot_stores_sha256 = digest_entries(entries)
+            self._boot_empty = not entries
+
+    def record_origin(
+        self, *, adopted: bool, carried: bool, resume: dict[str, Any] | None, prior: ResumeReport | None
+    ) -> None:
+        """Record how the AUT's state began (``aut_state_origin``) and, for a resume, what it inherited (#1944 PR B5,
+        §Round-2 folds items 2–3). Called once, after the store restore and the resume prompt's read
+        (``orchestrator._inject_opening``); a second call is ignored. In precedence order:
+
+        - ``"adopted"``: a persistent agent (``adopted``), even with a resume;
+        - ``"carried"``: ``/new``'s carry of the previous run's AUT (``carried``);
+        - ``"resumed"``: ``--resume-sim``, only when ``report.resume_stamp(resume)["resume_loaded"]`` is True and the
+          prior report (``prior``, a ``sim_types.ResumeReport``) names its harness run and carries its own
+          ``run_evidence``; then ``inherited_from`` is bound. Otherwise ``None``: a resume nothing can bind proves no
+          origin;
+        - ``"imported"``: the boot digest saw any store (a symlink included);
+        - ``"fresh"``: the boot digest saw none.
+
+        A boot digest that was not taken (a run no harness spawned, an unreadable store) proves neither of the last
+        two, so the origin is ``None``."""
+        from maxim.simulation.report import resume_stamp
+
+        inherited: dict[str, Any] | None = None
+        if adopted:
+            origin: str | None = "adopted"
+        elif carried:
+            origin = "carried"
+        elif resume is not None:
+            if resume_stamp(resume)["resume_loaded"] is True:
+                inherited = _inherited_from(prior, resume)
+            origin = "resumed" if inherited is not None else None
+        else:
+            with self._lock:
+                empty = self._boot_empty
+            origin = None if empty is None else ("fresh" if empty else "imported")
+        with self._lock:
+            if self._origin_recorded:
+                logger.warning("run evidence: the AUT's state origin is already recorded; a second record is ignored")
+                return
+            self._origin_recorded, self._origin, self._inherited_from = True, origin, inherited
+
+    def resume_reads_clean(self) -> bool:
+        """Whether the resume prompt may bind as the run's own text (§Round-2 folds item 5): the origin is
+        ``"resumed"`` and the prior run's copied stamp reads sealed, a clean sim and 0 unverified requests. The
+        fence re-checks the prior by id and digest regardless."""
+        with self._lock:
+            inherited = self._inherited_from if self._origin == "resumed" else None
+        prior = inherited.get("run_evidence") if inherited is not None else None
+        return (
+            isinstance(prior, dict)
+            and prior.get("sealed") is True
+            and prior.get("clean_sim") is True
+            and type(prior.get("unverified_requests")) is int
+            and prior["unverified_requests"] == 0
+        )
+
+    def capture_end(self) -> None:
+        """Digest the data home's stores now, as the run's end (``end_stores_sha256``): ``sim_teardown.seal_run``
+        calls it after the session directory's last write other than ``report.json`` and before that write
+        (§Round-3 folds item 4). Taken only for a run whose boot digest was taken (a harness's), and stamped only
+        when the run sealed. A digest that cannot be taken stays ``None``."""
+        from maxim.utils.paths import data_home
+        from maxim.utils.store_digest import stores_digest
+
+        with self._lock:
+            if self._boot_stores_sha256 is None:
+                return
+        try:
+            digest = stores_digest(data_home())
+        except OSError as e:
+            logger.warning("run evidence: end stores digest not taken (%s: %s)", type(e).__name__, e)
+            return
+        with self._lock:
+            self._end_stores_sha256 = digest
 
     def bind_routers(self, **routers: Any) -> None:
         """Record the routers the run built, by role (``orchestrator._build_run_llms`` passes ``llm=`` and ``aut=``):
@@ -305,12 +399,13 @@ class RunEvidence:
         with self._lock:
             self._overlapped = True
 
-    def seal(self, *, finish_reason: Any, writers_alive: bool, timeout_s: float) -> None:
+    def seal(self, *, finish_reason: Any, writers_alive: bool, state_owed: bool, timeout_s: float) -> None:
         """Seal the run (``sim_teardown.seal_run``, after its last model call): close every run router, waiting up
         to ``timeout_s`` in all for each to go idle; take the accounting window over the run's own serials; re-read
         every declared loop; and store the stamp's sealed fields. ``sealed`` is True only if every check below
         holds; otherwise every count is None and the reasons are ``diagnostics["seal_problems"]``. Called once; a
-        second call is ignored."""
+        second call is ignored. ``state_owed``: the session's ``aut_state_owed.json`` marker exists, so a store the
+        end digest should bind was never written (#1944 PR B5, §Round-3 folds item 4)."""
         import time
 
         from maxim.models.language import call_accounting
@@ -327,6 +422,8 @@ class RunEvidence:
             problems.append(f"finish {finish_reason!r} is not citable")
         if writers_alive:
             problems.append("a run writer (the AUT, the DM, a registered writer) is still alive")
+        if state_owed:
+            problems.append("the session's AUT state is owed (aut_state_owed.json): a store was never written")
         if overlapped:
             problems.append("another run overlapped this one in this process")
         if not routers:
@@ -368,6 +465,8 @@ class RunEvidence:
         stamp = empty_stamp()
         with self._lock:
             stamp["boot_stores_sha256"] = self._boot_stores_sha256
+            stamp["aut_state_origin"] = self._origin
+            stamp["inherited_from"] = copy.deepcopy(self._inherited_from)
             if self._sealed_fields is not None:
                 stamp.update({k: (dict(v) if isinstance(v, dict) else v) for k, v in self._sealed_fields.items()})
                 stamp["diagnostics"]["seal_problems"] = list(self._seal_problems)
@@ -379,6 +478,8 @@ class RunEvidence:
                 # Each origin class's count over the run's serials (``bound:<source>``, ``derived``, ``unmarked``):
                 # a reader can see which class made a row unverified. Diagnostics only, never a fence key.
                 stamp["diagnostics"]["origin_classes"] = dict(self._origin_classes)
+            if stamp["sealed"] is True:  # the end digest binds a sealed end only (#1944 PR B5)
+                stamp["end_stores_sha256"] = self._end_stores_sha256
         return stamp
 
 
@@ -426,6 +527,32 @@ def _window_counts(
         "unverified_requests": unverified_bound + unmarked,
     }
     return counts, dict(sorted(origins.items()))
+
+
+def _inherited_from(prior: Any, resume: dict[str, Any]) -> dict[str, Any] | None:
+    """``inherited_from`` for a resume that loaded (§Final stamp names): the prior report's harness run id, its
+    session id, the state directory the stores were restored from, the prior's own ``run_evidence`` copied whole, and
+    the SHA-256 of the exact bytes the resume parsed. ``None`` when the prior cannot be bound: no report read, no
+    harness run id, no session id, or no ``run_evidence`` of its own (a report written before #1944 PR B)."""
+    from maxim.simulation.sim_types import ResumeReport
+
+    if type(prior) is not ResumeReport:
+        return None
+    provenance = prior.data.get("provenance")
+    provenance = provenance if isinstance(provenance, dict) else {}
+    harness_run_id, session_id = provenance.get("harness_run_id"), prior.data.get("session_id")
+    prior_evidence = provenance.get("run_evidence")
+    if not (isinstance(harness_run_id, str) and harness_run_id and isinstance(session_id, str) and session_id):
+        return None
+    if not isinstance(prior_evidence, dict):
+        return None
+    return {
+        "harness_run_id": harness_run_id,
+        "session_id": session_id,
+        "state_dir": resume.get("state_dir"),
+        "run_evidence": copy.deepcopy(prior_evidence),
+        "report_sha256": prior.sha256,
+    }
 
 
 def _audio_orient_on() -> bool:

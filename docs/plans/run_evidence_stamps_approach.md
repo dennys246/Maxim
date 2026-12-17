@@ -813,6 +813,75 @@ What B3 built, and where it departs from the folds above.
     never clean, stamps UNKNOWN), so no clean sim's own text changes binding. A future source that forgets to stamp
     binds UNKNOWN, the fail-closed side (`test_sim_adapter_unflatten.py` pins both).
 
+## B5 build audit (2026-12-16)
+
+A read-only map of the code at `45769f264` (B3) and a dry boot. Today `RunEvidence.stamp` fills only
+`boot_stores_sha256`; `aut_state_origin`, `inherited_from`, `stores_sha256` and `end_stores_sha256` are always None.
+
+1. **The dry boot (§Round-2 folds item 3, owed).** The real CLI with the B4 row's argv (`--sim <goal> --embodiment
+   bodies/infant_humanoid --interactive false --sim-max-turns N --language-model <m>`, and `--resume-sim`), in an
+   empty `MAXIM_DATA_HOME`, with `MAXIM_ROLE=solo`, `HF_HUB_OFFLINE=1`, a hermetic `HOME`/`XDG_CONFIG_HOME` and
+   `stdin` at `/dev/null`, stopped at `RunEvidence.capture_boot`. At the snapshot the home holds exactly two files,
+   both written by the CLI from the launch's own argv:
+   - `last_runs.json` (`cli.py` → `utils/last_run.save_last_run`): the argv and a timestamp. Only `maxim --last N`
+     reads it (an argv replay), never into a prompt.
+   - `util/active_llm_model.solo.txt`: the `--language-model` name, rewritten on every launch before the run reads
+     it.
+
+   Counted, they make every A and C_prior row `"imported"`, and C rewrites `last_runs.json` (its own argv and time)
+   before its boot digest, so C's boot never equals the prior's end. Resolution (gates line ack, 2026-12-16, which
+   owns the list): both excluded by exact path, never a glob, each with its reason in `utils/store_digest.py` and a
+   pinning test. The gates line's three conditions:
+   - `util/active_llm_model.solo.txt` is read by the run, so its reason names what binds it instead: the launch
+     spec's pinned `--language-model` slot and the served model's identity (server identity, #1632). The dry-boot
+     test shows the file's content equals the argv's `--language-model`.
+   - `last_runs.json` is excluded only because no AUT file tool reaches the data home's root
+     (`tools/base.py::contained_path` over the sandbox and the run's `sim_sandbox/<run>` directory, or the cwd
+     without a sandbox; a test pins it). The code-execution tools (`bash`, `execute_file`, `run_tests`) reach any
+     path; that is the tool channel, closed only while the fence's `tools_by_arm` pins keep them off every arm.
+   - The solo suffix only: another role's file stays counted and fails the row (B4 pins `MAXIM_ROLE=solo`).
+2. **The end digest goes inside the report save.** `save_report` writes `bio_telemetry.jsonl` and then
+   `report.json`, so a digest taken before the call misses the telemetry rewrite. The seal's save takes it between
+   the two writes.
+3. **The seal checks the owed marker** (§Round-3 folds item 4). A session with `aut_state_owed.json` is a seal
+   problem, and `end_stores_sha256` is stamped only when sealed.
+4. **`stores_sha256` has no reader.** `_b4_fence` binds the end digest, which covers the session directory. Kept
+   None (fail-closed; the gates line agreed 2026-12-16: a later analyzer that wants it defines it).
+5. **The resume prompt binds by its prior** (§Round-2 folds item 5, not built). `orchestrator_source.inject_cli`
+   keeps the source's own origin (`origin=None`) only when the origin is `"resumed"` and the copied prior
+   `run_evidence` reads sealed, clean and 0 unverified; otherwise UNKNOWN. A departure from "binds SIM": the source's
+   own is SIM only in a clean sim and UNKNOWN otherwise, so `None` gives the lower of the run's cleanliness and the
+   prior's and never raises a binding (review round 1, Architecture).
+   - **Owner decision (2026-12-17): UNKNOWN as designed**, with its consequence (review round 1, Wire integrity):
+     UNKNOWN is voice-gated, and the narrator's `send_message` is above the voice ceiling, so a resume of a prior that
+     does not read clean (stopped, aborted, written before #1944's stamps, or not a clean sim) needs a typed
+     operator's confirm for the narrator's above-ceiling actions, and with `--interactive false` it can stall on its
+     opening turn. Resuming a normally completed clean prior is unaffected. Documented in the simulation brief §5 and
+     pinned by a test.
+6. **The resume hash leaves through `_build_run_sources`** (§Round-4 folds item 3), partly.
+   The read reads `read_bytes()` and then `json.loads`: `sim_types.read_resume_report_at` replaces
+   `load_resume_context_at` (review round 1: the old name kept no caller), and the bytes' sha256 and the
+   `context_dir` go on the run's record. None of it can move into `_build_run_sources`, which runs before the restore
+   and the narrator's tools: the read, the hash, the origin record, the prompt build and the inject move together to
+   `orchestrator._inject_opening`, which repays the edit. An empty report (`{}`) still stamps its resolved
+   `context_dir`, with `context_loaded` False, as before. The exact
+   `context_dir == state_dir` rule is already enforced (`report.resume_stamp`'s `resume_loaded`).
+7. **The origin is decided from recorded inputs.** `RunEvidence.record_origin(adopted=, carried=, resume=)` after
+   `_restore_aut_from_session`. Precedence: adopted, carried, resumed (needs `resume_loaded is True` and a prior
+   `harness_run_id`), imported (any boot entry outside the exclusions, a symlink included), fresh. A boot digest
+   that was not taken gives None, so a non-harness run never proves `"fresh"` or `"imported"` (consistent with the B1
+   fold). `"adopted"`, `"carried"` and `"resumed"` do not need the boot digest, so a run no harness spawned can stamp
+   them. `"carried"` does not require the carry to have loaded (unlike `"resumed"`): the fence refuses it in every
+   arm, so it never needs proving (review round 1, Executor).
+8. **Consumers outside `src/`.** `_b4_fence::_check_origin` wants the literals `"fresh"` and `"resumed"` and
+   `set(inherited_from) == INHERITED_FROM_KEYS`; `copy_home_for_resume(src, dst, *, digest)` already exists, so the
+   end-to-boot test calls it directly (the `xfail(not hasattr)` in §Round-3 folds item 4 is stale).
+9. **Where the end-to-boot chain was measured** (review round 1). The two-run test runs the golden harness's
+   composition (the narrator and generative arms on real routers over a scripted backend) in a subprocess, so its
+   `atexit` hooks run; the real CLI's own `atexit` hooks (`Config.save_config`, the cost flush, the spawner's stop)
+   were traced to write nothing unexcluded under the data home, not run. The dry-boot test covers the CLI before the
+   boot digest. A write the trace missed would fail every B4 resumed row closed at the fence, never silently.
+
 ## Plan
 
 1. Design round 2 on this revision (delta-scoped, with the stop rule). Send the final names to the gates line (its fence answers are folded above).

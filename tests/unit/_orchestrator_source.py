@@ -92,6 +92,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_build_run_sources"),  # #1944 PR B2: the bridge and narrator-source construction, moved out
     ("orchestrator.py", "_aut_prompting"),  # #1944 PR B3: the AUT prompt handler choice and registry build, moved out
+    ("orchestrator.py", "_inject_opening"),  # #1944 PR B5: the narrator's opening inject (resume or kickoff), moved out
     ("orchestrator.py", "_warm_aut_router"),
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
@@ -295,6 +296,8 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.models.language.types": "#1396 bullet 2: _build_aut_router lets LocalModelUnavailable (a declined "
     "--aut-model) past its broad except, so the run refuses instead of measuring the shared model; a new "
     "dependency, not run code moved out",
+    "maxim.utils.input_source": "#1944 PR B5: _inject_opening binds the resume prompt InputSource.UNKNOWN unless the "
+    "run resumed a prior whose stamp reads clean; a new dependency, not run code moved out",
     "maxim.models.language.call_accounting": "#1227: _stamp_aut_agent_id reserves the stamped AUT id "
     "(call_accounting.reserve_agent_id) so the per-identity counts B0b reads always keep its own key; a new "
     "dependency, not run code moved out",
@@ -309,6 +312,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("sim_types.py", "read_resume_report_at"): (
+        "#1944 PR B5: the resume read with the SHA-256 of the bytes it parsed (inherited_from's report_sha256); it "
+        "replaced load_resume_context_at. Evidence support, not orchestrator run code"
+    ),
     ("tools.py", "_sub_loop_slot"): (
         "#1944 PR B2: a sub-simulation's run-evidence loop slot, found through its router; evidence support, not "
         "orchestrator run code"

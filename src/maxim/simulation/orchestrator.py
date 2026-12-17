@@ -55,7 +55,7 @@ from maxim.simulation.sim_teardown import (  # noqa: E402
 )
 from maxim.simulation.sim_types import (  # noqa: E402
     SimulationResult,
-    load_resume_context_at as _load_resume_context_at,
+    read_resume_report_at as _read_resume_report_at,
     build_resume_prompt as _build_resume_prompt,
     build_kickoff_prompt as _build_kickoff_prompt,
     narrator_tools_block as _narrator_tools_block,
@@ -904,6 +904,62 @@ def _build_run_sources(
     # A clean sim's source: its inputs bind SIM (#1729, owner 2026-12-06)
     narrator = _narrator_source(loop_slot=record.declare("narrator") if record is not None else gone)
     return bridge, narrator
+
+
+def _inject_opening(
+    *,
+    resume_session: str | None,
+    resume_record: dict[str, Any] | None,
+    start_provenance: dict[str, Any],
+    adopted: bool,
+    carried: bool,
+    orchestrator_source: Any,
+    orch_registry: Any,
+    goal: str,
+    mode: str,
+    observe_only: bool,
+) -> None:
+    """The narrator's opening line: the resume context, or the kickoff (moved out of ``start_simulation_mode``, which
+    it repays: #1944 PR B5). The resume reads the prior report once and hashes the bytes it parsed
+    (``sim_types.read_resume_report_at``); with the store restore's outcome that decides the run's state origin
+    (``RunEvidence.record_origin``). The resume prompt binds as the run's own text (the source's origin) only when
+    the run resumed a prior whose stamp reads clean; otherwise it binds UNKNOWN (§Round-2 folds item 5)."""
+    from maxim.simulation.run_evidence import for_start
+    from maxim.simulation.sim_logger import display_status
+    from maxim.utils.input_source import InputSource
+
+    tools_block = _narrator_tools_block(orch_registry)
+    prior = _read_resume_report_at(resume_session) if resume_session else None
+    if resume_session and resume_record is not None:
+        # An empty report resolved its directory but loads nothing, as before (#1003's stamp keeps the directory).
+        resume_record.update(
+            context_dir=str(prior.directory) if prior is not None else None,
+            context_loaded=prior is not None and bool(prior.data),
+        )
+    if prior is not None and not prior.data:
+        prior = None
+    if resume_session:
+        if prior is None:
+            logger.warning("Resume session '%s' not found, starting fresh", resume_session)
+    record = for_start(start_provenance)
+    if record is not None:
+        record.record_origin(adopted=adopted, carried=carried, resume=resume_record, prior=prior)
+    if prior is not None:
+        resume_prompt = _build_resume_prompt(prior.data, goal, mode, observe_only=observe_only, tools_block=tools_block)
+        clean = record is not None and record.resume_reads_clean()
+        orchestrator_source.inject_cli(
+            resume_prompt, salience=1.0, novelty=1.0, origin=None if clean else InputSource.UNKNOWN
+        )
+        display_status(f"Resuming session: {resume_session}")
+        display_status(
+            f"Previous turns: {prior.data.get('turns', '?')}, actions: {prior.data.get('total_actions', '?')}"
+        )
+    else:  # a fresh start, or a resume whose session was not found
+        orchestrator_source.inject_cli(
+            _build_kickoff_prompt(goal, tools_block=tools_block, observe_only=observe_only),
+            salience=1.0,
+            novelty=1.0,
+        )
 
 
 def _aut_autonomy(aut_registry: Any) -> Any:
@@ -2623,28 +2679,18 @@ def start_simulation_mode(
         _finish_runner(bridge, stop_event, "fixture_runner", fixture_result)
 
     # ── Inject initial goal (or resume context) into orchestrator ────────
-    _tools_block = _narrator_tools_block(orch_registry)
-    resume_data = None
-    if resume_session:
-        resume_data, resume_dir = _load_resume_context_at(resume_session)
-        resume_record.update(context_dir=str(resume_dir) if resume_dir else None, context_loaded=bool(resume_data))
-        if not resume_data:
-            logger.warning("Resume session '%s' not found, starting fresh", resume_session)
-    if resume_data:
-        resume_prompt = _build_resume_prompt(
-            resume_data, goal, mode, observe_only=_is_observe_only, tools_block=_tools_block
-        )
-        orchestrator_source.inject_cli(resume_prompt, salience=1.0, novelty=1.0)
-        display_status(f"Resuming session: {resume_session}")
-        display_status(
-            f"Previous turns: {resume_data.get('turns', '?')}, actions: {resume_data.get('total_actions', '?')}"
-        )
-    else:  # a fresh start, or a resume whose session was not found
-        orchestrator_source.inject_cli(
-            _build_kickoff_prompt(goal, tools_block=_tools_block, observe_only=_is_observe_only),
-            salience=1.0,
-            novelty=1.0,
-        )
+    _inject_opening(
+        resume_session=resume_session,
+        resume_record=resume_record,
+        start_provenance=start_provenance,
+        adopted=_adopted is not None,
+        carried=bool(carry_aut_from),
+        orchestrator_source=orchestrator_source,
+        orch_registry=orch_registry,
+        goal=goal,
+        mode=mode,
+        observe_only=_is_observe_only,
+    )
 
     # ── Operator input (§10): the stdin reader, then the interactive DM thread (operator_input.py, #1839 PR B) ──
     _operator_input = start_operator_input(
