@@ -183,8 +183,8 @@ Each step's PR searches `tests/` for every patch form on the source module of ea
 
 | Bundle | Built by | Fields (the cross-phase locals it writes) |
 |---|---|---|
-| `SimRun` | `build_sim_run(*, debug, ...)` (P0) | `session_id`, `stop_event`, `operator_stop`, `bridge`, `orchestrator_source`, `llm_router`, `aut_router_cold`, `aut_pain_bus`, `sim_tmpdir`, `sim_sandbox`, `sim_workspace`, `sandbox_root`, `start_time`, `start_provenance`, `adopted`, `aut_agent_id` |
-| `SimAut` | `build_aut(...)` (P1) | the AUT's agent, state, env, memory, memory hub, hippocampus, NAc, registry, LLM worker, autonomy, decision engine, energy registry, component registry, entity map, thought gate, bio-enrichment pipeline, instance, `_sim_prompt_handler` (read in P4, P6 and P7; E-S4), `resume_record`, `sandbox_dirs`, `aut_router`, and **`aut_executor_unwrapped`** |
+| `SimRun` | `build_sim_run(*, debug, ...)` (P0) | `session_id`, `stop_event`, `operator_stop`, `bridge`, `orchestrator_source`, `llm_router`, `aut_router_cold`, `aut_pain_bus_early`, `sim_tmpdir`, `sim_sandbox`, `sim_workspace`, `sandbox_root`, `start_time`, `start_provenance`, `adopted`, `aut_agent_id` |
+| `SimAut` | `build_aut(...)` (P1) | the AUT's agent, state, env, memory, memory hub, hippocampus, NAc, registry, LLM worker, autonomy, decision engine, energy registry, component registry, entity map, thought gate, bio-enrichment pipeline, instance, `_sim_prompt_handler` (read in P4, P6 and P7; E-S4), `resume_record`, `sandbox_dirs`, `aut_router`, `aut_pain_bus` (the stack's own bus, #1858; §9 item 7), and **`aut_executor_unwrapped`** |
 | `SimOrch` | `build_orchestrator(...)` (P2a) | the narrator's agent, state, env, memory, registry, LLM worker, autonomy, decision engine, `is_observe_only`, `experiment_log`, `aut_introspector`, `_aut_embodiment` (read in P2b; E-S4) |
 | `SimAutLate` | `wire_aut_late(...)` (P2b) | `aut_default_network`, **`aut_executor`** (pain- and fear-wrapped), `aut_imagination_trigger`, `orch_executor`, `orch_instance` |
 
@@ -874,7 +874,9 @@ P1 measured 443 lines (1632–2074) on the merge it lands on, not §1's 514. `st
    is exactly what P1 bound before, and P2b still wraps it (pain interceptor, anticipatory pain, then the fear gate).
    `tests/unit/test_sim_aut_build.py::test_the_unwrapped_executor_reaches_only_the_pain_and_fear_wraps` holds the
    interim invariant: one read of the field, one unpack, no earlier binding, and every read of `aut_executor` up to
-   the fear gate's re-bind is a wrap's first argument. The `wire_aut_late` slice replaces that test with §3's.
+   the fear gate's re-bind is a wrap's first argument. Inside `sim_aut_build` the executor is only repacked
+   (`test_the_unwrapped_executor_only_passes_through_sim_aut_build`: one load in `_build_aut_agent`'s parts bundle,
+   one in `build_aut`'s `SimAut`). The `wire_aut_late` slice replaces both tests with §3's.
 3. **Helpers (rule (a)).** Eleven move with P1. Two have callers that stay in `orchestrator.py` (`_warm_aut_router`
    from `_build_aut_router`, `_sem_trace` from P2b's scene manifest), so `orchestrator.py` imports them back from
    `sim_aut_build`; the allowed direction. `_restore_aut_from_session` moved verbatim apart from two annotations (next
@@ -888,9 +890,23 @@ P1 measured 443 lines (1632–2074) on the merge it lands on, not §1's 514. `st
 5. **The patch-target and import-direction tests live in `tests/unit/test_sim_aut_build.py`,** not `test_sim_run.py`
    (step 1 has not landed). The patch-target test checks the class D-N3 names: a name a test patches on
    `orchestrator` that the orchestrator only imports must still be read there. A top-level def a test patches still
-   intercepts its external callers, so it is not checked.
+   intercepts its external callers, so it is not checked. A name the orchestrator imports back from a module that
+   also calls it (`_warm_aut_router`, `_sem_trace`) is checked too: a patch on `orchestrator` would intercept only
+   the orchestrator's callers. The one such patch today, `save_session_aut_state` (sim_teardown), is by design
+   (`HALF_BY_DESIGN`: its tests unit-test `orchestrator._save_for_new`). The import-direction walk fails closed on a
+   module it cannot resolve.
 6. **Gates that followed the code.** B0b's closed site table (G8) scans `sim_aut_build.py` too; without that, the
    moved router hand-offs would have left the gate. The #1944 approval-exemption census now names exact keys instead
    of exempting `orchestrator.py` and `tools.py` by prefix, so a new caller in either file is held too.
    `lint_request_identity`'s `ROLE_CTOR_SITES`, the tool-policy census, the world-clock census (`_FENCED`, empty
    today) and the `_orchestrator_source.py` registry are re-keyed.
+7. **The bundles' field names.** Public fields drop the locals' leading underscore (`aut_bio_stack`,
+   `aut_entity_map`, `aut_instance`, `aut_thought_gate`, `sim_prompt_handler`; §3's table wrote
+   `_sim_prompt_handler`); the unpack restores the original local names. `SimAut` also carries **`aut_pain_bus`**,
+   which §3's table predates: P1 re-binds it to the stack's own bus (`_aut_instance.pain_bus`, #1858), a different
+   object from P0's early sandbox bus. So `SimRun`'s field will be **`aut_pain_bus_early`** (the `aut_router_cold`
+   pattern; §3's table now says so), read only by `build_aut`, and §3's "no field name in two bundles" holds. All fields are `Any`, so
+   `test_every_bundle_field_is_packed_and_unpacked_under_its_own_name` reads every pack and unpack off the source:
+   each keeps its own name (the one rename is `aut_executor_unwrapped`), and every field is unpacked once. The
+   entity map, the one unpack no test noticed losing (Executor review), is pinned by
+   `test_build_aut_characterization.py::test_an_embodied_auts_entity_map_reaches_its_imagination_trigger`.
