@@ -80,3 +80,35 @@ def test_the_exp44_capture_is_installed_on_the_auts_llm_worker(tmp_path: Path) -
     assert trace["result"]["finish_reason"] == "completed", trace["result"]
     assert loads == ["capture_paired_prompts.py"], "the shipped script's path, loaded once, for the AUT"
     assert calls.read_text().splitlines() == [f"maxim.agents.llm_worker.LLMWorker {log_path}"]
+
+
+@pytest.mark.timeout(240)
+def test_an_embodied_auts_entity_map_reaches_its_imagination_trigger(tmp_path: Path) -> None:
+    """The EntityMap ``_build_aut_llm`` builds for an embodied AUT crosses the ``SimAut`` seam into P2b: the AUT's
+    ImaginationTrigger holds that same object (Executor review, S2: a lost unpack left every test green)."""
+    from maxim.embodiment.entity_map import EntityMap
+    from maxim.imagination.trigger import ImaginationTrigger
+
+    maps: list[Any] = []
+    triggers: list[Any] = []
+    real_register_self = EntityMap.register_self
+    real_init = ImaginationTrigger.__init__
+
+    def _register_self(self: Any, *args: Any, **kwargs: Any) -> Any:
+        maps.append(self)
+        return real_register_self(self, *args, **kwargs)
+
+    def _init(self: Any, *args: Any, **kwargs: Any) -> None:
+        triggers.append(self)
+        real_init(self, *args, **kwargs)
+
+    trace = run_arm(
+        "imagination",
+        tmp_path,
+        extra_patches=((EntityMap, "register_self", _register_self), (ImaginationTrigger, "__init__", _init)),
+    )
+
+    assert trace["result"]["finish_reason"] == "completed", trace["result"]
+    assert len({id(m) for m in maps}) == 1, maps
+    held = [t for t in triggers if getattr(t, "_entity_map", None) is not None]
+    assert len(held) == 1 and held[0]._entity_map is maps[0], (triggers, maps)

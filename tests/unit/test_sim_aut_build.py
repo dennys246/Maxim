@@ -109,11 +109,41 @@ def _simulation_closure(module: str) -> set[str]:
         if name in seen:
             continue
         seen.add(name)
-        path = SIMULATION / f"{name.rsplit('.', 1)[1]}.py"
+        parts = name.split(".")[2:]
+        path = SIMULATION.joinpath(*parts).with_suffix(".py")
         if not path.is_file():
-            continue
+            path = SIMULATION.joinpath(*parts, "__init__.py")
+        assert path.is_file(), f"{name} resolves to no file under {SIMULATION}"  # fail closed: never skip a module
         todo += [m for m in maxim_imports(path.read_text()) if m.startswith("maxim.simulation.")]
     return seen
+
+
+def _executor_reads_in_sim_aut_build() -> list[tuple[str, int]]:
+    """Every load of ``aut_executor`` in ``sim_aut_build``, as (enclosing function, line)."""
+    tree = ast.parse((SIMULATION / "sim_aut_build.py").read_text())
+    return [
+        (fn.name, n.lineno)
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Name) and n.id == "aut_executor" and isinstance(n.ctx, ast.Load)
+    ]
+
+
+def test_the_unwrapped_executor_only_passes_through_sim_aut_build() -> None:
+    """Inside ``sim_aut_build`` the unwrapped executor is bound in ``_build_aut_agent`` and only repacked: one load
+    there (its parts bundle) and one in ``build_aut`` (``SimAut``). Handing it to a tool or a sub-builder adds a load."""
+    assert sorted(f for f, _ in _executor_reads_in_sim_aut_build()) == ["_build_aut_agent", "build_aut"]
+    # ... and the instance's own ``.executor`` is read once, at the bind: a second read would leak it by attribute
+    tree = ast.parse((SIMULATION / "sim_aut_build.py").read_text())
+    attribute_reads = [
+        fn.name
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Attribute) and n.attr == "executor" and isinstance(n.ctx, ast.Load)
+    ]
+    assert attribute_reads == ["_build_aut_agent"], attribute_reads
 
 
 def test_sim_aut_build_never_imports_the_orchestrator() -> None:
@@ -173,6 +203,34 @@ def _imported_but_unread(orch_text: str, names: set[str]) -> set[str]:
     return {name for name in names if name in imported and name not in defined and name not in read}
 
 
+def _imported_back_and_called_there(orch_text: str, names: set[str]) -> set[str]:
+    """Patched names the orchestrator imports from another ``maxim.simulation`` module that also reads them itself:
+    a patch on ``orchestrator`` intercepts only the orchestrator's callers, not that module's (half-dead)."""
+    out: set[str] = set()
+    for n in ast.walk(ast.parse(orch_text)):
+        if not (isinstance(n, ast.ImportFrom) and n.module and n.module.startswith("maxim.simulation.")):
+            continue
+        source = SIMULATION.joinpath(*n.module.split(".")[2:]).with_suffix(".py")
+        if not source.is_file():
+            source = SIMULATION.joinpath(*n.module.split(".")[2:], "__init__.py")
+        assert source.is_file(), f"{n.module} resolves to no file under {SIMULATION}"  # fail closed
+        reads = {
+            m.id
+            for m in ast.walk(ast.parse(source.read_text()))
+            if isinstance(m, ast.Name) and isinstance(m.ctx, ast.Load)
+        }
+        out |= {a.asname or a.name for a in n.names if (a.asname or a.name) in names and a.name in reads}
+    return out
+
+
+# Patched on the orchestrator on purpose: each test unit-tests an orchestrator caller, not the home module's own.
+HALF_BY_DESIGN = {
+    # these files unit-test orchestrator._save_for_new, its only orchestrator caller; sim_teardown's own call (the
+    # session-end save) is not under test there. Keyed by file: a new patching test is checked, not exempted.
+    "save_session_aut_state": {"unit/test_new_slice_1453_1454_1457.py", "unit/test_join_to_exit_1866.py"},
+}
+
+
 def test_orchestrator_patch_targets_are_read() -> None:
     patched: dict[str, set[str]] = {}
     for path in sorted(TESTS.rglob("*.py")):
@@ -185,6 +243,12 @@ def test_orchestrator_patch_targets_are_read() -> None:
     assert "capture_start_provenance" in patched  # the scan sees the forms the tests use
     dead = _imported_but_unread((SIMULATION / "orchestrator.py").read_text(), set(patched))
     assert not dead, {name: sorted(patched[name]) for name in dead}
+    half = {
+        name
+        for name in _imported_back_and_called_there((SIMULATION / "orchestrator.py").read_text(), set(patched))
+        if not patched[name] <= HALF_BY_DESIGN.get(name, set())
+    }
+    assert not half, {name: sorted(patched[name]) for name in half}  # patch it on its home module instead
 
 
 def test_a_kept_import_that_is_no_longer_read_is_caught() -> None:
@@ -194,3 +258,76 @@ def test_a_kept_import_that_is_no_longer_read_is_caught() -> None:
     assert _imported_but_unread(orch + "\nx = _warm_aut_router\n", {"_warm_aut_router"}) == set()
     test = 'from maxim.simulation import orchestrator as orch\nmonkeypatch.setattr(orch, "_warm_aut_router", f)\n'
     assert _patched_on_orchestrator(test) == {"_warm_aut_router"}
+    # ... and one the orchestrator still reads but sim_aut_build calls too is half-dead
+    assert _imported_back_and_called_there(orch + "\nx = _warm_aut_router\n", {"_warm_aut_router"}) == {
+        "_warm_aut_router"
+    }
+
+
+# ── The name mapping across the bundles (Executor review, S2): every field is ``Any``, so mypy cannot see a mis-map.
+BUNDLES = ("SimAut", "_AutAgentParts", "_AutLlmParts")
+RENAMED = {("aut_executor_unwrapped", "aut_executor")}  # the one documented rename (§3, D-S3)
+
+
+def _same_name(field: str, local: str) -> bool:
+    return local.lstrip("_") == field or (field, local) in RENAMED
+
+
+def _bundle_fields(tree: ast.Module) -> dict[str, list[str]]:
+    return {
+        c.name: [s.target.id for s in c.body if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)]
+        for c in tree.body
+        if isinstance(c, ast.ClassDef) and c.name in BUNDLES
+    }
+
+
+def _mapping_problems(aut_build: ast.Module, run: ast.FunctionDef) -> list[str]:
+    """Every pack (``Bundle(field=local)``) and unpack (``local = bundle.field``) whose names disagree, plus every
+    bundle field not unpacked exactly once."""
+    problems: list[str] = []
+    fields = _bundle_fields(aut_build)
+    for n in ast.walk(aut_build):
+        if isinstance(n, ast.Call) and _callee(n) in BUNDLES:
+            for k in n.keywords:
+                if not (isinstance(k.value, ast.Name) and k.arg and _same_name(k.arg, k.value.id)):
+                    problems.append(f"line {n.lineno}: {_callee(n)}({k.arg}={ast.unparse(k.value)})")
+    build_aut = next(f for f in aut_build.body if isinstance(f, ast.FunctionDef) and f.name == "build_aut")
+    for fn, bundle_of in ((build_aut, {"agent": "_AutAgentParts", "llm": "_AutLlmParts"}), (run, {"aut": "SimAut"})):
+        unpacked: dict[str, list[str]] = {b: [] for b in bundle_of.values()}
+        for s in fn.body:
+            if (
+                isinstance(s, ast.Assign)
+                and len(s.targets) == 1
+                and isinstance(s.targets[0], ast.Name)
+                and isinstance(s.value, ast.Attribute)
+                and isinstance(s.value.value, ast.Name)
+                and s.value.value.id in bundle_of
+            ):
+                unpacked[bundle_of[s.value.value.id]].append(s.value.attr)
+                if not _same_name(s.value.attr, s.targets[0].id):
+                    problems.append(f"line {s.lineno}: {s.targets[0].id} = {ast.unparse(s.value)}")
+        for bundle, got in unpacked.items():
+            if sorted(got) != sorted(fields[bundle]):
+                problems.append(f"{fn.name} unpacks {bundle} as {sorted(got)}, its fields are {sorted(fields[bundle])}")
+    return problems
+
+
+def test_every_bundle_field_is_packed_and_unpacked_under_its_own_name() -> None:
+    aut_build = ast.parse((SIMULATION / "sim_aut_build.py").read_text())
+    assert set(_bundle_fields(aut_build)) == set(BUNDLES)
+    assert _mapping_problems(aut_build, start_simulation_mode_def()) == []
+
+
+def test_a_mis_mapped_unpack_is_caught() -> None:
+    """Deletion probe: swap one unpack's field, and the guard names it (and the field left un-unpacked)."""
+    aut_build = ast.parse((SIMULATION / "sim_aut_build.py").read_text())
+    run = start_simulation_mode_def()
+    unpack = next(
+        s
+        for s in run.body
+        if isinstance(s, ast.Assign) and isinstance(s.value, ast.Attribute) and s.value.attr == "aut_nac"
+    )
+    unpack.value.attr = "aut_hippocampus"
+    problems = _mapping_problems(aut_build, run)
+    assert any("aut_nac = aut.aut_hippocampus" in p for p in problems), problems
+    assert any("unpacks SimAut" in p for p in problems), problems
