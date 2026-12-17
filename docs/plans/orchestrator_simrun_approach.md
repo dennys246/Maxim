@@ -856,3 +856,41 @@ bounded cost, and process state like `register_agent_nickname`, so the ledger do
 
 **Owed to PR B from PR A's review:** split the combined AUT-live skip warning (lease restore plus DN unsubscribe) into
 one line per step, since the ledger can arm the lease without the DN bridge (architecture NIT 3).
+
+## 9. As built: the `build_aut` slice (2026-12-16, on main `dbbb75fd`)
+
+P1 measured 443 lines (1632–2074) on the merge it lands on, not §1's 514. `start_simulation_mode` falls from 1,340 to
+947 lines; the call site passes 18 keywords and unpacks 24 `SimAut` fields, one line each.
+
+1. **Four pieces, each 200 lines or fewer (owner decision 3).** `build_aut` (175) keeps P1's core text inline
+   (environment, state, memory, registry, decision engine, agent, autonomy, energy) and calls, in source order,
+   `_build_aut_agent` (110: the AgentFactory instance, its bio-system handles, the session restore),
+   `_wire_aut_tools` (156: the tracers, the introspection and narrative tools, the sim-irrelevant tool drop; it
+   returns nothing) and `_build_aut_llm` (168: SEM discovery, the router's warmup, the worker). The two that return
+   locals return private frozen bundles (`_AutAgentParts`, `_AutLlmParts`) that `build_aut` unpacks into the
+   original names. No `accepted_new_debt` and no `split_from` record: nothing is over 200.
+2. **The interim unwrapped-executor unpack.** §3 assumes `wire_aut_late` exists, so the unwrapped executor is never
+   unpacked. Until that slice lands, the run does unpack it, once: `aut_executor = aut.aut_executor_unwrapped`, which
+   is exactly what P1 bound before, and P2b still wraps it (pain interceptor, anticipatory pain, then the fear gate).
+   `tests/unit/test_sim_aut_build.py::test_the_unwrapped_executor_reaches_only_the_pain_and_fear_wraps` holds the
+   interim invariant: one read of the field, one unpack, no earlier binding, and every read of `aut_executor` up to
+   the fear gate's re-bind is a wrap's first argument. The `wire_aut_late` slice replaces that test with §3's.
+3. **Helpers (rule (a)).** Eleven move with P1. Two have callers that stay in `orchestrator.py` (`_warm_aut_router`
+   from `_build_aut_router`, `_sem_trace` from P2b's scene manifest), so `orchestrator.py` imports them back from
+   `sim_aut_build`; the allowed direction. `_restore_aut_from_session` moved verbatim apart from two annotations (next
+   item); its strict #1361 xfail stays, its reason naming the new home. **S3a is unowned** (maxim-69, 2026-12-16): it
+   must land before any 1.5 cut, and is carried in the 1.3.7 plan.
+4. **mypy.** An extracted module starts the ratchet at zero, so the moved code must land clean. Three errors moved
+   with `_restore_aut_from_session`: lambdas that close over `aut_ec` / `aut_atl` (`Any | None`), which run only after
+   `_restore`'s `store is None` check. Both locals are now annotated `Any`, the type of the hub's stores. With P1 and
+   P2b's `_spec` now in different functions (§6), `orchestrator.py` and `sim_aut_build.py` both measure zero, and
+   `sim_aut_build.py` joins `run_mypy_public.sh`.
+5. **The patch-target and import-direction tests live in `tests/unit/test_sim_aut_build.py`,** not `test_sim_run.py`
+   (step 1 has not landed). The patch-target test checks the class D-N3 names: a name a test patches on
+   `orchestrator` that the orchestrator only imports must still be read there. A top-level def a test patches still
+   intercepts its external callers, so it is not checked.
+6. **Gates that followed the code.** B0b's closed site table (G8) scans `sim_aut_build.py` too; without that, the
+   moved router hand-offs would have left the gate. The #1944 approval-exemption census now names exact keys instead
+   of exempting `orchestrator.py` and `tools.py` by prefix, so a new caller in either file is held too.
+   `lint_request_identity`'s `ROLE_CTOR_SITES`, the tool-policy census, the world-clock census (`_FENCED`, empty
+   today) and the `_orchestrator_source.py` registry are re-keyed.
