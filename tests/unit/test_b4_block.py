@@ -1065,7 +1065,6 @@ def test_the_block_start_runs_the_scenario_and_seed_checks(
         b4_trials=None,
         trials=1,
     )
-    import re
-
-    with pytest.raises(L.LaunchRefused, match=re.escape(fragment)):
+    with pytest.raises(L.LaunchRefused) as refused:
         harness._b4_block_from_args(args, PIN, ("A", "B"), ("fire_pit",), tmp_path)
+    assert fragment in str(refused.value)
