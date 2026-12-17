@@ -50,9 +50,9 @@ def _load(tmp_path: Path, **kw):
     return load_mod.agent("scout", base_dir=str(tmp_path), **kw)
 
 
-def test_atl_is_restored_before_load_agent_returns(agent_home, tmp_path):
+def test_atl_is_restored_before_load_agent_returns(owned, agent_home, tmp_path):
     """The core D17 defect — ATL used to load only at a later session start."""
-    inst = _load(tmp_path)
+    inst = owned(_load(tmp_path))
     assert inst.atl is not None
     names = {getattr(c, "name", None) for c in inst.atl.recall(limit=50)}
     assert "lantern" in names, "ATL was not restored by load.agent() (D17)"
@@ -98,17 +98,17 @@ def test_error_is_actionable(agent_home, tmp_path):
     assert ei.value.context["agent_id"] == "scout"
 
 
-def test_fresh_is_an_explicit_opt_in(agent_home, tmp_path):
+def test_fresh_is_an_explicit_opt_in(owned, agent_home, tmp_path):
     (agent_home / "hippocampus.json").write_text("{not json", encoding="utf-8")
-    inst = _load(tmp_path, on_corrupt="fresh")
+    inst = owned(_load(tmp_path, on_corrupt="fresh"))
     assert inst is not None
 
 
-def test_fresh_does_not_delete_the_corrupt_file(agent_home, tmp_path):
+def test_fresh_does_not_delete_the_corrupt_file(owned, agent_home, tmp_path):
     """Choosing 'fresh' must not destroy recoverable bytes."""
     p = agent_home / "hippocampus.json"
     p.write_text("{not json", encoding="utf-8")
-    _load(tmp_path, on_corrupt="fresh")
+    owned(_load(tmp_path, on_corrupt="fresh"))
     assert p.read_text(encoding="utf-8") == "{not json"
 
 
@@ -117,12 +117,12 @@ def test_invalid_on_corrupt_rejected(agent_home, tmp_path):
         _load(tmp_path, on_corrupt="ignore")
 
 
-def test_healthy_agent_still_loads_clean(agent_home, tmp_path):
-    inst = _load(tmp_path)
+def test_healthy_agent_still_loads_clean(owned, agent_home, tmp_path):
+    inst = owned(_load(tmp_path))
     assert inst.agent_id == "scout"
 
 
-def test_create_path_is_unaffected_by_corrupt_files(agent_home, tmp_path, caplog):
+def test_create_path_is_unaffected_by_corrupt_files(owned, agent_home, tmp_path, caplog):
     """Blast-radius guard: only the stable load path opts into raising.
 
     Post-D28 (1.2 gate 8(c)) the FRESH create path reads NOTHING — SCN's
@@ -141,7 +141,7 @@ def test_create_path_is_unaffected_by_corrupt_files(agent_home, tmp_path, caplog
     factory = AgentFactory(base_data_dir=str(tmp_path))
     # Fresh path: succeeds AND reads no persisted file at all.
     with caplog.at_level("WARNING"):
-        inst = factory.create_agent(AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None))
+        inst = owned(factory.create_agent(AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None)))
     assert inst is not None, "create.agent() must not inherit load.agent()'s strictness"
     assert not any("Corrupt" in r.getMessage() for r in caplog.records), (
         "the fresh create path read a persisted file — fresh is not fresh (D28)"
@@ -151,8 +151,10 @@ def test_create_path_is_unaffected_by_corrupt_files(agent_home, tmp_path, caplog
     # Reading path: the corrupt files are genuinely parsed (anti-vacuity for
     # the blast-radius claim), warned about, and construction still succeeds.
     with caplog.at_level("WARNING"):
-        inst2 = factory.create_agent(
-            AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None), auto_load=True
+        inst2 = owned(
+            factory.create_agent(
+                AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None), auto_load=True
+            )
         )
     assert inst2 is not None, "auto_load create must warn-and-continue, not raise"
     assert any("Corrupt scn" in r.getMessage() for r in caplog.records), (
@@ -160,7 +162,7 @@ def test_create_path_is_unaffected_by_corrupt_files(agent_home, tmp_path, caplog
     )
 
 
-def test_create_is_fresh_scn_does_not_leak_previous_temporal_state(agent_home, tmp_path):
+def test_create_is_fresh_scn_does_not_leak_previous_temporal_state(owned, agent_home, tmp_path):
     """D28 (1.2 gate 8(c)): ``create``'s documented contract is "always start
     fresh" — until 2026-09-05, SCN alone leaked the previous session's temporal
     state through it. Fresh must not restore; ``auto_load=True`` must."""
@@ -174,15 +176,17 @@ def test_create_is_fresh_scn_does_not_leak_previous_temporal_state(agent_home, t
     assert (agent_home / "scn.json").exists()
 
     factory = AgentFactory(base_data_dir=str(tmp_path))
-    fresh = factory.create_agent(AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None))
+    fresh = owned(factory.create_agent(AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None)))
     assert fresh.memory_hub.scn.get_signature("d28_probe") is None, (
         "a FRESH agent inherited the previous session's temporal state (D28)"
     )
     # The write side stays bound: a fresh agent persists at session end.
     assert fresh.memory_hub.scn.persistence_path == str(agent_home / "scn.json")
 
-    loaded = factory.create_agent(
-        AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None), auto_load=True
+    loaded = owned(
+        factory.create_agent(
+            AgentConfig(agent_id="scout", persistence_dir=str(agent_home), policy=None), auto_load=True
+        )
     )
     assert loaded.memory_hub.scn.get_signature("d28_probe") is not None, (
         "auto_load=True stopped restoring SCN — the fix over-rotated"
@@ -200,11 +204,11 @@ def test_auto_load_true_on_factory_still_raises_when_asked(tmp_path, agent_home)
         factory.create_agent(cfg, auto_load=True)
 
 
-def test_corruption_is_logged_even_when_not_raising(agent_home, tmp_path, caplog):
+def test_corruption_is_logged_even_when_not_raising(owned, agent_home, tmp_path, caplog):
     """The pre-fix code swallowed silently; 'warn' mode must still be loud."""
     (agent_home / "hippocampus.json").write_text("{not json", encoding="utf-8")
     with caplog.at_level("WARNING"):
-        _load(tmp_path, on_corrupt="fresh")
+        owned(_load(tmp_path, on_corrupt="fresh"))
     assert any("Corrupt hippocampus" in r.getMessage() for r in caplog.records), "corruption must be logged"
 
 
@@ -272,7 +276,7 @@ def test_subsystem_that_fails_to_build_is_never_silently_absent(agent_home, tmp_
     assert "memory_hub" in reported, f"a null MemoryHub went unreported: {reported}"
 
 
-def test_ec_is_restored_alongside_nac(agent_home, tmp_path):
+def test_ec_is_restored_alongside_nac(owned, agent_home, tmp_path):
     """D2's invariant at the LOAD site: a restored NAc may not get a fresh EC."""
     from maxim.similarity.ec import ECConfig, EntorhinalCortex
 
@@ -280,7 +284,7 @@ def test_ec_is_restored_alongside_nac(agent_home, tmp_path):
     ec.save(str(agent_home / "ec.json"))
     (agent_home / "nac.json").write_text("{}", encoding="utf-8")
 
-    inst = _load(tmp_path, on_corrupt="fresh")
+    inst = owned(_load(tmp_path, on_corrupt="fresh"))
     hub_ec = getattr(inst.memory_hub, "ec", None)
     assert hub_ec is not None
     assert getattr(hub_ec.config, "persistence_path", None) == str(agent_home / "ec.json"), (
@@ -288,7 +292,7 @@ def test_ec_is_restored_alongside_nac(agent_home, tmp_path):
     )
 
 
-def test_half_present_nac_ec_pair_warns_but_still_loads(agent_home, tmp_path, caplog):
+def test_half_present_nac_ec_pair_warns_but_still_loads(owned, agent_home, tmp_path, caplog):
     """nac.json without ec.json is the dangling-bias state D2 describes — but it
     is also the NORMAL state of every agent saved before EC was persisted on
     this path, so it must be loud, not fatal. Refusing would make every
@@ -296,23 +300,23 @@ def test_half_present_nac_ec_pair_warns_but_still_loads(agent_home, tmp_path, ca
     (agent_home / "nac.json").write_text("{}", encoding="utf-8")
     assert not (agent_home / "ec.json").exists()
     with caplog.at_level("WARNING"):
-        inst = _load(tmp_path)
+        inst = owned(_load(tmp_path))
     assert inst is not None, "a legacy half-pair must still load"
     assert any("Half-present NAc/EC pair" in r.getMessage() for r in caplog.records), "the half-pair must be reported"
 
 
-def test_complete_pair_is_not_flagged(agent_home, tmp_path):
+def test_complete_pair_is_not_flagged(owned, agent_home, tmp_path):
     from maxim.similarity.ec import ECConfig, EntorhinalCortex
 
     EntorhinalCortex(config=ECConfig(persistence_path=str(agent_home / "ec.json"))).save(str(agent_home / "ec.json"))
     (agent_home / "nac.json").write_text("{}", encoding="utf-8")
-    inst = _load(tmp_path)  # must not raise
+    inst = owned(_load(tmp_path))  # must not raise
     assert inst is not None
 
 
-def test_session_start_does_not_wipe_writes_made_after_load(agent_home, tmp_path):
+def test_session_start_does_not_wipe_writes_made_after_load(owned, agent_home, tmp_path):
     """ATL.load_state clears before restoring — a second read would discard writes."""
-    inst = _load(tmp_path)
+    inst = owned(_load(tmp_path))
     inst.atl.store(SemanticMemory(id="d17-rope", timestamp=0.0, name="rope", definition="cordage", category="object"))
     inst.memory_hub.on_session_start(owner=object())
     names = {getattr(c, "name", None) for c in inst.atl.recall(limit=50)}

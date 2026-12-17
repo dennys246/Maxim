@@ -453,3 +453,19 @@ def test_every_job_running_a_diff_lint_can_read_its_push_base():
         assert perms.get("actions") == "read" and perms.get("pull-requests") == "read", (name, perms)
         assert (job.get("env") or {}).get("GH_TOKEN") == "${{ github.token }}", name
     assert set(checked) >= {"lint", "unit-tests"}, checked
+
+
+# ── is_ancestor: only git's own "no" is False (the rule-7 PR) ────────────────
+
+
+def test_is_ancestor_answers_yes_and_no(main_repo):
+    c1, _c2, c3 = _shas(main_repo)
+    assert _lint_git.is_ancestor(main_repo, c1, c3) is True
+    assert _lint_git.is_ancestor(main_repo, c3, c1) is False
+
+
+def test_is_ancestor_raises_on_a_git_error_instead_of_answering_no(main_repo):
+    """The old ``_is_ancestor`` read every git failure (a missing object, exit 128) as "not an ancestor", so a broken
+    clone silently changed push_base's and rule 7's answers."""
+    with pytest.raises(_lint_git.GitUnavailable, match="is-ancestor"):
+        _lint_git.is_ancestor(main_repo, "0" * 40, "HEAD")

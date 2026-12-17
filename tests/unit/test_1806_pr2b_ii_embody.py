@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from maxim import cli, cli_utils, devices
+from maxim import cli, cli_signals, cli_utils, devices
 from maxim.cli_device import plan_embody
 from maxim.cli_parser import _build_parser
 from maxim.exceptions import (
@@ -573,6 +573,7 @@ def test_embody_is_adopted_as_the_runs_typed_settings(rosie) -> None:
         ["embody", "rosie", "--operational-mode", "singularity", "--llm", "gemma-7b-it", "--mode", "sleep"]
     )
     assert stop is None
+    assert cli_signals._mode == "non_sim"  # the run-mode declaration moved into _parsed_launch (#1344)
     assert (args.device, args.mode, args.require_media, args.operational_mode, args.language_model) == (
         "rosie",
         "sleep",  # never the parser's exploration default: the plan said the head stays still (review E3)

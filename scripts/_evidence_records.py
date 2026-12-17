@@ -386,9 +386,82 @@ def judge_sim_fields(sim: dict, j: Judgement, ctx: Ctx, label: str, tree: str | 
 # that RAN, never from the record. The writer's literal lives in this file at the executed commit.
 PROVENANCE_SCHEMA_PATH = "src/maxim/simulation/report.py"
 PROVENANCE_SCHEMA_NAME = "PROVENANCE_SCHEMA"
-B0_IDENTITY_SOURCES = frozenset({"local_file", "server_reported", "provider_name"})
+# ``local_file_late`` (B0b): an owned server hashed only after it began serving. B0-valid (a SHA-256, checked like
+# ``local_file``); only the AUT-model attribution refuses it.
+B0_IDENTITY_SOURCES = frozenset({"local_file", "local_file_late", "server_reported", "provider_name"})
+B0_SHA_SOURCES = frozenset({"local_file", "local_file_late"})
 B0_OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
 UNPARSEABLE = "unparseable"
+# B0b (docs/plans/baseline_floors_b0b_approach.md §4): the closed verdict values and refusal reasons, restated from
+# ``src/maxim/simulation/serving_provenance.py::AttributionRefusal`` (a parity test pins the two).
+B0B_VALUES = frozenset({"established", "not_established"})
+B0B_REASONS = (
+    "serving_not_captured",
+    "window_incomplete",
+    "concurrent_sims",
+    "model_changed",
+    "not_citable_finish",
+    "no_aut_router",
+    "shared_router",
+    "aut_worker_router_mismatch",
+    "no_aut_agent_id",
+    "colliding_aut_agent_id",
+    "unattributed_call",
+    "non_aut_role_on_aut_router",
+    "aut_role_off_aut_router",
+    "aut_agent_id_non_aut_role",
+    "capped_agent_ids",
+    "identity_counts_unbalanced",
+    "no_completed_aut_dispatch",
+    "multiple_aut_identities",
+    "aut_identity_attested",
+    "aut_identity_late",
+    "prior_state",
+)
+# #1944 PR B (docs/plans/run_evidence_stamps_approach.md §Final stamp names): the run-evidence stamp's exact key sets,
+# restated from ``src/maxim/simulation/run_evidence.py`` (a parity test pins the two). This gate checks the SHAPE only;
+# what the values must be is the B4 fence's question, not every record's.
+RUN_EVIDENCE_KEYS = frozenset(
+    {
+        "sealed",
+        "clean_sim",
+        "loops",
+        "sent_calls",
+        "bound_sends",
+        "derived_calls",
+        "unverified_requests",
+        "aut_state_origin",
+        "inherited_from",
+        "tag_coverage",
+        "operator_injections",
+        "external_tool_results",
+        "channels",
+        "diagnostics",
+        "boot_stores_sha256",
+        "stores_sha256",
+        "end_stores_sha256",
+    }
+)
+RUN_EVIDENCE_CHANNEL_KEYS = frozenset(
+    {
+        "stdin",
+        "argv",
+        "registered_tools",
+        "prompt_handler",
+        "entry",
+        "comms",
+        "tools",
+        "prefetch",
+        "components",
+        "config",
+        "prompts_dir",
+        "llm_endpoints",
+        "cloud_allowed",
+    }
+)
+RUN_EVIDENCE_INHERITED_KEYS = frozenset({"harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256"})
+B0B_COLLIDING_IDS = frozenset({"sim_orchestrator", "unattributed", "sim_sub_aut", "<other>"})
+B0B_HASHED_PREFIX = "#"
 
 
 def provenance_schema_in(source: bytes | None):
@@ -474,8 +547,12 @@ def judge_b0_fields(sim: dict, j: Judgement, ctx: Ctx, label: str, executed: str
     for key, want in (("concurrent_sims", False), ("sampling_complete", True), ("model_changed_during_run", False)):
         if sim.get(key) is not want:
             j.fail(f"{label}: {key} is {sim.get(key)!r}")
-    if sim.get("aut_model_attribution") != "not_established":
+    if value == 2 and sim.get("aut_model_attribution") != "not_established":
         j.fail(f"{label}: aut_model_attribution {sim.get('aut_model_attribution')!r}")
+    if value >= 3:
+        judge_b0b_attribution(sim, j, label)
+    if value >= 4:
+        judge_run_evidence_shape(sim.get("run_evidence"), j, label)
     if not isinstance(sim.get("scenario_sha256"), str) or not HEX64.match(sim["scenario_sha256"]):
         j.fail(f"{label}: no scenario_sha256")
     index = sim.get("session_index")
@@ -515,12 +592,148 @@ def judge_b0_router(r, j: Judgement, label: str) -> None:
         source, identity = e.get("identity_source"), e.get("identity")
         if source not in B0_IDENTITY_SOURCES:
             j.fail(f"{label}: identity_source {source!r} is not established")
-        elif source == "local_file" and not (isinstance(identity, str) and HEX64.match(identity)):
-            j.fail(f"{label}: local_file identity {identity!r} is not a sha256")
+        elif source in B0_SHA_SOURCES and not (isinstance(identity, str) and HEX64.match(identity)):
+            j.fail(f"{label}: {source} identity {identity!r} is not a sha256")
         elif not (isinstance(identity, str) and identity):
             j.fail(f"{label}: no identity")
         if type(e.get("seed_honoured")) is not bool:
             j.fail(f"{label}: seed_honoured {e.get('seed_honoured')!r}")
+
+
+def b0b_refusals(sim: dict) -> set[str]:
+    """B0b's refusals recomputed from the record alone (AT3 (a), R2-DSF3), with this gate's own code: I7's six
+    clauses, the identity-sum balance, AT1 (every AUT-serial entry ``local_file``; ``local_file_late`` is its own
+    reason), AT2 (one distinct (identity, identity_source, model, served_id)), AT6 (``session_index == 0``), the window
+    flags and a citable ``finish_reason``. ``aut_worker_router_mismatch`` is writer-only and never recomputed."""
+    out: set[str] = set()
+    if sim.get("serving_captured") is not True:
+        out.add("serving_not_captured")
+    if sim.get("sampling_complete") is not True:
+        out.add("window_incomplete")
+    if sim.get("concurrent_sims") is not False:
+        out.add("concurrent_sims")
+    if sim.get("model_changed_during_run") is not False:
+        out.add("model_changed")
+    if not finish_ok(sim.get("finish_reason")):
+        out.add("not_citable_finish")
+    aut = sim.get("aut_router_serial")
+    if type(aut) is not int:
+        out.add("no_aut_router")
+    elif aut == sim.get("language_router_serial"):
+        out.add("shared_router")
+    aid = sim.get("aut_agent_id")
+    if not (isinstance(aid, str) and aid):
+        out.add("no_aut_agent_id")
+        aid = None
+    elif aid in B0B_COLLIDING_IDS or aid.startswith(B0B_HASHED_PREFIX):
+        out.add("colliding_aut_agent_id")
+    calls = sim.get("llm_calls") if isinstance(sim.get("llm_calls"), dict) else {}
+    keys = ("started", *B0_OUTCOMES)
+    done = False
+    for serial, r in calls.items():
+        r = r if isinstance(r, dict) else {}
+        ids = r.get("identities")
+        rows = [i for i in ids if isinstance(i, dict)] if isinstance(ids, list) else []
+        counts = r.get("counts") if isinstance(r.get("counts"), dict) else {}
+        try:
+            even = isinstance(ids, list) and all(sum(i["counts"][k] for i in rows) == counts.get(k) for k in keys)
+        except (KeyError, TypeError):
+            even = False
+        if not even or len(rows) != len(ids or []):
+            out.add("identity_counts_unbalanced")
+        mine = type(aut) is int and serial == str(aut)
+        for i in rows:
+            role, who, c = (
+                i.get("role"),
+                i.get("agent_id"),
+                i.get("counts") if isinstance(i.get("counts"), dict) else {},
+            )
+            if role == "unattributed":
+                out.add("unattributed_call")
+            if who == "<other>":
+                out.add("capped_agent_ids")
+            if mine and role != "aut":
+                out.add("non_aut_role_on_aut_router")
+            if role == "aut" and not mine:
+                out.add("aut_role_off_aut_router")
+            if aid is not None and who == aid and role != "aut":
+                out.add("aut_agent_id_non_aut_role")
+            if mine and role == "aut" and aid is not None and who == aid and type(c.get("success")) is int:
+                done = done or c["success"] > 0
+        if mine:
+            entries = [e for e in r.get("entries") or [] if isinstance(e, dict)]
+            sources = {e.get("identity_source") for e in entries}
+            if any(src not in ("local_file", "local_file_late") for src in sources):
+                out.add("aut_identity_attested")
+            if "local_file_late" in sources:
+                out.add("aut_identity_late")
+            if (
+                len(
+                    {(e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries}
+                )
+                > 1
+            ):
+                out.add("multiple_aut_identities")
+    if not done:
+        out.add("no_completed_aut_dispatch")
+    if type(sim.get("session_index")) is not int or sim.get("session_index") != 0:
+        out.add("prior_state")
+    return out
+
+
+def judge_run_evidence_shape(evidence, j: Judgement, label: str) -> None:
+    """The run-evidence stamp (schema >= 4) has exactly its key sets: a dict with every top-level key, a ``channels``
+    dict with every channel, a ``diagnostics`` dict, and ``inherited_from`` either None or a dict with exactly its keys.
+    Values are not judged here."""
+    if not isinstance(evidence, dict):
+        j.fail(f"{label}: no run_evidence")
+        return
+    if set(evidence) != RUN_EVIDENCE_KEYS:
+        j.fail(f"{label}: run_evidence keys {sorted(set(evidence) ^ RUN_EVIDENCE_KEYS)} differ from the stamp's")
+        return
+    channels = evidence["channels"]
+    if not isinstance(channels, dict) or set(channels) != RUN_EVIDENCE_CHANNEL_KEYS:
+        j.fail(f"{label}: run_evidence channels are not the stamp's channel set")
+    if not isinstance(evidence["diagnostics"], dict):
+        j.fail(f"{label}: run_evidence diagnostics is not a dict")
+    inherited = evidence["inherited_from"]
+    if inherited is not None and not (isinstance(inherited, dict) and set(inherited) == RUN_EVIDENCE_INHERITED_KEYS):
+        j.fail(f"{label}: run_evidence inherited_from is not None or the stamp's key set")
+
+
+def judge_b0b_attribution(sim: dict, j: Judgement, label: str) -> None:
+    """A schema >= 3 record's AUT-model fields (B0b): every serial carries ``identities``, the persisted serials'
+    starts sum to ``window_started_total``, the value and reasons are from the closed sets, the reasons are empty
+    exactly when the value is ``established``, and ``established`` holds only when :func:`b0b_refusals` finds nothing
+    (the gate never takes the writer's word for it). A missing ``aut_agent_id`` is refused through the recomputation
+    (``no_aut_agent_id``), not as a key check (a harness row's projection always carries the key). A
+    ``not_established`` record's reasons are not checked for completeness: it claims nothing."""
+    calls = sim.get("llm_calls")
+    if isinstance(calls, dict):
+        for serial, r in calls.items():
+            if not isinstance(r, dict) or not isinstance(r.get("identities"), list):
+                j.fail(f"{label} router {serial}: no identities (schema >= 3)")
+        total = sim.get("window_started_total")
+        started = [as_dict(as_dict(r).get("counts")).get("started") for r in calls.values()]
+        if type(total) is not int or not all(type(n) is int for n in started) or sum(started) != total:
+            j.fail(f"{label}: persisted serials' starts {started!r} do not sum to window_started_total {total!r}")
+    value, reasons = sim.get("aut_model_attribution"), sim.get("aut_model_attribution_reasons")
+    if value not in B0B_VALUES:
+        j.fail(f"{label}: aut_model_attribution {value!r}")
+        return
+    if (
+        not isinstance(reasons, list)
+        or len(set(map(str, reasons))) != len(reasons)
+        or not set(reasons) <= set(B0B_REASONS)
+    ):
+        j.fail(f"{label}: aut_model_attribution_reasons {reasons!r} are not from the closed set")
+        return
+    if (value == "established") != (reasons == []):
+        j.fail(f"{label}: aut_model_attribution {value!r} with reasons {reasons!r}")
+        return
+    found = b0b_refusals(sim)
+    if value == "established" and found:
+        j.fail(f"{label}: stamped established, but the gate finds {sorted(found)}")
 
 
 def judge_sim_report(report, j: Judgement, ctx: Ctx) -> None:

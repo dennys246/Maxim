@@ -423,7 +423,7 @@ class TestInteractionToolEndToEnd:
                 return PromptResponse(value="option B")
 
         set_interactive_mode(InteractiveMode.ON)
-        tool = RequestInteractionTool(prompt_handler=_TestHandler())
+        tool = RequestInteractionTool(approval_exempt=False, prompt_handler=_TestHandler())
         out = tool.execute(question="Pick one", options=["option A", "option B"])
 
         assert out.success is True
@@ -440,7 +440,7 @@ class TestInteractionToolEndToEnd:
                 raise AssertionError("Should not be called")
 
         set_interactive_mode(InteractiveMode.OFF)
-        tool = RequestInteractionTool(prompt_handler=_TestHandler())
+        tool = RequestInteractionTool(approval_exempt=False, prompt_handler=_TestHandler())
         out = tool.execute(question="Continue?")
 
         assert out.success is True
@@ -452,11 +452,11 @@ class TestInteractionToolEndToEnd:
         from maxim.tools.display import RequestInteractionTool
 
         set_interactive_mode(InteractiveMode.ON)
-        tool = RequestInteractionTool(prompt_handler=None)
+        tool = RequestInteractionTool(approval_exempt=False, prompt_handler=None)
         out = tool.execute(question="Pick", options=["x", "y"])
 
         assert out.success is True
-        assert "could not be collected" in out.output.lower()
+        assert out.output.startswith("No one answered; the default was used:")  # #1944 wording
         assert out.metadata["was_prompted"] is False
         assert out.metadata["reason"] == "no_handler"
 

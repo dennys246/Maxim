@@ -10,7 +10,9 @@ says how the words arrived, and stays as it is.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
 from typing import Any
 
@@ -113,3 +115,28 @@ def needs_person_detail(cause: str, approver: InputSource) -> str:
     """Why an approved action needs a person, from its cause and who approved it (#1185): true for the loop's own
     non-interactive answer, an interactive run nobody answered, and a future voice-only reason alike."""
     return f"{cause} needs a person's approval; {_WHO.get(approver, 'no person approved it')}"
+
+
+# The DERIVED marker (#1944 PR B2, owner decision D1): a model call whose inputs are the run's own text (the narrator,
+# the DM, the fear review, the entity designer, the roundup) is not bound to an input source; its cleanliness follows
+# from the run's bound sends. It is a context-local scope, not a request key, so the derived sites keep their call
+# signatures (``generate_json(prompt, ...)``, which tests fake narrowly). The router reads it once per dispatch, where
+# the dispatch is counted (``call_accounting.classify_origin``); a bound origin in the request wins over it. A site
+# that forgets the scope counts as unmarked, which is unverified: it fails a row, never passes one. The sites are
+# pinned by ``tests/unit/test_run_evidence_b2.py``'s census, so adding one is a reviewed diff.
+_DERIVED: ContextVar[bool] = ContextVar("maxim_derived_call", default=False)
+
+
+@contextmanager
+def derived_scope() -> Iterator[None]:
+    """Mark every model call made inside this block as DERIVED (see ``_DERIVED``)."""
+    token = _DERIVED.set(True)
+    try:
+        yield
+    finally:
+        _DERIVED.reset(token)
+
+
+def derived_active() -> bool:
+    """Whether the current context is inside :func:`derived_scope`."""
+    return _DERIVED.get()

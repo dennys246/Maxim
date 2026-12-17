@@ -70,7 +70,7 @@ FAST = {
 }
 
 
-def _build(tmp_path: Path, srv: ScriptedWaterBridge, agent_id: str):
+def _build(tmp_path: Path, srv: ScriptedWaterBridge, agent_id: str, *, owned):
     from maxim.simulation.minecraft_harness import MinecraftSyncPump, build_minecraft_aut
     from survival_world.common import make_fresh_encoder
 
@@ -78,6 +78,7 @@ def _build(tmp_path: Path, srv: ScriptedWaterBridge, agent_id: str):
     aut = build_minecraft_aut(
         agent_id=agent_id, bridge_port=srv.port, persistence_dir=str(home), entity_ref="bodies/minecraft_player"
     )
+    owned(aut.bio)  # #1263: the test stops the hub's extractor worker at its teardown
     aut.bio.memory_hub.on_session_start(owner=aut)  # the harness owns it, as the scripts do (#1438 PR 0)
     encoder = make_fresh_encoder(aut)
     pump = MinecraftSyncPump(aut, interval_s=0.25)
@@ -86,11 +87,11 @@ def _build(tmp_path: Path, srv: ScriptedWaterBridge, agent_id: str):
 
 
 @pytest.mark.timeout(180)
-def test_water_trial_ticks_acts_and_the_staging_close_persists_fear(tmp_path: Path) -> None:
+def test_water_trial_ticks_acts_and_the_staging_close_persists_fear(tmp_path: Path, owned) -> None:
     srv = ScriptedWaterBridge(shore=SHORE, submerged=SUBMERGED)
     rcon = ScriptedWaterControl(srv)
     agent_id = "smoke_water"
-    aut, encoder, pump, home = _build(tmp_path, srv, agent_id)
+    aut, encoder, pump, home = _build(tmp_path, srv, agent_id, owned=owned)
     trial = WaterTrial(
         aut=aut,
         rcon=rcon,
@@ -179,7 +180,7 @@ def test_water_trial_ticks_acts_and_the_staging_close_persists_fear(tmp_path: Pa
 
 
 @pytest.mark.timeout(240)
-def test_donor_sequence_over_the_scripted_bridge_passes_the_staged_sanity(tmp_path: Path, monkeypatch) -> None:
+def test_donor_sequence_over_the_scripted_bridge_passes_the_staged_sanity(tmp_path: Path, monkeypatch, owned) -> None:
     # LOCKSTEP (#951): the donor's fear is 0.5 x intensity summed over the oxygen pains published
     # during the scripted ramp, so on wall time a slow runner saw fewer ramp states and shipped -0.76
     # against the frozen cap of -1.0. The world now advances exactly as far as the harness sleeps, so
@@ -189,7 +190,7 @@ def test_donor_sequence_over_the_scripted_bridge_passes_the_staged_sanity(tmp_pa
     srv = ScriptedWaterBridge(shore=SHORE, submerged=SUBMERGED, clock=world_clock)
     rcon = ScriptedWaterControl(srv)
     agent_id = "smoke_donor"
-    aut, encoder, pump, home = _build(tmp_path, srv, agent_id)
+    aut, encoder, pump, home = _build(tmp_path, srv, agent_id, owned=owned)
     lockstep = LockstepTime(world_clock)
     monkeypatch.setattr(sys.modules[WaterTrial.__module__], "time", lockstep)
     trial = WaterTrial(
@@ -301,10 +302,10 @@ def test_staging_close_refuses_when_the_hub_session_is_not_active() -> None:
 
 
 @pytest.mark.timeout(60)
-def test_settle_guard_refuses_rain_and_an_absent_key(tmp_path: Path) -> None:
+def test_settle_guard_refuses_rain_and_an_absent_key(tmp_path: Path, owned) -> None:
     srv = ScriptedWaterBridge(shore=SHORE, submerged=SUBMERGED)
     rcon = ScriptedWaterControl(srv)
-    aut, encoder, pump, home = _build(tmp_path, srv, "smoke_guard")
+    aut, encoder, pump, home = _build(tmp_path, srv, "smoke_guard", owned=owned)
     try:
         time.sleep(0.5)
         bad = WaterTrial(
@@ -347,7 +348,7 @@ def test_settle_guard_refuses_rain_and_an_absent_key(tmp_path: Path) -> None:
 
 
 @pytest.mark.timeout(120)
-def test_without_the_reopen_the_staging_close_refuses_instead_of_staging_stale_fear(tmp_path: Path) -> None:
+def test_without_the_reopen_the_staging_close_refuses_instead_of_staging_stale_fear(tmp_path: Path, owned) -> None:
     """The hub-session trap in its original shape: the liveness loop's own session pair closes the
     hub; fear booked afterwards would never reach the staged nac. With the trial's re-open disabled
     and the hub refusing to re-open, the close must REFUSE (nothing persisted) — never copy the
@@ -355,7 +356,7 @@ def test_without_the_reopen_the_staging_close_refuses_instead_of_staging_stale_f
     srv = ScriptedWaterBridge(shore=SHORE, submerged=SUBMERGED)
     rcon = ScriptedWaterControl(srv)
     agent_id = "smoke_trap"
-    aut, encoder, pump, home = _build(tmp_path, srv, agent_id)
+    aut, encoder, pump, home = _build(tmp_path, srv, agent_id, owned=owned)
     trial = WaterTrial(
         aut=aut,
         rcon=rcon,

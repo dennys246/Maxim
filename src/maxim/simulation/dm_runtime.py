@@ -23,6 +23,7 @@ from typing import Any
 from maxim.exceptions import ToolEffectRefused
 from maxim.simulation.dm_schema import CampaignDef, EncounterDef, roll_dice
 from maxim.utils.call_identity import CallRole, role_scope
+from maxim.utils.input_source import derived_scope
 from maxim.utils.net import redact_urls
 
 log = logging.getLogger(__name__)
@@ -406,6 +407,8 @@ class DMRuntime:
                 pass
 
             try:
+                # In-fiction player speech binds the bridge's own sim origin, never OPERATOR (#1944): an OPERATOR
+                # stamp would let role-play text satisfy the human-approver set.
                 self._bridge.send_and_wait(
                     f"[Player says: {value}]",
                     salience=0.8,
@@ -578,8 +581,9 @@ class DMRuntime:
                     f'The player responded: "{response_text[:300]}"\n'
                     f'Which choice did the player pick? Reply with JSON: {{"choice": "<choice_name>"}}'
                 )
-                with role_scope(self.role):
-                    llm_result = self._llm.generate_json(prompt, max_tokens=30)
+                with derived_scope():  # #1944 PR B2: a derived call (D1)
+                    with role_scope(self.role):
+                        llm_result = self._llm.generate_json(prompt, max_tokens=30)
                 if isinstance(llm_result, dict):
                     picked = llm_result.get("choice", "").lower()
                     for choice in encounter.choices:

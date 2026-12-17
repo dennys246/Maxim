@@ -171,12 +171,17 @@ HARNESS_RUN_ID_ENV = "MAXIM_HARNESS_RUN_ID"
 
 # The provenance block's schema (baseline floors B0). The evidence gate reads this literal from the EXECUTED
 # commit's source, so it must stay a plain top-level ``NAME = <int>`` assignment
-# (docs/plans/baseline_floors_b0.md §What the gate checks).
-PROVENANCE_SCHEMA = 2
+# (docs/plans/baseline_floors_b0.md §What the gate checks). 3 since B0b: the per-serial ``identities``, the AUT-model
+# verdict and its reasons (docs/plans/baseline_floors_b0b_approach.md §5). 4 since #1944 PR B: the ``run_evidence`` stamp
+# (``simulation/run_evidence.py``), so a reader can tell code that cannot emit it from code that dropped it.
+PROVENANCE_SCHEMA = 4
 
 # The token of this sim's serving start capture (held in simulation/serving_provenance.py, so the stamp stays
 # plain JSON); run_provenance pops it.
 SERVING_TOKEN_KEY = "serving_token"
+# The token of this sim's run-evidence record (held in simulation/run_evidence.py, for the same reason); run_provenance
+# drops it from the stamp and reads the record at every report build, and the run's teardown releases it.
+RUN_EVIDENCE_TOKEN_KEY = "run_evidence_token"
 
 
 def capture_start_provenance(*, scenario_objects: tuple[Any, ...] = ()) -> dict[str, Any]:
@@ -198,28 +203,39 @@ def capture_start_provenance(*, scenario_objects: tuple[Any, ...] = ()) -> dict[
     except ConfigurationError as e:  # a malformed env value must not cost the run its start
         logger.warning("report provenance: llm.n_ctx unresolved (%s: %s)", type(e).__name__, e)
         n_ctx, n_ctx_source = None, f"unresolved: {type(e).__name__}"
+    from maxim.simulation import run_evidence
     from maxim.simulation.serving_provenance import capture_serving_start
 
     run_id = os.environ.get(HARNESS_RUN_ID_ENV, "").strip()
-    return {
-        SERVING_TOKEN_KEY: capture_serving_start(scenario_objects=scenario_objects),
-        **_code_stamp(Path(maxim.__file__).resolve()),
-        **({"harness_run_id": run_id} if run_id else {}),
-        "python": sys.executable,
-        "pythonpath": os.environ.get("PYTHONPATH", ""),
-        "maxim_version": maxim.__version__,
-        "configured_n_ctx": n_ctx,
-        "configured_n_ctx_source": n_ctx_source,
-    }
+    # First, so its boot digest of the data home's stores is taken before anything below can write there. Released if
+    # the rest of the capture raises: no token would reach a caller, so nothing else could release it.
+    evidence_token = run_evidence.begin(harness_run=bool(run_id))
+    try:
+        return {
+            RUN_EVIDENCE_TOKEN_KEY: evidence_token,
+            SERVING_TOKEN_KEY: capture_serving_start(scenario_objects=scenario_objects),
+            **_code_stamp(Path(maxim.__file__).resolve()),
+            **({"harness_run_id": run_id} if run_id else {}),
+            "python": sys.executable,
+            "pythonpath": os.environ.get("PYTHONPATH", ""),
+            "maxim_version": maxim.__version__,
+            "configured_n_ctx": n_ctx,
+            "configured_n_ctx_source": n_ctx_source,
+        }
+    except BaseException:
+        run_evidence.release(evidence_token)
+        raise
 
 
 def release_start_provenance(start: dict[str, Any]) -> None:
     """Release the serving registration ``capture_start_provenance`` made, for a sim that will never build its report
     (#1438 PR 1c: one refused after its start was captured). A held registration would stamp every later sim
-    ``concurrent_sims``."""
+    ``concurrent_sims``. The run's evidence record is released with it."""
+    from maxim.simulation import run_evidence
     from maxim.simulation.serving_provenance import release_serving_start
 
     release_serving_start(start.get(SERVING_TOKEN_KEY))
+    run_evidence.release(start.get(RUN_EVIDENCE_TOKEN_KEY))
 
 
 def run_provenance(
@@ -227,6 +243,9 @@ def run_provenance(
     *,
     llm_worker: Any | None,
     aut_worker: Any | None,
+    llm_router: Any | None,
+    aut_router: Any | None,
+    finish_reason: Any,
     resume: dict[str, Any] | None,
     adopted: bool,
     goal: str,
@@ -234,13 +253,19 @@ def run_provenance(
 ) -> dict[str, Any]:
     """``start`` (from :func:`capture_start_provenance`) plus what each LLM role actually ran with.
 
+    ``llm_router`` / ``aut_router`` (the routers the run handed its narrator and AUT slots) and ``finish_reason`` feed
+    B0b's AUT-model verdict (``serving_provenance.aut_attribution``): required keyword-only, so a forgotten one is a
+    ``TypeError``, never a serial silently read from a worker.
+
     Per role (``language``, ``aut``; ``None`` = no such worker): the router's own profile and configured
     window, and the worker's prompt budget, which is that window clamped to the smallest declared provider
     context. The code is stamped again here: the run counts as dirty if either stamp saw a dirty tree, and
     ``code_changed_during_run`` is true when the commit, the clean-tree state or the uncommitted diff moved
     while the run was going (an edit made and reverted inside it is not seen); the end values are kept
     beside the start ones. Profile and windows are read here, at report time: a mid-run model switch
-    would stamp the model the run ended on.
+    would stamp the model the run ended on. ``run_evidence`` is the run's record (``simulation/run_evidence.py``) as it
+    stands at this build; ``sim_teardown`` re-stamps it before each later save of the report. A start without a record
+    stamps every value ``None``.
 
     ``resume`` is ``None`` for a fresh run, else what the ``--resume-sim`` restore actually did
     (:func:`resume_stamp`); required, so a caller cannot forget to say whether the run resumed. ``adopted``
@@ -254,10 +279,12 @@ def run_provenance(
     """
     import maxim
 
+    from maxim.simulation import run_evidence
     from maxim.simulation.serving_provenance import serving_provenance
 
     start = dict(start)
     serving_token = start.pop(SERVING_TOKEN_KEY, None)
+    evidence_token = start.pop(RUN_EVIDENCE_TOKEN_KEY, None)
     resume_record = resume_stamp(resume) if resume is not None else None
 
     end = _code_stamp(Path(maxim.__file__).resolve()) if deadline is None else _STOPPED_CODE_STAMP
@@ -279,11 +306,17 @@ def run_provenance(
         "end_code_tree_sha256": end["code_tree_sha256"],
         **({"resume": resume_record} if resume_record is not None else {}),
         "provenance_schema": PROVENANCE_SCHEMA,
+        "run_evidence": run_evidence.stamp_for(evidence_token),
         **_offline_stamp(),
+        "aut_agent_id": start.get("aut_agent_id"),  # #1227's one stamp; None when no AUT loop bound one
         **serving_provenance(
             serving_token,
             llm_worker=llm_worker,
             aut_worker=aut_worker,
+            llm_router=llm_router,
+            aut_router=aut_router,
+            finish_reason=finish_reason,
+            aut_agent_id=start.get("aut_agent_id"),
             resume=resume_record,
             adopted=adopted,
             goal=goal,
@@ -888,6 +921,8 @@ def analyze_simulation(
 
     from maxim.utils.call_identity import CallRole, role_scope
 
+    from maxim.utils.input_source import derived_scope
+
     # Build analysis prompt from report data
     prompt = _build_roundup_prompt(report)
     system = (
@@ -899,14 +934,15 @@ def analyze_simulation(
 
     try:
         # A function, so the role binds at the call: the roundup is narrator wherever it falls (#1227, I7).
-        with role_scope(CallRole.NARRATOR):
-            response = llm_router.generate_json(
-                prompt,
-                system_override=system,
-                temperature=0.2,
-                max_tokens=2048,
-                request_context=request_context,
-            )
+        with derived_scope():  # #1944 PR B2: a derived call (D1)
+            with role_scope(CallRole.NARRATOR):
+                response = llm_router.generate_json(
+                    prompt,
+                    system_override=system,
+                    temperature=0.2,
+                    max_tokens=2048,
+                    request_context=request_context,
+                )
 
         if isinstance(response, dict):
             report.llm_summary = str(response.get("summary", ""))

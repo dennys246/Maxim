@@ -191,6 +191,7 @@ def test_a_machine_approval_refuses_what_needs_a_person(monkeypatch, tmp_path, p
         level="planning",
         policy=policy,
         interactive=False,
+        approval_exempt=True,  # #1944 D4b: only a clean sim machine-approves a plan nobody answers
     )
     assert obs.executed == []
     [refused] = _events(obs, "plan_refused")
@@ -201,7 +202,9 @@ def test_a_machine_approval_refuses_what_needs_a_person(monkeypatch, tmp_path, p
 
 
 def test_a_machine_approval_runs_what_needs_no_person(monkeypatch, tmp_path):
-    obs = run_once(monkeypatch, tmp_path, plan_text=PLAN, max_steps=10, level="planning", interactive=False)
+    obs = run_once(
+        monkeypatch, tmp_path, plan_text=PLAN, max_steps=10, level="planning", interactive=False, approval_exempt=True
+    )
     assert [e["_tool"] for e in obs.executed] == [TOOL]
     [entry] = [a for a in obs.autonomy.get_audit_log() if a.action_type == "executed"]
     assert entry.human_involved is True  # the approved path's flag: approved, by a person or a policy
@@ -218,7 +221,8 @@ def test_three_non_interactive_plans_make_three_decisions(monkeypatch, tmp_path)
         then_propose=(SECOND, "third_1185"),
         submit_interval=0.0,
         max_steps=18,
-        interactive=False,  # the default `maxim --mode agentic --interactive false` shape
+        interactive=False,
+        approval_exempt=True,  # #1944 D4b: a clean sim machine-approves; elsewhere each plan is refused (below)
     )
     assert [e["_tool"] for e in obs.executed] == [TOOL, SECOND, "third_1185"]
     assert [d for d in _events(obs, "plan_refused") if d["reason"] == "awaiting_human"] == []
@@ -230,7 +234,10 @@ def test_three_non_interactive_plans_make_three_decisions(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize("level", ["autonomous", "planning"])
 def test_a_sim_yes_dispatches_once_through_the_approved_path(monkeypatch, tmp_path, level):
-    obs = run_once(monkeypatch, tmp_path, plan_text=PLAN, sim_plan_answer="Yes.", max_steps=10, level=level)
+    # A clean sim's policy (#1944, owner decision A: a policy answers nothing anywhere else)
+    obs = run_once(
+        monkeypatch, tmp_path, plan_text=PLAN, sim_plan_answer="Yes.", max_steps=10, level=level, approval_exempt=True
+    )
     assert [e["_tool"] for e in obs.executed] == [TOOL]
     [entry] = [a for a in obs.autonomy.get_audit_log() if a.action_type == "executed"]
     assert entry.human_involved is True  # a sim AUTO_APPROVE counts as involved (execute_and_learn's docstring)
@@ -238,7 +245,7 @@ def test_a_sim_yes_dispatches_once_through_the_approved_path(monkeypatch, tmp_pa
 
 
 def test_a_sim_no_dispatches_nothing(monkeypatch, tmp_path):
-    obs = run_once(monkeypatch, tmp_path, plan_text=PLAN, sim_plan_answer="no", max_steps=10)
+    obs = run_once(monkeypatch, tmp_path, plan_text=PLAN, sim_plan_answer="no", max_steps=10, approval_exempt=True)
     assert obs.executed == []
 
 

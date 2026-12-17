@@ -159,9 +159,9 @@ def _run(
         obs.parked.append(dict(action))
         real_park(self, action, sim=sim)
 
-    def _queue(self: Any, action: dict[str, Any], *, confidence: float, sim: Any) -> None:
+    def _queue(self: Any, action: dict[str, Any], *, confidence: float, sim: Any, book_machine_refusal: Any) -> None:
         obs.queued.append((dict(action), confidence))
-        real_queue(self, action, confidence=confidence, sim=sim)
+        real_queue(self, action, confidence=confidence, sim=sim, book_machine_refusal=book_machine_refusal)
 
     from maxim.runtime import tool_dispatch
 
@@ -217,6 +217,8 @@ def _run(
     memory = build_memory()
     if heard is not None:  # what the memory heard and the loop has not submitted (#1451's unread inputs)
         memory.recent_cli_inputs = lambda: list(heard)  # type: ignore[attr-defined]
+        # ...and with who said each (#1943, point 5: the re-plan reads the pairs; unnamed here, so UNKNOWN)
+        memory.recent_cli_input_entries = lambda: [(h, InputSource.UNKNOWN) for h in heard]  # type: ignore[attr-defined]
     source = _Source()
     (tmp_path / "ws").mkdir(exist_ok=True)
     try:
@@ -362,9 +364,15 @@ def test_parallel_actions_run_together_as_one_batched_followup_and_skip_the_pass
 
 
 def test_a_plan_that_needs_approval_goes_through_the_plan_gate_and_skips_the_pass(monkeypatch, tmp_path):
-    from maxim.runtime import loop_controller
+    from maxim.simulation import sim_logger
 
-    monkeypatch.setattr(loop_controller, "no_person_to_ask", lambda: True)  # the non-interactive machine approval
+    # the non-interactive machine approval: interactive mode OFF, which every no-person site reads (#1944)
+    monkeypatch.setattr(sim_logger, "_interactive_mode", sim_logger.InteractiveMode.OFF)
+    # #1944 D4b and C2: the source stamped clean and approval-exempt (no hardware behind it), so the loop computes an
+    # exempt clean sim, where a plan nobody answers is machine-approved; anywhere else it is refused
+    # (test_interactive_off_prompts_1944.py)
+    monkeypatch.setattr(_Source, "clean_sim", True, raising=False)
+    monkeypatch.setattr(_Source, "approval_exempt", True, raising=False)
     proposal = _proposal(plan_text="1. run the probe", requires_approval=True)
     obs = _run(monkeypatch, tmp_path, {0: proposal}, steps=2)
     assert obs.executed == [(PROBE, {"n": 1})]  # run once, by the gate's approved path

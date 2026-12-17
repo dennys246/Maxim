@@ -399,6 +399,55 @@ def test_the_runtime_hands_the_requirement_to_the_registry(monkeypatch):
     assert seen["media_required"] is True
 
 
+def _bare_host(mode=None):
+    """A host with only ConnectionMixin: the refusals are measured there, not in the coverage-excluded selfy.py."""
+    from maxim.embodied_runtime.connection import ConnectionMixin
+
+    host = type("_Host", (ConnectionMixin,), {})()
+    if mode is not None:
+        host.mode = mode
+    return host
+
+
+@pytest.mark.parametrize(
+    "mode, media_required, required",
+    [
+        ("live", True, True),
+        ("exploration", True, True),
+        ("sleep", True, False),  # D28 as amended: carried, not enforced, outside a perception mode
+        ("live", False, False),
+        (None, True, False),  # a host with no mode never perceives
+    ],
+)
+def test_camera_required_is_the_grant_in_a_perception_mode(mode, media_required, required):
+    host = _bare_host(mode)
+    host._robot_request = RobotRequest(device="bot", media_required=media_required)
+    assert host._camera_required() is required
+
+
+def test_the_mixin_class_defaults_require_nothing_and_select_nothing():
+    host = _bare_host("live")
+    assert host._robot_request.media_required is False and host._robot_selection is None
+    host._refuse_headless_fallback()  # the legacy headless fallback stays open
+
+
+def test_headless_fallback_refuses_a_strict_selection_first():
+    from maxim.hardware.config import RobotSelection
+
+    host = _bare_host("live")
+    host._robot_request = RobotRequest(device="bot", media_required=True)
+    host._robot_selection = RobotSelection(
+        entry=None, robot_id="bot", daemon_name="bot", source="--device", strict=True
+    )
+    with pytest.raises(DeviceSelectionRefused, match=r"'bot' \(chosen by --device\) did not connect"):
+        host._refuse_headless_fallback()
+    host._robot_selection = RobotSelection(entry=None, robot_id="bot", daemon_name="bot", source="legacy")
+    with pytest.raises(DeviceSelectionRefused, match=r"this 'live' run requires its camera"):
+        host._refuse_headless_fallback()
+    host.mode = "sleep"
+    host._refuse_headless_fallback()  # neither rule holds: headless stays allowed
+
+
 @pytest.mark.parametrize(
     "argv, refused",
     [

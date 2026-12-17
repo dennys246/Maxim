@@ -51,10 +51,11 @@ class TestForbidBeatsAlwaysAllowed:
     def test_talk_shaped_derived_forbid_covers_search_code_and_git_diff(self):
         # Mirrors console/handle.py: everything outside the conversational
         # set is forbidden, derived from the registry rather than listed.
-        from maxim.console.handle import TALK_CONVERSATIONAL_TOOLS
+        from maxim.console.handle import TALK_READ_TOOLS, talk_conversational_tools
+        from tests.unit.test_console_talk import _NamedRegistry
 
-        conversational = set(TALK_CONVERSATIONAL_TOOLS)
-        registry = conversational | {"search_code", "git_diff", "bash"}
+        registry = set(TALK_READ_TOOLS) | {"respond", "search_code", "git_diff", "bash"}
+        conversational = set(talk_conversational_tools(_NamedRegistry(registry)))
         ctrl = AutonomyController(
             tool_resolver=UNBOUND_TOOL_RESOLVER,
             initial_level=AutonomyLevel.AUTONOMOUS,

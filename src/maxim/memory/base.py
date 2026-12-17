@@ -5,7 +5,7 @@ from datetime import datetime
 import time
 import uuid
 
-from maxim.utils.input_source import InputSource
+from maxim.utils.input_source import InputSource, with_origins
 
 if TYPE_CHECKING:
     from maxim.agents.bus import StructuredContext
@@ -134,6 +134,11 @@ class InMemoryMemory(Memory):
         """The CLI commands recorded, oldest first (the window ``build_context`` hands the loop as ``cli_inputs``),
         without building a context: the loop reads which are still unread (#1451)."""
         return list(self._cli_inputs)
+
+    def recent_cli_input_entries(self) -> list[tuple[str, InputSource]]:
+        """``recent_cli_inputs`` with who said each, paired by position (#1943, point 5): the re-plan's held inputs
+        keep their own origins (``loop_controller.take_replan_inputs``)."""
+        return with_origins(self._cli_inputs, self._cli_input_origins)
 
     def record_transcript(self, text: str, origin: InputSource = InputSource.UNKNOWN) -> None:
         """Record a transcript line for context building, with who it came from (#1729; UNKNOWN unless said)."""

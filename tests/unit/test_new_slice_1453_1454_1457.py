@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from maxim.simulation import orchestrator, sim_teardown, tty_stdin
-from maxim.simulation.report import RESUME_STORES, resume_stamp
+from maxim.simulation.report import RESUME_STORES, SimulationReport, resume_stamp
 from tests.unit._orch_harness import GOAL, NEW_GOAL, assert_this_checkout, canonical_json, run_arm
 from tests.unit._orchestrator_source import orchestrator_source
 
@@ -136,7 +136,7 @@ def test_new_waits_for_the_session_end_then_saves_1454(monkeypatch: pytest.Monke
     events: list[str] = []
     monkeypatch.setattr(orchestrator, "_await_aut_session_end_before_new", lambda _hub: events.append("wait"))
     monkeypatch.setattr(orchestrator, "save_session_aut_state", lambda *_a: events.append("save") or True)
-    assert orchestrator._save_for_new(_tail(), SimpleNamespace(session_id="s1"), "reports") == "s1"
+    assert orchestrator._save_for_new(_tail(), SimulationReport(session_id="s1"), "reports") == "s1"
     assert events == ["wait", "save"]
 
 
@@ -145,7 +145,7 @@ def test_an_adopted_agent_has_nothing_to_carry_and_no_snapshot_1454(monkeypatch:
     monkeypatch.setattr(orchestrator, "_await_aut_session_end_before_new", lambda _hub: None)
     monkeypatch.setattr(orchestrator, "save_session_aut_state", lambda *a: saves.append(a))
     tail = _tail(persistent_agent=object())
-    assert orchestrator._save_for_new(tail, SimpleNamespace(session_id="s1"), "reports") is None
+    assert orchestrator._save_for_new(tail, SimulationReport(session_id="s1"), "reports") is None
     assert saves == []
 
 
@@ -217,7 +217,7 @@ def test_the_panel_shows_the_one_prompt_and_the_block_closes_it_1454(monkeypatch
     monkeypatch.setattr("maxim.simulation.report.print_report", lambda *_a, **_k: None)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(orchestrator, "read_post_sim_goal_raw", lambda **_kw: "/CANCEL")
-    goal = orchestrator._read_new_goal(SimpleNamespace(session_id="s1"), "reports")
+    goal = orchestrator._read_new_goal(SimulationReport(session_id="s1"), "reports")
     assert goal == ""  # /cancel finishes, in any case
     assert display.prompts == [orchestrator.POST_SIM_PROMPT]
     assert display.calls == ["urgent=True", "urgent=False", "stop"]
@@ -232,7 +232,7 @@ def test_ctrl_c_at_the_prompt_finishes_and_closes_the_display_1457(monkeypatch: 
     monkeypatch.setattr("maxim.simulation.report.print_report", lambda *_a, **_k: None)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(orchestrator, "read_post_sim_goal_raw", _interrupted)
-    assert orchestrator._read_new_goal(SimpleNamespace(session_id="s1"), "reports") == ""
+    assert orchestrator._read_new_goal(SimulationReport(session_id="s1"), "reports") == ""
     assert display.calls[-1] == "stop"
 
 

@@ -21,9 +21,10 @@ Two rules hold for every collaborator:
 A render site decides on what the port *declares* (``port.now() is None``), never on an identity check against
 ``HOST_PERCEIVED_TIME``, so any embedder's port is honoured the same way.
 
-Production callers in this PR: none yet. Later A-pre PRs thread these through ``LLMWorker`` → ``PromptBuilder``,
-``ContextPool``, the SCN-derived renders and ``Hippocampus.__init__``, each keeping the host default (plan
-``docs/plans/world_clock_a_pre.md`` §The design). The embedded caller is OD-A10's entry point.
+Threaded so far, each keeping the host default (plan ``docs/plans/world_clock_a_pre.md`` §The design): the port
+through ``LLMWorker`` → ``PromptBuilder``, ``ContextPool`` and the two raw-epoch tools (PR 2) and the SCN-derived renders
+(PR 3); the machinery clock through ``Hippocampus.__init__`` (PR 4). PR 5 (the refractories) remains. No production
+caller passes a non-default collaborator: the embedded caller is OD-A10's entry point.
 """
 
 from __future__ import annotations
@@ -46,7 +47,11 @@ __all__ = [
 
 @runtime_checkable
 class MachineryClock(Protocol):
-    """Seconds for the agent's own machinery. ``now_s`` is an epoch-like float; ``monotonic_s`` never goes backwards."""
+    """Seconds for the agent's own machinery. ``now_s`` is an epoch-like float; ``monotonic_s`` never goes backwards.
+
+    Both reads are cheap and never block or call back into the agent: a consumer may read them under its own lock
+    (``Hippocampus.store_observation`` does).
+    """
 
     def now_s(self) -> float: ...
 
