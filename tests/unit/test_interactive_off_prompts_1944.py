@@ -3,7 +3,7 @@ outside a clean sim, and text a person types into a running sim (or console talk
 
 Owner decisions 2026-12-11:
 
-- D4: ``InteractiveMode.OFF`` gets ``NonInteractiveHandler`` (``orchestrator._select_aut_prompt_handler``,
+- D4: ``InteractiveMode.OFF`` gets ``NonInteractiveHandler`` (``sim_aut_build._select_aut_prompt_handler``,
   ``prompts.handler_for_interactive_mode``), never a handler that reads stdin.
 - D4b: a critical prompt (``sim_logger._CRITICAL_CONTEXTS``) nobody can answer REFUSES unless the run is a clean sim:
   ``RequestInteractionTool(approval_exempt=)`` (required) and ``LoopController.gate_plan_approval``'s no-person path.
@@ -68,7 +68,7 @@ def no_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_off_selects_the_non_interactive_handler_and_never_reads_stdin(no_stdin: None) -> None:
-    from maxim.simulation.orchestrator import _select_aut_prompt_handler
+    from maxim.simulation.sim_aut_build import _select_aut_prompt_handler
 
     sim_logger.set_interactive_mode(InteractiveMode.OFF)
     handler, sim_handler = _select_aut_prompt_handler(None, threading.Event())
@@ -83,7 +83,7 @@ def test_off_selects_the_non_interactive_handler_and_never_reads_stdin(no_stdin:
 
 
 def test_on_and_a_callers_handler_are_unchanged() -> None:
-    from maxim.simulation.orchestrator import _select_aut_prompt_handler
+    from maxim.simulation.sim_aut_build import _select_aut_prompt_handler
 
     sim_logger.set_interactive_mode(InteractiveMode.ON)
     handler, sim_handler = _select_aut_prompt_handler(None, threading.Event())
@@ -657,13 +657,16 @@ def test_the_run_hands_its_sources_the_adopted_flag() -> None:
 
 def test_every_registry_derives_approval_exempt_from_its_caller() -> None:
     calls = _calls_in_src("build_tool_registry")
-    assert calls["simulation/orchestrator.py::_aut_registry"] == "approval_exempt"
-    assert (
-        calls["simulation/tools.py::SpawnSubSimulationTool._run_sub_simulation"]
-        == "sub_bridge.percept_source.approval_exempt is True"
-    )
+    derived = {
+        # the run's AUT (start_simulation_mode's P1, moved to sim_aut_build.py by the build_aut slice)
+        "simulation/sim_aut_build.py::_aut_registry": "approval_exempt",
+        "simulation/tools.py::SpawnSubSimulationTool._run_sub_simulation": (
+            "sub_bridge.percept_source.approval_exempt is True"
+        ),
+    }
+    assert {k: calls.get(k) for k in derived} == derived
     assert calls["console/handle.py::MaximHandle.__init__"] == "False"  # talk's and an adopted campaign's registry
-    others = {k: v for k, v in calls.items() if not k.startswith(("simulation/orchestrator.py", "simulation/tools.py"))}
+    others = {k: v for k, v in calls.items() if k not in derived}  # exact keys: a new caller in either file is held too
     assert others and all(v == "False" for v in others.values()), others  # no other caller builds a clean registry
 
 
@@ -672,7 +675,7 @@ def test_the_aut_registry_per_caller() -> None:
     registry, built non-clean): read off the registry's ``request_interaction``."""
     from maxim.runtime.bootstrap import build_tool_registry
     from maxim.simulation.bridge import SimulationBridge
-    from maxim.simulation.orchestrator import _aut_registry
+    from maxim.simulation.sim_aut_build import _aut_registry
 
     for adopted_agent, expect in ((None, True), ("adopted", False)):
         bridge = SimulationBridge(

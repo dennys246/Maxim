@@ -767,7 +767,7 @@ def test_a_resume_of_an_owed_session_loads_nothing_and_says_so(
     """The process exited before the AUT did: the marker stays, and --resume-sim stamps every store ``owed``, loads
     none (a partial set is never read as "never written"), and its stamp says the resume did not load."""
     import maxim.utils.paths as paths
-    from maxim.simulation.orchestrator import _restore_aut_from_session
+    from maxim.simulation.sim_aut_build import _restore_aut_from_session
     from maxim.simulation.report import resume_stamp
 
     monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
@@ -843,7 +843,7 @@ def test_a_resume_loads_the_stores_a_partial_save_wrote_and_owes_the_rest(
     """Delta round 4, one rule: the marker names exactly the stores still owed. /new and --resume-sim load the stores
     that landed and stamp the named one owed (the carry-shortfall warning fires), never all-or-nothing."""
     import maxim.utils.paths as paths
-    from maxim.simulation.orchestrator import _restore_aut_from_session
+    from maxim.simulation.sim_aut_build import _restore_aut_from_session
 
     monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
     session = tmp_path / "s1"
@@ -889,7 +889,7 @@ def test_owed_stores_are_owed_on_every_restore_branch(
     """Delta round 5: the two early branches (an adopted agent; a run with no AUT hippocampus or NAc) stamp an owed
     store ``owed`` too, never ``absent``, which the resume stamp would read as loaded."""
     import maxim.utils.paths as paths
-    from maxim.simulation.orchestrator import _restore_aut_from_session
+    from maxim.simulation.sim_aut_build import _restore_aut_from_session
     from maxim.simulation.report import resume_stamp
 
     monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
