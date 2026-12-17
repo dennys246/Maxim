@@ -640,8 +640,18 @@
           "id": "1305.owned-rng",
           "ref": "#1305",
           "scope": "#1305: no module under src/maxim/default_network/, src/maxim/attention/ or src/maxim/spatial/, nor src/maxim/decisions/significance.py, draws from a process-global generator (a call to a function of the stdlib random module, or to numpy's legacy np.random.* functions such as np.random.choice). Each draws from an owned generator instance (random.Random or numpy.random.Generator) whose seed derives from the seed utils/seeding.py::seed_all last set (utils/seeding.py::get_global_seed). So a draw in those modules does not advance the process-global streams, and a thread drawing there cannot disturb a seed-then-draw on another thread; after seed_all(s), the same calls on objects constructed after it yield the same draws.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_owned_rng_1305.py::test_no_scoped_module_draws_from_a_process_global_generator",
+            "tests/unit/test_owned_rng_1305.py::test_seeded_draws_replay_whatever_else_drew_globally",
+            "tests/unit/test_owned_rng_1305.py::test_a_draw_in_the_scoped_modules_does_not_advance_the_global_streams",
+            "tests/unit/test_owned_rng_1305.py::test_each_owner_holds_a_generator_seeded_from_seed_all",
+            "tests/unit/test_owned_rng_1305.py::test_the_movement_helpers_take_the_callers_generator",
+            "tests/unit/test_owned_rng_1305.py::test_the_scan_sees_each_form_of_a_global_draw"
+          ],
+          "red_gate": {
+            "commit": "79777b7db845fc3fb3334e2acc3877c85a8e09e7",
+            "nodeid": "tests/unit/test_owned_rng_1305.py::test_no_scoped_module_draws_from_a_process_global_generator"
+          },
           "source": "#1305 (filed 2026-10-15), split from #1281's fix (a) when #1281 closed: PR #1299 removed the flake's cause (the leaked DefaultNetwork) and a 2026-10-15 probe found no leaked global draws, so what remains is seeded reproducibility (global random drawn on concurrent threads, e.g. significance._random_init on the Minecraft AUT thread). Owner decision 2026-10-15: it stays a 1.4.0 gate item."
         },
         {

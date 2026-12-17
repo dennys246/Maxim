@@ -36,8 +36,8 @@ _TYPE_NAMES = {"Random", "Generator"}
 def _isolate_seed_state(monkeypatch) -> Iterator[None]:
     """``seed_all`` sets process-wide state (the seed, the owned counts, both global streams, PYTHONHASHSEED);
     put all of it back so no later test runs seeded."""
-    counts = getattr(seeding, "_owned_counts", None)  # absent before the fix (this is the red gate)
-    saved = (seeding._global_seed, dict(counts or {}))
+    with seeding._owned_lock:
+        saved = (seeding._global_seed, dict(seeding._owned_counts))
     py_state, np_state = random.getstate(), np.random.get_state()
     torch = sys.modules.get("torch")
     torch_state = torch.random.get_rng_state() if torch is not None else None
@@ -49,10 +49,10 @@ def _isolate_seed_state(monkeypatch) -> Iterator[None]:
         os.environ["PYTHONHASHSEED"] = hashseed
     if torch is not None and torch_state is not None:
         torch.random.set_rng_state(torch_state)
-    seeding._global_seed = saved[0]
-    if counts is not None:
-        counts.clear()
-        counts.update(saved[1])
+    with seeding._owned_lock:
+        seeding._global_seed = saved[0]
+        seeding._owned_counts.clear()
+        seeding._owned_counts.update(saved[1])
     random.setstate(py_state)
     np.random.set_state(np_state)
 
@@ -150,7 +150,6 @@ def _global_draws(path: Path) -> list[str]:
     return hits
 
 
-@pytest.mark.xfail(strict=True, reason="#1305: the scoped modules still use the process-global generators")
 def test_no_scoped_module_draws_from_a_process_global_generator() -> None:
     hits = [h for p in _scoped_files() for h in _global_draws(p)]
     assert hits == []
@@ -216,7 +215,6 @@ def _dn_draws() -> list[Any]:
         dn.close()
 
 
-@pytest.mark.xfail(strict=True, reason="#1305: the draws come from the global streams, which other code advances")
 def test_seeded_draws_replay_whatever_else_drew_globally(tmp_path) -> None:
     seed_all(1305)
     first = (_significance_draws(tmp_path), _salience_draws(), _dn_draws())
@@ -227,7 +225,6 @@ def test_seeded_draws_replay_whatever_else_drew_globally(tmp_path) -> None:
     assert first == second
 
 
-@pytest.mark.xfail(strict=True, reason="#1305: a draw in the scoped modules advances the global streams")
 def test_a_draw_in_the_scoped_modules_does_not_advance_the_global_streams(tmp_path) -> None:
     seed_all(1305)
     expected = (random.random(), np.random.random())
@@ -264,7 +261,6 @@ def _state(gen: Any) -> Any:
     return gen.getstate() if isinstance(gen, random.Random) else gen.bit_generator.state
 
 
-@pytest.mark.xfail(strict=True, reason="#1305: no owner holds a generator of its own")
 @pytest.mark.parametrize("name", [o[0] for o in _owners()] + ["DefaultNetwork"])
 def test_each_owner_holds_a_generator_seeded_from_seed_all(name: str) -> None:
     """Built twice after the same ``seed_all``, an owner's generator starts in the same state (so it derives from
@@ -290,7 +286,6 @@ def test_each_owner_holds_a_generator_seeded_from_seed_all(name: str) -> None:
     assert _state(getattr(second, attr)) != _state(gen)
 
 
-@pytest.mark.xfail(strict=True, reason="#1305: the movement helpers draw from the global stream")
 def test_the_movement_helpers_take_the_callers_generator() -> None:
     """Their ``rng`` is required: a call that forgets it is a TypeError, never a draw from a shared stream."""
     from maxim.default_network.movement_utils import (

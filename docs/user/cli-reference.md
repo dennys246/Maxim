@@ -145,7 +145,7 @@ An unknown or refused name, a refused `connect`, `add` or `repin`, an unconfirme
 | `--sim-run-full-turns` | flag | off | Run every `--sim-max-turns` turn: the narrator's `finish_simulation` is refused before the cap (an observe-only narrator is exempt). For re-run harnesses that need the session length they asked for. |
 | `--sim-report` | str | None | Write structured results to a JSON file (requires `--sim`) |
 | `--report-json` | str | None | Emit the full SimulationReport as JSON. Use `-` for stdout or a file path. |
-| `--seed` | int | None | Global deterministic seed for reproducible fixture runs (sets PYTHONHASHSEED, random, numpy, and torch seeds). |
+| `--seed` | int | None | Global deterministic seed for reproducible fixture runs (sets PYTHONHASHSEED, random, numpy, and torch seeds, and the seed the default network's, attention's, spatial map's and significance learner's own generators derive from, #1305). |
 | `--reap-orphans` | flag | off | **[experimental]** Kill stale maxim sim processes at startup. Equivalent to `MAXIM_REAP_ORPHANS=1`. |
 | `--no-embodiment` | flag | off | Disable default embodiment in sim mode. Sims default to `bodies/base_humanoid`; pass this flag for pre-0.7 behavior (no body). |
 
