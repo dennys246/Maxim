@@ -25,8 +25,8 @@ whose bytes the two digests cannot bind, with the reason:
   could never match across a resume. No AUT file tool reaches it: their containment (``tools/base.py::contained_path``)
   is the sandbox and the run's ``sim_sandbox/<run>`` directory, or without a sandbox the cwd, never the data home's
   root. The code-execution tools (``bash``, ``execute_file``, ``run_tests``) reach any path, and with it every store
-  here; that is the tool channel, not this file: ``_b4_fence`` refuses subprocess tools in its pins and its rows
-  (the gates line's prereq 4).
+  here; that is the tool channel, not this file. The gates line's prereq 4 makes ``_b4_fence`` refuse every tool
+  that reaches a process, in every registry; it is not on ``main`` yet, and B4 cannot run before it lands.
 - ``util/active_llm_model.solo.txt``: which model a solo node loads, written from ``--language-model`` before the boot
   digest. The run READS it (its model choice), so it is bound elsewhere: by the launch spec's pinned
   ``--language-model`` argv slot, and by the served model's identity (server identity, #1632). The solo suffix only:

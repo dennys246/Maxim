@@ -494,10 +494,12 @@ def sealed_prior(
     import subprocess
     import sys
 
+    from tests._child_env import without_maxim_overrides
+
     work = tmp_path_factory.mktemp("e2b") / "work"
     work.mkdir()
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith("MAXIM_")},
+        **without_maxim_overrides(),  # the suite's isolation kept, every operator MAXIM_* override dropped
         "HOME": str(work.parent / "home"),
         "MAXIM_DATA_HOME": str(work / "data"),  # the restored env's home too, so the atexit writes land in it
         "PYTHONPATH": os.pathsep.join([str(REPO / "src"), str(REPO)]),
