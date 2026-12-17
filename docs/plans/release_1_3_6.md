@@ -7,6 +7,24 @@ bafb8e46 and from `gh` on 2026-12-05. Re-check any number before citing it later
 **Revised 2026-12-07** (after this plan merged as #1915): #1912 and #1913 fixed; #1928 added to the exit; the
 2026-12-06 owner decisions and the line 5 measurements recorded (§Later decisions).
 
+> **Released as v1.3.6 "Who said it" (2026-12-17 UTC; cut one day before its target, owner, 2026-12-16;
+> [release_1_3_6.md](../announcements/release_1_3_6.md)).** It ships:
+> - **The exception rows:** #1866 and #1867 (#1866 PR 3), #1609 (#1888), #1729 (#1936, with #1943 PR A and PR B),
+>   #1753 (#1925) and #1806 (PR 1d and PR 2) repaid; #1342, #1632, #1811 and #1825 renewed to 1.3.7 by the owner
+>   (2026-12-07 and 2026-12-09). #1912, #1913 and #1928 are fixed.
+> - **#1944:** PR A (unanswered critical prompts refused outside a clean sim; prefetch only for a line typed at this
+>   machine, #1342 item 2) and the run-evidence stamps B1 and B2.
+> - **What had merged of the lines that do not gate:** the orchestrator slices S0 and S1, #1839 PR B and #1858; world
+>   clock A-pre PRs 2–4; B0b; #1781; the peer and leader fixes #1898, #1899 and #1902; #1263's worker and thread
+>   fixes; #845's and #1288's fixes and dormancy decisions; B4's fence and prereq 9 (scripts and docs only).
+>
+> **Not in it:** #1806 PR 2b and 3, the #1944 stamps B3 and B4, #1263's thread guard, orchestrator S2, #1762's code PRs and the
+> rest of loop phase 2; they carry to the post-cut queue. T1-16 stays EARNED (narrow); T1-2 ships STALE under
+> `release-1.3.6-T1-2`, the first clause under the owner's standing rule for patches (2026-12-10), re-checked by hand
+> at the bump commit as the only STALE or BROKEN row; no new behavioural claim. No new Python warning (§Release
+> notes); the notes name 1.3.5's `CostTracker` `DeprecationWarning` (#1769). `maxim.advisor` is unchanged since
+> v1.3.5, so AvServ needed no §18 notice.
+
 **What this plan follows.** [release_1_3_5.md](release_1_3_5.md) D1 still holds: a release is defined by its lines,
 and the orchestrator and loop lines take a number when they are ready. [roadmap_1_3_x.md](roadmap_1_3_x.md) §1.3.6
 still names 1.3.6 "the loop, phase 2". This plan keeps that as a line (line 3 below) but does not make the cut wait
@@ -22,6 +40,8 @@ for it. What 1.3.6 must carry is the work 1.3.5 deferred under committed excepti
   outstanding.md M25) gives each of 1.3.3, 1.3.4, 1.3.5 and 1.3.6 one committed T1-2 release exception. 1.3.5's D14
   declined to extend it to a 1.3.7. So 1.3.6 may take `release-1.3.6-T1-2`, and it is the last one. After 1.3.6 a
   STALE T1-2 blocks every release unless the owner makes a new decision, and 1.4.0 takes none (B4 resolves T1-2).
+  *Superseded 2026-12-10 (§Later decisions):* the owner's standing T1-2 rule for patches lets a 1.3.x patch after
+  1.3.6 ship with T1-2 STALE under its conditions; 1.4.0 still takes none.
 - **A new `security` issue arrived with the release.** #1912 (two inline-key shapes still pass as references, the
   edge leaks the GHSA-rm3x fix left) was filed 2026-12-05. Under "Filing is not fixing" it needs a fix or a committed
   owner exception by 2026-12-12.
@@ -50,10 +70,14 @@ owner exception before the bump PR, on purpose and not on the day.
 3. **`release-1.3.6-T1-2` is on `main` before the bump PR**, in `docs/experiments/evidence_exceptions.json`, in the
    `release-1.3.5-T1-2` form. At the bump commit someone re-checks by hand with `scripts/_ledger.py` that T1-2 is the
    only STALE or BROKEN row (M25 is still unbuilt). The clause's `reason` points at the standing patch rule (§Later decisions (2026-12-10)), not at a last per-patch
-   clause.
+   clause. *Cut prep 2026-12-16:* the clause is added by the cut-prep PR, checked by hand on `main` 34eaa0f2d (36
+   rows, T1-2 the only STALE, 0 BROKEN; no row's status moved since v1.3.5). The rule's conditions: the README now
+   shows T1-2 STALE in its claims table (its displayed status is linted); the site and the 1.3.6 release notes are confirmed at the cut.
 4. **T1-2's evidence path is written down** (line 5): which run resolves T1-2 before 1.4.0, under the weak-evidence
    rule, and what the release after 1.3.6 does if B4 has not run by then. This is a plan, not a run; a run on the rig
-   needs the owner first.
+   needs the owner first. *Cut prep 2026-12-16:* [baseline_floors.md](baseline_floors.md) §Stages (T1-2's evidence
+   path to 1.4.0) now carries the standing rule: B4 resolves T1-2, a later 1.3.x patch ships under the same rule if
+   B4 has not run, and 1.4.0 waits for B4.
 5. **The nightly on the merge commit is green** (`check_nightlies.py --at <sha>`, checked by `release.yml`).
 6. **M97:** Overdrive's weekly drift job (`drift.yml`, Mondays 06:17 UTC) has been read, and a red run is named in the
    release check.
@@ -75,10 +99,10 @@ do not gate the cut, except where an exception row below depends on them. Whatev
 | silent-wrong-1866 | #1866 | **Repaid by #1866 PR 3** (the deferred AUT-live walk; `Closes #1866`), after PR 1a (#1883) and PR 1b (#1938); its row left `silent_wrong_exceptions.json` in that PR | 3 (orchestrator) | #1885 merges (PR 3 is stacked on it) |
 | silent-wrong-1811 | #1811 | the mode filesystem policy wired into the file tools. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 (moved from 5, Q2) | its approach note (decided 2026-12-01: wire it) |
 | silent-wrong-1867 | #1867 | **Repaid by #1866 PR 3** (option 1: the imagination step saves the NAc it decayed; `Closes #1867`); its row left `silent_wrong_exceptions.json` in that PR | 3 (orchestrator) | #1885 merges (PR 3 is stacked on it) |
-| security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited, prefetch through the tool registry. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (known cause) |
+| security-1342 | #1342 | 1.3.5 line 5's stray-writes group: `maxim.run()` limited (item 1, open). Item 2 (prefetch reads the working directory) is fixed by #1944 PR A: prefetch runs only for a line typed at the local terminal (owner, 2026-12-11). **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (known cause) |
 | security-1609 | #1609 | `--interrupt_requests False` together with the 2026-11-09 probe tolerance (conditions 1–7). **Repaid** by #1888 (merged 2026-12-08; #1609 closed); row removed from the JSON | 5 | done |
 | security-1632 | #1632 | the leader's server holds the mesh key (1.3.5 line 6 item 4, with #1633 and #1478 after it). **Renewed to 1.3.7** (owner, 2026-12-07; §Later decisions) | 5, after #1609 | design pass converged 2026-12-07; #1932 and a prerequisite fix first |
-| security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)). **Repaid** by #1936 (#1729 closed 2026-12-09); its PR 2 defect (unlabelled voice renders) is now #1943, `security-1943`, renewed to 1.3.7 | 1, after #1912 and the polish | done |
+| security-1729 | #1729 | the voice-turn gate ([voice_turn_gate_1519_approach.md](voice_turn_gate_1519_approach.md)). **Repaid** by #1936 (#1729 closed 2026-12-09); its PR 2 defect (unlabelled voice renders) is now #1943, `security-1943`, renewed to 1.3.7; **repaid** by #1943 PR A (#1952) and PR B (branch `fix/1943-voice-labels-pr-b`), which removes the row | 1, after #1912 and the polish | done |
 | security-1753 | #1753 | one prompt-line grammar, from draft #1886's note v2 (G1–G5). **Repaid** by #1925 (merged 2026-12-09; #1753 closed); row removed from the JSON | 5 | done |
 | security-1806 | #1806 | PR 1d and PR 2 of the device-registry ladder (Q3); 2b and 3 follow as features. **Repaid** by #1930 (1d) and PR 2 as #1931 + #1937 (merged 2026-12-09); #1937 removed the row from the JSON; #1806 stays open for 2b and 3 | 2 | done |
 | security-1825 | #1825 | response and whisper config move to the data home. **Renewed to 1.3.7** (owner, 2026-12-09; §Later decisions) | 7 | none (the decision it waited on is taken) |
@@ -287,6 +311,7 @@ names it.
 - **security-1729 split (owner, option A):** #1936 fixed the defect the row named, so the row is repaid and #1729 is
   closed. Its PR 2 (voice-origin text unlabelled on five render paths) is a different class and is now #1943, with a
   committed exception `security-1943` to the 1.3.7 cut (Deferred because: design-pass). Line 1 writes its approach note.
+  **Repaid** by #1943 PR A (#1952) and PR B (branch `fix/1943-voice-labels-pr-b`), which removes the row.
 
 ### Later decisions (2026-12-10)
 
@@ -300,6 +325,13 @@ no release could ship until B4 resolves T1-2, and that the decomposition and gat
   "1.3.6 takes the last clause". The strict alternative, security and silent-wrong fixes only, was offered first and
   declined. Planned cadence: 1.3.7 mid-January, 1.3.8 mid-February, 1.3.9 mid-March, 1.4.0 April; the 1.3.7 plan,
   written after this cut, sets each one's scope.
+  *Implementation note (cut prep, 2026-12-16):* the evidence gate (`scripts/lint_evidence_gate.py::release_exception_problem`)
+  holds one row, one status and one release per `kind: "release"` clause, so the rule cannot be "committed once" as
+  one clause without a gate change. It is recorded as exit item 3 states it: one clause per patch
+  (`release-1.3.6-T1-2` first), each citing this rule, with no per-patch owner decision; each release session checks
+  the rule's conditions and commits the clause. This departs from the wording "in place of per-patch clauses"; the
+  owner confirmed it on 2026-12-16 ("per-patch is fine"). A single standing clause (a gate change, M25's form) is for the
+  1.3.7 plan to weigh.
 - **A B4 headroom read now (line 5),** before B2 and B3 are built: planning, not evidence. It is never pooled and
   never moves a row; its only output is the model B4 uses.
 - **Owners:** line 3 takes the 1.4.0 release gate and the decomposition (`start_simulation_mode` to at most 1,000

@@ -941,22 +941,42 @@ MOCK63B_PHASE2 = {
 _MOCK63B_REPLY = "I listen and keep still."
 
 
+def _mock_run_evidence() -> dict:
+    """The run-evidence stamp with nothing proved, in the shape ``_evidence_records`` checks."""
+    from _evidence_records import RUN_EVIDENCE_CHANNEL_KEYS, RUN_EVIDENCE_KEYS
+
+    stamp: dict = dict.fromkeys(sorted(RUN_EVIDENCE_KEYS))
+    stamp["channels"] = dict.fromkeys(sorted(RUN_EVIDENCE_CHANNEL_KEYS))
+    stamp["diagnostics"] = {}
+    return stamp
+
+
 def _mock_b0_fields(index: int, cap: int) -> dict:
-    """The B0 serving fields a sim report stamps (C4''), for one router that served every turn."""
+    """The B0 serving fields a sim report stamps (C4''), for one router that served every turn, at the schema the writer
+    stamps (4, #1944 PR B): its per-identity counts, the window total, a verdict the gate can reproduce (one router serves
+    both roles, so ``shared_router``; a resumed phase is ``prior_state`` too), and the run-evidence stamp with nothing
+    proved (every value None, the shape the gate checks)."""
+    counts = {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0}
     return {
-        "provenance_schema": 2,
+        "provenance_schema": 4,
+        "run_evidence": _mock_run_evidence(),
+        "serving_captured": True,
         "concurrent_sims": False,
         "sampling_complete": True,
         "model_changed_during_run": False,
         "aut_model_attribution": "not_established",
+        "aut_model_attribution_reasons": ["shared_router", *(["prior_state"] if index else [])],
+        "aut_agent_id": "sim_aut",
         "scenario_sha256": "0" * 64,
         "session_index": index,
         "language_router_serial": 1,
         "aut_router_serial": 1,
+        "window_started_total": cap,
         "llm_calls": {
             "1": {
-                "counts": {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0},
+                "counts": counts,
                 "entries": [{"n": cap, "identity_source": "local_file", "identity": "a" * 64, "seed_honoured": False}],
+                "identities": [{"role": "aut", "agent_id": "sim_aut", "counts": dict(counts)}],
             }
         },
     }

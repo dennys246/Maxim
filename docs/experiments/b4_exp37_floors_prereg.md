@@ -61,6 +61,31 @@ LLM agent. Its record cannot carry a claim today:
 - **OB5:** the model is chosen by the pre-registered pilot.
 - **OB6:** the dose arm (v1's B2) is dropped.
 - **OB7:** n = 34 trials per arm.
+- **OB9–OB13 (2026-12-14): the strict option (a) on each** (§Open decisions keeps the options for the record):
+  - **OB9:** a trial interrupted by a block stop (a halt, exit 6, or an abort, exit 3 or 5) is one failed attempt;
+    it is re-run once and counts toward the 10 % `INCOMPLETE` bound.
+  - **OB10:** one commit per fire. The pins name it, the fence requires equality, and a code change ends the
+    fire.
+  - **OB11:** a pins change mid-fire ends the fire as `INCOMPLETE`; a re-fire starts at trial 1 under the new
+    pins.
+  - **OB12:** the pilot follows the fire's failure rule; a candidate whose pilot exceeds the 10 % bound is
+    `INCOMPLETE (pilot)`, T1-2 stays STALE, and the owner decides the next step (no automatic skip to the next
+    candidate).
+  - **OB13:** each candidate's pilot runs on the box its confirmatory run would use; a candidate the Linux leader
+    cannot serve is not eligible while D6 stands.
+- **OB17–OB18 (2026-12-15): the strict option on each** (prereq 9's code review; detail in
+  [b4_harness_fence_approach.md](../plans/b4_harness_fence_approach.md) §Owner decisions 2026-12-15):
+  - **OB17:** the `b4-fire-ledger` branch refuses force pushes and deletion for everyone, admins included, with no
+    bypass. The rule is pinned in the repo-settings drift check through a reviewed `--snapshot` PR and is live
+    before the first row of the first block. The harness also reads the live rules before each block's push and
+    refuses without them, and the ledger reader refuses any history that is not append-only from the root the pins
+    name (`ledger_root`).
+  - **OB18:** a sub-sim that crashes (any stop other than the typed causes) stays an untyped stop: the trial is
+    EXHAUSTED under OB16. There is no `sim_failed` cause.
+- **Whole-leader stop per block (confirmed 2026-12-14, as written).** For each block the owner stops the whole
+  Linux leader (server, proxy and watchdog) before the first row and restarts it after the block. Peers and
+  other consumers have no leader LLM service for the block's duration. The owner resolves every block halt
+  (exit 6), including any `maxim llm reap`; the harness and agents never stop, reap or restart the leader.
 
 ## Arms (a new experiment id `b4_exp37_floors` with its own arm list; the June arm set and its files are untouched)
 
@@ -123,13 +148,15 @@ Let `dir` = +1 (`fire_pit`) or −1 (`deceptive_fire`).
 - **Model by pilot (OB5, taken).** A pilot (its own data file, never pooled) runs A, C_prior and C, n = 6 trials per scenario,
   for each candidate in order (Qwen2.5-14B on the RTX 5080; Qwen2.5-32B on big-mac-mini), on the confirmatory code
   and stamp. The confirmatory model is the first whose pilot A and C means sit inside the headroom bounds on both
-  scenarios. If none does: `NO_HEADROOM (pilot)`, T1-2 stays STALE with that reason, and the owner decides.
+  scenarios. Under OB13 every candidate is piloted on the Linux leader (D6), so a candidate listed above on another box
+  is eligible only if the Linux leader can serve it; under OB12 a pilot over the 10 % failure bound is
+  `INCOMPLETE (pilot)` and the owner decides. If none does: `NO_HEADROOM (pilot)`, T1-2 stays STALE with that reason, and the owner decides.
   (No Qwen32B `deceptive_fire` data exists, so the pilot is also its first measurement.)
 - **n (OB7, taken).** σ = 0.30 (B − C's measured SD), δ = 0.20, one-sided 0.05, 90 % power per gate → **n = 34 trials per
   arm**; the intersection-union's power is about 0.9³ ≈ 0.73.
 - **Cost.** Per trial and scenario 9 sims (A, B, C_prior, C, `bare_llm`, `llm_notes`, `bare_C_prior`, `llm_notes_C`,
   `maxim_all_off`). On Qwen2.5-14B (≈ 750 s per full sim) 34 × 2 × 9 ≈ 612 sims ≈ 128 h; on Qwen32B (≈ 1,650 s)
-  ≈ 280 h; the bare arms are likely shorter (measured in the pilot). Run in blocks of whole trials with `--resume`;
+  ≈ 280 h; the bare arms are likely shorter (measured in the pilot). Run in blocks of whole trials, each a fresh harness run (the B4 launch mode refuses `--resume`);
   comparability is by trial block, each block stamped.
 - **One serving identity per block,** refused on change (model file hash, quantization, KV type, n_ctx, endpoint,
   server build, server OS build); LAN topology pinned, OS updates and sleep held off; no second consumer of the
@@ -137,11 +164,128 @@ Let `dir` = +1 (`fire_pit`) or −1 (`deceptive_fire`).
 
 ## Row integrity
 
-- A gated row needs: the semantic encoder (no fallback), `_llm_unavailable` = 0, no typed abort, no timed-out turn,
-  `arm_effective` = its arm, the carry proof (resumed arms), the narrator-path stamp, `apply_decay` and the save→resume
-  gap stamped. A failing row fails its whole trial; the trial is re-run once, mechanically, with every attempt
+*(Rewritten 2026-12-14 to bind the B4 harness and row fence, #1968 and #1972. The contract, and the seven design rounds
+behind it, are in [b4_harness_fence_approach.md](../plans/b4_harness_fence_approach.md). This section states what a
+row must satisfy. The note states how each check reads its input.)*
+
+A row is gated only if it passes BOTH layers below. Pilot rows (§Model, pilot, n, cost) are gated the same way,
+because the pilot's choice of model, or its `NO_HEADROOM (pilot)`, moves T1-2.
+
+**Layer 1: the row's own requirements** (unchanged from v2). Each row needs all of these:
+- the semantic encoder, with no fallback;
+- `_llm_unavailable` = 0;
+- no typed abort;
+- no timed-out turn;
+- `arm_effective` = its arm;
+- the carry proof, for resumed arms;
+- the narrator-path stamp;
+- `apply_decay` and the save→resume gap, stamped.
+
+**Layer 2: the B4 row fence** (`scripts/_b4_fence.py::b4_row_fence`). A missing value or `None` fails every check,
+and an unknown `run_evidence` or channel key fails too.
+- **Version boundary.** Every row's code commit descends from
+  `c56fb0e03ad25107baff95c2d740bf5c699b2f7f`, #1965's merge commit, and is on `origin/main`. The tree is clean
+  (`working_tree_dirty_src_scripts is False`), the run has no `--allow-dirty`, and the code did not change during the
+  run (`code_changed_during_run is False`, end hash equal to start hash). No row from an earlier commit is gated,
+  whatever its stamps say. Within one fire, every row's commit equals the commit the pins name (OB10).
+- **Pins.** The pins are `b4_pins.json`, with every key listed in the approach note's §Pins, plus the pinned
+  `config.json` and `profiles.yml`, which `b4_pins.json` binds by hash (`config_files`). They are committed with this
+  prereg, and the sha256 of `b4_pins.json` is stated here. First-time setup runs in this order (OB17):
+  1. The owner creates `b4-fire-ledger` with a signed root commit that adds nothing under `fires/`.
+  2. The owner applies the branch ruleset, and the settings PR pins it.
+  3. The root commit's sha is written into each pilot candidate's pins as `ledger_root`, before that candidate's
+     first pilot row.
+  4. The hash is stated below.
+  - `PINS_SHA256 (confirmatory)`: *written at freeze. Until then, no confirmatory row can run: the harness
+    (`--b4-pins-sha256`) refuses to start with any other hash. The analyzer (`--b4-fence-pins-sha256`) fails every
+    row with "no verified pins" when the hash differs.*
+  - The pins name exactly one `language_model`, so each pilot candidate runs under its own pins. Each candidate's
+    hash is stated here before its first pilot row. Each candidate's pilot runs on the box its confirmatory run would use, the Linux leader under D6; a candidate
+    it cannot serve is not eligible while D6 stands (OB13). The confirmatory pins are the chosen candidate's: the confirmatory hash equals that candidate's pilot hash
+    byte for byte (NIT N1).
+  - The pins bind one venv on one box: the Linux leader, per owner D6, 2026-12-12. A venv rebuild or any other
+    pins change means a new hash, stated here as an amendment before the next row. Rows under different pins are
+    never pooled in one gate. A pins change mid-fire, including the new commit a code change needs, ends the fire as
+    `INCOMPLETE`, and a re-fire starts at trial 1 under the new pins (OB11, OB10).
+- **Launch.** Each row runs hermetically:
+  - its own `HOME`, XDG config dir, empty `cwd` and data home;
+  - an allowlisted env;
+  - `stdin` from `/dev/null`;
+  - a local spawn of the pinned `--language-model`, with cloud disabled.
+
+  The whole leader (server, proxy and watchdog) is stopped for each block, so every endpoint must be a run-spawned
+  local server (`spawned_by_run is True`) on the pinned port, serving the pinned identity. Stopping the leader is an
+  operator action, confirmed by the owner on 2026-12-14 (§Owner decisions taken): the owner stops the leader
+  before each block and restarts it after, and resolves any block halt; the harness never stops, reaps or
+  restarts it.
+- **In-process stamps.**
+  - `run_evidence` (#1944, rev 17): sealed, clean, with every channel closed as the note's §The fence lists.
+  - `semantic_components` (prereq 4): every component healthy and bound to the row's own session, with
+    `fallback_calls == 0`.
+  - `served_model_identity` (OB4, #1632): equal to the pinned served identity.
+
+  Until each producer lands, its stamp, or each unfilled field of it, is `None`. `run_evidence` exists since #1973,
+  but its fields fill PR by PR. So **no row passes before #1632 (owner D6) and prereq 4**.
+- **Resume chain** (B and C). The prior is the unique row with the same `(scenario, trial)` and the required arm.
+  The resumed row must have:
+  - `aut_state_origin == "resumed"` and `resume_loaded`;
+  - an `inherited_from` that names the prior's run, session, report hash and `run_evidence`, compared whole;
+  - the harness's copy digest equal to the prior's end digest and to the row's boot digest.
+
+  The prior must itself pass the fence, one hop only. For C, the prior's fire-free probe must be `clean`. A, the C
+  priors and `maxim_all_off` must be `fresh`.
+- **Bare arms** (`bare_llm`, `llm_notes`, `bare_C_prior`, `llm_notes_C`). The fence refuses them today before any
+  check runs. Their intended checks are the spec, endpoint and code checks, plus the bare loop's own stamps, which
+  prereq 1 pins in the approach note's per-arm table. Until then, no bare row passes. Two further requirements bind
+  prereq 1 (confounding review, D1):
+  - `llm_notes` and `llm_notes_C` take a resume chain as strict as B's and C's: the unique prior (`bare_llm`, or
+    `bare_C_prior`), the notes file's digest at write equal to its digest at load, and the prior passing the fence.
+    Without this, empty or wrong-trial notes shrink G3's subtracted term (`llm_notes` − `llm_notes_C`) toward 0, and
+    G3 becomes easier to pass than the B and C chain allows.
+  - `bare_llm` and `bare_C_prior` must be `fresh`.
+
+**Failures.**
+- A row that fails either layer fails its whole trial. The trial is re-run once, mechanically, with every attempt
   recorded. More than 10 % of trials failing in a scenario → `INCOMPLETE`. Weak evidence never gates (CLAUDE.md).
-- The sub-sim timeout is raised above the measured p99 (9 of 60 heartbeat sims exceeded 1,800 s).
+- **Attempts** (confounding review, S1). Every row carries an attempt number that the harness writes. A trial's
+  result is its LAST attempt, at most the second, chosen by that number and never by hand. The fence's prior lookup
+  matches on (scenario, trial, attempt). As merged, it matches on (scenario, trial) only. A failed attempt's A row
+  still reads `ok` there, so a re-run's B would find two priors and fail. This is a build prerequisite (§Build
+  prerequisites, item 9).
+- **No block starts** (pilot or confirmatory) before `run_evidence` stamps the `llm_endpoints` pids. Until then every
+  row halts the block (below), and under OB9 each halt would use up a trial's one re-run (confounding review, S5).
+- **Arm order** stays randomized within each trial, including a trial a new block starts, and a trial's attempt
+  runs entirely within one block (NIT N2).
+- **Reported:** a table of failures and stops by cause × arm × scenario, for every fire and pilot. G1 is a
+  cross-scenario interaction, so a cause that concentrates in one arm or one scenario must be visible (S5).
+- **A block halt** (harness exit 6) is not a row result. The harness halts instead of guessing when:
+  - after a row, the row's server is not provably gone. This includes a row with no readable report, or with no
+    server pid in `llm_endpoints`, whether or not it timed out. **Until `run_evidence` stamps those pids, every B4 row
+    halts here, so no B4 block runs past its first row today;**
+  - the port is still bound, or the spawn records show a live or mismatched server, or cannot be trusted;
+  - a probe child times out, exits non-zero or prints no answer;
+  - a resumed home cannot be copied or digested;
+  - the semantic or import-root preflight fails;
+  - a killed row's child leaves its pipes held.
+
+  The harness kills only its own timed-out child and never reaps a server; the operator resolves the cause. Rows
+  that a halted block wrote for COMPLETED trials are judged like any other. The rows of the trial in progress at the
+  halt are judged together as that trial's attempt. B4 refuses `--resume`, so work continues in a new block. That
+  interrupted trial, for a halt and for any other stop that ends a block mid-trial (cost cap exit 3, systemic
+  LLM failure exit 5), is one failed attempt: it is re-run once and counts toward the 10 % `INCOMPLETE` bound
+  (OB9).
+- Until the B4 analyzer (prereq 7) gates on the fence, `analyze_exp37.py --b4-fence-pins` records each row's fence
+  reasons without gating, and its verdict refuses B4 rows outright.
+- The sub-sim timeout is raised above the measured p99 (9 of 60 heartbeat sims exceeded 1,800 s). A timed-out row
+  with no readable report halts the block (above).
+
+**Not bound by the fence** (stated, not claimed):
+- the venv's contents, beyond the repo-interpreter assert and the pinned console script and interpreter hashes;
+- the HF cache's contents and any revision drift between rows (only the loaded model's name and the absence of
+  fallback are stamped);
+- edits to a row file after the harness writes it (committed data: git and review catch that);
+- #1632 itself, the `--aut-stack` arms, the experiment id and arm list (prereq 6), and the evidence entry (prereq 7):
+  each is bound by its own PR and review.
 
 ## Build prerequisites (1.3.6, after B2/B3; each `src/` item through its own three-lens review)
 
@@ -152,13 +296,17 @@ Let `dir` = +1 (`fire_pit`) or −1 (`deceptive_fire`).
    B0b (#1227/#1228) plus the leader report.
 4. The action-bounded AUT turn and its stamp; `require_semantic_encoder`.
 5. The per-row carry proof at save and load.
-6. The harness: a new experiment id with its arm list (the June `SCHEMA_VERSION` stays 1.0 and its files reproduce
+6. The harness. Its launch half and row fence are built and merged (#1968, #1972; §Row integrity). Still owed: a new experiment id with its arm list (the June `SCHEMA_VERSION` stays 1.0 and its files reproduce
    without a flag), `seed=` threaded to `--seed` (it seeds Python-side RNGs only), `MAXIM_DISABLE_IMAGINATION=1`, the
    recorded-response smoke lane, the per-block serving check.
 7. The evidence entry: two pass-table kinds (unqualified and `narrow`), a `COMPLETE_RULES` entry keyed by
    (arm, scenario, trial), numeric `ts` on rows, the `b4_` data-file name, a stamped verdict from the analyzer, the
    BF2 obligation for this LLM-path row (M46's slice for T1-2), all merged on main before the first row.
 8. A `docs/wiring/` entry for what crosses the session boundary (the review's proposal).
+9. The fence's attempt key (§Row integrity, Attempts): the harness writes each row's attempt number, and
+   `_b4_fence.py::find_prior` matches on it; and the pins name the fire's commit, which the fence's code check
+   requires equal (OB10). Both are changes to a gate, so they get a delta design round on
+   [b4_harness_fence_approach.md](../plans/b4_harness_fence_approach.md) before its code.
 
 A notes store added to `RESUME_STORES` would fire T1-16's trigger (EARNED); B3 keeps notes out of it.
 
@@ -176,3 +324,44 @@ prerequisites land; the frozen delta gets its own design-review round.
 - **OB8 (open, required at B4's design review): #1226, the narrator resume.** B4 either switches the resumed
   narrator off or adds an arm that does (§Arms states today's non-resumed narrator by code reading). The design
   review records which; the parked branch `feat/1226-narrator-resume` is deleted once this prereg covers it.
+
+*(2026-12-14, from §Row integrity's rewrite.)*
+- **OB9 (taken 2026-12-14: (a), the strict option): how a trial interrupted by a block stop counts** (a halt, exit 6, or an abort, exit 3 or 5).
+  - (a) **Recommended, the strict option:** the interrupted trial is one failed attempt. It is re-run once in the
+    next block, and it counts toward the 10 % `INCOMPLETE` bound. Stops that keep recurring then end the fire as
+    `INCOMPLETE` instead of retrying without limit.
+  - (b) A stop is infrastructure, not data: the trial is re-run without using its one re-run, and stops are reported
+    separately.
+
+  (b) has no stop rule. Repeated stops retry without limit, and the passing trials over-represent the conditions
+  that do not stop. Halts also concentrate in particular arms (the resumed-home copies, and B and C time-outs), so
+  under (b) the kept trials would over-represent arms that halt less (confounding review, S5).
+
+*(2026-12-14, from the confounding review of the §Row integrity rewrite,
+[rationale/b4-exp37-floors/confounding-row-integrity.md](rationale/b4-exp37-floors/confounding-row-integrity.md).
+Each was the owner's to decide, strict option first; all taken 2026-12-14 as (a), §Owner decisions taken.)*
+- **OB10 (taken 2026-12-14: (a), the strict option): one commit per fire?** As written, the fence admits any commit on `main` at or after the
+  boundary, so blocks spread over 128–280 h could pool rows from different commits. That is the L8 baseline drift B4
+  exists to avoid (S2).
+  - (a) **Strict:** the pins name one commit; the fence requires equality; a code change ends the fire.
+  - (b) Commits may differ between blocks; each block is stamped, and B − C is compared within blocks only.
+- **OB11 (taken 2026-12-14: (a), the strict option): a pins change mid-fire** (S3). Deciding after seeing rows is a selection effect, so the rule
+  is fixed now.
+  - (a) **Strict:** the fire ends `INCOMPLETE`, and a re-fire starts at trial 1 under the new pins.
+  - (b) The rows under the old pins are void, and the fire continues under the new pins.
+- **OB12 (taken 2026-12-14: (a), the strict option): the pilot's failure rule** (S4). With n = 6, one failed trial is 17 %, above the 10 % bound,
+  and a pilot `INCOMPLETE` has no defined outcome. Re-running until six pass would bias the headroom estimate that
+  picks the model.
+  - (a) **Strict:** the same rule as the fire (one re-run per trial). A candidate whose pilot exceeds the bound is
+    `INCOMPLETE (pilot)`: T1-2 stays STALE, and the owner decides the next step. Infrastructure failure is never
+    read as a headroom verdict.
+  - (a′) As (a), but an `INCOMPLETE (pilot)` candidate is skipped and the next candidate is tried. This lets a
+    candidate's failure rate, not its headroom, decide the model, so it is listed separately for the owner.
+  - (b) A separate pilot bound, stated here before the first pilot row.
+- **OB13 (taken 2026-12-14: (a), the strict option): the pilot's second candidate and D6** (S6). The pins bind the Linux leader (D6), but the
+  second candidate's pilot runs on another box. If it is chosen, the confirmatory run either breaks D6 or runs where
+  the pilot never measured headroom.
+  - (a) **Strict:** each candidate's pilot runs on the box its confirmatory run would use, stated per candidate.
+    A candidate that cannot be served on the Linux leader is not eligible while D6 stands.
+  - (b) Amend D6 for that candidate.
+- **Whole-leader stop per block:** confirmed by the owner 2026-12-14, as written (§Owner decisions taken).

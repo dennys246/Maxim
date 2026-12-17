@@ -26,7 +26,7 @@ from survival_world.scripted_water import ScriptedWaterBridge  # noqa: E402
 
 
 @pytest.fixture
-def trial(tmp_path: Path):
+def trial(tmp_path: Path, owned):
     from maxim.simulation.minecraft_harness import build_minecraft_aut
     from survival_world.common import make_fresh_encoder
 
@@ -34,6 +34,7 @@ def trial(tmp_path: Path):
     aut = build_minecraft_aut(
         agent_id="enc_fp", bridge_port=srv.port, persistence_dir=str(tmp_path), entity_ref="bodies/minecraft_player"
     )
+    owned(aut.bio)  # the AUT's ConceptExtractor worker stops at teardown (#1263)
     trial = WT.WaterTrial(
         aut=aut,
         rcon=None,

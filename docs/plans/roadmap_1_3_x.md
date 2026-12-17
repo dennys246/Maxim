@@ -848,6 +848,11 @@ Owner decisions taken with this path (2026-10-16):
   - **D14 confirmed (owner, 2026-12-05):** 1.3.6's `release-1.3.6-T1-2` is the last of these clauses. The evidence
     path from here to B4's verdict, and the row change each verdict makes, is in
     [baseline_floors.md](baseline_floors.md) §Stages (T1-2's evidence path to 1.4.0).
+  - **Superseded 2026-12-10 (owner, "the wider rule"):** "the last of these clauses" no longer holds. Until 1.4.0, a
+    1.3.x patch that moves no ledger row and makes no new behavioural claim may ship with T1-2 STALE, provided the
+    README, the site and the release notes all show T1-2 as STALE. Each such patch still commits its own
+    `release-1.3.x-T1-2` clause (the gate holds one release per clause), citing the rule. 1.4.0 takes none.
+    Decision record: [release_1_3_6.md](release_1_3_6.md) §Later decisions (2026-12-10).
 
 ### 1.3.3, "The release pipeline and the pulse seam" (no `nac.py` selection or loop-body moves; split 2026-10-17)
 
@@ -1180,7 +1185,7 @@ Also, an utterance shaped like an instruction appears only inside the frame. Ide
     are lost in the fold.
   - **Talk states and chooses its real toolset** ([#1430](https://github.com/dennys246/Maxim/issues/1430), then
     [#1431](https://github.com/dennys246/Maxim/issues/1431), requested by maxim-pulse). #1430: the Talk prompt names
-    the tools it actually has (from `TALK_CONVERSATIONAL_TOOLS`), so it stops claiming capabilities it lacks. #1431:
+    the tools it actually has (from `talk_conversational_tools(registry)`, #1288), so it stops claiming capabilities it lacks. #1431:
     an MCP-shaped `GET /api/tools?mode=talk` and `POST /api/setup/talk-tools` let the operator add read-only tools
     (web search, page fetch first), default off. The server decides read-only from a declared eligible set, never
     from the tool's own annotations, and enabling a tool never raises the operator's internet switch. A declared
@@ -1279,6 +1284,11 @@ they are ready, and the gate takes the next free number when it is done, still o
   no phone work is part of this exit; D6.)*
 
 ### 1.3.6, "The loop, phase 2"
+> **1.3.6 itself shipped as "Who said it" (2026-12-17):** its plan and released block live in
+> [release_1_3_6.md](release_1_3_6.md), and its release notes in
+> [docs/announcements/release_1_3_6.md](../announcements/release_1_3_6.md). Loop phase 2 below did not gate it and
+> continues as a line (release_1_3_6.md line 3).
+>
 - **`run_agentic_loop` and `execute_and_learn`** ([#1150](https://github.com/dennys246/Maxim/issues/1150)) to 1,000 lines or fewer
   (item `1323.functions-1000`; it was 200 until #1323).
 - **[loop_stack_builder.md](loop_stack_builder.md)** (owner decision 2026-10-17): its trigger fired

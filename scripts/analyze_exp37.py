@@ -1468,6 +1468,78 @@ def run_analysis(
     )
 
 
+def _has_b4_rows(in_path: Path) -> bool:
+    for line in in_path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # load_records reports the malformed line with its number
+        if isinstance(rec, dict) and "b4" in rec:
+            return True
+    return False
+
+
+def _b4_fence_section(in_path: Path, pins_path: Path, pins_sha256: str | None) -> str:
+    """The B4 fence over every record in ``in_path``, rendered for the report. Record-only: the verdict above
+    does not read it (docs/plans/b4_harness_fence_approach.md, round 1 item 11)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _b4_fence
+
+    import _b4_attempts
+
+    records = []
+    for n, line in enumerate(in_path.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError as exc:
+            return f"## B4 row fence (record-only; gates nothing here)\n\nINCOMPLETE: line {n} is not JSON ({exc}).\n"
+        if isinstance(rec, dict):
+            records.append(rec)
+    rows = [r for r in records if r.get("record_kind") == "harness_row"]
+    pins, pin_problems = _b4_fence.load_pins(pins_path, expected_sha256=pins_sha256)
+    shas = {((r.get("sims") or [{}])[0] or {}).get("executed_git_hash") for r in rows}
+    repo = Path(__file__).resolve().parents[1]
+    ancestors = _b4_attempts.ancestors_for(repo, (s for s in shas if isinstance(s, str)))
+    results = _b4_fence.fence_all(rows, pins, ancestors=ancestors)
+    section = _b4_fence.render_fence_section(results, pin_problems=pin_problems)
+    return section + _b4_attempts_section(repo, records, pins, ancestors)
+
+
+def _b4_attempts_section(repo: Path, records: list[dict], pins: Any, ancestors: dict[str, bool]) -> str:
+    """Each trial's attempt state (docs/plans/b4_harness_fence_approach.md, Revision 4). Record-only, as the fence
+    section above: the B4 analyzer (prereq 7) is the one that gates on it."""
+    import _b4_attempts as A
+
+    lines = ["", "## B4 attempts (record-only; gates nothing here)", ""]
+    if pins is None:
+        return "\n".join([*lines, "No verified pins: no attempt state.", ""])
+    pinned = A.pinned_checkout_problems(repo, pins)
+    if pinned:
+        # OB14: the verdict is the pinned commit's, from a clean checkout of it, or there is none.
+        return "\n".join([*lines, f"No attempt verdict: {'; '.join(pinned)}", ""])
+    try:
+        ledger, tip = A.read_ledger(repo, pins.fire_id, root=pins.ledger_root)
+        judge = A.git_evidence_judge(repo)
+    except (A.LedgerUnavailable, A.EvidenceGateUnavailable) as exc:
+        return "\n".join([*lines, f"No attempt verdict: {exc}", ""])
+    fire = A.FireIdentity.of(pins)
+    lines.append(f"Ledger {A.LEDGER_BRANCH} at {tip}.")
+    problems = A.fire_problems(records, ledger, fire)
+    if problems:
+        lines.append(f"FIRE INCOMPLETE ({len(problems)} fire-level problems):")
+        lines.extend(f"- {p}" for p in problems)
+        return "\n".join([*lines, ""])
+    for pair in A.all_pairs(records, ledger):
+        state = A.trial_state(pair, records, ledger, pins, ancestors=ancestors, evidence_judge=judge)
+        lines.append(f"- {pair[0]} / trial {pair[1]}: {state.state}, result {state.result}")
+        lines.extend(f"  - {reason}" for reason in state.reasons)
+    return "\n".join([*lines, ""])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Exp 37 cross-session graduation analyzer")
     parser.add_argument(
@@ -1503,6 +1575,14 @@ def main(argv: list[str] | None = None) -> int:
         "(e.g., '2026-06-15 run-12') when appending to an experiment doc "
         "that already has a Results section from a prior run.",
     )
+    parser.add_argument(
+        "--b4-fence-pins",
+        type=Path,
+        default=None,
+        help="Append the B4 row fence's per-row reasons (record-only; gates nothing here). Needs "
+        "--b4-fence-pins-sha256, the hash the prereg states.",
+    )
+    parser.add_argument("--b4-fence-pins-sha256", default=None)
     args = parser.parse_args(argv)
 
     arms = tuple(a.strip() for a in args.arms.split(",") if a.strip())
@@ -1519,6 +1599,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 6
 
+    if args.in_path.is_file() and _has_b4_rows(args.in_path):  # a missing file falls through to AnalyzerError
+        # B4 rows are not Exp 37 rows: the June verdict must not grade them (prereq 7 owns their verdict).
+        if args.b4_fence_pins is None:
+            print("ERROR: the input holds B4 rows; the Exp 37 verdict does not grade them.", file=sys.stderr)
+            return 2
+        section = _b4_fence_section(args.in_path, args.b4_fence_pins, args.b4_fence_pins_sha256)
+        if args.out is None:
+            print(section)
+        else:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(section)
+        return 0
+
     try:
         result = run_analysis(
             in_path=args.in_path,
@@ -1532,11 +1625,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    markdown = result.markdown
+    if args.b4_fence_pins is not None:
+        markdown += "\n" + _b4_fence_section(args.in_path, args.b4_fence_pins, args.b4_fence_pins_sha256)
+
     if args.out is None:
-        print(result.markdown)
+        print(markdown)
     else:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(result.markdown)
+        args.out.write_text(markdown)
         print(f"Wrote {args.out} — verdict: {result.overall_label}", file=sys.stderr)
 
     # Exit codes consumed by PR #6 (graduation status flip) and any future

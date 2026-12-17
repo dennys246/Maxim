@@ -82,6 +82,8 @@ _PREIMPORT: tuple[str, ...] = (
     "maxim.tools.registry",
     # lazily imported during a run (measured 2026-10-05)
     "maxim.models.language.mesh_trace",  # #1227: the normalized identity generates a request id (2026-11-29)
+    "maxim.tools.display",  # #1944: loop setup withdraws a registry's clean-sim flag (2026-12-11)
+    "maxim.simulation.run_evidence",  # #1944 PR B2: loop setup records its run-evidence slot (2026-12-15)
     "maxim.utils.http",  # #1227: a component's bound identity reads the request context (2026-11-30, CI fear_water)
     "maxim.agents.percept_factory",
     "maxim.agents.permissions",

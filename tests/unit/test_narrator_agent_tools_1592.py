@@ -71,7 +71,8 @@ def test_the_checkpoint_names_no_tool_of_the_agent(composed: dict[str, Any]) -> 
     """Read whole, from the follow-up prompt it rode (#1592 executor review: the event text is cut at 240)."""
     assert len(_checkpoints(composed)) == 1
     checkpoint = _held(_retry())
-    assert checkpoint.startswith("DIVERSITY CHECKPOINT") and len(checkpoint) > 240, checkpoint
+    # One quoted line, untagged: the harness's own checkpoint binds SIM in a clean sim (#1943 PR B).
+    assert checkpoint.startswith('"DIVERSITY CHECKPOINT') and len(checkpoint) > 240, checkpoint
     assert _mentions(checkpoint, _narrator_roster()) == [], checkpoint
     assert AGENT_TOOL not in checkpoint, checkpoint
     assert "observe_actions" in checkpoint, "it points at the narrator's own tool for the details"

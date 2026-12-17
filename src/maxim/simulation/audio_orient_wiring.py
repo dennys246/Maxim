@@ -124,6 +124,13 @@ def build_audio_composite(
     base (scripted/interactive) source from terminating the sim. ``salience`` /
     ``novelty`` set the attention weight of the emitted audio percepts (the
     "does scaling audio salience matter" experiment knob).
+
+    ``doa_reader`` must be SIM-GENERATED (``default_sim_doa_reader``): the ambient child does not decide the
+    composite's ``clean_sim``, so the composite binds SIM from ``base_source`` alone. A hardware-fed reader
+    (``embodiment/audio_localization.py::make_reachy_rest_doa_reader``) may be used only in a run that registers a
+    ``holds_hardware`` tool (``loop_setup.hardware_attached`` then withholds the binding), never otherwise. The
+    composite is never approval-exempt (#1944, owner rule 2026-12-11: a run with ``MAXIM_SIM_AUDIO_ORIENT`` on is
+    never approval-exempt, and its run evidence is not clean).
     """
     from maxim.simulation.composite_source import CompositePerceptSource
 

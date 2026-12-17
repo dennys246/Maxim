@@ -1,0 +1,429 @@
+"""The run-evidence stamp, ``report.provenance["run_evidence"]`` (#1944 PR B).
+
+B4 needs proof, from each run's ``report.json`` alone, that the run was a clean sim and that no outside text reached a
+prompt the run sent. This module holds the per-run record that proof is read from, and the exact shape of the stamp
+(docs/plans/run_evidence_stamps_approach.md §Final stamp names). Its consumer is the gates line's B4 fence, which
+refuses any key it does not know, so the key sets below are the contract: a rename or an added key goes to the gates
+line before merge, and ``tests/unit/test_run_evidence.py`` pins all three sets.
+
+Fail-closed by construction: every value starts as ``None`` and a value is set only from what the run can prove.
+A key this build does not yet compute stays ``None``, which every fence check refuses. So the stamp can ship ahead of
+the code that fills it, and each later fill only ever turns a refusal into a proven value.
+
+What this module computes today:
+
+- ``boot_stores_sha256``, the digest of the data home's stores (``maxim.utils.store_digest``), taken at the start of
+  ``start_simulation_mode``, before the run builds its models.
+- (B2, accounting and sealing) ``sealed``, ``clean_sim``, ``loops``, ``sent_calls``, ``bound_sends``,
+  ``derived_calls`` and ``unverified_requests``, all set by :meth:`RunEvidence.seal` and nowhere else. Every model
+  dispatch is classified where it is counted (``call_accounting.classify_origin``). Every percept source the run
+  builds carries a declared loop slot (:class:`LoopSlot`; ``SimulationBridge`` and ``orchestrator._narrator_source``
+  require one, or a :class:`NoRunEvidence` with its reason). ``sim_teardown.seal_run`` closes the run's routers and
+  stamps the record once, after the run's last model call. Until then every one of these keys is ``None``.
+What the process wrote to the data home before that point (the CLI's sandbox, a persistent agent's home) is inside
+it; the dry boot that lists exactly what exists there is owed by the slice that stamps the end digest. The digest is
+taken only for a run a harness spawned (``MAXIM_HARNESS_RUN_ID`` set): it walks and hashes the whole data home, its
+only reader is a harness's fence, and a harness gives each trial its own fresh home. Any other run stamps ``None``,
+which fails closed. A digest that cannot be read is ``None`` too.
+
+Lifecycle: ``report.py::capture_start_provenance`` calls :func:`begin` and keeps only the returned integer token in
+the start provenance, so that dict stays plain JSON; ``report.py::run_provenance`` stamps the record when the report
+is built, and ``sim_teardown`` re-stamps it before every later save of the same report (``refresh_report_stamp``);
+``sim_teardown.end_run`` calls :func:`release` after the last save, and a run that never builds a report releases it
+through ``report.release_start_provenance``. A token with no record (released, or never begun) stamps
+:func:`empty_stamp`, so a lost record fails closed.
+
+Why a token registry and not a field on the run's tail object: the record must exist before
+``start_simulation_mode`` builds anything (the boot digest is first), and that function is pinned over the
+function-length limit, so carrying a new object through it costs an extraction; #1944's resume slice does that
+extraction (``_build_run_sources``) and can move the record onto the tail then.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import threading
+from dataclasses import dataclass
+from typing import Any
+
+from maxim.utils.input_source import InputSource
+
+logger = logging.getLogger(__name__)
+
+# The exact key sets. The B4 fence refuses unknown keys, so these are restated nowhere else in src/; the evidence
+# gate (scripts/_evidence_records.py) restates them, and a parity test pins the two.
+RUN_EVIDENCE_KEYS: tuple[str, ...] = (
+    "sealed",
+    "clean_sim",
+    "loops",
+    "sent_calls",
+    "bound_sends",
+    "derived_calls",
+    "unverified_requests",
+    "aut_state_origin",
+    "inherited_from",
+    "tag_coverage",
+    "operator_injections",
+    "external_tool_results",
+    "channels",
+    "diagnostics",
+    "boot_stores_sha256",
+    "stores_sha256",
+    "end_stores_sha256",
+)
+CHANNEL_KEYS: tuple[str, ...] = (
+    "stdin",
+    "argv",
+    "registered_tools",
+    "prompt_handler",
+    "entry",
+    "comms",
+    "tools",
+    "prefetch",
+    "components",
+    "config",
+    "prompts_dir",
+    "llm_endpoints",
+    "cloud_allowed",
+)
+# ``inherited_from`` is None unless ``aut_state_origin == "resumed"``; then it holds exactly these keys.
+INHERITED_FROM_KEYS: tuple[str, ...] = ("harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256")
+
+
+def empty_stamp() -> dict[str, Any]:
+    """The stamp with nothing proved: every key present, every value ``None``, except ``channels`` (every channel
+    ``None``) and ``diagnostics`` (empty)."""
+    stamp: dict[str, Any] = dict.fromkeys(RUN_EVIDENCE_KEYS)
+    stamp["channels"] = dict.fromkeys(CHANNEL_KEYS)
+    stamp["diagnostics"] = {}
+    return stamp
+
+
+# The keys :meth:`RunEvidence.seal` sets. Counted keys are None unless the run sealed.
+_COUNT_KEYS = ("sent_calls", "bound_sends", "derived_calls", "unverified_requests")
+# Bound origins that are VERIFIED (#1944 §Stamps), listed member by member and never derived from the enum, so a new
+# InputSource member counts as unverified until someone adds it here (the utils/input_source.py convention). Every
+# other bound origin (a voice turn, an origin nobody can name, any future source) counts in unverified_requests.
+_VERIFIED_BOUND: frozenset[InputSource] = frozenset(
+    {InputSource.SIM, InputSource.OPERATOR, InputSource.LOOP, InputSource.SELF}
+)
+
+
+@dataclass(frozen=True)
+class NoRunEvidence:
+    """A percept source built with no run evidence, and why (console talk has no report; a sub-sim outside a stamped
+    run has no record). The named-reason pattern of ``loop_setup.RESPONSE_POLICY_UNSET``: ``None`` is never accepted,
+    so a construction site that forgets its slot is a ``TypeError``, not a loop the stamp silently skips.
+    In-process only, never persisted or sent: SHAPE-FROZEN at 1.0 (CC3), it holds one reason string."""
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise TypeError("NoRunEvidence needs the reason the source has no run evidence")
+
+
+class LoopSlot:
+    """One declared loop's clean-sim slot (#1944 design item 4). The loop's setup records the value it computed
+    (``loop_setup._build_sim_adapter``), with the source and executor it read it from; the seal re-reads both and ANDs
+    the setup value with the re-read (a device attached mid-run unseals the clean claim). A slot the loop never
+    recorded reads ``None``, so ``clean_sim`` is ``None``."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._lock = threading.Lock()
+        self._recorded: bool | None = None
+        self._source: Any = None
+        self._executor: Any = None
+
+    def record(self, clean_sim: bool, *, source: Any, executor: Any) -> None:
+        """The loop's setup value, read once at its setup. A second record ANDs (a loop set up twice is clean only if
+        both setups were)."""
+        with self._lock:
+            self._recorded = bool(clean_sim) if self._recorded is None else (self._recorded and bool(clean_sim))
+            self._source, self._executor = source, executor
+
+    def sealed_value(self) -> bool | None:
+        """The setup value ANDed with a re-read now, or ``None`` if the loop never recorded."""
+        from maxim.runtime.loop_setup import hardware_attached
+
+        with self._lock:
+            recorded, source, executor = self._recorded, self._source, self._executor
+        if recorded is None:
+            return None
+        return recorded and getattr(source, "clean_sim", False) is True and not hardware_attached(executor)
+
+
+def check_loop_slot(loop_slot: Any, *, where: str) -> LoopSlot | NoRunEvidence:
+    """``loop_slot`` if it is a :class:`LoopSlot` or a :class:`NoRunEvidence`, else ``TypeError`` (``None`` included)."""
+    if isinstance(loop_slot, (LoopSlot, NoRunEvidence)):
+        return loop_slot
+    raise TypeError(
+        f"{where}(loop_slot=...) takes the run's declared LoopSlot (run_evidence.declare) or NoRunEvidence(reason), "
+        f"not {loop_slot!r} (#1944 PR B2)"
+    )
+
+
+class RunEvidence:
+    """One run's evidence record. Thread-safe: a plain ``Lock`` guards every field, no method calls another while
+    holding it, and :meth:`stamp` returns a fresh copy. :meth:`seal` does its waiting (the routers', the loops'
+    re-reads) outside the lock and takes it only to store the result."""
+
+    def __init__(self) -> None:
+        from maxim.models.language import call_accounting
+
+        self._lock = threading.Lock()
+        self._boot_stores_sha256: str | None = None
+        # The accounting store at the run's start: the seal's window starts here, so a router built later (the run's
+        # own) counts from zero.
+        self._start_calls = call_accounting.snapshot()
+        self._routers: dict[int, Any] = {}
+        self._router_names: dict[int, str] = {}  # serial -> its role(s), for seal problems
+        self._slots: dict[str, LoopSlot] = {}
+        self._overlapped = False  # another run's record was live at the same time
+        # Owner rule D2 (2026-12-11): a run with audio orient on is never clean. Read at the start and again at the
+        # seal, so a run that turns it on or off part-way through still reads as audio orient.
+        self._audio_orient = _audio_orient_on()
+        self._sealed_fields: dict[str, Any] | None = None
+        self._seal_problems: list[str] = []
+        self._origin_classes: dict[str, int] = {}
+
+    def capture_boot(self) -> None:
+        """Digest the data home's stores now, at the run's start. A digest that cannot be taken stays ``None``
+        (any ``OSError``: an unreadable entry, a symlink out of the home, a path too deep)."""
+        from maxim.utils.paths import data_home
+        from maxim.utils.store_digest import stores_digest
+
+        try:
+            digest: str | None = stores_digest(data_home())
+        except OSError as e:
+            logger.warning("run evidence: boot stores digest not taken (%s: %s)", type(e).__name__, e)
+            digest = None
+        with self._lock:
+            self._boot_stores_sha256 = digest
+
+    def bind_routers(self, **routers: Any) -> None:
+        """Record the routers the run built, by role (``orchestrator._build_run_llms`` passes ``llm=`` and ``aut=``):
+        the seal closes them, its window is their serials, and a sub-sim finds this record through them
+        (:func:`for_router`). ``None`` is skipped (a run without an LLM). Seal problems name a router by its role,
+        never by its serial: a serial counts every router the process built, so it would differ by test order."""
+        bound: dict[int, Any] = {}
+        names: dict[int, list[str]] = {}
+        for role, router in routers.items():
+            if router is None or type(getattr(router, "call_serial", None)) is not int:
+                continue
+            bound[router.call_serial] = router
+            names.setdefault(router.call_serial, []).append(role)
+        with self._lock:
+            self._routers.update(bound)
+            for serial, roles in names.items():
+                self._router_names[serial] = "/".join(roles)
+        with _LOCK:
+            for serial in bound:
+                _ROUTER_RECORDS[serial] = self
+
+    def declare(self, name: str) -> LoopSlot:
+        """Declare the run's loop ``name`` and return its slot. A name declared twice raises (each loop has one)."""
+        with self._lock:
+            if name in self._slots:
+                raise ValueError(f"run evidence: loop {name!r} is already declared")
+            slot = self._slots[name] = LoopSlot(name)
+            return slot
+
+    def declare_next(self, prefix: str) -> LoopSlot:
+        """Declare the next loop named ``<prefix>:<n>`` (a sub-sim, which may be spawned more than once)."""
+        with self._lock:
+            n = 1 + sum(1 for k in self._slots if k.startswith(prefix + ":"))
+            slot = self._slots[f"{prefix}:{n}"] = LoopSlot(f"{prefix}:{n}")
+            return slot
+
+    def mark_overlapped(self) -> None:
+        with self._lock:
+            self._overlapped = True
+
+    def seal(self, *, finish_reason: Any, writers_alive: bool, timeout_s: float) -> None:
+        """Seal the run (``sim_teardown.seal_run``, after its last model call): close every run router, waiting up
+        to ``timeout_s`` in all for each to go idle; take the accounting window over the run's own serials; re-read
+        every declared loop; and store the stamp's sealed fields. ``sealed`` is True only if every check below
+        holds; otherwise every count is None and the reasons are ``diagnostics["seal_problems"]``. Called once; a
+        second call is ignored."""
+        import time
+
+        from maxim.models.language import call_accounting
+        from maxim.simulation.serving_provenance import finish_ok
+
+        with self._lock:
+            if self._sealed_fields is not None:
+                logger.warning("run evidence: the run is already sealed; a second seal is ignored")
+                return
+            routers, slots, overlapped = dict(self._routers), dict(self._slots), self._overlapped
+            names = dict(self._router_names)
+        problems: list[str] = []
+        if not finish_ok(finish_reason):
+            problems.append(f"finish {finish_reason!r} is not citable")
+        if writers_alive:
+            problems.append("a run writer (the AUT, the DM, a registered writer) is still alive")
+        if overlapped:
+            problems.append("another run overlapped this one in this process")
+        if not routers:
+            problems.append("no run router was bound")
+        # A run already unsealed (a writer still alive after the join ceiling, typically stuck in the very dispatch
+        # the wait would sit on) only needs its routers closed: no wait, so teardown never spends the full timeout on
+        # a seal that is lost anyway.
+        end_by = time.monotonic() + (0.0 if problems else timeout_s)
+        for serial, router in sorted(routers.items(), key=lambda item: names[item[0]]):
+            seal = getattr(router, "seal", None)
+            if not callable(seal):
+                problems.append(f"the {names[serial]} router cannot be sealed")
+            elif not seal(max(0.0, end_by - time.monotonic())):
+                problems.append(f"the {names[serial]} router still had a dispatch pending at the seal")
+        window, delta_problems = call_accounting.delta(self._start_calls, call_accounting.snapshot())
+        problems += delta_problems
+        counts, origin_classes = _window_counts(window, names, problems)
+        loops = {name: slot.sealed_value() for name, slot in sorted(slots.items())}
+        clean = None if not loops or any(v is None for v in loops.values()) else all(loops.values())
+        if self._audio_orient or _audio_orient_on():
+            # Forced, and read independently of every bridge flag (an audio-orient composite binds SIM, and its
+            # loop records nothing, which alone would give None): owner rule D2, #1944 §Carry-over from PR A.
+            logger.warning("run evidence: audio orient is on, so the run is not a clean sim")
+            clean = False
+        sealed = not problems
+        fields: dict[str, Any] = {"sealed": sealed, "clean_sim": clean, "loops": loops}
+        fields.update(counts if sealed else dict.fromkeys(_COUNT_KEYS))
+        if problems:
+            logger.warning("run evidence: the run is not sealed: %s", "; ".join(problems))
+        with self._lock:
+            self._sealed_fields, self._seal_problems, self._origin_classes = fields, problems, origin_classes
+
+    def stamp(self) -> dict[str, Any]:
+        """The ``run_evidence`` dict for a report build: :func:`empty_stamp` plus what this record has proved."""
+        stamp = empty_stamp()
+        with self._lock:
+            stamp["boot_stores_sha256"] = self._boot_stores_sha256
+            if self._sealed_fields is not None:
+                stamp.update({k: (dict(v) if isinstance(v, dict) else v) for k, v in self._sealed_fields.items()})
+                stamp["diagnostics"]["seal_problems"] = list(self._seal_problems)
+                # Each origin class's count over the run's serials (``bound:<source>``, ``derived``, ``unmarked``):
+                # a reader can see which class made a row unverified. Diagnostics only, never a fence key.
+                stamp["diagnostics"]["origin_classes"] = dict(self._origin_classes)
+        return stamp
+
+
+def _window_counts(
+    window: dict[int, Any], run_names: dict[int, str], problems: list[str]
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """The sealed counts over the run's own serials in ``window``, and each origin class's count, appending to ``problems`` what makes them
+    untrustworthy: a router outside the run that dispatched in the window (its calls cannot be attributed), an
+    unbalanced run router (a dispatch started without a terminal outcome), or a broken closed accounting."""
+    from maxim.models.language import call_accounting
+
+    for serial, r in sorted(window.items()):
+        if serial not in run_names and r["counts"].get("started", 0):
+            problems.append(
+                f"router {serial}, not this run's, dispatched {r['counts']['started']} call(s) in its window"
+            )
+    own = {s: r for s, r in window.items() if s in run_names}
+    for serial, r in sorted(own.items(), key=lambda item: run_names[item[0]]):
+        problems += [
+            p.replace(f"router {serial}:", f"the {run_names[serial]} router:", 1)
+            for p in call_accounting.check_balanced({serial: r})
+        ]
+    origins: dict[str, int] = {}
+    for r in own.values():
+        for k, n in r.get("origins", {}).items():
+            origins[k] = origins.get(k, 0) + n
+    sent = sum(r["counts"].get("started", 0) for r in own.values())
+    bound = sum(n for k, n in origins.items() if k.startswith(call_accounting.BOUND_PREFIX))
+    derived = origins.get(call_accounting.DERIVED_CLASS, 0)
+    unmarked = origins.get(call_accounting.UNMARKED_CLASS, 0)
+    # A tripwire, not evidence: record_start bumps "started" and exactly one origin class under the same lock, so this
+    # holds by construction. check_balanced (above) is what proves every started dispatch reached an outcome.
+    if sent != bound + derived + unmarked:
+        problems.append(
+            f"closed accounting fails: {sent} sent != {bound} bound + {derived} derived + {unmarked} unmarked"
+        )
+    verified = {call_accounting.BOUND_PREFIX + source.value for source in _VERIFIED_BOUND}
+    unverified_bound = sum(
+        n for k, n in origins.items() if k.startswith(call_accounting.BOUND_PREFIX) and k not in verified
+    )
+    counts = {
+        "sent_calls": sent,
+        "bound_sends": bound,
+        "derived_calls": derived,
+        "unverified_requests": unverified_bound + unmarked,
+    }
+    return counts, dict(sorted(origins.items()))
+
+
+def _audio_orient_on() -> bool:
+    """``MAXIM_SIM_AUDIO_ORIENT``, through the one reader the orchestrator's wiring uses."""
+    from maxim.simulation.audio_orient_wiring import audio_orient_enabled
+
+    return audio_orient_enabled()
+
+
+_LOCK = threading.Lock()
+_TOKENS = itertools.count(1)
+_RECORDS: dict[int, RunEvidence] = {}
+_ROUTER_RECORDS: dict[int, RunEvidence] = {}  # router serial -> the record of the run that built it
+
+
+def begin(*, harness_run: bool) -> int:
+    """Start a run's record and return its token. ``harness_run``: a harness spawned this run, so its boot digest is
+    taken now; otherwise it stays ``None``. A record live at the same time as another marks both overlapped, so
+    neither can seal (their routers' windows overlap)."""
+    record = RunEvidence()
+    if harness_run:
+        record.capture_boot()
+    with _LOCK:
+        token = next(_TOKENS)
+        live = list(_RECORDS.values())
+        _RECORDS[token] = record
+    for other in live:
+        other.mark_overlapped()
+    if live:
+        record.mark_overlapped()
+    return token
+
+
+def lookup(token: Any) -> RunEvidence | None:
+    """The record ``token`` names, or None (released, never begun, or not a token)."""
+    if type(token) is not int:
+        return None
+    with _LOCK:
+        return _RECORDS.get(token)
+
+
+def stamp_for(token: Any) -> dict[str, Any]:
+    """The stamp for ``token``'s record, or :func:`empty_stamp` when there is none."""
+    record = lookup(token)
+    return record.stamp() if record is not None else empty_stamp()
+
+
+def for_start(start_provenance: dict[str, Any] | None) -> RunEvidence | None:
+    """The record of the run whose start provenance is ``start_provenance``, or None."""
+    from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
+
+    return lookup((start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY))
+
+
+def for_router(router: Any) -> RunEvidence | None:
+    """The record of the live run that built ``router``, or None (a router no run bound, or its run released)."""
+    serial = getattr(router, "call_serial", None)
+    if type(serial) is not int:
+        return None
+    with _LOCK:
+        record = _ROUTER_RECORDS.get(serial)
+        return record if record is not None and any(r is record for r in _RECORDS.values()) else None
+
+
+def release(token: Any) -> None:
+    """Drop ``token``'s record (the run's last save is done), and its routers' entries. Unknown tokens are ignored."""
+    if type(token) is not int:
+        return
+    with _LOCK:
+        record = _RECORDS.pop(token, None)
+        if record is not None:
+            for serial in [s for s, r in _ROUTER_RECORDS.items() if r is record]:
+                del _ROUTER_RECORDS[serial]

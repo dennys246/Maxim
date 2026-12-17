@@ -23,9 +23,19 @@ def ref_ok(ref: object) -> bool:
     return isinstance(ref, str) and bool(REF_RE.fullmatch(ref))
 
 
-def append_only_problem(*, base: list, head: list, what: str) -> str | None:
-    """The merge-base list, as parsed records, must be an exact prefix of HEAD's. ``what`` is the subject with its
-    verb ("ledger is", "exceptions are"). None when it holds."""
+def append_only_problem(*, base: list, head: list, what: str, base_name: str = "the merge-base list") -> str | None:
+    """The base list, as parsed records, must be an exact prefix of HEAD's. ``what`` is the subject with its verb
+    ("ledger is", "exceptions are"); ``base_name`` names the base in the message. None when it holds."""
     if head[: len(base)] == base:
         return None
-    return f"{what} append-only: the merge-base list is not an exact prefix of this one (edited, reordered or removed)"
+    return f"{what} append-only: {base_name} is not an exact prefix of this one (edited, reordered or removed)"
+
+
+def subsequence_problem(*, base: list, head: list, what: str) -> str | None:
+    """Every record of ``base`` is still in HEAD's list, equal as a parsed record and in the same relative order: a
+    greedy ordered match, never set membership, so a record ``base`` holds twice must appear twice. Looser than
+    :func:`append_only_problem`'s exact prefix: other records may come before or between them. None when it holds."""
+    rest = iter(head)
+    if all(any(h == b for h in rest) for b in base):
+        return None
+    return f"{what} append-only: a record this branch committed earlier was edited, reordered or removed"

@@ -728,6 +728,222 @@ def test_retiring_is_append_only(repo, capsys):
     assert rc == 1 and "`retired` is append-only" in out
 
 
+# ── rule 7 on a branch's own commits (docs/plans/release_gates_rule7_branch_history_approach.md) ─────────────────
+
+
+def _rec(key: str, reason: str = "r") -> dict:
+    return {"kind": "item", "key": key, "reason": reason, "ref": "#1", "date": "2026-10-15"}
+
+
+def _set_retired(r: Repo, recs: list[dict]) -> None:
+    r.edit_gate(lambda g: g.update(retired=list(recs)))
+
+
+def _git_at(r: Repo, day: int, *args: str) -> None:
+    """A git command whose commit (if any) is dated 2099-01-<day>: after the fixture's commits, in a set order, so
+    git's choice between two merge-bases is deterministic (it picks by date)."""
+    stamp = f"2099-01-{day:02d}T00:00:00"
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@t",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@t",
+        GIT_AUTHOR_DATE=stamp,
+        GIT_COMMITTER_DATE=stamp,
+    )
+    subprocess.run(["git", *args], cwd=r.root, env=env, capture_output=True, text=True, check=True)
+
+
+def _commit_at(r: Repo, day: int, msg: str) -> str:
+    _git(r.root, "add", "-A")
+    _git_at(r, day, "commit", "-q", "--allow-empty", "-m", msg)
+    return _git(r.root, "rev-parse", "HEAD").strip()
+
+
+def _five_items(r: Repo) -> None:
+    r.edit_gate(
+        lambda g: g.update(
+            items=[{"id": i, "ref": "#1", "scope": "s", "evidence": [], "red_gate": None} for i in "12345"]
+        )
+    )
+    r.commit("items 2-5")
+
+
+def _crossed(r: Repo) -> None:
+    """#1964's shape: the branch retires X (item 2), then main retires Y (item 3). HEAD is the branch."""
+    _five_items(r)
+    _git(r.root, "checkout", "-q", "-b", "feat")
+    _set_retired(r, [_rec("2")])
+    r.commit("X on the branch")
+    _git(r.root, "checkout", "-q", "main")
+    _set_retired(r, [_rec("3")])
+    r.commit("Y on main")
+    _git(r.root, "checkout", "-q", "feat")
+
+
+def _merge(r: Repo, ref: str, recs: list[dict]) -> None:
+    """A catch-up merge of ``ref`` whose conflict resolution writes ``recs`` as the retired list."""
+    _git(r.root, "merge", "-q", "--no-ff", "--no-commit", "-s", "ours", ref)
+    _set_retired(r, recs)
+    r.commit(f"merge {ref}")
+
+
+def test_a_branch_record_after_mains_newer_record_passes(repo, capsys):
+    """The #1964 shape: main's newer record first, the branch's own after it. Before rule 7 told a branch's own
+    commits from main's, the branch's X commit demanded [X, ...] while main demanded [Y, ...]: no order passed."""
+    _crossed(repo)
+    _merge(repo, "main", [_rec("3"), _rec("2")])
+    rc, out = run(capsys)
+    assert rc == 0, out
+
+
+@pytest.mark.parametrize(
+    ("final", "why", "needle"),
+    [
+        (["2"], "main's Y dropped", "a version main landed is not an exact prefix"),
+        (["3!", "2"], "main's Y edited", "a version main landed is not an exact prefix"),
+        (["2", "3"], "the branch's X put in front of main's Y", "a version main landed is not an exact prefix"),
+        (["3"], "the branch's X dropped", "a record this branch committed earlier was edited, reordered or removed"),
+        (
+            ["3", "2!"],
+            "the branch's X edited",
+            "a record this branch committed earlier was edited, reordered or removed",
+        ),
+    ],
+)
+def test_a_merged_branch_still_cannot_drop_edit_or_reorder(repo, capsys, final, why, needle):
+    """Deletion probes: loosening the branch's own commits to an ordered subsequence keeps every record — main's
+    exactly, as a prefix (its newest version HEAD contains, read off the merge's second parent), and the branch's
+    own in order."""
+    _crossed(repo)
+    _merge(repo, "main", [_rec(k.rstrip("!"), "edited" if k.endswith("!") else "r") for k in final])
+    rc, out = run(capsys)
+    assert rc == 1 and needle in out, (why, out)
+
+
+def test_two_of_the_branchs_own_records_keep_their_order(repo, capsys):
+    _crossed(repo)
+    _set_retired(repo, [_rec("2"), _rec("4")])
+    repo.commit("a second branch record")
+    _merge(repo, "main", [_rec("3"), _rec("2"), _rec("4")])
+    rc, out = run(capsys)
+    assert rc == 0, out
+    _set_retired(repo, [_rec("3"), _rec("4"), _rec("2")])
+    rc, out = run(capsys)
+    assert rc == 1 and "a record this branch committed earlier was edited, reordered or removed" in out, out
+
+
+def test_each_main_ref_binds_on_its_own(repo, capsys):
+    """Delta SF-1: origin/main holds Y; a stale local main holds an unlanded Z instead. The branch merges both and
+    drops Y. One "newest" version across the two refs could pick Z, whose [Z] prefixes [Z, X]; each ref's own
+    newest version is checked, and origin/main's still holds Y."""
+    _crossed(repo)
+    _git(repo.root, "update-ref", "refs/remotes/origin/main", "main")
+    _git(repo.root, "checkout", "-q", "main")
+    _git(repo.root, "reset", "-q", "--hard", "HEAD~1")
+    _set_retired(repo, [_rec("4")])
+    repo.commit("Z on a stale local main")
+    _git(repo.root, "checkout", "-q", "feat")
+    _git(repo.root, "merge", "-q", "--no-ff", "--no-commit", "-s", "ours", "main")
+    repo.commit("merge local main")
+    _merge(repo, "origin/main", [_rec("4"), _rec("2")])
+    rc, out = run(capsys)
+    assert rc == 1 and "`retired` is append-only" in out, out
+
+
+def test_on_main_a_landed_record_stays_an_exact_prefix(repo, capsys, monkeypatch):
+    """Landed versions keep today's rule: on main (a push run), [A, B] may not become [B, A]."""
+    _five_items(repo)
+    _set_retired(repo, [_rec("2"), _rec("3")])
+    repo.commit("A, B")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    _set_retired(repo, [_rec("3"), _rec("2")])
+    rc, out = run(capsys)
+    assert rc == 1 and "a version main landed is not an exact prefix" in out, out
+
+
+def test_a_doubled_accepted_debt_record_is_refused(repo, capsys):
+    rec = {"file": SIM, "qualname": "small", "reason": "r", "ref": "#1", "date": "2026-10-15"}
+    repo.edit_gate(lambda g: g.update(accepted_new_debt=[rec, dict(rec)]))
+    rc, out = run(capsys)
+    assert rc == 1 and "accepted twice" in out, out
+
+
+def test_the_ordered_match_counts_duplicates():
+    from scripts._lint_allowance import subsequence_problem
+
+    assert subsequence_problem(base=["x", "x"], head=["x"], what="w is") is not None
+    assert subsequence_problem(base=["x", "x"], head=["y", "x", "z", "x"], what="w is") is None
+    assert subsequence_problem(base=["a", "b"], head=["b", "a"], what="w is") is not None
+
+
+def test_accepted_new_debt_follows_the_same_rule(repo, capsys):
+    """The branch accepts debt X, main accepts Y, the branch merges main: [Y, X] passes, [X, Y] fails."""
+    x = {"file": SIM, "qualname": "small", "reason": "r", "ref": "#1", "date": "2026-10-15"}
+    y = {"file": SIM, "qualname": "other", "reason": "r", "ref": "#1", "date": "2026-10-15"}
+    _git(repo.root, "checkout", "-q", "-b", "feat")
+    repo.edit_gate(lambda g: g.update(accepted_new_debt=[x]))
+    repo.commit("X")
+    _git(repo.root, "checkout", "-q", "main")
+    repo.edit_gate(lambda g: g.update(accepted_new_debt=[y]))
+    repo.commit("Y")
+    _git(repo.root, "checkout", "-q", "feat")
+    _git(repo.root, "merge", "-q", "--no-ff", "--no-commit", "-s", "ours", "main")
+    repo.edit_gate(lambda g: g.update(accepted_new_debt=[y, x]))
+    repo.commit("merge main, Y first")
+    rc, out = run(capsys)
+    assert rc == 0, out
+    repo.edit_gate(lambda g: g.update(accepted_new_debt=[x, y]))
+    rc, out = run(capsys)
+    assert rc == 1 and "`accepted_new_debt` is append-only" in out, out
+
+
+def _two_merge_bases(r: Repo, *, a_edit) -> dict[str, str]:
+    """Approach note F1: PR A contains PR B. CI's merge ref M = merge(T_old, A) was built when main's tip was
+    T_old; then B landed. M and the new main have TWO merge-bases, T_old and B's commit b1, and b1 (dated later)
+    is the one ``git merge-base`` picks: a commit main never held as a version. HEAD is M, detached."""
+    base = _git(r.root, "rev-parse", "HEAD").strip()
+    r.write("notes.txt", "main moves on")
+    t_old = _commit_at(r, 2, "T_old on main")
+    _git(r.root, "checkout", "-q", "-b", "B", base)
+    r.write("b.txt", "b")
+    b1 = _commit_at(r, 3, "b1")
+    _git(r.root, "checkout", "-q", "-b", "A")
+    a_edit(r)
+    _commit_at(r, 4, "a1")
+    _git(r.root, "checkout", "-q", "--detach", t_old)
+    _git_at(r, 5, "merge", "-q", "--no-ff", "-m", "M: the merge ref", "A")
+    m = _git(r.root, "rev-parse", "HEAD").strip()
+    _git(r.root, "checkout", "-q", "main")
+    _git_at(r, 6, "merge", "-q", "--no-ff", "-m", "B lands", "B")
+    _git(r.root, "update-ref", "refs/remotes/origin/main", "main")
+    _git(r.root, "checkout", "-q", "--detach", m)
+    assert set(_git(r.root, "merge-base", "--all", "origin/main", "HEAD").split()) == {t_old, b1}
+    assert _git(r.root, "merge-base", "origin/main", "HEAD").strip() == b1  # what a merge-base reading would pick
+    return {"t_old": t_old, "b1": b1, "m": m}
+
+
+def test_rule_7_on_a_merge_ref_with_two_merge_bases_stays_strict(repo, capsys, monkeypatch):
+    """F1 for rule 7: M's walked chain is main's (T_old), so M may not put B's and A's records before main's Y. A
+    guard on the predicate (landed = main's first-parent chain, not ancestry of a merge-base: approach note v1's
+    hole), not a deletion proof of the pre-change lint, which walked the same commits strictly."""
+    _five_items(repo)
+    _set_retired(repo, [_rec("3")])
+    repo.commit("Y on main")
+
+    def a_edit(r: Repo) -> None:
+        r.edit_gate(lambda g: g.update(retired=[_rec("3"), _rec("2")]))
+
+    _two_merge_bases(repo, a_edit=a_edit)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    rc, out = run(capsys)
+    assert rc == 0, out
+    _set_retired(repo, [_rec("2"), _rec("3")])
+    rc, out = run(capsys)
+    assert rc == 1 and "a version main landed is not an exact prefix" in out, out
+
+
 def test_a_malformed_historical_version_fails(repo, capsys):
     repo.write(GATES, "{not json")
     repo.commit("broken")
@@ -1312,11 +1528,17 @@ def test_the_real_gate_file_names_what_the_owner_decided():
     assert len(g.items) == 33
     # Owner decision 2026-10-16 (#1323): the three 200-line function entries are retired, and an item bounds them, their
     # split-outs and every def in their files at 1,000 lines.
-    assert {(r["kind"], r["key"].rsplit("/", 1)[1]) for r in g.raw["retired"]} >= {
+    assert {(r["kind"], r["key"].rsplit("/", 1)[1]) for r in g.raw["retired"] if r["kind"] == "function"} >= {
         ("function", "orchestrator.py::start_simulation_mode"),
         ("function", "agent_loop.py::run_agentic_loop"),
         ("function", "tool_dispatch.py::execute_and_learn"),
     }
     assert "at most 1,000 lines" in ids["1323.functions-1000"]["scope"]
+    # Owner decision D5 (2026-12-10): ExecAgent.deliberate has no caller, is Dormant, and its #1288 list is retired.
+    assert ("item", "1288.exec_agent-speak_tools") in {(r["kind"], r["key"]) for r in g.raw["retired"]}
+    # Owner decision D8 of the 2026-12-10 path-to-1.4.0 review: no shipped path restarts a DefaultNetwork.
+    assert ("item", "1263.dn-restart-resubscribe") in {(r["kind"], r["key"]) for r in g.raw["retired"]}
     snapshot = {tuple(p) for p in g.raw["debt_snapshot"]}
     assert ("src/maxim/simulation/orchestrator.py", "start_simulation_mode") in snapshot
+    # Owner decision D7 of the 2026-12-10 path-to-1.4.0 review: no CLI or sim run reaches the legacy replan path, so #845 item 1 is retired.
+    assert ("item", "845.item1") in {(r["kind"], r["key"]) for r in g.raw["retired"]}

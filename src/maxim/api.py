@@ -947,7 +947,10 @@ def run(
 
         # Workspace-only (#1342; owner decision 2026-10-31): see _run_workspace.
         tool_registry = build_tool_registry(
-            internet_launch_enabled=False, maxim=_robot, allowed_dirs_override=[_run_workspace(effective_home)]
+            internet_launch_enabled=False,
+            maxim=_robot,
+            allowed_dirs_override=[_run_workspace(effective_home)],
+            approval_exempt=False,  # an embedder's run, no clean sim (#1944 D4b)
         )
         _inject_registered_tools(tool_registry)
 
@@ -1602,7 +1605,8 @@ def campaign(
             ``maxim.interactive.prompts.create_handler(...)`` returns. It answers the
             AGENT's questions; DM encounter choices do not go through it. ``None``
             (default) lets the interactive mode pick one: ``SimPromptHandler`` when
-            interactive, ``create_handler("auto")`` otherwise. With a handler the run
+            interactive, ``NonInteractiveHandler`` (never reads stdin) when off,
+            ``create_handler("auto")`` otherwise. With a handler the run
             is not interactive (the agent picks DM choices), so ``interactive=True``
             with a handler raises ``ValueError``. Threaded through
             ``start_simulation_mode`` since 1.3.1 (bugs ledger D40).

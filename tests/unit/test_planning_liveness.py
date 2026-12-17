@@ -27,6 +27,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
+from maxim.simulation.run_evidence import NoRunEvidence
 from maxim.utils.call_identity import CallRole
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -706,7 +707,9 @@ class TestSpinnerPlanningWindow:
     def test_default_closed_then_open_after_turn(self):
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(response_timeout=0.2, settle_s=0.05)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.2, settle_s=0.05, loop_slot=NoRunEvidence("test: no run report")
+        )
         try:
             assert bridge._spinner.planning_window is False
             bridge.send_and_wait("probe")  # times out — no AUT on the other side
@@ -737,7 +740,9 @@ class TestSpinnerPlanningWindow:
     def test_transport_no_longer_carries_the_display_flag(self):
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(response_timeout=0.2, settle_s=0.05)
+        bridge = SimulationBridge(
+            approval_exempt=True, response_timeout=0.2, settle_s=0.05, loop_slot=NoRunEvidence("test: no run report")
+        )
         assert not hasattr(bridge, "between_turns")
 
 

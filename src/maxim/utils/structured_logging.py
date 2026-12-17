@@ -95,6 +95,7 @@ EVENT_VERBOSITY: dict[str, int] = {
     "autonomy_level_change": 2,
     "context_built": 2,
     "intent_proposed": 2,
+    "prefetch_skipped": 2,  # one per turn not typed at the local terminal: never in the default prompt's recent events
     # Level 3: Debug events
     "loop_iteration": 3,
     "rate_limited": 3,

@@ -22,6 +22,7 @@ import pytest
 
 from tests.unit._orch_harness import GOAL, HELD_GUIDANCE, RUN_SIDE, assert_this_checkout, canonical_json, run_arm
 from maxim.utils.call_identity import CallRole
+from maxim.utils.input_source import InputSource
 
 
 class _Warnings(logging.Handler):
@@ -94,7 +95,8 @@ def test_every_line_held_behind_the_finish_is_shown_to_the_re_plan(tmp_path: Pat
     assert _calls(t)[-1] == ("plan", f"user guidance: {HELD_GUIDANCE[0]}"[:40], "finish_simulation")
     replan = RUN_SIDE["held_finish_two_lines"]["prompts"]["narrator"][-1]
     assert "2 new input(s) to read before finishing" in replan
-    assert f"=== New Instructions ===\nUSER GUIDANCE: {HELD_GUIDANCE[1]}" in replan  # the second rides as held
+    # The second rides as held: one quoted line, untagged (the operator's own line, #1943 PR B).
+    assert f'=== New Instructions ===\n"USER GUIDANCE: {HELD_GUIDANCE[1]}"' in replan
     assert t["report"]["llm_finish_reason"] == "planned with the guidance in view"
     assert not [w for w in warnings if "unread at finish" in w]  # it was shown both: nothing unread
 
@@ -226,7 +228,8 @@ def test_the_re_plan_takes_every_held_input_once() -> None:
     assert take_replan_inputs(ctrl, memory, True, waiting=()) == []  # nothing was set aside
     ctrl.run_end_set_aside = True
     assert take_replan_inputs(ctrl, memory, False, waiting=()) == []  # no planning liveness
-    assert take_replan_inputs(ctrl, memory, True, waiting=()) == ["b"]  # "a" is the request, already marked by the scan
+    # "a" is the request, already marked by the scan; "b" comes with its recorded origin (#1943, point 5)
+    assert take_replan_inputs(ctrl, memory, True, waiting=()) == [("b", InputSource.UNKNOWN)]
     assert (
         list(ctrl.processed_cli_inputs) == ["goal", "a", "b"]
         and take_replan_inputs(ctrl, memory, True, waiting=()) == []
@@ -242,8 +245,9 @@ def test_the_follow_up_fold_and_the_re_plan_share_one_unread_test() -> None:
     lines = ["", "seen", "[ACTION_FOLLOWUP type=x]: r", "new"]
     assert [c for c in lines if is_unread_input(c, ["seen"], waiting=())] == ["new"]
     ctrl, memory, _e, _s = _seam(heard=lines[1:], processed=["seen"])
-    assert _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=()) == ["new"]
-    assert _take_deferred_inputs(SimpleNamespace(cli_inputs=list(lines)), ["seen"], True, waiting=()) == ["new"]
+    assert _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=()) == [("new", InputSource.UNKNOWN)]
+    taken = _take_deferred_inputs(SimpleNamespace(cli_inputs=list(lines)), ["seen"], True, waiting=())
+    assert taken == [("new", InputSource.UNKNOWN)]
 
 
 def test_the_tool_a_call_would_run_is_resolved_through_its_alias() -> None:
@@ -372,7 +376,8 @@ def _plan_prompt(triggering_input: str, held: list[str], *, tools: bool = True) 
 
 def test_a_plan_request_shows_its_held_inputs_inside_the_budget() -> None:
     prompt = _plan_prompt("USER GUIDANCE: ask about tools", ["USER GUIDANCE: and its memory"])
-    assert "=== New Instructions ===\nUSER GUIDANCE: and its memory" in prompt
+    # No origin passed with it, so it renders unverified (#1943, point 5: fail-closed)
+    assert '=== New Instructions ===\n[source unverified] "USER GUIDANCE: and its memory"' in prompt
 
 
 def test_held_inputs_reach_the_tool_prompt_of_a_short_question() -> None:
