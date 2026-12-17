@@ -1,14 +1,15 @@
 """B0b's static guards over the sim's router wiring (docs/plans/baseline_floors_b0b_approach.md §3, §7: G7 and G8).
 
-READ-ONLY over ``simulation/orchestrator.py`` and ``simulation/tools.py`` (the orchestrator line's fenced file is never
-edited for B0b): every check parses source.
+READ-ONLY over ``simulation/orchestrator.py``, ``simulation/tools.py`` and ``simulation/sim_aut_build.py`` (the run's
+P1, moved there by the build_aut slice; the orchestrator line's fenced files are never edited for B0b): every check
+parses source.
 
 G8, the CLOSED SITE TABLE. A record can show which serial each dispatch used and the role its component bound; it
 cannot show that a component bound to the narrator's role is really the world's. A narrator-side component pasted
-into the AUT's path with the narrator's router AND ``role=NARRATOR`` stamps ``established``. So: in the two files,
+into the AUT's path with the narrator's router AND ``role=NARRATOR`` stamps ``established``. So: in the scanned files,
 every ``ast.Call`` that passes ``llm_router``, ``aut_router`` or ``self._llm_router`` as a direct argument (positional
 or keyword) must be a ROW of :data:`ROWS` (its site, the router it is handed, and the role it binds) or an entry of
-:data:`ALLOWLIST` (one per call site, with a reason; only a callee DEFINED in the two files, whose own body this scan
+:data:`ALLOWLIST` (one per call site, with a reason; only a callee DEFINED in the scanned files, whose own body this scan
 covers). A callee defined in any other module is a row with its bound role pinned, and a test below pins that binding
 in the callee's own module (:data:`NARRATOR_CHAINS`). Every rebinding of those names outside a call's argument list
 is enumerated (:data:`REBINDINGS`). A NO ROLE row ("LLM held, not called") is asserted mechanically: its class body
@@ -32,7 +33,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SIM = REPO / "src/maxim/simulation"
-SCANNED = ("orchestrator.py", "tools.py")
+SCANNED = ("orchestrator.py", "tools.py", "sim_aut_build.py")  # sim_aut_build: P1, moved (the build_aut slice)
 ROUTER_NAMES = frozenset({"llm_router", "aut_router"})
 
 AUT, NARRATOR, NO_ROLE, SELF_ROLE = "CallRole.AUT", "CallRole.NARRATOR", "NO ROLE", "self._role"
@@ -42,9 +43,9 @@ AUT, NARRATOR, NO_ROLE, SELF_ROLE = "CallRole.AUT", "CallRole.NARRATOR", "NO ROL
 # the keyword a router is passed as (``SimTail``, split by field). A row whose role is NARRATOR and whose callee lives
 # in another module carries no ``role=`` at the call: its binding is pinned in that module (NARRATOR_CHAINS).
 ROWS: dict[tuple[str, str, str, str], tuple[str, str]] = {
-    ("orchestrator.py", "_aut_maxim_agent", "MaximAgent", "aut_agent"): ("aut_router", AUT),
+    ("sim_aut_build.py", "_aut_maxim_agent", "MaximAgent", "aut_agent"): ("aut_router", AUT),
     ("orchestrator.py", "_fear_gate_aut_executor", "FearAgent", "fear_agent"): ("aut_router", AUT),
-    ("orchestrator.py", "start_simulation_mode", "LLMWorker", "aut_llm_worker"): ("aut_router", AUT),
+    ("sim_aut_build.py", "_build_aut_llm", "LLMWorker", "aut_llm_worker"): ("aut_router", AUT),
     ("orchestrator.py", "start_simulation_mode", "EntityDesigner", "_aut_entity_designer"): ("aut_router", AUT),
     ("orchestrator.py", "start_simulation_mode", "SpawnSubSimulationTool", "spawn_tool"): ("aut_router", AUT),
     ("orchestrator.py", "start_simulation_mode", "MaximAgent", "orch_agent"): ("llm_router", NARRATOR),
@@ -85,22 +86,39 @@ ROWS: dict[tuple[str, str, str, str], tuple[str, str]] = {
 # The class whose own site row makes ``role=self._role`` an AUT binding (the SELF_ROLE rows' class).
 SELF_ROLE_CLASSES = {"SpawnSubSimulationTool": ("orchestrator.py", "start_simulation_mode", "SpawnSubSimulationTool")}
 
-# (file, enclosing qualname, callee) -> (the router expressions it is handed, in order; reason). Only callees DEFINED in the two scanned files: their bodies are scanned
+# (file, enclosing qualname, callee) -> (the router expressions it is handed, in order; reason). Only callees DEFINED in the scanned files: their bodies are scanned
 # too, so wherever the forwarded router reaches a construction, that construction is a row.
 ALLOWLIST: dict[tuple[str, str, str], tuple[tuple[str, ...], str]] = {
     ("orchestrator.py", "start_simulation_mode", "_await_llm_ready_or_refuse"): (
         ("llm_router",),
         "readiness wait, attribute reads only",
     ),
-    ("orchestrator.py", "start_simulation_mode", "_aut_maxim_agent"): (
+    # the build_aut slice: start_simulation_mode's P1, moved to sim_aut_build.py (its calls follow it there)
+    ("orchestrator.py", "start_simulation_mode", "build_aut"): (
+        ("aut_router", "llm_router"),
+        "builds the AUT (its rows are in sim_aut_build.py, which this scan covers)",
+    ),
+    ("sim_aut_build.py", "build_aut", "_aut_maxim_agent"): (
         ("aut_router",),
         "builds the AUT's MaximAgent (its row)",
     ),
-    ("orchestrator.py", "start_simulation_mode", "_warm_aut_router"): (
+    ("sim_aut_build.py", "build_aut", "_build_aut_llm"): (
+        ("aut_router", "llm_router"),
+        "warms the AUT's router and builds its LLMWorker (its row)",
+    ),
+    ("sim_aut_build.py", "build_aut", "SimAut"): (
+        ("aut_router",),
+        "the frozen bundle that hands the warmed AUT router back to the run (a field, no dispatch)",
+    ),
+    ("sim_aut_build.py", "_build_aut_llm", "_AutLlmParts"): (
+        ("aut_router",),
+        "the frozen bundle that hands the warmed AUT router back to build_aut (a field, no dispatch)",
+    ),
+    ("sim_aut_build.py", "_build_aut_llm", "_warm_aut_router"): (
         ("aut_router", "llm_router"),
         "warmup of the AUT's own build, no dispatch",
     ),
-    ("orchestrator.py", "_build_aut_router", "_warm_aut_router"): (
+    ("orchestrator.py", "_build_aut_router", "_warm_aut_router"): (  # imported back from sim_aut_build.py
         ("aut_router", "llm_router"),
         "warmup of the AUT's own build, no dispatch",
     ),
@@ -130,7 +148,7 @@ ALLOWLIST: dict[tuple[str, str, str], tuple[tuple[str, ...], str]] = {
     ),
 }
 
-# Callees OUTSIDE the two scanned files that a router is handed to, so rule 1's "the scan covers its body" cannot hold:
+# Callees OUTSIDE the scanned files that a router is handed to, so rule 1's "the scan covers its body" cannot hold:
 # (file, qualname, callee) -> (handed, module, attribute path, reason). Each is pinned instead by
 # test_g8_external_callees_never_dispatch, which parses the callee's own body and refuses any call of a router method
 # that reaches the dispatch.
@@ -144,7 +162,12 @@ EXTERNAL_ALLOWLIST: dict[tuple[str, str, str], tuple[tuple[str, ...], str, str, 
 }
 
 # Every rebinding of a router name outside a call's argument list: (file, qualname, unparsed statement head).
-REBINDINGS = {("tools.py", "SpawnSubSimulationTool.__init__", "self._llm_router = llm_router")}
+REBINDINGS = {
+    ("tools.py", "SpawnSubSimulationTool.__init__", "self._llm_router = llm_router"),
+    # the build_aut slice: the warmed AUT router (``_warm_aut_router`` returns its argument) unpacked from its bundles
+    ("orchestrator.py", "start_simulation_mode", "aut_router = aut.aut_router"),
+    ("sim_aut_build.py", "build_aut", "aut_router = llm.aut_router"),
+}
 
 # A callee in another module that a row hands the narrator's router to: each hop's (file, qualname, parameter) and,
 # per call it passes the router to, either the next hop, ``NARRATOR`` (the call binds ``role=CallRole.NARRATOR``), or
@@ -294,7 +317,7 @@ def _defined_top_level(name: str) -> set[str]:
 
 
 def g8_problems(trees: dict[str, ast.Module] | None = None) -> list[str]:
-    """Every G8 finding over the two scanned files (``trees``: parsed overrides, for the deletion probes)."""
+    """Every G8 finding over the scanned files (``trees``: parsed overrides, for the deletion probes)."""
     trees = trees or {}
     problems: list[str] = []
     seen_rows: set[tuple[str, str, str, str]] = set()
@@ -341,8 +364,8 @@ def test_g8_every_router_handing_call_is_a_row_or_allowlisted() -> None:
 
 
 def test_g8_allowlisted_callees_are_defined_in_the_scanned_files() -> None:
-    """Rule 1: an allowlist entry's callee is defined in one of the two files, so this scan covers its body."""
-    defined = _defined_top_level("orchestrator.py") | _defined_top_level("tools.py")
+    """Rule 1: an allowlist entry's callee is defined in one of the scanned files, so this scan covers its body."""
+    defined = set().union(*(_defined_top_level(name) for name in SCANNED))
     used = {(c["file"], c["qualname"], c["callee"]) for name in SCANNED for c in router_calls(name)}
     for key in ALLOWLIST:
         assert key[2] in defined, f"allowlisted callee {key[2]} is not defined in {SCANNED}"
@@ -779,7 +802,7 @@ _G8_PROBES = {
         _AFTER_DESIGNER,
         "            _y = NewAutThing(aut_router, role=CallRole.AUT)\n" + _AFTER_DESIGNER,
     ),
-    # (4) a new forwarding call to a helper outside the two files
+    # (4) a new forwarding call to a helper outside the scanned files
     "external_forward": (
         "orchestrator.py",
         _AFTER_DESIGNER,

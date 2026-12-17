@@ -156,7 +156,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 1304
+      "lines": 924
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -423,7 +423,8 @@
     "#1265 (2026-12-18, rule T, no exemption): start_simulation_mode 1340 -> 1326: the session start (refuse-a-stop, start time, session id, its lane-metrics sink, start provenance) moved to orchestrator._begin_session, which opens the session's lane-metrics sink (the edit); 1318 -> 1304 at the merge of main cbf59d7e0 (#1944 B3/B5 had shrunk it 1340 -> 1318 meanwhile; the two extractions do not overlap).",
     "_main_impl 992 -> 986 at the merge of main dbbb75fdc (v1.3.6) into #1958 (2026-12-17, measured on the merge ad5204906): no edit of its own, the merge keeps both sides' cuts from the merge-base ffe106bfc's 1011, #1958's -6 (1005) and main's -19 (992).",
     "#1806 PR 2b (2026-12-11, rule T, no exemption): _main_impl 1011 -> 1005 (2b-i: the launch refusals and seeding moved to cli._preflight_args, paying for the --require-media check) -> 1004 (2b-ii: the parse and preflight moved to cli._parsed_launch, carrying the maxim embody seam that adopts a checked LaunchPlan onto args); MediaLoopMixin.live 296 -> 292 (2b-ii review: the agent-loop start moved to MediaLoopMixin._start_agentic_unless_head_still, carrying its switch from a sleep literal to HEAD_STILL_RUN_MODES).",
-    "_main_impl 986 -> 983 at the merge of main daed9f58d (#1958 merged) into #1962 (2026-12-17, rule T, no exemption, measured on the merge 1edd18b5d with this fold): against main the 2b-ii seam edits 2 lines (the _parsed_launch call returning the exit), so the run-mode declaration moved verbatim into cli._parsed_launch, which now declares it on a launch that goes on."
+    "_main_impl 986 -> 983 at the merge of main daed9f58d (#1958 merged) into #1962 (2026-12-17, rule T, no exemption, measured on the merge 1edd18b5d with this fold): against main the 2b-ii seam edits 2 lines (the _parsed_launch call returning the exit), so the run-mode declaration moved verbatim into cli._parsed_launch, which now declares it on a launch that goes on.",
+    "The build_aut slice (re-cut against main 5565b71e2 on 2026-12-21, docs/plans/orchestrator_simrun_approach.md P1): start_simulation_mode 1318 -> 938. The AUT build (P1, 432 lines, including #1944 PR B3's _aut_prompting call) moved verbatim to simulation/sim_aut_build.py in four pieces of 200 lines or fewer (build_aut 166, _build_aut_agent 110, _wire_aut_tools 156, _build_aut_llm 168; owner decision 3, no accepted_new_debt), with the twelve module-level helpers it alone called (rule (a)); the call site passes 19 keywords and unpacks 25 SimAut fields."
   ],
   "touch_exemptions": [
     {

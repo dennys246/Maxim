@@ -22,7 +22,7 @@ import pytest
 
 import maxim
 from maxim.simulation import report as report_mod
-from maxim.simulation.orchestrator import _restore_aut_from_session
+from maxim.simulation.sim_aut_build import _restore_aut_from_session
 from maxim.simulation.report import SimulationReport, resume_stamp, run_provenance
 from maxim.simulation.sim_types import read_resume_report_at
 from maxim.utils import code_tree
