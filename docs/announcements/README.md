@@ -8,6 +8,7 @@ the release transaction ([publication_guide.md](../publication_guide.md)).
 
 ## Release notes
 
+- [release_1_3_6.md](release_1_3_6.md) — 1.3.6 "Who said it"
 - [release_1_3_5.md](release_1_3_5.md) — 1.3.5 "Quiet room"
 - [release_1_3_4.md](release_1_3_4.md) — 1.3.4 "Robot and recall"
 - [release_1_3_3.md](release_1_3_3.md) — 1.3.3 "Release pipeline"
