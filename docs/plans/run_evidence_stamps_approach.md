@@ -881,6 +881,16 @@ A read-only map of the code at `45769f264` (B3) and a dry boot. Today `RunEviden
    `atexit` hooks run; the real CLI's own `atexit` hooks (`Config.save_config`, the cost flush, the spawner's stop)
    were traced to write nothing unexcluded under the data home, not run. The dry-boot test covers the CLI before the
    boot digest. A write the trace missed would fail every B4 resumed row closed at the fence, never silently.
+10. **The opening reads the resume and the carry from the restore's stamp** (2026-12-18, at the merge of main
+   `a4c69274b`). Once #1981 landed B3 alone, the function-length touch rule measured B5 by itself: it edited 12
+   lines of `start_simulation_mode` and shrank it by 10. The owner chose a code change over an exemption. The
+   `_inject_opening` call now drops `resume_session=` and `carried=`; the helper takes both from `resume_record`,
+   `_restore_aut_from_session`'s stamp: `None` for neither, a `via` for a carry (the kickoff, with no prior read;
+   any `via` reads as a carry, as `report.resume_stamp` reads it), and `requested` for the session name.
+   `start_simulation_mode` ends at 1318. Tests:
+   `test_a_resume_reads_the_session_its_record_requested` and
+   `test_a_carry_gets_the_kickoff_reads_no_prior_and_records_carried`; the golden's `new_goal` arm still stamps
+   `"carried"`.
 
 ## Plan
 

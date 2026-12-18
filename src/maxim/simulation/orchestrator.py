@@ -435,9 +435,9 @@ def _restore_aut_from_session(
 ) -> dict[str, Any] | None:
     """Restore the AUT's stores from ``--resume-sim``'s session directory, and say what happened (#1003).
 
-    ``carry_from`` is the same restore for the ``/new`` run (#1454), stamped ``via``: this process just saved those
-    files, so a store this run has and the session lacks is ``missing``, not ``absent``, and a carry that fell short
-    warns, because the post-sim prompt promised it.
+    ``carry_from`` is the same restore for the ``/new`` run (#1454), stamped ``via: "/new"``: this process just saved
+    those files, so a store this run has and the session lacks is ``missing``, not ``absent``, and a carry that fell
+    short warns, because the post-sim prompt promised it.
 
     ``None`` when the run is not a resume. Otherwise ``{"requested", "state_dir", "stores"}``, one outcome per
     store: ``loaded``; ``owed`` (the session's owed marker names it: deferred to its AUT's exit and never written, or
@@ -445,7 +445,8 @@ def _restore_aut_from_session(
     (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. The directory is
     the EXACT name given; the resume prompt resolves the name separately and also accepts a prefix (#1009),
     which :func:`maxim.simulation.report.resume_stamp` checks. Restores exactly as before: stamping only. A carry adds
-    ``missing``.
+    ``missing``. :func:`_inject_opening` reads the run's resume and carry from this stamp (``requested`` and ``via``),
+    so a carry must keep its ``via`` and both must keep ``requested`` (#1944 PR B5).
     """
     if resume_session and carry_from:
         raise ValueError("resume_session and carry_aut_from cannot be combined: /new sets carry_aut_from itself")
@@ -908,11 +909,9 @@ def _build_run_sources(
 
 def _inject_opening(
     *,
-    resume_session: str | None,
     resume_record: dict[str, Any] | None,
     start_provenance: dict[str, Any],
     adopted: bool,
-    carried: bool,
     orchestrator_source: Any,
     orch_registry: Any,
     goal: str,
@@ -923,11 +922,17 @@ def _inject_opening(
     it repays: #1944 PR B5). The resume reads the prior report once and hashes the bytes it parsed
     (``sim_types.read_resume_report_at``); with the store restore's outcome that decides the run's state origin
     (``RunEvidence.record_origin``). The resume prompt binds as the run's own text (the source's origin) only when
-    the run resumed a prior whose stamp reads clean; otherwise it binds UNKNOWN (§Round-2 folds item 5)."""
+    the run resumed a prior whose stamp reads clean; otherwise it binds UNKNOWN (§Round-2 folds item 5).
+
+    The resume and the carry come from ``resume_record``, :func:`_restore_aut_from_session`'s stamp: ``None`` when
+    the run is neither, a ``via`` on a ``/new`` carry (which injects the kickoff, not a resume prompt; any ``via``
+    reads as a carry, as in ``report.resume_stamp``), and ``requested`` naming the session either way."""
     from maxim.simulation.run_evidence import for_start
     from maxim.simulation.sim_logger import display_status
     from maxim.utils.input_source import InputSource
 
+    carried = resume_record is not None and resume_record.get("via") is not None  # as report.resume_stamp reads it
+    resume_session = None if resume_record is None or carried else resume_record["requested"]
     tools_block = _narrator_tools_block(orch_registry)
     prior = _read_resume_report_at(resume_session) if resume_session else None
     if resume_session and resume_record is not None:
@@ -2680,11 +2685,9 @@ def start_simulation_mode(
 
     # ── Inject initial goal (or resume context) into orchestrator ────────
     _inject_opening(
-        resume_session=resume_session,
         resume_record=resume_record,
         start_provenance=start_provenance,
         adopted=_adopted is not None,
-        carried=bool(carry_aut_from),
         orchestrator_source=orchestrator_source,
         orch_registry=orch_registry,
         goal=goal,

@@ -256,19 +256,24 @@ class _Source:
         self.injected.append((text, origin))
 
 
-def _inject_opening(monkeypatch: pytest.MonkeyPatch, token: int, *, prior: Any, resume: Any) -> _Source:
+def _inject_opening(
+    monkeypatch: pytest.MonkeyPatch, token: int, *, prior: Any, resume: Any, read: list[str] | None = None
+) -> _Source:
     from maxim.simulation import orchestrator as orch
     from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
 
-    monkeypatch.setattr(orch, "_read_resume_report_at", lambda session: prior)
+    def _read(session: str) -> Any:
+        if read is not None:
+            read.append(session)
+        return prior
+
+    monkeypatch.setattr(orch, "_read_resume_report_at", _read)
     monkeypatch.setattr(orch, "_narrator_tools_block", lambda registry: "")
     source = _Source()
     orch._inject_opening(
-        resume_session="S_prior" if resume is not None else None,
         resume_record=resume,
         start_provenance={RUN_EVIDENCE_TOKEN_KEY: token},
         adopted=False,
-        carried=False,
         orchestrator_source=source,
         orch_registry=None,
         goal="escape",
@@ -305,6 +310,39 @@ def test_any_other_resume_prompt_binds_unknown(
         source = _inject_opening(monkeypatch, token, prior=prior, resume=_loaded_resume(state))
         ((_, origin),) = source.injected
         assert origin is InputSource.UNKNOWN
+    finally:
+        rev.release(token)
+
+
+def test_a_resume_reads_the_session_its_record_requested(
+    monkeypatch: pytest.MonkeyPatch, data_home: Path, tmp_path: Path
+) -> None:
+    """The opening takes the session from the restore's stamp (``requested``), the name the stores came from."""
+    token = rev.begin(harness_run=True)
+    try:
+        state = tmp_path / "S_named"
+        read: list[str] = []
+        _inject_opening(monkeypatch, token, prior=_prior(state), resume=_loaded_resume(state), read=read)
+        assert read == ["S_named"]
+    finally:
+        rev.release(token)
+
+
+def test_a_carry_gets_the_kickoff_reads_no_prior_and_records_carried(
+    monkeypatch: pytest.MonkeyPatch, data_home: Path, tmp_path: Path
+) -> None:
+    """``/new``'s carry (``via: "/new"`` on the restore's stamp) is not a resume: no prior read, the kickoff, and
+    its stamp untouched (no ``context_*`` keys), as before B5 took ``carried`` from the stamp."""
+    token = rev.begin(harness_run=True)
+    try:
+        carry = {**_loaded_resume(tmp_path / "s"), "via": "/new"}
+        del carry["context_dir"], carry["context_loaded"]
+        read: list[str] = []
+        source = _inject_opening(monkeypatch, token, prior=_prior(tmp_path / "s"), resume=carry, read=read)
+        assert read == []
+        ((text, origin),) = source.injected
+        assert origin is None and "context_dir" not in carry and "context_loaded" not in carry
+        assert rev.stamp_for(token)["aut_state_origin"] == "carried"
     finally:
         rev.release(token)
 
