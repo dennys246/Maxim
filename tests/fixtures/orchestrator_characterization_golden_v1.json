@@ -652,7 +652,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -1665,7 +1668,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -2661,7 +2667,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -3473,7 +3482,7 @@
       "via": "/new"
      },
      "run_evidence": {
-      "aut_state_origin": null,
+      "aut_state_origin": "carried",
       "boot_stores_sha256": null,
       "bound_sends": null,
       "channels": {
@@ -3633,7 +3642,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -3753,7 +3765,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -4565,7 +4580,7 @@
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
-      "aut_state_origin": null,
+      "aut_state_origin": "adopted",
       "boot_stores_sha256": null,
       "bound_sends": null,
       "channels": {
@@ -4699,7 +4714,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -5655,7 +5673,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -6897,7 +6918,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -8020,7 +8044,10 @@
       }
      ],
      "kwargs": {
-      "base_dir": "<WORK>/data/sim_reports"
+      "base_dir": "<WORK>/data/sim_reports",
+      "before_write": {
+       "type": "function"
+      }
      },
      "shared_refs": [],
      "writer": "save_report"
@@ -8421,5 +8448,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "ef533dd454f4"
+ "generated_at_commit": "4e1feb1aa945"
 }

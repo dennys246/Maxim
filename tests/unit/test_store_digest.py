@@ -48,6 +48,8 @@ def test_the_exclusion_list_is_pinned() -> None:
         "sim_reports/*/report.json",
         "util/cost_state.json",
         "run/llm_server",
+        "last_runs.json",  # #1944 PR B5: the CLI's own pre-boot writes, found by the dry boot
+        "util/active_llm_model.solo.txt",
     )
 
 
@@ -65,6 +67,13 @@ def test_the_exclusion_list_is_pinned() -> None:
         ("run/llm_server", True),
         ("run/llm_server_pids.json", False),
         ("components/spec.yaml", False),
+        ("last_runs.json", True),
+        ("x/last_runs.json", False),
+        ("util/active_llm_model.solo.txt", True),
+        # Another role's file stays counted (B4 pins MAXIM_ROLE=solo), and so does the legacy unsuffixed one.
+        ("util/active_llm_model.leader.txt", False),
+        ("util/active_llm_model.peer.txt", False),
+        ("util/active_llm_model.txt", False),
     ],
 )
 def test_exclusions_match_an_exact_depth(rel: str, want: bool) -> None:
