@@ -363,6 +363,7 @@ def drive_loop(
         setattr(obj, name, replacement)
     clock.install()
     rig: Rig | None = None
+    agent = None
     try:
         os.chdir(workdir)
         stop = threading.Event()
@@ -475,6 +476,8 @@ def drive_loop(
         os.chdir(old_cwd)
         for obj, name, orig in saved:
             setattr(obj, name, orig)
+        if agent is not None:
+            agent.stop_plan_threads()  # #1263: the run's end stops the agent's plan writers
         if rig is not None:
             try:
                 rig.bio.on_session_end()

@@ -184,11 +184,11 @@ class ScriptedWaterBridge:
         self._accept.start()
 
     def close(self) -> None:
+        from maxim.simulation.minecraft_harness import shutdown_listener
+
         self._stop.set()
-        try:
-            self._server.close()
-        except OSError:
-            pass
+        shutdown_listener(self._server)  # wakes the accept loop on Linux too
+        self._accept.join(timeout=2.0)
 
     # ── the scripted world ──
 

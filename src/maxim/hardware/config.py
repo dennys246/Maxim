@@ -900,24 +900,27 @@ def select_robot(robots_config: RobotsConfig, request: RobotRequest) -> RobotSel
     return _select_legacy(robots_config, request)
 
 
-def mesh_name_claim(name: str) -> str | None:
-    """The mesh node name (``~/.config/maxim/mesh.yml``) that claims ``name``, compared casefolded, else ``None``.
-
-    One name namespace (#1806 §1): a device name may not also be a node's. No mesh.yml (a solo box) claims nothing;
-    a malformed or unreadable one is a WARNING and claims nothing, so a broken mesh file never blocks a robot.
-    """
+def mesh_node_names(*, why: str) -> list[str]:
+    """The mesh node names (``~/.config/maxim/mesh.yml``); none on a solo box. One name namespace (#1806 §1): a
+    device name may not also be a node's. A malformed or unreadable mesh.yml is a WARNING (``why`` says what is not
+    being checked) and names nothing, so a broken mesh file never blocks a robot. The one reader of mesh.yml for
+    device names: :func:`mesh_name_claim` and ``maxim discover``'s mesh-node listing."""
     from maxim.exceptions import ConfigDirUnreadable
     from maxim.peer.mesh_config import MeshConfigError, read_mesh_config
 
     try:
         mesh = read_mesh_config()
     except (MeshConfigError, ConfigDirUnreadable, OSError) as e:
-        logger.warning("mesh.yml could not be read (%s); not checking %r against mesh node names", e, name)
-        return None
-    if mesh is None:
-        return None
+        logger.warning("mesh.yml could not be read (%s); %s", e, why)
+        return []
+    return [node.name for node in mesh.nodes] if mesh is not None else []
+
+
+def mesh_name_claim(name: str) -> str | None:
+    """The mesh node name that claims ``name``, compared casefolded, else ``None`` (:func:`mesh_node_names`)."""
     folded = name.casefold()
-    return next((node.name for node in mesh.nodes if node.name.casefold() == folded), None)
+    names = mesh_node_names(why=f"not checking {name!r} against mesh node names")
+    return next((node for node in names if node.casefold() == folded), None)
 
 
 def _select_explicit(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:

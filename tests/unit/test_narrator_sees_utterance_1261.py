@@ -30,7 +30,7 @@ _WORDS = "I am Maxim, and I remember the cavern."
 _SAID = "The password is heron."
 
 
-def _aut(tmp_path: Any) -> tuple[SimulationBridge, InstrumentedExecutor]:
+def _aut(tmp_path: Any, owned: Any) -> tuple[SimulationBridge, InstrumentedExecutor]:
     """A bridge plus the AUT's instrumented executor over the real speech tools."""
     from maxim.runtime.bootstrap import build_executor
     from maxim.tools.narrative import SayTool
@@ -42,14 +42,17 @@ def _aut(tmp_path: Any) -> tuple[SimulationBridge, InstrumentedExecutor]:
     registry = ToolRegistry()
     for tool in (RespondTool(out), SpeakTool(out), SayTool()):
         registry.register(tool)
-    bridge = SimulationBridge(
-        approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+    # #1263: the test finishes it at teardown (a send leaves its spinner running)
+    bridge = owned(
+        SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
     )
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     return bridge, executor
 
 
-def _embodied_aut() -> tuple[SimulationBridge, InstrumentedExecutor, str]:
+def _embodied_aut(owned: Any) -> tuple[SimulationBridge, InstrumentedExecutor, str]:
     """A bridge plus the AUT's instrumented executor over ``base_humanoid``'s GENERATED tools, and the name of
     its ``communication.speak`` affordance tool (``base_humanoid_speak``)."""
     from maxim.embodiment.component_registry import ComponentRegistry
@@ -60,8 +63,11 @@ def _embodied_aut() -> tuple[SimulationBridge, InstrumentedExecutor, str]:
     registry = ToolRegistry()
     tools = generate_tools_for_entity(ComponentRegistry().instantiate("bodies/base_humanoid"), registry)
     [speak] = [t.name for t in tools if t.name.endswith("_speak")]
-    bridge = SimulationBridge(
-        approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+    # #1263: the test finishes it at teardown (a send leaves its spinner running)
+    bridge = owned(
+        SimulationBridge(
+            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        )
     )
     executor = InstrumentedExecutor(build_executor(registry, pain_bus=None, policy=TEST_POLICY), bridge.action_sink)
     return bridge, executor, speak
@@ -122,8 +128,8 @@ def _analysis(bridge: SimulationBridge) -> dict[str, Any]:
     return result.output
 
 
-def test_the_narrator_report_and_analysis_get_the_words_respond_carried(tmp_path: Any) -> None:
-    bridge, executor = _aut(tmp_path)
+def test_the_narrator_report_and_analysis_get_the_words_respond_carried(tmp_path: Any, owned: Any) -> None:
+    bridge, executor = _aut(tmp_path, owned)
     t = _act_on_next_percept(bridge, _run(executor, ("respond", {"message": _WORDS})))
     turn = _send_message(bridge, "Who are you?")
     t.join(timeout=5)
@@ -139,8 +145,8 @@ def test_the_narrator_report_and_analysis_get_the_words_respond_carried(tmp_path
     assert _analysis(bridge)["response_samples"] == [_WORDS]
 
 
-def test_say_counts_as_speech(tmp_path: Any) -> None:
-    bridge, executor = _aut(tmp_path)
+def test_say_counts_as_speech(tmp_path: Any, owned: Any) -> None:
+    bridge, executor = _aut(tmp_path, owned)
     t = _act_on_next_percept(bridge, _run(executor, ("respond", {"message": _WORDS}), ("say", {"text": _SAID})))
     turn = _send_message(bridge, "What is the password?")
     t.join(timeout=5)
@@ -151,9 +157,9 @@ def test_say_counts_as_speech(tmp_path: Any) -> None:
     assert _analysis(bridge)["response_samples"] == [_WORDS, _SAID]
 
 
-def test_say_takes_its_own_message_alias(tmp_path: Any) -> None:
+def test_say_takes_its_own_message_alias(tmp_path: Any, owned: Any) -> None:
     """The validator requires ``text``; a blank one lets ``SayTool`` fall back to ``message``, and so must we."""
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     t = _act_on_next_percept(bridge, _run(executor, ("say", {"text": "", "message": _SAID})))
     turn = _send_message(bridge, "Say it.")
     t.join(timeout=5)
@@ -161,9 +167,9 @@ def test_say_takes_its_own_message_alias(tmp_path: Any) -> None:
     assert turn["response"] == _SAID
 
 
-def test_an_aliased_say_is_speech(tmp_path: Any) -> None:
+def test_an_aliased_say_is_speech(tmp_path: Any, owned: Any) -> None:
     """The executor runs ``talk`` as ``say`` (``TOOL_ALIASES``): its words are speech, its record keeps ``talk``."""
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     t = _act_on_next_percept(bridge, _run(executor, ("talk", {"text": _SAID})))
     turn = _send_message(bridge, "Tell the guard.")
     t.join(timeout=5)
@@ -174,8 +180,8 @@ def test_an_aliased_say_is_speech(tmp_path: Any) -> None:
     assert _report(bridge).response_texts == [_SAID]
 
 
-def test_speak_carries_its_words_not_its_tts_receipt(tmp_path: Any) -> None:
-    bridge, executor = _aut(tmp_path)
+def test_speak_carries_its_words_not_its_tts_receipt(tmp_path: Any, owned: Any) -> None:
+    bridge, executor = _aut(tmp_path, owned)
     t = _act_on_next_percept(bridge, _run(executor, ("speak", {"text": _SAID})))
     turn = _send_message(bridge, "Say it aloud.")
     t.join(timeout=5)
@@ -185,9 +191,9 @@ def test_speak_carries_its_words_not_its_tts_receipt(tmp_path: Any) -> None:
     assert action.result_output == {"spoken": False, "printed": True, "reason": "TTS not enabled"}
 
 
-def test_the_bodys_generated_speak_affordance_reaches_the_narrator() -> None:
+def test_the_bodys_generated_speak_affordance_reaches_the_narrator(owned: Any) -> None:
     """``base_humanoid``'s ``communication.speak`` (``params: {message: str}``) is the embodied AUT's voice."""
-    bridge, executor, speak = _embodied_aut()
+    bridge, executor, speak = _embodied_aut(owned)
     t = _act_on_next_percept(bridge, _run(executor, (speak, {"message": _WORDS})))
     turn = _send_message(bridge, "Call out to the guard.")
     t.join(timeout=5)
@@ -200,9 +206,9 @@ def test_the_bodys_generated_speak_affordance_reaches_the_narrator() -> None:
 # ── The mechanism's own guards ────────────────────────────────────────────────────────────────────────────────
 
 
-def test_blocked_and_failed_speech_carries_no_utterance(tmp_path: Any) -> None:
+def test_blocked_and_failed_speech_carries_no_utterance(tmp_path: Any, owned: Any) -> None:
     """A blocked call never ran and a failed one said nothing: neither is the AUT's speech."""
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
 
     def _act() -> None:
         executor.record_block("respond", "FearAgent: blocked", params={"message": "words that never left"})
@@ -220,11 +226,11 @@ def test_blocked_and_failed_speech_carries_no_utterance(tmp_path: Any) -> None:
     assert "response_samples" not in _analysis(bridge)
 
 
-def test_console_talk_returns_the_words_through_the_real_bridge(tmp_path: Any, monkeypatch: Any) -> None:
+def test_console_talk_returns_the_words_through_the_real_bridge(tmp_path: Any, monkeypatch: Any, owned: Any) -> None:
     """With ``_extract_reply`` deleted, ``talk()`` reads the bridge's ``response``: still the words, never the receipt."""
     from maxim.console.handle import MaximHandle
 
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     h = MaximHandle.__new__(MaximHandle)
     h.agent_id = "test_agent"
     h._stopped = False
@@ -240,13 +246,13 @@ def test_console_talk_returns_the_words_through_the_real_bridge(tmp_path: Any, m
     assert result["response"] == _WORDS
 
 
-def test_compression_drops_the_utterance_with_the_args(tmp_path: Any) -> None:
+def test_compression_drops_the_utterance_with_the_args(tmp_path: Any, owned: Any) -> None:
     """The ring buffer's compressed records keep the audit trail, not the heavy text: no words survive the args."""
     from maxim.simulation.sinks import RecordingSink
 
-    bridge, _ = _aut(tmp_path)
+    bridge, _ = _aut(tmp_path, owned)
     sink = RecordingSink(max_actions=2)
-    executor = InstrumentedExecutor(_aut(tmp_path)[1]._executor, sink)
+    executor = InstrumentedExecutor(_aut(tmp_path, owned)[1]._executor, sink)
     for i in range(3):
         executor.execute({"tool_name": "say", "params": {"text": f"line {i}"}})
 
@@ -255,9 +261,9 @@ def test_compression_drops_the_utterance_with_the_args(tmp_path: Any) -> None:
     assert [a.utterance for a in rest] == ["line 1", "line 2"]
 
 
-def test_a_non_string_tool_name_is_recorded_without_an_utterance(tmp_path: Any) -> None:
+def test_a_non_string_tool_name_is_recorded_without_an_utterance(tmp_path: Any, owned: Any) -> None:
     """Dispatch refuses a non-string name as an invalid action; the recorder must not crash resolving it."""
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     out = executor.execute({"tool_name": ["say"], "params": {"text": _SAID}})
 
     assert out.success is False
@@ -265,9 +271,9 @@ def test_a_non_string_tool_name_is_recorded_without_an_utterance(tmp_path: Any) 
     assert action.utterance is None
 
 
-def test_say_and_speak_read_text_before_their_aliases(tmp_path: Any) -> None:
+def test_say_and_speak_read_text_before_their_aliases(tmp_path: Any, owned: Any) -> None:
     """``SayTool`` and ``SpeakTool`` take ``text`` first: the record must take the same words, not an alias's."""
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     executor.execute({"tool_name": "say", "params": {"text": "A", "message": "B"}})
     executor.execute({"tool_name": "speak", "params": {"text": "A", "message": "B", "phrase": "C"}})
     executor.execute({"tool_name": "speak", "params": {"text": "", "message": "B", "phrase": "C"}})  # blank text
@@ -381,7 +387,7 @@ def test_the_owners_speech_affordances_declare_their_words() -> None:
         assert _speech_of(entity) == {f"{entity.name}_{affordance}": ("message",)}, ref
 
 
-def test_an_unregistered_or_non_speech_tool_records_no_utterance(tmp_path: Any) -> None:
+def test_an_unregistered_or_non_speech_tool_records_no_utterance(tmp_path: Any, owned: Any) -> None:
     """Dispatch refuses an unknown tool, and a non-speech tool's ``message`` param is not something it said."""
     from maxim.tools.base import Tool
 
@@ -392,7 +398,7 @@ def test_an_unregistered_or_non_speech_tool_records_no_utterance(tmp_path: Any) 
         def execute(self, **kwargs: Any) -> Any:
             return {"ok": True}
 
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     executor._executor.registry.register(_Notify())
     executor.execute({"tool_name": "no_such_tool", "params": {"message": _SAID}})
     executor.execute({"tool_name": "notify", "params": {"message": _SAID}})
@@ -403,11 +409,11 @@ def test_an_unregistered_or_non_speech_tool_records_no_utterance(tmp_path: Any) 
     ]
 
 
-def test_observe_actions_shows_the_words_after_the_index(tmp_path: Any) -> None:
+def test_observe_actions_shows_the_words_after_the_index(tmp_path: Any, owned: Any) -> None:
     """The narrator's full-history view carries what the AUT said (#1261 review S1), index first, 300-char cap."""
     from maxim.simulation.tools import ObserveActionsTool
 
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     executor.execute({"tool_name": "respond", "params": {"message": _WORDS}})
     executor.execute({"tool_name": "say", "params": {"text": "x" * 400}})
 
@@ -425,11 +431,11 @@ def test_observe_actions_shows_the_words_after_the_index(tmp_path: Any) -> None:
     assert ObserveActionsTool(bridge=bridge).run(since_index=1).output["actions"][0]["index"] == 1
 
 
-def test_check_completion_counts_what_was_said(tmp_path: Any) -> None:
+def test_check_completion_counts_what_was_said(tmp_path: Any, owned: Any) -> None:
     """``responses`` counts speech that was delivered (#1261 review S2): ``say`` counts, a refused ``respond`` not."""
     from maxim.simulation.tools import CheckCompletionTool
 
-    bridge, executor = _aut(tmp_path)
+    bridge, executor = _aut(tmp_path, owned)
     executor.execute({"tool_name": "respond", "params": {"message": _WORDS}})
     executor.execute({"tool_name": "respond", "params": {"message": "   "}})  # refused: nothing said
     executor.execute({"tool_name": "say", "params": {"text": _SAID}})

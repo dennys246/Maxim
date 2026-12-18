@@ -21,6 +21,7 @@ from maxim.hardware.capabilities import (
 )
 from maxim.exceptions import (
     DeviceConfigRefused,
+    DeviceLocalRefused,
     DeviceConnectRefused,
     DeviceIdentityDivergence,
     DeviceIdentityUnreported,
@@ -768,7 +769,7 @@ class ReachyMiniController(RobotController):
         WS transport). A pre-pivot SDK would fail with a cryptic TypeError on host=, so fail loud with the fix.
         """
         sdk_version = reachy_probe.installed_sdk_version()
-        if sdk_version is not None and sdk_version < (1, 5):
+        if reachy_probe.sdk_pre_pivot(sdk_version):
             return (
                 f"reachy-mini SDK {'.'.join(str(x) for x in sdk_version)} is pre-v1.5.0 (zenoh era); this "
                 f"controller requires the WebSocket transport. Fix: pip install '{reachy_probe.SDK_REQUIREMENT}' "
@@ -937,7 +938,7 @@ class ReachyMiniController(RobotController):
         except OptionalDependencyError as e:
             # A missing SDK is a local setting: typed (exit 2) with the optional-deps message and its fix hint intact,
             # chained to the original (reviews A2, D2E4), so the CLI needs no OptionalDependencyError branch.
-            missing = DeviceConfigRefused(str(e))
+            missing = DeviceLocalRefused(str(e))  # no robot could pass it (review DA2-1)
             logger.error("Refused to connect pinned robot %s: %s", self._robot_id, missing)
             self._fail_connect(str(missing))
             raise missing from e
@@ -953,8 +954,8 @@ class ReachyMiniController(RobotController):
 
         sdk = require_optional_dependency("reachy_mini", feature="a pinned Reachy Mini connect")
         era = self._sdk_era_refusal()
-        if era is not None:
-            raise DeviceConfigRefused(era)
+        if era is not None:  # the local SDK's era, whatever robot answers: DeviceLocalRefused (review DA2-1)
+            raise DeviceLocalRefused(era)
         dial, local_link, dial_mode = self._pinned_link(pin, timeout)
         outcome = reachy_identity.probe_candidates(
             pin, dial, local_link=local_link, robot_id=self._robot_id, timeout=timeout

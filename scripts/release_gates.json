@@ -658,8 +658,16 @@
           "id": "1263.thread-guard",
           "ref": "#1263",
           "scope": "#1263's thread guard (#1281's fix (b)): a tests/conftest.py guard fails any fast-suite test for which a loop thread that appeared while the test or its fixtures ran (a thread whose target is a *_run_loop, *_writer_loop or *_worker_loop method, or a memctx_* pool worker) is still alive once the fixtures that started it have been torn down; its allowlist is empty.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_thread_guard_1263.py::test_a_test_that_leaves_a_loop_thread_running_fails",
+            "tests/unit/test_thread_guard_1263.py::test_a_session_fixture_that_leaks_fails",
+            "tests/unit/test_thread_guard_1263.py::test_a_maxim_thread_of_any_name_is_policed",
+            "tests/unit/test_thread_guard_1263.py::test_every_src_executor_names_its_threads"
+          ],
+          "red_gate": {
+            "commit": "989748c4fd27365d4c0720d94c94d09d7b123859",
+            "nodeid": "tests/unit/test_thread_guard_1263.py::test_a_test_that_leaves_a_loop_thread_running_fails"
+          },
           "source": "#1281's fix (b), moved to #1263 when #1281 closed on 2026-10-15 (the leaks it guards are #1263's: plan-writers, memctx, ConceptExtractor; the DefaultNetwork part shipped in PR #1299). Owner decision 2026-10-15: it hard-gates 1.4.0."
         },
         {

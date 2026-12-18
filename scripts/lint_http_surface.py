@@ -90,10 +90,13 @@ EGRESS_SDK_IMPORTERS: dict[str, frozenset[str]] = {
         {
             "src/maxim/embodiment/audio_localization.py",
             "src/maxim/hardware/reachy/controller.py",
+            "src/maxim/hardware/reachy/discovery.py",  # #1806 PR 3: the SDK's per-name _dnssd_resolve (D31)
             "src/maxim/hardware/reachy/identity.py",  # #1806 PR 1b: the onboard proof's local get_hardware_id()
             "src/maxim/hardware/reachy/motion_path.py",
         }
     ),
+    # #1806 PR 3 (owner D35): the bounded mDNS browse off macOS; multicast DNS only, never a TCP dial
+    "zeroconf": frozenset({"src/maxim/hardware/reachy/discovery.py"}),
 }
 
 

@@ -270,21 +270,36 @@ class DeviceUnreachable(DeviceConnectRefused):
     and only this one."""
 
     fix_hint = (
-        "Check that the robot is on and reachable, then run `maxim doctor`. A pinned entry never falls back to "
-        "headless mode."
+        "Check that the robot is on and reachable, then run `maxim doctor`. If DHCP moved a pinned robot on "
+        "the network (not a tunnel or onboard entry), `maxim device relocate <name>` finds it again. A pinned entry never falls back to headless mode."
     )
 
 
 class DeviceConfigRefused(DeviceConnectRefused):
-    """A local setting refuses the connect, whatever the robot does: a proxy the SDK would route the robot connection
+    """A local setting refuses the connect: a proxy the SDK would route the robot connection
     through (or an SDK client that cannot be asked), a dial address that is not
     the robot's (loopback, link-local, multicast), LOCAL media on an entry not proven to run on the robot, a
     ``tunnel: true`` entry without ``host:`` or whose local port is taken, a missing or mismatched local SDK. Raised
     by a pinned connect, and by any controller's ``reconnect`` whose SDK vanished mid-run. Not retryable: the §4.5
-    reconnect ends the run on it, as on an identity failure (reviews A2, D2A3)."""
+    reconnect ends the run on it, as on an identity failure (reviews A2, D2A3). The subset no robot at any address
+    could pass (the proxy rule, a missing or pre-1.5 local SDK) is :class:`DeviceLocalRefused`; an SDK version
+    mismatch against the daemon that answered stays this class, since another robot may not have it."""
 
     fix_hint = (
         "Fix the setting the message names (robots.yaml, the proxy environment or the SDK), then run `maxim doctor`."
+    )
+
+
+class DeviceLocalRefused(DeviceConfigRefused):
+    """A :class:`DeviceConfigRefused` that no robot at any address could avoid: the control-path proxy rule (a proxy
+    the SDK would use, or SDK clients that cannot be asked, ``identity.proxy_refusal``), or a local SDK that is
+    missing or pre-1.5 (a pinned connect, a reconnect, ``identity.transport_error``). Unlike an
+    SDK version mismatch, which depends on whichever daemon answers, it does not say the address is wrong, so
+    ``maxim.devices.relocate`` reports it rather than browse (#1806 PR 3, review DX-1/DW-1)."""
+
+    fix_hint = (
+        "Fix the local setting the message names, then run `maxim doctor`: for a proxy, add the robot's address to "
+        "NO_PROXY and no_proxy; for the SDK, install the reachy extra (pip install 'pymaxim[reachy]')."
     )
 
 
@@ -378,7 +393,8 @@ class DeviceIdentityError(DeviceConnectRefused):
     controller latches its stop (``stop_motion``) and the run ends (§4.5)."""
 
     fix_hint = (
-        "Check your network or DHCP first: another robot (or a simulator) may now answer at this address. Only if "
+        "Check your network or DHCP first: another robot (or a simulator) may now answer at this address; for a "
+        "network entry (not a tunnel or onboard one), `maxim device relocate <name>` finds where the pinned robot went. Only if "
         "this robot's audio board was replaced is the pin itself stale: then `maxim device repin <name>` saves the "
         "new one after showing it."
     )
@@ -404,11 +420,28 @@ class DeviceIdentityDivergence(DeviceIdentityError):
     """REST (``/api/daemon/status``) and the SDK session reached DIFFERENT daemons: REST reported the pin, the
     session did not. Raised after ``ReachyMini(``; the session's daemon received the SDK's connect-time commands
     (``SetAutomaticBodyYaw(False)``, and for ``no_media`` a media release), which the ERROR log names. Its media
-    ownership is never touched (plan §4.3 step 4)."""
+    ownership is never touched (plan §4.3 step 4).
+
+    ``maxim.devices.relocate`` raises it too (#1806 PR 3, §3d), before anything is dialled by an SDK: two addresses
+    report the pin with different ``wlan_ip``, or discovery was cut short (a record or address dropped over a cap, or a
+    name left unresolved), so a single match could not be trusted. Its ``fix_hint`` then names ``repin``."""
 
     fix_hint = (
         "Two daemons answer for this address (an IP conflict, a proxy, or a listener on the tunnel port). Find the "
         "other one before reconnecting; the log names it and how to restore its camera."
+    )
+
+
+class DiscoveryUnavailable(DeviceConnectRefused):
+    """mDNS discovery could not run here (#1806 PR 3, §3d): the offline latch is up (chained from its
+    ``OfflineRefusal``), the browser could not start (no ``dns-sd`` on macOS, no ``zeroconf``), or the network
+    refused it (multicast, UDP 5353). Raised by ``maxim.devices.discover`` and the verbs built on it; nothing was
+    dialled. Its message carries no advertised text."""
+
+    fix_hint = (
+        "Give the robot's address instead (`maxim device add <name> <host>`, `maxim device repin <name> <host>`), or "
+        "check that this machine may use multicast DNS (macOS: System Settings > Privacy & Security > Local Network; "
+        "Linux: multicast and UDP 5353 allowed by the firewall)."
     )
 
 
@@ -752,7 +785,7 @@ class RobotsConfigError(ConfigurationError):
     unknown root or entry key, a mistyped value, more than one primary, a malformed or newer ``_format_version``, or
     a LOCAL media backend on a networked Reachy entry (PR 1a). Its subclasses are the write verbs' refusals, which leave
     the file unchanged: :class:`DeviceNameRefused` (PR 2-i), :class:`DevicePinTaken` and :class:`DeviceRepinDeclined`
-    (PR 2-ii). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
+    (PR 2-ii), :class:`DeviceRelocateDeclined` (PR 3). A missing file is not an error (it means no entries). It propagates out of the robot runtime's connect, so a robot run with a broken file
     fails instead of running headless or connecting with defaults. ``maxim doctor`` reports it as a warning.
     """
 
@@ -785,6 +818,16 @@ class DeviceRepinDeclined(RobotsConfigError):
 
     fix_hint = (
         "Run it again and confirm after checking the identity it shows (at a terminal, or with --yes; in Python, a "
+        "confirm= callback that returns True)."
+    )
+
+
+class DeviceRelocateDeclined(RobotsConfigError):
+    """``maxim device relocate`` was not confirmed: the operator (or the ``confirm=`` callback) declined, or the CLI had
+    no terminal to ask at and no ``--yes`` (#1806 PR 3, §3d). Nothing is written."""
+
+    fix_hint = (
+        "Run it again and confirm after checking the address it shows (at a terminal, or with --yes; in Python, a "
         "confirm= callback that returns True)."
     )
 
@@ -1116,6 +1159,7 @@ __all__ = [
     "DeviceConnectRefused",
     "DeviceUnreachable",
     "DeviceConfigRefused",
+    "DeviceLocalRefused",
     "DeviceMediaUnavailable",
     "DeviceSelectionRefused",
     "DeviceSelectionConflict",
@@ -1126,6 +1170,8 @@ __all__ = [
     "DeviceNameRefused",
     "DevicePinTaken",
     "DeviceRepinDeclined",
+    "DeviceRelocateDeclined",
+    "DiscoveryUnavailable",
     "DeviceIdentityError",
     "DeviceIdentityMismatch",
     "DeviceIdentityUnreported",

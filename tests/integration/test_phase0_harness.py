@@ -520,7 +520,7 @@ class TestSubstrateNarrationSuppression:
     action observation).
     """
 
-    def test_bridge_suppresses_inject_cli_in_substrate_primary(self, monkeypatch):
+    def test_bridge_suppresses_inject_cli_in_substrate_primary(self, monkeypatch, owned):
         """``send_and_wait`` does NOT call ``inject_cli`` when the
         bridge was constructed with ``aut_mode='substrate-primary'``.
 
@@ -531,12 +531,14 @@ class TestSubstrateNarrationSuppression:
         """
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(
-            approval_exempt=True,
-            response_timeout=0.5,
-            settle_s=0.1,
-            aut_mode="substrate-primary",
-            loop_slot=NoRunEvidence("test: no run report"),
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True,
+                response_timeout=0.5,
+                settle_s=0.1,
+                aut_mode="substrate-primary",
+                loop_slot=NoRunEvidence("test: no run report"),
+            )
         )
 
         injected: list[str] = []
@@ -561,18 +563,21 @@ class TestSubstrateNarrationSuppression:
         assert result["turn"] == 1
         assert result["timed_out"] is True  # No AUT actions in this test harness
 
-    def test_bridge_default_mode_still_injects(self, monkeypatch):
+    def test_bridge_default_mode_still_injects(self, monkeypatch, owned):
         """Regression guard: llm-primary mode is unchanged — narration
         still reaches the AUT percept stream.
         """
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(
-            approval_exempt=True,
-            response_timeout=0.5,
-            settle_s=0.1,
-            loop_slot=NoRunEvidence("test: no run report"),
-            # Default aut_mode='llm-primary'
+        # Default aut_mode='llm-primary'
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True,
+                response_timeout=0.5,
+                settle_s=0.1,
+                loop_slot=NoRunEvidence("test: no run report"),
+                # Default aut_mode='llm-primary'
+            )
         )
 
         injected: list[str] = []
@@ -592,7 +597,7 @@ class TestSubstrateNarrationSuppression:
             f"llm-primary bridge must inject orchestrator text to drive AUT response. Got {injected!r}"
         )
 
-    def test_substrate_primary_no_english_sentinel_in_percept_stream(self, monkeypatch):
+    def test_substrate_primary_no_english_sentinel_in_percept_stream(self, monkeypatch, owned):
         """End-to-end Track 3 contract: after several orchestrator
         ``send_and_wait`` calls in substrate-primary mode, the AUT's
         ``ConversationalSource`` percept queue contains no English
@@ -604,12 +609,14 @@ class TestSubstrateNarrationSuppression:
         """
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(
-            approval_exempt=True,
-            response_timeout=0.3,
-            settle_s=0.1,
-            aut_mode="substrate-primary",
-            loop_slot=NoRunEvidence("test: no run report"),
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True,
+                response_timeout=0.3,
+                settle_s=0.1,
+                aut_mode="substrate-primary",
+                loop_slot=NoRunEvidence("test: no run report"),
+            )
         )
 
         # Drive a few "narration" turns. None should reach the percept

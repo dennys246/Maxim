@@ -177,6 +177,11 @@ _CLI_STATES = {
 class _Agent:
     def __init__(self, hub: Any = None) -> None:
         self.memory_hub = hub
+        self.plan_threads_stopped = 0
+
+    def stop_plan_threads(self) -> bool:
+        self.plan_threads_stopped += 1
+        return True
 
 
 def _worker(*, coach: Any = None, embodied: bool = False) -> Any:
@@ -312,10 +317,12 @@ def test_cli_hub_mismatch_is_refused_before_the_loop(monkeypatch: pytest.MonkeyP
     calls, loop = _recorder()
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
     worker = _worker()
+    agent = _Agent(None)
     with pytest.raises(ValueError, match="memory hub"):
-        _cli_call(SimpleNamespace(), llm_worker=worker, hub=_cli_hub(), agent=_Agent(None))
+        _cli_call(SimpleNamespace(), llm_worker=worker, hub=_cli_hub(), agent=agent)
     assert calls == []
     worker.stop.assert_called_once_with()  # the finally still stops the worker
+    assert agent.plan_threads_stopped == 1  # and the agent's plan writers (#1263)
 
 
 def test_cli_loop_raise_still_stops_the_worker_and_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -324,9 +331,21 @@ def test_cli_loop_raise_still_stops_the_worker_and_propagates(monkeypatch: pytes
 
     monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", boom)
     worker = _worker()
+    agent = _Agent(_cli_hub())
     with pytest.raises(RuntimeError, match="loop died"):
-        _cli_call(SimpleNamespace(), llm_worker=worker)
+        _cli_call(SimpleNamespace(), llm_worker=worker, hub=agent.memory_hub, agent=agent)
     worker.stop.assert_called_once_with()
+    assert agent.plan_threads_stopped == 1  # the agent's plan writers stop with the run (#1263)
+
+
+def test_cli_run_stops_the_agent_plan_writers_without_a_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1263: the CLI's MaximAgent starts its plan logger and dashboard writers in __init__; the run's end stops
+    them, with or without an LLM worker."""
+    calls, loop = _recorder()
+    monkeypatch.setattr("maxim.runtime.agent_loop.run_agentic_loop", loop)
+    agent = _Agent(_cli_hub())
+    assert _cli_call(SimpleNamespace(), llm_worker=None, hub=agent.memory_hub, agent=agent) == 0
+    assert agent.plan_threads_stopped == 1
 
 
 @pytest.mark.parametrize("passed, rc", [(True, 0), (False, 1)])
@@ -437,3 +456,20 @@ def test_api_run_learning_hands_the_loop_the_real_bio_stacks_pipeline_and_gate(
     [merged] = calls
     assert isinstance(merged["bio_enrichment_pipeline"], BioEnrichmentPipeline), merged["bio_enrichment_pipeline"]
     assert isinstance(merged["thought_gate"], ThoughtGate), merged["thought_gate"]
+
+
+def test_cli_interactive_sim_stops_the_worker_and_the_agent_plan_writers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1263: ``--sim interactive`` runs the generative sim (its own agents) and exits; the CLI's own worker and its
+    agent's plan writers stop on the way out."""
+    from maxim import cli
+
+    monkeypatch.setattr("maxim.simulation.orchestrator.start_simulation_mode", lambda **_kw: {"status": "completed"})
+    monkeypatch.setattr(cli, "_simulation_result_exit_code", lambda result: 0)
+    monkeypatch.setattr(cli, "_cli_llm_profile", lambda args: None)
+    worker = _worker()
+    agent = _Agent(None)
+    with pytest.raises(SystemExit) as exc:
+        cli._run_cli_interactive_sim(SimpleNamespace(), agent=agent, llm_worker=worker, entity_ref=None)
+    assert exc.value.code == 0
+    worker.stop.assert_called_once_with()
+    assert agent.plan_threads_stopped == 1
