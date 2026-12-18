@@ -81,6 +81,9 @@ from typing import Any
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/: _child_env (#1593)
+from _child_env import child_env  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPECTED = REPO_ROOT / "scripts" / "repo_settings_expected.json"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -114,7 +117,12 @@ class NotFound(CannotVerify):
 
 def _gh(path: str, *flags: str) -> Any:
     r = subprocess.run(
-        ["gh", "api", "--hostname", API_HOST, *flags, path], capture_output=True, text=True, timeout=60, check=False
+        ["gh", "api", "--hostname", API_HOST, *flags, path],
+        env=child_env(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     if r.returncode != 0:
         if "Branch not protected" in r.stderr:
@@ -536,15 +544,26 @@ def _base_expected() -> dict[str, Any] | None:
     rel = str(EXPECTED.relative_to(REPO_ROOT))
     try:
         base = subprocess.run(
-            ["git", "merge-base", "HEAD", "origin/main"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+            ["git", "merge-base", "HEAD", "origin/main"],
+            cwd=REPO_ROOT,
+            env=child_env(),
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError) as exc:
         raise CannotVerify(f"no merge-base with origin/main: {exc}") from exc
-    shown = subprocess.run(["git", "show", f"{base}:{rel}"], cwd=REPO_ROOT, capture_output=True, text=True)
+    shown = subprocess.run(
+        ["git", "show", f"{base}:{rel}"], cwd=REPO_ROOT, env=child_env(), capture_output=True, text=True
+    )
     if shown.returncode != 0:
         script = str(Path(__file__).resolve().relative_to(REPO_ROOT))
         had_checker = subprocess.run(
-            ["git", "cat-file", "-e", f"{base}:{script}"], cwd=REPO_ROOT, capture_output=True, text=True
+            ["git", "cat-file", "-e", f"{base}:{script}"],
+            cwd=REPO_ROOT,
+            env=child_env(),
+            capture_output=True,
+            text=True,
         )
         if had_checker.returncode != 0:
             if "does not exist" in had_checker.stderr:
