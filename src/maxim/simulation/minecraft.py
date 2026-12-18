@@ -139,8 +139,14 @@ class MinecraftClient:
         attempts (giving the bridge's close handler time to free the slot).
         """
         last_err = ""
+        busy_attempts = 0
         for attempt in range(retries + 1):
             self._closed.clear()
+            with self._lock:
+                # A new connection has no state yet: a reused client's old
+                # timestamp would pass the confirm below without this bridge
+                # ever accepting us (and read as fresh in state_age_s).
+                self._state_ts = None
             sock = self._factory()
             # create_connection's timeout PERSISTS as the socket's operation
             # timeout — recv would raise after 10 quiet seconds and kill the
@@ -169,11 +175,21 @@ class MinecraftClient:
                     break  # connection closed before any state → rejected
                 time.sleep(0.02)
 
-            busy = any("busy" in str(e.get("text", "")).lower() for e in self._drain_events())
-            last_err = "bridge busy: one client at a time" if busy else "no world state within confirm window"
+            # close() BEFORE draining: once the reader has exited (a join
+            # bounded by _READER_JOIN_S; close warns if it is still running),
+            # the drain sees every line it took off the socket. Draining first
+            # raced a reader that lagged past the deadline — it logged the busy
+            # event after an empty drain, and the client reported "no world
+            # state" when the bridge had said busy. A reader that never reached
+            # its first recv still reads nothing: "no world state" stays true.
             self.close()
+            busy = any("busy" in str(e.get("text", "")).lower() for e in self._drain_events())
+            busy_attempts += busy
+            last_err = "bridge busy: one client at a time" if busy else "no world state within confirm window"
             if attempt < retries:
                 time.sleep(backoff_s)
+        if busy_attempts and "busy" not in last_err:
+            last_err += f" (bridge busy on {busy_attempts} earlier attempt(s))"
         raise ConnectionError(f"minecraft bridge connect not confirmed after {retries + 1} attempt(s): {last_err}")
 
     def _drain_events(self) -> list[dict[str, Any]]:
