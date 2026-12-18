@@ -91,6 +91,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_build_run_sources"),  # #1944 PR B2: the bridge and narrator-source construction, moved out
+    ("orchestrator.py", "_aut_prompting"),  # #1944 PR B3: the AUT prompt handler choice and registry build, moved out
     ("orchestrator.py", "_warm_aut_router"),
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
@@ -193,6 +194,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
     # operator command parser and the line reader stay nested in it)
     ("operator_input.py", "start_operator_input"),
+    ("operator_input.py", "_show_interactive_hint"),  # #1944 PR B3: the interactive hint, moved out of it (rule T)
     # #1839 PR B (2026-11-30): the setup-abort ledger's stop stage, factored out of _signal_shutdown (which calls it),
     # and the three abort-only release steps (new code: the ledger walks them, end_run never does)
     ("sim_teardown.py", "signal_run_stop"),

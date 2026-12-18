@@ -20,6 +20,12 @@ What this module computes today:
   builds carries a declared loop slot (:class:`LoopSlot`; ``SimulationBridge`` and ``orchestrator._narrator_source``
   require one, or a :class:`NoRunEvidence` with its reason). ``sim_teardown.seal_run`` closes the run's routers and
   stamps the record once, after the run's last model call. Until then every one of these keys is ``None``.
+- (B3, prompt answers) ``operator_injections``, and the answers counted in ``unverified_requests``, also set only by
+  the seal. Operator text that reaches the run is counted where it enters: an answer the operator's reader delivers
+  (``SimPromptHandler(on_answer=)``), a line the reader injects (``operator_input``), and a line the run's own
+  ``request_interaction`` tool read through the built-in handler the run built (:meth:`RunEvidence.record_answer`).
+  A caller's handler is not believed, so each of its answers counts as unverified. Anything counted after the seal
+  unseals the stamp.
 What the process wrote to the data home before that point (the CLI's sandbox, a persistent agent's home) is inside
 it; the dry boot that lists exactly what exists there is owed by the slice that stamps the end digest. The digest is
 taken only for a run a harness spawned (``MAXIM_HARNESS_RUN_ID`` set): it walks and hashes the whole data home, its
@@ -101,7 +107,7 @@ def empty_stamp() -> dict[str, Any]:
 
 
 # The keys :meth:`RunEvidence.seal` sets. Counted keys are None unless the run sealed.
-_COUNT_KEYS = ("sent_calls", "bound_sends", "derived_calls", "unverified_requests")
+_COUNT_KEYS = ("sent_calls", "bound_sends", "derived_calls", "unverified_requests", "operator_injections")
 # Bound origins that are VERIFIED (#1944 §Stamps), listed member by member and never derived from the enum, so a new
 # InputSource member counts as unverified until someone adds it here (the utils/input_source.py convention). Every
 # other bound origin (a voice turn, an origin nobody can name, any future source) counts in unverified_requests.
@@ -188,6 +194,16 @@ class RunEvidence:
         self._sealed_fields: dict[str, Any] | None = None
         self._seal_problems: list[str] = []
         self._origin_classes: dict[str, int] = {}
+        # Prompt answers and operator text (#1944 PR B3). ``operator_injections`` counts operator text that reached
+        # the run (a delivered prompt answer, a line the operator's reader injected); ``_unverified_answers`` counts
+        # answers whose source cannot be believed (a caller's handler), added to ``unverified_requests`` at the seal.
+        # Either one arriving after the seal unseals the stamp (``_late_inputs``).
+        self._operator_injections = 0
+        self._unverified_answers = 0
+        self._late_inputs = 0
+        self._counts_taken = False  # the seal has read the counts: a later count is late (round-1 review, Executor 1)
+        self._prompt_handler: Any = None  # the built-in handler the run built (identity), None for a caller's
+        self._handler_state: tuple[Any, ...] = ()
 
     def capture_boot(self) -> None:
         """Digest the data home's stores now, at the run's start. A digest that cannot be taken stays ``None``
@@ -238,6 +254,53 @@ class RunEvidence:
             slot = self._slots[f"{prefix}:{n}"] = LoopSlot(f"{prefix}:{n}")
             return slot
 
+    def record_prompting(self, *, tool: Any, handler: Any, builtin: bool) -> None:
+        """Record the run's ``request_interaction`` tool and the handler it asks (#1944 PR B3, §Round-7 folds items 2
+        and 3), by identity: ``orchestrator._aut_prompting`` calls this once the AUT's registry is built. ``builtin``
+        is whether ``_select_aut_prompt_handler`` built the handler (False for a caller's ``prompt_handler``); only a
+        built-in handler's own report of where an answer came from is believed (:meth:`record_answer`). A ``tool``
+        that is not a ``RequestInteractionTool`` (none registered) records nothing for it."""
+        from maxim.interactive.prompts import construction_state
+        from maxim.tools.display import RequestInteractionTool
+
+        with self._lock:
+            if builtin and handler is not None:
+                self._prompt_handler, self._handler_state = handler, construction_state(handler)
+        if isinstance(tool, RequestInteractionTool):
+            with _LOCK:
+                _TOOL_RECORDS[id(tool)] = (tool, self)
+
+    def record_answer(self, handler: Any, response: Any) -> None:
+        """Count one answer the run's ``request_interaction`` tool received from ``handler`` (#1944 PR B3, §Round-4 to
+        §Round-7 folds). Only the built-in handler the run recorded, still as it was built
+        (``prompts.reports_its_source``), is believed: a line it READ is operator text (``operator_injections``;
+        except the ``SimPromptHandler``'s, already counted when it was delivered), a DEFAULT is the run's own and is
+        not counted. Any other handler, or an answer whose source is unknown, counts as unverified."""
+        from maxim.interactive.prompts import AnswerSource, SimPromptHandler, reports_its_source
+
+        with self._lock:
+            recorded, state = self._prompt_handler, self._handler_state
+        source = getattr(response, "answer_source", None)
+        if recorded is None or handler is not recorded or not reports_its_source(handler, state):
+            self._count("_unverified_answers")
+        elif source is AnswerSource.STDIN:
+            if type(handler) is not SimPromptHandler:
+                self._count("_operator_injections")
+        elif source is not AnswerSource.DEFAULT:
+            self._count("_unverified_answers")
+
+    def count_operator_injection(self) -> None:
+        """Count one piece of operator text that reached the run: a prompt answer the operator's reader delivered
+        (``SimPromptHandler(on_answer=)``) or a line it injected (``operator_input``). #1944 PR B3."""
+        self._count("_operator_injections")
+
+    def _count(self, field: str) -> None:
+        with self._lock:
+            setattr(self, field, getattr(self, field) + 1)
+            if self._counts_taken:
+                self._late_inputs += 1
+                logger.warning("run evidence: operator text or an answer reached the run after its seal")
+
     def mark_overlapped(self) -> None:
         with self._lock:
             self._overlapped = True
@@ -281,6 +344,10 @@ class RunEvidence:
         window, delta_problems = call_accounting.delta(self._start_calls, call_accounting.snapshot())
         problems += delta_problems
         counts, origin_classes = _window_counts(window, names, problems)
+        with self._lock:  # from here on a count is late, even before ``_sealed_fields`` is stored
+            self._counts_taken = True
+            counts["unverified_requests"] += self._unverified_answers
+            counts["operator_injections"] = self._operator_injections
         loops = {name: slot.sealed_value() for name, slot in sorted(slots.items())}
         clean = None if not loops or any(v is None for v in loops.values()) else all(loops.values())
         if self._audio_orient or _audio_orient_on():
@@ -304,6 +371,11 @@ class RunEvidence:
             if self._sealed_fields is not None:
                 stamp.update({k: (dict(v) if isinstance(v, dict) else v) for k, v in self._sealed_fields.items()})
                 stamp["diagnostics"]["seal_problems"] = list(self._seal_problems)
+                if self._late_inputs:  # what the seal counted is no longer the whole run (#1944 PR B3)
+                    stamp.update({"sealed": False, **dict.fromkeys(_COUNT_KEYS)})
+                    stamp["diagnostics"]["seal_problems"].append(
+                        f"{self._late_inputs} operator input(s) or answer(s) reached the run after its seal"
+                    )
                 # Each origin class's count over the run's serials (``bound:<source>``, ``derived``, ``unmarked``):
                 # a reader can see which class made a row unverified. Diagnostics only, never a fence key.
                 stamp["diagnostics"]["origin_classes"] = dict(self._origin_classes)
@@ -367,6 +439,9 @@ _LOCK = threading.Lock()
 _TOKENS = itertools.count(1)
 _RECORDS: dict[int, RunEvidence] = {}
 _ROUTER_RECORDS: dict[int, RunEvidence] = {}  # router serial -> the record of the run that built it
+# id(tool) -> (the run's own request_interaction tool, its run's record). The tool is held, so its id is never reused
+# while the entry lives; ``release`` drops it (#1944 PR B3).
+_TOOL_RECORDS: dict[int, tuple[Any, RunEvidence]] = {}
 
 
 def begin(*, harness_run: bool) -> int:
@@ -414,8 +489,21 @@ def for_router(router: Any) -> RunEvidence | None:
     if type(serial) is not int:
         return None
     with _LOCK:
-        record = _ROUTER_RECORDS.get(serial)
-        return record if record is not None and any(r is record for r in _RECORDS.values()) else None
+        return _live(_ROUTER_RECORDS.get(serial))
+
+
+def _live(record: RunEvidence | None) -> RunEvidence | None:
+    """``record`` if its run is still live (not released), else None. Call with ``_LOCK`` held."""
+    return record if record is not None and any(r is record for r in _RECORDS.values()) else None
+
+
+def for_interaction_tool(tool: Any) -> RunEvidence | None:
+    """The live record of the run whose OWN ``request_interaction`` tool is ``tool`` (this exact instance, recorded by
+    :meth:`RunEvidence.record_prompting`), or None: a tool a caller registered or built is not the run's (#1944 PR
+    B3, §Round-7 folds item 1)."""
+    with _LOCK:
+        entry = _TOOL_RECORDS.get(id(tool))
+        return _live(entry[1]) if entry is not None and entry[0] is tool else None
 
 
 def release(token: Any) -> None:
@@ -427,3 +515,5 @@ def release(token: Any) -> None:
         if record is not None:
             for serial in [s for s, r in _ROUTER_RECORDS.items() if r is record]:
                 del _ROUTER_RECORDS[serial]
+            for key in [k for k, (_, r) in _TOOL_RECORDS.items() if r is record]:
+                del _TOOL_RECORDS[key]
