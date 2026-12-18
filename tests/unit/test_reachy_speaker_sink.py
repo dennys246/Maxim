@@ -804,9 +804,10 @@ def test_speak_response_reports_false_for_every_non_playing_path(tmp_path):
 # ── The fake is bound to the installed SDK (the brief calls it SDK-faithful) ─────────────────────────────────────
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_the_fake_and_the_webrtc_probe_match_the_installed_sdk():
-    """Pins what the fake and ``_webrtc_send_chain_ready`` assume. It skips in CI until the R2 reachy cell exists
-    (mechanization backlog M69) and runs wherever reachy-mini is installed."""
+    """Pins what the fake and ``_webrtc_send_chain_ready`` assume. The R2 extras matrix's reachy cells run it against
+    the real SDK at its floor and its latest (#1980); elsewhere it skips without reachy-mini."""
     import inspect
 
     import importlib.util
@@ -816,8 +817,10 @@ def test_the_fake_and_the_webrtc_probe_match_the_installed_sdk():
     from reachy_mini.media import media_manager
 
     # Read, not imported: the WebRTC client needs a GStreamer runtime to import.
-    webrtc_src = pathlib.Path(importlib.util.find_spec("reachy_mini.media").submodule_search_locations[0])
-    webrtc_src = (webrtc_src / "webrtc_client_gstreamer.py").read_text(encoding="utf-8")
+    media_dir = pathlib.Path(importlib.util.find_spec("reachy_mini.media").submodule_search_locations[0])
+    webrtc_src = (media_dir / "webrtc_client_gstreamer.py").read_text(encoding="utf-8")
+    base_path = media_dir / "audio_base.py"
+    base_src = base_path.read_text(encoding="utf-8") if base_path.exists() else ""
 
     assert media_manager.MediaBackend.LOCAL.value == "local"
     assert media_manager.MediaBackend.WEBRTC.value == "webrtc"
@@ -830,8 +833,25 @@ def test_the_fake_and_the_webrtc_probe_match_the_installed_sdk():
     assert "class GstWebRTCClient" in webrtc_src
     assert "self._appsrc = None" in webrtc_src, "the send-chain probe reads _appsrc: None until connected"
     assert "self._appsrc = appsrc" in webrtc_src, "set when the peer connection adds the send chain"
-    assert "if self._appsrc is None:" in webrtc_src, "the push returns silently while unconnected"
-    assert webrtc_src.count("self._appsrc = None") == 1, (
+    # The push drops the sample while unconnected. 1.8.3: the client's own push_audio_sample returns on
+    # `_appsrc is None`, silently. 1.8.4 moved the push into AudioBase._push_appsrc_buffer, which returns None
+    # there (push_audio_sample then logs a warning). Follow the push to whichever class defines it (#1980).
+    if "def push_audio_sample" in webrtc_src:
+        assert "if self._appsrc is None:" in webrtc_src, "the client's push drops while unconnected"
+    else:
+
+        def method(src: str, name: str) -> str:  # one method's source, up to the next def at its indent
+            start = src.index(f"    def {name}(")
+            end = src.find("\n    def ", start + 1)
+            return src[start : end if end != -1 else len(src)]
+
+        assert "class GstWebRTCClient(CameraBase, AudioBase):" in webrtc_src, "the push is inherited from AudioBase"
+        assert "self._push_appsrc_buffer(" in method(base_src, "push_audio_sample"), "the push goes through the buffer"
+        push = method(base_src, "_push_appsrc_buffer")
+        assert 'appsrc = getattr(self, "_appsrc", None)' in push and "if appsrc is None:" in push, (
+            "AudioBase's push drops while _appsrc is unset"
+        )
+    assert webrtc_src.count("self._appsrc = None") == 1 and "self._appsrc = None" not in base_src, (
         "the SDK now clears _appsrc somewhere: revisit the 'built, not connected' known gap in the docs"
     )
 

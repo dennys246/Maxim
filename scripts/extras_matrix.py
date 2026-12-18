@@ -51,13 +51,17 @@ REPO = Path(__file__).resolve().parent.parent
 SHARED_PATHS = (
     "pyproject.toml",
     "tests/conftest.py",
+    "tests/__init__.py",  # the package the conftest imports its guards from
     "tests/network_guard.py",
     "tests/docker_guard.py",
     "tests/script_module_guard.py",
     "tests/multi_agent_fixtures.py",
+    "tests/thread_guard.py",  # registered by the conftest (#1263)
+    "tests/package_attribute_guard.py",
     ".github/workflows/test.yml",
     "scripts/extras_matrix.py",
     "scripts/_lint_git.py",
+    "scripts/_child_env.py",  # imported by the helper and the roster script
     "scripts/check_lane_roster.py",
     "scripts/ci_netns.sh",
     "scripts/ci_netns_probe.py",
@@ -96,6 +100,24 @@ EXTRAS: dict[str, tuple[str, ...]] = {
         "tests/unit/test_tts_voice_provisioning.py",
         "scripts/lane_rosters/extras-tts.json",
         "scripts/ci_apt_install.sh",  # installs the cell's PortAudio + sound server
+    ),
+    "reachy": (
+        # The real-SDK pins (#1980): what they exercise and what they protect.
+        "src/maxim/hardware/reachy/",  # controller, probe (SDK_REQUIREMENT), discovery, streams
+        "src/maxim/utils/audio.py",  # _webrtc_send_chain_ready, the WebRTC pin's subject
+        "src/maxim/utils/optional_deps.py",  # the contract module's skip probe
+        "src/maxim/_offline.py",
+        "src/maxim/exceptions.py",  # DiscoveryUnavailable
+        "tests/unit/_reachy_fakes.py",  # the fakes the pins compare against the SDK
+        "tests/unit/test_reachy_connection_options.py",  # the contract test imports its _state_from_the_mock
+        "tests/unit/test_media_release_1704.py",
+        "tests/unit/test_reachy_speaker_sink.py",
+        "tests/unit/test_motion_finite_1496.py",
+        "tests/unit/test_1806_pr3_discovery.py",
+        "tests/unit/test_reachy_sdk_contract_1499.py",
+        "tests/unit/test_reachy_sdk_pin.py",  # holds the extra's cap equal to probe.SDK_REQUIREMENT
+        "scripts/lane_rosters/extras-reachy.json",
+        "scripts/ci_apt_install.sh",  # installs PyGObject's and pycairo's build inputs
     ),
 }
 

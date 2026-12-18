@@ -1,0 +1,23 @@
+{
+  "expected": [
+    "tests/unit/test_1806_pr3_discovery.py::test_darwin_browse_caps_a_flood_and_never_connects",
+    "tests/unit/test_1806_pr3_discovery.py::test_darwin_deadline_counts_the_unresolved",
+    "tests/unit/test_1806_pr3_discovery.py::test_dnssd_a_renamed_sdk_helper_is_discovery_unavailable",
+    "tests/unit/test_1806_pr3_discovery.py::test_dnssd_offline_after_the_browse_resolves_nothing",
+    "tests/unit/test_1806_pr3_discovery.py::test_dnssd_offline_refusal_from_a_resolve_propagates",
+    "tests/unit/test_1806_pr3_discovery.py::test_dnssd_unresolved_and_resolve_errors_are_counted[error0]",
+    "tests/unit/test_1806_pr3_discovery.py::test_dnssd_unresolved_and_resolve_errors_are_counted[error1]",
+    "tests/unit/test_1806_pr3_discovery.py::test_sdk_helper_signatures_are_pinned",
+    "tests/unit/test_media_release_1704.py::test_the_real_sdk_acquire_does_not_release_again_under_no_media",
+    "tests/unit/test_motion_finite_1496.py::test_the_ws_transport_drops_non_finite_poses",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_controller_lifecycle_poses_are_the_sdks",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_daemon_does_not_serve_its_body_target",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_fake_interpolation_is_the_sdks",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_fakes_serve_only_what_the_real_route_serves",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_fresh_readback_parser_reads_the_daemons_own_model[False]",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_fresh_readback_parser_reads_the_daemons_own_model[True]",
+    "tests/unit/test_reachy_sdk_contract_1499.py::test_the_full_state_query_names_real_route_parameters",
+    "tests/unit/test_reachy_speaker_sink.py::test_the_fake_and_the_webrtc_probe_match_the_installed_sdk"
+  ],
+  "allowed_skips": {}
+}
