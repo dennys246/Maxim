@@ -485,9 +485,10 @@ def run_once(
     if active_goal is not None:
         state.data["active_goal"] = active_goal
     hub = _Hub(obs)
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
     try:
         AL.run_agentic_loop(
-            MaximAgent(shared_router=None, role=CallRole.AUT),
+            agent,
             env,
             state,
             build_memory(),
@@ -506,6 +507,8 @@ def run_once(
         if not catch:
             raise
         obs.raised = exc
+    finally:
+        agent.stop_plan_threads()  # #1263: the run's end stops the writers the agent started, as shipped callers do
     assert all(hub.ends), "the loop ended a hub session with a ticket the hub never issued"
     if obs.raised is None:
         assert hub.ends == [True], f"the loop's own session end did not run exactly once: {hub.ends}"

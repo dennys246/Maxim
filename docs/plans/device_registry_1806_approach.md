@@ -123,7 +123,7 @@ maxim embody <name> [--dry-run] [--unpinned]   # preflight + launch embodied (§
    - **Warn** on `no_media`, or on `media_released` when the run mode needs perception.
    - For a `tunnel:` entry, the same `refusal` runs inside the controller at connect (§4.3 step 1). The plan block says "checked at connect (tunnel)" rather than "verified" (safety N5).
 3. **Plan block.** It shows: the device and the source that selected it, the verified IPv4, `hardware_id` (or **UNPINNED**), the body ref, the run mode, the operational mode and its source (typed flag, or the run-mode default), whether the head will move, the LLM and whether it is a cloud model, and the media backend. `--dry-run` stops here.
-4. **Launch** through the existing robot path, with the **verified address and pin carried forward as typed arguments**; nothing is re-resolved.
+4. **Launch** through the existing robot path, with the **verified address and pin carried forward as typed arguments**; nothing is re-resolved. (*as built:* D29, `RobotRequest.verified`.)
 
 **Unpinned runs follow §3.1's pinned-registry rule** for `embody` as for every other path. `embody` additionally always requires `--unpinned` for an unpinned entry, even in an unpinned registry, because `embody` is the new strict verb (adversarial N3, safety S5, wire W3-3).
 
@@ -135,7 +135,7 @@ maxim embody <name> [--dry-run] [--unpinned]   # preflight + launch embodied (§
 Only a legacy launch in a registry with **no** pinned entry keeps today's headless fallback (safety N8, wire N10, adversarial N7). `test_cli_exit_code_1468.py` gains rows for each case.
 
 **Perception without media** (safety delta-3 E5, strict default, owner-confirmed; enforcement v6, safety delta-4 F2).
-- **Where it is enforced.** `media_required` is a keyword-only **per-call** argument, `connect(*, media_required=False)`. It is never instance state, so `reconnect()`/`_soft_reconnect` never inherit `True` (safety delta-5 N2). When it is `True` and §4.3 step 1 would force `no_media`, step 1 **raises `DeviceMediaUnavailable`** before `ReachyMini(` instead of forcing it. That exits non-zero under D13′.
+- **Where it is enforced.** `media_required` is a keyword-only **per-call** argument, `connect(*, media_required=False)` (*as built:* a per-call attribute that `connect` sets and clears, D27 (c)). It is never instance state, so `reconnect()`/`_soft_reconnect` never inherit `True` (safety delta-5 N2). When it is `True` and §4.3 step 1 would force `no_media`, step 1 **raises `DeviceMediaUnavailable`** before `ReachyMini(` instead of forcing it. That exits non-zero under D13′.
 - **Postcondition** (v7; safety delta-5 G1). The SDK also selects NO_MEDIA **without being forced**, for a configured `media_backend: no_media` or a daemon that reports `no_media=True`. So when `media_required` is set and `self._mini.media.camera is None` after `ReachyMini(` returns (before `CONNECTED`), the controller raises `DeviceMediaUnavailable` through the normal cleanup. **A configured `no_media` is not a grant**; only the per-run `--no-media` is (strict default). Red gates cover both cases.
 - **Liveness** (v8; safety delta-6 H1). `camera is not None` is only the fast first test, because a camera can be constructed but dead:
   - LOCAL's `open()` waits up to 2 s for a first frame inside a bare `try/except` and returns either way, and `MediaManager` "continues without camera" on init errors;
@@ -225,6 +225,94 @@ The owner's goal is that people can use **the core library or the CLI, without t
 - `adopt(sdk)` must take a pin, not only `launch(plan)` (wire F11).
 - Re-point `test_operational_mode_launch.py::test_the_robot_runtime_carries_the_grant` (wire F10).
 
+### 3d. Discovery: `discover`, `relocate`, `add` without a host (PR 3; D31–D35)
+
+v3, after the adversarial design pass ([pr3_design_adversarial.md](reviews/1806/pr3_design_adversarial.md), D3d-1 to D3d-12) its delta round ([pr3_design_delta1.md](reviews/1806/pr3_design_delta1.md), D3d2-1 to D3d2-9), narrow rounds ([pr3_design_delta2.md](reviews/1806/pr3_design_delta2.md), [pr3_design_delta3.md](reviews/1806/pr3_design_delta3.md); M106 rescoped by D36) [pr3_design_delta4.md](reviews/1806/pr3_design_delta4.md) (D3d5-1 to D3d5-3) [pr3_design_delta5.md](reviews/1806/pr3_design_delta5.md) (D3d6-1 to D3d6-4; M106's enforcement moved into the type by D37) [pr3_design_delta6.md](reviews/1806/pr3_design_delta6.md) (D3d7-1 to D3d7-5) [pr3_design_delta7.md](reviews/1806/pr3_design_delta7.md) (D3d8-1 to D3d8-4) and [pr3_design_delta8.md](reviews/1806/pr3_design_delta8.md) (**stop rule met**; D3d9-1 folded). **The §3d design gate is closed (2026-12-14).**
+
+**Inputs and how each can lie.**
+
+| Input | How it lies | Handling |
+|---|---|---|
+| mDNS records | Unauthenticated. Any LAN host can advertise any instance name, SRV host and port, A records, `unit_id` or key, **any number of times**, including PTR-only floods | Bounded **during** the browse: at most 16 names, a per-name resolve timeout, one total deadline (step 2). Everything else is a hint (step 3) |
+| macOS `dns-sd` text | The SDK splits TXT on whitespace, so a value can inject a key. The TXT `address` replaces the A lookup. With no `address`, the SDK runs one `getaddrinfo` on the attacker-chosen SRV host | Only the allow-listed keys are kept. Addresses must be private (step 3). Residual: one system-resolver lookup per resolved record (≤ 16), at the resolver's own timeout. That is a DNS query to an attacker-chosen name, which reveals only that a browse ran |
+| The SDK's private macOS helpers | A 1.8.x patch could change their behaviour (e.g. start dialling) | A **behavioural** guard test, plus the `<1.9` pin (step 2) |
+| REST status at a candidate literal | Any daemon or impostor on :8000; the real robot's `hardware_id` is public (TXT), so it can be echoed | Read through `identity.read_identity`. A single match counts only when nothing was cut, dropped or left unresolved (`relocate` step 3). `relocate` checks the current `host:` first (step 2). **Residual (D3d2-2):** an active LAN attacker who shadows the robot's own mDNS instance name (zeroconf's cache-flush replaces its records; the SDK's `dns-sd` parse keeps the last "reached at" line) and echoes its id over REST can be the single match. The operator context (old → new address, REST `wlan_ip`, `robot_name`) is the last control |
+| The offline latch | Up at entry, or engaged mid-call | A check at entry, and again after the browse and after the resolves (zeroconf logs and swallows a refused `sendto`; D3d2-6). Every case raises `DiscoveryUnavailable` chained from `OfflineRefusal`. An already-running child is bounded by the validated timeout |
+| `timeout` arguments | NaN, inf, negative, huge | A finite value in (0, 30] is required, else `ValueError` |
+| The operator (TTY or `confirm=`) | May confirm without reading, or may wait for hours | The context shows REST-verified facts; advertised facts are labelled. `relocate` **re-reads** the identity after confirm and before writing (§4.2) |
+
+**`maxim.devices.discover(timeout=5.0) -> DiscoveryReport`**, a read verb.
+1. **Latch first, then validate.** Offline raises `DiscoveryUnavailable`, chained from an `OfflineRefusal`, before any import or spawn. Bad timeouts raise `ValueError`.
+2. **A bounded browse (D31, D35).** All of this lives in `hardware/reachy/discovery.py`.
+   - **darwin (D3d2-5):** Maxim owns the `dns-sd -B _reachy-mini._tcp` child (`Popen` with `child_env()`, killed at `timeout`) and its line reader. The reader stops storing at 64 lines and 16 distinct names and counts the rest with a bounded counter; the SDK's `_dnssd_browse` (unbounded buffer, O(n²) dedupe) is not called. It then calls the SDK's `_dnssd_resolve` per name. The deadline (`timeout + 8 s`) is **checked before each resolve**; one resolve can overrun it by at most its own worst case (0.5 s read + 1 s join + one system `getaddrinfo` when TXT has no `address`), which is stated.
+   - **elsewhere (D35):** `zeroconf` directly. Its listener only **records** names, capped at 16 with the rest counted, and never resolves on the browser thread, so `cancel()` returns promptly. After `timeout`, each name gets `get_service_info(type, name, timeout=1000)` until a total deadline of `timeout + 8 s`; then `close()`.
+   - **Every browsed name is accounted for (D3d2-1).** A name skipped at the deadline, or whose resolve returned nothing, counts in `unresolved_records`. So a stall flood that pushes the robot's name past the deadline makes the report truncated, never a quiet single match.
+   - `zeroconf.Error` and `OSError` become `DiscoveryUnavailable`, with a platform hint (multicast, UDP 5353). `reachy_mini`/`zeroconf` come through `require_optional_dependency`.
+   - **Guard (D3d-6, D3d2-5):** a test runs the darwin path with a stubbed `Popen` that produces `dns-sd` text (including a flood of distinct names, which must be capped and counted), and the Linux path with a stubbed `Zeroconf`/`ServiceBrowser`. A socket spy must see **no `connect`**, and the records must come back. The test also pins the helpers' signatures.
+3. **Sanitise and filter.**
+   - TXT keys are allow-listed: `version`, `robot_name`, `model`, `unit_id`, `address`; others are dropped. Each value passes `sanitise_reported(…, limit=128)`, the name 64, the host 253.
+   - An address is kept only if it passes `identity.dial_address_refusal(local_link=False)` **and** is RFC 1918 private or CGNAT `100.64.0.0/10` (D3d-2). That is **stricter** than the REST read's `address_policy="private"`, which also admits 198.18/15 and other reserved ranges (D3d2-7). Residual: a LAN attacker can steer at most 16 TCP connects and 4 status `GET`s to tailnet (CGNAT) hosts on :8000. Each record keeps at most 4 addresses; the rest are dropped and counted.
+   - The SRV port is a displayed hint (`advertised_port`) only and is never dialled. `claimed_id` is kept only if it is 16 lowercase hex.
+4. **Liveness (D31).** `probe.tcp_connect_error(addr, 8000, timeout=0.5)` runs on kept addresses, in order, with **at most 16 dials per call**; the rest are counted as unchecked. Records with no answering address stay in the report with `reachable=()`.
+5. **Labels.** `entry` names the registered entry whose pin equals `claimed_id`, shown as "claims". A duplicate advertised name across records is flagged.
+
+`DiscoveryReport` (frozen, CC3 (a)) holds:
+- `devices: tuple[DiscoveredDevice, ...]`;
+- `dropped_records`, `unresolved_records`, `dropped_addresses` and `unchecked_addresses`;
+- `truncated`, true when any of those four counts is non-zero.
+
+`DiscoveredDevice` (frozen, CC3 (a)) and `RelocateContext` live in `hardware/reachy/discovery.py`.
+
+**`maxim discover`** (`--timeout`, `--json`) prints:
+- the candidates, labelled "advertised, unverified", with a "dropped over cap: N" line when the report is truncated;
+- the registered entries;
+- the mesh node names.
+
+Rich markup is escaped where Rich renders (§9 D24 (a)). With no candidates, darwin's hint names the Local Network permission (System Settings → Privacy & Security → Local Network); Linux's names multicast and UDP 5353.
+
+**`maxim.devices.relocate(name, *, confirm, timeout=5.0, discover_timeout=5.0) -> DeviceEntry`** (D32, D33).
+1. **Refusals.** It refuses:
+   - an unpinned entry (`DeviceUnpinned`; hint `repin <name> <host>`);
+   - a tunnel, `localhost_only` or non-Reachy entry;
+   - offline, raised as `DeviceUnreachable` **chained from `OfflineRefusal`**. A `relocate` census site joins `CENSUS_SITES`.
+2. **The current address first (D3d2-2 (a)).** `read_identity` at the entry's `host:` (else `hostname:`). If it matches the pin, nothing is relocated and nothing is browsed; this closes the lure where the robot never moved. Only a `DeviceConnectRefused` subclass goes on to discovery; `OfflineRefusal` and anything else propagate (D3d3-3). A `DeviceLocalRefused` (the proxy rule, or a missing or pre-1.5 local SDK, which every candidate would hit too) is raised again from literals only and nothing is browsed. Any other refusal here is kept by class name for step 5's verdict, because an SDK version mismatch depends on whichever daemon now answers. If discovered, that address is read again as a candidate: a second chance for a daemon that missed step 2's read while booting (code review DX-1, EX3-1/EX3-2; R5-2 declined EX4-5's dedupe). This handler is guarded by behaviour tests (a planted daemon marker never reaches the refusal; no `__context__`), not by the AST shape guard on step 4's loop (code review DW4-2).
+3. **Candidates.** `discover(discover_timeout)` runs. Answering addresses whose record claims the pin come first, then records with no claim. Records claiming another id are skipped **and counted** (`skipped_other_claim`, shown in the context and in every refusal), because nothing verifies that the TXT `unit_id` equals the REST id (D3d3-3). **At most 4 addresses are verified.**
+4. **No silent single match (D3d-3, D3d2-1).** If the report is truncated, or more addresses qualify than were verified, `relocate` refuses with `DeviceIdentityDivergence` and the counts. Otherwise each address goes through `identity.read_identity` (the `repin` refusals). The per-address handler catches only `DeviceConnectRefused` subclasses and records **only `type(e).__name__`**. It never reads `str(e)`, `e.args`, a `fix_hint` or any other attribute, because the messages embed REST text (D3d2-4, D3d3-1). `relocate`'s own `DeviceUnreachable`/`DeviceIdentityDivergence` are raised `from None`, and per-address errors are logged by class name only. An AST guard test asserts a **positive shape**: the per-address handler body is exactly `failures.append((addr, type(e).__name__))`, optionally followed by `continue`, with no other statement and no other call. The enclosing `try` is pinned too (an `ast.Try`, never `ast.TryStar`): exactly one handler, its type the bare name `DeviceConnectRefused`, bound as `e`, with no `else` or `finally`; and `failures` is bound once in `relocate`, to the literal `[]`, and never rebound (D3d6-3). So no helper, `locals()`, `logger.exception`, `exc_info`, `traceback` or bare `raise` can run while the exception is live (D3d4-2, D3d5-3). `relocate`'s own refusals are raised after the loop, outside any `except` block, so they carry no `__context__`. Per-address logging happens after the loop, from the recorded class names. An `OfflineRefusal` propagates.
+5. **Matches.** A match is an address whose REST `hardware_id` equals the pin. Addresses that report the pin **and the same REST `wlan_ip`** are one robot. The `wlan_ip` is kept only if it is one of the verified addresses, else the verified address is kept; the post-confirm re-read is at that literal (D3d-11, D3d2-8).
+   - **One robot:** `RelocateContext` is built from name, pin, old `host:`/`hostname:`, new address, REST version, `robot_name` and `wlan_ip`, advertised name, last seen. Then `confirm(ctx) is True`; then **one `read_identity` re-read** at the chosen literal, which must still match. Then `config.host` is written under the lock (`_require_unchanged`), else `DeviceRelocateDeclined`. A `hostname:` is kept; `host:` overrides it, and the context says so. If the match equals the current `host:`, nothing changes.
+   - **None:** one of three verdicts (`devices/_read.py::refusal_kind`, which the host-less `add` shares), each listing every address tried with its exception class name. Every `DeviceConfigRefused` is raised by `read_identity` before it compares the id, so the pinned robot may be the daemon refused there. First, if any daemon, step 2's included, was refused with a version-like `DeviceConfigRefused` (not `DeviceLocalRefused`), the result is `DeviceConfigRefused`. Its hint points to `maxim device check <name>` and says the robot may not have moved. Next, if every candidate was refused with `DeviceLocalRefused` and nothing else answered, the result is `DeviceLocalRefused` (a proxy, or the SDK install). Next, if any refusal was local amid other outcomes (a proxy may hide the pin), the result is again `DeviceConfigRefused`. Otherwise it is `DeviceUnreachable`, whose hint puts "check network or DHCP" first and `repin` only for an audio-board swap (code review EX2-1, EX3-1, DA3-1, EX4-1).
+   - **Two or more robots:** `DeviceIdentityDivergence`, whose hint names `repin <name> <host>`.
+6. **No cache write.** No `device_state.json` write (D25).
+7. **CLI.** `maxim device relocate <name> [--yes]`: TTY confirmation, or `--yes`.
+
+**Exception text (D3d-5, D3d2-4).** The new refusals carry only literals, validated IPv4 addresses, exception class names, counts and REST ids that are 16 lowercase hex. They never carry an advertised name, a TXT value or a REST message.
+
+**`maxim device add <name>` with no host** (D34; CLI only; the Python `add` keeps `host=` required).
+- It needs a TTY. It runs `discover()`, then REST-reads the answering addresses through `read_identity`, **at most 4**. A row whose daemon reports no id is shown as "unreported: use `maxim device add <name> <host> --unpinned`" and cannot be picked; `unpinned` is never passed implicitly (D3d2-9). A truncated report, or more than 4 answering addresses, refuses with "give the host".
+- It lists **only REST-verified rows**: number, address, REST id, `robot_name`, version, and the advertised name labelled.
+- Two addresses that report the same id with different `wlan_ip` refuse as divergent. Duplicate advertised names are flagged.
+- The operator picks a number, and the literal goes to `add(name, host=<literal>)`, which reads the identity again.
+
+**M106, the discovery half: enforced by the type (D36, D37).** The attacker controls only the advertised text, so the guard rides on that text rather than on import paths.
+- **`Advertised`** (in `hardware/reachy/discovery.py`) holds one sanitised advertised string: the instance name, SRV host, and TXT `robot_name`, `version` and `model`. Its `__str__`, `__repr__` and `__format__` all return `<advertised>`. So f-strings, `%`, `str.format`, `repr`, logging and a prompt template all get the placeholder, whatever import path or value flow carried it there. `json.dumps` raises `TypeError` on it, as do `",".join` and `+`. The text sits in a name-mangled slot (`__slots__`); `.reveal_advertised_text()`, a name unique in the repo, returns it (D3d7-1). The class is `@final` and not a `str`/`bytes` subclass. `__reduce_ex__` and `__getstate__` raise `TypeError`, so `pickle` refuses it; `__copy__`/`__deepcopy__` return `self` (D3d7-4). **The slot descriptor is hidden (D3d8-1):** it is captured in a module-private name, `_Advertised__TEXT`, and deleted from the class after creation. `__init__` and `reveal_advertised_text` read and write through it, so `dir()`, `inspect.getmembers`, a `{k: getattr(o, k) for k in dir(o)}` dumper and `vars(type(adv))` never show the text. **It is immutable in fact (D3d8-3):** `__setattr__`/`__delattr__` raise `AttributeError`; `__init__` raises `TypeError` if the slot is already set, so calling it again cannot change the text (D3d9-1); and `__init_subclass__` raises `TypeError`, since `@final` binds only the type checker. `__eq__` compares the text only against another `Advertised` (`NotImplemented` otherwise); `__hash__` matches it, and no ordering is defined. An equality oracle remains (`Advertised(guess) == adv`, `hash`); it confirms a guess and never emits the text, which is accepted (D3d7-5, D3d8-2).
+- **Validated fields stay plain:** IPv4 literals (hygiene-checked), `claimed_id` (16 hex), counts and ports. In `RelocateContext`, the REST-reported `version`/`robot_name`/`wlan_ip` are the daemon text half (M109), as in `RepinContext`.
+- **The finite rule:** `utils/audit.py::advertised_reveal_violations` flags any of these anywhere in `src/maxim` and `scripts/` outside `cli_device.py` (display and `--json`) and `hardware/reachy/discovery.py` itself:
+  - a `reveal_advertised_text` attribute load;
+  - any string constant equal to that name or starting with `_Advertised__`, so `getattr`, `methodcaller` and `attrgetter` are caught (D3d7-2);
+  - any `_Advertised__` name;
+  - any `ClassDef` named `Advertised`, which would let `o.__text` mangle into the slot (D3d7-3).
+
+  It is one unique name, so the check is finite; the build asserts that a grep for it finds only the two files. Planted proofs: a `reveal_advertised_text()` call in `tools/`, a `getattr(adv, "reveal_advertised_text")`, an `_Advertised__text` read, and a second `class Advertised`.
+- **Red gate:** every `Advertised` field of a `DiscoveredDevice`, `DiscoveryReport` and `RelocateContext` built from a planted TXT text is passed through `str`, an f-string, `%`, `format`, `repr`, `json.dumps(default=str)`, a `logging` record and `dataclasses.asdict` + `str`. None of the outputs may contain the planted text. `pickle.dumps` and plain `json.dumps` raise, `",".join([adv])` and `"x" + adv` raise, `adv == "<planted>"` is False, `Advertised` is no `str`/`bytes` subclass, subclassing, attribute writes and a second `adv.__init__(...)` raise, and neither `inspect.getmembers(adv)` nor `{k: getattr(adv, k) for k in dir(adv)}` contains the planted text. A deletion probe (a plain `str` field) turns it red.
+- **Second layer:** the exact importer allowlist for `maxim.hardware.reachy.discovery` and `maxim.devices*`, from rounds 1–5, with bound-name tracking and the pinned `cli_device` surface.
+- **Residuals the type covers:** the further import spellings D3d6-1/D3d6-2 found (module-object imports, star imports, `vars(...)["discovery"]`, `attrgetter`) and value flow at run time.
+- **Residuals it does not cover:** `object.__getattribute__`/`object.__setattr__` (`__class__` swap)/`gc` tricks and computed attribute names (`getattr(x, "reveal_" + …)`) to read the slot, which are code-execution-level and caught only in review; and the daemon REST half (M109).
+
+**Lints.**
+- `EGRESS_SDK_IMPORTERS`: `reachy_mini` gains `hardware/reachy/discovery.py`, and a new `zeroconf` entry is pinned to that one file. §7's "no direct zeroconf in v1" is amended by D35.
+- No new raw dial: the TCP check is `probe.tcp_connect_error`.
+- No `ReachyMini(` in `discover`, `relocate` or `add` (§7 rules 3 and 4).
+
 ## 4. Connection, resolution and identity
 
 ### 4.1 The pin is a typed field, enforced by the registry
@@ -266,7 +354,7 @@ The owner's goal is that people can use **the core library or the CLI, without t
 
 That is all. Discovery is never a resolution step. `MAXIM_REACHY_HOST` is read only by the `maxim-diagnostics` tool and never by the registry (adversarial A15). On failure, the error names every candidate and why it failed.
 
-**`relocate`** browses the LAN and shows each candidate's claimed identity. It writes nothing until the operator confirms, and it re-verifies the chosen candidate through REST at that literal before writing.
+**`relocate`** browses the LAN and verifies candidates over REST; only an address whose REST id equals the pin is offered (D32, §3d). It writes nothing until the operator confirms, and it re-reads the identity at that literal after the confirmation and before writing.
 
 **`add` and `repin` read the identity only through `probe_daemon(proxy="never")` + `refusal` at the literal being dialled** (safety N7). Sim and mockup flags must be off, and the id must be non-null. The mDNS TXT `unit_id` is never used. **`add` refuses an id that another entry already pins**, the same rule as `repin` (adversarial delta-2 N1).
 
@@ -434,8 +522,8 @@ On macOS, an empty `find_robots` result is reported as "none found, or Local Net
 
 | Input | How it lies | Handling |
 |---|---|---|
-| mDNS advertisement (name, TXT, `address`, `unit_id`, SRV port) | Unauthenticated (RFC 6762 §21) | Hints only (`discover`/`relocate`, with operator confirmation). The pin is never read from TXT, and the SRV port is never dialled |
-| TXT and status strings | Attacker-controlled: ESC/OSC, Rich markup, bidi/format characters (Unicode `Cf`), `dns-sd` whitespace key injection | One sanitiser in `hardware/`: strip C0/C1 and `Cf`, escape Rich markup, bound the length, and check TXT key shape `[a-z0-9_]+`. Used for every display and log (adversarial A12). **Never reaches a prompt:** the discovery types live in `hardware/devices_types.py`, and a new mechanization-backlog row adds a lint that prompt builders do not import them |
+| mDNS advertisement (name, TXT, `address`, `unit_id`, SRV port) | Unauthenticated (RFC 6762 §21) | Hints only (`discover`/`relocate`, with operator confirmation). The pin is never read from TXT, and the SRV port is never dialled; bounded during the browse (§3d) |
+| TXT and status strings | Attacker-controlled: ESC/OSC, Rich markup, bidi/format characters (Unicode `Cf`), `dns-sd` whitespace key injection | One sanitiser in `hardware/`: strip C0/C1 and `Cf`, escape Rich markup, bound the length, and check TXT key shape `[a-z0-9_]+`. Used for every display and log (adversarial A12). **Never reaches a prompt:** the discovery types live in `hardware/reachy/discovery.py` (§3d), and a new mechanization-backlog row adds a lint that prompt builders do not import them |
 | REST status vs the WS session | Different daemons (auto mode, re-resolution, tunnel listener, proxy) | Step-1 `wlan_ip` and proxy checks, and the session-bound re-check with divergence handling (§4.3) |
 | Cached IP | Reassigned | Re-verified every time; pinned entries only |
 | Hostname | Not unique; AAAA stalls | Resolved once to canonical IPv4, then verified |
@@ -445,7 +533,7 @@ On macOS, an empty `find_robots` result is reported as "none found, or Local Net
 | `--device` / `MAXIM_DEVICE` / legacy flags / `primary:` | Stale, a typo, inherited by a child process | Explicit names match exactly or refuse; a conflicting pair is refused; harness children pop the variables; the plan block names the source |
 | `launch:` defaults | A persisted capability grant | `mode` limited to run modes; `operational_mode` refused; the grant is the typed flag |
 | `repin` / `relocate` | Saving an impostor's identity after a DHCP swap | REST-only identity, uniqueness check, TTY confirmation, network-first hint |
-| Offline/advisory latch (V8) | `dns-sd` children escape an in-process latch | The latch is checked before `find_robots`; census and lint pins |
+| Offline/advisory latch (V8) | `dns-sd` children escape an in-process latch | The latch is checked before the browse (`find_robots` is never called, D31); census and lint pins |
 | Proxy environment | Routes the WS and SDK POST differently from the probe | Strict `proxy="never"` probe; pinned connect refused unless `NO_PROXY` covers the target |
 
 The impact is **safety**, not only security. The strict choice is the default everywhere.
@@ -463,7 +551,7 @@ The impact is **safety**, not only security. The strict choice is the default ev
   - `cli.py` dispatches, and its subcommands go in `_NON_SIM_SUBCOMMANDS`.
   - The touch rule applies to `_main_impl` and `Maxim.__init__`.
 - **Hardware safety.** `check`, `discover`, `relocate`, `repin` and the preflight open no `ReachyMini(`. The lint rules 3 and 4 stay in force.
-- **Optional deps:** `require_optional_dependency("reachy_mini")`, with no direct zeroconf in v1.
+- **Optional deps:** `require_optional_dependency("reachy_mini")`; direct `zeroconf` in `hardware/reachy/discovery.py` only (D35).
 - **M76:** this does not trip it.
 
 ## 8. Phasing (a three-lens round per PR; estimates are `src/` lines excluding tests)
@@ -550,6 +638,69 @@ Docs updated in the same PRs: `robot-setup.md`, `getting_started.md`, `cli-refer
 - **D26 (owner, 2026-12-06).** PR 2 splits like 1b and 1d. **2-i:** the raw-mapping `robots.yaml` writer (§7), the name validator with the mesh-name collision check (§1), `rename`/`forget`/`use` and top-level `maxim connect`, the writer-caller lint, and the C2 amendment. **2-ii:** `add` and `repin`.
   - *As built (2-i, #1931):* (a) the read-time mesh-name check sits in `select_robot`'s explicit branch (`--device`, `$MAXIM_DEVICE`, `maxim.devices`), not where §7 placed it; an unknown name is `DeviceNotFound` before any mesh claim. (b) D10's caller rule is an AST rule over every `src/` module and `scripts/` (`utils/audit.py::robots_writer_violations`), replacing a CI grep that missed 4 of 5 spellings. (c) Residuals, both fail closed: a symlinked `robots.yaml` is replaced by a regular file on write (the link target is untouched), and `robots.yaml.lock` is not on the deny list (a planted lock only blocks writes).
   - *As built (2-ii, #1937):* (a) one identity rule, `identity.read_identity`, serves connect, `add` and `repin`: it judges the reported id as the prospective pin with the connect's own `pinned_refusal`. (b) `repin` reads where a pinned entry is looked for (the §4.2 walk, or a given host), never at the cached address. (c) `confirm` receives a `RepinContext` and must return `True`; `expected_new` is checked before the same-id no-op.
+- **D27 (owner, 2026-12-10).** PR 2b splits like PR 2: the measured scope was about 450 to 550 `src/` lines against §8's ≈180. **2b-i, the safety core:** `connect(*, media_required)` with the refusals, the postcondition and the liveness check (§3a "Perception without media"), its path through `RobotRequest`, `selfy`, `RobotRegistry` and `open_controller`, and their red gates. **2b-ii:** `plan_launch`/`LaunchPlan`, preflight, the plan block, `maxim embody` with `--dry-run`/`--no-media`/`--save-defaults`, and `embody`'s D13′ exits.
+  - *As built (2b-i):*
+    - (a) **The caller is a typed flag, `--require-media`** (a new public surface, experimental). It needs an explicit embodied `--mode`, so `EMBODIED_RUN_MODES` gets its caller here. It is refused with `--sim`/`--research`/`--benchmark`/`--foundry` or a one-shot action. The camera is required only when the run mode perceives (`embodied_runtime.connection.ConnectionMixin._camera_required`, D28). 2b-ii's `embody` sets it in a perception mode and leaves it off under `--no-media`. The owner kept the name: it checks the camera only, and the help says so.
+    - (b) **A configured `no_media` is refused at `connect()` entry, pinned or not**, before any tunnel, REST probe or SDK handle, not only by the postcondition. So a required connect never releases the daemon's camera. A forced `no_media` (a proxy, no or unverified `wlan_ip`, a failed carried re-acquire, an unpinned tunnel) is refused at its decision, before its release WARNING.
+    - (c) **The flag is a per-call attribute** that `connect` sets and clears in `finally`, so `reconnect()` never inherits it (N2). D16/D19 still govern a reconnect.
+    - (d) **A required connect never goes headless.** `RobotRegistry` raises (`DeviceUnreachable`, `DeviceConfigRefused`) instead of returning `None` when it does not connect, which covers every caller. `selfy` refuses headless too. A controller class whose `connect` does not declare `media_required` by name is refused before anything is built; `**kwargs` does not count, the twin of `_require_pin_parameter`. A reused registration must itself have been connected with it, and trusts that connect's check.
+    - (e) **Only the camera is checked**, not the microphone. Residuals: liveness is checked at connect only. Its 5 s comes on top of `timeout`, and holds only while `get_frame()` returns (the SDK's pull is bounded).
+- **D28 (owner, 2026-12-10; amended the same day after the 2b-i review).** A camera-requiring run that re-execs on a runtime mode switch keeps the requirement. **As amended:**
+  - The typed `--require-media` is replayed into **every embodied child** (`EMBODIED_RUN_MODES`), because "granted means typed", as for `--unpinned`. An `agentic` child opens no robot and never re-execs back into one, so it gets no grant its own launch check would refuse (delta-1 review).
+  - A run enforces it only when its own mode perceives (`modes/definitions.py::PERCEPTION_RUN_MODES`: `exploration`, `live`). A `sleep`, `train` or `reflection` run carries the grant without needing the camera.
+  - So a live → sleep → live chain is strict again on the second live hop. The first form, which replayed only into a perception child, lost the grant there; all three lenses found it.
+  - A strict-perception run never silently becomes a blind one across any number of re-execs.
+- **D29 (owner, 2026-12-11).** `maxim embody` hands its checked plan to the run **in process, as typed values**
+  (§3a step 4), not by exec'ing a child `maxim --device ...` that re-resolves. *As built (2b-ii):*
+  - `maxim.devices.plan_launch` resolves the entry (as `resolve`), runs the REST/TCP preflight (it refuses for any
+    entry what §3a step 2 refuses: unreachable, era or minor drift, not `running`, an unreadable status, typed as
+    `identity.transport_error` types them; an unpinned connect itself only warns on drift and state) and refuses a
+    plan LLM the run could not load (`models/language/config.py::llm_profile_refusal`, whose key and SDK half,
+    `cloud_profile_refusal`, is the one check `--llm`, `--cloud-lane` and `api._validate_model` also ask); it
+    returns a `LaunchPlan` (`hardware/devices_types.py`, CC3 path (a)). Its LLM line names a model only when one is
+    pinned: typed `--llm`, else `launch.llm`, else the session's `MAXIM_LLM_PROFILE` or `maxim config` `llm.profile`
+    (`cli_device._pinned_llm` reads it, as `devices` may not import `runtime`), the model the run then serves, with
+    its cloud flag. With no pin it says the run chooses at start: that choice (a persisted `--llm`, a leader, the C7a
+    cloud-key auto-detect, tier detection) has no reader without side effects, and projecting it early would change
+    C7a (delta review; the side-effect-free resolver is deferred to #1961, design-pass). A `launch.llm` is never replayed into
+    a re-exec as a typed flag; the child reads the exported `MAXIM_LLM_PROFILE`. `cli_device.plan_embody` prints the plan block
+    and the media warnings, and handles `--dry-run` and `--save-defaults` (`devices.save_launch_defaults`, checked
+    against the planned entry; the launch then carries the saved entry). A `launch.llm` is that entry's default and
+    is not persisted as the box-wide model, as a typed `--llm` is.
+  - `embody` enters at `_main_impl`'s parse seam (`cli._parsed_launch`), not through `_dispatch_tool_cli`, so the
+    run is not re-entered. `cli._adopt_launch_plan` sets the run's `args` from the plan: the device, the run mode,
+    `--unpinned`, the camera requirement (a perception mode without `--no-media`) and the TYPED operational grant
+    only. The grant checks accept a plan as a chosen run mode (`cli._run_mode_chosen`); no `--mode` argv is faked
+    (safety N6).
+  - The run's `RobotRequest.verified` carries the plan's `ResolvedDevice` (built through `robot_request`, so an
+    outranked `$MAXIM_DEVICE` is logged; `RobotRequest` refuses a `verified` whose entry is not its `device`). `select_robot` refuses the run if the
+    entry differs in any field from the one planned (`DeviceSelectionRefused`), and the connect dials the plan's
+    verified IPv4 first for a networked entry (`hardware/config.py::_dial_verified_address`). The connect still
+    checks the pin on its own session (§4.3): the plan carries the address, never the trust.
+  - A runtime mode switch re-execs as an ordinary `--device` run (§3.1's replay), which re-resolves and re-verifies.
+  - `launch.mode` must be an embodied run mode, which the loader enforces (`hardware/config.py::_parse_launch`), so
+    `--save-defaults` cannot write `agentic` (implementer's addition, in the changelog as a load-time refusal).
+  - *Owner-accepted v1 choices (2026-12-11, asked after the 2b-ii review):* unknown `launch:` keys stay refused at
+    load, stricter than §3a's warn; and `embody` takes only its own flags (`--mode`, `--operational-mode`, `--llm`,
+    `--interactive`, `--unpinned`, `--no-media`, `--dry-run`, `--save-defaults`), so everything that launches is in
+    the plan block. Other run flags (`--verbosity`, `--timeout`) are not passed through.
+  - The runtime reads `modes/definitions.py::HEAD_STILL_RUN_MODES` where it decides the wake-up motion and the agent
+    loop (`media_loop`, `connection`), so the plan block's "head moves" and the run cannot disagree.
+- **D30 (owner, 2026-12-11).** `embody` carries the camera requirement in **every** run mode unless `--no-media`,
+  not only when it starts in a perception mode (§3a "Who sets it" said a perception mode). A `sleep`, `train` or
+  `reflection` embody run does not check the camera; a wake word's or mode switch's `live`/`exploration` child
+  does, through D28's replay. So an embody run is strict wherever it perceives, whatever mode it starts in.
+
+- **D31 (owner, 2026-12-14; PR 3 start).** `discover` browses through the SDK's per-platform browse functions, not `find_robots`, whose liveness filter dials every advertised address at the advertised SRV port. Maxim's own filter checks address hygiene first, then TCP at :8000 only, with bounded dials (§3d). The private SDK names are guarded by a test and the `<1.9` pin.
+- **D32 (owner, 2026-12-14).** `relocate` lets identity decide: only an address whose REST `hardware_id` equals the pin is offered. Zero matches refuse; two or more refuse as divergent. The operator never picks an unverified candidate.
+- **D33 (owner, 2026-12-14).** `relocate` refuses an unpinned entry, because there is nothing to verify the new address against (hint: `repin <name> <host>`).
+- **D34 (owner, 2026-12-14).** `maxim device add <name>` with no host ships in PR 3. It is a TTY pick from the answering candidates, and the chosen literal goes to `add(host=)`. The Python `add` keeps `host=` required.
+
+- **D35 (owner, 2026-12-14; after the §3d design pass, D3d-1).** On Linux, `discover` browses with `zeroconf` directly: a listener that only records names (≤ 16), resolves each with a 1 s timeout, and stops at a total deadline. The SDK's `_find_robots_zeroconf` resolves on the browser thread, and its `cancel()` joins with no timeout, so a PTR flood would stall it for about 3 s per name. This amends §7's "no direct zeroconf in v1". On darwin, Maxim keeps the SDK's `dns-sd` helpers but bounds them with its own loop (§3d step 2).
+
+- **D36 (owner, 2026-12-14; after three rounds each found a new path around M106).** PR 3 enforces M106 for the **discovery half** only: mDNS-advertised text in `hardware/reachy/discovery.py` and `maxim.devices`, with an exact importer allowlist, bound-name tracking and planted proofs (§3d). The daemon REST text in `probe`/`identity`/`devices_types` predates PR 3 (PR 1d). It moves to its own backlog row with a design pass, starting from the reviewer's bound-name approach (D3d4-1).
+
+- **D37 (owner, 2026-12-14; after the sixth round found more import spellings around the static rule).** M106's discovery half is enforced **by the type**. Advertised strings are held as `Advertised` values that format as `<advertised>` everywhere; only `.reveal()` gives the text, and an AST rule allows `reveal_advertised_text` only in `cli_device.py` and `discovery.py`. The exact import allowlist stays as a second layer; its remaining spelling escapes are stated residuals that the type covers (§3d).
 
 ## 10. Disposition of round-1 findings (DRAFT v1)
 

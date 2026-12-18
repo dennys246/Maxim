@@ -128,7 +128,7 @@ atexit.register(shutil.rmtree, _TEST_ISOLATION_ROOT, ignore_errors=True)
 # Multi-agent isolation fixture (P4 rule, CLAUDE.md L43). Importing
 # the module is enough to register the `multi_agent_modes` fixture for
 # all tests via the `pytest_plugins` mechanism below.
-pytest_plugins = ["tests.multi_agent_fixtures"]
+pytest_plugins = ["tests.multi_agent_fixtures", "pytester"]  # pytester: the thread guard's own tests (#1263)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -277,6 +277,18 @@ def _require_extras_importable(config: pytest.Config) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     _require_extras_importable(config)
+    # #1263: no test leaves a loop thread running (tests/thread_guard.py; a plugin object, not conftest hooks,
+    # so session- and package-scoped fixtures are judged too).
+    from tests import thread_guard
+
+    thread_guard.register(config)
+    # The CLI's stop thread is per PROCESS by design (cli_signals: "never closed"; a later in-process ``cli.main``
+    # reuses it), so no test can own it: the session starts it, as a process's first ``cli.main`` would, and the
+    # guard never charges it to whichever test happened to install the handlers first.
+    if sys.platform != "win32":  # as ``cli_signals.installed``: Windows has no stop thread
+        from maxim import cli_signals
+
+        cli_signals._ensure_stop_thread()
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -1519,6 +1531,16 @@ def _isolate_maxim_nac_cluster_reward_bias_decay_tau_env():
             os.environ["MAXIM_NAC_CLUSTER_REWARD_BIAS_DECAY_TAU"] = saved
 
 
+def _reset_auto_detected_llm_profile() -> None:
+    """Forget the C7a auto-detect's process-scoped record of the profile it exported (``cli_utils``), which a plan's
+    LLM label reads: a test that ran the auto-detect would otherwise label a later test's pin (#1806 PR 2b-ii)."""
+    import sys
+
+    module = sys.modules.get("maxim.cli_utils")
+    if module is not None:
+        module._auto_detected_profile = None
+
+
 @pytest.fixture(autouse=True)
 def _isolate_config_json_env():
     """Scrub every env var absorbed by ``runtime/config_loader`` AND clear
@@ -1571,6 +1593,7 @@ def _isolate_config_json_env():
     _reset_warned_envs()
     reset_config_cache()
     _reset_lane_env_applied()
+    _reset_auto_detected_llm_profile()
     _reset_proxy_context_window_cache_for_test()
     _clean_disk_state()
     try:
@@ -1583,6 +1606,7 @@ def _isolate_config_json_env():
         _reset_warned_envs()
         reset_config_cache()
         _reset_lane_env_applied()
+        _reset_auto_detected_llm_profile()
         _reset_proxy_context_window_cache_for_test()
         _clean_disk_state()
 
@@ -2416,23 +2440,34 @@ def owned(request: pytest.FixtureRequest):
 
     ``owned(obj)`` returns ``obj`` and registers a finalizer that stops the workers ``obj``'s builder started: a
     ``MemoryHub`` or anything holding one as ``.memory_hub`` (a ``BioStack``, an agent instance, a Minecraft AUT's
-    ``.bio``) runs the hub's ``shutdown()``, and a bare ``ConceptExtractor`` its ``shutdown()``. The hub is resolved
+    ``.bio``) runs the hub's ``shutdown()``, a bare ``ConceptExtractor`` its ``shutdown()``, and a ``MaximAgent`` also
+    its ``stop_plan_threads()`` (its plan writers; the thread guard, tests/thread_guard.py, fails a test that leaks
+    them); a ``SimulationBridge`` runs its ``finish()`` (a ``send`` leaves its "planning next probe" spinner running
+    until the run ends, as the orchestrator's finally ends it; ``finish`` is the run's end, so it also exhausts the
+    bridge's percept source, which no teardown reads). The hub is resolved
     NOW, so a test that later swaps ``.memory_hub`` for a spy still stops the real one. An object whose
     ``memory_hub`` is None has no workers; anything else is a ``TypeError``, never a silent no-op. No sweep by thread
     name: each test stops what it started. It stops workers only: a stack's full ``on_session_end()`` would also save
     the cerebellum at every test's teardown (the shipped stop has its own seam test), and a stack-built DefaultNetwork
     is closed by the test that asked for it.
     """
+    from maxim.agents.maxim_agent import MaximAgent
     from maxim.integration.memory_hub import MemoryHub
     from maxim.memory.concept_extractor import ConceptExtractor
+    from maxim.simulation.bridge import SimulationBridge
 
     def _own(obj):
         if isinstance(obj, (MemoryHub, ConceptExtractor)):
             request.addfinalizer(obj.shutdown)
             return obj
-        if not hasattr(obj, "memory_hub"):
+        if isinstance(obj, SimulationBridge):
+            request.addfinalizer(obj.finish)
+            return obj
+        if isinstance(obj, MaximAgent):
+            request.addfinalizer(obj.stop_plan_threads)  # its plan logger + dashboard writers
+        elif not hasattr(obj, "memory_hub"):
             raise TypeError(f"owned(): {type(obj).__name__} holds no MemoryHub (pass the stack, agent or hub)")
-        hub = obj.memory_hub
+        hub = getattr(obj, "memory_hub", None)
         if hub is not None:
             request.addfinalizer(hub.shutdown)
         return obj

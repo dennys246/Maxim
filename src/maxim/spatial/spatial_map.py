@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import logging
 import math
-import random
 import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Iterator
+from maxim.utils.seeding import owned_rng
 
 logger = logging.getLogger(__name__)
 
@@ -337,6 +337,7 @@ class SpatialMap:
         # Current head position estimate
         self._current_position: tuple[float, float] | None = None
         self._current_grid: tuple[int, int] | None = None
+        self._rng = owned_rng("spatial.SpatialMap")  # #1305: never the global stream
 
         # Statistics
         self._stats = {
@@ -502,9 +503,9 @@ class SpatialMap:
             # Weighted random selection
             total_score = sum(c[2] for c in candidates)
             if total_score <= 0:
-                selected = random.choice(candidates)
+                selected = self._rng.choice(candidates)
             else:
-                r = random.uniform(0, total_score)
+                r = self._rng.uniform(0, total_score)
                 cumulative = 0.0
                 selected = candidates[0]
                 for c in candidates:
@@ -517,8 +518,8 @@ class SpatialMap:
             pixel_u, pixel_v = self._grid_to_pixel(selected[0], selected[1])
             cell_size_u = self.config.grid_resolution * self._image_width
             cell_size_v = self.config.grid_resolution * self._image_height
-            pixel_u += random.uniform(-cell_size_u * 0.3, cell_size_u * 0.3)
-            pixel_v += random.uniform(-cell_size_v * 0.3, cell_size_v * 0.3)
+            pixel_u += self._rng.uniform(-cell_size_u * 0.3, cell_size_u * 0.3)
+            pixel_v += self._rng.uniform(-cell_size_v * 0.3, cell_size_v * 0.3)
 
             return (pixel_u, pixel_v)
 

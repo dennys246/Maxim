@@ -56,6 +56,10 @@ Maxim includes several safety-critical systems:
 - **Remote admin (`/v1/admin/{update,install,restart,llm-swap}`) is off by default.** It requires the bearer key
   AND the operator's opt-in, `maxim config set proxy.allow_remote_update true`.
 - **`maxim oasis serve --insecure`** is the only way to serve without a key. It never serves remote admin.
+- **A client that has not authenticated cannot hold the proxy's connections.** A connection that sends no request,
+  or sends its request line and headers too slowly, is closed within 60 s of connecting; a connection stays open between requests
+  only after one of them authenticated; at most 124 + the admission cap (128 by
+  default) client connections are open at once, and more are closed unserved.
 
 ## Best Practices
 
