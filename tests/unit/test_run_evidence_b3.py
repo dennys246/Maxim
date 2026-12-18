@@ -227,7 +227,7 @@ def record() -> Any:
 
 
 def _seal(record: Any) -> dict[str, Any]:
-    record.seal(finish_reason="completed", writers_alive=False, timeout_s=1.0)
+    record.seal(finish_reason="completed", writers_alive=False, state_owed=False, timeout_s=1.0)
     stamp: dict[str, Any] = record.stamp()
     return stamp
 

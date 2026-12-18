@@ -145,8 +145,20 @@ def test_a_resumed_session_gets_the_same_first_action_line_as_a_fresh_one(goal, 
     src = orchestrator_source()  # start_simulation_mode, wherever its code lives (1.3.2 decomposition)
     # Every opening goes through sim_types (the fresh kickoff and the not-found fallback share build_kickoff_prompt,
     # which calls kickoff_instruction; the resume prompt calls it with resumed=True).
-    assert "_build_kickoff_prompt(goal, tools_block=_tools_block, observe_only=_is_observe_only)" in src
-    assert "observe_only=_is_observe_only, tools_block=_tools_block" in src
+    # Both are built in orchestrator._inject_opening (#1944 PR B5), from the one observe_only the run computed.
+    assert "_build_kickoff_prompt(goal, tools_block=tools_block, observe_only=observe_only)" in src
+    assert "observe_only=observe_only, tools_block=tools_block" in src
+    import ast
+
+    from tests.unit._orchestrator_source import orchestrator_tree
+
+    (opening,) = [
+        n
+        for n in ast.walk(orchestrator_tree())
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_inject_opening"
+    ]
+    # start_simulation_mode hands _inject_opening the one observe_only the run computed
+    assert {k.arg: ast.unparse(k.value) for k in opening.keywords}["observe_only"] == "_is_observe_only"
     assert "OBSERVE ONLY" not in src, "the kickoff text lives in one place"
 
 
