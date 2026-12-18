@@ -606,7 +606,7 @@ def _register_narrator_sim_tools(
     orch_registry.register(SimRespondTool())
 
 
-def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[Any, Any]:
+def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any, *, on_answer: Any = None) -> tuple[Any, Any]:
     """``(aut_handler, sim_handler)`` -- the handler the AUT's ``request_interaction`` tool asks, and the
     interactive SimPromptHandler the stdin reader must coordinate with (None unless one was built).
 
@@ -615,7 +615,8 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
     stdin reader delivers answers to it), OFF -> ``NonInteractiveHandler``, which never reads stdin (#1944, owner
     decision D4: ``--interactive false`` never reads stdin for a prompt), AUTO -> the auto handler
     (``prompts.handler_for_interactive_mode``). The tool itself gates on ``sim_logger.should_prompt``, so passing a
-    handler unconditionally is safe."""
+    handler unconditionally is safe. ``on_answer`` is the run's evidence counter for each answer the operator's
+    reader delivers to the SimPromptHandler (#1944 PR B3), None without a record."""
     if prompt_handler is not None:
         return prompt_handler, None
     try:
@@ -625,7 +626,7 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
         if _get_im() == _IM.ON:
             from maxim.interactive.prompts import SimPromptHandler
 
-            sim_handler = SimPromptHandler(stop_event=stop_event)
+            sim_handler = SimPromptHandler(stop_event=stop_event, on_answer=on_answer)
             return sim_handler, sim_handler
         from maxim.interactive.prompts import handler_for_interactive_mode
 
@@ -633,6 +634,50 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
     except Exception as _ph_exc:
         logger.debug("PromptHandler unavailable for AUT: %s", _ph_exc)
         return None, None
+
+
+def _aut_prompting(
+    *,
+    prompt_handler: Any,
+    stop_event: Any,
+    start_provenance: dict[str, Any],
+    bridge: Any,
+    adopted: Any,
+    aut_response_output: Any,
+    sandbox_dirs: Any,
+) -> tuple[Any, Any, Any]:
+    """``(aut_registry, sim_prompt_handler, count_operator_injection)``: the handler the AUT's ``request_interaction`` asks, the AUT's registry
+    built around it, and both recorded on the run's evidence by identity (#1944 PR B3, §Round-7 folds item 3; moved
+    out of ``start_simulation_mode``, rule T). When --interactive is on, the SimPromptHandler coordinates with the
+    stdin reader (two threads never fight over stdin) and gates the bridge, so the orchestrator waits for the person
+    to answer. A caller's ``prompt_handler`` is recorded as not built-in, so its answers count as unverified. The third
+    item is the record's operator counter for the operator's stdin reader (``start_operator_input``), None without
+    a record. The user-registered tools (``maxim.register_tool``, ``@maxim.tool``) are injected last, after the
+    recording, so a caller's ``request_interaction`` that replaces the run's own is not the recorded one (moved
+    verbatim, rule T)."""
+    from maxim.simulation.run_evidence import for_start
+
+    record = for_start(start_provenance)
+    count = record.count_operator_injection if record is not None else None
+    aut_prompt_handler, sim_prompt_handler = _select_aut_prompt_handler(prompt_handler, stop_event, on_answer=count)
+    if sim_prompt_handler is not None:
+        bridge._prompt_gate = sim_prompt_handler
+    aut_registry = _aut_registry(
+        adopted=adopted,
+        aut_response_output=aut_response_output,
+        sandbox_dirs=sandbox_dirs,
+        prompt_handler=aut_prompt_handler,
+        approval_exempt=bridge.percept_source.approval_exempt is True,
+    )
+    if record is not None:
+        record.record_prompting(
+            tool=aut_registry.find("request_interaction"), handler=aut_prompt_handler, builtin=prompt_handler is None
+        )
+    # Inject user-registered tools from maxim.register_tool() / @maxim.tool
+    from maxim.api import _inject_registered_tools
+
+    _inject_registered_tools(aut_registry)
+    return aut_registry, sim_prompt_handler, count
 
 
 def _aut_registry(
@@ -1659,27 +1704,16 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("Failed to create ResponseOutput for AUT: %s", e)
 
-    # PromptHandler: routes `request_interaction` tool calls to the user.
-    # When --interactive is on, use SimPromptHandler so the stdin reader
-    # coordinates input (avoids two threads fighting over stdin).
-    # The tool itself gates on sim_logger.should_prompt, so it's safe
-    # to pass unconditionally.
-    aut_prompt_handler, _sim_prompt_handler = _select_aut_prompt_handler(prompt_handler, stop_event)
-    if _sim_prompt_handler is not None:
-        # Gate the bridge so orchestrator waits for user to answer prompts
-        bridge._prompt_gate = _sim_prompt_handler
-
-    aut_registry = _aut_registry(
+    # PromptHandler: routes `request_interaction` tool calls to the user, recorded on the run's evidence (#1944 B3).
+    aut_registry, _sim_prompt_handler, _count_operator_injection = _aut_prompting(
+        prompt_handler=prompt_handler,
+        stop_event=stop_event,
+        start_provenance=start_provenance,
+        bridge=bridge,
         adopted=_adopted,
         aut_response_output=aut_response_output,
         sandbox_dirs=sandbox_dirs,
-        prompt_handler=aut_prompt_handler,
-        approval_exempt=bridge.percept_source.approval_exempt is True,
     )
-    # Inject user-registered tools from maxim.register_tool() / @maxim.tool
-    from maxim.api import _inject_registered_tools
-
-    _inject_registered_tools(aut_registry)
 
     aut_decision_engine = build_decision_engine()
     aut_agent = _aut_maxim_agent(aut_router)
@@ -2627,6 +2661,7 @@ def start_simulation_mode(
         operator_stop=operator_stop,
         orchestrator_source=orchestrator_source,
         stop_event=stop_event,
+        count_operator_injection=_count_operator_injection,
     )
     _is_interactive = _operator_input.is_interactive
     stdin_thread = _operator_input.stdin_thread
