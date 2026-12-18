@@ -24,8 +24,8 @@
       "missing": 81
     },
     "maxim/attention": {
-      "percent": 43.8,
-      "missing": 498
+      "percent": 58.5,
+      "missing": 369
     },
     "maxim/bench": {
       "percent": 81.5,
@@ -52,8 +52,8 @@
       "missing": 139
     },
     "maxim/default_network": {
-      "percent": 55.3,
-      "missing": 1024
+      "percent": 62.4,
+      "missing": 862
     },
     "maxim/devices": {
       "percent": 98.2,
@@ -194,8 +194,8 @@
       "missing": 28
     },
     "src/maxim/default_network/network.py": {
-      "percent": 64.0,
-      "missing": 267
+      "percent": 68.9,
+      "missing": 231
     },
     "src/maxim/models/language/call_accounting.py": {
       "percent": 100.0,

@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import json
 import math
-import random
 import statistics
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from maxim.utils.seeding import owned_rng
 
 
 def sigmoid(x: float) -> float:
@@ -151,6 +151,7 @@ class SignificanceWeightLearner:
         self.rpe_running_std: float = 1.0
         self.rpe_window: deque[float] = deque(maxlen=100)
         self.tracked_memories: dict[str, PromotionRecord] = {}
+        self._rng = owned_rng("decisions.SignificanceWeightLearner")  # #1305: never the global stream
         self._load_or_init()
 
     def _load_or_init(self) -> None:
@@ -187,7 +188,7 @@ class SignificanceWeightLearner:
         """Initialize weights randomly within confidence intervals, then normalize."""
         for h in BASELINE_HEURISTICS:
             lo, hi = h.init_range
-            raw = random.uniform(lo, hi)
+            raw = self._rng.uniform(lo, hi)
             self.weights[h.name] = LearnableWeight(name=h.name, weight=raw, init_range=(lo, hi))
         self._normalize_weights()
         self.rpe_running_mean = 0.0

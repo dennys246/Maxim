@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.seeding import owned_rng
 from maxim.default_network.arbiter import ArbiterConfig, PriorityArbiter
 from maxim.exceptions import MotionRefused
 from maxim.hardware.controller import MotionOutcome, MotionTicket, as_outcome, floor_duration
@@ -240,6 +241,7 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
         if closed_by not in _DN_CLOSED_BY:
             raise ValueError(f"DefaultNetwork closed_by must be one of {_DN_CLOSED_BY}, got {closed_by!r}")
         self._closed_by: DNClosedBy = closed_by
+        self._dn_rng = owned_rng("default_network.DefaultNetwork")  # #1305: never the global stream
         # 1. Core state — config, callbacks, runtime flags, stats
         self._init_core_state(maxim, bus, behaviors, config, fear_agent, novelty_tracker)
 
@@ -904,6 +906,7 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
                 current,
                 self._config.movement.image_width,
                 self._config.movement.image_height,
+                rng=self._dn_rng,
             )
             lines.append(f"Current: ({current[0]:.0f}, {current[1]:.0f})")
             lines.append(f"Opposite side: ({opposite[0]:.0f}, {opposite[1]:.0f})")
@@ -1238,6 +1241,7 @@ class DefaultNetwork(GazeManagerMixin, InhibitionMixin):
                 proposal.target,
                 self._config.movement,
                 add_jitter=True,
+                rng=self._dn_rng,
             )
         else:
             duration = self._config.movement.base_duration
