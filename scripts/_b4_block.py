@@ -184,9 +184,11 @@ def ledger_value_problems(record: Mapping[str, Any], scenarios: Sequence[str]) -
     return out
 
 
-# The live rules GitHub must report on the ledger branch before a block-open record is pushed (OB17). The snapshot
-# PR's nightly check asserts the same set (it imports this constant).
-LEDGER_PROTECTION_RULES = ("deletion", "non_fast_forward")
+# The live rules GitHub must report on the ledger branch before a block-open record is pushed (OB17; the signed-commit
+# rule is owner decision 2026-12-15). The nightly settings check (scripts/check_repo_settings.py) requires the same
+# set from its own copy, which a test holds equal to this one.
+LEDGER_PROTECTION_RULES = ("deletion", "non_fast_forward", "required_signatures")
+LEDGER_API_HOST = "github.com"  # the origin regex below accepts github.com only, so the rules are read from there
 _GITHUB_ORIGIN = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?"
 )
@@ -221,13 +223,17 @@ def ledger_protection_problems(ledger_checkout: Path) -> list[str]:
 
     What this confirms: the rules exist now, in an ACTIVE ruleset (GitHub's "Get rules for a branch" returns rules
     from active rulesets only). What it cannot see: bypass actors (the endpoint does not report them) and a change
-    between this read and the push. Both are left to the nightly repo-settings check once the OB17 settings PR
-    lands (docs/plans/b4_harness_fence_approach.md, §Residuals)."""
+    between this read and the push. Both are left to the nightly repo-settings check (scripts/check_repo_settings.py;
+    docs/plans/b4_harness_fence_approach.md, §Residuals). The read goes to github.com whatever ``GH_HOST`` says."""
     import _lint_git
 
     repo = origin_repo(ledger_checkout)
     try:
-        rules = _lint_git.gh_api(f"repos/{repo}/rules/branches/{A.LEDGER_BRANCH}?per_page=100", cwd=ledger_checkout)
+        rules = _lint_git.gh_api(
+            f"repos/{repo}/rules/branches/{A.LEDGER_BRANCH}?per_page=100",
+            cwd=ledger_checkout,
+            hostname=LEDGER_API_HOST,
+        )
     except _lint_git.GitUnavailable as exc:
         return [f"cannot read {repo}'s rules on {A.LEDGER_BRANCH}: {exc}"]
     if not isinstance(rules, list):
