@@ -33,12 +33,17 @@ FIRE = A.FireIdentity.of(PIN)
 RUN = "0" * 32
 _REAL_ORIGIN_REPO = B.origin_repo
 _REAL_GH_API = _lint_git.gh_api
-PROTECTED = [{"type": "deletion", "ruleset_id": 1}, {"type": "non_fast_forward", "ruleset_id": 1}]
+PROTECTED = [
+    {"type": "deletion", "ruleset_id": 1},
+    {"type": "non_fast_forward", "ruleset_id": 1},
+    {"type": "required_signatures", "ruleset_id": 1},
+]
 
 
 def _gh_answer(value: Any = PROTECTED, error: str | None = None) -> Any:
-    def gh_api(path: str, *, cwd: Path | None = None) -> Any:
+    def gh_api(path: str, *, cwd: Path | None = None, hostname: str | None = None) -> Any:
         assert path == "repos/o/r/rules/branches/b4-fire-ledger?per_page=100"
+        assert hostname == "github.com"
         if error is not None:
             raise _lint_git.GitUnavailable(error)
         return value
@@ -183,12 +188,13 @@ def ledger_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.parametrize(
     ("answer", "fragment"),
     [
-        (_gh_answer([{"type": "deletion"}]), "no active ['non_fast_forward'] rule"),
-        (_gh_answer([]), "no active ['deletion', 'non_fast_forward'] rule"),
+        (_gh_answer([{"type": "deletion"}]), "no active ['non_fast_forward', 'required_signatures'] rule"),
+        (_gh_answer(PROTECTED[:2]), "no active ['required_signatures'] rule"),
+        (_gh_answer([]), "no active ['deletion', 'non_fast_forward', 'required_signatures'] rule"),
         (_gh_answer(error="gh api x: HTTP 403"), "cannot read o/r's rules on b4-fire-ledger: gh api x: HTTP 403"),
         (_gh_answer({}), "not a list"),
     ],
-    ids=["one-rule", "unprotected", "read-fails", "not-a-list"],
+    ids=["one-rule", "unsigned-allowed", "unprotected", "read-fails", "not-a-list"],
 )
 def test_an_unprotected_or_unreadable_ledger_refuses_the_push(
     ledger_checkout: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, fragment: str
@@ -251,16 +257,35 @@ def test_a_push_url_elsewhere_refuses_the_origin(tmp_path: Path, monkeypatch: py
 def test_the_protection_check_reads_the_rules_of_the_checkouts_own_repository(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[tuple[str, Path | None]] = []
+    asked: list[tuple[str, Path | None, str | None]] = []
 
-    def gh_api(path: str, *, cwd: Path | None = None) -> Any:
-        asked.append((path, cwd))
+    def gh_api(path: str, *, cwd: Path | None = None, hostname: str | None = None) -> Any:
+        asked.append((path, cwd, hostname))
         return PROTECTED
 
     monkeypatch.setattr(B, "origin_repo", lambda checkout: f"owner/{checkout.name}")
     monkeypatch.setattr(_lint_git, "gh_api", gh_api)
     assert B.ledger_protection_problems(tmp_path / "ledger-repo") == []
-    assert asked == [("repos/owner/ledger-repo/rules/branches/b4-fire-ledger?per_page=100", tmp_path / "ledger-repo")]
+    assert asked == [
+        ("repos/owner/ledger-repo/rules/branches/b4-fire-ledger?per_page=100", tmp_path / "ledger-repo", "github.com")
+    ]
+
+
+def test_the_real_gh_helper_pins_the_host_over_gh_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OB17 follow-up (owner, 2026-12-15): ``GH_HOST`` must not move the protection read to another server, so the
+    real helper passes ``--hostname`` ahead of the path; without ``hostname`` the command is unchanged."""
+    seen: list[list[str]] = []
+
+    class Done:
+        returncode, stdout, stderr = 0, json.dumps(PROTECTED), ""
+
+    monkeypatch.setattr(_lint_git, "gh_api", _REAL_GH_API)
+    monkeypatch.setattr(_lint_git.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or Done())
+    monkeypatch.setenv("GH_HOST", "example.invalid")
+    assert B.ledger_protection_problems(tmp_path) == []
+    assert seen == [["gh", "api", "--hostname", "github.com", "repos/o/r/rules/branches/b4-fire-ledger?per_page=100"]]
+    _lint_git.gh_api("repos/x/y")
+    assert seen[-1] == ["gh", "api", "repos/x/y"]
 
 
 def test_a_missing_gh_refuses_the_push(ledger_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
