@@ -35,6 +35,7 @@ from maxim.simulation.report import capture_start_provenance  # noqa: E402
 from maxim.simulation.sim_teardown import (  # noqa: E402
     CLEANUP_SANDBOX,
     END_IMAGINATION_SESSION,
+    RELEASE_SESSION_SINK,
     RELEASE_START_PROVENANCE,
     RESET_LLM_CANCELLATION,
     RESTORE_ADOPTED_LEASE,
@@ -1193,6 +1194,44 @@ def _refuse_a_stop_then_reset_llm_cancellation() -> None:
         logger.debug("Failed to reset LLM cancellation at sim start: %s", e)
 
 
+def _begin_session(
+    *, setup_abort: Any, scenario_objects: tuple[Any, ...]
+) -> tuple[float, str, dict[str, Any], dict[str, Any]]:
+    """A simulation's start, in order: refuse under a stop and re-arm the LLM backend, the start time, the session id,
+    the session's lane-metrics sink, then the start provenance (M1; B0), each release armed on ``setup_abort`` so a
+    setup that raises releases it. Returns ``(start_time, session_id, start_provenance, json_stats_at_start)``: the
+    last is the process-wide JSON-parse counters now, which the result reports the delta of over the run (#1265).
+
+    The sink (#1265): every router dispatch bound to ``session_id`` is recorded into it, and the report reads only it,
+    so the report's lane metrics are this session's calls. ``end_run`` closes it after the run's last report save; a
+    setup that raises closes it through ``setup_abort`` (``RELEASE_SESSION_SINK``).
+    """
+    from maxim.models.language.json_parser import json_parse_stats
+    from maxim.models.language.lane_metrics import open_session_sink
+
+    _refuse_a_stop_then_reset_llm_cancellation()
+    start_time = time.time()
+    # Plan 4 follow-up (2026-04-14): generate session_id AT ENTRY so
+    # every LLMWorker constructed downstream can thread it into its
+    # request_context dict. Previously this id was created lazily in
+    # ``build_report`` after the sim finished, which was too late —
+    # every peer_backend_call event during the sim's lifetime logged
+    # session_id=null. The same ``time.strftime`` timestamp is forwarded
+    # to ``build_report(session_id=...)`` later so the sim directory
+    # name matches the session_id in the log trace; cross-correlating
+    # report files with JSONL events is now a string-equality match
+    # instead of a "figure out the right timestamp window" exercise.
+    # Matches the pattern already in ``research_orchestrator.py:73``.
+    session_id = time.strftime("%Y%m%d_%H%M%S")
+    open_session_sink(session_id)
+    setup_abort.arm(RELEASE_SESSION_SINK, session_id)
+    start_provenance = capture_start_provenance(scenario_objects=scenario_objects)
+    setup_abort.arm(RELEASE_START_PROVENANCE, start_provenance)
+    setup_abort.arm(RESET_LLM_CANCELLATION)
+    json_stats_at_start = json_parse_stats()
+    return start_time, session_id, start_provenance, json_stats_at_start
+
+
 def _await_llm_ready_or_refuse(llm_router: Any | None, start_provenance: dict[str, Any]) -> None:
     """Wait for the model to load (avoid cold-start stale drops), then refuse if a stop landed during the load.
 
@@ -1546,11 +1585,9 @@ def start_simulation_mode(
     from maxim.simulation.tools import DamageComponentTool, InspectAUTTool, SetEntitySensorTool, SpawnSubSimulationTool
     from maxim.utils.call_identity import CallRole
 
-    _refuse_a_stop_then_reset_llm_cancellation()
-    start_time = time.time()
-    start_provenance = capture_start_provenance(scenario_objects=(dm_campaign, pre_campaign_turns))  # M1; B0
-    setup_abort.arm(RELEASE_START_PROVENANCE, start_provenance)
-    setup_abort.arm(RESET_LLM_CANCELLATION)
+    start_time, session_id, start_provenance, json_stats_at_start = _begin_session(
+        setup_abort=setup_abort, scenario_objects=(dm_campaign, pre_campaign_turns)
+    )
 
     # ── HANDLE seam (a): adopt an injected persistent agent EARLY ────────
     # Validation is loud + first so a mis-built instance fails before any
@@ -1575,19 +1612,6 @@ def start_simulation_mode(
 
     register_agent_nickname(_aut_agent_id, "AUT")
     register_agent_nickname("sim_orchestrator", "Orch")
-
-    # Plan 4 follow-up (2026-04-14): generate session_id AT ENTRY so
-    # every LLMWorker constructed downstream can thread it into its
-    # request_context dict. Previously this id was created lazily in
-    # ``build_report`` after the sim finished, which was too late —
-    # every peer_backend_call event during the sim's lifetime logged
-    # session_id=null. The same ``time.strftime`` timestamp is forwarded
-    # to ``build_report(session_id=...)`` later so the sim directory
-    # name matches the session_id in the log trace; cross-correlating
-    # report files with JSONL events is now a string-equality match
-    # instead of a "figure out the right timestamp window" exercise.
-    # Matches the pattern already in ``research_orchestrator.py:73``.
-    session_id = time.strftime("%Y%m%d_%H%M%S")
 
     # ── Shared stop event ────────────────────────────────────────────────
     stop_event = threading.Event()
@@ -2745,6 +2769,7 @@ def start_simulation_mode(
         aut_nac=aut_nac,
         aut_component_registry=aut_component_registry,
         start_time=start_time,
+        json_stats_at_start=json_stats_at_start,
         orch_error=orch_error,
         operator_stop=operator_stop,
         goal=goal,

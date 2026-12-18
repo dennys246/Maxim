@@ -103,13 +103,18 @@ class SimulationReport:
     # the same unread-counter pattern; ``LLMRouter.session_unclassified_errors``, summed like the guards above).
     backend_unclassified_errors: int = 0
 
-    # Lane / latency breakdown (from MetricsRegistry — populated when at least
-    # one LLM call landed). Each lane name maps to its snapshot dict
-    # (jobs_completed, p50_latency_ms, p99_latency_ms, etc).  Aggregate
-    # latency fields are computed across lanes weighted by call count.
+    # Lane / latency breakdown (#1265): this session's own router dispatches, by request lane, from the session's
+    # lane-metrics sink. Each lane maps to its snapshot dict (jobs_completed, p50/p99_latency_ms, latency_samples, ...);
+    # the aggregate p50/p99 pool every lane's samples. ``lane_metrics_scope`` is ``"session"`` when the sink was read,
+    # ``"unavailable"`` otherwise (never read as "no calls"); a report without it predates #1265 and holds the
+    # in-process LeaderProxy's traffic instead. ``lane_metrics_unattributed_calls``: router dispatches anywhere in the
+    # process bound to no open sim session while this one was open (a sim path not binding its session, or another
+    # router user: a console talk loop, a pymaxim thread). Additive keys: ``_format_version`` stays "1.0".
     lane_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     latency_p50_ms: float = 0.0
     latency_p99_ms: float = 0.0
+    lane_metrics_scope: str = "unavailable"
+    lane_metrics_unattributed_calls: int | None = None
 
     # Bio-system event counts (counted from sim_logger records — single
     # source of truth, no parallel counters to maintain).
@@ -555,6 +560,46 @@ def _tool_usage(all_actions: list[Any]) -> tuple[dict[str, int], dict[str, float
     return tool_counts, tool_rates, response_texts
 
 
+# Keys of a lane snapshot that a session sink never measures (process gauges, and the router's failover is not fed
+# to it): left out of a session's lane entries so none reads as a measured zero (#1265).
+_UNMEASURED_SESSION_KEYS = ("in_flight", "peak_in_flight", "failover_count")
+
+
+def _lane_breakdown(session_id: str | None) -> tuple[dict[str, dict[str, Any]], float, float, str, int | None]:
+    """This session's lane / latency breakdown (#1265), read from its lane-metrics sink (left open: a stopped run
+    saves its report twice, and the run's teardown closes it). Per lane, the lane's snapshot without the keys a sink
+    never measures, plus ``latency_samples`` (how many of its most recent latencies the percentiles rest on, at most
+    200) and ``calls_without_usage``; the report's p50/p99 pool every lane's samples. Returns ``(lane_breakdown, p50,
+    p99, scope, unattributed_calls)``, scope ``"session"`` or ``"unavailable"`` (no sink for this session, two runs
+    under its id, or reading it failed: each logged, never read as "no calls")."""
+    from maxim.models.language.lane_metrics import _percentile_of, read_session_sink
+
+    try:
+        sink = read_session_sink(session_id)
+        if sink is None or sink.collided:
+            if session_id is not None:
+                why = "two runs opened its id" if sink is not None else "no open sink"
+                logger.warning("lane metrics for session %s are unavailable: %s", session_id, why)
+            return {}, 0.0, 0.0, "unavailable", None
+        breakdown: dict[str, dict[str, Any]] = {}
+        pooled: list[float] = []
+        for name, lane in sink.registry.all_metrics().items():
+            samples = lane.latencies()
+            pooled.extend(samples)
+            entry = {k: v for k, v in lane.snapshot().items() if k not in _UNMEASURED_SESSION_KEYS}
+            breakdown[name] = {
+                **entry,
+                "latency_samples": len(samples),
+                "calls_without_usage": lane.calls_without_usage,
+            }
+        p50 = round(_percentile_of(pooled, 50), 1)
+        p99 = round(_percentile_of(pooled, 99), 1)
+        return breakdown, p50, p99, "session", sink.unattributed_calls
+    except Exception as e:  # the report's measurement output: loud, and never mistaken for "no calls"
+        logger.warning("lane metrics: reading session %s failed: %s", session_id, e)
+        return {}, 0.0, 0.0, "unavailable", None
+
+
 def build_report(
     *,
     goal: str,
@@ -589,7 +634,10 @@ def build_report(
     so the report directory name matches the session_id in the JSONL
     log trace. Legacy callers that don't supply it fall back to the
     old behavior (self-generated timestamp at report-build time).
+    The lane metrics (#1265) are the given ``session_id``'s sink, read here and left open (``end_run`` closes it); with
+    no ``session_id``, no open sink for it, or two runs under its id, they are ``"unavailable"``.
     """
+    lanes = _lane_breakdown(session_id)
     if session_id is None:
         session_id = time.strftime("%Y%m%d_%H%M%S")
 
@@ -634,30 +682,7 @@ def build_report(
 
     costs = _run_costs(llm_router, aut_router)  # the narrator's, the AUT's own (two-model run) and their sum
 
-    # Lane / latency breakdown from MetricsRegistry.  Aggregates p50/p99
-    # weighted by jobs_completed across lanes; the per-lane snapshots stay
-    # in lane_breakdown for forensic inspection.
-    lane_breakdown: dict[str, dict[str, Any]] = {}
-    latency_p50_ms = 0.0
-    latency_p99_ms = 0.0
-    try:
-        from maxim.models.language.lane_metrics import get_metrics_registry
-
-        lane_breakdown = get_metrics_registry().snapshot()
-        if lane_breakdown:
-            total_calls = sum(int(snap.get("jobs_completed", 0) or 0) for snap in lane_breakdown.values())
-            if total_calls > 0:
-                p50_sum = 0.0
-                p99_sum = 0.0
-                for snap in lane_breakdown.values():
-                    n = int(snap.get("jobs_completed", 0) or 0)
-                    if n > 0:
-                        p50_sum += float(snap.get("p50_latency_ms", 0.0) or 0.0) * n
-                        p99_sum += float(snap.get("p99_latency_ms", 0.0) or 0.0) * n
-                latency_p50_ms = round(p50_sum / total_calls, 1)
-                latency_p99_ms = round(p99_sum / total_calls, 1)
-    except Exception as e:
-        logger.debug("lane metrics snapshot failed: %s", e)
+    lane_breakdown, latency_p50_ms, latency_p99_ms, lane_scope, unattributed = lanes
 
     # Bio-system event counts from the sim_logger record buffer.  Counts
     # subsystems exactly once per emission, so a Reaction that fans out
@@ -721,6 +746,8 @@ def build_report(
         lane_breakdown=lane_breakdown,
         latency_p50_ms=latency_p50_ms,
         latency_p99_ms=latency_p99_ms,
+        lane_metrics_scope=lane_scope,
+        lane_metrics_unattributed_calls=unattributed,
         pain_events_count=pain_events_count,
         fear_blocks_count=fear_blocks_count,
         learn_events_count=learn_events_count,

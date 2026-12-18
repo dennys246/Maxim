@@ -199,6 +199,12 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "stop_spinner"),
     ("sim_teardown.py", "shut_down_aut_instance"),
     ("sim_teardown.py", "release_start_provenance"),
+    # #1265: the abort-only close of the session's lane-metrics sink
+    ("sim_teardown.py", "release_session_sink"),
+    # #1265 (rule T): the session start (refuse-a-stop, start time, session id, its lane-metrics sink, start provenance)
+    ("orchestrator.py", "_begin_session"),
+    # #1265: the result's JSON-parse stats as this session's delta since _begin_session's baseline
+    ("sim_teardown.py", "_json_stats_since"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -284,6 +290,8 @@ NEW_SIMULATION_IMPORTS: dict[str, str] = {
 }
 
 NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
+    "maxim.models.language.lane_metrics": "#1265: _begin_session opens the session's lane-metrics sink (the report's "
+    "lane_breakdown is this session's router dispatches); a new dependency, not run code moved out",
     "maxim.exceptions": "#1438 PR 1c: a simulation started under a process stop request refuses with "
     "StopStillPending (at entry, and again if the stop lands during the model load)",
     "maxim.utils.cancellation": "#1438 PR 1c: a simulation started under a process stop request refuses "
@@ -307,6 +315,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("report.py", "_lane_breakdown"): (
+        "#1265 (rule T): build_report's lane / latency breakdown, read from the session's lane-metrics sink; report "
+        "assembly, not orchestrator run code"
+    ),
     ("tools.py", "_sub_loop_slot"): (
         "#1944 PR B2: a sub-simulation's run-evidence loop slot, found through its router; evidence support, not "
         "orchestrator run code"

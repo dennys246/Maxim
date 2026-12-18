@@ -158,6 +158,8 @@ class SimTail:
     aut_nac: Any
     aut_component_registry: Any
     start_time: Any
+    # The process-wide JSON-parse counters at the run's start: the result reports their delta over the run (#1265).
+    json_stats_at_start: Any
     orch_error: Any
     operator_stop: Any
     goal: Any
@@ -376,6 +378,7 @@ RESET_LLM_CANCELLATION = "reset_llm_cancellation"
 STOP_SPINNER = "stop_spinner"
 SHUT_DOWN_AUT_INSTANCE = "shut_down_aut_instance"
 RELEASE_START_PROVENANCE = "release_start_provenance"
+RELEASE_SESSION_SINK = "release_session_sink"
 
 TEARDOWN_STEPS: tuple[str, ...] = (
     JOIN_STDIN_READER,
@@ -838,6 +841,14 @@ def release_start_provenance(start_provenance: Any, *, bound: Deadline | None) -
     report.release_start_provenance(start_provenance)
 
 
+def release_session_sink(session_id: Any, *, bound: Deadline | None) -> None:  # noqa: ARG001 (the step signature)
+    """Abort-only: close the session's lane-metrics sink ``_begin_session`` opened (#1265). On the normal path
+    ``end_run``'s ``finally`` closes it, after the run's last report save."""
+    from maxim.models.language.lane_metrics import close_session_sink
+
+    close_session_sink(session_id)
+
+
 # Every step's function, by step: the one place a walker finds it. It binds the function objects at import, so a
 # test that replaces a step patches this dict (monkeypatch.setitem), not the module-level name.
 STEP_FUNCTIONS: dict[str, Callable[..., None]] = {
@@ -857,6 +868,7 @@ STEP_FUNCTIONS: dict[str, Callable[..., None]] = {
     STOP_SPINNER: stop_spinner,
     SHUT_DOWN_AUT_INSTANCE: shut_down_aut_instance,
     RELEASE_START_PROVENANCE: release_start_provenance,
+    RELEASE_SESSION_SINK: release_session_sink,
 }
 
 # A step's status line, printed once before its resources (the order and text the run printed before the table).
@@ -1618,7 +1630,8 @@ def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:
             from maxim.utils.http import context_scope, new_request_context
 
             # The roundup is the world's, on the orchestrator's id (#1227): it runs after every other scope closed.
-            with context_scope(new_request_context(agent_id="sim_orchestrator")):
+            # Bound to the session (#1265): the roundup runs after the report, but its call is the run's, not unattributed.
+            with context_scope(new_request_context(agent_id="sim_orchestrator", session_id=tail.session_id)):
                 analyze_simulation(report, llm_router=llm_router)
             refresh_report_stamp(tail, report)
             save_report(report, base_dir=report_dir)
@@ -1675,10 +1688,12 @@ def end_run(tail: SimTail) -> tuple[Any, str, float, str]:
             raise KeyboardInterrupt from exc
         raise
     finally:
+        from maxim.models.language.lane_metrics import close_session_sink
         from maxim.simulation import run_evidence
         from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
 
         run_evidence.release((tail.start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY))
+        close_session_sink(tail.session_id)  # after the run's last report save, whichever way it ended (#1265)
     if tail.join_interrupted:
         raise KeyboardInterrupt
     return ended
@@ -1809,6 +1824,15 @@ def finish_run(
     return build_simulation_result(tail, report, report_dir, duration, finish_reason)
 
 
+def _json_stats_since(now: dict[str, Any], start: Any) -> dict[str, Any]:
+    """The JSON-parse counters' delta since ``start`` (``json_parse_stats()`` at the session's start; ``None``: the
+    whole process, as before #1265), with the compliance rate recomputed from the delta."""
+    base = start if isinstance(start, dict) else {}
+    out = {k: now.get(k, 0) - base.get(k, 0) for k in ("json_first_try", "json_total", "json_repaired")}
+    out["json_compliance_rate"] = out["json_first_try"] / out["json_total"] if out["json_total"] > 0 else 1.0
+    return out
+
+
 def build_simulation_result(
     tail: SimTail, report: Any, report_dir: str, duration: float, finish_reason: str
 ) -> SimulationResult:
@@ -1867,12 +1891,12 @@ def build_simulation_result(
         except Exception as e:
             logger.warning("Failed to collect subsystem snapshot for SimulationResult: %s", e, exc_info=True)
 
-    # JSON parse compliance
+    # JSON parse compliance: this session's parses, the process-wide counters' delta since its start (#1265)
     _router_stats: dict[str, Any] = {}
     try:
         from maxim.models.language.json_parser import json_parse_stats
 
-        _router_stats = json_parse_stats()
+        _router_stats = _json_stats_since(json_parse_stats(), tail.json_stats_at_start)
     except Exception as e:
         logger.debug("json_parse_stats unavailable: %s", e)
 
