@@ -860,7 +860,9 @@ one line per step, since the ledger can arm the lease without the DN bridge (arc
 ## 9. As built: the `build_aut` slice (2026-12-16, on main `dbbb75fd`)
 
 P1 measured 443 lines (1632–2074) on the merge it lands on, not §1's 514. `start_simulation_mode` falls from 1,340 to
-947 lines; the call site passes 18 keywords and unpacks 24 `SimAut` fields, one line each.
+947 lines; the call site passes 18 keywords and unpacks 24 `SimAut` fields, one line each. At 947 every gated function, its
+`split_from` closure and every def in the three gated files is under 1,000 lines, so this slice satisfies the 1.4.0
+gate item `1323.functions-1000`: its strict red gate (6043c62b2) is lifted and the item records its evidence.
 
 1. **Four pieces, each 200 lines or fewer (owner decision 3).** `build_aut` (175) keeps P1's core text inline
    (environment, state, memory, registry, decision engine, agent, autonomy, energy) and calls, in source order,
