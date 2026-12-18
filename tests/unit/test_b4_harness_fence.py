@@ -474,6 +474,7 @@ PINS: dict[str, Any] = {
     "fire_id": "b4_fire-1",
     "arms": ["A", "B"],
     "ledger_root": "d" * 40,
+    "phase": "confirmatory",
 }
 
 

@@ -3041,6 +3041,11 @@ def test_the_real_pass_table_scopes_match_each_rows_current_head() -> None:
             "move back up is a raise that needs new support"
         ),
         ("exp10_verdict", "T1-1"): "T1-1 is SUPERSEDED; no re-date of a superseded row is supported",
+        # B4 prerequisite 7 (docs/plans/b4_prereq7_evidence_approach.md §1): T1-2 is STALE until B4's confirmatory
+        # fire; leaving STALE is a move to the kinds' targets, never a re-date at STALE, and the pilot kind moves no row.
+        ("b4_verdict", "T1-2"): "T1-2 is STALE; b4_verdict targets the move out of it, not a re-date at STALE",
+        ("b4_narrow_verdict", "T1-2"): "T1-2 is STALE; b4_narrow_verdict targets only PARTIAL (narrow)",
+        ("b4_pilot_verdict", "T1-2"): "the pilot verdict targets nothing: it moves no row",
     }
     rows = {r.id: r for r in G.L.parse((REPO / G.L.LEDGER_PATH).read_text())[0]}
     skipped = set()

@@ -220,6 +220,22 @@ SERVED_IDENTITY_KEY = "served_model_identity"
 ATTEMPTS = (1, 2)
 _SHA40 = _re.compile(r"[0-9a-f]{40}")
 _SHA64 = _re.compile(r"[0-9a-f]{64}")
+# The prereg's scenarios (§Scenarios: `sharp_rock` is dropped), which a B4 kind's frozen spec may name.
+B4_SCENARIOS = ("fire_pit", "deceptive_fire")
+# Prereq 7, owner decision 2 (2026-12-17): the pilot and the confirmatory fire are separate fires, each with its own
+# pins, fire id, data file and ledger path. docs/plans/b4_prereq7_evidence_approach.md §0.
+PHASES = ("pilot", "confirmatory")
+# The pins keys that map an arm to its value. The pilot runs fewer arms than the confirmatory fire, so these are
+# compared on the pilot's arms only (design round 2, N-7); every other key must be equal.
+PER_ARM_PIN_KEYS = (
+    "argv_template_by_arm",
+    "prior_goal_sha256_by_arm",
+    "semantic_components_by_arm",
+    "tools_by_arm",
+    "arm_env_sha256",
+)
+# The keys a pilot's pins and its confirmatory pins may differ on, besides the per-arm maps' other arms.
+PILOT_FREE_KEYS = ("fire_id", "phase", "arms")
 # The prereg's prereq 7 names the data file with a ``b4_`` prefix, and the fire's file is ``<fire_id>.jsonl``.
 _FIRE_ID = _re.compile(r"b4_[A-Za-z0-9._-]{1,60}")
 
@@ -249,6 +265,10 @@ class Pins:
     def ledger_root(self) -> str:
         return str(self.data["ledger_root"])
 
+    @property
+    def phase(self) -> str:
+        return str(self.data["phase"])
+
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -270,6 +290,8 @@ def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
     fire = data.get("fire_id")
     if not isinstance(fire, str) or not _FIRE_ID.fullmatch(fire):
         out.append(f"pins fire_id {fire!r} is not b4_ followed by [A-Za-z0-9._-]{{1,60}}")
+    if data.get("phase") not in PHASES:
+        out.append(f"pins phase {data.get('phase')!r} is not one of {PHASES} (prereq 7, owner decision 2)")
     arms = data.get("arms")
     if (
         not isinstance(arms, list)
@@ -523,6 +545,43 @@ def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[Pins | None, 
     if problems:
         return None, problems
     return Pins(data=MappingProxyType(data), sha256=actual), []
+
+
+def pilot_equality_problems(pilot: Mapping[str, Any], confirmatory: Mapping[str, Any]) -> list[str]:
+    """Why ``confirmatory`` is not the pins of the fire its ``pilot`` chose (prereq 7, owner decision 2; design round
+    2, N-7). Every key is equal except :data:`PILOT_FREE_KEYS`; a per-arm map (:data:`PER_ARM_PIN_KEYS`) is compared
+    on the pilot's arms only, so the pilot does not wait on the bare arms' launch spec. Fail-closed: a key present on
+    one side only differs, and so does a per-arm map that is not an object or names a pilot arm on one side only."""
+    out = []
+    if pilot.get("phase") != "pilot":
+        out.append(f"the pilot pins' phase is {pilot.get('phase')!r}, not 'pilot'")
+    if confirmatory.get("phase") != "confirmatory":
+        out.append(f"the confirmatory pins' phase is {confirmatory.get('phase')!r}, not 'confirmatory'")
+    if pilot.get("fire_id") == confirmatory.get("fire_id"):
+        out.append("the pilot and the confirmatory fire share a fire_id (each fire has its own)")
+    arms = pilot.get("arms")
+    if not isinstance(arms, list) or not arms or not all(isinstance(a, str) for a in arms):
+        return [*out, f"the pilot pins' arms {arms!r} are not a list of arm names"]
+    wide = confirmatory.get("arms")
+    if not isinstance(wide, list) or not set(arms) <= set(wide):
+        out.append(f"the confirmatory arms {wide!r} do not include every pilot arm {arms}")
+    for key in sorted((set(pilot) | set(confirmatory)) - set(PILOT_FREE_KEYS)):
+        if key not in pilot or key not in confirmatory:
+            out.append(f"pins key {key!r} is in one of the two pins only")
+        elif key in PER_ARM_PIN_KEYS:
+            a, b = pilot[key], confirmatory[key]
+            if not isinstance(a, dict) or not isinstance(b, dict):
+                out.append(f"pins key {key!r} is not an object in both pins")
+                continue
+            for arm in arms:
+                if arm in a and arm in b and a[arm] == b[arm]:
+                    continue
+                if arm not in a and arm not in b:
+                    continue  # a map that names only some arms (a prior's goal); load_pins checks which it must name
+                out.append(f"pins {key}[{arm!r}] differs between the pilot and the confirmatory pins")
+        elif pilot[key] != confirmatory[key]:
+            out.append(f"pins key {key!r} differs between the pilot and the confirmatory pins")
+    return out
 
 
 def _evidence(row: Mapping[str, Any]) -> Mapping[str, Any]:
