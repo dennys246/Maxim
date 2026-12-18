@@ -93,13 +93,11 @@ def _act(tool: str, *, success: bool = True, utterance: str | None = None) -> Ac
     return ActionRecord(timestamp=time.time(), tool_name=tool, result_success=success, utterance=utterance)
 
 
-@pytest.mark.xfail(strict=True, reason="1288: the nudge's 'spoken' branch is a name list that misses speak")
 def test_a_delivered_speak_gets_the_spoken_nudge_1288(monkeypatch: pytest.MonkeyPatch) -> None:
     nudge = _nudge_after(monkeypatch, _act("speak", utterance="I see a key on the table."))
     assert f"{_SPOKEN} Now take a physical action to progress toward: Find the key" in nudge
 
 
-@pytest.mark.xfail(strict=True, reason="1288: a failed say with no words is counted as spoken, by its name")
 def test_a_say_that_delivered_nothing_is_not_counted_as_spoken_1288(monkeypatch: pytest.MonkeyPatch) -> None:
     nudge = _nudge_after(monkeypatch, _act("say", success=False))
     assert _SPOKEN not in nudge
