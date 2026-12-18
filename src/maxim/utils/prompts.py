@@ -37,8 +37,12 @@ def _find_prompts_dir() -> Path:
 
     Search order:
     1. Bundled package data (src/maxim/_data/prompts/)
-    2. Repo checkout (walk up from this file to find data/prompts/)
-    3. CWD/data/prompts/ (legacy fallback)
+    2. The source checkout's own data/prompts/ (``utils/paths.py::source_checkout_root``; none for an installed
+       package, so the search never climbs into a project above a virtualenv)
+    3. ``<data home>/prompts``
+
+    Never the launch directory (#1825): these files become LLM prompts, and an agent or a cloned repository working
+    in the directory Maxim was started from could plant one.
     """
     global _PROMPTS_DIR
 
@@ -56,21 +60,15 @@ def _find_prompts_dir() -> Path:
     except Exception:
         pass
 
-    # 2. Repo checkout (walk up from this file → data/prompts/)
-    current = Path(__file__).resolve()
-    for parent in current.parents:
-        candidate = parent / "data" / "prompts"
-        if candidate.is_dir():
-            _PROMPTS_DIR = candidate
-            return _PROMPTS_DIR
+    # 2. The source checkout's own data/prompts/
+    from maxim.utils.paths import source_checkout_root
 
-    # 3. CWD fallback (legacy)
-    cwd_candidate = Path.cwd() / "data" / "prompts"
-    if cwd_candidate.is_dir():
-        _PROMPTS_DIR = cwd_candidate
+    checkout = source_checkout_root()
+    if checkout is not None and (Path(checkout) / "data" / "prompts").is_dir():
+        _PROMPTS_DIR = Path(checkout) / "data" / "prompts"
         return _PROMPTS_DIR
 
-    # Fall back to user data home — never create directories in CWD
+    # 3. The user data home — never the launch directory, and never create directories there
     try:
         from maxim.utils.paths import data_home
 
@@ -79,8 +77,8 @@ def _find_prompts_dir() -> Path:
         _PROMPTS_DIR = fallback
         return _PROMPTS_DIR
     except Exception:
-        # Last resort: return CWD candidate without creating it
-        _PROMPTS_DIR = cwd_candidate
+        # Last resort: the package's own (missing) prompts path, so loads find nothing; never the launch directory
+        _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "_data" / "prompts"
         return _PROMPTS_DIR
 
 
