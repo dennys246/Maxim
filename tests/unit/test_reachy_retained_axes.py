@@ -26,15 +26,13 @@ to FAIL against the pre-fix controller.
 from __future__ import annotations
 
 import math
-import sys
 import threading
-import types
 
 import pytest
 
 from maxim.hardware.controller import MotionTarget, PixelTarget
 from maxim.hardware.reachy.controller import ReachyMiniController
-from tests.unit._reachy_fakes import prepare_controller, serve_state_from_ws_fake
+from tests.unit._reachy_fakes import head_pose, install_sdk_utils, prepare_controller, serve_state_from_ws_fake
 
 
 @pytest.fixture(autouse=True)
@@ -44,35 +42,14 @@ def _serve_the_fresh_readback(monkeypatch):
 
 
 def _rot(roll: float, pitch: float, yaw: float):
-    """Rz @ Ry @ Rx — matches the SDK's create_head_pose composition and the
-    controller's own euler extraction."""
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    return [
-        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, 0.0],
-        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, 0.0],
-        [-sp, cp * sr, cp * cr, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
+    """A head pose in the SDK's convention: the shared ``head_pose``, pinned to ``create_head_pose`` (#2000)."""
+    return head_pose(roll=roll, pitch=pitch, yaw=yaw).tolist()
 
 
 @pytest.fixture(autouse=True)
 def _stub_reachy_sdk(monkeypatch):
-    """Pure-math stub for `reachy_mini.utils.create_head_pose` (CI has no
-    `reachy` extra installed)."""
-
-    def create_head_pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, yaw=0.0, mm=False, degrees=True):
-        if degrees:
-            roll, pitch, yaw = map(math.radians, (roll, pitch, yaw))
-        return _rot(roll, pitch, yaw)
-
-    pkg = sys.modules.get("reachy_mini") or types.ModuleType("reachy_mini")
-    utils = types.ModuleType("reachy_mini.utils")
-    utils.create_head_pose = create_head_pose
-    monkeypatch.setattr(pkg, "utils", utils, raising=False)
-    monkeypatch.setitem(sys.modules, "reachy_mini", pkg)
-    monkeypatch.setitem(sys.modules, "reachy_mini.utils", utils)
+    """The SDK modules the motion path imports, without the `reachy` extra: the shared pinned copies (#2000)."""
+    install_sdk_utils(monkeypatch)
 
 
 def _eulers_of(m) -> tuple[float, float, float]:
