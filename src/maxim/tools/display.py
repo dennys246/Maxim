@@ -183,7 +183,10 @@ class RequestInteractionTool(Tool):
             except Exception as e:
                 logger.warning("Prompt handler failed: %s — falling back to default", e)
             else:
-                if answers_nothing(self._handler) or response.timed_out:
+                _count_answer(self, response)
+                # Nothing read (end of input, a default) is no answer (round-1 review, Executor 4: a Plain read at
+                # end of input used to answer a critical request with "User responded: ").
+                if answers_nothing(self._handler) or response.timed_out or _nothing_read(response):
                     return _refused_no_person(question) if refuse else _default_used(response.value, reason="no_answer")
                 return ToolOutput(
                     success=True,
@@ -202,6 +205,24 @@ class RequestInteractionTool(Tool):
             for i, opt in enumerate(options, 1):
                 display_scene(f"    [{i}] {opt}")
         return _default_used(NonInteractiveHandler().prompt(request).value, reason="no_handler")
+
+
+def _nothing_read(response: Any) -> bool:
+    """Whether the handler read nothing for ``response`` (its ``answer_source`` is DEFAULT, #1944 PR B3)."""
+    from maxim.interactive.prompts import AnswerSource
+
+    return getattr(response, "answer_source", None) is AnswerSource.DEFAULT
+
+
+def _count_answer(tool: RequestInteractionTool, response: Any) -> None:
+    """Count ``response`` on the run's evidence when ``tool`` is the run's own ``request_interaction`` (#1944 PR B3;
+    ``run_evidence.for_interaction_tool``, by identity). A tool outside a run, or one a caller built or registered,
+    counts nothing here; the tool results it returns are the channel stamps' to count."""
+    from maxim.simulation.run_evidence import for_interaction_tool
+
+    record = for_interaction_tool(tool)
+    if record is not None:
+        record.record_answer(tool._handler, response)
 
 
 def withdraw_approval_exemption(registry: Any) -> None:

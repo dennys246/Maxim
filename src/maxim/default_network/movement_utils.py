@@ -61,6 +61,8 @@ def compute_dynamic_duration(
     to_pos: Tuple[float, float],
     config: MovementConfig | None = None,
     add_jitter: bool = True,
+    *,
+    rng: random.Random,
 ) -> float:
     """Compute movement duration based on distance with optional jitter.
 
@@ -72,12 +74,13 @@ def compute_dynamic_duration(
         to_pos: Target position (u, v).
         config: Movement configuration. Uses defaults if None.
         add_jitter: Whether to add random jitter.
+        rng: The caller's own generator for the jitter (#1305: never the process-global ``random`` stream).
 
     Returns:
         Duration in seconds.
 
     Example:
-        >>> duration = compute_dynamic_duration((320, 240), (100, 100))
+        >>> duration = compute_dynamic_duration((320, 240), (100, 100), rng=random.Random(0))
         >>> # Returns ~0.5-1.5s depending on distance and jitter
     """
     cfg = config or MovementConfig()
@@ -94,7 +97,7 @@ def compute_dynamic_duration(
 
     # Add random jitter for natural variation
     if add_jitter:
-        jitter = random.uniform(cfg.jitter_min, cfg.jitter_max)
+        jitter = rng.uniform(cfg.jitter_min, cfg.jitter_max)
         duration += jitter
 
     # Clamp to max duration
@@ -106,6 +109,8 @@ def compute_opposite_position(
     image_width: int = 640,
     image_height: int = 480,
     margin: float = 0.15,
+    *,
+    rng: random.Random,
 ) -> Tuple[float, float]:
     """Compute the opposite side of the view from current position.
 
@@ -116,13 +121,14 @@ def compute_opposite_position(
         image_width: Image width in pixels.
         image_height: Image height in pixels.
         margin: Margin from edges as fraction (0.15 = 15% from edge).
+        rng: The caller's own generator for the jitter (#1305: never the process-global ``random`` stream).
 
     Returns:
         (u, v) position on the opposite side of the frame.
 
     Example:
         >>> # If looking at top-left, returns bottom-right area
-        >>> opposite = compute_opposite_position((100, 100))
+        >>> opposite = compute_opposite_position((100, 100), rng=random.Random(0))
         >>> # Returns approximately (540, 380)
     """
     center_u = image_width / 2
@@ -146,8 +152,8 @@ def compute_opposite_position(
     opposite_v = max(min_v, min(max_v, opposite_v))
 
     # Add small random offset for variety
-    offset_u = random.uniform(-30, 30)
-    offset_v = random.uniform(-30, 30)
+    offset_u = rng.uniform(-30, 30)
+    offset_v = rng.uniform(-30, 30)
 
     final_u = max(min_u, min(max_u, opposite_u + offset_u))
     final_v = max(min_v, min(max_v, opposite_v + offset_v))
@@ -229,6 +235,8 @@ def suggest_exploration_direction(
     recent_positions: list[Tuple[float, float]] | None = None,
     image_width: int = 640,
     image_height: int = 480,
+    *,
+    rng: random.Random,
 ) -> Tuple[float, float]:
     """Suggest a new position for exploration.
 
@@ -239,6 +247,7 @@ def suggest_exploration_direction(
         recent_positions: List of recently visited positions to avoid.
         image_width: Image width.
         image_height: Image height.
+        rng: The caller's own generator for the jitter (#1305: never the process-global ``random`` stream).
 
     Returns:
         Suggested (u, v) position for exploration.
@@ -278,8 +287,8 @@ def suggest_exploration_direction(
             best_target = target
 
     # Add jitter
-    jitter_u = random.uniform(-40, 40)
-    jitter_v = random.uniform(-40, 40)
+    jitter_u = rng.uniform(-40, 40)
+    jitter_v = rng.uniform(-40, 40)
 
     final_u = max(min_u, min(max_u, best_target[0] + jitter_u))
     final_v = max(min_v, min(max_v, best_target[1] + jitter_v))

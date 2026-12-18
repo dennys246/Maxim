@@ -22,6 +22,7 @@ ALLOWED_SKIP_PINS = {
     "slow": 1,
     "model-cache": 4,
     "extras-console": 0,
+    "extras-reachy": 0,
     "extras-tts": 0,
 }  # an extras cell installs its extra and assets
 

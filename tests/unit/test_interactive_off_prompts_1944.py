@@ -293,6 +293,7 @@ def _start_operator_input(monkeypatch: pytest.MonkeyPatch, bridge: Any, narrator
         operator_stop=threading.Event(),
         orchestrator_source=narrator,
         stop_event=stop,
+        count_operator_injection=None,  # no run record here (#1944 PR B3)
     )
     result.stdin_thread.join(timeout=5)
     return captured["process_line"]
@@ -329,17 +330,19 @@ def test_the_operators_lines_bind_operator_end_to_end(monkeypatch) -> None:
     assert narrated.source is InputSource.SIM
 
 
-def test_console_talk_chat_binds_operator(monkeypatch) -> None:
+def test_console_talk_chat_binds_operator(monkeypatch, owned) -> None:
     from maxim.console.handle import MaximHandle
     from maxim.simulation.bridge import SimulationBridge
 
     # talk's own bridge, as talk builds it: a person's channel, not a clean sim (#1944, owner decision A)
-    bridge = SimulationBridge(
-        approval_exempt=False,
-        response_timeout=0.1,
-        settle_s=0.0,
-        spinner_prefix="",
-        loop_slot=NoRunEvidence("test: no run report"),
+    bridge = owned(
+        SimulationBridge(
+            approval_exempt=False,
+            response_timeout=0.1,
+            settle_s=0.0,
+            spinner_prefix="",
+            loop_slot=NoRunEvidence("test: no run report"),
+        )
     )
     handle = MaximHandle.__new__(MaximHandle)
     handle.agent_id = "test_agent_1944"
@@ -766,7 +769,7 @@ def test_an_adopted_campaigns_bridge_refuses_and_a_clean_sims_approves() -> None
     assert handled is True and len(ran) == 1 and book.call_count == 0  # the policy's "yes" runs it once
 
 
-def test_an_adopted_campaigns_dm_line_binds_sim_but_its_plan_is_still_refused_when_off() -> None:
+def test_an_adopted_campaigns_dm_line_binds_sim_but_its_plan_is_still_refused_when_off(owned) -> None:
     """Owner decision C2 (2026-12-11): the bridge stamp's two meanings are split. An adopted console campaign's
     percepts are sim-generated, so its DM's line binds SIM (not UNKNOWN, so not judged by the voice ceiling), while
     its plan approval under ``--interactive false`` is still refused (not approval-exempt)."""
@@ -774,12 +777,14 @@ def test_an_adopted_campaigns_dm_line_binds_sim_but_its_plan_is_still_refused_wh
     from maxim.runtime.tool_policy import UNBOUND_TOOL_RESOLVER
     from maxim.simulation.bridge import SimulationBridge
 
-    adopted = SimulationBridge(
-        approval_exempt=False,
-        response_timeout=0.1,
-        settle_s=0.0,
-        spinner_prefix="",
-        loop_slot=NoRunEvidence("test: no run report"),
+    adopted = owned(
+        SimulationBridge(
+            approval_exempt=False,
+            response_timeout=0.1,
+            settle_s=0.0,
+            spinner_prefix="",
+            loop_slot=NoRunEvidence("test: no run report"),
+        )
     )
     adopted.send_and_wait("The innkeeper asks you to fix the sign.", timeout=0.1)  # as dm_runtime sends a DM line
     line, _agent = _bind_next(adopted.percept_source)  # the loop's reading: clean (binds SIM) ...
@@ -973,7 +978,8 @@ def test_maxims_own_command_lines_bind_as_the_source_does(monkeypatch) -> None:
 
 
 def test_lines_with_no_typed_channel_are_not_stamped_operator(monkeypatch) -> None:
-    """A scripted run's piped stdin (the line reader, no TTY) is no typed channel: its lines bind as the source's."""
+    """A scripted run's piped stdin (the line reader, no TTY) is no typed channel: its lines bind UNKNOWN, neither the
+    clean sim's SIM nor a person's OPERATOR (owner decision 2026-12-15, #1944 PR B3; composed through the binder)."""
     import io
     import sys
 
@@ -989,10 +995,10 @@ def test_lines_with_no_typed_channel_are_not_stamped_operator(monkeypatch) -> No
     process_line = _start_operator_input(monkeypatch, bridge, narrator)
     assert process_line("ask it about lanterns") is False
     guidance, _ = _bind_next(narrator)
-    assert guidance.source is InputSource.SIM
+    assert guidance.source is InputSource.UNKNOWN
     assert process_line("/new probe the lanterns") is False
     goal, _ = _bind_next(narrator)
-    assert goal.source is InputSource.SIM
+    assert goal.source is InputSource.UNKNOWN
 
 
 @pytest.mark.parametrize(("stdin", "expect"), [("tty", True), ("pipe", False), ("closed", False)])

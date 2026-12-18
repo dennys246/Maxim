@@ -291,7 +291,7 @@ class AgentPool:
 
         # Concurrent execution via persistent thread pool
         if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers=self._max_workers)
+            self._executor = ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="AgentPool")
 
         from maxim.utils.http import current_context
 

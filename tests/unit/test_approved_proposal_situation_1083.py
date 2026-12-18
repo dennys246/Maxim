@@ -111,19 +111,23 @@ def _run_loop_once(monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple[list[dict
     state.data["mode"] = "active"
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    AL.run_agentic_loop(
-        MaximAgent(shared_router=None, role=CallRole.AUT),
-        FileSystemEnv(str(workspace)),
-        state,
-        build_memory(),
-        build_decision_engine(),
-        executor,
-        autonomy_controller=controller,
-        aut_mode="substrate-primary",
-        max_steps=6,
-        target_hz=200.0,
-        idle_sleep_s=0.0,
-    )
+    agent = MaximAgent(shared_router=None, role=CallRole.AUT)
+    try:
+        AL.run_agentic_loop(
+            agent,
+            FileSystemEnv(str(workspace)),
+            state,
+            build_memory(),
+            build_decision_engine(),
+            executor,
+            autonomy_controller=controller,
+            aut_mode="substrate-primary",
+            max_steps=6,
+            target_hz=200.0,
+            idle_sleep_s=0.0,
+        )
+    finally:
+        agent.stop_plan_threads()  # #1263: the run's end stops the agent's plan writers
     return outcomes, executed
 
 

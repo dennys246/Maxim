@@ -640,6 +640,7 @@ def _operator_reader(monkeypatch: pytest.MonkeyPatch, source: Any, *, interactiv
         operator_stop=threading.Event(),
         orchestrator_source=MagicMock(),
         stop_event=threading.Event(),
+        count_operator_injection=None,  # no run record here (#1944 PR B3)
     )
     result.stdin_thread.join(timeout=5)
     return captured["process_line"]
@@ -829,8 +830,11 @@ def _console_talk(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:
     handle._campaign_lock = threading.Lock()
     handle.instance = type("I", (), {"tool_registry": type("Registry", (), {})()})()
     monkeypatch.setattr(MaximHandle, "_ensure_talk_loop", lambda self: bridge)
-    handle.talk(_WORDS, timeout=0.1)  # the turn times out: the loop below takes the percept
-    return _run_loop(monkeypatch, tmp_path, percept_source=bridge.percept_source)
+    try:
+        handle.talk(_WORDS, timeout=0.1)  # the turn times out: the loop below takes the percept
+        return _run_loop(monkeypatch, tmp_path, percept_source=bridge.percept_source)
+    finally:
+        bridge.finish()  # #1263: as talk's own stop does (a send leaves its spinner running)
 
 
 def _embodied_stdin_reader(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:

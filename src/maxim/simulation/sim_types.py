@@ -110,10 +110,26 @@ class SimulationResult:
     router_stats: dict[str, Any] = field(default_factory=dict)
 
 
-def load_resume_context_at(session_id: str) -> tuple[dict[str, Any] | None, Path | None]:
-    """Load a previous session's report for resumption, and the directory it resolved (resolved path;
-    ``None`` when nothing loaded). The name is tried exactly, then as a prefix (newest match), which the store restore does not do
-    (#1009): the caller stamps both directories so a report can tell whether the two agreed (#1003)."""
+@dataclass(frozen=True)
+class ResumeReport:
+    """A previous session's report as ``--resume-sim`` read it: the parsed report, the directory it resolved, and the
+    SHA-256 of the exact bytes that were parsed (#1944 PR B5: ``inherited_from.report_sha256``). The hash is taken
+    from the read buffer, never a re-read, so a swap between the read and the hash cannot get through.
+    In-process only; CC3 does not apply (it is one read's result, never persisted or sent)."""
+
+    data: dict[str, Any]
+    directory: Path
+    sha256: str
+
+
+def read_resume_report_at(session_id: str) -> ResumeReport | None:
+    """Load a previous session's report for resumption (``--resume-sim``), or ``None`` when nothing loaded. The name
+    is tried exactly, then as a prefix (newest match), which the store restore does not do (#1009): the caller stamps
+    both directories so a report can tell whether the two agreed (#1003). The result carries the resolved directory
+    and the SHA-256 of the exact bytes parsed (#1944 PR B5; it replaced ``load_resume_context_at``, which returned
+    only the report and the directory)."""
+    import hashlib
+
     from maxim.utils.paths import sim_reports as _sim_reports_dir
 
     _reports_base = _sim_reports_dir()
@@ -131,19 +147,21 @@ def load_resume_context_at(session_id: str) -> tuple[dict[str, Any] | None, Path
 
     if not report_path.exists():
         logger.warning("Resume session not found: %s", session_id)
-        return None, None
+        return None
 
     try:
-        with open(str(report_path), "r", encoding="utf-8") as f:
-            report_data = json.load(f)
+        raw = report_path.read_bytes()
+        report_data = json.loads(raw.decode("utf-8"))
+        if not isinstance(report_data, dict):
+            raise ValueError(f"the report is a {type(report_data).__name__}, not an object")
         from maxim.utils.format_version import check_format_version
 
         check_format_version(report_data, "session_report", log=logger)
         logger.info("Loaded previous session: %s", report_path.parent.name)
-        return report_data, report_path.parent.resolve()
+        return ResumeReport(report_data, report_path.parent.resolve(), hashlib.sha256(raw).hexdigest())
     except Exception as e:
         logger.warning("Failed to load resume session: %s", e)
-        return None, None
+        return None
 
 
 def kickoff_instruction(goal: str, *, observe_only: bool, resumed: bool = False) -> str:

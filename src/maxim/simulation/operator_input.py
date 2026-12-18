@@ -18,9 +18,9 @@ import os
 import sys
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
-from maxim.interactive.prompts import typed_at_terminal
+from maxim.interactive.prompts import stdin_origin, typed_at_terminal
 from maxim.simulation.sim_abort import SetupAbort
 from maxim.simulation.sim_teardown import JOIN_STDIN_READER
 from maxim.simulation.stdin_lines import OperatorLines, read_operator_lines
@@ -55,25 +55,30 @@ def start_operator_input(
     operator_stop: threading.Event,
     orchestrator_source: Any,
     stop_event: threading.Event,
+    count_operator_injection: Callable[[], None] | None,
 ) -> OperatorInput:
     """Start the run's stdin reader (the raw reader when interactive, else the line reader) and then the interactive
     DM campaign's thread, and show the interactive hint. ``start_simulation_mode``'s P6, verbatim, plus the run's
     ``setup_abort`` ledger, on which each thread is armed once started, with ``_dm_error`` for the DM thread's join
     (#1839 PR B). The operator's own text (``/new``'s goal, a free line) is stamped ``origin=OPERATOR`` only when a
-    person can type it (``_typed_by``: ``typed_at_terminal``, #1944); the ``SYSTEM: ...`` lines Maxim writes for
-    ``/pause``, ``/resume`` and ``/report`` are never stamped. A free line handed to the agent in the interactive chat
+    person can type it (``_typed_by``: ``typed_at_terminal``, #1944), else UNKNOWN (owner, 2026-12-15, #1944 PR B3:
+    piped text is neither the sim's nor a person's); the ``SYSTEM: ...`` lines Maxim writes for
+    ``/pause``, ``/resume`` and ``/report`` are never stamped. Each line taken counts on the run's evidence
+    (``count_operator_injection``, required: the record's counter, or None for a run without one; #1944 PR B3). A free line handed to the agent in the interactive chat
     (interactive AND typed) goes through ``inject_typed_line``, marked for speculative prefetch (#1342 item 2)."""
     # ── Start stdin reader thread ────────────────────────────────────────
     from maxim.simulation.sim_logger import get_interactive_mode, InteractiveMode
 
     _is_interactive = get_interactive_mode() == InteractiveMode.ON
-    _typed_by = InputSource.OPERATOR if typed_at_terminal() else None
+    _typed_by = stdin_origin(typed_at_terminal(), typed=InputSource.OPERATOR)
 
     def _process_line(line: str) -> bool:
         """Process a completed line of user input. Returns True to break the loop."""
         line = line.strip()
         if not line:
             return False
+        if count_operator_injection is not None:  # every line, commands included: an overcount fails closed
+            count_operator_injection()
 
         # Slash commands always take priority, even during a pending prompt.
         if line.lower() in ("/cancel", "/stop", "/quit"):
@@ -176,11 +181,11 @@ def start_operator_input(
             # If the agent is waiting for user input via request_interaction,
             # forward non-command text to the prompt handler.
             if _sim_prompt_handler is not None and _sim_prompt_handler.has_pending_prompt:
-                _sim_prompt_handler.deliver_response(line)
+                _sim_prompt_handler.deliver_response(line, count=False)  # counted above
                 _emit(f"You: {line}", "user")
             # When interactive or paused, free text goes directly
             # to the AUT as a user percept (conversational input).
-            elif _is_interactive and _typed_by is not None:
+            elif _is_interactive and _typed_by is InputSource.OPERATOR:
                 # the interactive chat's typed line: OPERATOR, the one sim line prefetch may run for (#1342 item 2)
                 bridge.percept_source.inject_typed_line(line, salience=0.9, novelty=0.8)
                 _emit(f"You: {line}", "user")
@@ -230,16 +235,22 @@ def start_operator_input(
     if _dm_thread is not None:
         setup_abort.start_dm_thread(_dm_thread, _dm_error)
 
-    # Show input hint when interactive mode is on
     if _is_interactive:
-        display = get_active_display()
-        if display is not None:
-            display.set_prompt("Type to talk to the agent (Enter to send) | /cancel to stop")
-        _emit(
-            "Interactive mode: type to talk to the agent | arrows scroll | Shift+arrows switch agent | Option+/-  resize | /help for more",
-            "turn",
-        )
+        _show_interactive_hint(get_active_display, _emit)
     return OperatorInput(is_interactive=_is_interactive, stdin_thread=stdin_thread)
+
+
+def _show_interactive_hint(get_active_display: Any, _emit: Any) -> None:
+    """The interactive input hint (moved verbatim out of :func:`start_operator_input`, rule T for #1944 PR B3, paying
+    for its ``operator_injections`` count)."""
+    # Show input hint when interactive mode is on
+    display = get_active_display()
+    if display is not None:
+        display.set_prompt("Type to talk to the agent (Enter to send) | /cancel to stop")
+    _emit(
+        "Interactive mode: type to talk to the agent | arrows scroll | Shift+arrows switch agent | Option+/-  resize | /help for more",
+        "turn",
+    )
 
 
 def _emit_help(_emit: Any) -> None:

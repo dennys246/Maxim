@@ -128,7 +128,7 @@ atexit.register(shutil.rmtree, _TEST_ISOLATION_ROOT, ignore_errors=True)
 # Multi-agent isolation fixture (P4 rule, CLAUDE.md L43). Importing
 # the module is enough to register the `multi_agent_modes` fixture for
 # all tests via the `pytest_plugins` mechanism below.
-pytest_plugins = ["tests.multi_agent_fixtures"]
+pytest_plugins = ["tests.multi_agent_fixtures", "pytester"]  # pytester: the thread guard's own tests (#1263)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -145,7 +145,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--require-extras",
         default="",
         help=(
-            "Comma-separated optional extras (console, sign, tts) this lane installs: a test that SKIPS "
+            "Comma-separated optional extras (console, sign, tts, reachy) this lane installs: a test that SKIPS "
             "for one of them fails instead, so the lane cannot go quietly vacuous."
         ),
     )
@@ -167,7 +167,17 @@ _EXTRA_SKIP_REASONS: dict[str, tuple[str, ...]] = {
     "sign": ("[sign] extra",),
     # The tts lane provisions the voice too, so a skip for a missing voice is the lane going vacuous (R2, #1335).
     "tts": ("`tts` extra", "tts voice not provisioned"),
+    # test_reachy_sdk_contract_1499.py's skipif (#1980). Not the bare "reachy extra": shipped error hints say that.
+    "reachy": ("reachy extra is absent",),
 }
+
+# Extras installed by NO lane but their own R2 cells (#1980): a test that skips for one of them runs in those cells or
+# nowhere, so it must carry the cell's marker (``extras_<extra>``). Checked at run time, from the skip itself, in every
+# lane where the extra is absent (``unit-tests`` on every PR), so a helper or fixture that skips counts too. A module
+# that skips at COLLECTION for one fails outright: its tests could not be marked, and the nightly lanes fail any module
+# skipped at collection. Held equal to "the matrix's extras minus those a non-matrix workflow job requires" by
+# tests/unit/test_extras_matrix.py::test_the_cell_only_extras_are_the_matrix_minus_the_other_lanes_extras.
+_MARKER_REQUIRED_WHEN_SKIPPED: tuple[str, ...] = ("reachy", "tts")
 
 # A requirement whose distribution name is not its import name (``extra_import_names``, ``core_import_names``).
 _DIST_IMPORT_NAMES: dict[str, str] = {"opentelemetry_api": "opentelemetry", "piper_tts": "piper", "pyyaml": "yaml"}
@@ -250,6 +260,44 @@ def _fail_required_extra_skip(config: pytest.Config, report: "pytest.TestReport 
         )
 
 
+def unmarked_extra_skip(reason: str, markers: "set[str]") -> str | None:
+    """The cell-only extra a skip reason names whose marker the test lacks, or ``None``. Pure, so unit-testable."""
+    for extra in _MARKER_REQUIRED_WHEN_SKIPPED:
+        if f"extras_{extra}" not in markers and required_extra_skip(reason, {extra}) is not None:
+            return extra
+    return None
+
+
+def _fail_unmarked_extra_skip(item: pytest.Item, report: "pytest.TestReport") -> None:
+    """A test that skips for a cell-only extra without that cell's marker fails: it would run nowhere (#1980)."""
+    if not report.skipped or hasattr(report, "wasxfail"):  # an xfail reports as skipped; it is not a skip
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    extra = unmarked_extra_skip(str(reason), {m.name for m in item.iter_markers()})
+    if extra is not None:
+        report.outcome = "failed"
+        report.longrepr = (
+            f"{item.nodeid} skipped for the '{extra}' extra but has no extras_{extra} marker, so no lane runs it; "
+            f"mark it @pytest.mark.extras_{extra} and add it to scripts/lane_rosters/extras-{extra}.json: {reason}"
+        )
+
+
+def _fail_cell_only_extra_collection_skip(report: "pytest.CollectReport") -> None:
+    """A module that skips at collection for a cell-only extra fails: no marker can reach its tests (#1980)."""
+    if not report.skipped:
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    extra = unmarked_extra_skip(str(reason), set())
+    if extra is not None:
+        report.outcome = "failed"
+        report.longrepr = (
+            f"{report.nodeid} skipped at collection for the '{extra}' extra, so no lane runs its tests; skip the "
+            f"tests instead (imports inside them) and mark them @pytest.mark.extras_{extra}: {reason}"
+        )
+
+
 def _require_extras_importable(config: pytest.Config) -> None:
     """``--require-extras``: every module of every named extra imports, or the run refuses to start.
 
@@ -277,12 +325,26 @@ def _require_extras_importable(config: pytest.Config) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     _require_extras_importable(config)
+    # #1263: no test leaves a loop thread running (tests/thread_guard.py; a plugin object, not conftest hooks,
+    # so session- and package-scoped fixtures are judged too).
+    from tests import thread_guard
+
+    thread_guard.register(config)
+    # The CLI's stop thread is per PROCESS by design (cli_signals: "never closed"; a later in-process ``cli.main``
+    # reuses it), so no test can own it: the session starts it, as a process's first ``cli.main`` would, and the
+    # guard never charges it to whichever test happened to install the handlers first.
+    if sys.platform != "win32":  # as ``cli_signals.installed``: Windows has no stop thread
+        from maxim import cli_signals
+
+        cli_signals._ensure_stop_thread()
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: "pytest.CallInfo[None]"):  # noqa: ANN201
     outcome = yield
-    _fail_required_extra_skip(item.config, outcome.get_result())
+    report = outcome.get_result()
+    _fail_required_extra_skip(item.config, report)
+    _fail_unmarked_extra_skip(item, report)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -292,6 +354,7 @@ def pytest_make_collect_report(collector: pytest.Collector):  # noqa: ANN201
     outcome = yield
     report = outcome.get_result()
     _fail_required_extra_skip(collector.config, report)
+    _fail_cell_only_extra_collection_skip(report)
     for leak in (
         _script_module_guard.check_and_restore(before),
         _package_attribute_guard.check_and_restore(before_pkg),
@@ -1519,6 +1582,16 @@ def _isolate_maxim_nac_cluster_reward_bias_decay_tau_env():
             os.environ["MAXIM_NAC_CLUSTER_REWARD_BIAS_DECAY_TAU"] = saved
 
 
+def _reset_auto_detected_llm_profile() -> None:
+    """Forget the C7a auto-detect's process-scoped record of the profile it exported (``cli_utils``), which a plan's
+    LLM label reads: a test that ran the auto-detect would otherwise label a later test's pin (#1806 PR 2b-ii)."""
+    import sys
+
+    module = sys.modules.get("maxim.cli_utils")
+    if module is not None:
+        module._auto_detected_profile = None
+
+
 @pytest.fixture(autouse=True)
 def _isolate_config_json_env():
     """Scrub every env var absorbed by ``runtime/config_loader`` AND clear
@@ -1571,6 +1644,7 @@ def _isolate_config_json_env():
     _reset_warned_envs()
     reset_config_cache()
     _reset_lane_env_applied()
+    _reset_auto_detected_llm_profile()
     _reset_proxy_context_window_cache_for_test()
     _clean_disk_state()
     try:
@@ -1583,6 +1657,7 @@ def _isolate_config_json_env():
         _reset_warned_envs()
         reset_config_cache()
         _reset_lane_env_applied()
+        _reset_auto_detected_llm_profile()
         _reset_proxy_context_window_cache_for_test()
         _clean_disk_state()
 
@@ -2416,23 +2491,34 @@ def owned(request: pytest.FixtureRequest):
 
     ``owned(obj)`` returns ``obj`` and registers a finalizer that stops the workers ``obj``'s builder started: a
     ``MemoryHub`` or anything holding one as ``.memory_hub`` (a ``BioStack``, an agent instance, a Minecraft AUT's
-    ``.bio``) runs the hub's ``shutdown()``, and a bare ``ConceptExtractor`` its ``shutdown()``. The hub is resolved
+    ``.bio``) runs the hub's ``shutdown()``, a bare ``ConceptExtractor`` its ``shutdown()``, and a ``MaximAgent`` also
+    its ``stop_plan_threads()`` (its plan writers; the thread guard, tests/thread_guard.py, fails a test that leaks
+    them); a ``SimulationBridge`` runs its ``finish()`` (a ``send`` leaves its "planning next probe" spinner running
+    until the run ends, as the orchestrator's finally ends it; ``finish`` is the run's end, so it also exhausts the
+    bridge's percept source, which no teardown reads). The hub is resolved
     NOW, so a test that later swaps ``.memory_hub`` for a spy still stops the real one. An object whose
     ``memory_hub`` is None has no workers; anything else is a ``TypeError``, never a silent no-op. No sweep by thread
     name: each test stops what it started. It stops workers only: a stack's full ``on_session_end()`` would also save
     the cerebellum at every test's teardown (the shipped stop has its own seam test), and a stack-built DefaultNetwork
     is closed by the test that asked for it.
     """
+    from maxim.agents.maxim_agent import MaximAgent
     from maxim.integration.memory_hub import MemoryHub
     from maxim.memory.concept_extractor import ConceptExtractor
+    from maxim.simulation.bridge import SimulationBridge
 
     def _own(obj):
         if isinstance(obj, (MemoryHub, ConceptExtractor)):
             request.addfinalizer(obj.shutdown)
             return obj
-        if not hasattr(obj, "memory_hub"):
+        if isinstance(obj, SimulationBridge):
+            request.addfinalizer(obj.finish)
+            return obj
+        if isinstance(obj, MaximAgent):
+            request.addfinalizer(obj.stop_plan_threads)  # its plan logger + dashboard writers
+        elif not hasattr(obj, "memory_hub"):
             raise TypeError(f"owned(): {type(obj).__name__} holds no MemoryHub (pass the stack, agent or hub)")
-        hub = obj.memory_hub
+        hub = getattr(obj, "memory_hub", None)
         if hub is not None:
             request.addfinalizer(hub.shutdown)
         return obj

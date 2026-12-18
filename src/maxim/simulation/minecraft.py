@@ -36,7 +36,9 @@ Wire protocol (frozen here; the bridge process implements the other side):
 
 Unknown message types are ignored (forward-compat); a malformed line is
 logged and skipped, never fatal. The reader thread is a daemon; ``close()``
-is idempotent and wakes any blocked ``call_action``. Raw TCP, not HTTP —
+is idempotent, wakes any blocked ``call_action``, and ends the reader: it shuts
+the socket down before closing it, because on Linux a bare ``close()`` does not
+wake a ``recv`` blocked on it (#1263's thread guard found the leak on CI). Raw TCP, not HTTP —
 outside ``utils/http.py``'s surface by design (that invariant's text,
 origin incident and CI grep are all HTTP request/response; there is no
 persistent-bidirectional-stream primitive there to route through).
@@ -137,8 +139,14 @@ class MinecraftClient:
         attempts (giving the bridge's close handler time to free the slot).
         """
         last_err = ""
+        busy_attempts = 0
         for attempt in range(retries + 1):
             self._closed.clear()
+            with self._lock:
+                # A new connection has no state yet: a reused client's old
+                # timestamp would pass the confirm below without this bridge
+                # ever accepting us (and read as fresh in state_age_s).
+                self._state_ts = None
             sock = self._factory()
             # create_connection's timeout PERSISTS as the socket's operation
             # timeout — recv would raise after 10 quiet seconds and kill the
@@ -167,11 +175,21 @@ class MinecraftClient:
                     break  # connection closed before any state → rejected
                 time.sleep(0.02)
 
-            busy = any("busy" in str(e.get("text", "")).lower() for e in self._drain_events())
-            last_err = "bridge busy: one client at a time" if busy else "no world state within confirm window"
+            # close() BEFORE draining: once the reader has exited (a join
+            # bounded by _READER_JOIN_S; close warns if it is still running),
+            # the drain sees every line it took off the socket. Draining first
+            # raced a reader that lagged past the deadline — it logged the busy
+            # event after an empty drain, and the client reported "no world
+            # state" when the bridge had said busy. A reader that never reached
+            # its first recv still reads nothing: "no world state" stays true.
             self.close()
+            busy = any("busy" in str(e.get("text", "")).lower() for e in self._drain_events())
+            busy_attempts += busy
+            last_err = "bridge busy: one client at a time" if busy else "no world state within confirm window"
             if attempt < retries:
                 time.sleep(backoff_s)
+        if busy_attempts and "busy" not in last_err:
+            last_err += f" (bridge busy on {busy_attempts} earlier attempt(s))"
         raise ConnectionError(f"minecraft bridge connect not confirmed after {retries + 1} attempt(s): {last_err}")
 
     def _drain_events(self) -> list[dict[str, Any]]:
@@ -180,16 +198,27 @@ class MinecraftClient:
             self._events.clear()
             return drained
 
+    _READER_JOIN_S = 2.0  # how long ``close`` waits for the reader it woke
+
     def close(self) -> None:
         self._closed.set()
         sock, self._sock = self._sock, None
         if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)  # wakes the reader's recv; close() alone does not on Linux
+            except OSError:
+                pass  # never connected, or already reset: nothing left for the reader's recv to wait on
             try:
                 sock.close()
             except OSError:
                 pass
         with self._pending_cv:
             self._pending_cv.notify_all()  # wake any blocked call_action now
+        reader = self._reader
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=self._READER_JOIN_S)
+            if reader.is_alive():
+                logger.warning("minecraft bridge reader still running %.0f s after close", self._READER_JOIN_S)
 
     # ── reads ────────────────────────────────────────────────────────────
 

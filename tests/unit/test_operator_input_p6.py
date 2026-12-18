@@ -38,6 +38,7 @@ if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from maxim.simulation import operator_input as _seam  # noqa: E402  (the module P6 reads its readers from)
+from maxim.utils.input_source import InputSource  # noqa: E402
 
 _ONE_TURN = [{"text": "You wake in a quiet room.", "phase": "intro"}]
 
@@ -365,8 +366,9 @@ def test_new_with_a_goal_hands_the_narrator_the_new_goal(plain: Any) -> None:
             "narrator",
             "NEW SIMULATION GOAL: ask about the weather\nSwitch to testing this new objective. "
             "Previous findings are still in your context.",
-            # #1944: the line reader with no TTY behind it is no typed channel, so the goal is not stamped OPERATOR
-            {"salience": 1.0, "novelty": 1.0, "origin": None},
+            # #1944: the line reader with no TTY behind it is no typed channel, so the goal is not stamped OPERATOR;
+            # it binds UNKNOWN, neither the sim's nor a verified person's (owner decision 2026-12-15, #1944 PR B3)
+            {"salience": 1.0, "novelty": 1.0, "origin": InputSource.UNKNOWN},
         )
     ]
     assert plain.rec["statuses"] == ["New goal: ask about the weather"]
@@ -497,7 +499,7 @@ def test_free_text_while_running_is_the_narrators_guidance(plain: Any) -> None:
         (
             "narrator",
             "USER GUIDANCE: ask it about lanterns",
-            {"salience": 0.7, "novelty": 0.6, "origin": None},  # no TTY: not a typed channel (#1944)
+            {"salience": 0.7, "novelty": 0.6, "origin": InputSource.UNKNOWN},  # no TTY: UNKNOWN (#1944 PR B3)
         )
     ]
     assert plain.emits == []
@@ -507,7 +509,8 @@ def test_free_text_while_running_is_the_narrators_guidance(plain: Any) -> None:
 def test_free_text_while_paused_goes_to_the_aut(plain: Any) -> None:
     assert plain.bridge.pause_gate.pause()
     assert plain("hello there") is False
-    assert plain.injects == [("aut", "hello there", {"salience": 0.9, "novelty": 0.8, "origin": None})]  # no TTY
+    # no TTY: UNKNOWN (#1944 PR B3)
+    assert plain.injects == [("aut", "hello there", {"salience": 0.9, "novelty": 0.8, "origin": InputSource.UNKNOWN})]
     assert plain.emits == [("You: hello there", "user")]
 
 
@@ -551,13 +554,39 @@ def test_free_text_answers_a_pending_prompt(interactive: Any) -> None:
             time.sleep(0.01)
         assert handler.has_pending_prompt
         interactive.emits.clear()
+        evidence = interactive.cells["count_operator_injection"].__self__
+        before = evidence._operator_injections
         assert interactive("Ada") is False
         asker.join(timeout=10)
     finally:
         stop.set()
     assert [a.value for a in answers] == ["Ada"]
+    assert evidence._operator_injections == before + 1  # counted once, by the reader, not again at delivery (B3)
     assert interactive.injects == []  # the answer goes to the prompt, not to a source
     assert interactive.emits == [("You: Ada", "user")]
+
+
+@pytest.mark.timeout(180)
+def test_every_line_the_reader_takes_counts_on_the_runs_evidence(plain: Any) -> None:
+    """#1944 PR B3: the reader counts each line it takes in the run's ``operator_injections``, a command that injects
+    nothing included (an overcount, which fails closed); an empty line is not taken."""
+    from maxim.simulation.run_evidence import RunEvidence
+
+    counted = plain.cells["count_operator_injection"]
+    assert isinstance(counted.__self__, RunEvidence) and counted.__func__ is RunEvidence.count_operator_injection
+    before = counted.__self__._operator_injections
+    for line in ("ask it about lanterns", "/status", "   "):
+        plain(line)
+    assert counted.__self__._operator_injections == before + 2
+
+
+@pytest.mark.timeout(180)
+def test_the_runs_sim_prompt_handler_counts_on_the_runs_evidence(interactive_run: dict[str, Any]) -> None:
+    """#1944 PR B3: the SimPromptHandler the run built counts each delivered answer on the run's own record (the one
+    the operator's reader counts on), through the orchestrator's ``_aut_prompting``."""
+    cells = interactive_run["cells"]
+    on_answer = cells["_sim_prompt_handler"]._on_answer
+    assert on_answer is not None and on_answer.__self__ is cells["count_operator_injection"].__self__
 
 
 @pytest.mark.timeout(180)
