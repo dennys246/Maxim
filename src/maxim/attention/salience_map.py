@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from maxim.utils.seeding import owned_np_rng
 
 if TYPE_CHECKING:
     from maxim.attention import GazeHistory
@@ -155,6 +156,7 @@ class SalienceMap:
         # when YOLO track_id fragments during head movement
         self._last_tracked_pos: tuple[float, float] | None = None
         self._last_tracked_time: float = 0.0
+        self._np_rng = owned_np_rng("attention.SalienceMap")  # #1305: never the legacy global np.random
 
     def _precompute_center_bias(self) -> None:
         """Precompute center bias values for all cells."""
@@ -435,7 +437,7 @@ class SalienceMap:
 
         # Flatten and sample
         flat_probs = probs.flatten()
-        idx = np.random.choice(len(flat_probs), p=flat_probs)
+        idx = self._np_rng.choice(len(flat_probs), p=flat_probs)
 
         # Convert back to grid coordinates
         row = idx // self.config.grid_width

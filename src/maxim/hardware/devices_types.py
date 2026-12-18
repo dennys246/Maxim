@@ -43,6 +43,20 @@ class _ReadOnlyDict(dict[str, Any]):
         return (type(self), (dict(self),))
 
 
+# ``_check_extra`` and ``_ReadOnlyDict`` are the CC3 path (a) helpers of the device-registry value types; ``DevicePin``,
+# the discovery types (``hardware/reachy/discovery.py``, #1806 PR 3) and ``ProbeOutcome`` use them too (``embodiment/sem.py``
+# has its own check).
+def _check_extra(owner: Any, extra: Mapping[str, Any]) -> None:
+    """CC3 path (a): an ``extra`` key may not name a declared field or a property (a derived value is part of the
+    shape too, review PR 3 AR-4/DA-2), so a serialiser that merges ``extra`` can never shadow either."""
+    derived = {name for klass in type(owner).__mro__ for name, v in vars(klass).items() if isinstance(v, property)}
+    clash = set(extra) & ({f.name for f in fields(owner)} | derived)
+    if clash:
+        raise ValueError(
+            f"{type(owner).__name__}.extra keys collide with declared fields or properties: {sorted(clash)}"
+        )
+
+
 @dataclass(frozen=True)
 class DevicePin:
     """A robots.yaml entry's identity pin: the daemon ``hardware_id`` it must report, or none.
@@ -52,7 +66,7 @@ class DevicePin:
     not authentication.
 
     Forward-compat (CC3): path (a), defaults on every field plus an ``extra`` escape hatch excluded from
-    equality and hashing; ``extra`` keys may not collide with field names, and it is read-only.
+    equality and hashing; ``extra`` keys may not name a field or a property, and it is read-only.
     """
 
     hardware_id: str | None = None
@@ -61,9 +75,7 @@ class DevicePin:
     UNPINNED: ClassVar[DevicePin]
 
     def __post_init__(self) -> None:
-        clash = set(self.extra) & {f.name for f in fields(self)}
-        if clash:
-            raise ValueError(f"DevicePin.extra keys collide with declared fields: {sorted(clash)}")
+        _check_extra(self, self.extra)  # fields and properties (``is_pinned``; review DA2-4)
         # Read-only, so the shared UNPINNED sentinel's extra can never leak a write into every unpinned entry.
         object.__setattr__(self, "extra", _ReadOnlyDict(self.extra))
         if self.hardware_id is not None and (
@@ -84,12 +96,6 @@ class DevicePin:
 
 
 DevicePin.UNPINNED = DevicePin()
-
-
-def _check_extra(owner: Any, extra: Mapping[str, Any]) -> None:
-    clash = set(extra) & {f.name for f in fields(owner)}
-    if clash:
-        raise ValueError(f"{type(owner).__name__}.extra keys collide with declared fields: {sorted(clash)}")
 
 
 @dataclass(frozen=True)
@@ -217,6 +223,91 @@ class RepinContext:
             f"reported at  {self.address} (wlan_ip {self.wlan_ip or 'not reported'})",
             f"daemon       {self.robot_name or 'unnamed'}, version {self.version or 'unknown'}",
             f"host:        {'set to ' + self.host if self.host else 'unchanged'}",
+        )
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    """What ``maxim embody`` checked and will launch: ``maxim.devices.plan_launch``'s answer (#1806 PR 2b-ii, §3a).
+
+    ``device`` is the resolved entry (``ResolvedDevice``: the verified IPv4 and pin, or what could not be probed).
+    ``mode`` is the embodied run mode and ``mode_source`` where it came from (``"typed"``, ``"launch:"`` or
+    ``"default"``); ``operational_mode`` the capability the run gets and ``operational_source`` (``"typed"``, the
+    operator's grant, or ``"run mode"``, what the run mode implies). ``head_moves``: whether the run starts with the
+    wake-up motion and the agent loop. ``llm`` is the typed or ``launch:`` profile (``None``: neither) with
+    ``llm_source``, where the plan's model came from; ``llm_profile`` is the profile the run will load (``llm``, else
+    the session's pin, ``MAXIM_LLM_PROFILE`` or ``maxim config``; ``None``: not pinned, the run chooses at start) and
+    ``llm_cloud`` whether it is a cloud model (``None``: no profile, or not a registered one).
+    ``media_backend`` is the entry's configured backend; ``media_required`` is ``True`` unless ``--no-media`` was
+    given (owner D30): the run carries ``--require-media``, enforced wherever it perceives (§3a, D28). ``interactive`` is the typed or
+    ``launch:`` value (``None``: the run's default). ``unpinned`` is the operator's typed grant. ``preflight`` is how
+    far the daemon was checked before launch (``"verified"``, ``"reachable"``, ``"checked at connect (tunnel)"`` or
+    ``"not probed"``), and ``warnings`` the advisories the plan block prints; neither is enforcement, which is the
+    connect's (§3a "Preflight").
+
+    The launch carries ``device``'s pin and address forward as typed values (owner D29): nothing is re-resolved.
+
+    Forward-compat (CC3): path (a), defaults on every field plus a read-only ``extra`` escape hatch excluded from
+    equality and hashing. Runtime-only, never persisted.
+    """
+
+    device: ResolvedDevice = field(default_factory=ResolvedDevice)
+    mode: str = "exploration"
+    mode_source: str = "default"
+    operational_mode: str = "active"
+    operational_source: str = "run mode"
+    head_moves: bool = True
+    llm: str | None = None
+    llm_source: str = "not pinned"
+    llm_profile: str | None = None
+    llm_cloud: bool | None = None
+    media_backend: str = "default"
+    media_required: bool = False
+    interactive: bool | None = None
+    unpinned: bool = False
+    preflight: str = "not probed"
+    warnings: tuple[str, ...] = ()
+    extra: Mapping[str, Any] = field(default_factory=dict, hash=False, compare=False)
+
+    def __post_init__(self) -> None:
+        _check_extra(self, self.extra)
+        object.__setattr__(self, "extra", _ReadOnlyDict(copy.deepcopy(dict(self.extra))))
+        object.__setattr__(self, "warnings", tuple(self.warnings))
+
+    @property
+    def name(self) -> str:
+        return self.device.entry.name
+
+    def _llm_line(self) -> str:
+        if self.llm_profile is None:  # no reader of the run's unpinned choice without side effects yet (#1961)
+            return "not pinned: chosen when the run starts (a saved --llm, a leader, a cloud API key or this host)"
+        cloud = {True: ", cloud model", False: ", local model", None: ", not a registered profile"}[self.llm_cloud]
+        return f"{self.llm_profile}{cloud} ({self.llm_source})"
+
+    def lines(self) -> tuple[str, ...]:
+        """The plan block ``maxim embody`` prints (§3a step 3)."""
+        entry, dev = self.device.entry, self.device
+        pin = str(entry.pin) if entry.pin.is_pinned else "UNPINNED (no identity check)"
+        llm = self._llm_line()
+        from maxim.modes.definitions import PERCEPTION_RUN_MODES
+
+        required = (
+            ", camera required live at connect"
+            if self.mode in PERCEPTION_RUN_MODES
+            else ", camera required once the run switches to live or exploration"
+        )
+        media = f"{self.media_backend}" + (required if self.media_required else ", camera not required (--no-media)")
+        head = "yes (wake-up motion and the agent loop)" if self.head_moves else "no (until a wake word)"
+        return (
+            f"device       {entry.name} (selected by maxim embody)",
+            f"address      {dev.address or 'not resolved'} ({self.preflight})",
+            f"identity     {pin}",
+            f"body         {entry.config.get('body') or 'none declared'}",
+            f"run mode     {self.mode} ({self.mode_source})",
+            f"operational  {self.operational_mode} ({self.operational_source})",
+            f"head moves   {head}",
+            f"llm          {llm}",
+            f"media        {media}",
         )
 
 

@@ -11,11 +11,11 @@ this since body rotation is around the vertical axis.
 from __future__ import annotations
 
 import logging
-import random
 from typing import TYPE_CHECKING
 
 from maxim.default_network.behaviors.base import Behavior, BehaviorState
 from maxim.default_network.messages import ActionProposal
+from maxim.utils.seeding import owned_rng
 
 if TYPE_CHECKING:
     from maxim.salience import ThreadSafeNoveltyTracker
@@ -84,6 +84,7 @@ class TurnAround(Behavior):
 
         # Interest classes that can trigger turn around
         self._interests: frozenset[int] = frozenset()
+        self._rng = owned_rng("default_network.TurnAround")  # #1305: never the global stream
 
     def set_novelty_tracker(self, tracker: "ThreadSafeNoveltyTracker") -> None:
         """Set or update the novelty tracker."""
@@ -181,7 +182,7 @@ class TurnAround(Behavior):
         turn_amount = self.turn_angle * turn_direction
 
         # Add random jitter to duration for natural feel
-        duration = self.base_duration + random.uniform(-self.duration_jitter, self.duration_jitter)
+        duration = self.base_duration + self._rng.uniform(-self.duration_jitter, self.duration_jitter)
         duration = max(3.0, duration)  # At least 3 seconds
 
         logger.info(

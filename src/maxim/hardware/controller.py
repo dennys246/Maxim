@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from maxim.exceptions import (
-    DeviceConfigRefused,
+    DeviceLocalRefused,
     DeviceConnectRefused,
     DeviceUnreachable,
     MotionRefusalKind,
@@ -573,11 +573,15 @@ class RobotController(ABC):
     # ─────────────────────────────────────────────────────────────────────────
 
     @abstractmethod
-    def connect(self, timeout: float = 30.0) -> bool:
+    def connect(self, timeout: float = 30.0, *, media_required: bool = False) -> bool:
         """Connect to the robot.
 
         Args:
             timeout: Connection timeout in seconds.
+            media_required: The run needs this robot's camera (#1806 PR 2b-i, approach note §3a): a controller that
+                would connect without a live camera raises :class:`~maxim.exceptions.DeviceMediaUnavailable`
+                instead of returning. It holds for this call only; :meth:`reconnect` never passes it. A controller
+                whose ``connect`` does not take this keyword cannot be connected with it (``RobotRegistry`` refuses).
 
         Returns:
             True if connection successful, False otherwise.
@@ -651,7 +655,7 @@ class RobotController(ABC):
                     return True
             except OptionalDependencyError as e:  # the SDK vanished mid-run (review DW7): typed, never a worker crash
                 self.stop_motion()
-                refused = DeviceConfigRefused(str(e))
+                refused = DeviceLocalRefused(str(e))  # no robot could pass it (review DA2-1)
                 self._update_state(connection_state=RobotConnectionState.ERROR, error_message=str(refused))
                 raise refused from e
             except DeviceUnreachable as e:  # retryable: this attempt failed, the loop goes on (§4.5)

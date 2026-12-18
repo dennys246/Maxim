@@ -7,6 +7,7 @@ with legacy internal-thread mode.
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 from maxim.utils.call_identity import CallRole
@@ -36,7 +37,12 @@ class FakeLLM:
             "mode_goal_achieved": False,
         }
         self._delay = delay
+        self._released = threading.Event()
         self.call_count = 0
+
+    def release(self) -> None:
+        """End every delay now, so a call the worker abandoned does not outlive the test (#1263)."""
+        self._released.set()
 
     def generate_json(
         self, prompt: str, temperature: float = 0.3, max_tokens: int = 1024, **_kwargs: Any
@@ -45,7 +51,7 @@ class FakeLLM:
         # and fell back, which the pre-model shortcut hid for "maxim hello").
         self.call_count += 1
         if self._delay > 0:
-            time.sleep(self._delay)
+            self._released.wait(self._delay)
         return dict(self._response)
 
 
@@ -286,7 +292,8 @@ class TestLLMWorkerPoolMode:
         pool.start()
         try:
             # Use very slow LLM to back up the queue
-            worker = LLMWorker(llm=FakeLLM(delay=5.0), stale_threshold_s=30.0, pool=pool, role=CallRole.AUT)
+            slow = FakeLLM(delay=5.0)
+            worker = LLMWorker(llm=slow, stale_threshold_s=30.0, pool=pool, role=CallRole.AUT)
             worker.start()
 
             # Submit until queue fills
@@ -298,6 +305,7 @@ class TestLLMWorkerPoolMode:
             # At least some should have been rejected
             assert False in results
         finally:
+            slow.release()
             worker.stop()
             pool.stop()
 

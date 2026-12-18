@@ -24,6 +24,7 @@ from maxim.exceptions import (
     DeviceIdentityMismatch,
     DeviceIdentityUnreported,
     DeviceIdentityUnverified,
+    DeviceLocalRefused,
     DeviceMediaUnavailable,
     DeviceUnreachable,
     InvalidConfigError,
@@ -187,7 +188,7 @@ def test_a_proxy_the_sdk_would_use_refuses_before_any_sdk_handle_exists(sdk, mon
         "sdk_client_proxies",
         lambda ws_url, http_url: maxim_http.ClientProxies(proxied=("requests -> http://p:3128",)),
     )
-    with pytest.raises(DeviceConfigRefused, match=f"NO_PROXY={ROBOT_IP}"):
+    with pytest.raises(DeviceLocalRefused, match=f"NO_PROXY={ROBOT_IP}"):  # the real rule (#1806 PR 3, DW2-1)
         _connect(sdk, _pinned(), _mini(_rest()))
     sdk.mod.ReachyMini.assert_not_called()
 
@@ -897,7 +898,7 @@ def test_a_missing_sdk_is_a_config_refusal_carrying_the_install_hint(sdk, monkey
         raise optional_deps.OptionalDependencyError(import_name=name, extra="reachy")
 
     monkeypatch.setattr(optional_deps, "require_optional_dependency", missing)
-    with pytest.raises(DeviceConfigRefused) as info:
+    with pytest.raises(DeviceLocalRefused) as info:  # no robot could pass it (#1806 PR 3, DA2-1)
         _connect(sdk, _pinned(), _mini(_rest()))
     assert isinstance(info.value.__cause__, optional_deps.OptionalDependencyError)
     assert "reachy" in str(info.value)
@@ -913,8 +914,10 @@ def test_a_missing_sdk_is_a_config_refusal_carrying_the_install_hint(sdk, monkey
 def test_local_setting_refusals_are_config_refusals(sdk, monkeypatch, build, needle):
     """A2/E10: a local cause gets the config fix hint, and the reconnect never retries it."""
     monkeypatch.setattr(reachy_probe, "installed_sdk_version", lambda: (1, 4) if needle == "pre-v1.5.0" else (1, 8))
-    with pytest.raises(DeviceConfigRefused, match=needle):
+    with pytest.raises(DeviceConfigRefused, match=needle) as info:
         _connect(sdk, build(), _mini(_rest()))
+    # the SDK's era refuses every robot (DeviceLocalRefused, #1806 PR 3 DA2-1); a tunnel without host is this entry's
+    assert isinstance(info.value, DeviceLocalRefused) is (needle == "pre-v1.5.0")
 
 
 def test_a_failed_ssh_tunnel_on_a_pinned_entry_is_unreachable(sdk, monkeypatch):
@@ -1228,7 +1231,7 @@ def test_a_missing_sdk_on_reconnect_is_a_typed_refusal_that_stops():
     from maxim.utils.optional_deps import OptionalDependencyError
 
     ctl = _Reconnecting(OptionalDependencyError(import_name="reachy_mini", extra="reachy"))
-    with pytest.raises(DeviceConfigRefused) as info:
+    with pytest.raises(DeviceLocalRefused) as info:
         ctl.reconnect(timeout=1.0, max_attempts=3)
     assert isinstance(info.value.__cause__, OptionalDependencyError)
     assert (ctl.connects, ctl.stops) == (1, 1)
@@ -1545,6 +1548,7 @@ def test_sdk_client_proxies_reports_a_resolver_that_fails(monkeypatch):
     assert not found.direct and any(u.startswith("requests (OSError") for u in found.unanswered)
     refused = reachy_identity.proxy_refusal(ROBOT_IP)
     assert refused is not None and "could not ask" in str(refused) and "NO_PROXY" not in str(refused)
+    assert type(refused) is DeviceLocalRefused  # unanswerable clients refuse every robot (#1806 PR 3, DW2-1)
 
 
 def test_a_websockets_older_than_15_never_proxies_so_it_dials_direct(monkeypatch):

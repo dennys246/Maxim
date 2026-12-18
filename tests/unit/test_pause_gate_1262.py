@@ -31,13 +31,16 @@ def _injected(bridge: SimulationBridge) -> list[str]:
 
 
 @pytest.fixture
-def bridge(monkeypatch: pytest.MonkeyPatch) -> SimulationBridge:
-    b = SimulationBridge(
-        approval_exempt=True,
-        response_timeout=0.3,
-        settle_s=0.05,
-        stop_event=threading.Event(),
-        loop_slot=NoRunEvidence("test: no run report"),
+def bridge(monkeypatch: pytest.MonkeyPatch, owned) -> SimulationBridge:
+    # #1263: finished at teardown (a send leaves its spinner running)
+    b = owned(
+        SimulationBridge(
+            approval_exempt=True,
+            response_timeout=0.3,
+            settle_s=0.05,
+            stop_event=threading.Event(),
+            loop_slot=NoRunEvidence("test: no run report"),
+        )
     )
     b._injected = []  # type: ignore[attr-defined]
     monkeypatch.setattr(b.percept_source, "inject_cli", lambda text, **_k: b._injected.append(text))

@@ -221,6 +221,7 @@ def test_planning_level_never_executes_a_body_affordance(tmp_path):
     finally:
         stop.set()
         th.join(timeout=30.0)
+        agent.stop_plan_threads()  # #1263: the run's end stops the agent's plan writers
         try:
             aut.client.close()
         except Exception:

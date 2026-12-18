@@ -36,7 +36,9 @@ Wire protocol (frozen here; the bridge process implements the other side):
 
 Unknown message types are ignored (forward-compat); a malformed line is
 logged and skipped, never fatal. The reader thread is a daemon; ``close()``
-is idempotent and wakes any blocked ``call_action``. Raw TCP, not HTTP —
+is idempotent, wakes any blocked ``call_action``, and ends the reader: it shuts
+the socket down before closing it, because on Linux a bare ``close()`` does not
+wake a ``recv`` blocked on it (#1263's thread guard found the leak on CI). Raw TCP, not HTTP —
 outside ``utils/http.py``'s surface by design (that invariant's text,
 origin incident and CI grep are all HTTP request/response; there is no
 persistent-bidirectional-stream primitive there to route through).
@@ -180,16 +182,27 @@ class MinecraftClient:
             self._events.clear()
             return drained
 
+    _READER_JOIN_S = 2.0  # how long ``close`` waits for the reader it woke
+
     def close(self) -> None:
         self._closed.set()
         sock, self._sock = self._sock, None
         if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)  # wakes the reader's recv; close() alone does not on Linux
+            except OSError:
+                pass  # never connected, or already reset: nothing left for the reader's recv to wait on
             try:
                 sock.close()
             except OSError:
                 pass
         with self._pending_cv:
             self._pending_cv.notify_all()  # wake any blocked call_action now
+        reader = self._reader
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=self._READER_JOIN_S)
+            if reader.is_alive():
+                logger.warning("minecraft bridge reader still running %.0f s after close", self._READER_JOIN_S)
 
     # ── reads ────────────────────────────────────────────────────────────
 
