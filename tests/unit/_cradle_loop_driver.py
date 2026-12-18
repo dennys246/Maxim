@@ -216,6 +216,7 @@ def run_cradle(
         )
     finally:
         clock.uninstall()
+        agent.stop_plan_threads()  # #1263: the run's end stops the writers the agent started, as shipped callers do
     assert hippo.flush(timeout=30.0), "the Hippocampus capture worker did not drain"
     traces = [m for m in hippo._memories.values() if getattr(m, "capture_seq", None) is not None]
     run.traces = sorted(traces, key=lambda m: m.capture_seq)

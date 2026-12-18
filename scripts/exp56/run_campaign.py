@@ -352,47 +352,7 @@ def main() -> int:
         print(f"PROVENANCE: {exc}", file=sys.stderr)
         return 3
 
-    if args.mock:
-        server = C.ScriptedBridgeServer(seed=args.seed_base)
-        world = C.ScriptedWorldControl(server, settle_s=min(args.settle_s, 0.08))
-        bridge_port = server.port
-        settle = 0.02
-    else:
-        server = None
-        world = C.RconControl(args.rcon_host, args.rcon_port, args.rcon_password)
-        bridge_port = args.bridge_port
-        settle = args.settle_s
-
-    # The platform is MEASURED into every row (re-baseline port, 2026-09-18): Paper's `version`
-    # reply names the Minecraft version; a mismatch refuses the campaign before any row (exit 3),
-    # and the analyzer refuses a file that mixes platforms. Mock rows carry "mock".
-    if args.mock:
-        server_version = "mock"
-    else:
-        server_version = world.command("version").strip()
-        if not server_version_matches(server_version, MC_VERSION):
-            print(f"REFUSING: the server's `version` reply does not name MC {MC_VERSION}: {server_version!r}")
-            world.close()
-            return 3
-    preflight_platform = {"server_version": server_version, "mc_version_expected": MC_VERSION}
-
-    if args.spectator and not args.mock:
-        # A SEPARATE short-lived RCON connection — never the harness's own
-        # socket (RconControl is single-socket, not thread-safe).
-        spec = C.RconControl(args.rcon_host, args.rcon_port, args.rcon_password)
-        try:
-            for cmd in spectator_commands(args.spectator):
-                print(f"spectator> {cmd}\n           {spec.command(cmd).strip() or '(ok)'}")
-        finally:
-            spec.close()
-        print(
-            f"spectator {args.spectator!r} is op'd; join {args.rcon_host} and — if not already "
-            "in spectator — run /gamemode spectator. Stay off the slot/rest anchors; a physical "
-            "nudge trips the S3 situation-reflected assertion and aborts that pair (loud, not silent)."
-        )
-    elif args.spectator and args.mock:
-        print("note: --spectator ignored under --mock (no live world to join)")
-
+    # Refusals that need no world come first, so a refused run never starts the mock bridge server (#1263).
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
     unknown = set(arms) - set(ARMS)
     if unknown:
@@ -422,15 +382,54 @@ def main() -> int:
         )
         return 2
     done = prior if args.resume else set()
+    if args.mock:
+        server = C.ScriptedBridgeServer(seed=args.seed_base)
+        world = C.ScriptedWorldControl(server, settle_s=min(args.settle_s, 0.08))
+        bridge_port = server.port
+        settle = 0.02
+    else:
+        server = None
+        world = C.RconControl(args.rcon_host, args.rcon_port, args.rcon_password)
+        bridge_port = args.bridge_port
+        settle = args.settle_s
 
-    import tempfile
+    try:  # from here every exit closes the world and the mock server (#1263)
+        # The platform is MEASURED into every row (re-baseline port, 2026-09-18): Paper's `version`
+        # reply names the Minecraft version; a mismatch refuses the campaign before any row (exit 3),
+        # and the analyzer refuses a file that mixes platforms. Mock rows carry "mock".
+        if args.mock:
+            server_version = "mock"
+        else:
+            server_version = world.command("version").strip()
+            if not server_version_matches(server_version, MC_VERSION):
+                print(f"REFUSING: the server's `version` reply does not name MC {MC_VERSION}: {server_version!r}")
+                return 3  # the finally closes the world
+        preflight_platform = {"server_version": server_version, "mc_version_expected": MC_VERSION}
 
-    work_root = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="exp56_"))
-    work_root.mkdir(parents=True, exist_ok=True)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+        if args.spectator and not args.mock:
+            # A SEPARATE short-lived RCON connection — never the harness's own
+            # socket (RconControl is single-socket, not thread-safe).
+            spec = C.RconControl(args.rcon_host, args.rcon_port, args.rcon_password)
+            try:
+                for cmd in spectator_commands(args.spectator):
+                    print(f"spectator> {cmd}\n           {spec.command(cmd).strip() or '(ok)'}")
+            finally:
+                spec.close()
+            print(
+                f"spectator {args.spectator!r} is op'd; join {args.rcon_host} and — if not already "
+                "in spectator — run /gamemode spectator. Stay off the slot/rest anchors; a physical "
+                "nudge trips the S3 situation-reflected assertion and aborts that pair (loud, not silent)."
+            )
+        elif args.spectator and args.mock:
+            print("note: --spectator ignored under --mock (no live world to join)")
 
-    wrote = 0
-    try:
+        import tempfile
+
+        work_root = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="exp56_"))
+        work_root.mkdir(parents=True, exist_ok=True)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        wrote = 0
         with out_path.open("a", encoding="utf-8") as fh:
             for i in range(args.pairs):
                 pair_seed = args.seed_base + i

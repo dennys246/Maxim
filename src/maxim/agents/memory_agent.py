@@ -60,6 +60,10 @@ from maxim.utils.prompt_text import Provenance, provenance_of
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import get_abstraction_buffer
 
+#: Name prefix of the threads of the parallel memory-context queries (``_run_parallel_memory_queries``). The test
+#: suite's thread guard (tests/thread_guard.py, #1263) identifies those threads by it.
+CONTEXT_POOL_THREAD_PREFIX = "memctx"
+
 
 def _formation_observations(percept: Any) -> dict[str, Any]:
     """A forming episode's ``Perception.observations``: the percept's metadata, plus its ``content`` as
@@ -1315,7 +1319,7 @@ class MemoryAgent(Agent, AgentOutputMixin):
             raise concurrent.futures.TimeoutError(
                 f"{len(still_running)} memory context queries from an earlier call are still running"
             )
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="memctx")
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix=CONTEXT_POOL_THREAD_PREFIX)
         futures: list[concurrent.futures.Future[Any]] = []
         abandoned = False
         try:

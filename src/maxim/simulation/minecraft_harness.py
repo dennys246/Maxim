@@ -64,6 +64,24 @@ _DEFAULT_MAX_STATE_AGE_S = 5.0
 # ── fake bridge (the harness's own instrument) ───────────────────────────
 
 
+def shutdown_listener(server: socket.socket) -> None:
+    """Close a listening socket so a thread blocked in its ``accept()`` returns, on every platform.
+
+    On Linux ``close()`` alone does not wake an ``accept`` blocked on the socket (the thread stays parked until
+    the next connection), so the socket is shut down first; macOS refuses ``shutdown`` on a listening socket and
+    wakes ``accept`` on ``close`` instead. Every scripted bridge's ``close`` uses this (#1263's thread guard found
+    the Linux leak on CI).
+    """
+    try:
+        server.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # macOS: not connected; close() below wakes accept()
+    try:
+        server.close()
+    except OSError:
+        pass
+
+
 class FakeBridgeServer:
     """A seeded scripted world speaking the frozen NDJSON protocol.
 
@@ -105,11 +123,14 @@ class FakeBridgeServer:
         self._accept.start()
 
     def close(self) -> None:
+        """Stop accepting and serving, and wait (bounded) for every thread this fake started."""
         self._stop.set()
-        try:
-            self._server.close()
-        except OSError:
-            pass
+        shutdown_listener(self._server)
+        if self._accept is not threading.current_thread():
+            self._accept.join(timeout=2.0)  # first: it is the only thread that adds to self._threads
+        for t in list(self._threads):
+            if t is not threading.current_thread():
+                t.join(timeout=2.0)
 
     def _snapshot(self) -> dict[str, float]:
         # Covers EVERY declared modality:world sensor (lockstep test-pinned
@@ -141,9 +162,16 @@ class FakeBridgeServer:
                 sock, _addr = self._server.accept()
             except OSError:
                 return
-            t = threading.Thread(target=self._serve, args=(sock,), daemon=True)
+            t = threading.Thread(target=self._serve_then_close, args=(sock,), daemon=True)
             t.start()
             self._threads.append(t)
+
+    def _serve_then_close(self, sock: socket.socket) -> None:
+        """Serve one connection, then close its socket whatever ended it (no leaked descriptor per client)."""
+        try:
+            self._serve(sock)
+        finally:
+            sock.close()
 
     def _serve(self, sock: socket.socket) -> None:
         def send(obj: dict[str, Any]) -> None:

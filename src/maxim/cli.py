@@ -2236,6 +2236,32 @@ def _cleanup_sim_sandbox(args: Any) -> None:
             print(f"  Warning: failed to clean sandbox: {e}")
 
 
+def _run_cli_interactive_sim(args: Any, *, agent: Any, llm_worker: Any, entity_ref: Any) -> NoReturn:
+    """``--sim interactive``: the full generative sim with interactive mode on, then exit with its result's code.
+
+    The sim builds its own agents, so the CLI's ``agent`` and ``llm_worker`` are stopped on the way out: the worker,
+    and the agent's plan writers that its ``__init__`` started (#1263). Moved out of ``_main_impl`` (rule T)."""
+    from maxim.simulation.orchestrator import start_simulation_mode
+
+    sim_debug = bool(getattr(args, "debug", False) or getattr(args, "sim_debug", False))
+    try:
+        result = start_simulation_mode(
+            goal="open interactive session — respond to user input naturally",
+            max_turns=200,
+            response_timeout=120.0,
+            debug=sim_debug,
+            entity_ref=entity_ref,
+            llm_profile=_cli_llm_profile(args),
+        )
+        sys.exit(_simulation_result_exit_code(result))
+    finally:
+        try:
+            if llm_worker:
+                llm_worker.stop()
+        finally:
+            agent.stop_plan_threads()  # even when the worker's stop raised
+
+
 def _run_cli_agentic_loop(
     args: Any,
     *,
@@ -2259,7 +2285,8 @@ def _run_cli_agentic_loop(
 ) -> int:
     """The CLI agent's loop, through ``bootstrap.run_loop_stack`` (#1840), then a ``--sim`` scenario's verdict; returns
     the exit code. Moved out of ``_main_impl`` (rule T), which builds every component; this states the full stack, the
-    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` when the loop ends.
+    CLI's component set unchanged (``docs/plans/loop_stack_builder.md``). It stops ``llm_worker`` and the agent's plan
+    writers (#1263) when the loop ends.
 
     ``bio`` is the agent's ``BioStack`` (``with_bio_stack=True`` always builds one, and a failed build raises): the
     PFC deliberation pair (ThoughtGate + BioEnrichmentPipeline) is read from it here, directly, so a renamed field
@@ -2327,8 +2354,12 @@ def _run_cli_agentic_loop(
             stop_event=threading.Event(),  # registered for the run: its proposal wait sees a stop (#1344)
         )
     finally:
-        if llm_worker:
-            llm_worker.stop()
+        try:
+            if llm_worker:
+                llm_worker.stop()
+        finally:
+            # The agent's plan writers start in its __init__ and nothing else ends them (#1263), even a raising stop.
+            agent.stop_plan_threads()
 
     # If simulation mode, validate expectations and report
     if sim_source is not None and sim_sink is not None:
@@ -3288,22 +3319,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     getattr(args, "sim", None) is not None
                     and str(getattr(args, "sim", "")).strip().lower() == "interactive"
                 ):
-                    from maxim.simulation.orchestrator import start_simulation_mode
-
-                    _sim_debug = bool(getattr(args, "debug", False) or getattr(args, "sim_debug", False))
-                    try:
-                        result = start_simulation_mode(
-                            goal="open interactive session — respond to user input naturally",
-                            max_turns=200,
-                            response_timeout=120.0,
-                            debug=_sim_debug,
-                            entity_ref=_sim_entity_ref,
-                            llm_profile=_cli_llm_profile(args),
-                        )
-                        sys.exit(_simulation_result_exit_code(result))
-                    finally:
-                        if llm_worker:
-                            llm_worker.stop()
+                    _run_cli_interactive_sim(
+                        args, agent=agentic_agent, llm_worker=llm_worker, entity_ref=_sim_entity_ref
+                    )
 
                 # The loop, through the one sanctioned caller (bootstrap.run_loop_stack, #1840), then a --sim
                 # scenario's verdict: moved out of _main_impl (rule T).

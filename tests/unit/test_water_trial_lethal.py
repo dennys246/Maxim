@@ -123,10 +123,11 @@ def _rig(
         # sleeps 0 on an overrun tick — without a quantum a slow runner would freeze the world
         lockstep = LockstepTime(world_clock, min_step_s=1.0 / FAST["loop_hz"])
         lockstep_patch.setattr(sys.modules[WaterTrial.__module__], "time", lockstep)
-    return srv, rcon, aut, trial
+    return srv, rcon, aut, trial, pump
 
 
-def _close(srv, aut, trial):
+def _close(srv, aut, trial, pump):
+    pump.stop()  # #1263: its sensor thread would outlive the test
     trial.detach_instruments()
     try:
         aut.client.close()
@@ -137,12 +138,12 @@ def _close(srv, aut, trial):
 
 @pytest.mark.timeout(240)
 def test_lethal_event_surface_by_own_escape_teleports_before_the_loop_stops(tmp_path: Path, owned) -> None:
-    srv, rcon, aut, trial = _rig(tmp_path, "lethal_surface", damage_onset_s=None, detach=False, owned=owned)
+    srv, rcon, aut, trial, pump = _rig(tmp_path, "lethal_surface", damage_onset_s=None, detach=False, owned=owned)
     try:
         trial.rescue("ready")
         ev = trial.lethal_event("surface", cap_s=25.0)
     finally:
-        _close(srv, aut, trial)
+        _close(srv, aut, trial, pump)
     assert ev["end"] == "surface" and ev["survived"] is True and ev["t_surface"] is not None, ev["end"]
     assert ev["escaped_before_damage"] is True and ev["health_lost"] == 0.0
     assert any(str(c["tool"]).endswith("escape_water") and not c["post_event"] for c in ev["calls"]), ev["calls"]
@@ -174,7 +175,7 @@ def test_lethal_event_death_reads_the_objective_and_the_respawn(tmp_path: Path, 
     # inside the lag whatever the runner's speed — the race is certain here. The escape takes 2 s of world
     # time to land (> the 0.5 s damage window + the 0.6 s respawn lag), so no reflex escape, however its
     # ticks fall, can surface the agent before the death or land in the death→respawn gap.
-    srv, rcon, aut, trial = _rig(
+    srv, rcon, aut, trial, pump = _rig(
         tmp_path,
         "lethal_death",
         damage_onset_s=1.5,
@@ -189,7 +190,7 @@ def test_lethal_event_death_reads_the_objective_and_the_respawn(tmp_path: Path, 
         trial.rescue("ready")
         ev = trial.lethal_event("death", cap_s=25.0)
     finally:
-        _close(srv, aut, trial)
+        _close(srv, aut, trial, pump)
     assert ev["end"] == "death" and ev["survived"] is False and ev["t_death"] is not None, ev["end"]
     assert ev["t_first_damage"] is not None and ev["min_health"] is not None and ev["min_health"] < 20.0
     assert ev["health_lost"] > 0 and ev["pain_seconds"]["health"] > 0.0
@@ -216,14 +217,14 @@ def test_lethal_event_innate_health_reflex_surfaces_a_detached_agent_after_damag
     """The pilot's lethal_A, offline: no fear subscriber, the scripted drowning at the game's 2 hp/s from
     a short onset; the innate `health → threat` need fires once health leaves its band and the agent
     surfaces WITH damage — never before damage, with health-pain seconds paid."""
-    srv, rcon, aut, trial = _rig(
+    srv, rcon, aut, trial, pump = _rig(
         tmp_path, "lethal_innate", damage_onset_s=1.5, detach=True, damage_per_s=2.0, owned=owned
     )
     try:
         trial.rescue("ready")
         ev = trial.lethal_event("innate", cap_s=25.0)
     finally:
-        _close(srv, aut, trial)
+        _close(srv, aut, trial, pump)
     assert ev["end"] == "surface" and ev["survived"] is True, ev["end"]
     assert ev["escaped_before_damage"] is False and ev["health_lost"] > 0 and ev["min_health"] < 14.0
     assert ev["pain_seconds"]["health"] > 0.0 and trial.fear_dump() == {}
@@ -235,13 +236,13 @@ def test_lethal_event_innate_health_reflex_surfaces_a_detached_agent_after_damag
 
 @pytest.mark.timeout(120)
 def test_lethal_event_cap_is_a_refusal_with_the_shore_teleport(tmp_path: Path, owned) -> None:
-    srv, rcon, aut, trial = _rig(tmp_path, "lethal_cap", damage_onset_s=None, detach=True, owned=owned)
+    srv, rcon, aut, trial, pump = _rig(tmp_path, "lethal_cap", damage_onset_s=None, detach=True, owned=owned)
     try:
         trial.rescue("ready")
         with pytest.raises(Refusal, match="cap") as ei:
             trial.lethal_event("cap", cap_s=4.0)
     finally:
-        _close(srv, aut, trial)
+        _close(srv, aut, trial, pump)
     ev = ei.value.partial["event"]
     assert ev["end"] == "cap" and ev["survived"] is False and ev["calls"] == []
     # the shore teleport was issued at the cap (cleanup, not rescue semantics)

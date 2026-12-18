@@ -60,7 +60,7 @@ def test_exec_agent_requires_its_router_choice() -> None:
         ExecAgent(AgentBus(), MagicMock(name="memory"))  # type: ignore[call-arg]
 
 
-def test_maxim_and_exec_agent_require_a_call_role() -> None:
+def test_maxim_and_exec_agent_require_a_call_role(owned) -> None:
     """#1227: the component that thinks names whose cognition it is; a missing or untyped role is a TypeError."""
     from maxim.agents.bus import AgentBus
     from maxim.agents.exec_agent import ExecAgent
@@ -70,7 +70,7 @@ def test_maxim_and_exec_agent_require_a_call_role() -> None:
         MaximAgent(shared_router=None)  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="role="):
         ExecAgent(AgentBus(), MagicMock(name="memory"), shared_router=None, role="aut")  # type: ignore[arg-type]
-    assert MaximAgent(shared_router=None, role=CallRole.AUT).exec_agent.role is CallRole.AUT
+    assert owned(MaximAgent(shared_router=None, role=CallRole.AUT)).exec_agent.role is CallRole.AUT
 
 
 def _record_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -94,13 +94,13 @@ def _record_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return built
 
 
-def test_none_builds_no_router_and_no_private_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_none_builds_no_router_and_no_private_llm(owned, monkeypatch: pytest.MonkeyPatch) -> None:
     """``shared_router=None`` (a run without an LLM, or a router variable that happens to be None): ExecAgent never
     reaches ``load_llm_config``, ``consented_router`` or a ChatLLMAgent, also after ``adopt_router(None, ...)``."""
     from maxim.agents.maxim_agent import MaximAgent
 
     built = _record_builds(monkeypatch)
-    agent = MaximAgent(shared_router=None, role=CallRole.AGENT)
+    agent = owned(MaximAgent(shared_router=None, role=CallRole.AGENT))
     assert agent.exec_agent._ensure_router() is None
     assert agent.exec_agent._ensure_router(consent="ask") is None
     assert agent.exec_agent._ensure_llm() is None
@@ -110,32 +110,32 @@ def test_none_builds_no_router_and_no_private_llm(monkeypatch: pytest.MonkeyPatc
     assert built == []
 
 
-def test_only_build_own_builds_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_build_own_builds_lazily(owned, monkeypatch: pytest.MonkeyPatch) -> None:
     import maxim.agents.exec_agent as EA
     from maxim.agents.maxim_agent import MaximAgent
 
     built = _record_builds(monkeypatch)
-    agent = MaximAgent(shared_router=EA.BUILD_OWN, role=CallRole.AGENT)
+    agent = owned(MaximAgent(shared_router=EA.BUILD_OWN, role=CallRole.AGENT))
     assert agent.exec_agent._ensure_router() is None  # the build was attempted (and refused by the spy)
     assert built == ["load_llm_config"]
 
 
-def test_a_handed_router_is_the_exec_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_handed_router_is_the_exec_agents(owned, monkeypatch: pytest.MonkeyPatch) -> None:
     import maxim.agents.exec_agent as EA
     from maxim.agents.maxim_agent import MaximAgent
 
     monkeypatch.setattr(EA, "consented_router", lambda *a, **k: (_ for _ in ()).throw(AssertionError("built")))
     router = _Router("mine")
-    agent = MaximAgent(shared_router=router, role=CallRole.AGENT)
+    agent = owned(MaximAgent(shared_router=router, role=CallRole.AGENT))
     assert agent.exec_agent._ensure_router() is router
 
 
-def test_adopt_router_hands_a_late_router_and_worker() -> None:
+def test_adopt_router_hands_a_late_router_and_worker(owned) -> None:
     """The robot runtime builds its LLM after its agent (``agentic_runtime``): adopt it, and the worker is not the
     agent's to stop. A router the agent already holds is kept."""
     from maxim.agents.maxim_agent import MaximAgent
 
-    agent = MaximAgent(shared_router=None, role=CallRole.AGENT)
+    agent = owned(MaximAgent(shared_router=None, role=CallRole.AGENT))
     late, worker = _Router("late"), MagicMock(name="worker")
     agent.exec_agent.adopt_router(late, worker)
     assert agent.exec_agent._ensure_router() is late
@@ -145,7 +145,7 @@ def test_adopt_router_hands_a_late_router_and_worker() -> None:
 
 
 def test_a_bypassed_exec_agent_override_is_warned_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    owned, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     import maxim.agents.exec_agent_router as R
     from maxim.agents.maxim_agent import MaximAgent
@@ -160,16 +160,18 @@ def test_a_bypassed_exec_agent_override_is_warned_once(
     monkeypatch.setattr(R, "load_llm_config", _cfg)
     monkeypatch.setattr(R, "_OVERRIDE_READ", None)
     with caplog.at_level(logging.WARNING, logger="maxim.agents.exec_agent_router"):
-        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
-        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
-        MaximAgent(shared_router=_Router("big"), role=CallRole.AGENT)  # the override's own profile: nothing bypassed
+        owned(MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT))
+        owned(MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT))
+        owned(
+            MaximAgent(shared_router=_Router("big"), role=CallRole.AGENT)
+        )  # the override's own profile: nothing bypassed
     warned = [r for r in caplog.records if "agent_profiles.exec_agent" in r.getMessage()]
     assert len(warned) == 1, [r.getMessage() for r in warned]
     assert len(reads) == 1  # read once per llm.json identity, not per constructor
 
 
 def test_an_llm_json_edit_reaches_the_override_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    owned, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``agent_profiles`` lives in llm.json, which no writer invalidates (the downloader's ``atomic_write_json``, a hand
     edit): rewriting the file between two agents, with no manual invalidate, gives the next constructor the new
@@ -191,15 +193,17 @@ def test_an_llm_json_edit_reaches_the_override_warning(
 
     with caplog.at_level(logging.WARNING, logger="maxim.agents.exec_agent_router"):
         _write("small", 1_700_000_000)
-        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)  # the override's own profile: nothing bypassed
+        owned(
+            MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
+        )  # the override's own profile: nothing bypassed
         _write("big", 1_700_000_100)
-        MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT)
+        owned(MaximAgent(shared_router=_Router("small"), role=CallRole.AGENT))
     warned = [r.getMessage() for r in caplog.records if "agent_profiles.exec_agent" in r.getMessage()]
     assert len(warned) == 1 and "'big'" in warned[0], warned
 
 
 def test_starting_an_agent_handed_none_warns_once_naming_build_own(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    owned, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``shared_router=None`` meant the lazy build on 1.3.3; now it means no LLM. ``ExecAgent.on_start`` (the only
     production starter of goal proposals) says so once per process, naming ``BUILD_OWN``."""
@@ -208,9 +212,9 @@ def test_starting_an_agent_handed_none_warns_once_naming_build_own(
 
     monkeypatch.setattr(R, "_NO_ROUTER_START_WARNED", False)
     agents = [
-        MaximAgent(shared_router=None, role=CallRole.AGENT),
-        MaximAgent(shared_router=None, role=CallRole.AGENT),
-        MaximAgent(shared_router=_Router("r"), role=CallRole.AGENT),
+        owned(MaximAgent(shared_router=None, role=CallRole.AGENT)),
+        owned(MaximAgent(shared_router=None, role=CallRole.AGENT)),
+        owned(MaximAgent(shared_router=_Router("r"), role=CallRole.AGENT)),
     ]
     try:
         with caplog.at_level(logging.WARNING, logger="maxim.agents.exec_agent_router"):
@@ -340,8 +344,10 @@ def test_a_sub_simulation_agent_runs_on_the_router_it_is_handed(
     )
     if tool._sub_thread is not None:
         tool._sub_thread.join(timeout=10)
+    sub_error = list(tool._sub_error)
+    tool.tear_down_sub()  # #1263: the parent run's end releases the sub-AUT (its agent's plan writers)
     assert held == {"MaximAgent": [aut], "FearAgent": [aut], "LLMWorker": [aut]}, held
-    assert reached == [True] and not tool._sub_error, "the sub-AUT's loop was never reached"  # not vacuous (#1840)
+    assert reached == [True] and not sub_error, "the sub-AUT's loop was never reached"  # not vacuous (#1840)
 
 
 # ── owner decision B: a named AUT model whose router cannot be built refuses ───
