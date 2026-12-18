@@ -29,17 +29,26 @@ run can read it):
   while the rule was weakened cannot pin the weakness); each applying ruleset's ``enforcement``, ``updated_at`` and,
   when GitHub returns it, ``current_user_can_bypass`` (required ``never``); its ``branch_creation`` activity
   (pinned: a later creation means the branch was deleted and re-made); and its ``force_push`` / ``branch_deletion``
-  activity, each entry drift unless ``acknowledged_ledger_activity`` names its id, the fire and its consequence
-  (:func:`ack_problem`; what is enforced is the record, and an acknowledgement restores no erased record). The
+  activity, each entry drift unless ``acknowledged_ledger_activity`` names its id, the fire (``all`` or a ``b4_`` fire
+  id), the activity's exact time (``at``) and its consequence (:func:`ack_problem`; what is enforced is the record, and
+  an acknowledgement restores no erased record; B4's analyzer refuses every fire an ack names, whatever the
+  consequence, owner 2026-12-17). The
   activity read has a positive control: its newest entry must end at the branch head, so a blind read is exit 2, not
   a vacuous pass; a 404 on the branch itself is drift naming the deletion ("GONE"). Bypass USE on the ledger is watched like ``main``'s, below;
 - **no ruleset bypass was USED on ``main``** in the last month (paginated) (``rule-suites`` with ``rule_suite_result=bypass``),
-  except entries in ``acknowledged_bypasses``. The configured ``bypass_actors`` list needs Administration WRITE to
+  except entries in ``acknowledged_bypasses``, each naming the bypassed ref and its exact time (``ref``, ``at``;
+  :func:`bypass_ack_problem`). The configured ``bypass_actors`` list needs Administration WRITE to
   read (adversarial pass), so the check watches for its use instead.
 
 **Static check** (``--static``, lint job, no token): each pinned required context is the display name of exactly one
 job across ``.github/workflows/*.yml``, and that job has no job-level ``if:`` (a skipped required check counts as
-passing, and a second same-named job could satisfy it).
+passing, and a second same-named job could satisfy it). Every committed ack is well formed, and an ack that can refuse
+a B4 fire (a ledger-activity ack, or a bypass ack on the ledger ref) is APPEND-ONLY against the merge-base with
+``origin/main`` (:func:`ack_removal_problems`), so no PR can delete the ack that refused a fire and re-run its analysis
+(B4 prereq 7, ``docs/plans/b4_prereq7_evidence_approach.md`` §10). The PR run is that gate: a local run compares with the
+local ``origin/main`` (stale until fetched), and a push to ``main`` compares the file with itself. Residual, stated: the
+PR runs its own copy of this checker, so a PR that edits the checker can weaken the check it is judged by; review
+(and the branch rules on ``main``) is what stands there.
 
 Exit 0 clean; 1 drift; 2 cannot verify (no token, a non-200 read, a missing field), except a 404 on the token's
 environment or on the ledger branch, which is drift (both mean the thing is gone). Never a pass on an unreadable read.
@@ -62,6 +71,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -85,6 +95,9 @@ LEDGER_REF = f"refs/heads/{LEDGER_BRANCH}"
 LEDGER_PROTECTION_RULES = ("deletion", "non_fast_forward", "required_signatures")
 LEDGER_ALARM_ACTIVITY = ("force_push", "branch_deletion")
 ACK_CONSEQUENCES = ("fire_invalidated", "owner_exception")
+# A fire id, copied from scripts/_b4_fence.py::_FIRE_ID (a test holds them equal). An ack names one fire or "all"; a
+# typo'd id would match no fire and silently acknowledge nothing (B4 prereq 7 design round 1, D1).
+FIRE_ID_RE = re.compile(r"b4_[A-Za-z0-9._-]{1,60}")
 
 
 class CannotVerify(Exception):
@@ -364,13 +377,43 @@ def ledger_problems(observed: dict[str, Any]) -> list[str]:
     return out
 
 
-def ack_problem(ack: dict[str, Any], root: Path = REPO_ROOT) -> str | None:
-    """Why an ``acknowledged_ledger_activity`` entry does not count, or None. It names the fire it concerns
-    (``fire_id``, or ``"all"``) and a consequence: ``fire_invalidated``, or ``owner_exception`` whose ``exception``
-    is a committed JSON file in this checkout. What it enforces is the RECORD: nothing yet makes the analyzer refuse
-    an invalidated fire (owed with prereq 7's evidence-entry spec, before the first fire)."""
-    if not str(ack.get("fire_id") or "").strip():
-        return "it names no fire_id"
+def _ack_id_and_time_problem(ack: dict[str, Any]) -> str | None:
+    """An ack's ``id`` is an int (never a bool, a float or a string: ``77.0 == 77`` would let an edit pass the
+    append-only check while matching no observed id) and its ``at`` is an ISO string WITH an explicit offset (a naive
+    or date-only time is read in the reading machine's zone, so the nightly and an analyzer on a laptop would place
+    the ack hours apart). #1982 fold review, items 2 and 3."""
+    if type(ack.get("id")) is not int:
+        return f"its id {ack.get('id')!r} is not an integer"
+    at = ack.get("at")
+    if not isinstance(at, str):
+        return f"its at {at!r} is not an ISO timestamp string"
+    try:  # a trailing Z is UTC; Python 3.10's fromisoformat does not read it
+        parsed = datetime.fromisoformat(at[:-1] + "+00:00" if at.endswith("Z") else at)
+    except ValueError:
+        return f"its at {at!r} is not a timestamp"
+    if parsed.tzinfo is None:
+        return f"its at {at!r} has no explicit UTC offset"
+    return None
+
+
+def ack_problem(ack: dict[str, Any], root: Path = REPO_ROOT, activity: dict[str, Any] | None = None) -> str | None:
+    """Why an ``acknowledged_ledger_activity`` entry does not count, or None.
+
+    It names the fire it concerns (``fire_id``: ``"all"`` or a ``b4_`` fire id), the activity's time (``at``) and a
+    consequence: ``fire_invalidated``, or ``owner_exception`` whose ``exception`` is a committed JSON file in this
+    checkout. ``at`` bounds the ack to the fires whose window holds it, so a stale ``all`` cannot refuse every later
+    fire; given the observed ``activity``, it must equal that entry's timestamp, so a hand-copied time cannot move an
+    ack out of a fire's window (B4 prereq 7, design round 2, N-6). B4's analyzer refuses EVERY fire an ack names,
+    whatever its consequence (owner, 2026-12-17): an exception silences this alarm, it never makes the fire count.
+    """
+    fire = ack.get("fire_id")
+    if not isinstance(fire, str) or not (fire == "all" or FIRE_ID_RE.fullmatch(fire)):
+        return f"its fire_id {fire!r} is neither 'all' nor a b4_ fire id"
+    if (why := _ack_id_and_time_problem(ack)) is not None:
+        return why
+    at = _utc(ack["at"], "ack at")
+    if activity is not None and at != _utc(activity.get("at"), "activity at"):
+        return f"its at {ack.get('at')!r} is not the activity's time {activity.get('at')!r}"
     consequence = ack.get("consequence")
     if consequence not in ACK_CONSEQUENCES:
         return f"its consequence is not one of {ACK_CONSEQUENCES}"
@@ -394,22 +437,145 @@ def ack_problem(ack: dict[str, Any], root: Path = REPO_ROOT) -> str | None:
     return None
 
 
+def bypass_ack_problem(ack: dict[str, Any], ref: str | None = None, bypass: dict[str, Any] | None = None) -> str | None:
+    """Why an ``acknowledged_bypasses`` entry does not count, or None. It names the ref it was on and the bypass's
+    time (``at``), so a bypass acked on ``main`` never reads as one on the ledger, and B4's analyzer can date a ledger
+    bypass into a fire's window (design round 2, N-6). Given the observed ``bypass``, both must match it."""
+    if ack.get("ref") not in (f"refs/heads/{BRANCH}", LEDGER_REF):
+        return f"its ref {ack.get('ref')!r} is neither refs/heads/{BRANCH} nor {LEDGER_REF}"
+    if (why := _ack_id_and_time_problem(ack)) is not None:
+        return why
+    at = _utc(ack["at"], "bypass ack at")
+    if ref is not None and ack.get("ref") != ref:
+        return f"it is for {ack.get('ref')!r}, not {ref!r}"
+    if bypass is not None and at != _utc(bypass.get("at"), "bypass at"):
+        return f"its at {ack.get('at')!r} is not the bypass's time {bypass.get('at')!r}"
+    return None
+
+
+def _correction_problems(acks: list[dict[str, Any]]) -> list[str]:
+    """Ids are unique, except that an ack may carry ONE correction: a later entry with ``"supersedes": <its id>`` and
+    the same ``id`` that differs from it only in ``at``. Append-only forbids editing a merged ack, so without this a
+    mistyped ``at`` would leave the nightly red for good (#1982 fold review 2). The correction can only refuse MORE:
+    B4's analyzer refuses the fires in the windows of both times (prereq 7 approach note §2)."""
+    out = []
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    for a in acks:
+        by_id.setdefault(json.dumps(a.get("id")), []).append(a)
+    for key, group in sorted(by_id.items()):
+        originals = [a for a in group if "supersedes" not in a]
+        fixes = [a for a in group if "supersedes" in a]
+        if len(originals) != 1 or len(fixes) > 1:
+            out.append(f"id {key}: {len(originals)} original(s) and {len(fixes)} correction(s); one of each at most")
+            continue
+        for fix in fixes:
+            same = {k: v for k, v in fix.items() if k not in ("at", "supersedes")}
+            orig = {k: v for k, v in originals[0].items() if k != "at"}
+            if json.dumps(fix["supersedes"]) != key or json.dumps(same, sort_keys=True) != json.dumps(
+                orig, sort_keys=True
+            ):
+                out.append(f"id {key}: a correction must name its own id in supersedes and change only at")
+    return out
+
+
+def effective_acks(acks: list[Any]) -> dict[str, dict[str, Any]]:
+    """The ack each id resolves to: its correction when it has one, else itself."""
+    out: dict[str, dict[str, Any]] = {}
+    for a in acks:
+        if isinstance(a, dict) and ("supersedes" in a or str(a.get("id")) not in out):
+            out[str(a.get("id"))] = a
+    return out
+
+
+def _refuses_fires(ack: dict[str, Any], kind: str) -> bool:
+    """Whether an ack can refuse a B4 fire, so it is append-only (design round 2, N-3)."""
+    if kind == "acknowledged_bypasses":
+        return ack.get("ref") == LEDGER_REF
+    fire = ack.get("fire_id")
+    return isinstance(fire, str) and (fire == "all" or bool(FIRE_ID_RE.fullmatch(fire)))
+
+
+def ack_format_problems(expected: dict[str, Any]) -> list[str]:
+    """Every committed ack is well formed, checked statically on every PR rather than first at the nightly. Ids are
+    unique per list, apart from one ``supersedes`` correction per ack (:func:`_correction_problems`), which is how a mistyped
+    ``at`` is fixed without editing the append-only original."""
+    out = []
+    for kind in ("acknowledged_ledger_activity", "acknowledged_bypasses"):
+        out.extend(
+            f"{kind}: {p}" for p in _correction_problems([a for a in expected.get(kind, []) if isinstance(a, dict)])
+        )
+    for a in expected.get("acknowledged_ledger_activity", []):
+        why = ack_problem(a) if isinstance(a, dict) else "it is not an object"
+        if why:
+            out.append(f"acknowledged_ledger_activity {a.get('id') if isinstance(a, dict) else a!r}: {why}")
+    for a in expected.get("acknowledged_bypasses", []):
+        why = bypass_ack_problem(a) if isinstance(a, dict) else "it is not an object"
+        if why:
+            out.append(f"acknowledged_bypasses {a.get('id') if isinstance(a, dict) else a!r}: {why}")
+    return out
+
+
+def ack_removal_problems(base: dict[str, Any], head: dict[str, Any]) -> list[str]:
+    """Acks that can refuse a fire are APPEND-ONLY: one present at the base must stand unchanged at HEAD. Otherwise a
+    PR could delete the ack that refused a fire and re-run its analysis (design round 2, N-3)."""
+    out = []
+    for kind in ("acknowledged_ledger_activity", "acknowledged_bypasses"):
+        # Canonical JSON, not dict ==: Python's 77 == 77.0 == True would let a retargeted id pass as unchanged.
+        now = {json.dumps(a, sort_keys=True) for a in head.get(kind, []) if isinstance(a, dict)}
+        for a in base.get(kind, []):
+            if isinstance(a, dict) and _refuses_fires(a, kind) and json.dumps(a, sort_keys=True) not in now:
+                out.append(
+                    f"{kind} {a.get('id')!r} was removed or edited; an ack that can refuse a fire is append-only"
+                )
+    return out
+
+
+def _base_expected() -> dict[str, Any] | None:
+    """The expected file at the merge-base with origin/main, or None when it did not exist there. A failed git read is
+    CannotVerify, never "nothing to compare"."""
+    rel = str(EXPECTED.relative_to(REPO_ROOT))
+    try:
+        base = subprocess.run(
+            ["git", "merge-base", "HEAD", "origin/main"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise CannotVerify(f"no merge-base with origin/main: {exc}") from exc
+    shown = subprocess.run(["git", "show", f"{base}:{rel}"], cwd=REPO_ROOT, capture_output=True, text=True)
+    if shown.returncode != 0:
+        script = str(Path(__file__).resolve().relative_to(REPO_ROOT))
+        had_checker = subprocess.run(
+            ["git", "cat-file", "-e", f"{base}:{script}"], cwd=REPO_ROOT, capture_output=True, text=True
+        )
+        if had_checker.returncode != 0:
+            if "does not exist" in had_checker.stderr:
+                return None  # the checker itself is new at this base: nothing existed to keep
+            raise CannotVerify(f"git cat-file {base}:{script}: {had_checker.stderr.strip()}")
+        # The base had the checker but no expected file at this path: a rename (or a deletion) would otherwise empty
+        # every ack with a clean pass (#1982 fold review, item 1). Moving the file is an owner-reviewed change.
+        raise CannotVerify(f"{rel} is not at the merge-base {base[:12]} although the checker is: renamed or removed")
+    try:
+        return json.loads(shown.stdout)
+    except ValueError as exc:
+        raise CannotVerify(f"{rel} at the merge-base is not JSON: {exc}") from exc
+
+
 def compare(expected: dict[str, Any], observed: dict[str, Any]) -> list[str]:
     out = []
     for key in PINNED:
         out.extend(_diff(key, expected.get(key), observed.get(key)))
-    acked = {str(a.get("id")) for a in expected.get("acknowledged_bypasses", []) if isinstance(a, dict)}
+    acked = effective_acks(expected.get("acknowledged_bypasses", []))
     for where, key in ((BRANCH, "bypasses"), (LEDGER_BRANCH, "ledger_bypasses")):
         for b in observed.get(key, []):
-            if str(b["id"]) not in acked:
+            ack = acked.get(str(b["id"]))
+            if ack is None or bypass_ack_problem(ack, f"refs/heads/{where}", b) is not None:
                 out.append(
                     f"a ruleset was BYPASSED on {where}: suite {b['id']} by {b['actor']} at {b['at']} ({b['sha']})"
                 )
     out.extend(ledger_problems(observed))
-    acks = {str(a.get("id")): a for a in expected.get("acknowledged_ledger_activity", []) if isinstance(a, dict)}
+    acks = effective_acks(expected.get("acknowledged_ledger_activity", []))
     for a in observed.get("ledger_alarms", []):
         ack = acks.get(str(a["id"]))
-        why = "unacknowledged" if ack is None else ack_problem(ack, REPO_ROOT)
+        why = "unacknowledged" if ack is None else ack_problem(ack, REPO_ROOT, a)
         if why is not None:
             why = why if ack is None else f"acknowledgement refused: {why}"
             out.append(
@@ -479,7 +645,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {EXPECTED.name} unreadable: {exc}", file=sys.stderr)
         return 2
     if argv == ["--static"]:
-        problems = static_problems(contexts)
+        problems = static_problems(contexts) + ack_format_problems(expected)
+        try:
+            base = _base_expected()
+        except CannotVerify as exc:
+            print(f"ERROR: cannot check the acks are append-only: {exc}", file=sys.stderr)
+            return 2
+        problems += ack_removal_problems(base or {}, expected)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         print(f"repo settings (static): {len(contexts)} required checks, {len(problems)} problem(s)")
@@ -507,7 +679,11 @@ def main(argv: list[str] | None = None) -> int:
         EXPECTED.write_text(json.dumps(snap, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote {EXPECTED.relative_to(REPO_ROOT)}: review the diff before committing")
         return 0
-    problems = compare(expected, observed) + static_problems(contexts)
+    try:
+        problems = compare(expected, observed) + static_problems(contexts)
+    except CannotVerify as exc:  # an observed entry without a time: cannot verify, never "drift" or a pass
+        print(f"ERROR: cannot verify the repo settings: {exc}", file=sys.stderr)
+        return 2
     if problems:
         print(
             "repo settings DRIFTED (a deliberate change edits scripts/repo_settings_expected.json in a PR):",

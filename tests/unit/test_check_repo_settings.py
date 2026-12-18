@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -179,16 +180,21 @@ def test_an_unacknowledged_bypass_FAILS_and_an_acknowledged_one_passes():
     key = BYPASS_KEY
     out = _check(lambda r: r.update({key: [suite]}))
     assert any("was BYPASSED on main: suite 7 by someone" in p for p in out), out
-    acked = {**EXPECTED, "acknowledged_bypasses": [{"id": 7, "reason": "release hotfix", "date": "2026-10-06"}]}
+    ack = {"id": 7, "reason": "release hotfix", "ref": "refs/heads/main", "at": "2026-10-06T00:00:00Z"}
     responses = _responses(EXPECTED)
     responses[key] = [suite]
-    assert S.compare(acked, _observe(responses)) == []
+    assert S.compare({**EXPECTED, "acknowledged_bypasses": [ack]}, _observe(responses)) == []
+    # B4 prereq 7, design round 2 N-6: the ack must name the bypass's ref and its exact time.
+    for bad in ({**ack, "ref": "refs/heads/b4-fire-ledger"}, {**ack, "at": "2026-10-07T00:00:00Z"}, {"id": 7}):
+        assert S.compare({**EXPECTED, "acknowledged_bypasses": [bad]}, _observe(responses)), bad
 
 
 def test_bypasses_are_read_past_the_first_page():
     page2 = BYPASS_KEY.replace("&page=1", "&page=2")
     first = [{"id": i, "actor_name": "a"} for i in range(100)]
-    acked = {**EXPECTED, "acknowledged_bypasses": [{"id": i} for i in range(100)]}
+    first = [{**f, "pushed_at": "2026-10-06T00:00:00Z"} for f in first]
+    acks = [{"id": i, "ref": "refs/heads/main", "at": "2026-10-06T00:00:00Z"} for i in range(100)]
+    acked = {**EXPECTED, "acknowledged_bypasses": acks}
     responses = _responses(EXPECTED)
     responses[BYPASS_KEY] = first
     responses[page2] = [{"id": 999, "actor_name": "late"}]
@@ -369,9 +375,10 @@ def test_a_ledger_force_push_or_deletion_FAILS_until_acknowledged_with_a_consequ
 
     out = _check(alarm)
     assert any(f"b4-fire-ledger saw a {kind} (unacknowledged): activity 77" in p for p in out), out
-    exc = {"id": 77, "fire_id": "b4_x", "consequence": "owner_exception"}
+    at = "2026-12-20T00:00:00Z"  # the activity's own timestamp (fixture)
+    exc = {"id": 77, "fire_id": "b4_x", "consequence": "owner_exception", "at": at}
     for ack, clean in [
-        ({"id": 77, "fire_id": "b4_x"}, False),
+        ({"id": 77, "fire_id": "b4_x", "at": at}, False),
         ({"id": 77, "fire_id": "b4_x", "consequence": "it was fine"}, False),
         ({"id": 77, "consequence": "fire_invalidated"}, False),  # names no fire
         (exc, False),  # names no exception
@@ -382,7 +389,13 @@ def test_a_ledger_force_push_or_deletion_FAILS_until_acknowledged_with_a_consequ
         ({**exc, "exception": "exc/other_fire.json"}, False),  # about another fire
         ({**exc, "exception": "exc/other_id.json"}, False),  # about another activity
         ({**exc, "exception": "exc/ok.json"}, True),
-        ({"id": 77, "fire_id": "all", "consequence": "fire_invalidated"}, True),
+        ({"id": 77, "fire_id": "all", "consequence": "fire_invalidated", "at": at}, True),
+        # B4 prereq 7 (design round 2, N-6; round 1, D1): the time must be the activity's, and the id a real form.
+        ({"id": 77, "fire_id": "all", "consequence": "fire_invalidated"}, False),  # no at
+        ({"id": 77, "fire_id": "all", "consequence": "fire_invalidated", "at": "2026-12-21T00:00:00Z"}, False),
+        ({"id": 77, "fire_id": "all", "consequence": "fire_invalidated", "at": "2026-12-19T19:00:00-05:00"}, True),
+        ({"id": 77, "fire_id": "b4 x", "consequence": "fire_invalidated", "at": at}, False),  # not a fire id
+        ({"id": 77, "fire_id": "fire-1", "consequence": "fire_invalidated", "at": at}, False),
     ]:
         got = _check(alarm, expected={**EXPECTED, "acknowledged_ledger_activity": [ack]})
         assert (got == []) is clean, (ack, got)
@@ -578,3 +591,213 @@ def test_a_branch_deleted_between_the_two_head_reads_cannot_verify():
 
     with pytest.raises(S.CannotVerify):
         S.observe(REPO, racing, api)
+
+
+# ─── B4 prereq 7: acks that can refuse a fire are append-only, and checked statically (design round 2, N-3) ───
+
+LEDGER_ACK = {"id": 77, "fire_id": "b4_x", "consequence": "fire_invalidated", "at": "2026-12-20T00:00:00Z"}
+LEDGER_BYPASS_ACK = {"id": 9, "ref": "refs/heads/b4-fire-ledger", "at": "2026-12-20T00:00:00Z"}
+MAIN_BYPASS_ACK = {"id": 8, "ref": "refs/heads/main", "at": "2026-12-20T00:00:00Z"}
+
+
+def test_an_ack_that_can_refuse_a_fire_cannot_be_removed_or_edited():
+    base = {"acknowledged_ledger_activity": [LEDGER_ACK], "acknowledged_bypasses": [LEDGER_BYPASS_ACK, MAIN_BYPASS_ACK]}
+    assert S.ack_removal_problems(base, base) == []
+    gone = S.ack_removal_problems(base, {"acknowledged_bypasses": [LEDGER_BYPASS_ACK, MAIN_BYPASS_ACK]})
+    assert any("acknowledged_ledger_activity 77" in p for p in gone), gone
+    edited = {**base, "acknowledged_ledger_activity": [{**LEDGER_ACK, "consequence": "owner_exception"}]}
+    assert S.ack_removal_problems(base, edited)
+    no_ledger_bypass = {**base, "acknowledged_bypasses": [MAIN_BYPASS_ACK]}
+    assert any("acknowledged_bypasses 9" in p for p in S.ack_removal_problems(base, no_ledger_bypass))
+    # A main-only bypass ack refuses no fire, so it may be pruned.
+    assert S.ack_removal_problems(base, {**base, "acknowledged_bypasses": [LEDGER_BYPASS_ACK]}) == []
+    # Appending is always fine.
+    more = {**base, "acknowledged_ledger_activity": [LEDGER_ACK, {**LEDGER_ACK, "id": 78}]}
+    assert S.ack_removal_problems(base, more) == []
+
+
+def test_a_malformed_ack_is_caught_statically():
+    good = {"acknowledged_ledger_activity": [LEDGER_ACK], "acknowledged_bypasses": [MAIN_BYPASS_ACK]}
+    assert S.ack_format_problems(good) == []
+    for bad in (
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "fire_id": "B4_X"}]},
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "at": "yesterday"}]},
+        {"acknowledged_bypasses": [{"id": 1, "ref": "refs/heads/dev", "at": "2026-12-20T00:00:00Z"}]},
+        {"acknowledged_bypasses": [{"id": 1, "ref": "refs/heads/main"}]},
+        {"acknowledged_bypasses": ["7"]},
+        # #1982 fold review: a naive or date-only time is read in the reader's zone; an id must be a real int.
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "at": "2026-12-20"}]},
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "at": "2026-12-20T00:00:00"}]},
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "at": 20261220}]},
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "id": 77.0}]},
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "id": "77"}]},
+        {"acknowledged_ledger_activity": [{**LEDGER_ACK, "id": True}]},
+        {"acknowledged_ledger_activity": [{k: v for k, v in LEDGER_ACK.items() if k != "id"}]},
+        {"acknowledged_bypasses": [{**MAIN_BYPASS_ACK, "id": 8.0}]},
+        {"acknowledged_ledger_activity": [LEDGER_ACK, {**LEDGER_ACK, "fire_id": "b4_y"}]},  # duplicate id
+    ):
+        assert S.ack_format_problems(bad), bad
+
+
+def test_the_static_mode_reads_the_merge_base_and_refuses_a_removed_ack(monkeypatch, capsys):
+    monkeypatch.setattr(S, "_base_expected", lambda: {**EXPECTED, "acknowledged_ledger_activity": [LEDGER_ACK]})
+    monkeypatch.setattr(S, "_expected", lambda: {**EXPECTED, "acknowledged_ledger_activity": []})
+    monkeypatch.setattr(S, "static_problems", lambda contexts: [])
+    assert S.main(["--static"]) == 1
+    assert "append-only" in capsys.readouterr().err
+
+    def cannot():
+        raise S.CannotVerify("no merge-base")
+
+    monkeypatch.setattr(S, "_base_expected", cannot)
+    assert S.main(["--static"]) == 2
+
+
+def test_the_fire_id_form_is_the_fences():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    import _b4_fence
+
+    assert S.FIRE_ID_RE.pattern == _b4_fence._FIRE_ID.pattern
+
+
+def test_a_float_or_retyped_id_is_an_edit_not_the_same_ack():
+    base = {"acknowledged_ledger_activity": [LEDGER_ACK], "acknowledged_bypasses": [LEDGER_BYPASS_ACK]}
+    for head in (
+        {**base, "acknowledged_ledger_activity": [{**LEDGER_ACK, "id": 77.0}]},
+        {**base, "acknowledged_bypasses": [{**LEDGER_BYPASS_ACK, "id": 9.0}]},
+    ):
+        assert S.ack_removal_problems(base, head), head
+
+
+def test_a_ledger_ref_ack_clears_a_ledger_bypass():
+    responses = _responses(EXPECTED)
+    suite = {"id": 9, "actor_name": "owner", "pushed_at": "2026-12-20T00:00:00Z", "after_sha": "abc"}
+    key = next(k for k in responses if "rule-suites" in k and "b4-fire-ledger" in k)
+    responses[key] = [suite]
+    assert any("BYPASSED on b4-fire-ledger" in p for p in S.compare(EXPECTED, _observe(responses)))
+    acked = {**EXPECTED, "acknowledged_bypasses": [LEDGER_BYPASS_ACK]}
+    assert S.compare(acked, _observe(responses)) == []
+
+
+def _git(repo, *args):
+    import subprocess
+
+    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _repo_with(tmp_path, monkeypatch, files):
+    """A real git repo whose origin/main holds ``files``; HEAD is one commit on top."""
+    repo = tmp_path / "r"
+    (repo / "scripts").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    for rel, text in files.items():
+        (repo / rel).write_text(text)
+    (repo / "README").write_text("x")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(S, "REPO_ROOT", repo)
+    monkeypatch.setattr(S, "EXPECTED", repo / "scripts" / "repo_settings_expected.json")
+    monkeypatch.setattr(S, "__file__", str(repo / "scripts" / "check_repo_settings.py"))
+    return repo
+
+
+def test_the_base_read_returns_none_only_when_the_checker_is_new(tmp_path, monkeypatch):
+    _repo_with(tmp_path, monkeypatch, {})
+    assert S._base_expected() is None
+
+
+def test_no_merge_base_with_origin_main_is_cannot_verify(tmp_path, monkeypatch):
+    """#1982 fold delta round (probe Q): without origin/main the append-only check must not be skipped."""
+    repo = _repo_with(tmp_path, monkeypatch, {"scripts/check_repo_settings.py": "# checker"})
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    with pytest.raises(S.CannotVerify, match="no merge-base"):
+        S._base_expected()
+
+
+def test_the_static_mode_refuses_a_malformed_ack(monkeypatch, capsys):
+    """#1982 fold delta round (probe U): --static runs the format check, not only the removal check."""
+    bad = {**EXPECTED, "acknowledged_ledger_activity": [{**LEDGER_ACK, "at": "2026-12-20T00:00:00"}]}
+    monkeypatch.setattr(S, "_base_expected", lambda: {**EXPECTED, "acknowledged_ledger_activity": []})
+    monkeypatch.setattr(S, "_expected", lambda: bad)
+    monkeypatch.setattr(S, "static_problems", lambda contexts: [])
+    assert S.main(["--static"]) == 1
+    monkeypatch.setattr(S, "_expected", lambda: {**EXPECTED, "acknowledged_ledger_activity": [LEDGER_ACK]})
+    assert S.main(["--static"]) == 0
+
+
+def test_a_renamed_expected_file_cannot_empty_the_acks(tmp_path, monkeypatch):
+    """#1982 fold review item 1: the base had the checker but not the file at this path."""
+    _repo_with(tmp_path, monkeypatch, {"scripts/check_repo_settings.py": "# checker", "scripts/old_name.json": "{}"})
+    with pytest.raises(S.CannotVerify, match="renamed or removed"):
+        S._base_expected()
+
+
+def test_the_base_file_is_read_and_must_be_json(tmp_path, monkeypatch):
+    files = {"scripts/check_repo_settings.py": "# checker", "scripts/repo_settings_expected.json": '{"a": 1}'}
+    _repo_with(tmp_path, monkeypatch, files)
+    assert S._base_expected() == {"a": 1}
+    repo = tmp_path / "r2"
+    monkeypatch.undo()
+    files["scripts/repo_settings_expected.json"] = "not json"
+    _repo_with(repo, monkeypatch, files)
+    with pytest.raises(S.CannotVerify, match="not JSON"):
+        S._base_expected()
+
+
+def test_an_observed_entry_without_a_time_is_cannot_verify(monkeypatch, capsys):
+    monkeypatch.setenv("GH_TOKEN", "x")
+    monkeypatch.setattr(S, "observe", lambda repo: {"bad": True})
+
+    def boom(expected, observed):
+        raise S.CannotVerify("bypass at: unreadable timestamp None")
+
+    monkeypatch.setattr(S, "compare", boom)
+    assert S.main([]) == 2
+
+
+def test_a_mistyped_at_is_corrected_by_one_supersedes_entry_without_editing_the_original():
+    """#1982 fold review 2: append-only forbids editing the merged ack, so a wrong `at` is fixed by appending ONE
+    correction that changes only `at`; the nightly reads the correction."""
+    wrong = {**LEDGER_ACK, "at": "2026-12-21T00:00:00Z"}
+    fix = {**LEDGER_ACK, "supersedes": 77}
+    base = {"acknowledged_ledger_activity": [wrong]}
+    head = {"acknowledged_ledger_activity": [wrong, fix]}
+    assert S.ack_format_problems(head) == []
+    assert S.ack_removal_problems(base, head) == []
+    assert S.effective_acks(head["acknowledged_ledger_activity"])["77"] is fix
+    for bad in (
+        [wrong, fix, {**fix, "at": "2026-12-22T00:00:00Z"}],  # two corrections
+        [wrong, {**fix, "fire_id": "all"}],  # changes more than at
+        [wrong, {**fix, "supersedes": 78}],  # names another id
+        [fix],  # a correction with no original
+    ):
+        assert S.ack_format_problems({"acknowledged_ledger_activity": bad}), bad
+
+
+def test_the_nightly_reads_the_correction(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "REPO_ROOT", tmp_path)
+
+    def alarm(r):
+        r[_activity_key("force_push")] = [_activity("force_push", 77)]
+
+    wrong = {**LEDGER_ACK, "at": "2026-12-21T00:00:00Z"}
+    assert _check(alarm, expected={**EXPECTED, "acknowledged_ledger_activity": [wrong]})
+    fixed = [wrong, {**LEDGER_ACK, "supersedes": 77}]
+    assert _check(alarm, expected={**EXPECTED, "acknowledged_ledger_activity": fixed}) == []
+
+
+def test_an_unreadable_base_object_is_cannot_verify_not_a_new_checker(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    _repo_with(tmp_path, monkeypatch, {})
+    real = sp.run
+
+    def fake(cmd, *a, **k):
+        if cmd[:3] == ["git", "cat-file", "-e"]:
+            return sp.CompletedProcess(cmd, 128, "", "fatal: unable to read object\n")
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(S.subprocess, "run", fake)
+    with pytest.raises(S.CannotVerify, match="unable to read"):
+        S._base_expected()
