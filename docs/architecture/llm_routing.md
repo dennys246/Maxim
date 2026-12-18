@@ -620,7 +620,7 @@ There are **two** timeout layers governing every LLM call. The contract is that 
 | Layer | Where | Default | Purpose |
 |---|---|---|---|
 | HTTP | [`runtime/leader_proxy.py::_INFERENCE_PROXY_TIMEOUT_S`](../../src/maxim/runtime/leader_proxy.py) + `_MaximPeerBackend` post timeout | 300s | Authoritative read timeout on the inference HTTP call. Fires first under normal conditions. Raises `HTTPTimeout` → `BackendTimeout`, propagated cleanly through the router's typed-exception dispatch and `_inference_lock` is released via the `with` block. |
-| Agent | [`agents/llm_worker.py::DEFAULT_LLM_CALL_TIMEOUT_S`](../../src/maxim/agents/llm_worker.py) | 300s | Safety net wrapping the executor future. Fires ONLY if the HTTP layer is wedged (deadlock, runaway streaming, genuine bug). When it fires, it's a LOUD bug signal — see warning text in `_call_llm_with_timeout`. |
+| Agent | [`agents/llm_types.py::DEFAULT_LLM_CALL_TIMEOUT_S`](../../src/maxim/agents/llm_types.py) (re-exported by `agents/llm_worker.py`) | 300s | Safety net wrapping the executor future. Fires ONLY if the HTTP layer is wedged (deadlock, runaway streaming, genuine bug). When it fires, it's a LOUD bug signal — see warning text in `_call_llm_with_timeout`. |
 
 **The contract:** the agent-level timeout is **strictly larger than the HTTP layer** so HTTP always errors first. The clamp floor on `MAXIM_LLM_CALL_TIMEOUT_S` is `_INFERENCE_PROXY_TIMEOUT_S` (300s) — values below this are clamped UP with a loud warning that mentions the contract by name. To use a tighter timeout, lower `_INFERENCE_PROXY_TIMEOUT_S` first, not the agent-level value.
 

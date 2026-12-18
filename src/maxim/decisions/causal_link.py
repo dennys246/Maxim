@@ -16,8 +16,9 @@ import logging
 import time
 from dataclasses import dataclass, field
 import threading
-from enum import Enum
 from typing import Any
+
+from maxim.utils.valence import Valence  # re-exported: the enum's leaf home (#1150)
 
 
 _log = logging.getLogger(__name__)
@@ -51,15 +52,6 @@ def bound_predicted_value(value: float, *, where: str) -> float:
     if bounded != v:
         _log.warning("causal link predicted_value %r at %s bounded to %r (must be in [0, 1])", v, where, bounded)
     return bounded
-
-
-class Valence(Enum):
-    """Outcome quality classification."""
-
-    POSITIVE = "positive"  # Goal achieved, user satisfied, success
-    NEGATIVE = "negative"  # Error, failure, user frustrated
-    NEUTRAL = "neutral"  # Expected outcome, no strong signal
-    UNKNOWN = "unknown"  # Not yet classified
 
 
 # Canonical reward-value mapping. Reused by Welford online variance

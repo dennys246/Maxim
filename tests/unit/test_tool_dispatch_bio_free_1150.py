@@ -21,8 +21,6 @@ import sys
 import textwrap
 from pathlib import Path
 
-import pytest
-
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 
@@ -174,14 +172,12 @@ def _run(probe: str, tmp_path: Path) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1150 PR A red gate: tool_dispatch imports bio (E1, E2)")
 def test_tool_dispatch_imports_no_bio_package(tmp_path: Path) -> None:
     """G1: a fresh ``import maxim.runtime.tool_dispatch`` loads no module from a bio package."""
     report = _run(_IMPORT_PROBE, tmp_path)
     assert report["bio"] == [], report["bio"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1150 PR A red gate: E3-E5 and memory=None")
 def test_execute_and_learn_runs_with_every_learner_absent(tmp_path: Path) -> None:
     """G2: with ``nac``, ``hippocampus``, ``memory_hub`` and ``memory`` all ``None``, an ordinary action and a
     timeout-retry action both run without raising, without one swallowed exception, and without loading a
@@ -194,3 +190,34 @@ def test_execute_and_learn_runs_with_every_learner_absent(tmp_path: Path) -> Non
     assert report["swallowed"] == [], report["swallowed"]
     assert report["bio"] == [], report["bio"]
 
+
+def test_store_action_stores_nothing_without_a_memory_and_swallows_nothing(monkeypatch) -> None:
+    """The ``memory=None`` skip, in process (G2 reaches it only in its subprocess): no store and no swallowed
+    exception without a memory; with one, exactly the store ``execute_and_learn`` made inline before #1150."""
+    from types import SimpleNamespace
+
+    from maxim.runtime import tool_dispatch as td
+
+    swallowed: list[object] = []
+    monkeypatch.setattr(td, "log_swallowed_exception", lambda *a, **k: swallowed.append((a, k)))
+    action = {"tool_name": "probe_tool", "params": {}}
+    proposal = SimpleNamespace(reasoning="probe")
+    result = SimpleNamespace(output="done", success=True)
+
+    td._store_action(None, action, proposal, result)
+    assert swallowed == []
+
+    stored: list[dict] = []
+
+    class Memory:
+        def store_raw(self, **kwargs):
+            stored.append(kwargs)
+
+    td._store_action(Memory(), action, proposal, result)
+    assert stored == [
+        {
+            "content": {"action": action, "reasoning": "probe", "result": "done", "success": True},
+            "metadata": {"type": "action_execution"},
+        }
+    ]
+    assert swallowed == []

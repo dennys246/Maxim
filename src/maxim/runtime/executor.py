@@ -638,7 +638,7 @@ class Executor:
                         # Read through the SHARED registry parser rather than
                         # hand-rolling a second read of the same key — see
                         # docs/user/tool_side_effects.md.
-                        from maxim.decisions.causal_link import Valence as _Val
+                        from maxim.utils.valence import Valence as _Val
                         from maxim.runtime.tool_dispatch import read_learning_side_effects
 
                         _reported = read_learning_side_effects(result).outcome_valence
