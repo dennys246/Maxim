@@ -56,6 +56,7 @@ LANES = {
     "slow": "slow",
     "model-cache": "requires_model_cache",
     "extras-console": "extras_console",
+    "extras-reachy": "extras_reachy",
     "extras-tts": "extras_tts",
 }
 _ROSTER_KEYS = {"expected", "allowed_skips"}

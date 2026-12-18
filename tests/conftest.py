@@ -145,7 +145,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--require-extras",
         default="",
         help=(
-            "Comma-separated optional extras (console, sign, tts) this lane installs: a test that SKIPS "
+            "Comma-separated optional extras (console, sign, tts, reachy) this lane installs: a test that SKIPS "
             "for one of them fails instead, so the lane cannot go quietly vacuous."
         ),
     )
@@ -167,7 +167,17 @@ _EXTRA_SKIP_REASONS: dict[str, tuple[str, ...]] = {
     "sign": ("[sign] extra",),
     # The tts lane provisions the voice too, so a skip for a missing voice is the lane going vacuous (R2, #1335).
     "tts": ("`tts` extra", "tts voice not provisioned"),
+    # test_reachy_sdk_contract_1499.py's skipif (#1980). Not the bare "reachy extra": shipped error hints say that.
+    "reachy": ("reachy extra is absent",),
 }
+
+# Extras installed by NO lane but their own R2 cells (#1980): a test that skips for one of them runs in those cells or
+# nowhere, so it must carry the cell's marker (``extras_<extra>``). Checked at run time, from the skip itself, in every
+# lane where the extra is absent (``unit-tests`` on every PR), so a helper or fixture that skips counts too. A module
+# that skips at COLLECTION for one fails outright: its tests could not be marked, and the nightly lanes fail any module
+# skipped at collection. Held equal to "the matrix's extras minus those a non-matrix workflow job requires" by
+# tests/unit/test_extras_matrix.py::test_the_cell_only_extras_are_the_matrix_minus_the_other_lanes_extras.
+_MARKER_REQUIRED_WHEN_SKIPPED: tuple[str, ...] = ("reachy", "tts")
 
 # A requirement whose distribution name is not its import name (``extra_import_names``, ``core_import_names``).
 _DIST_IMPORT_NAMES: dict[str, str] = {"opentelemetry_api": "opentelemetry", "piper_tts": "piper", "pyyaml": "yaml"}
@@ -250,6 +260,44 @@ def _fail_required_extra_skip(config: pytest.Config, report: "pytest.TestReport 
         )
 
 
+def unmarked_extra_skip(reason: str, markers: "set[str]") -> str | None:
+    """The cell-only extra a skip reason names whose marker the test lacks, or ``None``. Pure, so unit-testable."""
+    for extra in _MARKER_REQUIRED_WHEN_SKIPPED:
+        if f"extras_{extra}" not in markers and required_extra_skip(reason, {extra}) is not None:
+            return extra
+    return None
+
+
+def _fail_unmarked_extra_skip(item: pytest.Item, report: "pytest.TestReport") -> None:
+    """A test that skips for a cell-only extra without that cell's marker fails: it would run nowhere (#1980)."""
+    if not report.skipped or hasattr(report, "wasxfail"):  # an xfail reports as skipped; it is not a skip
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    extra = unmarked_extra_skip(str(reason), {m.name for m in item.iter_markers()})
+    if extra is not None:
+        report.outcome = "failed"
+        report.longrepr = (
+            f"{item.nodeid} skipped for the '{extra}' extra but has no extras_{extra} marker, so no lane runs it; "
+            f"mark it @pytest.mark.extras_{extra} and add it to scripts/lane_rosters/extras-{extra}.json: {reason}"
+        )
+
+
+def _fail_cell_only_extra_collection_skip(report: "pytest.CollectReport") -> None:
+    """A module that skips at collection for a cell-only extra fails: no marker can reach its tests (#1980)."""
+    if not report.skipped:
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    extra = unmarked_extra_skip(str(reason), set())
+    if extra is not None:
+        report.outcome = "failed"
+        report.longrepr = (
+            f"{report.nodeid} skipped at collection for the '{extra}' extra, so no lane runs its tests; skip the "
+            f"tests instead (imports inside them) and mark them @pytest.mark.extras_{extra}: {reason}"
+        )
+
+
 def _require_extras_importable(config: pytest.Config) -> None:
     """``--require-extras``: every module of every named extra imports, or the run refuses to start.
 
@@ -294,7 +342,9 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: "pytest.CallInfo[None]"):  # noqa: ANN201
     outcome = yield
-    _fail_required_extra_skip(item.config, outcome.get_result())
+    report = outcome.get_result()
+    _fail_required_extra_skip(item.config, report)
+    _fail_unmarked_extra_skip(item, report)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -304,6 +354,7 @@ def pytest_make_collect_report(collector: pytest.Collector):  # noqa: ANN201
     outcome = yield
     report = outcome.get_result()
     _fail_required_extra_skip(collector.config, report)
+    _fail_cell_only_extra_collection_skip(report)
     for leak in (
         _script_module_guard.check_and_restore(before),
         _package_attribute_guard.check_and_restore(before_pkg),
