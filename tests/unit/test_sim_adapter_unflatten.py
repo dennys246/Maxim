@@ -68,10 +68,24 @@ def test_observation_dict_has_only_the_five_scalar_text_keys():
         "hard_override",
         "raw_transcript_text",
         "cli_input_field",  # which field the text came from (#1729): a scalar too
+        # The percept's unstamped origin reads UNKNOWN, which the binder honours (#1944 PR B3: only tightens). A
+        # scalar str, and ``RuntimeState.update`` drops it, so it never reaches ``state.data``.
+        "cli_input_typed_by",
     }
+    assert obs["cli_input_typed_by"] == "unknown"
     # No Percept object smuggled onto the dict.
     assert all(not isinstance(v, Percept) for v in obs.values())
     assert obs["cli_input"] == "hello world"
+
+
+def test_a_sim_stamped_percept_carries_no_typed_by():
+    from dataclasses import replace
+
+    from maxim.utils.input_source import InputSource
+
+    adapter = SimulationAdapter(_OneShotSource(replace(_percept(), origin=InputSource.SIM)), response_policy=None)
+    obs = adapter.next_observation(environment=None)
+    assert "cli_input_typed_by" not in obs  # a clean sim's own words bind SIM from the run, not a carried stamp
 
 
 def test_current_percept_is_the_emitted_object():

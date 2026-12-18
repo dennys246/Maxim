@@ -258,8 +258,8 @@ def _run_interactive(work: Path) -> dict:
 
     orig_select = orch._select_aut_prompt_handler
 
-    def spy_select(prompt_handler, stop_event):
-        out = orig_select(prompt_handler, stop_event)
+    def spy_select(prompt_handler, stop_event, **kwargs):  # on_answer= (#1944 PR B3)
+        out = orig_select(prompt_handler, stop_event, **kwargs)
         rec["select"] = {"stop_event": stop_event, "sim_handler": out[1]}
         return out
 
