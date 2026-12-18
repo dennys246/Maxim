@@ -401,8 +401,16 @@
           "id": "1265",
           "ref": "#1265",
           "scope": "A sim report's lane_breakdown and latency percentiles count only that session's LLM calls, never an earlier sim's in the same process.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_session_lane_metrics_1265.py::test_the_report_holds_the_sessions_own_router_dispatches",
+            "tests/unit/test_session_lane_metrics_1265.py::test_leader_proxy_traffic_is_not_the_sessions",
+            "tests/unit/test_session_lane_metrics_1265.py::test_a_second_sim_in_the_process_reports_only_its_own_dispatches",
+            "tests/unit/test_session_lane_metrics_1265.py::test_every_sim_dispatch_is_bound_to_its_session"
+          ],
+          "red_gate": {
+            "commit": "2110e02097a7bb2853cd63084ed4f652bae7e6d0",
+            "nodeid": "tests/unit/test_session_lane_metrics_1265.py::test_every_sim_dispatch_is_bound_to_its_session"
+          }
         },
         {
           "id": "1267",

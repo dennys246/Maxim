@@ -110,6 +110,7 @@ def test_the_abort_order_is_the_tail_table_with_the_abort_only_steps_placed() ->
         td.END_IMAGINATION_SESSION,
         td.RESET_LLM_CANCELLATION,
         td.STOP_SIM_LOGGING,
+        td.RELEASE_SESSION_SINK,
         td.RELEASE_START_PROVENANCE,
     )
     order = sim_abort.ABORT_ORDER
@@ -840,7 +841,12 @@ def test_each_abort_only_steps_counterpart_still_releases_on_the_normal_path() -
     from tests.unit._orchestrator_source import start_simulation_mode_def
 
     counterparts = {step: counterpart for step, _, counterpart in sim_abort.ABORT_ONLY_STEPS}
-    assert set(counterparts) == {td.STOP_SPINNER, td.SHUT_DOWN_AUT_INSTANCE, td.RELEASE_START_PROVENANCE}
+    assert set(counterparts) == {
+        td.STOP_SPINNER,
+        td.SHUT_DOWN_AUT_INSTANCE,
+        td.RELEASE_START_PROVENANCE,
+        td.RELEASE_SESSION_SINK,
+    }
 
     # STOP_SPINNER: the main try's finally stops the spinner.
     run = start_simulation_mode_def()
@@ -882,6 +888,9 @@ def test_each_abort_only_steps_counterpart_still_releases_on_the_normal_path() -
     finals = [n for n in ast.walk(end_run) if isinstance(n, ast.Try) and n.finalbody]
     assert any("run_evidence.release" in _called(ast.Module(body=t.finalbody, type_ignores=[])) for t in finals)
     assert "run_evidence.release" in _called(_function(sim / "report.py", "release_start_provenance"))
+    # RELEASE_SESSION_SINK (#1265): end_run's finally closes the session's lane-metrics sink, after the last save.
+    assert any("close_session_sink" in _called(ast.Module(body=t.finalbody, type_ignores=[])) for t in finals)
+    assert "close_session_sink" in _called(_function(sim / "sim_teardown.py", "release_session_sink"))
 
 
 def test_the_abort_only_step_functions_release_what_they_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -934,7 +943,11 @@ def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
         for n in ast.walk(run)
         if isinstance(n, ast.Call) and any(k.arg == "setup_abort" for k in n.keywords)
     }
-    assert handed == {name for name, _ in builders} == {"start_operator_input", "_build_aut_default_network"}
+    assert (
+        handed
+        == {name for name, _ in builders}
+        == {"start_operator_input", "_build_aut_default_network", "_begin_session"}
+    )
 
 
 def _is_ledger_call(node: ast.AST, method: str) -> bool:
