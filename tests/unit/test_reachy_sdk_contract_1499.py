@@ -4,10 +4,10 @@ The unit lane has no SDK, so the controller's path sampler runs against a verbat
 copy of ``linear_pose_interpolation`` (tests/unit/_reachy_fakes.py), the lifecycle
 steps against copied poses, and the fresh-readback parser against a modelled REST
 body. These pin each copy to the installed SDK, so an SDK upgrade that changes one
-fails here instead of silently diverging. They skip wherever the SDK is absent,
-which today is every CI lane (the extras matrix has no reachy cell yet; R2's
-reachy cell, Session S's line, will run them); they run on any dev box or rig with
-the ``reachy`` extra installed.
+fails here instead of silently diverging. They skip wherever the SDK is absent
+(every lane but one); the R2 extras matrix's reachy cells install the SDK at its
+floor and its latest and run them (``extras_reachy``, #1980), as does any dev box or
+rig with the ``reachy`` extra installed.
 docs/plans/motion_path_model.md R1, R5, O8; gate 24.
 """
 
@@ -24,10 +24,15 @@ from maxim.utils.optional_deps import optional_dependency_available
 # The TESTS skip, not the module: every SDK import is inside a test, so the module still collects without the SDK.
 # A module-level importorskip skipped at collection in the nightly lanes, which run `pytest tests/ -m <marker>` and
 # fail any module skipped at collection (scripts/check_lane_roster.py); they do not install the reachy extra, and
-# this module holds no lane test (model-cache and slow nightlies red 2026-10-31 to 2026-11-21).
-pytestmark = pytest.mark.skipif(
-    not optional_dependency_available("reachy_mini"), reason="the reachy extra is absent (reachy_mini does not import)"
-)
+# this module holds none of their tests (model-cache and slow nightlies red 2026-10-31 to 2026-11-21). Its tests
+# belong to the extras-reachy lane, which installs the SDK (#1980).
+pytestmark = [
+    pytest.mark.skipif(
+        not optional_dependency_available("reachy_mini"),
+        reason="the reachy extra is absent (reachy_mini does not import)",
+    ),
+    pytest.mark.extras_reachy,  # every test here pins the real SDK; the R2 reachy cells run them (#1980)
+]
 
 
 def test_the_fake_interpolation_is_the_sdks():

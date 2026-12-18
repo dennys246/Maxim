@@ -11,7 +11,7 @@ The fake models the daemon facts the motion-path design rests on (reachy-mini 1.
 
 ``linear_pose_interpolation`` is a verbatim copy of the SDK's (``reachy_mini/utils/interpolation.py``), because the
 unit lane has no ``reachy`` extra. ``tests/unit/test_reachy_sdk_contract_1499.py`` pins the copy to the real function
-wherever the SDK is installed (no CI lane has it yet: R2's reachy cell will).
+wherever the SDK is installed: the R2 extras matrix's reachy cells, at its floor and its latest (#1980).
 """
 
 from __future__ import annotations

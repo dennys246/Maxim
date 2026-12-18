@@ -344,8 +344,9 @@ def test_the_unit_tests_pip_cache_is_skipped_on_a_reuse_by_the_coverage_gates_li
 # Jobs that install the package where a runner-side pip cache cannot reach, each with its reason.
 _UNCACHEABLE = {
     "aarch64-install": "installs inside an arm64 Docker container (/venv/bin/pip), not on the runner",
-    "extras-matrix": "R2's lane (#1335, Session S): one extra at floor/latest pins, a clean resolution by design, "
-    "and it builds nothing from an sdist",
+    "extras-matrix": "R2's lane (#1335, Session S): one extra at floor/latest pins, a clean resolution by design; "
+    "the reachy cells build PyGObject and pycairo from sdist (#1980), uncached so a cached wheel never masks a "
+    "broken source build",
 }
 
 
@@ -710,8 +711,10 @@ def test_every_hosted_runner_apt_install_goes_through_the_archive_check():
     bare = [(where, step.get("name")) for where, step in _hosted_runner_steps() if _bare_apt(step)]
     assert not bare, bare
     users = [where for where, step in _hosted_runner_steps() if "scripts/ci_apt_install.sh" in _commands(step)]
-    # extras-matrix (tts), slow-tests, unit-tests, aarch64-resolve: a site deleted without its need going is a regression
-    assert sorted(users) == [f"test.yml:{j}" for j in ("aarch64-resolve", "extras-matrix", "slow-tests", "unit-tests")]
+    # extras-matrix (tts; reachy's PyGObject build inputs, #1980), slow-tests, unit-tests, aarch64-resolve: a site
+    # deleted without its need going is a regression
+    sites = ("aarch64-resolve", "extras-matrix", "extras-matrix", "slow-tests", "unit-tests")
+    assert sorted(users) == [f"test.yml:{j}" for j in sites]
 
 
 @pytest.mark.parametrize(

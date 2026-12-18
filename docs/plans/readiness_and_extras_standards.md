@@ -105,7 +105,7 @@ upgrades `/ws`.
 
 **Order.**
 1. tts, together with the #1332 fix, and console's `/ws`, together with #1347.
-2. The extras the robot depends on: reachy, audio.
+2. The extras the robot depends on: reachy (#1980, its section below), audio.
 3. The rest, over the following patches.
 
 **The check.** Backlog **M69**: a lint that every `[project.optional-dependencies]` key has a real-library test
@@ -275,3 +275,73 @@ built lane gets a further round.
 dependencies resolve as pip picks today. So when an upstream drops an API a floor still uses (for example websockets
 removing `websockets.legacy`, which uvicorn 0.29 imports), the floor cell turns red and holds the release. That is the
 cell working: the response is to raise the floor in `pyproject.toml`, not to pin the transitive package.
+
+## R2's reachy cell (#1980): approach note (the R2 gate gains an extra; adversarial design pass before code, 2026-12-17)
+
+*As built: revised to the design pass's folds (record: [reviews/1980/design_round1.md](reviews/1980/design_round1.md); no DO-NOT-BUILD, six SHOULD-FIX and six NITs, all folded or answered there).*
+
+**Why.** No CI lane installs the `reachy` extra, so every test that pins the real Reachy Mini SDK skips everywhere but
+a developer machine: #1806 PR 3's `_dnssd_resolve` signature pin, #1499's SDK contract pins, the WebRTC probe pin, the
+WS transport's non-finite pose pin and the `no_media` acquire pin. An SDK that renamed one of them would pass CI. The
+code side fails closed (a missing helper raises `DiscoveryUnavailable`), so this is a coverage gap, not a silent-wrong
+path. R2's order (above) already names reachy next; this note adds it to the existing lane and builds no new mechanism.
+
+**What changes.** Nothing in the lane's mechanism; one new row in each of its tables:
+- `test.yml`: `extra: [console, reachy, tts]` (sorted: a test pins it to the table), and one step, `if: matrix.extra ==
+  'reachy'` plus the scope gate every step carries, placed BEFORE "Pin the
+  extra's requirements": `bash scripts/ci_apt_install.sh --no-install-recommends gcc pkg-config libgirepository1.0-dev
+  libcairo2-dev`. On Linux `reachy-mini` requires `PyGObject>=3.42.2,<=3.46.0` and (through it) `pycairo`, which publish
+  no wheels, so both build from source. The step precedes `pins` because the latest resolution's
+  `pip install --dry-run` builds the sdists' metadata too (the aarch64 resolve job's "Sdist metadata build deps" step,
+  same packages). The runtime libraries (`libgirepository-1.0-1`, `libcairo2`) come in as dependencies of the -dev
+  packages; `pulsectl`'s `libpulse0` is not loaded by any pinned test (it is on the image; not relied on).
+- `scripts/extras_matrix.py::EXTRAS["reachy"]`: `src/maxim/hardware/reachy/` (the controller, probe, discovery and
+  streams the pins exercise), `src/maxim/utils/audio.py` (`_webrtc_send_chain_ready`, the WebRTC pin's subject),
+  `src/maxim/utils/optional_deps.py` (the contract module's skip probe), `src/maxim/_offline.py`,
+  `src/maxim/exceptions.py`, `tests/unit/_reachy_fakes.py` (the fakes the pins compare),
+  `tests/unit/test_reachy_connection_options.py` (the contract test imports its mock), the five test files,
+  `tests/unit/test_reachy_sdk_pin.py`, the roster and `scripts/ci_apt_install.sh` (fold S4). `SHARED_PATHS` gains the
+  conftest's `tests/thread_guard.py` and `tests/package_attribute_guard.py` and the scripts' `_child_env.py`, which it
+  had missed for every cell, and a test now derives the list from the imports (fold S5). The residual (consumers such as `embodied_runtime/`) is caught by the push to main, the
+  nightly and the release gate, as for tts's `cli.py`.
+- `check_lane_roster.LANES["extras-reachy"] = "extras_reachy"`, the `extras_reachy` marker registered in
+  `pyproject.toml`, `scripts/lane_rosters/extras-reachy.json` (the exact 18 ids, `allowed_skips` empty; its
+  `ALLOWED_SKIP_PINS` entry 0).
+- `tests/conftest.py::_EXTRA_SKIP_REASONS["reachy"] = ("reachy extra",)` (the contract module's `skipif` reason says
+  "the reachy extra is absent"; the importorskips are already caught through `reachy_mini`'s import name).
+- The marker on every test that skips without the SDK, 18 ids (fold S2, measured by blocking the import): the
+  `no_media` acquire pin, the WebRTC probe pin, the WS transport pin, seven functions of `test_1806_pr3_discovery.py`
+  (three call `_sdk()`, four reach it through the `darwin` fixture; one is parametrized twice) and the whole
+  `test_reachy_sdk_contract_1499.py` (seven ids, one parametrized). The darwin tests patch helpers ON the real SDK
+  module, so they stay SDK-bound rather than move to a fake that would duplicate the signature pin's job. The
+  fake-driven tests in those files stay unmarked and keep running in `unit-tests`.
+- The WebRTC pin follows the push to whichever class defines it (fold S1): 1.8.4, which `latest` resolves to, moved
+  `push_audio_sample` into `AudioBase` (it drops while `_appsrc` is unset and logs a warning; 1.8.3 returned
+  silently). The `_appsrc` lifecycle is unchanged, so `_webrtc_send_chain_ready` stands; its docstring names both.
+- The WS transport pin snapshots and restores every `reachy_mini*` module around its fresh import (N6).
+- `tests/unit/test_extras_matrix.py`: `reachy` leaves `_NOT_YET_IN_MATRIX`; the ceiling drops 17 → 16.
+
+**Measured, floor (2026-12-17, Docker, `python:3.12-slim` linux/amd64 under emulation, the same apt packages):** a fresh
+interpreter with only `pip install -e ".[reachy]" pytest` (reachy-mini 1.8.3) built PyGObject 3.46.0 and pycairo
+1.29.2, `import reachy_mini` and its `utils.discovery`/`io.protocol` submodules worked, and all 174 tests of the five
+files passed with `--require-extras=reachy`, 0 skipped. Ubuntu 26.04 (`maxim-u26`, the runner's release) offers all
+four apt packages (`libgirepository1.0-dev` 1.86.0). Not measured: inside `ci_netns.sh`, and on a native amd64 runner
+(the emulated install took 11 min; the job's timeout stays 20 min, revisited from the first real run's timing).
+That run was Debian, not the runner's Ubuntu, and `ci_apt_install.sh` refuses Debian, so the apt step as written and
+the runner's gi/GLib stack are first measured by the draft PR's own reachy cells (fold S6). **Latest:** 1.8.4's wheel
+on the macOS venv: all 174 tests of the five files pass after fold S1 (18 of 18 marked tests on 1.8.3).
+
+**Inputs this cell adds, and how each could lie:**
+
+| Input | Lie | Response |
+|---|---|---|
+| the runner's apt archive | a renamed or dropped `libgirepository1.0-dev` (Ubuntu is moving to girepository-2.0; PyGObject ≤ 3.46 needs 1.0) | the apt step fails, the cell is red, a release waits; the response is a new SDK line or a pinned image, never `|| true` |
+| PyGObject's sdist build | a compiler or meson change breaks the build | red at `pins` (latest) or at install (floor); same response as any upstream break (§"R2's lane" fold 10) |
+| `reachy-mini`'s `<1.9` cap | `latest` resolving past the daemon's line | impossible: `latest` resolves under the extra's own specifier; `tests/unit/test_reachy_sdk_pin.py` holds the cap equal to `probe.SDK_REQUIREMENT` |
+| the SDK's own markers | `gstreamer-bundle` (non-Linux) or `pycaw` (Windows) expected on Linux | `verify` evaluates each marker on the runner, so the closure is Linux's (PyGObject, pycairo, pulsectl) |
+| `import reachy_mini` | it opens a device, a socket or the network at import | measured: it does not (the import is in `--require-extras`'s preflight); inside the netns a network attempt fails loudly, not silently |
+| the marker set | a real-SDK pin added later without `extras_reachy` skips in every lane forever (the gap this issue is) | a RUN-TIME check in `tests/conftest.py` (`unmarked_extra_skip`, fold S3; a static scan cannot see through `_sdk()` or a fixture): a test whose skip names the reachy extra or its import (`required_extra_skip`'s matcher) and lacks `extras_reachy` FAILS, in every lane where the SDK is absent, so `unit-tests` enforces it on every PR. `reachy` and `tts` (`_MARKER_REQUIRED_WHEN_SKIPPED`, code review SF1): no other lane installs them, so for them "skips without it" means "runs nowhere else"; the set is held equal to the matrix's extras minus every non-matrix lane's `--require-extras`. A module that skips at COLLECTION for one fails outright (code review SF2). Proved by un-marking one darwin test. Limit (as `required_extra_skip`'s): a free-text reason naming neither the extra's reason strings nor its import (`pytest.skip("SDK missing")`) is not seen; widening to a bare `reachy_mini` would hit body names such as `reachy_mini_infant` |
+| the module-level stubs | `test_motion_finite_1496.py`'s autouse fixture stubs `reachy_mini`, so the pin could run against the stub | the pin's `_real_reachy_sdk_modules` fixture removes every `reachy_mini*` entry from `sys.modules` before its `importorskip` and restores the snapshot afterwards (dropping what the pin imported); measured passing against the real SDK, and `verify` + `--require-extras` prove the real one is installed |
+
+**Cost.** Two more nightly cells (floor and latest), each a source build of two packages. A PR runs them only when it
+touches the table's paths. Like every R2 cell, a red one holds a release (`check_nightlies.py`), which is intended.
