@@ -77,32 +77,38 @@ The private-name scan, signing windows, the review-round rules and "the owner me
 
 ## 4. Tooling change (its own reviewed PR, before first use)
 
-A defect found while writing this plan is fixed first, in its own PR: `_branch_rules` asks for
-`repos/{slug}/rules/branch/{base}`, which returns 404 (the endpoint is `rules/branches/{base}`), so it always falls
-back to every active ruleset, branch or tag, whatever it targets, and reports, for example, the ledger branch's
-signed-commits rule as gating `main`.
+A defect found while writing this plan was fixed first, in its own PR (#2015): `_branch_rules` asked for
+`repos/{slug}/rules/branch/{base}`, which returns 404 (the endpoint is `rules/branches/{base}`), so it always fell
+back to every active ruleset, branch or tag, whatever it targets, and reported, for example, the ledger branch's
+signed-commits rule as gating `main`. #2015 also reads the classic branch protection's required contexts.
 
-Then `scripts/pr_merge_readiness.py` learns stacks, using the PR object's `stack` field (null outside a stack):
-- detect that a PR is in a stack, and judge every PR from the bottom of the stack up to the given one;
-- judge each PR's checks on its own head, but read the branch rules, the required contexts, the suite-of-record pin,
-  the code-scanning rule and the up-to-date state against `main`, the stack's final base. Today these are read from
-  the PR's `baseRefName`, which for an upper PR is the lower PR's unprotected branch: `strict` is judged against that
-  branch, the suite-of-record pin is read from a file the lower PR can edit, and required checks fall back to name
-  patterns. Once the defect above is fixed, the ruleset rules (code scanning, and signatures if `main` ever enforces
-  them) would also be read for that branch and come back empty, so the stack change reads them for `main`;
-- require `main`'s tip to be an ancestor of every head in the stack (compare API, `behind_by == 0`), and not trust an
-  upper layer's `mergeStateStatus` for this (§2); otherwise the verdict is UNSETTLED, because no run covers current
-  `main` plus every layer;
-- refuse READY if a PR's head moved since the head its last review round read (a rebase or an unreviewed push);
-- for a stacked PR, name `merge-async` (top PR only) as the merge path, and make the BEHIND message name the GraphQL
-  merge-update for each layer from the bottom up.
+Then `scripts/pr_merge_readiness.py` learns stacks. The design, its adversarial pass and the three owner decisions
+are in [stacked_prs_readiness_approach.md](stacked_prs_readiness_approach.md); in short:
+- detect a stack from the PR object's `stack` field, which GitHub omits on an unstacked PR, so "not stacked" also
+  needs the open-stacks listing to name no stack holding the PR (that listing is what catches a bottom PR);
+- READY only for the TOP open member, judging every open member bottom-up (`stack-not-top` otherwise); a merged,
+  closed or fork member, or a stack whose base is not the default branch, is BLOCKING;
+- judge each member's checks on its own head, but read the branch rules, the required contexts, the suite-of-record
+  pin, the code-scanning rule and `strict` for `main`, the stack's final base, never the member's `baseRefName`
+  (for an upper PR that is the lower PR's unprotected branch, whose pin file the lower PR can edit);
+- require `main`'s tip to be an ancestor of every head, and each lower head of the head above it (compare API,
+  judged on `behind_by`, since `diverged` is the normal behind case; never an upper layer's `mergeStateStatus`):
+  behind is BLOCKING `stack-behind` / `stack-not-carried-up`, naming the merge-update layer by layer from the bottom;
+  a read that cannot settle it, or a stack that moves during the read, is UNSETTLED;
+- refuse READY if a member's head moved since the `Reviewed-head:` line in its body, unless every commit after it is
+  a verified two-parent merge whose tree equals git's own clean merge (computed in an isolated repo with no
+  attributes, merge drivers or user config); carry-ups pass, hand-written commits need a new round;
+- on every PR, stacked or not: a non-default base is BLOCKING (`base-not-default` on an unstacked PR: retarget
+  first; `stack-base-not-default` for a stack, judged on the stack's base), and so is any unsigned commit;
+- print the stack bottom-up and name `merge-async` on the top PR as the merge path.
 
-Tests in `tests/unit/test_pr_merge_readiness.py` cover: a stack whose middle PR is red; a stack missing a check on
-one head; an upper PR whose base branch has no rules; a stack behind `main`; a lower head that moved after the upper
-PR's CI ran; and a PR outside any stack (verdict unchanged).
+Tests in `tests/unit/test_pr_merge_readiness.py` cover each of these, including a stack whose middle PR is red, a
+stack missing a check on one head, an upper PR whose base branch has no rules, a stack behind `main`, a lower head
+that moved after the upper PR's CI ran, and a PR outside any stack (verdict unchanged apart from the two
+every-PR rules above).
 
-`scripts/pr_overlap.py::parse_prs` keeps only PRs based on `main`, so it lists stacked PRs as "stacked on #N"
-under their bottom PR.
+`scripts/pr_overlap.py::parse_prs` keeps only PRs based on `main`; listing stacked PRs as "stacked on #N" under
+their bottom PR is its own small PR.
 
 ## 5. Measurements
 
