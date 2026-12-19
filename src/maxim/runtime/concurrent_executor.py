@@ -149,7 +149,7 @@ class ConcurrentExecutor:
 
         results: list[ToolOutput | None] = [None] * len(actions)
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="ToolBatch") as pool:
             future_to_idx: dict[Future, int] = {
                 pool.submit(self.executor.execute, action): i for i, action in enumerate(actions)
             }

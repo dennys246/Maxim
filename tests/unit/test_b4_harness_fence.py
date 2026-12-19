@@ -1257,6 +1257,64 @@ def test_an_open_entry_message_never_prints_its_path() -> None:
     assert any("open component" in r for r in reasons) and not any("/home/someone" in r for r in reasons)
 
 
+_SECRET = "/home/someone"
+
+
+def _config(r: dict[str, Any]) -> dict[str, Any]:
+    return _channels(r)["config"]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda r: _config(r).update(llm_config=[{"path": f"{_SECRET}/llm.json", "sha256": None}]), "llm_config"),
+        (lambda r: _config(r).update(llm_config=[{"path": f"{_SECRET}/llm.json", "sha256": K1}]), "pinned pair"),
+        (lambda r: _config(r).update(llm_config=f"{_SECRET}/llm.json"), "llm_config"),
+        (lambda r: r["b4"]["launch_spec"].update(cwd=f"{_SECRET}/cwd"), "cwd"),
+        (
+            lambda r: _channels(r)["components"].append({"path": "x.yaml", "root": f"{_SECRET}/r", "sha256": K1}),
+            "open component",
+        ),
+    ],
+)
+def test_no_refusal_message_prints_a_home_path(mutate: Any, fragment: str) -> None:
+    """Verdict text can be committed: llm_config (an absolute realpath), a wrong cwd and a raw root never print."""
+    reasons = _b_row_reasons(mutate)
+    assert any(fragment in r for r in reasons), reasons
+    assert not any(_SECRET in r for r in reasons), reasons
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda r: _config(r).update(llm_config=[{"path": [_SECRET], "sha256": K1}]), "llm_config entry is open"),
+        (lambda r: _config(r).update(llm_config=[{"path": "x", "sha256": f"{_SECRET}/s"}]), "llm_config entry is open"),
+        (
+            lambda r: _channels(r)["components"].append({"path": "x.yaml", "root": "bundled", "sha256": _SECRET}),
+            "open component",
+        ),
+    ],
+)
+def test_a_malformed_entry_is_refused_without_a_crash_or_its_value(mutate: Any, fragment: str) -> None:
+    """An unhashable llm_config path used to raise TypeError; a non-hex sha256 is shown as "other"."""
+    reasons = _b_row_reasons(mutate)
+    assert any(fragment in r for r in reasons), reasons
+    assert not any(_SECRET in r for r in reasons), reasons
+
+
+def test_a_served_identity_mismatch_does_not_print_the_identity() -> None:
+    row = _pair()[1]
+    row["sims"][0][F.SERVED_IDENTITY_KEY] = f"{_SECRET}/models/x.gguf"
+    problems = F._check_served_identity(row, {"served_identity": "sha256:" + K1})
+    assert any("differs from the pin" in p for p in problems) and not any(_SECRET in p for p in problems), problems
+
+
+def test_a_missing_pins_file_message_has_no_path(tmp_path: Path) -> None:
+    missing = tmp_path / "someone" / "pins.json"
+    pins, problems = F.load_pins(missing, expected_sha256="0" * 64)
+    assert pins is None and problems and not any(str(tmp_path) in p for p in problems), problems
+
+
 @pytest.mark.parametrize(
     "change",
     [

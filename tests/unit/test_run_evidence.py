@@ -115,7 +115,7 @@ def test_an_unreadable_home_stamps_none(data_home: Path, monkeypatch) -> None:
     def boom(root):
         raise PermissionError("denied")
 
-    monkeypatch.setattr(sd, "stores_digest", boom)
+    monkeypatch.setattr(sd, "stores_entries", boom)  # the boot read walks the home once (#1944 PR B5)
     token = rev.begin(harness_run=True)
     try:
         assert rev.stamp_for(token)["boot_stores_sha256"] is None
@@ -130,6 +130,7 @@ def test_a_run_no_harness_spawned_takes_no_boot_digest(data_home: Path, monkeypa
         raise AssertionError("the data home was walked")
 
     monkeypatch.setattr(sd, "stores_digest", walked)
+    monkeypatch.setattr(sd, "stores_entries", walked)  # the boot read's walk (#1944 PR B5)
     token = rev.begin(harness_run=False)
     try:
         assert rev.stamp_for(token)["boot_stores_sha256"] is None

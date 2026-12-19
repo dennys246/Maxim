@@ -1,0 +1,7 @@
+- The simulation narrator's `set_entity_sensor` and `damage_component` guides are built from the AUT's own body (#1123).
+  - `set_entity_sensor` lists every sensor the tool can set, each with the range its write is clamped to. It no longer offers `health` on a body whose health is derived (every humanoid and creature body, where the call failed), and no longer states a fixed 0.0-1.0 range.
+  - `damage_component` lists the parts that can take damage. A body with none is told the tool is not available to it.
+- Both tools now need the target named. `set_entity_sensor` needs a `sensor` and exactly one of `value` / `delta`; `damage_component` needs a `component`. Before, a call with neither value nor delta set the sensor to 1.0 and reported success, a call with no sensor wrote `health`, and a call with no part damaged the torso. Each refusal lists what the body has.
+- A reflex whose `set_entity_sensor` response names no `sensor`, or whose `damage_component` response names no `component`, is refused when its spec loads. In a bundled archetype file, one such reflex disables that archetype with a WARNING.
+- Every bad-input refusal from `set_entity_sensor`, and a bad `amount` to `damage_component`, now carries the `INVALID_INPUT` error kind, as a bad part already did. Before, they were booked as external failures.
+- `damage_component`'s `amount` and `inject_pain`'s `intensity` refuse a boolean. Before, `true` was read as 1.0: full damage, or full-intensity pain.

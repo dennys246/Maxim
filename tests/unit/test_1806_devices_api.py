@@ -178,11 +178,11 @@ def test_resolve_changes_nothing(data_home, probes) -> None:
 
 
 def test_resolve_refuses_the_proxy_the_connect_would_refuse(data_home, probes, monkeypatch) -> None:
-    from maxim.exceptions import DeviceConfigRefused
+    from maxim.exceptions import DeviceConfigRefused, DeviceLocalRefused
 
     _, answers = probes
     answers[HOST] = _outcome(HOST)
-    monkeypatch.setattr(identity, "proxy_refusal", lambda address: DeviceConfigRefused(f"proxied {address}"))
+    monkeypatch.setattr(identity, "proxy_refusal", lambda address: DeviceLocalRefused(f"proxied {address}"))
     with pytest.raises(DeviceConfigRefused, match=f"proxied {HOST}"):
         devices.resolve("rosie")
 

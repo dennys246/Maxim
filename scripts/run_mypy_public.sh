@@ -25,6 +25,7 @@ FILES=(
     src/maxim/cli_device.py
     src/maxim/hardware/device_state.py
     src/maxim/hardware/devices_types.py
+    src/maxim/hardware/reachy/discovery.py
     src/maxim/runtime/executor.py
     src/maxim/runtime/agent_loop.py
     src/maxim/runtime/loop_setup.py

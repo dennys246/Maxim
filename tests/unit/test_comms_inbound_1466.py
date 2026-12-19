@@ -99,9 +99,6 @@ def _api(monkeypatch, bus, *, signature_valid: bool = True):
     validator.RequestValidator = _AlwaysValid
     monkeypatch.setitem(sys.modules, "twilio", sys.modules.get("twilio") or types.ModuleType("twilio"))
     monkeypatch.setitem(sys.modules, "twilio.request_validator", validator)
-    # create_api_app's _load_env() would write a developer's .env (real Twilio credentials, MAXIM_COMMS_ENABLED)
-    # straight into os.environ, outside monkeypatch, for every later test
-    monkeypatch.setattr("maxim.comms.api._load_env", lambda: None)
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test-token")
     monkeypatch.setenv("MAXIM_API_TOKEN", "api-token")
 

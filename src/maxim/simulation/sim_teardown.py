@@ -1634,12 +1634,27 @@ def seal_run(tail: SimTail, report: Any, report_dir: str, finish_reason: str) ->
         logger.warning("run evidence: no record to seal; the report keeps the empty stamp")
         return
     try:
-        record.seal(finish_reason=finish_reason, writers_alive=_writers_alive(tail), timeout_s=ROUTER_IDLE_TIMEOUT_S)
+        record.seal(
+            finish_reason=finish_reason,
+            writers_alive=_writers_alive(tail),
+            state_owed=os.path.lexists(Path(report_dir) / report.session_id / AUT_STATE_OWED_FILE),
+            timeout_s=ROUTER_IDLE_TIMEOUT_S,
+        )
     except Exception:
         log_swallowed_exception(site="sim_teardown.py:seal_run")
         return
-    refresh_report_stamp(tail, report)
-    save_report(report, base_dir=report_dir)
+
+    def _end_digest_then_stamp() -> None:
+        # After the bio telemetry, the session directory's last write other than report.json, and before that write
+        # (#1944 PR B5, §Round-3 folds item 4): the end digest binds every store a resume of this session reads. A
+        # digest that raises leaves it None (fails closed) and the save goes on: the report is still written.
+        try:
+            record.capture_end()
+        except Exception:
+            log_swallowed_exception(site="sim_teardown.py:seal_run.end_digest")
+        refresh_report_stamp(tail, report)
+
+    save_report(report, base_dir=report_dir, before_write=_end_digest_then_stamp)
 
 
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:

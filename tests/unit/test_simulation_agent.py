@@ -40,10 +40,12 @@ class TestSimulationBridge:
         assert isinstance(bridge.percept_source, ConversationalSource)
         assert isinstance(bridge.action_sink, RecordingSink)
 
-    def test_send_and_wait_timeout(self):
+    def test_send_and_wait_timeout(self, owned):
         """send_and_wait returns timed_out=True when no actions appear."""
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
         result = bridge.send_and_wait("hello", timeout=0.5)
         assert result["turn"] == 1
@@ -51,10 +53,12 @@ class TestSimulationBridge:
         assert result["response"] is None
         assert result["actions"] == []
 
-    def test_send_and_wait_detects_response(self):
+    def test_send_and_wait_detects_response(self, owned):
         """send_and_wait returns when actions appear in the sink."""
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         # Simulate AUT responding after a short delay
@@ -73,10 +77,12 @@ class TestSimulationBridge:
         assert result["response"] == "I can help with that"
         assert len(result["actions"]) == 1
 
-    def test_send_and_wait_settle_captures_multi_action(self):
+    def test_send_and_wait_settle_captures_multi_action(self, owned):
         """settle detection waits for all actions in a multi-action response."""
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=5.0, settle_s=0.5, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=5.0, settle_s=0.5, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         def fake_aut():
@@ -101,10 +107,12 @@ class TestSimulationBridge:
         assert len(result["actions"]) == 2
         assert result["response"] == "Here's what I found"
 
-    def test_send_and_wait_collects_multiple_responses(self):
+    def test_send_and_wait_collects_multiple_responses(self, owned):
         """Response text joins every speech action's utterance (#1261), not its receipt."""
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         def fake_aut():
@@ -121,11 +129,16 @@ class TestSimulationBridge:
 
         assert result["response"] == "First part\nSecond part"
 
-    def test_send_and_wait_stop_event(self):
+    def test_send_and_wait_stop_event(self, owned):
         """send_and_wait returns early when stop_event is set."""
         stop = threading.Event()
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=10.0, stop_event=stop, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True,
+                response_timeout=10.0,
+                stop_event=stop,
+                loop_slot=NoRunEvidence("test: no run report"),
+            )
         )
 
         def cancel_soon():
@@ -143,10 +156,12 @@ class TestSimulationBridge:
         assert elapsed < 2.0  # Should return well before 10s timeout
         assert result["timed_out"] is True
 
-    def test_blocked_actions_tracked(self):
+    def test_blocked_actions_tracked(self, owned):
         """Blocked actions are returned in the blocked list."""
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         def fake_aut():
@@ -172,9 +187,11 @@ class TestSimulationBridge:
         assert result["blocked"][0].tool_name == "bash"
         assert "dangerous" in result["blocked"][0].block_reason
 
-    def test_turn_count_increments(self):
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=0.3, settle_s=0.1, loop_slot=NoRunEvidence("test: no run report")
+    def test_turn_count_increments(self, owned):
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=0.3, settle_s=0.1, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
         bridge.send_and_wait("turn 1")
         bridge.send_and_wait("turn 2")
@@ -425,12 +442,14 @@ class TestSimulationTools:
 
 
 class TestExtendSimulationTool:
-    def test_extend_uses_main_bridge_when_no_sub(self):
+    def test_extend_uses_main_bridge_when_no_sub(self, owned):
         """Without a sub-AUT, extend uses the main bridge."""
         from maxim.simulation.tools import ExtendSimulationTool
 
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         # Fake a response on the main bridge
@@ -449,15 +468,19 @@ class TestExtendSimulationTool:
         assert result.output["extended_sub_simulation"] is False
         assert result.output["response"] == "Extended response"
 
-    def test_extend_uses_sub_bridge_when_available(self):
+    def test_extend_uses_sub_bridge_when_available(self, owned):
         """With an active sub-AUT, extend uses the sub-bridge."""
         from maxim.simulation.tools import ExtendSimulationTool
 
-        main_bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        main_bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
-        sub_bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+        sub_bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=0.5, settle_s=0.2, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         # Fake response on sub-bridge

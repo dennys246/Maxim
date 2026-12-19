@@ -479,6 +479,7 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
     modules_before = set(sys.modules)
     clock.install()
     aut = None
+    agent = None
     try:
         os.chdir(workdir)  # a scratch CWD (the loop's state file is under the data home since #1264)
         world = _ScriptedWorld(clock, submerged=spec["submerged"])
@@ -594,6 +595,8 @@ def run_arm(arm: str, workdir: Path) -> dict[str, Any]:
         os.chdir(old_cwd)
         for obj, name, orig in saved:
             setattr(obj, name, orig)
+        if agent is not None:
+            agent.stop_plan_threads()  # #1263: the run's end stops the agent's writers, as run_minecraft_aut does
         if aut is not None:
             try:
                 aut.bio.on_session_end()

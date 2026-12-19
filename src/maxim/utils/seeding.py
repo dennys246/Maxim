@@ -18,11 +18,19 @@ import hashlib
 import logging
 import os
 import random
+import threading
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
 # Module-level flag to track whether seeding has been applied
 _global_seed: int | None = None
+# #1305: how many owned generators each owner key has built since the last seed_all (owned_rng).
+_owned_counts: dict[str, int] = {}
+_owned_lock = threading.Lock()
 
 
 def seed_all(seed: int) -> None:
@@ -37,9 +45,12 @@ def seed_all(seed: int) -> None:
         - random.seed()
         - numpy.random.seed() (if numpy is importable)
         - torch.manual_seed() + torch.cuda.manual_seed_all() (if torch is importable)
+        - the seed :func:`owned_rng` / :func:`owned_np_rng` derive from, and their per-owner counts back to 0
     """
     global _global_seed
-    _global_seed = seed
+    with _owned_lock:
+        _global_seed = seed
+        _owned_counts.clear()
 
     # PYTHONHASHSEED — set for subprocess propagation. Note: changing this
     # after interpreter start doesn't affect the current process's hash()
@@ -94,12 +105,45 @@ def make_agent_rng(base_seed: int, agent_id: str) -> random.Random:
     Returns:
         A random.Random instance seeded deterministically from the inputs.
     """
-    # Mix seed and agent_id via SHA-256 for uncorrelated derivation
-    h = hashlib.sha256(f"{base_seed}:{agent_id}".encode()).hexdigest()
-    derived_seed = int(h[:16], 16)  # Use first 64 bits
+    derived_seed = _derive_seed(base_seed, agent_id)
     rng = random.Random(derived_seed)
     logger.debug("Agent RNG: agent_id=%s derived_seed=%d", agent_id, derived_seed)
     return rng
+
+
+def _derive_seed(base_seed: int, key: str) -> int:
+    """Mix seed and key via SHA-256 for an uncorrelated derivation (first 64 bits)."""
+    h = hashlib.sha256(f"{base_seed}:{key}".encode()).hexdigest()
+    return int(h[:16], 16)
+
+
+def _owned_seed(owner: str) -> int | None:
+    """The seed of the next generator ``owner`` builds: derived from the seed seed_all last set, the owner key and
+    how many generators that key has built since then (so two instances of one class draw different streams).
+    None when no seed was set: the run is unseeded."""
+    with _owned_lock:
+        n = _owned_counts.get(owner, 0)
+        _owned_counts[owner] = n + 1
+        base = _global_seed
+    return None if base is None else _derive_seed(base, f"owned:{owner}#{n}")
+
+
+def owned_rng(owner: str) -> random.Random:
+    """A stdlib generator owned by one object (#1305), never the process-global ``random`` stream.
+
+    After ``seed_all(s)``, objects built in the same order get the same streams, whatever else draws from the
+    global streams meanwhile, and a draw from one never advances them. ``owner`` names the owning class (a stable
+    string, e.g. ``"attention.AttentionNetwork"``). Unseeded runs get an unseeded generator.
+    """
+    return random.Random(_owned_seed(owner))
+
+
+def owned_np_rng(owner: str) -> np.random.Generator:
+    """The numpy counterpart of :func:`owned_rng`: a ``numpy.random.Generator``, never the legacy global
+    ``np.random`` stream."""
+    import numpy as np
+
+    return np.random.default_rng(_owned_seed(owner))
 
 
 def stable_hash_32(text: str) -> int:

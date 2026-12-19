@@ -24,7 +24,7 @@ import maxim
 from maxim.simulation import report as report_mod
 from maxim.simulation.orchestrator import _restore_aut_from_session
 from maxim.simulation.report import SimulationReport, resume_stamp, run_provenance
-from maxim.simulation.sim_types import load_resume_context_at
+from maxim.simulation.sim_types import read_resume_report_at
 from maxim.utils import code_tree
 
 REPO = Path(maxim.__file__).resolve().parents[2]
@@ -280,9 +280,9 @@ def test_a_resume_that_did_not_load_says_so(tmp_path: Path, case: str) -> None:
 def test_the_resume_context_names_the_directory_it_resolved(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     d = _prior(tmp_path, "20260929_120000_full")
-    data, resolved = load_resume_context_at("20260929_120000")  # a prefix
-    assert data == {"goal": "g"} and resolved == d.resolve()
-    assert load_resume_context_at("nope") == (None, None)
+    report = read_resume_report_at("20260929_120000")  # a prefix
+    assert report is not None and report.data == {"goal": "g"} and report.directory == d.resolve()
+    assert read_resume_report_at("nope") is None
 
 
 def test_a_prefix_resume_is_stamped_as_not_loaded(tmp_path: Path, monkeypatch) -> None:
@@ -293,8 +293,9 @@ def test_a_prefix_resume_is_stamped_as_not_loaded(tmp_path: Path, monkeypatch) -
     record = _restore_aut_from_session(
         "20260929_120000", persistent_agent=None, aut_hippocampus=_Store(), aut_nac=_Store(), aut_memory_hub=None
     )
-    data, resolved = load_resume_context_at("20260929_120000")
-    record.update(context_dir=str(resolved), context_loaded=bool(data))
+    report = read_resume_report_at("20260929_120000")
+    assert report is not None
+    record.update(context_dir=str(report.directory), context_loaded=bool(report.data))
     stamp = resume_stamp(record)
     assert stamp["context_loaded"] is True and stamp["resume_loaded"] is False
 
@@ -341,7 +342,8 @@ def test_the_sim_records_what_its_resume_did() -> None:
     calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
     (restore,) = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "_restore_aut_from_session"]
     assert ast.unparse(restore.args[0]) == "resume_session"
-    (context,) = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "_load_resume_context_at"]
+    # The path-returning read that also hashes the bytes it parsed (#1944 PR B5; it replaced ``load_resume_context_at``)
+    (context,) = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "_read_resume_report_at"]
     updates = [
         c
         for c in calls

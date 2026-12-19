@@ -994,6 +994,13 @@ _CONTROL_PLANE_DATA_FILES: tuple[tuple[str, ...], ...] = (
     ("util", "active_llm_model.txt"),
     *(("util", f"active_llm_model.{role}.txt") for role in _ROLES),
     *(("util", f"drained_nodes.{role}.txt") for role in _ROLES),
+    # #1825 (owner 2026-12-18): the configs Maxim used to read from the launch directory. The key and phrase responses
+    # map a keypress or a heard phrase to a Maxim call; whisper.json sets what the microphone transcribes. The env
+    # overrides (MAXIM_KEY_RESPONSES, MAXIM_PHRASE_RESPONSES, MAXIM_WHISPER_CONFIG) and a source checkout's own
+    # data/util copies are a stated residual, as for llm.json
+    ("util", "key_responses.json"),
+    ("util", "phrase_responses.json"),
+    ("util", "whisper.json"),
 )
 # The env-independent name rule: realpath components (folded) that END with one of these, or CONTAIN the pair.
 _CONTROL_PLANE_NAME_SUFFIXES: tuple[tuple[str, ...], ...] = tuple((".maxim", *f) for f in _CONTROL_PLANE_DATA_FILES)

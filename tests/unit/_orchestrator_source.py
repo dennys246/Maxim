@@ -91,6 +91,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_build_run_sources"),  # #1944 PR B2: the bridge and narrator-source construction, moved out
+    ("orchestrator.py", "_aut_prompting"),  # #1944 PR B3: the AUT prompt handler choice and registry build, moved out
+    ("orchestrator.py", "_inject_opening"),  # #1944 PR B5: the narrator's opening inject (resume or kickoff), moved out
     ("orchestrator.py", "_warm_aut_router"),
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
@@ -193,6 +195,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     # #1839 PR B (2026-11-30, the §10 stdin slice, P6): the stdin phase, moved verbatim to operator_input.py (the
     # operator command parser and the line reader stay nested in it)
     ("operator_input.py", "start_operator_input"),
+    ("operator_input.py", "_show_interactive_hint"),  # #1944 PR B3: the interactive hint, moved out of it (rule T)
     # #1839 PR B (2026-11-30): the setup-abort ledger's stop stage, factored out of _signal_shutdown (which calls it),
     # and the three abort-only release steps (new code: the ledger walks them, end_run never does)
     ("sim_teardown.py", "signal_run_stop"),
@@ -293,6 +296,8 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
     "maxim.models.language.types": "#1396 bullet 2: _build_aut_router lets LocalModelUnavailable (a declined "
     "--aut-model) past its broad except, so the run refuses instead of measuring the shared model; a new "
     "dependency, not run code moved out",
+    "maxim.utils.input_source": "#1944 PR B5: _inject_opening binds the resume prompt InputSource.UNKNOWN unless the "
+    "run resumed a prior whose stamp reads clean; a new dependency, not run code moved out",
     "maxim.models.language.call_accounting": "#1227: _stamp_aut_agent_id reserves the stamped AUT id "
     "(call_accounting.reserve_agent_id) so the per-identity counts B0b reads always keep its own key; a new "
     "dependency, not run code moved out",
@@ -307,6 +312,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("sim_types.py", "read_resume_report_at"): (
+        "#1944 PR B5: the resume read with the SHA-256 of the bytes it parsed (inherited_from's report_sha256); it "
+        "replaced load_resume_context_at. Evidence support, not orchestrator run code"
+    ),
     ("tools.py", "_sub_loop_slot"): (
         "#1944 PR B2: a sub-simulation's run-evidence loop slot, found through its router; evidence support, not "
         "orchestrator run code"
@@ -369,6 +378,26 @@ NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
     ("report.py", "_tool_usage"): (
         "#1185: build_report's tool usage breakdown moved out verbatim (rule T, after the synthetic-marker filter "
         "touched it); report assembly, not orchestrator run code"
+    ),
+    ("tools.py", "_freeze_entry"): (
+        "#1123: freezes a tool's body-built prompt_entry() read-only, like NARRATOR_TOOL_DESCRIPTIONS; tool "
+        "descriptions, not orchestrator run code"
+    ),
+    ("tools.py", "_damageable_parts"): (
+        "#1123: the AUT body's damageable part names, shared by damage_component's error and its guide; tool "
+        "input guidance, not orchestrator run code"
+    ),
+    ("tools.py", "_settable_sensor_names"): (
+        "#1123: the AUT body's settable sensor names for set_entity_sensor's error; tool input guidance, not "
+        "orchestrator run code"
+    ),
+    ("tools.py", "_settable_sensors"): (
+        "#1123: the AUT body's settable sensors with their declared ranges for set_entity_sensor's guide; tool "
+        "input guidance, not orchestrator run code"
+    ),
+    ("tools.py", "_sensor_listing"): (
+        "#1123: the 'it has: ...' sensor list a refused set_entity_sensor call shows; tool input guidance, not "
+        "orchestrator run code"
     ),
 }
 

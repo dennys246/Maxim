@@ -23,7 +23,7 @@ from typing import Any
 from maxim.exceptions import ToolEffectRefused
 from maxim.simulation.dm_schema import CampaignDef, EncounterDef, roll_dice
 from maxim.utils.call_identity import CallRole, role_scope
-from maxim.utils.input_source import derived_scope
+from maxim.utils.input_source import InputSource, derived_scope
 from maxim.utils.net import redact_urls
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,27 @@ _SAFE_OPS = {
     ast.USub: operator.neg,
     ast.UAdd: operator.pos,
 }
+
+
+def _player_origin(response: Any, handler: Any) -> InputSource | None:
+    """The origin a player's answer binds when the DM hands it to the AUT (#1944 PR B3; owner decision 2026-12-15).
+    Only the run's own ``SimPromptHandler``, as built (``prompts.reports_its_source``), is believed: its default
+    (nothing read) is ``None``, the bridge's own sim origin; a line it read binds by ``prompts.stdin_origin``,
+    ``None`` at a terminal (in-fiction speech never binds OPERATOR, #1944) and ``UNKNOWN`` when piped. Any other
+    handler's answer, or one whose source is unknown, is ``UNKNOWN``. The SimPromptHandler counted the line when it
+    was delivered."""
+    from maxim.interactive.prompts import AnswerSource, SimPromptHandler, construction_state, reports_its_source
+    from maxim.interactive.prompts import stdin_origin, typed_at_terminal
+
+    source = getattr(response, "answer_source", None)
+    # The DM holds no record, so its state is read now: the type, method and shadow checks still hold.
+    if type(handler) is not SimPromptHandler or not reports_its_source(handler, construction_state(handler)):
+        return InputSource.UNKNOWN
+    if source is AnswerSource.DEFAULT:
+        return None
+    if source is AnswerSource.STDIN:
+        return stdin_origin(typed_at_terminal(), typed=None)
+    return InputSource.UNKNOWN
 
 
 def _safe_eval_expr(expr: str, variables: dict[str, float]) -> float:
@@ -218,11 +239,11 @@ class DMRuntime:
                 from maxim.simulation.sim_logger import display_scene
 
                 display_scene(stimulus)
-                choice = self._prompt_human_choice(encounter)
+                choice, choice_origin = self._prompt_human_choice(encounter)
                 log.info("DM: Player chose '%s'", choice)
                 # Tell the AUT the narrative + choice outcome so it can
                 # generate flavour text / maintain conversational context.
-                self._deliver_and_wait(f"{stimulus}\n\n[Player chose: {choice}]")
+                self._deliver_and_wait(f"{stimulus}\n\n[Player chose: {choice}]", origin=choice_origin)
             else:
                 # Automated mode: AUT decides via ChooseTool or text classification.
                 # The narration must still be SHOWN. Previously display_scene was
@@ -351,7 +372,7 @@ class DMRuntime:
         # Fall back to text/LLM classification
         return self._classify_choice(response, encounter)
 
-    def _prompt_human_choice(self, encounter: EncounterDef) -> str:
+    def _prompt_human_choice(self, encounter: EncounterDef) -> tuple[str, Any]:
         """Prompt the human player for a choice via SimPromptHandler.
 
         If the user types free text that doesn't match any choice, it's
@@ -359,8 +380,8 @@ class DMRuntime:
         The choice prompt then repeats, letting the user roleplay or ask
         questions before committing to an actual choice.
 
-        Returns the choice string (lowercased to match encounter keys).
-        On timeout, defaults to the first choice.
+        Returns the choice string (lowercased to match encounter keys) and the origin its delivery to the AUT binds
+        (:func:`_player_origin`). On timeout, defaults to the first choice, the sim's own (origin ``None``).
         """
         from maxim.interactive.prompts import PromptRequest, PromptType
 
@@ -378,7 +399,8 @@ class DMRuntime:
 
             if response.timed_out:
                 log.info("DM: Player timed out — defaulting to '%s'", encounter.choices[0])
-                return encounter.choices[0]
+                return encounter.choices[0], None
+            origin = _player_origin(response, self._prompt_handler)
 
             value = response.value.strip()
             if not value:
@@ -389,11 +411,11 @@ class DMRuntime:
             # Try exact match against encounter choices
             for c in encounter.choices:
                 if c.lower() == value_lower:
-                    return c
+                    return c, origin
             # Fuzzy: check if the display label matches
             for i, dc in enumerate(display_choices):
                 if dc.lower() == value.lower():
-                    return encounter.choices[i]
+                    return encounter.choices[i], origin
 
             # Not a recognized choice — treat as free-text roleplay.
             # Send to the AUT as a percept so the agent can respond,
@@ -408,11 +430,13 @@ class DMRuntime:
 
             try:
                 # In-fiction player speech binds the bridge's own sim origin, never OPERATOR (#1944): an OPERATOR
-                # stamp would let role-play text satisfy the human-approver set.
+                # stamp would let role-play text satisfy the human-approver set. Text not typed at a terminal binds
+                # UNKNOWN (#1944 PR B3, _player_origin).
                 self._bridge.send_and_wait(
                     f"[Player says: {value}]",
                     salience=0.8,
                     novelty=0.7,
+                    origin=origin,
                 )
             except Exception:
                 pass
@@ -527,10 +551,11 @@ class DMRuntime:
         log.info("DM: campaign yielded to a process stop at encounter '%s'", self._state.current_encounter)
         return True
 
-    def _deliver_and_wait(self, stimulus: str) -> dict[str, Any]:
-        """Send stimulus to AUT via bridge and wait for response."""
+    def _deliver_and_wait(self, stimulus: str, *, origin: Any = None) -> dict[str, Any]:
+        """Send stimulus to AUT via bridge and wait for response. ``origin``: who wrote it, for this turn only
+        (``SimulationBridge.send_and_wait(origin=)``); ``None`` is the bridge's own."""
         try:
-            result = self._bridge.send_and_wait(stimulus, salience=0.8, novelty=0.7)
+            result = self._bridge.send_and_wait(stimulus, salience=0.8, novelty=0.7, origin=origin)
             return result if isinstance(result, dict) else {"raw": str(result)}
         except Exception as e:
             log.warning("DM: Bridge delivery failed: %s", e)

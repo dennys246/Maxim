@@ -117,14 +117,16 @@ class TestBridgeNoopHandling:
         timed_out = len(real_actions) == 0
         assert timed_out is False
 
-    def test_response_text_excludes_noop(self):
+    def test_response_text_excludes_noop(self, owned):
         """The real bridge's response text ignores noop markers: a marker carries no utterance (#1261)."""
         import threading
 
         from maxim.simulation.bridge import SimulationBridge
 
-        bridge = SimulationBridge(
-            approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+        bridge = owned(
+            SimulationBridge(
+                approval_exempt=True, response_timeout=5.0, settle_s=0.3, loop_slot=NoRunEvidence("test: no run report")
+            )
         )
 
         def fake_aut():
