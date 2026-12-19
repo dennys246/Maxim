@@ -242,6 +242,17 @@ update.
   ATL relations, and the survival harnesses use the ATL only through `activate_substrate_node` (#812's
   caller grep).
 
+### Trigger walk — 2026-12-18, #1288 orch-stall-nudge (the stall nudge reads `ActionRecord.utterance`)
+
+`simulation/stall_detector.py::_build_stall_nudge_example` picks its "You have spoken" example from the AUT's last
+action's `utterance` instead of a list of speech-tool names, so a `speak` (or another body's speech affordance) that
+delivered words now gets it, and a `say` that failed and delivered nothing gets the generic "What is your next step
+toward: ..." line. The example reaches the AUT only when the narrator relays a nudge (Exp 63b's design review records
+it doing so). **No row fires:** a grep of every `Re-run on:` finds none that names the stall detector, the nudge or
+the orchestrator's prompt; T1-16 (Exp 63, whose stimulus carried the generic line) names the ranker, save/restore,
+the record shape and content keying, none touched. T1-2's "prompt construction change" names the AUT's own prompt
+construction, which is unchanged, and T1-2 is already STALE.
+
 ### Trigger walk — 2026-12-10, #1858 PR B (the Minecraft harness loop gets its stack's pipeline and gate)
 
 #1858 PR B hands `minecraft_harness._run_minecraft_loop` the bio stack's enrichment pipeline and thought gate. Every

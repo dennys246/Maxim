@@ -649,20 +649,15 @@ def _source_checkout_root(package_file: str = __file__) -> str | None:
     A checkout is ``<root>/src/maxim/models/language/config.py`` with ``<root>/pyproject.toml``; an installed wheel's
     ``site-packages/maxim/...`` has neither the ``src`` level nor the ``pyproject.toml``.
     """
+    from maxim.utils.paths import source_checkout_root
+
     package_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(package_file))))  # .../maxim
-    src_dir = os.path.dirname(package_dir)
-    root = os.path.dirname(src_dir)
-    if os.path.basename(src_dir) != "src" or not os.path.isfile(os.path.join(root, "pyproject.toml")):
-        return None
-    return root
+    return source_checkout_root(package_dir)
 
 
 def llm_config_file() -> str | None:
     """The ``llm.json`` :func:`load_llm_config` reads: the first existing :func:`_llm_config_candidates` entry."""
     return next((path for path in _llm_config_candidates() if path and os.path.isfile(path)), None)
-
-
-_ignored_cwd_warning_emitted = False
 
 
 def _warn_ignored_cwd_llm_json(winner: str | None, candidates: list[str]) -> None:
@@ -674,30 +669,19 @@ def _warn_ignored_cwd_llm_json(winner: str | None, candidates: list[str]) -> Non
     :func:`_log_shadowed_llm_configs` reports (round 5 S1). Nor is one the pre-#1806 order would also have skipped,
     because an env-named or user-config file won.
     """
-    global _ignored_cwd_warning_emitted
-    if _ignored_cwd_warning_emitted:
-        return
     if winner is not None and winner not in _repo_root_candidates():
         return  # an env or user-config file won: the old order read no launch-directory file here either (fold NIT)
-    try:
-        cwd = os.getcwd()
-    except OSError as exc:  # a deleted launch directory: nothing there to warn about, and loading must not fail (S2)
-        logger.debug("llm.json launch-directory check skipped: %s", exc)
-        return
-    known = {os.path.realpath(path) for path in candidates if path}
-    for path in (os.path.join(cwd, "data", "util", "llm.json"), os.path.join(cwd, "llm.json")):
-        if os.path.isfile(path) and os.path.realpath(path) not in known:
-            _ignored_cwd_warning_emitted = True
-            from maxim.utils.paths import data_home
+    from maxim.utils.paths import data_home, warn_ignored_launch_dir_config
 
-            logger.warning(
-                "%s is NOT read (since #1806 Maxim reads no llm.json from the launch directory); %s. "
-                "Move it to %s to use it.",
-                path,
-                f"using {winner}" if winner else "using the built-in defaults",
-                data_home() / "config" / "llm.json",
-            )
-            return
+    # One helper for every launch-directory config (#1825): a deleted launch directory warns nothing and loading
+    # never fails (S2), and a file that is itself a candidate is shadowed, not ignored.
+    warn_ignored_launch_dir_config(
+        "llm.json",
+        candidates,
+        move_to=data_home() / "config" / "llm.json",
+        since="#1806",
+        using=f"using {winner}" if winner else "using the built-in defaults",
+    )
 
 
 def configured_profile_uses_llama_cpp() -> bool:
