@@ -981,6 +981,43 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   *B4 is T1-2's owed re-fire (owner, 2026-10-14):* L8's dose-response design, homed here. 1.3.2 released
   without it under the committed exception `release-1.3.2-T1-2`, and T1-2 stays STALE until B4's run lands.
 
+- **The embeddable agent** ([embeddable_agent.md](embeddable_agent.md), PROPOSED 2026-12-19; owner ruling that day,
+  route (b); owner: the embeddable-agent lane). Overdrive candidate A4: an agent a host builds, steps and saves, with
+  no loop, thread, clock, model or tool of its own. Engineering only, never a rung; it adds no 1.4.0 gate item and
+  holds no cut.
+  - **Can land by the 1.4.0 cut:**
+    - EA-2a, the prefetch root fix (1.3.7, no dependency).
+    - EA-3, no extractor thread through any lifecycle call (1.3.8).
+    - EA-1, with EA-2 and EA-4 alongside it (1.3.8–1.3.9; likely, not certain; EA-1 alone is about 300–500 `src/`
+      lines). Together they give a sealed constructor in `agent_factory.py` whose environment and config reads become
+      values, on one host time source, with a load-time import ban, a `sys.modules` test and a read tripwire. It
+      writes only under the host's home if the owner rules the plan's Q7 yes; otherwise that waits for #984.
+  - **Cannot land by the cut:**
+    - **bit-identical stores.** The capture stamp is A-post's and NAc's stamps are #1361 S3b's. The id source is
+      EA-5, which under D-WC1 comes after the cut unless the owner rules otherwise (its Q2).
+    - **EA-6 `step`.** It waits for #1361 S3a, S3b and S4, which are still unscheduled.
+    - **The embedded `settle`.** It waits for #1150 and an A6 design pass.
+    - **The stepped `think` (B1).** It is hybrid-family, so M89 keeps its `src/` after the cut on the 1.5 line,
+      which is undated. May 2027 is the earliest start.
+  - **What can move earlier from the stepped think:** only paper. That means the census of think-path writes (1.3.9
+    window) and B1's design pass. So Overdrive's first real NPC cannot run before 1.4.0.
+
+- **A cancel the SDK backends honour on time** (#2016, follow-up to #1902, from Overdrive's evidence; reproduced at
+  `f5c40b379` on 2026-12-19). The transport raises the cancel within 0.25 s, but
+  `_OpenAIBackend` returns 1.2–1.6 s after it and `_AnthropicBackend` 5.5 s after it. Each SDK retries the cancel as
+  a timeout behind its default `max_retries`, and the Anthropic retry loop has no `is_cancelled()` check or
+  cancel-aware wait. The fix is about 30–50 `src/` lines in one PR, with a loopback guard test through
+  `complete_with_usage` for both backends. **Target 1.3.7, 1.3.8 at the latest.** It adds no gate item. Whether a
+  cancelled call should stop returning the empty dispatch-failure shape is a separate owner decision (Overdrive
+  OD-I9), outside this fix.
+
+- **Typed failures from the cloud backends** (#2017, Overdrive OD-I9; owner direction 2026-12-19). The
+  OpenAI and Anthropic backends raise the `BackendError` hierarchy, including one type for an abandoned call, instead of
+  `LLMResponse(content="")`. The router keeps `("", None)` for every existing caller and records the typed outcome
+  where an opted-in host can read it. It replaces the cloud exception in `llm_path_fast_failover.md` through a
+  DECISIONS.md entry, and it covers OD-I9's retry budgets and complete usage counts too. **A design pass after #2016,
+  `src/` in 1.3.8, or 1.3.9 if the wire map is large.** It adds no gate item.
+
 ## What is NOT in 1.4
 
 - **Shared perception** — deferred on a physical trigger (a second body); Stage A unchanged on
