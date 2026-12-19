@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pymaxim"
-version = "1.3.5"
+version = "1.3.6"
 description = "Bio-inspired LLM agent harness with embodied sensation, homeostatic drives, and experience-grounded persistent context across sessions without fine-tuning."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -305,6 +305,7 @@ markers = [
     "multi_agent_modes: auto-parametrize over single_agent / two_agents_shared_instance / two_agents_isolated_instances (P4 multi-agent rule; see tests/multi_agent_fixtures.py)",
     "single_agent_only: explicit opt-out of multi_agent_modes parametrization for tests that are genuinely single-agent",
     "extras_console: a real-library test of the `console` extra, run by the R2 extras matrix's console cells (scripts/extras_matrix.py)",
+    "extras_reachy: a real-SDK test of the `reachy` extra, run by the R2 extras matrix's reachy cells (scripts/extras_matrix.py; #1980)",
     "extras_tts: a real-library test of the `tts` extra, run by the R2 extras matrix's tts cells (scripts/extras_matrix.py)",
     "allow_network: the test may reach the network (tests/network_guard.py blocks it otherwise) -- a reviewed exception",
 ]

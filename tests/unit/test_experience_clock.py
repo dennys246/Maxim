@@ -174,16 +174,18 @@ def test_pain_inside_a_turn_is_not_a_new_turn():
 
 
 @pytest.mark.parametrize("aut_mode", ["llm-primary", "substrate-primary"])
-def test_every_bridge_turn_moves_the_world(aut_mode):
+def test_every_bridge_turn_moves_the_world(aut_mode, owned):
     # substrate-primary injects no text, but the world still took its turn (round-2 review S1)
     from maxim.simulation.bridge import SimulationBridge
 
-    bridge = SimulationBridge(
-        approval_exempt=True,
-        response_timeout=0.05,
-        settle_s=0.01,
-        aut_mode=aut_mode,
-        loop_slot=NoRunEvidence("test: no run report"),
+    bridge = owned(
+        SimulationBridge(
+            approval_exempt=True,
+            response_timeout=0.05,
+            settle_s=0.01,
+            aut_mode=aut_mode,
+            loop_slot=NoRunEvidence("test: no run report"),
+        )
     )
     before = bridge.percept_source.experience_turns()
     bridge.send_and_wait("the tide comes in", timeout=0.05, settle_s=0.01)

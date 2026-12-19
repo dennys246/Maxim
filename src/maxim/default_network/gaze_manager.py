@@ -11,7 +11,6 @@ All methods access state via ``self._*`` attributes initialised in
 from __future__ import annotations
 
 import logging
-import random
 import time
 from typing import TYPE_CHECKING
 
@@ -20,7 +19,7 @@ from maxim.hardware.controller import MotionOutcome, floor_duration
 from maxim.default_network.movement_utils import compute_dynamic_duration, compute_opposite_position
 
 if TYPE_CHECKING:
-    pass
+    import random
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +32,10 @@ class GazeManagerMixin:
         _salience_map_unified, _gaze_controller, _scene_context,
         _last_interesting_time, _next_exploration_time, _maxim,
         _novelty_tracker, _interests, _issue_motion, _book_on_tick,
-        _book_spatial
+        _book_spatial, _dn_rng (its owned generator, #1305)
     """
+
+    _dn_rng: random.Random
 
     # ------------------------------------------------------------------
     # Public gaze query API
@@ -63,6 +64,7 @@ class GazeManagerMixin:
             current,
             self._config.movement.image_width,
             self._config.movement.image_height,
+            rng=self._dn_rng,
         )
 
         # Check reachability
@@ -84,6 +86,7 @@ class GazeManagerMixin:
                 target,
                 self._config.movement,
                 add_jitter=True,
+                rng=self._dn_rng,
             )
 
         # Execute movement
@@ -119,6 +122,7 @@ class GazeManagerMixin:
             current,
             self._config.movement.image_width,
             self._config.movement.image_height,
+            rng=self._dn_rng,
         )
 
     def get_salience_target(
@@ -223,7 +227,7 @@ class GazeManagerMixin:
         Returns:
             Timestamp when next exploration should occur.
         """
-        delay = random.uniform(
+        delay = self._dn_rng.uniform(
             self._config.idle_exploration_min_seconds,
             self._config.idle_exploration_max_seconds,
         )
@@ -292,8 +296,8 @@ class GazeManagerMixin:
         u_min, u_max = self._config.idle_exploration_range
         v_min, v_max = self._config.idle_exploration_range
 
-        u = random.uniform(u_min, u_max)
-        v = random.uniform(v_min, v_max)
+        u = self._dn_rng.uniform(u_min, u_max)
+        v = self._dn_rng.uniform(v_min, v_max)
 
         # Convert to pixel coordinates (assuming 640x480 resolution)
         pixel_u = u * 640

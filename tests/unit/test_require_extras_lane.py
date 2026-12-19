@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import core_import_names, extra_import_names, required_extra_skip
+from tests.conftest import core_import_names, extra_import_names, required_extra_skip, unmarked_extra_skip
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -109,6 +109,50 @@ def test_a_skipif_marker_for_a_required_extra_fails_the_lane_too(tmp_path):
     assert required.returncode == 1 and "the 'sign' extra is required on this lane" in required.stdout, required.stdout
     optional = subprocess.run(args, cwd=REPO, capture_output=True, text=True, check=False, env=env)
     assert optional.returncode == 0 and "1 skipped" in optional.stdout, optional.stdout
+
+
+def test_an_unmarked_skip_for_a_cell_only_extra_is_named():
+    """#1980: a skip for the reachy SDK without ``extras_reachy`` runs nowhere, so it is named; marked, it is not."""
+    importorskip = "could not import 'reachy_mini.io.protocol': No module named 'reachy_mini'"
+    assert unmarked_extra_skip(importorskip, set()) == "reachy"
+    assert unmarked_extra_skip("the reachy extra is absent (reachy_mini does not import)", {"skipif"}) == "reachy"
+    assert unmarked_extra_skip(importorskip, {"extras_reachy"}) is None
+    # an extra other lanes install, and an unrelated skip, are not this check's
+    assert unmarked_extra_skip("could not import 'fastapi': No module named 'fastapi'", set()) is None
+    assert unmarked_extra_skip("Linux only", set()) is None
+
+
+def test_an_unmarked_reachy_skip_fails_in_any_lane(tmp_path):
+    """The guard runs without ``--require-extras``: in ``unit-tests`` (no SDK) an unmarked SDK skip fails (#1980)."""
+    test = tmp_path / "test_sdk_pin.py"
+    body = """
+        import pytest
+
+        {mark}
+        @pytest.mark.skipif(True, reason="the reachy extra is absent (reachy_mini does not import)")
+        def test_pin():
+            pass
+        """
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "tests.conftest", "-p", "no:cacheprovider", str(test)]
+    env = _extras_importable(tmp_path)
+    test.write_text(textwrap.dedent(body.format(mark="")))
+    unmarked = subprocess.run(args, cwd=REPO, capture_output=True, text=True, check=False, env=env)
+    assert unmarked.returncode == 1 and "has no extras_reachy marker" in unmarked.stdout, unmarked.stdout
+    # Split, so marked_files (a substring scan) does not count this file as an extras_reachy test file.
+    test.write_text(textwrap.dedent(body.format(mark="@pytest.mark." + "extras_reachy")))
+    marked = subprocess.run(args, cwd=REPO, capture_output=True, text=True, check=False, env=env)
+    assert marked.returncode == 0 and "1 skipped" in marked.stdout, marked.stdout
+
+
+def test_a_module_skipped_at_collection_for_a_cell_only_extra_fails(tmp_path):
+    """No marker reaches a module that skips while importing, so a collection skip for the reachy SDK fails (#1980)."""
+    test = tmp_path / "test_sdk_module.py"
+    test.write_text(
+        "import pytest\n\npytest.importorskip('reachy_mini_absent_probe', reason='the reachy extra is absent')\n"
+    )
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "tests.conftest", "-p", "no:cacheprovider", str(test)]
+    run = subprocess.run(args, cwd=REPO, capture_output=True, text=True, check=False, env=_extras_importable(tmp_path))
+    assert run.returncode != 0 and "skipped at collection for the 'reachy' extra" in run.stdout, run.stdout
 
 
 def test_the_extras_import_names_come_from_pyproject():

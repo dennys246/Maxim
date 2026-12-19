@@ -185,7 +185,9 @@ UNCONTAINED_READERS = frozenset(
 )
 # The one class-name form pins and rows use (``module::Class``, as the exemption list writes it). Anything else is
 # refused, so a dot-form name can never slip past the denylist and exemption lookups (code review, wire SHOULD-FIX).
-_TOOL_CLASS = _re.compile(r"[A-Za-z_][\w.]*::[A-Za-z_]\w*")
+# Byte for byte the regex #1944 B4c's stamp uses (ea, 2026-12-17), so the producer and the fence agree on the form:
+# dotted module, ``::``, dotted qualname (a nested class is ``Outer.Inner``), ASCII only.
+_TOOL_CLASS = _re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", _re.ASCII)
 # ``effect_names(Effect.ALL)`` (pinned by a test, since this file imports no ``maxim``). The effect invariant makes a
 # tool that spawns a process or runs code declare ALL, whatever path it reaches the sink by (a collaborator, a backend
 # table), so ALL is the SOUND side of the data-home rule, where the call-graph sink list is only a lower bound (delta
@@ -353,6 +355,17 @@ def _pinned_launch_problems(data: Mapping[str, Any], arms: Sequence[str]) -> lis
 # is null. Those are refused in rows AND in pins, so an open entry pinned from a reference run cannot pass either.
 COMPONENT_ROOTS = ("bundled", "data_home", "campaign")
 _DRIVE = _re.compile(r"[A-Za-z]:")
+
+
+def _shown_sha(sha: Any) -> str | None:
+    """A sha256 for a problem message: a 64-hex value or None as is, else ``"other"`` (an open entry's field is unchecked)."""
+    return sha if sha is None or (isinstance(sha, str) and _SHA64.fullmatch(sha)) else "other"
+
+
+def _shown_root(c: Mapping[str, Any]) -> str | None:
+    """A component's root for a problem message: a known root, else ``"other"``, never the raw value (it may hold a path)."""
+    root = c.get("root")
+    return root if root in COMPONENT_ROOTS or root is None else "other"
 
 
 def _closed_component(c: Any) -> bool:
@@ -530,7 +543,8 @@ def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[Pins | None, 
     if expected_sha256 is None:
         return None, ["the prereg states no pins sha256"]
     if not path.is_file():
-        return None, [f"pins file {path} is missing"]
+        # No path: the caller passes it, it may be absolute, and pins problems reach the verdict text.
+        return None, ["the pins file is missing"]
     raw = path.read_bytes()
     actual = hashlib.sha256(raw).hexdigest()
     if actual != expected_sha256:
@@ -697,7 +711,7 @@ def _check_per_row(row: Mapping[str, Any], spec: Mapping[str, Any]) -> list[str]
     if data_home is None or per.get("MAXIM_DATA_HOME") != data_home or spec.get("data_home") != data_home:
         out.append("MAXIM_DATA_HOME is not the row's own data home (the launch dir's sibling)")
     if spec.get("cwd") != f"{root}/cwd":
-        out.append(f"cwd {spec.get('cwd')!r} is not the row's own empty cwd")
+        out.append("cwd is not the row's own empty cwd")  # no value: a wrong cwd may be an absolute path
     if per.get("MAXIM_HARNESS_RUN_ID") != _evidence(row).get("harness_run_id"):
         out.append("MAXIM_HARNESS_RUN_ID does not match the report's run id")
     return out
@@ -807,7 +821,8 @@ def _check_components(row: Mapping[str, Any], components: Any, pins: Mapping[str
     if open_entries:
         # Root and sha only: a rootless entry's path is absolute and may carry a home directory or user name.
         shown = [
-            (c.get("root"), c.get("sha256")) if isinstance(c, dict) else type(c).__name__ for c in open_entries[:3]
+            (_shown_root(c), _shown_sha(c.get("sha256"))) if isinstance(c, dict) else type(c).__name__
+            for c in open_entries[:3]
         ]
         out.append(f"{len(open_entries)} open component entries (root, path or sha256 not closed): {shown}")
 
@@ -818,7 +833,7 @@ def _check_components(row: Mapping[str, Any], components: Any, pins: Mapping[str
     stray = sorted(read - allowed)
     if stray:
         # Root and sha only, as above: the key's path may be absolute.
-        shown = [json.loads(k)[1:] for k in stray[:3]]
+        shown = [(_shown_root({"root": json.loads(k)[1]}), _shown_sha(json.loads(k)[2])) for k in stray[:3]]
         out.append(f"{len(stray)} components outside the pinned set (or with another sha), (root, sha256): {shown}")
     missing = sorted(set(map(key, core)) - read)
     if missing:
@@ -832,12 +847,21 @@ def _check_config(config: Any, pins: Mapping[str, Any]) -> list[str]:
     out = []
     entries = config.get("llm_config") or []
     if not isinstance(entries, list) or not all(_closed_file(c) for c in entries):
-        out.append(f"an llm_config entry is open (not {{path: str, sha256: hex64}}): {entries!r:.200}")
-        entries = [c for c in entries if isinstance(c, dict)] if isinstance(entries, list) else []
+        # sha256 values only, here and below: the llm_config pin is an absolute realpath (home directory, user name).
+        shown = (
+            [_shown_sha(c.get("sha256")) if isinstance(c, dict) else type(c).__name__ for c in entries[:3]]
+            if isinstance(entries, list)
+            else type(entries).__name__
+        )
+        out.append(f"an llm_config entry is open (not {{path: str, sha256: hex64}}), sha256: {shown}")
+        # Closed entries only: an open one is refused above, and its path may be unhashable (a list).
+        entries = [c for c in entries if _closed_file(c)] if isinstance(entries, list) else []
     pairs = {(c.get("path"), c.get("sha256")) for c in entries}
     pin = pins.get("llm_config") or {}
     if len(pairs) != 1 or pairs != {(pin.get("path"), pin.get("sha256"))}:
-        out.append(f"llm_config is not exactly the one pinned pair: {sorted(pairs, key=str)}")
+        out.append(
+            f"llm_config is not exactly the one pinned pair: {len(pairs)} pair(s), sha256 {sorted({str(s) for _, s in pairs})}"
+        )
     files = config.get("files")
     if isinstance(files, dict) and not all(_closed_file(v) for v in files.values()):
         out.append(f"a config file named by variable is open (null or unhashed): {sorted(files)}")
@@ -946,7 +970,8 @@ def _check_served_identity(row: Mapping[str, Any], pins: Mapping[str, Any]) -> l
     if not pin:
         return ["no pinned served-file identity"]
     if ident != pin:
-        return [f"served-file identity {ident!r} != pin (OB4 / #1632)"]
+        # No value: a local model's served-file identity may carry its path.
+        return ["served-file identity differs from the pin (OB4 / #1632)"]
     return []
 
 

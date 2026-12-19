@@ -9,9 +9,12 @@ The fake models the daemon facts the motion-path design rests on (reachy-mini 1.
   the sounds maxim's composed lifecycle plays in their place).
 - F12: the REST ``GET /api/state/full`` read, served from the modelled state, with its failure modes.
 
-``linear_pose_interpolation`` is a verbatim copy of the SDK's (``reachy_mini/utils/interpolation.py``), because the
-unit lane has no ``reachy`` extra. ``tests/unit/test_reachy_sdk_contract_1499.py`` pins the copy to the real function
-wherever the SDK is installed (no CI lane has it yet: R2's reachy cell will).
+``linear_pose_interpolation`` is a verbatim copy of the SDK's (``reachy_mini/utils/interpolation.py``) and
+``head_pose`` builds the poses the fake daemon serves in the SDK's ``create_head_pose`` convention, because the unit lane
+has no ``reachy`` extra. ``tests/unit/test_reachy_sdk_contract_1499.py`` pins both to the real functions wherever the SDK
+is installed: the R2 extras matrix's reachy cells, at its floor and its latest (#1980). No shipped path calls
+``create_head_pose`` (the controller composes its poses with ``motion_path.rot_xyz``, pinned there too), so no test
+fakes it (#2000: five files once carried an unchecked copy each).
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ SLEEP_HEAD_POSE = np.array(
 
 
 def head_pose(roll: float = 0.0, pitch: float = 0.0, yaw: float = 0.0, x: float = 0.0, y: float = 0.0, z: float = 0.0):
-    """Extrinsic "xyz" (Rz·Ry·Rx), the SDK's ``create_head_pose`` convention (F7), radians."""
+    """Extrinsic "xyz" (Rz·Ry·Rx), the SDK's ``create_head_pose(..., degrees=False)`` (F7; pinned in the contract module)."""
     m = np.eye(4)
     m[:3, :3] = R.from_euler("xyz", [roll, pitch, yaw]).as_matrix()
     m[:3, 3] = [x, y, z]
@@ -270,14 +273,19 @@ def install(monkeypatch, daemon: FakeDaemon) -> None:
     """Route the SDK utils and the daemon's REST read to *daemon* (CI has no ``reachy`` extra)."""
     import maxim.utils.http as maxim_http
 
-    def create_head_pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, yaw=0.0, mm=False, degrees=True):
-        if degrees:
-            roll, pitch, yaw = map(math.radians, (roll, pitch, yaw))
-        return head_pose(roll=roll, pitch=pitch, yaw=yaw, x=x, y=y, z=z)
+    install_sdk_utils(monkeypatch)
+    monkeypatch.setattr(maxim_http, "fetch_url", daemon.fetch_url)
 
+
+def install_sdk_utils(monkeypatch) -> None:
+    """Install ``reachy_mini.utils.interpolation`` (this module's pinned copy) and its parent packages.
+
+    The unit lane has no ``reachy`` extra; the #1499 path sampler imports the SDK's interpolation. ``reachy_mini.utils``
+    carries nothing else: no shipped path calls ``create_head_pose``, so a test that needs it has found a new caller,
+    and its fake belongs here with a pin (#2000; ``test_reachy_head_frame.py::test_no_test_module_fakes_create_head_pose``).
+    """
     pkg = sys.modules.get("reachy_mini") or types.ModuleType("reachy_mini")
     utils = types.ModuleType("reachy_mini.utils")
-    utils.create_head_pose = create_head_pose
     interpolation = types.ModuleType("reachy_mini.utils.interpolation")
     interpolation.linear_pose_interpolation = linear_pose_interpolation
     utils.interpolation = interpolation
@@ -285,7 +293,6 @@ def install(monkeypatch, daemon: FakeDaemon) -> None:
     monkeypatch.setitem(sys.modules, "reachy_mini", pkg)
     monkeypatch.setitem(sys.modules, "reachy_mini.utils", utils)
     monkeypatch.setitem(sys.modules, "reachy_mini.utils.interpolation", interpolation)
-    monkeypatch.setattr(maxim_http, "fetch_url", daemon.fetch_url)
 
 
 def controller(daemon: FakeDaemon):
@@ -346,7 +353,7 @@ def serve_state_from_ws_fake(monkeypatch) -> None:
         return state
 
     monkeypatch.setattr(ReachyMiniController, "_get_state_full", _state)
-    # The R5 sampler imports the SDK's own interpolation; these files stub only reachy_mini.utils.
+    # The R5 sampler imports the SDK's own interpolation (install_sdk_utils installs it too, with its parents).
     interpolation = types.ModuleType("reachy_mini.utils.interpolation")
     interpolation.linear_pose_interpolation = linear_pose_interpolation
     monkeypatch.setitem(sys.modules, "reachy_mini.utils.interpolation", interpolation)

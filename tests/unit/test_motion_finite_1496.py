@@ -21,7 +21,7 @@ import types
 
 import numpy as np
 import pytest
-from tests.unit._reachy_fakes import prepare_controller, serve_state_from_ws_fake
+from tests.unit._reachy_fakes import install_sdk_utils, prepare_controller, serve_state_from_ws_fake
 
 NAN = float("nan")
 INF = float("inf")
@@ -38,35 +38,10 @@ def _serve_the_fresh_readback(monkeypatch):
     serve_state_from_ws_fake(monkeypatch)
 
 
-def _rot(roll: float, pitch: float, yaw: float) -> np.ndarray:
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    return np.array(
-        [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, 0.0],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, 0.0],
-            [-sp, cp * sr, cp * cr, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
-    )
-
-
 @pytest.fixture(autouse=True)
 def _stub_reachy_sdk(monkeypatch):
-    """Pure-math stub for `reachy_mini.utils.create_head_pose` (CI has no `reachy` extra)."""
-
-    def create_head_pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, yaw=0.0, mm=False, degrees=True):
-        if degrees:
-            roll, pitch, yaw = map(math.radians, (roll, pitch, yaw))
-        return _rot(roll, pitch, yaw)
-
-    pkg = sys.modules.get("reachy_mini") or types.ModuleType("reachy_mini")
-    utils = types.ModuleType("reachy_mini.utils")
-    utils.create_head_pose = create_head_pose
-    monkeypatch.setattr(pkg, "utils", utils, raising=False)
-    monkeypatch.setitem(sys.modules, "reachy_mini", pkg)
-    monkeypatch.setitem(sys.modules, "reachy_mini.utils", utils)
+    """The SDK modules the motion path imports, without the `reachy` extra: the shared pinned copies (#2000)."""
+    install_sdk_utils(monkeypatch)
 
 
 class _Mini:
@@ -732,14 +707,31 @@ def test_a_failed_body_read_refuses_the_move():
     assert mini.motion_calls() == []
 
 
-def test_the_ws_transport_drops_non_finite_poses(monkeypatch):
+def _is_reachy_sdk_module(name: str) -> bool:
+    return name == "reachy_mini" or name.startswith("reachy_mini.")
+
+
+@pytest.fixture
+def _real_reachy_sdk_modules():
+    """The autouse fixture stubs `reachy_mini`; a real-SDK pin imports it afresh. Every `reachy_mini*` entry is put
+    back as it was afterwards, and the ones the pin imported are dropped, so no later test sees a second copy."""
+    saved = {name: mod for name, mod in sys.modules.items() if _is_reachy_sdk_module(name)}
+    for name in saved:
+        del sys.modules[name]
+    try:
+        yield
+    finally:
+        for name in [n for n in sys.modules if _is_reachy_sdk_module(n)]:
+            del sys.modules[name]
+        sys.modules.update(saved)
+
+
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
+def test_the_ws_transport_drops_non_finite_poses(_real_reachy_sdk_modules):
     """Documentation pin (#1496 decision 9). Over the reachy-mini WS transport a non-finite pose is
     serialised as null and fails client validation, so the client cache keeps the last finite pose and
     a readback finiteness check cannot fire on hardware. If this flips, the check became live."""
-    # The autouse fixture stubs `reachy_mini`; this pin needs the real SDK (skipped where it is absent).
-    for name in [m for m in sys.modules if m == "reachy_mini" or m.startswith("reachy_mini.")]:
-        monkeypatch.delitem(sys.modules, name)
-    protocol = pytest.importorskip("reachy_mini.io.protocol")
+    protocol = pytest.importorskip("reachy_mini.io.protocol")  # skipped where the SDK is absent
     from pydantic import ValidationError
 
     head = protocol.HeadPoseMsg(head_pose=[[NAN] * 4] * 4)

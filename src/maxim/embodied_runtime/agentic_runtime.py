@@ -1304,7 +1304,9 @@ class AgenticRuntimeMixin:
             self.log.warning("No GPU available - agentic runtime will use CPU (slower)")
 
         os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-        if "MAXIM_LLM_PROFILE" in os.environ:  # the operator's profile stands; nothing to announce
+        from maxim.runtime.lane_backends import apply_llm_profile_pin
+
+        if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
             return
         # The served model here comes from build_run_router's load_llm_config fallback (a GPU-less box has no large
         # lane), whose only input for this default is the env, so it reads as a pin: offline a missing default
@@ -1327,6 +1329,32 @@ class AgenticRuntimeMixin:
         except Exception as e:
             warn("Failed to close DefaultNetwork: %s", e, logger=self.log)
 
+    def _force_terminate_threads(self, still_alive: "list[tuple[str, threading.Thread]]") -> None:
+        """Phase 3 of ``_stop_agentic_runtime``: force-terminate the threads that did not stop gracefully."""
+        import ctypes
+
+        # This uses ctypes to raise SystemExit in the thread
+        for name, thread in still_alive:
+            try:
+                if thread.is_alive():
+                    thread_id = thread.ident
+                    if thread_id is not None:
+                        # Raise SystemExit in the thread
+                        res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                            ctypes.c_ulong(thread_id), ctypes.py_object(SystemExit)
+                        )
+                        if res == 0:
+                            self.log.warning("Invalid thread id for '%s'", name)
+                        elif res > 1:
+                            # Reset if more than one thread was affected
+                            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
+                        else:
+                            self.log.info("Force-terminated thread '%s'", name)
+                        # Give it a moment to terminate
+                        thread.join(timeout=0.5)
+            except Exception as e:
+                self.log.warning("Failed to force-terminate thread '%s': %s", name, e)
+
     def _stop_agentic_runtime(self, *, timeout: float = 10.0) -> None:
         """Stop the agentic runtime with graceful shutdown and force-kill fallback.
 
@@ -1339,7 +1367,9 @@ class AgenticRuntimeMixin:
             timeout: Total timeout for the entire shutdown sequence (default 10s).
                      Individual components get proportional timeouts.
         """
-        import ctypes
+        from maxim.utils.deadline import Deadline
+
+        bound = Deadline.after(timeout)  # the agent's plan writers (Phase 3b) get what the joins leave of it
 
         # Track threads that need to be stopped
         threads_to_stop: list[tuple[str, threading.Thread | None]] = []
@@ -1429,27 +1459,19 @@ class AgenticRuntimeMixin:
                     still_alive.append((name, thread))
 
         # Phase 3: Force-terminate threads that didn't respond
-        # This uses ctypes to raise SystemExit in the thread
-        for name, thread in still_alive:
+        self._force_terminate_threads(still_alive)
+
+        # Phase 3b: the agent's plan logger + dashboard writers, started in MaximAgent.__init__ and ended by nothing
+        # else (#1263); after the loop thread that feeds them has stopped.
+        agent = getattr(self, "_agentic_agent", None)
+        if agent is not None:
             try:
-                if thread.is_alive():
-                    thread_id = thread.ident
-                    if thread_id is not None:
-                        # Raise SystemExit in the thread
-                        res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
-                            ctypes.c_ulong(thread_id), ctypes.py_object(SystemExit)
-                        )
-                        if res == 0:
-                            self.log.warning("Invalid thread id for '%s'", name)
-                        elif res > 1:
-                            # Reset if more than one thread was affected
-                            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
-                        else:
-                            self.log.info("Force-terminated thread '%s'", name)
-                        # Give it a moment to terminate
-                        thread.join(timeout=0.5)
-            except Exception as e:
-                self.log.warning("Failed to force-terminate thread '%s': %s", name, e)
+                if not agent.stop_plan_threads(deadline=bound):
+                    self.log.warning(
+                        "The agent's plan writers did not end within the stop's deadline; a flush may be cut"
+                    )
+            except Exception as e:  # the cleanup below must still run (as sim_teardown's stop of the same call)
+                self.log.warning("Stopping the agent's plan writers failed: %s", e, exc_info=True)
 
         # Deactivate all protocols before cleanup
         if hasattr(self, "_protocol_registry") and self._protocol_registry is not None:

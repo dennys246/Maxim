@@ -13,7 +13,7 @@ Public API (verb-based):
     maxim.introspect("causal")   # alias for observe
 """
 
-__version__ = "1.3.5"
+__version__ = "1.3.6"
 
 
 def _self_engage_offline() -> None:

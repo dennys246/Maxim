@@ -1119,6 +1119,27 @@ def test_the_orchestrators_narrator_binds_sim_and_its_effectful_tool_runs(monkey
     assert _ran("use") == ["use"]
 
 
+def test_a_resume_prompt_from_an_unclean_prior_gates_the_narrators_effectful_tool(monkeypatch, tmp_path):
+    """Owner decision 2026-12-17 (#1944 PR B5): a resume whose prior's stamp does not read clean injects its prompt
+    UNKNOWN (``orchestrator._inject_opening``), even into the narrator's own clean source, so an ALL-effect tool (the
+    narrator's ``send_message`` is one) does not run without a typed operator's confirm. With ``--interactive false``
+    such a resume can stall on its opening turn: accepted, the strict option."""
+    from maxim.simulation.orchestrator import _narrator_source
+
+    source = _narrator_source(loop_slot=NoRunEvidence("test: no run report"))
+    source.inject_cli("resume: the previous session's summary", origin=InputSource.UNKNOWN)
+    obs = _run(
+        monkeypatch,
+        tmp_path,
+        steps=3,
+        answers=[("use", {})],
+        sim={"percept_source": source, "response_policy": None},
+        typed_channel=False,
+    )
+    assert obs.worker.submits[0]["origin"] is InputSource.UNKNOWN
+    assert _ran("use") == []
+
+
 def test_an_unknown_origins_refusal_names_an_unverified_request(monkeypatch, tmp_path):
     from maxim.simulation.conversational_source import ConversationalSource
 

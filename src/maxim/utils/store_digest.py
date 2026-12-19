@@ -12,13 +12,30 @@ whose bytes the two digests cannot bind, with the reason:
 - ``harness_logs``: the harness writes its children's logs there before and throughout the run.
 - ``sim_reports/*/report.json``: a report cannot digest itself, and the roundup rewrites it. It IS read into a prompt:
   ``--resume-sim`` renders the prior report's summary into the resumed run's prompt. So the digest leaves it unbound,
-  and the resume chain must bind it by an outside hash (``inherited_from.report_sha256``, owed by #1944's resume
-  slice; until then a resumed run's stamp is ``None`` there and fails closed).
+  and the resume chain binds it by an outside hash (``inherited_from.report_sha256``: the SHA-256 of the exact bytes
+  ``sim_types.read_resume_report_at`` parsed, #1944 PR B5).
 - ``util/cost_state.json``: the cost ledger, written by an ``atexit`` hook after the end digest; never read into a
   prompt.
 - ``run/llm_server``: spawn records, removed by an ``atexit`` hook after the end digest. Spawn records live under the
   passwd home whatever ``MAXIM_DATA_HOME`` says (``utils/paths.py::llm_spawn_record_dir``), so in a per-run data home
   this entry matches nothing.
+- ``last_runs.json``: the CLI's saved invocations (``utils/last_run.py``), argv plus a timestamp, written from the
+  launch's own argv before the boot digest (the B4 dry boot, #1944 PR B5). Read only by ``maxim --last`` (an argv
+  replay), never into a prompt. A resumed copy carries the prior's argv and the resumed run appends its own, so it
+  could never match across a resume. No AUT file tool reaches it: their containment (``tools/base.py::contained_path``)
+  is the sandbox and the run's ``sim_sandbox/<run>`` directory, or without a sandbox the cwd, never the data home's
+  root. The code-execution tools (``bash``, ``execute_file``, ``run_tests``) reach any path, and with it every store
+  here; that is the tool channel, not this file. ``_b4_fence`` (B4 prereq 4, #2009) is a verdict gate, not a
+  runtime block: it fails any B4 row, and refuses any pin, that admits a class in any of the four registries (aut,
+  sub_aut, reflex, narrator) when that class is on the analysed sink list (``tests/fixtures/sink_reaching_tools.json``,
+  which includes those three) or on its fixed, hand-listed set of readers that bypass ``contained_path``
+  (``UNCONTAINED_READERS``, not proven complete). A row tool that records ``Effect.ALL`` fails unless its
+  (class, registry) pair is on the reviewed list. No B4 row can pass the fence before #2009 lands.
+- ``util/active_llm_model.solo.txt``: which model a solo node loads, written from ``--language-model`` before the boot
+  digest. The run READS it (its model choice), so it is bound elsewhere: by the launch spec's pinned
+  ``--language-model`` argv slot, and by the served model's identity (server identity, #1632). The solo suffix only:
+  B4 pins ``MAXIM_ROLE=solo``, so another role's file stays counted and fails the row. An AUT file tool never writes
+  it (``tools/base.py::_CONTROL_PLANE_DATA_FILES``).
 
 The exclusions are for the DIGEST, not for a copy: a harness that copies a home for a resume copies everything
 (the prior ``report.json`` is what ``--resume-sim`` reads), and the two digests match because both skip the same
@@ -54,6 +71,8 @@ STORES_DIGEST_EXCLUDES: tuple[str, ...] = (
     "sim_reports/*/report.json",
     "util/cost_state.json",
     "run/llm_server",
+    "last_runs.json",
+    "util/active_llm_model.solo.txt",
 )
 
 _EXCLUDE_PARTS = tuple(tuple(p.split("/")) for p in STORES_DIGEST_EXCLUDES)

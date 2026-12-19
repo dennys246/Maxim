@@ -1,13 +1,15 @@
 """Contract pins between #1499's motion-path model and the real reachy-mini SDK (its tests skip without the ``reachy`` extra).
 
 The unit lane has no SDK, so the controller's path sampler runs against a verbatim
-copy of ``linear_pose_interpolation`` (tests/unit/_reachy_fakes.py), the lifecycle
+copy of ``linear_pose_interpolation`` (tests/unit/_reachy_fakes.py), the controller composes poses with its own
+``motion_path.rot_xyz`` and the fake daemon serves ``_reachy_fakes.head_pose`` (both the SDK's ``create_head_pose``
+convention, #2000), the lifecycle
 steps against copied poses, and the fresh-readback parser against a modelled REST
 body. These pin each copy to the installed SDK, so an SDK upgrade that changes one
-fails here instead of silently diverging. They skip wherever the SDK is absent,
-which today is every CI lane (the extras matrix has no reachy cell yet; R2's
-reachy cell, Session S's line, will run them); they run on any dev box or rig with
-the ``reachy`` extra installed.
+fails here instead of silently diverging. They skip wherever the SDK is absent
+(every lane but one); the R2 extras matrix's reachy cells install the SDK at its
+floor and its latest and run them (``extras_reachy``, #1980), as does any dev box or
+rig with the ``reachy`` extra installed.
 docs/plans/motion_path_model.md R1, R5, O8; gate 24.
 """
 
@@ -24,10 +26,15 @@ from maxim.utils.optional_deps import optional_dependency_available
 # The TESTS skip, not the module: every SDK import is inside a test, so the module still collects without the SDK.
 # A module-level importorskip skipped at collection in the nightly lanes, which run `pytest tests/ -m <marker>` and
 # fail any module skipped at collection (scripts/check_lane_roster.py); they do not install the reachy extra, and
-# this module holds no lane test (model-cache and slow nightlies red 2026-10-31 to 2026-11-21).
-pytestmark = pytest.mark.skipif(
-    not optional_dependency_available("reachy_mini"), reason="the reachy extra is absent (reachy_mini does not import)"
-)
+# this module holds none of their tests (model-cache and slow nightlies red 2026-10-31 to 2026-11-21). Its tests
+# belong to the extras-reachy lane, which installs the SDK (#1980).
+pytestmark = [
+    pytest.mark.skipif(
+        not optional_dependency_available("reachy_mini"),
+        reason="the reachy extra is absent (reachy_mini does not import)",
+    ),
+    pytest.mark.extras_reachy,  # every test here pins the real SDK; the R2 reachy cells run them (#1980)
+]
 
 
 def test_the_fake_interpolation_is_the_sdks():
@@ -44,6 +51,45 @@ def test_the_fake_interpolation_is_the_sdks():
         a[:3, 3], b[:3, 3] = rng.normal(size=3) * 0.02, rng.normal(size=3) * 0.02
         for s in (0.0, 0.25, 0.5, 0.9, 1.0):
             np.testing.assert_allclose(copy_interp(a, b, s), sdk_interp(a, b, s), atol=1e-12)
+
+
+def test_the_controller_rotation_convention_is_the_sdks():
+    """#2000: every dispatched head matrix is ``motion_path.rot_xyz`` composed with ``rz``; the daemon reads it as the SDK's.
+
+    F7 (extrinsic "xyz") was a copied fact: a convention drift would turn every composed pose. ``euler_xyz`` must invert
+    it wherever the extraction is unique (|pitch| < 90 deg), since the controller re-reads the retained axes through it.
+    """
+    from reachy_mini.utils import create_head_pose as sdk_pose
+
+    from maxim.hardware.reachy import motion_path as mp
+
+    rng = np.random.default_rng(2000)
+    for _ in range(200):
+        roll, yaw = rng.uniform(-math.pi, math.pi, size=2)
+        pitch = rng.uniform(-1.5, 1.5)
+        sdk = sdk_pose(roll=roll, pitch=pitch, yaw=yaw, degrees=False)
+        np.testing.assert_allclose(mp.rot_xyz(roll, pitch, yaw), sdk[:3, :3], atol=1e-12)
+        np.testing.assert_allclose(mp.euler_xyz(sdk), (roll, pitch, yaw), atol=1e-9)
+        body = rng.uniform(-math.pi, math.pi)
+        np.testing.assert_allclose(mp.rz(body), sdk_pose(yaw=body, degrees=False)[:3, :3], atol=1e-12)
+
+
+def test_the_fake_daemon_head_pose_is_the_sdks():
+    """#2000: the fake daemon serves ``_reachy_fakes.head_pose``; it is the SDK's pose, translation included (radians, m)."""
+    from reachy_mini.utils import create_head_pose as sdk_pose
+
+    from tests.unit._reachy_fakes import head_pose
+
+    rng = np.random.default_rng(2001)
+    for _ in range(100):
+        roll, pitch, yaw = rng.uniform(-math.pi, math.pi, size=3)
+        x, y, z = rng.uniform(-0.05, 0.05, size=3)
+        np.testing.assert_allclose(
+            head_pose(roll=roll, pitch=pitch, yaw=yaw, x=x, y=y, z=z),
+            sdk_pose(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw, degrees=False),
+            atol=1e-12,
+        )
+    np.testing.assert_allclose(head_pose(), sdk_pose(), atol=0)
 
 
 def test_the_controller_lifecycle_poses_are_the_sdks():

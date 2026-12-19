@@ -50,6 +50,7 @@ def trial(tmp_path: Path, owned):
     try:
         yield trial
     finally:
+        aut.client.close()  # its reader thread (#1263), as test_water_trial_lethal.py::_close does
         srv.close()
 
 

@@ -422,7 +422,7 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   and then run unconditionally.
 - **The ledger.** A dedicated branch, `b4-fire-ledger`. The harness pushes it from its own separate checkout,
   because the run worktree is detached at `pins.commit`. The commits are GPG-signed at block start, when the owner
-  is present anyway to stop the leader. The branch is protected against force pushes and deletion (OB17, below).
+  is present anyway to stop the leader. The branch refuses force pushes, deletion and unsigned commits (OB17, below).
 - **The block-open record** holds only: `fire_id`, the block's `harness_run_id`, `pins_sha256`, the commit, the
   planned `(scenario, trial, attempt)` list and the UTC time. No host name, path or user name. The private-name
   scan gates the push (`scan && push`).
@@ -492,20 +492,22 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   push URL must be github.com URLs naming one repository. gh's own `{owner}/{repo}` would prefer `GH_REPO`, a set
   default or `upstream`, and a `pushurl` would send the record elsewhere than the reader fetches. The harness also
   refuses a ledger checkout whose `origin` differs from the run checkout's. GitHub returns only rules from active
-  rulesets there. The block is refused unless `deletion` and `non_fast_forward` are both present. A failed read, a
-  non-list or a missing rule is a refusal, never a pass.
+  rulesets there. The block is refused unless `deletion`, `non_fast_forward` and `required_signatures` are all
+  present (`_b4_block.LEDGER_PROTECTION_RULES`). A failed read, a non-list or a missing rule is a refusal, never a
+  pass. The read is pinned to github.com (`gh api --hostname`), whatever `GH_HOST` says.
 - **Residuals (accepted, stated).**
   - **A rewind read from a fresh box.** A force push that rewinds the ledger, or rewrites its tail with additions
     only, keeps the root, so a reader that never saw the later tip accepts it. An analyzer on a fresh clone is such
     a reader. Only the branch rule (OB17) prevents it.
   - **Check, then push.** The rules are read, then the record is pushed. Changing the rule in between takes an
-    admin, and the nightly drift check catches it afterwards, once the OB17 settings PR lands.
+    admin, and the nightly drift check (`scripts/check_repo_settings.py`) catches it afterwards.
   - **Bypass is not seen at the point of use.** The rules endpoint does not report bypass actors, so "no bypass,
     admins included" rests on the nightly pin alone.
   - **Forged appended records.** The reader does not verify signatures, so anyone with write access could append a
     block-open record. That can only consume attempts (more EXHAUSTED trials), never un-consume one, so it fails
-    closed. Requiring signed commits on the branch is offered to the owner with the ruleset approval.
-  - **`GH_HOST`.** The explicit path still goes to whichever host gh is configured for.
+    closed. Since 2026-12-15 the branch also requires signed commits (owner decision, below), so GitHub refuses
+    an unsigned one; a record signed by another key GitHub verifies is still accepted, and still fails closed.
+  - ~~`GH_HOST`~~ closed 2026-12-15 (owner decision, below): the point-of-use read passes `--hostname github.com`.
 - **Git failures never read as "not on main".** Ancestry that cannot be established refuses the block. It never
   reads as False, which would fail a passing attempt 1 and buy an attempt 2.
 - **Envelope.** The markers and the ledger record carry `_format_version`. The markers also carry `mock: False` and
@@ -521,12 +523,10 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   across two attempts. Until both change, no evidence entry can cite a fire file. This fails closed. Deferred
   because: `design-pass:`[prereq 7](../experiments/b4_exp37_floors_prereg.md#build-prerequisites-136-after-b2b3-each-src-item-through-its-own-three-lens-review)'s evidence-entry spec, which must name the marker kinds and key on
   (arm, scenario, trial, attempt). It is a gate change, so it gets its own design round.
-- **Protection for `b4-fire-ledger`** against force pushes and deletion: decided (OB17, below). The live rule and
-  its pin land in their own PR, before the first B4 fire. Deferred because: `fenced:owner`: OB17 is decided, and
-  what remains is the owner applying the live repo setting, which an agent must not do. The pin today covers
-  `main` only, so that PR also teaches `scripts/check_repo_settings.py` to read the ledger branch's effective
-  rules. Its design:
-  `docs/plans/b4_ledger_protection_approach.md`, on its own branch until it merges.
+- ~~**Protection for `b4-fire-ledger`**~~ done 2026-12-16 UTC: the owner created the branch (root
+  `17d1bc2ff2a1ef7cc8ea02ce03575439f9ad801f`); the merge-train Claude session created the ruleset (id 29647176) on
+  the owner's explicit instruction to it, under the owner's gh login. The nightly settings check pins it (design:
+  [b4_ledger_protection_approach.md](b4_ledger_protection_approach.md), §As built).
 
 **Owner decisions 2026-12-15, 18:52Z (the strict option on each; re-confirmed the same day):**
 - **OB17: protect the ledger. TAKEN: option 1.** A ruleset on `b4-fire-ledger` blocks deletion and non-fast-forward
@@ -539,6 +539,9 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   ledger before; the design pass showed it did not, and the reader was fixed as above. The choice of option 1 is
   unaffected.) The rejected options were the same rule with admin bypass, and no protection (which would leave
   "every opened attempt is counted" operator-attested).
+- **OB17 follow-ups (owner, 2026-12-15, relayed by the merge-train session): the strict option on each.** (1) The
+  ruleset also requires signed commits, and the harness's point-of-use check requires that rule too. (2) The
+  harness's GitHub read is pinned to github.com (`_lint_git.gh_api(hostname=...)`).
 - **OB18: a crashing sub-sim. TAKEN: strict.** It writes no close, so it is an untyped stop and its trial is EXHAUSTED
   (OB16). The rejected option was a typed `sim_failed` cause allowing the one re-run.
 

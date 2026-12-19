@@ -480,6 +480,7 @@ _CLI_SCOPED = {
     ("cli.py", "_maybe_run_dm_campaign"),
     ("cli.py", "_run_goal_sim"),
     ("cli.py", "_main_impl"),
+    ("cli.py", "_run_cli_interactive_sim"),  # the --sim interactive branch, moved out of _main_impl (#1263)
 }
 _WRAPPED = {
     ("api.py", "imagine"),

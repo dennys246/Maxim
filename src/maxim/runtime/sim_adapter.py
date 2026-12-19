@@ -111,16 +111,24 @@ def _sim_cli_field(percept: Any) -> str:
     return "content"
 
 
+# The per-injection origins the binder honours from a percept (#1944): OPERATOR (a person's typed text) and UNKNOWN
+# (piped operator text, a DM player's piped answer: owner decision 2026-12-15, #1944 PR B3). Each can only raise the
+# binding above the clean sim's SIM or lower it below it by an explicit stamp; nothing else is carried.
+_CARRIED_ORIGINS = (InputSource.OPERATOR, InputSource.UNKNOWN)
+
+
 def _operator_origin(percept: Any) -> dict[str, str]:
-    """``{"cli_input_typed_by": "operator"}`` when the percept's ``cli_input`` is a person's typed text
-    (``ConversationalSource.inject_cli(origin=InputSource.OPERATOR)``: the operator's lines typed into a running sim,
-    console talk's chat), else ``{}`` (#1944). Only OPERATOR is carried, and only on the ``cli_input`` field: the
-    binder (``loop_perception.bind_observation_input``) reads it, and ``RuntimeState.update`` drops it, so it never
-    waits in ``state.data`` or is persisted."""
-    if percept.cli_input and getattr(percept, "origin", None) is InputSource.OPERATOR:
+    """``{"cli_input_typed_by": <origin>}`` when the percept's ``cli_input`` was stamped OPERATOR or UNKNOWN at
+    injection (``ConversationalSource.inject_cli(origin=)``: OPERATOR for the operator's lines typed into a running
+    sim and console talk's chat, UNKNOWN for the operator's piped lines and a DM player's piped answer, #1944 PR B3),
+    else ``{}`` (#1944). Only those two are carried, and only on the ``cli_input`` field: the binder
+    (``loop_perception.bind_observation_input``) reads it, and ``RuntimeState.update`` drops it, so it never waits in
+    ``state.data`` or is persisted."""
+    origin = getattr(percept, "origin", None)
+    if percept.cli_input and origin in _CARRIED_ORIGINS:
         from maxim.runtime.state import CLI_INPUT_TYPED_BY
 
-        return {CLI_INPUT_TYPED_BY: InputSource.OPERATOR.value}
+        return {CLI_INPUT_TYPED_BY: origin.value}
     return {}
 
 

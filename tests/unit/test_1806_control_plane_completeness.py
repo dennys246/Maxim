@@ -36,12 +36,13 @@ DENIED: dict[str, str] = {
     "util/active_llm_model.txt": "D22: which LLM the next start loads (pre-role legacy name, migrated on start)",
     "util/active_llm_model.{}.txt": "D22: which LLM the next start loads, per role",
     "util/drained_nodes.{}.txt": "D22: which peers serve this node's calls, per role",
+    "util/key_responses.json": "#1825: which Maxim call each keypress makes",
+    "util/phrase_responses.json": "#1825: which Maxim call each heard phrase makes",
+    "util/whisper.json": "#1825: what the microphone transcribes, and how",
 }
 
 # Deny-list entries no scanned site builds today, and why that is not drift.
 DENIED_NOT_YET_BUILT: dict[str, str] = {}  # robots.yaml.bak's writer landed in #1806 PR 2-i
-
-PENDING_1825 = "pending #1825: an owner decision on the data-home location of the launch-directory configs"
 
 # Not control plane. Keyed by pattern, or by "<file>::<function>::<pattern>" when the pattern is computed.
 NOT_CONTROL_PLANE: dict[str, str] = {
@@ -102,7 +103,6 @@ NOT_CONTROL_PLANE: dict[str, str] = {
     "util/tier_pinned_at_upgrade": (
         "a one-shot migration marker; writing it only skips a profile pin whose absence is the documented default"
     ),
-    "util/whisper.json": PENDING_1825,
     # outside the data home: <passwd home>/.maxim/run/llm_server (utils/paths.py::llm_spawn_record_dir)
     "run/llm_server": (
         "LLM spawn records. Advisory: `maxim llm reap` kills only after an operator at a TTY types the exact pid, "

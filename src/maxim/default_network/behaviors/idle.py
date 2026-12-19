@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import logging
 import math
-import random
 import time
 from typing import TYPE_CHECKING
 
 from maxim.default_network.behaviors.base import Behavior, BehaviorState
 from maxim.default_network.messages import ActionProposal
+from maxim.utils.seeding import owned_rng
 
 if TYPE_CHECKING:
     from maxim.spatial import WorkspaceBoundsLearner
@@ -84,6 +84,7 @@ class IdleScan(Behavior):
         self._visited_zones: list[int] = []  # Track recently visited zones
         self._interpolation_progress: float = 1.0  # 0-1, 1 = arrived
         self._previous_target: tuple[float, float] | None = None
+        self._rng = owned_rng("default_network.IdleScan")  # #1305: never the global stream
 
     def _pick_new_waypoint(self) -> tuple[float, float]:
         """Pick a new exploration waypoint from zones."""
@@ -101,15 +102,15 @@ class IdleScan(Behavior):
             unvisited = all_zones
 
         # Pick from unvisited zones with some randomness
-        zone_idx = random.choice(unvisited)
+        zone_idx = self._rng.choice(unvisited)
         self._visited_zones.append(zone_idx)
 
         # Get base zone position
         zx, zy = self._ZONES[zone_idx]
 
         # Add random jitter within the zone (±15% of frame)
-        jitter_x = random.uniform(-0.15, 0.15)
-        jitter_y = random.uniform(-0.10, 0.10)
+        jitter_x = self._rng.uniform(-0.15, 0.15)
+        jitter_y = self._rng.uniform(-0.10, 0.10)
 
         # Convert to pixel coordinates
         w, h = self._frame_size
@@ -155,11 +156,11 @@ class IdleScan(Behavior):
             # Pick new waypoint
             self._current_waypoint = self._pick_new_waypoint()
             self._waypoint_start_time = now
-            self._waypoint_dwell_time = random.uniform(self.waypoint_dwell_min, self.waypoint_dwell_max)
+            self._waypoint_dwell_time = self._rng.uniform(self.waypoint_dwell_min, self.waypoint_dwell_max)
             self._interpolation_progress = 0.0
 
             # Decide if this is a quick saccade or smooth movement
-            is_saccade = random.random() < self.saccade_probability
+            is_saccade = self._rng.random() < self.saccade_probability
 
             if is_saccade:
                 # Quick saccade - jump directly to target
@@ -255,6 +256,7 @@ class Microsaccades(Behavior):
 
         self._fixation_start: float = time.time()
         self._last_target: tuple[float, float] | None = None
+        self._rng = owned_rng("default_network.Microsaccades")  # #1305: never the global stream
 
     def evaluate(
         self,
@@ -272,8 +274,8 @@ class Microsaccades(Behavior):
             return None
 
         # Generate small random displacement
-        angle = random.uniform(0, 2 * math.pi)
-        magnitude = random.uniform(0.3, 1.0) * self.amplitude
+        angle = self._rng.uniform(0, 2 * math.pi)
+        magnitude = self._rng.uniform(0.3, 1.0) * self.amplitude
 
         dx = magnitude * math.cos(angle)
         dy = magnitude * math.sin(angle)

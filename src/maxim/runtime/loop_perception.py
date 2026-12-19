@@ -350,8 +350,10 @@ def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean
 
     A person's text typed into a sim (#1944: the operator's lines in a running sim, console talk's chat) is OPERATOR,
     in a sim too: its percept was stamped OPERATOR at injection, and ``SimulationAdapter.next_observation`` carries
-    that as ``cli_input_typed_by == "operator"`` (no other value is honoured; not ``cli_input_origin``, which names
-    the bound origin in ``state.data``)."""
+    that as ``cli_input_typed_by == "operator"`` (not ``cli_input_origin``, which names the bound origin in
+    ``state.data``). Text stamped UNKNOWN at injection (piped operator text, a DM player's piped answer: owner decision
+    2026-12-15, #1944 PR B3) is carried as ``"unknown"`` and binds UNKNOWN, never the clean sim's SIM. No other value
+    is honoured."""
     if is_tool_followup(text):
         logger.debug("an observation text shaped like a tool follow-up binds UNKNOWN (#1943, O7)")
         return InputSource.UNKNOWN
@@ -361,6 +363,8 @@ def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean
     typed_by = observation.get(CLI_INPUT_TYPED_BY) if hasattr(observation, "get") else None
     if typed_by == InputSource.OPERATOR.value:
         return InputSource.OPERATOR
+    if typed_by == InputSource.UNKNOWN.value:  # only tightens: never above what the stamp says (#1944 PR B3)
+        return InputSource.UNKNOWN
     if not sim_mode:
         return InputSource.OPERATOR
     return InputSource.SIM if clean_sim is True else InputSource.UNKNOWN

@@ -509,7 +509,10 @@ def test_a_source_without_the_park_hook_never_settles() -> None:
     assert bridge.turn_stamp()["ended_by_counts"] == {"settle_cut": 1}
 
 
-@pytest.mark.parametrize("cls", ["maxim.tools.sandbox.ReadDataFileTool", "ReadDataFileTool", "", None, "a::b::c"])
+@pytest.mark.parametrize(
+    "cls",
+    ["maxim.tools.sandbox.ReadDataFileTool", "ReadDataFileTool", "", None, "a::b::c", "a..b::C", "m::C.", "m::Cé"],
+)
 def test_a_tool_class_not_in_module_class_form_is_refused(cls: Any) -> None:
     """[wire SHOULD-FIX] A dot-form name would never match the denylist or the exemption list (fail-open)."""
     assert F._forbidden_tool(cls, frozenset()) == "is not a module::Class name"
@@ -712,3 +715,10 @@ def test_every_reviewed_all_pair_names_a_real_tool_that_records_all() -> None:
         cls = getattr(importlib.import_module(module), name)
         assert issubclass(cls, Tool), cls_name
         assert frozenset(effect_names(effect_of(object.__new__(cls)))) == F.EFFECT_ALL_NAMES, cls_name
+
+
+def test_the_class_form_matches_b4cs_producer() -> None:
+    """ea's B4c stamp checks the same regex; a nested qualname and a stub's exported qualname pass."""
+    for ok in ("maxim.tools.reachy_stubs::NoOpFocusOnSound", "maxim.simulation.tools::Outer.Inner"):
+        assert F._TOOL_CLASS.fullmatch(ok), ok
+    assert F._TOOL_CLASS.pattern == r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"

@@ -199,8 +199,21 @@ def test_the_transcriber_runs_in_its_own_process_group(monkeypatch, tmp_path):
 
     calls = []
     monkeypatch.setattr(audio_mod.os, "setpgrp", lambda: calls.append("setpgrp"), raising=False)
+
+    class _Watchdog:
+        """Records the orphan watchdog instead of running it: in this process it would poll its parent forever
+        (it lives for the child's life), and the #1263 thread guard fails a test that leaves it running."""
+
+        def __init__(self, *, target, name, daemon):
+            self.name = name
+            self.daemon = daemon
+
+        def start(self):
+            calls.append(("watchdog", self.name, self.daemon))
+
+    monkeypatch.setattr(audio_mod, "threading", SimpleNamespace(Thread=_Watchdog))
     assert audio_mod.run_in_own_process_group(lambda *a, **k: calls.append(("target", a, k)) or "ran", 1, x=2) == "ran"
-    assert calls == ["setpgrp", ("target", (1,), {"x": 2})]
+    assert calls == ["setpgrp", ("watchdog", "transcriber-parent-watch", True), ("target", (1,), {"x": 2})]
 
 
 def test_live_feeds_the_helpers_worker_to_the_audio_writer_with_a_per_run_chunk_dir():

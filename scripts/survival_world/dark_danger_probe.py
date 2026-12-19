@@ -121,11 +121,10 @@ class ScriptedSurvivalBridge:
             self._results.append({"ok": ok, "detail": detail, "state": dict(post_state)})
 
     def close(self) -> None:
+        from maxim.simulation.minecraft_harness import shutdown_listener
+
         self._stop.set()
-        try:
-            self._srv.close()
-        except OSError:
-            pass
+        shutdown_listener(self._srv)  # wakes the serving thread's accept on Linux too
 
     def _serve(self) -> None:
         try:

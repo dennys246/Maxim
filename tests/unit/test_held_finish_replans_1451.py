@@ -95,8 +95,10 @@ def test_every_line_held_behind_the_finish_is_shown_to_the_re_plan(tmp_path: Pat
     assert _calls(t)[-1] == ("plan", f"user guidance: {HELD_GUIDANCE[0]}"[:40], "finish_simulation")
     replan = RUN_SIDE["held_finish_two_lines"]["prompts"]["narrator"][-1]
     assert "2 new input(s) to read before finishing" in replan
-    # The second rides as held: one quoted line, untagged (the operator's own line, #1943 PR B).
-    assert f'=== New Instructions ===\n"USER GUIDANCE: {HELD_GUIDANCE[1]}"' in replan
+    # The second rides as held: one quoted line. This sim pipes its guidance (no terminal), so the line binds
+    # UNKNOWN and is labelled unverified (#1944 PR B3; owner decision 2026-12-15: piped operator text is not
+    # stamped as the operator's own, which #1943 PR B left untagged).
+    assert f'=== New Instructions ===\n[source unverified] "USER GUIDANCE: {HELD_GUIDANCE[1]}"' in replan
     assert t["report"]["llm_finish_reason"] == "planned with the guidance in view"
     assert not [w for w in warnings if "unread at finish" in w]  # it was shown both: nothing unread
 

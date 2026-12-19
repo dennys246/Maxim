@@ -55,7 +55,7 @@ from maxim.simulation.sim_teardown import (  # noqa: E402
 )
 from maxim.simulation.sim_types import (  # noqa: E402
     SimulationResult,
-    load_resume_context_at as _load_resume_context_at,
+    read_resume_report_at as _read_resume_report_at,
     build_resume_prompt as _build_resume_prompt,
     build_kickoff_prompt as _build_kickoff_prompt,
     narrator_tools_block as _narrator_tools_block,
@@ -435,9 +435,9 @@ def _restore_aut_from_session(
 ) -> dict[str, Any] | None:
     """Restore the AUT's stores from ``--resume-sim``'s session directory, and say what happened (#1003).
 
-    ``carry_from`` is the same restore for the ``/new`` run (#1454), stamped ``via``: this process just saved those
-    files, so a store this run has and the session lacks is ``missing``, not ``absent``, and a carry that fell short
-    warns, because the post-sim prompt promised it.
+    ``carry_from`` is the same restore for the ``/new`` run (#1454), stamped ``via: "/new"``: this process just saved
+    those files, so a store this run has and the session lacks is ``missing``, not ``absent``, and a carry that fell
+    short warns, because the post-sim prompt promised it.
 
     ``None`` when the run is not a resume. Otherwise ``{"requested", "state_dir", "stores"}``, one outcome per
     store: ``loaded``; ``owed`` (the session's owed marker names it: deferred to its AUT's exit and never written, or
@@ -445,7 +445,8 @@ def _restore_aut_from_session(
     (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. The directory is
     the EXACT name given; the resume prompt resolves the name separately and also accepts a prefix (#1009),
     which :func:`maxim.simulation.report.resume_stamp` checks. Restores exactly as before: stamping only. A carry adds
-    ``missing``.
+    ``missing``. :func:`_inject_opening` reads the run's resume and carry from this stamp (``requested`` and ``via``),
+    so a carry must keep its ``via`` and both must keep ``requested`` (#1944 PR B5).
     """
     if resume_session and carry_from:
         raise ValueError("resume_session and carry_aut_from cannot be combined: /new sets carry_aut_from itself")
@@ -606,7 +607,7 @@ def _register_narrator_sim_tools(
     orch_registry.register(SimRespondTool())
 
 
-def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[Any, Any]:
+def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any, *, on_answer: Any = None) -> tuple[Any, Any]:
     """``(aut_handler, sim_handler)`` -- the handler the AUT's ``request_interaction`` tool asks, and the
     interactive SimPromptHandler the stdin reader must coordinate with (None unless one was built).
 
@@ -615,7 +616,8 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
     stdin reader delivers answers to it), OFF -> ``NonInteractiveHandler``, which never reads stdin (#1944, owner
     decision D4: ``--interactive false`` never reads stdin for a prompt), AUTO -> the auto handler
     (``prompts.handler_for_interactive_mode``). The tool itself gates on ``sim_logger.should_prompt``, so passing a
-    handler unconditionally is safe."""
+    handler unconditionally is safe. ``on_answer`` is the run's evidence counter for each answer the operator's
+    reader delivers to the SimPromptHandler (#1944 PR B3), None without a record."""
     if prompt_handler is not None:
         return prompt_handler, None
     try:
@@ -625,7 +627,7 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
         if _get_im() == _IM.ON:
             from maxim.interactive.prompts import SimPromptHandler
 
-            sim_handler = SimPromptHandler(stop_event=stop_event)
+            sim_handler = SimPromptHandler(stop_event=stop_event, on_answer=on_answer)
             return sim_handler, sim_handler
         from maxim.interactive.prompts import handler_for_interactive_mode
 
@@ -633,6 +635,50 @@ def _select_aut_prompt_handler(prompt_handler: Any, stop_event: Any) -> tuple[An
     except Exception as _ph_exc:
         logger.debug("PromptHandler unavailable for AUT: %s", _ph_exc)
         return None, None
+
+
+def _aut_prompting(
+    *,
+    prompt_handler: Any,
+    stop_event: Any,
+    start_provenance: dict[str, Any],
+    bridge: Any,
+    adopted: Any,
+    aut_response_output: Any,
+    sandbox_dirs: Any,
+) -> tuple[Any, Any, Any]:
+    """``(aut_registry, sim_prompt_handler, count_operator_injection)``: the handler the AUT's ``request_interaction`` asks, the AUT's registry
+    built around it, and both recorded on the run's evidence by identity (#1944 PR B3, §Round-7 folds item 3; moved
+    out of ``start_simulation_mode``, rule T). When --interactive is on, the SimPromptHandler coordinates with the
+    stdin reader (two threads never fight over stdin) and gates the bridge, so the orchestrator waits for the person
+    to answer. A caller's ``prompt_handler`` is recorded as not built-in, so its answers count as unverified. The third
+    item is the record's operator counter for the operator's stdin reader (``start_operator_input``), None without
+    a record. The user-registered tools (``maxim.register_tool``, ``@maxim.tool``) are injected last, after the
+    recording, so a caller's ``request_interaction`` that replaces the run's own is not the recorded one (moved
+    verbatim, rule T)."""
+    from maxim.simulation.run_evidence import for_start
+
+    record = for_start(start_provenance)
+    count = record.count_operator_injection if record is not None else None
+    aut_prompt_handler, sim_prompt_handler = _select_aut_prompt_handler(prompt_handler, stop_event, on_answer=count)
+    if sim_prompt_handler is not None:
+        bridge._prompt_gate = sim_prompt_handler
+    aut_registry = _aut_registry(
+        adopted=adopted,
+        aut_response_output=aut_response_output,
+        sandbox_dirs=sandbox_dirs,
+        prompt_handler=aut_prompt_handler,
+        approval_exempt=bridge.percept_source.approval_exempt is True,
+    )
+    if record is not None:
+        record.record_prompting(
+            tool=aut_registry.find("request_interaction"), handler=aut_prompt_handler, builtin=prompt_handler is None
+        )
+    # Inject user-registered tools from maxim.register_tool() / @maxim.tool
+    from maxim.api import _inject_registered_tools
+
+    _inject_registered_tools(aut_registry)
+    return aut_registry, sim_prompt_handler, count
 
 
 def _aut_registry(
@@ -859,6 +905,66 @@ def _build_run_sources(
     # A clean sim's source: its inputs bind SIM (#1729, owner 2026-12-06)
     narrator = _narrator_source(loop_slot=record.declare("narrator") if record is not None else gone)
     return bridge, narrator
+
+
+def _inject_opening(
+    *,
+    resume_record: dict[str, Any] | None,
+    start_provenance: dict[str, Any],
+    adopted: bool,
+    orchestrator_source: Any,
+    orch_registry: Any,
+    goal: str,
+    mode: str,
+    observe_only: bool,
+) -> None:
+    """The narrator's opening line: the resume context, or the kickoff (moved out of ``start_simulation_mode``, which
+    it repays: #1944 PR B5). The resume reads the prior report once and hashes the bytes it parsed
+    (``sim_types.read_resume_report_at``); with the store restore's outcome that decides the run's state origin
+    (``RunEvidence.record_origin``). The resume prompt binds as the run's own text (the source's origin) only when
+    the run resumed a prior whose stamp reads clean; otherwise it binds UNKNOWN (§Round-2 folds item 5).
+
+    The resume and the carry come from ``resume_record``, :func:`_restore_aut_from_session`'s stamp: ``None`` when
+    the run is neither, a ``via`` on a ``/new`` carry (which injects the kickoff, not a resume prompt; any ``via``
+    reads as a carry, as in ``report.resume_stamp``), and ``requested`` naming the session either way."""
+    from maxim.simulation.run_evidence import for_start
+    from maxim.simulation.sim_logger import display_status
+    from maxim.utils.input_source import InputSource
+
+    carried = resume_record is not None and resume_record.get("via") is not None  # as report.resume_stamp reads it
+    resume_session = None if resume_record is None or carried else resume_record["requested"]
+    tools_block = _narrator_tools_block(orch_registry)
+    prior = _read_resume_report_at(resume_session) if resume_session else None
+    if resume_session and resume_record is not None:
+        # An empty report resolved its directory but loads nothing, as before (#1003's stamp keeps the directory).
+        resume_record.update(
+            context_dir=str(prior.directory) if prior is not None else None,
+            context_loaded=prior is not None and bool(prior.data),
+        )
+    if prior is not None and not prior.data:
+        prior = None
+    if resume_session:
+        if prior is None:
+            logger.warning("Resume session '%s' not found, starting fresh", resume_session)
+    record = for_start(start_provenance)
+    if record is not None:
+        record.record_origin(adopted=adopted, carried=carried, resume=resume_record, prior=prior)
+    if prior is not None:
+        resume_prompt = _build_resume_prompt(prior.data, goal, mode, observe_only=observe_only, tools_block=tools_block)
+        clean = record is not None and record.resume_reads_clean()
+        orchestrator_source.inject_cli(
+            resume_prompt, salience=1.0, novelty=1.0, origin=None if clean else InputSource.UNKNOWN
+        )
+        display_status(f"Resuming session: {resume_session}")
+        display_status(
+            f"Previous turns: {prior.data.get('turns', '?')}, actions: {prior.data.get('total_actions', '?')}"
+        )
+    else:  # a fresh start, or a resume whose session was not found
+        orchestrator_source.inject_cli(
+            _build_kickoff_prompt(goal, tools_block=tools_block, observe_only=observe_only),
+            salience=1.0,
+            novelty=1.0,
+        )
 
 
 def _aut_autonomy(aut_registry: Any) -> Any:
@@ -1659,27 +1765,16 @@ def start_simulation_mode(
     except Exception as e:
         logger.debug("Failed to create ResponseOutput for AUT: %s", e)
 
-    # PromptHandler: routes `request_interaction` tool calls to the user.
-    # When --interactive is on, use SimPromptHandler so the stdin reader
-    # coordinates input (avoids two threads fighting over stdin).
-    # The tool itself gates on sim_logger.should_prompt, so it's safe
-    # to pass unconditionally.
-    aut_prompt_handler, _sim_prompt_handler = _select_aut_prompt_handler(prompt_handler, stop_event)
-    if _sim_prompt_handler is not None:
-        # Gate the bridge so orchestrator waits for user to answer prompts
-        bridge._prompt_gate = _sim_prompt_handler
-
-    aut_registry = _aut_registry(
+    # PromptHandler: routes `request_interaction` tool calls to the user, recorded on the run's evidence (#1944 B3).
+    aut_registry, _sim_prompt_handler, _count_operator_injection = _aut_prompting(
+        prompt_handler=prompt_handler,
+        stop_event=stop_event,
+        start_provenance=start_provenance,
+        bridge=bridge,
         adopted=_adopted,
         aut_response_output=aut_response_output,
         sandbox_dirs=sandbox_dirs,
-        prompt_handler=aut_prompt_handler,
-        approval_exempt=bridge.percept_source.approval_exempt is True,
     )
-    # Inject user-registered tools from maxim.register_tool() / @maxim.tool
-    from maxim.api import _inject_registered_tools
-
-    _inject_registered_tools(aut_registry)
 
     aut_decision_engine = build_decision_engine()
     aut_agent = _aut_maxim_agent(aut_router)
@@ -2589,28 +2684,16 @@ def start_simulation_mode(
         _finish_runner(bridge, stop_event, "fixture_runner", fixture_result)
 
     # ── Inject initial goal (or resume context) into orchestrator ────────
-    _tools_block = _narrator_tools_block(orch_registry)
-    resume_data = None
-    if resume_session:
-        resume_data, resume_dir = _load_resume_context_at(resume_session)
-        resume_record.update(context_dir=str(resume_dir) if resume_dir else None, context_loaded=bool(resume_data))
-        if not resume_data:
-            logger.warning("Resume session '%s' not found, starting fresh", resume_session)
-    if resume_data:
-        resume_prompt = _build_resume_prompt(
-            resume_data, goal, mode, observe_only=_is_observe_only, tools_block=_tools_block
-        )
-        orchestrator_source.inject_cli(resume_prompt, salience=1.0, novelty=1.0)
-        display_status(f"Resuming session: {resume_session}")
-        display_status(
-            f"Previous turns: {resume_data.get('turns', '?')}, actions: {resume_data.get('total_actions', '?')}"
-        )
-    else:  # a fresh start, or a resume whose session was not found
-        orchestrator_source.inject_cli(
-            _build_kickoff_prompt(goal, tools_block=_tools_block, observe_only=_is_observe_only),
-            salience=1.0,
-            novelty=1.0,
-        )
+    _inject_opening(
+        resume_record=resume_record,
+        start_provenance=start_provenance,
+        adopted=_adopted is not None,
+        orchestrator_source=orchestrator_source,
+        orch_registry=orch_registry,
+        goal=goal,
+        mode=mode,
+        observe_only=_is_observe_only,
+    )
 
     # ── Operator input (§10): the stdin reader, then the interactive DM thread (operator_input.py, #1839 PR B) ──
     _operator_input = start_operator_input(
@@ -2627,6 +2710,7 @@ def start_simulation_mode(
         operator_stop=operator_stop,
         orchestrator_source=orchestrator_source,
         stop_event=stop_event,
+        count_operator_injection=_count_operator_injection,
     )
     _is_interactive = _operator_input.is_interactive
     stdin_thread = _operator_input.stdin_thread

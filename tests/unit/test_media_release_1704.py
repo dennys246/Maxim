@@ -17,6 +17,7 @@ import logging
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from maxim.hardware.reachy import probe as reachy_probe
 from maxim.hardware.reachy.controller import ReachyMiniController
@@ -161,13 +162,12 @@ def test_a_connect_that_fails_after_the_release_undoes_it(monkeypatch):
     assert mini.media_released is False
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_the_real_sdk_acquire_does_not_release_again_under_no_media():
     """Bound to the installed SDK (skips without it): acquire_media() rebuilds the media manager through
     _configure_mediamanager("no_media") while _media_released is still True, so it must not release again.
     The fix relies on that; an SDK bump that changes it fails here."""
     import types
-
-    import pytest
 
     sdk = pytest.importorskip("reachy_mini.reachy_mini")
     mini = sdk.ReachyMini.__new__(sdk.ReachyMini)

@@ -405,6 +405,8 @@ manager.start()
 Helper functions for computing movements:
 
 ```python
+import random
+
 from maxim.default_network import (
     compute_dynamic_duration,
     compute_opposite_position,
@@ -412,16 +414,22 @@ from maxim.default_network import (
     suggest_exploration_direction,
 )
 
+# The helpers that jitter take the caller's own generator (#1305): DefaultNetwork passes its ``_dn_rng``,
+# never the process-global ``random`` stream.
+rng = random.Random(7)
+
 # Dynamic duration based on distance (from_pos, to_pos as (u, v) tuples)
 duration = compute_dynamic_duration(
     from_pos=(0, 0),
     to_pos=(320, 240),
+    rng=rng,
 )
 
 # Get exploration direction given current position and recent history
 direction = suggest_exploration_direction(
     current_pos=(320, 240),
     recent_positions=recent_pos_list,
+    rng=rng,
 )
 ```
 

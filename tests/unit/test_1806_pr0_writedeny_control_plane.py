@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from maxim.utils import paths as _paths
+
 ORIGINAL = "host: 10.0.0.5\nhardware_id: abc\n"
 REFUSAL = "control-plane"
 
@@ -444,7 +446,7 @@ def test_an_llm_json_planted_in_the_launch_directory_is_not_read(tmp_path: Path,
     monkeypatch.chdir(work)
     # as on a wheel install: no source checkout, so no repo-root candidates (those are a stated residual)
     monkeypatch.setattr(C, "_source_checkout_root", lambda package_file=None: None)
-    monkeypatch.setattr(C, "_ignored_cwd_warning_emitted", False)
+    monkeypatch.setattr(_paths, "_launch_dir_warnings", set())
     assert C.llm_config_file() is None
     assert C.configured_profile_uses_llama_cpp() is False
     with caplog.at_level(logging.WARNING, logger=C.__name__):
@@ -484,7 +486,7 @@ def test_a_checkout_run_from_its_root_does_not_warn(tmp_path: Path, monkeypatch,
     (repo / "data" / "util" / "llm.json").write_text(json.dumps({"cloud_enabled": True}))
     monkeypatch.chdir(repo)
     monkeypatch.setattr(C, "_source_checkout_root", lambda package_file=None: str(repo))
-    monkeypatch.setattr(C, "_ignored_cwd_warning_emitted", False)
+    monkeypatch.setattr(_paths, "_launch_dir_warnings", set())
     with caplog.at_level(logging.WARNING, logger=C.__name__):
         assert C.load_llm_config().cloud_enabled is False
     assert not [r for r in caplog.records if "is NOT read" in r.getMessage()]
@@ -511,7 +513,7 @@ def test_no_warning_when_the_user_config_wins(tmp_path: Path, monkeypatch, caplo
     (work / "llm.json").write_text(json.dumps({"cloud_enabled": True}))
     monkeypatch.chdir(work)
     monkeypatch.setattr(C, "_source_checkout_root", lambda package_file=None: None)
-    monkeypatch.setattr(C, "_ignored_cwd_warning_emitted", False)
+    monkeypatch.setattr(_paths, "_launch_dir_warnings", set())
     with caplog.at_level(logging.WARNING, logger=C.__name__):
         assert C.load_llm_config().cloud_enabled is False
     assert not [r for r in caplog.records if "is NOT read" in r.getMessage()]
@@ -526,7 +528,7 @@ def test_a_deleted_launch_directory_does_not_break_loading(tmp_path: Path, monke
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path / "data-home"))
     monkeypatch.delenv("MAXIM_LLM_CONFIG", raising=False)
     paths._reset_caches()
-    monkeypatch.setattr(C, "_ignored_cwd_warning_emitted", False)
+    monkeypatch.setattr(_paths, "_launch_dir_warnings", set())
 
     def gone() -> str:
         raise FileNotFoundError(2, "No such file or directory")

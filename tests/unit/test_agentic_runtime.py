@@ -141,6 +141,23 @@ class TestStopAgenticRuntime:
         # Thread was alive check happens, join is called
         assert rt._agentic_thread is None
 
+    def test_stops_the_agent_plan_writers(self, owned):
+        """#1263: the robot's MaximAgent starts its plan logger and dashboard writers in __init__; the runtime's
+        stop ends them (Phase 3b), before it drops the agent."""
+        from maxim.agents.maxim_agent import MaximAgent
+        from maxim.utils.call_identity import CallRole
+
+        agent = owned(MaximAgent(shared_router=MagicMock(), role=CallRole.AGENT))
+        writers = (agent._plan_logger._writer_thread, agent._plan_dashboard._writer_thread)
+        assert all(t.is_alive() for t in writers)
+        rt = _TestRuntime()
+        rt._agentic_agent = agent
+
+        rt._stop_agentic_runtime(timeout=5.0)
+
+        assert not any(t.is_alive() for t in writers)
+        assert rt._agentic_agent is None
+
 
 # ---------------------------------------------------------------------------
 # wake_up_agentic

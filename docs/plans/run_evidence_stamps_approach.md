@@ -596,7 +596,8 @@ Round 7 confirmed that items 2, 3 and 5 of the round-6 folds are safe and can be
 - A caller-registered tool (any name, including a replacement `request_interaction`) counts as external.
 - A built-in `RichPromptHandler` whose `_fallback` is replaced binds UNKNOWN.
 - The scenario allowlist is pinned, and a new tool class is external until it is listed.
-- A DM `[Player says: …]` from a stdin answer binds OPERATOR.
+- A DM `[Player says: …]` from a stdin answer binds OPERATOR. (Superseded by the B3 build audit item 7: PR A's rule
+  keeps in-fiction speech off OPERATOR, so it binds the bridge's own at a terminal and UNKNOWN when piped.)
 - A prompt answer read from stdin counts as operator; an EOF default stays SIM (replaces the old "`request_interaction` under `--interactive false` leaves `operator_injections` at 0" guard).
 - A C home whose boot stores differ from its prior's `end_stores_sha256` fails the binding.
 - Two-run test (gates line): a mock C_prior seals, its home is `copytree`'d, and the mock C's `boot_stores_sha256` equals the prior's `end_stores_sha256`. A one-byte change to any file in the copied session directory except `report.json` breaks the equality. A one-byte change to the copied `report.json`'s `llm_summary` changes `inherited_from.report_sha256`, and the test asserts it differs from the prior's outside hash.
@@ -727,6 +728,169 @@ resolved here; none needs an owner decision, because every resolution fails clos
     sole item of its `with` and its body to be one router call, so each derived site reads
     `with derived_scope():` around the unchanged `with role_scope(...):` and its one call. The marked region is the
     same single call (caught by prepr after the first commit; delta round 2).
+
+## B3 build audit (2026-12-15)
+
+What B3 built, and where it departs from the folds above.
+
+1. **Already shipped in PR A.** D4 (`handler_for_interactive_mode`: under OFF the AUT's handler is
+   `NonInteractiveHandler`), D4b (`refuses_unanswered`, `loop_controller.gate_plan_approval`) and the "No one
+   answered; the default was used" wording all landed with #1965. B3 builds only the answer source, its binding and
+   the counts.
+2. **The answer source.** `PromptResponse.answer_source` (`AnswerSource`: `stdin`, `default`, `unknown`, defaulting to
+   `unknown`). Plain tests the raw `readline()` before `strip()` (`""` is end of input), and its `input()` fallback
+   treats `EOFError` as end of input. Rich reports a returned ask as `stdin` and `EOFError` or `KeyboardInterrupt` as
+   `default`. The non-interactive handler reports `default`. The SimPromptHandler reports `stdin` for a delivered line
+   and `default` for a timeout or a stop. A callback reports nothing (`unknown`).
+3. **The three-part key** (`prompts.reports_its_source`):
+   - the exact type is one of the four built-ins;
+   - the class's `prompt` is the one captured at import;
+   - no instance attribute shadows a class method;
+   - the construction state, captured when the run records the handler (`construction_state`: Rich's
+     `_fallback`, `_console` and `_rich_available`), is unchanged by identity, and Rich's fallback is exactly a Plain
+     handler.
+
+   Round-1 review folds: every function and property of each class is captured at import, not only `prompt` (Rich
+   answers through its `_prompt_*` helpers); Rich's fallback must itself pass the key; and a SimPromptHandler's
+   construction state is its `_on_answer` and `_response_queue`, since its delivery count and its answers depend on
+   them (Executor 2, 3).
+
+   "The handler the run built" is identity on the record: `orchestrator._aut_prompting` calls
+   `RunEvidence.record_prompting(tool=, handler=, builtin=prompt_handler is None)` once the AUT's registry is built.
+4. **Where answers count.**
+   - `RequestInteractionTool.execute` calls `_count_answer` for each answer a handler returns, and counts only when
+     the tool is the run's own (`run_evidence.for_interaction_tool`, by identity).
+   - A believed `stdin` answer counts in `operator_injections`. A believed `default` is the sim's own and is not
+     counted.
+   - Anything else counts in `unverified_requests`, added to the window count at the seal.
+   - The SimPromptHandler counts each delivery through its `on_answer` hook (`RunEvidence.count_operator_injection`),
+     so the tool does not count its `stdin` answers again. `operator_input._process_line` counts every line it takes
+     and delivers with `count=False`, so one line counts once.
+   - A `default` read is no answer to the tool either (round-1 review, Executor 4): a Plain read at end of input
+     used to answer a critical request with "User responded: ", where D4b refuses. Same root as D4b, fixed here.
+5. **Operator lines** (Design item 5). The reader counts every non-empty line it takes, including commands that inject
+   nothing (`/status`, `/help`). That is an overcount, which fails closed against the gates line's fence
+   (`operator_injections == 0`, §Stamps "Fence"); B4 runs with `stdin=DEVNULL`, so its reader takes no line. The
+   counter is passed in: `start_operator_input(count_operator_injection=)` is required (the record's counter, or None
+   for a run without one), and `_aut_prompting` returns it from the same `for_start` lookup as the handler's hook
+   (round-1 review, Architecture S1: no silent lookup through the bridge's slot).
+6. **Owner decision (2026-12-15): piped operator text binds UNKNOWN.**
+   - This replaces Design item 5's "binds OPERATOR". A line read from a stdin that is not a terminal is neither the
+     sim's nor a verified person's.
+   - `operator_input._typed_by` is OPERATOR at a TTY and UNKNOWN otherwise. It was `None`, which bound the source's
+     own SIM on a clean sim.
+   - Text typed at a terminal keeps PR A's rule: OPERATOR for the operator's lines, and the bridge's own for the DM's
+     in-fiction speech, which never binds OPERATOR.
+   - Consequence: actions that piped text triggers are voice-gated, and a piped "yes" is no longer the sim's
+     approval.
+7. **The DM sinks** (§Round-6 folds item 3, departing from its guard "binds OPERATOR": PR A's rule keeps in-fiction
+   speech off OPERATOR). `dm_runtime._prompt_human_choice` returns `(choice, origin)`, and `[Player says: …]` and
+   `[Player chose: …]` bind `_player_origin(response, handler)`:
+   - `None` (the bridge's own) for a default or a line typed at a terminal, from the run's own SimPromptHandler only
+     (round-1 review, Architecture N1);
+   - UNKNOWN otherwise (item 6). `prompts.stdin_origin` is the one rule both readers apply (Wire W3).
+
+   They are counted at delivery (item 4).
+8. **After the seal.** A count after the seal reads the counts (`_counts_taken`, set in the same critical section:
+   round-1 review, Executor 1) stamps `sealed` false and every count null, with a seal problem. `operator_injections`
+   joins the counted keys, so it is null whenever the run is not sealed. Accepted residual (Architecture N3): a line
+   counted after the run's last save (a stdin reader that outlived its join) only logs; the report on disk is not
+   re-saved.
+9. **Function length.**
+   - `start_simulation_mode` goes from 1340 to 1330 lines: the prompt-handler choice, the bridge's prompt gate, the
+     registry build and the user-registered tools' injection (still after the recording) moved to
+     `orchestrator._aut_prompting`, paying for the operator counter's keyword.
+   - `start_operator_input` (at the 200-line threshold, unpinned) stays under it: the interactive hint moved
+     verbatim to `_show_interactive_hint`.
+10. **Not in B3.** A tool that a caller registered in place of the run's `request_interaction` counts nothing here.
+    Its results are `external_tool_results`, which B4-stamps owns (§Round-7 folds item 1).
+11. **The UNKNOWN stamp reaches the binder** (round-1 review, Wire W1, DO-NOT-MERGE before the fold). The sim
+    adapter carried only OPERATOR from a percept (`_operator_origin`), so the binder fell through to the clean sim's
+    SIM and a piped line was still SIM at every gate. `_operator_origin` now carries OPERATOR and UNKNOWN, and
+    `bind_observation_input` honours `"unknown"` (it only tightens). A composed test drives inject → adapter → binder.
+    A percept nobody stamped reads UNKNOWN (`Percept.origin`'s default), so it is carried too. In a clean sim,
+    every text source stamps its own origin (`ConversationalSource._origin` stamps SIM, and the scenario source,
+    never clean, stamps UNKNOWN), so no clean sim's own text changes binding. A future source that forgets to stamp
+    binds UNKNOWN, the fail-closed side (`test_sim_adapter_unflatten.py` pins both).
+
+## B5 build audit (2026-12-16)
+
+A read-only map of the code at `45769f264` (B3) and a dry boot. Today `RunEvidence.stamp` fills only
+`boot_stores_sha256`; `aut_state_origin`, `inherited_from`, `stores_sha256` and `end_stores_sha256` are always None.
+
+1. **The dry boot (§Round-2 folds item 3, owed).** The real CLI with the B4 row's argv (`--sim <goal> --embodiment
+   bodies/infant_humanoid --interactive false --sim-max-turns N --language-model <m>`, and `--resume-sim`), in an
+   empty `MAXIM_DATA_HOME`, with `MAXIM_ROLE=solo`, `HF_HUB_OFFLINE=1`, a hermetic `HOME`/`XDG_CONFIG_HOME` and
+   `stdin` at `/dev/null`, stopped at `RunEvidence.capture_boot`. At the snapshot the home holds exactly two files,
+   both written by the CLI from the launch's own argv:
+   - `last_runs.json` (`cli.py` → `utils/last_run.save_last_run`): the argv and a timestamp. Only `maxim --last N`
+     reads it (an argv replay), never into a prompt.
+   - `util/active_llm_model.solo.txt`: the `--language-model` name, rewritten on every launch before the run reads
+     it.
+
+   Counted, they make every A and C_prior row `"imported"`, and C rewrites `last_runs.json` (its own argv and time)
+   before its boot digest, so C's boot never equals the prior's end. Resolution (gates line ack, 2026-12-16, which
+   owns the list): both excluded by exact path, never a glob, each with its reason in `utils/store_digest.py` and a
+   pinning test. The gates line's three conditions:
+   - `util/active_llm_model.solo.txt` is read by the run, so its reason names what binds it instead: the launch
+     spec's pinned `--language-model` slot and the served model's identity (server identity, #1632). The dry-boot
+     test shows the file's content equals the argv's `--language-model`.
+   - `last_runs.json` is excluded only because no AUT file tool reaches the data home's root
+     (`tools/base.py::contained_path` over the sandbox and the run's `sim_sandbox/<run>` directory, or the cwd
+     without a sandbox; a test pins it). The code-execution tools (`bash`, `execute_file`, `run_tests`) reach any
+     path; that is the tool channel, closed only while the fence's `tools_by_arm` pins keep them off every arm.
+   - The solo suffix only: another role's file stays counted and fails the row (B4 pins `MAXIM_ROLE=solo`).
+2. **The end digest goes inside the report save.** `save_report` writes `bio_telemetry.jsonl` and then
+   `report.json`, so a digest taken before the call misses the telemetry rewrite. The seal's save takes it between
+   the two writes.
+3. **The seal checks the owed marker** (§Round-3 folds item 4). A session with `aut_state_owed.json` is a seal
+   problem, and `end_stores_sha256` is stamped only when sealed.
+4. **`stores_sha256` has no reader.** `_b4_fence` binds the end digest, which covers the session directory. Kept
+   None (fail-closed; the gates line agreed 2026-12-16: a later analyzer that wants it defines it).
+5. **The resume prompt binds by its prior** (§Round-2 folds item 5, not built). `orchestrator_source.inject_cli`
+   keeps the source's own origin (`origin=None`) only when the origin is `"resumed"` and the copied prior
+   `run_evidence` reads sealed, clean and 0 unverified; otherwise UNKNOWN. A departure from "binds SIM": the source's
+   own is SIM only in a clean sim and UNKNOWN otherwise, so `None` gives the lower of the run's cleanliness and the
+   prior's and never raises a binding (review round 1, Architecture).
+   - **Owner decision (2026-12-17): UNKNOWN as designed**, with its consequence (review round 1, Wire integrity):
+     UNKNOWN is voice-gated, and the narrator's `send_message` is above the voice ceiling, so a resume of a prior that
+     does not read clean (stopped, aborted, written before #1944's stamps, or not a clean sim) needs a typed
+     operator's confirm for the narrator's above-ceiling actions, and with `--interactive false` it can stall on its
+     opening turn. Resuming a normally completed clean prior is unaffected. Documented in the simulation brief §5 and
+     pinned by a test.
+6. **The resume hash leaves through `_build_run_sources`** (§Round-4 folds item 3), partly.
+   The read reads `read_bytes()` and then `json.loads`: `sim_types.read_resume_report_at` replaces
+   `load_resume_context_at` (review round 1: the old name kept no caller), and the bytes' sha256 and the
+   `context_dir` go on the run's record. None of it can move into `_build_run_sources`, which runs before the restore
+   and the narrator's tools: the read, the hash, the origin record, the prompt build and the inject move together to
+   `orchestrator._inject_opening`, which repays the edit. An empty report (`{}`) still stamps its resolved
+   `context_dir`, with `context_loaded` False, as before. The exact
+   `context_dir == state_dir` rule is already enforced (`report.resume_stamp`'s `resume_loaded`).
+7. **The origin is decided from recorded inputs.** `RunEvidence.record_origin(adopted=, carried=, resume=)` after
+   `_restore_aut_from_session`. Precedence: adopted, carried, resumed (needs `resume_loaded is True` and a prior
+   `harness_run_id`), imported (any boot entry outside the exclusions, a symlink included), fresh. A boot digest
+   that was not taken gives None, so a non-harness run never proves `"fresh"` or `"imported"` (consistent with the B1
+   fold). `"adopted"`, `"carried"` and `"resumed"` do not need the boot digest, so a run no harness spawned can stamp
+   them. `"carried"` does not require the carry to have loaded (unlike `"resumed"`): the fence refuses it in every
+   arm, so it never needs proving (review round 1, Executor).
+8. **Consumers outside `src/`.** `_b4_fence::_check_origin` wants the literals `"fresh"` and `"resumed"` and
+   `set(inherited_from) == INHERITED_FROM_KEYS`; `copy_home_for_resume(src, dst, *, digest)` already exists, so the
+   end-to-boot test calls it directly (the `xfail(not hasattr)` in §Round-3 folds item 4 is stale).
+9. **Where the end-to-boot chain was measured** (review round 1). The two-run test runs the golden harness's
+   composition (the narrator and generative arms on real routers over a scripted backend) in a subprocess, so its
+   `atexit` hooks run; the real CLI's own `atexit` hooks (`Config.save_config`, the cost flush, the spawner's stop)
+   were traced to write nothing unexcluded under the data home, not run. The dry-boot test covers the CLI before the
+   boot digest. A write the trace missed would fail every B4 resumed row closed at the fence, never silently.
+10. **The opening reads the resume and the carry from the restore's stamp** (2026-12-18, at the merge of main
+   `a4c69274b`). Once #1981 landed B3 alone, the function-length touch rule measured B5 by itself: it edited 12
+   lines of `start_simulation_mode` and shrank it by 10. The owner chose a code change over an exemption. The
+   `_inject_opening` call now drops `resume_session=` and `carried=`; the helper takes both from `resume_record`,
+   `_restore_aut_from_session`'s stamp: `None` for neither, a `via` for a carry (the kickoff, with no prior read;
+   any `via` reads as a carry, as `report.resume_stamp` reads it), and `requested` for the session name.
+   `start_simulation_mode` ends at 1318. Tests:
+   `test_a_resume_reads_the_session_its_record_requested` and
+   `test_a_carry_gets_the_kickoff_reads_no_prior_and_records_carried`; the golden's `new_goal` arm still stamps
+   `"carried"`.
 
 ## Plan
 

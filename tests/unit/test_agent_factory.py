@@ -736,29 +736,29 @@ class TestAgentPool:
         assert results["npc_merchant"].error is None
 
     def test_run_round_concurrent(self, owned, factory, guard_config, merchant_config):
-        pool = AgentPool()
-        pool.add(owned(factory.create_agent(guard_config)))
-        pool.add(owned(factory.create_agent(merchant_config)))
+        with AgentPool() as pool:  # #1263: the concurrent path starts the pool's executor; the exit shuts it
+            pool.add(owned(factory.create_agent(guard_config)))
+            pool.add(owned(factory.create_agent(merchant_config)))
 
-        results = pool.run_round(
-            {
-                "npc_guard": "A hooded figure approaches.",
-                "npc_merchant": "The market opens at dawn.",
-            },
-            concurrent=True,
-        )
+            results = pool.run_round(
+                {
+                    "npc_guard": "A hooded figure approaches.",
+                    "npc_merchant": "The market opens at dawn.",
+                },
+                concurrent=True,
+            )
 
-        assert len(results) == 2
-        for result in results.values():
-            assert result.error is None
+            assert len(results) == 2
+            for result in results.values():
+                assert result.error is None
 
     def test_broadcast_percept(self, owned, factory, guard_config, merchant_config):
-        pool = AgentPool()
-        pool.add(owned(factory.create_agent(guard_config)))
-        pool.add(owned(factory.create_agent(merchant_config)))
+        with AgentPool() as pool:  # #1263: the concurrent path starts the pool's executor; the exit shuts it
+            pool.add(owned(factory.create_agent(guard_config)))
+            pool.add(owned(factory.create_agent(merchant_config)))
 
-        results = pool.broadcast_percept("The town bell rings loudly.")
-        assert len(results) == 2
+            results = pool.broadcast_percept("The town bell rings loudly.")
+            assert len(results) == 2
 
     def test_export_all_memories(self, owned, factory, guard_config, merchant_config):
         pool = AgentPool()
