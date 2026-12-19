@@ -172,7 +172,9 @@ def _z(t: float) -> str:
     [
         ({"id": 1, "fire_id": FIRE_ID, "at": _iso(T0 + 10), "consequence": "owner_exception"}, True),
         ({"id": 1, "fire_id": "all", "at": _iso(T0 + 10), "consequence": "fire_invalidated"}, True),
-        ({"id": 1, "fire_id": "b4_other", "at": _iso(T0 + 10)}, False),
+        # #1982 fold delta round: the named fire is not checkable, so any ack dated in the window refuses it.
+        ({"id": 1, "fire_id": "b4_other", "at": _iso(T0 + 10)}, True),
+        ({"id": 1, "fire_id": "b4_other", "at": _iso(T0 - 10)}, False),
         ({"id": 1, "fire_id": FIRE_ID, "at": _iso(T0 - 10)}, False),  # before the window: another fire's
         ({"id": 1, "fire_id": "all", "at": _iso(T0 + 2 * 86400)}, False),  # a stale `all` refuses no later fire
         ({"id": 1, "fire_id": FIRE_ID, "at": "2027-01-01T00:00:00"}, True),  # undatable (naive): fail closed

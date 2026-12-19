@@ -69,12 +69,14 @@ has acked also has to refuse. Four layers handle this:
    `--hostname github.com`). It refuses unless the activity list holds nothing after the fire's first ledger push
    apart from the fire's own pushes. The activity head id and the time of the read are stamped into the verdict.
    Without gh auth there is no verdict, and the fire stays unanalyzed rather than INCOMPLETE.
-2. **Acks are read from the fetched `origin/main` tip, not the merge-base.** Any ack, of either consequence, whose
-   `fire_id` names this fire or `all`, and whose `at` falls in the fire's window (its first ledger push to its
-   verdict), makes the verdict `INCOMPLETE`. So does any `acknowledged_bypasses` entry dated in that window: bypass
+2. **Acks are read from the fetched `origin/main` tip, not the merge-base.** Any ack, of either consequence and
+   whatever fire it names, whose `at` falls in the fire's window (its first ledger push to its verdict), makes the
+   verdict `INCOMPLETE`: ledger activity in a fire's window is that fire's problem, and the nightly checks an ack's
+   `at` but cannot check that its `fire_id` is the right one (#1982 fold delta round). An undatable ack refuses every
+   fire (fail closed; #1982 requires an offset-dated `at`). So does any `acknowledged_bypasses` entry dated in that window: bypass
    acks carry no `fire_id`, so they are read strictly.
 3. **The gate re-checks the acks at lint time.** For the B4 kinds, `judge_verdict` reads `repo_settings_expected.json`
-   at the gate's ref and refuses any non-`INCOMPLETE` B4 verdict whose fire is named by an ack dated in its window. An
+   at the gate's ref and refuses any non-`INCOMPLETE` B4 verdict with an ack dated in its window. An
    ack added after the verdict therefore demotes its support.
 4. **#1982 tightens its ack format.**
    - Each ack gains a required `at`: the activity's ISO time, copied from the activity entry.
@@ -386,7 +388,8 @@ the lint. Its trust is the merged PR's review, like the pass table's.
 
 **What goes.**
 - Ordering by clocks, overlap, "earlier/later": any other fire, concurrent or not, must be voided.
-- Acks as freeing: acks only REFUSE their own fire (`_ack_problems`, unchanged).
+- Acks as freeing: acks only REFUSE, never free (`_ack_problems`); since the #1982 fold delta round they refuse the
+  fire whose window holds their `at`, whatever fire they name (§2.3 item 2).
 - The pilot sequence and its model rule. A re-pilot means voiding the old pilot and the fire between, and §0 item 9's
   model rule ("keep it unless `NO_HEADROOM`") is the owner's check when writing those voids, not code.
 - `_cross_fire_problems`, `_earlier_fire_problems`, `freed`, `_pilot_sequence_problems`.

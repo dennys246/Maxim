@@ -12,8 +12,8 @@ What the rule re-derives from committed bytes and the fetched ledger, refusing a
 - the ledger: read at the tip the verdict stamps, which must be on the fetched ledger (N-5); the fire's records and
   that ledger pass ``_b4_attempts.fire_problems``; every frozen trial is DECIDED or EXHAUSTED, and no other trial
   exists (§3, S3);
-- the acks: the union of the merge-base's and HEAD's ``repo_settings_expected.json``; any ack naming this fire (or
-  ``all``) and any ledger bypass ack, dated inside the stamped window, refuses every value but ``INCOMPLETE`` (§2.3,
+- the acks: the union of the merge-base's and HEAD's ``repo_settings_expected.json``; any ledger-activity ack,
+  whatever fire it names, and any ledger bypass ack, dated inside the stamped window (or undatable), refuses every value but ``INCOMPLETE`` (§2.3,
   N-3, N-6). Both times of a corrected ack count, so a correction can only refuse more;
 - the rows: only the passing final attempts' rows are judged as evidence (``judge_row_file``, one code tree across the
   fire); a failed or excluded attempt is judged only through ``fire_problems`` (§3, S4);
@@ -418,8 +418,11 @@ def acks(repo: Repo, refs: Sequence[str]) -> tuple[list[Any], list[Any]]:
 
 
 def refusing_acks(fire_id: str, span: tuple[float, float], ledger: Sequence[Any], bypass: Sequence[Any]) -> list[str]:
-    """Every ack that refuses this fire: one naming the fire (or ``all``) and one on the ledger's ref, dated inside the
-    window. An ack this rule cannot date is read as inside it (fail closed)."""
+    """Every ack that refuses this fire: a ledger-activity ack or a bypass ack on the ledger's ref, dated inside the
+    window, whatever fire it names: ledger activity inside a fire's window is a problem for that fire, and the nightly
+    checker verifies an ack's ``at`` but cannot tell a mistyped ``fire_id`` from a right one (#1982 fold delta round),
+    so the ``fire_id`` parameter is not consulted (kept for the caller). An ack this rule cannot date is
+    read as inside every window (fail closed; #1982 keeps an undated ack off main)."""
     start, end = span
     out = []
     for a in ledger:
@@ -430,8 +433,6 @@ def refusing_acks(fire_id: str, span: tuple[float, float], ledger: Sequence[Any]
         if not isinstance(named, str) or not (named == "all" or F._FIRE_ID.fullmatch(named)):
             # A typo'd or missing fire id names no fire the reader can rule out: refuse (architecture review S5).
             out.append(f"ledger-activity ack {a.get('id')!r}: fire_id {named!r} is neither 'all' nor a b4_ fire id")
-            continue
-        if named not in (fire_id, "all"):
             continue
         at = iso_instant(a.get("at"))
         if at is None or start <= at <= end:
