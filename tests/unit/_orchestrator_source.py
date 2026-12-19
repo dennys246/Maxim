@@ -379,6 +379,26 @@ NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
         "#1185: build_report's tool usage breakdown moved out verbatim (rule T, after the synthetic-marker filter "
         "touched it); report assembly, not orchestrator run code"
     ),
+    ("tools.py", "_freeze_entry"): (
+        "#1123: freezes a tool's body-built prompt_entry() read-only, like NARRATOR_TOOL_DESCRIPTIONS; tool "
+        "descriptions, not orchestrator run code"
+    ),
+    ("tools.py", "_damageable_parts"): (
+        "#1123: the AUT body's damageable part names, shared by damage_component's error and its guide; tool "
+        "input guidance, not orchestrator run code"
+    ),
+    ("tools.py", "_settable_sensor_names"): (
+        "#1123: the AUT body's settable sensor names for set_entity_sensor's error; tool input guidance, not "
+        "orchestrator run code"
+    ),
+    ("tools.py", "_settable_sensors"): (
+        "#1123: the AUT body's settable sensors with their declared ranges for set_entity_sensor's guide; tool "
+        "input guidance, not orchestrator run code"
+    ),
+    ("tools.py", "_sensor_listing"): (
+        "#1123: the 'it has: ...' sensor list a refused set_entity_sensor call shows; tool input guidance, not "
+        "orchestrator run code"
+    ),
 }
 
 
