@@ -143,9 +143,14 @@ and it asserted `required-check-absent` while **naming a cause it had not establ
 for `DRAFT` / `CONFLICTING` / `BEHIND` PRs, because it consulted `mergeStateStatus` only for
 the literal value `BLOCKED` and never read `mergeable` at all — meaning this document's own
 headline case (PR #576, a CONFLICTING PR) would have received a machine-authoritative
-"READY". A live run then found two more: `/rules/branch/{branch}` 404s on this repo (so the
-"precise" ruleset read had to fall back to enumerating active rulesets — a 404 is not "no
-rules"), and a merged PR reported an unsettled non-answer.
+"READY". A live run then found two more: the "precise" ruleset read 404'd (so it fell back to
+enumerating active rulesets — a 404 is not "no rules"), and a merged PR reported an
+unsettled non-answer. (Correction, 2026-12-19: the 404 was our own typo, `/rules/branch/`
+for GitHub's `/rules/branches/`, so the fallback ran on every call and, filtering nothing,
+reported another branch's ruleset (and the tag rulesets) as gating `main`. The path is fixed and the fallback now
+keeps only rulesets whose target and `ref_name` conditions cover the base branch. The same
+fix reads the required checks held by classic branch protection exactly, keeping CodeQL
+required beside them.)
 
 The durable rule extracted from that, now stated in the script's own docstring: **never
 assert a NEGATIVE over an unsettled snapshot.** A settled *failure* is a positive fact and
