@@ -25,16 +25,6 @@ if TYPE_CHECKING:
     from maxim.comms.gateway import CommunicationGateway
 
 
-def _load_env() -> None:
-    """Load .env file if python-dotenv is available."""
-    try:
-        from dotenv import load_dotenv  # type: ignore[import-untyped]
-
-        load_dotenv()
-    except ImportError:
-        pass
-
-
 def create_api_app(
     bus: "AgentBus",
     gateway: "CommunicationGateway",
@@ -51,8 +41,9 @@ def create_api_app(
     except ImportError as exc:
         raise ImportError("fastapi package required for API server. Install with: pip install fastapi uvicorn") from exc
 
-    _load_env()
-
+    # No .env is loaded here (#1825): python-dotenv's load_dotenv() searched the launch directory and every
+    # parent, so a file planted there could set MAXIM_COMMS_ENABLED, TWILIO_* or MAXIM_API_TOKEN. Credentials
+    # come from the real environment only.
     app = FastAPI(title="Maxim API", docs_url=None, redoc_url=None)
 
     # ── Rate limiting (optional) ──────────────────────────────────────────

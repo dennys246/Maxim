@@ -92,8 +92,8 @@
       "missing": 60
     },
     "maxim/inference": {
-      "percent": 26.0,
-      "missing": 525
+      "percent": 31.9,
+      "missing": 486
     },
     "maxim/integration": {
       "percent": 76.3,
@@ -180,8 +180,8 @@
       "missing": 184
     },
     "maxim/utils": {
-      "percent": 74.1,
-      "missing": 1877
+      "percent": 75.3,
+      "missing": 1863
     }
   },
   "files": {

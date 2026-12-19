@@ -192,6 +192,66 @@ def bundled_templates() -> Path:
     return bundled_data() / "templates"
 
 
+def source_checkout_root(package_dir: str | None = None) -> str | None:
+    """The source checkout Maxim runs from, or None for an installed package (#1806 PR 0 round 4 S1, #1825).
+
+    ``package_dir`` is the ``maxim`` package directory (default: this one's). A checkout is ``<root>/src/maxim`` with
+    ``<root>/pyproject.toml``; an installed wheel's ``site-packages/maxim`` has neither the ``src`` level nor the
+    ``pyproject.toml``, so a config fallback "relative to the package" never lands in an arbitrary install directory.
+    """
+    package_dir = package_dir or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    src_dir = os.path.dirname(package_dir)
+    root = os.path.dirname(src_dir)
+    if os.path.basename(src_dir) != "src" or not os.path.isfile(os.path.join(root, "pyproject.toml")):
+        return None
+    return root
+
+
+_launch_dir_warnings: set[str] = set()
+
+
+def warn_ignored_launch_dir_config(
+    filename: str,
+    read_from: list[str],
+    *,
+    move_to: Path,
+    launch_dirs: tuple[tuple[str, ...], ...] = (("data", "util"), ()),
+    since: str = "#1825",
+    using: str | None = None,
+) -> None:
+    """One WARNING per file name per process for a launch-directory config Maxim no longer reads (#1825).
+
+    The launch directory is whatever directory Maxim was started from, so an agent (or a cloned repository) working
+    there could plant a config. ``launch_dirs`` are the launch-directory subdirectories the reader used to read
+    ``filename`` from (only those: a file the old order never read was never dropped); one that is itself in
+    ``read_from`` (a source checkout started from its root, whose fallback is that same file) is read, not ignored,
+    and gets no warning. A deleted launch directory has nothing to warn about. ``since`` names the change that
+    stopped the read and ``using`` what is read instead, when the caller knows.
+    """
+    log = logging.getLogger(__name__)
+    if filename in _launch_dir_warnings:
+        return
+    try:
+        cwd = os.getcwd()
+    except OSError as exc:
+        log.debug("%s launch-directory check skipped: %s", filename, exc)
+        return
+    known = {os.path.realpath(path) for path in read_from if path}
+    for parts in launch_dirs:
+        path = os.path.join(cwd, *parts, filename)
+        if os.path.isfile(path) and os.path.realpath(path) not in known:
+            _launch_dir_warnings.add(filename)
+            log.warning(
+                "%s is NOT read (since %s Maxim reads no %s from the launch directory)%s. Move it to %s to use it.",
+                path,
+                since,
+                filename,
+                f"; {using}" if using else "",
+                move_to,
+            )
+            return
+
+
 # ---------------------------------------------------------------------------
 # User data (read-write, created on first use)
 # ---------------------------------------------------------------------------

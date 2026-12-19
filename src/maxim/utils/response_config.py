@@ -47,6 +47,11 @@ def _get_config_candidates(
 ) -> list[str]:
     """Get list of candidate paths to search for a config file.
 
+    The env override, then ``<data home>/util/<filename>``, then a source checkout's own ``data/util/<filename>`` and
+    ``<filename>`` (none for an installed package). Never the launch directory (#1825): an agent or a cloned
+    repository working there could plant one, so a file there is ignored with one WARNING naming where to move it
+    (not when an env-named file wins: the old order read no launch-directory file then either).
+
     Args:
         env_var: Environment variable name that may override path.
         filename: Base filename (e.g., "key_responses.json").
@@ -54,6 +59,8 @@ def _get_config_candidates(
     Returns:
         List of paths to check, in priority order.
     """
+    from maxim.utils.paths import data_home, source_checkout_root, warn_ignored_launch_dir_config
+
     candidates: list[str] = []
 
     # Environment variable override
@@ -61,18 +68,20 @@ def _get_config_candidates(
     if env_path:
         candidates.append(env_path)
 
-    # Current working directory
-    candidates.append(os.path.join(os.getcwd(), "data", "util", filename))
-    candidates.append(os.path.join(os.getcwd(), filename))
+    # Literal joins, so the control-plane completeness scan sees each path (tests/unit/_data_home_sites.py).
+    move_to = {
+        "key_responses.json": data_home() / "util" / "key_responses.json",
+        "phrase_responses.json": data_home() / "util" / "phrase_responses.json",
+    }[filename]
+    candidates.append(str(move_to))
 
-    # Repository root (relative to this file)
-    try:
-        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    repo_root = source_checkout_root()
+    if repo_root is not None:
         candidates.append(os.path.join(repo_root, "data", "util", filename))
         candidates.append(os.path.join(repo_root, filename))
-    except Exception:
-        pass
 
+    if not (env_path and os.path.isfile(env_path)):
+        warn_ignored_launch_dir_config(filename, candidates, move_to=move_to)
     return candidates
 
 
