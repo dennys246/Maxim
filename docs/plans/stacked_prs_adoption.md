@@ -1,7 +1,7 @@
 # Adopting GitHub stacked pull requests
 
-Status: **plan, owner-approved in principle (2026-12-19); not yet in force.** The rules below take effect when the
-measurements in §5, the readiness change in §4 and the trial in §6 are done. Until then, chained PRs keep today's
+Status: **plan, owner-approved in principle (2026-12-19); not yet in force.** The §5 measurements are done except
+the classic-protection path; the rules below take effect when the readiness change in §4 and the trial in §6 are done. Until then, chained PRs keep today's
 flow (one PR at a time, each caught up with `main` before it merges), except the single §6 trial stack.
 
 ## 1. Why
@@ -20,36 +20,45 @@ repository belongs to a personal account. Moving it to an organization would be 
 
 ## 2. What was measured (2026-12-19)
 
-A throwaway private repository, with three-PR stacks, merge commits only, and every commit signed by GitHub:
+Two throwaway repositories, with three-PR stacks, merge commits only, and every commit signed by GitHub unless a
+test planted an unsigned one. The first was private and could carry no branch rules; the second was public, with a
+ruleset modelled on `main`'s protection here (required check with strict up to date, merge commits only, code
+scanning through CodeQL default setup as here, no bypass) plus a signed-commits rule that `main` does not have:
+`main` enforces no signatures at GitHub's level, so signing here is a project convention.
 
 | Action | Result |
 |---|---|
 | Merge the whole stack (merge the top PR) | One atomic action, one signed merge commit per PR. **Every original commit stays an ancestor of `main`**, including merge-from-`main` commits inside the branches. |
-| Merge only the bottom PR | GitHub **rebases every PR above it**: new signed SHAs, merge commits inside the branches dropped. This happens even on a linear stack with `main` unchanged. |
-| Bring a linked stack up to date | REST "update branch" (`gh pr update-branch`) is refused for a stacked PR. GraphQL `updatePullRequestBranch(updateMethod: MERGE)` works and makes merge commits signed by GitHub, the same signer as today's update-branch, so it needs no local signing window. |
-| Merge a linked PR with `gh pr merge` or the REST merge endpoint | Refused; a stacked PR merges through `PUT /repos/{owner}/{repo}/pulls/{n}/merge-async`. |
+| A red required check, an unsigned commit (scratch-only rule), a branch behind `main`, or a code-scanning alert on any one layer | **The whole-stack merge is refused**, atomically, with the rule's own message ("Required status check \"ci\" is failing.", "Commits must have verified signatures.", "Required status check \"ci\" is expected.", "CodeQL has detected 1 security relevant alert…"). `main`'s rules apply to every layer, including PRs whose base is another stack branch, and CodeQL analyses every layer. |
+| Merge only the bottom PR of a linked stack | **Allowed, even while an upper layer is red.** GitHub then rebases every PR above it: new signed SHAs, merge commits inside the branches dropped. This happens even on a linear stack with `main` unchanged. |
+| Unlink (`gh stack unstack <stack>`, which is `POST /repos/{owner}/{repo}/stacks/{n}/unstack`), then merge the bottom PR | **The upper PRs keep their SHAs.** They are not retargeted: the next PR keeps the merged branch as its base until `gh pr edit <n> --base main`. Deleting the merged branch first **closes** the PR above it. REST update-branch works again once a stack is unlinked. |
+| Bring a linked stack up to date | REST "update branch" (`gh pr update-branch`) is refused for a stacked PR. GraphQL `updatePullRequestBranch(updateMethod: MERGE)` works and makes merge commits signed by GitHub (the same signer as today's update-branch, so no local signing window). It does **not** carry up: each layer is updated in turn, bottom to top, and each merges its own base branch. Until every layer is updated the stack merge is refused ("Stack needs to be rebased: PR #… is not a linear descendant of PR #…'s branch"). |
+| Up to date | `strict` applies to every layer against `main`. An upper layer's `mergeStateStatus` is not reliable (it briefly read CLEAN while behind); the compare API's `behind_by` is. |
+| Merge a linked PR with `gh pr merge` or the REST merge endpoint | Refused; a stacked PR merges through `PUT /repos/{owner}/{repo}/pulls/{n}/merge-async`, whose outcome is read from `GET …/pulls/{n}/merge-async/{id}` (undocumented; found in the gh-stack client). |
 | CI | Runs on every PR's own head, and re-runs after an automatic rebase or a merge-update. |
 
-**Not measured** (the test account's plan allows no branch rules on a private repository): how required
-signatures, required checks, code scanning and "require branches to be up to date" apply to each PR of a stack;
-whether unlinking a stack and then merging its bottom PR keeps the upper PRs' SHAs; and whether a merge-update of
-one PR carries up through the stack. §5 measures these before any stack is used here.
+**Not measured:** this repository enforces its required checks, `strict` and admin enforcement through classic
+branch protection, not a ruleset; the test used a ruleset. §5 re-runs the red-upper-layer case on the public scratch
+repository under classic protection before any rule here is relied on.
 
 ## 3. The rules
 
 0. **Chains stay unlinked unless the owner says to link one.** An unlinked chain follows today's flow. A linked
    stack takes one slot in the merge train and is named NEXT as a whole. The coordinator links a stack (with
    `gh stack link <PR numbers>`, bottom first) only when every PR in it is ready to merge together, and unlinks it
-   (with the command §5 confirms) before any PR in it merges alone.
-1. **A linked stack merges whole.** It merges by merging its top PR. A partial merge of a linked stack makes GitHub
-   rewrite every PR above it. For a red gate cited in `scripts/release_gates.json`,
+   (`gh stack unstack <stack>`) before any PR in it merges alone. After a lone merge, the next PR is retargeted with
+   `gh pr edit <n> --base main` before the merged branch is deleted; deleting it first closes that PR.
+1. **A linked stack merges whole.** It merges by merging its top PR, and never by merging a lower PR: GitHub merges
+   a lower PR of a linked stack on its own even while a layer above is red, and then rewrites every PR above it. For a red gate cited in `scripts/release_gates.json`,
    `scripts/lint_release_gates.py::red_gate_problems` then fails the rewritten PR's own CI, because the cited commit
-   is no longer an ancestor of its head; that red check stops the merge once §5 confirms a red required check on
-   any layer blocks `merge-async`. Every other cited SHA goes stale with no check at
+   is no longer an ancestor of its head, and a red required check on any layer stops the stack merge (§2; measured
+   under a ruleset, the classic path is §5's remaining check). Every
+   other cited SHA goes stale with no check at
    all: the head a review round read, a provenance `git_hash`, a commit named in a doc or handoff. If a red gate's
    commit is ever rewritten, the gate item is re-earned (a new red run on the new commit), never re-pointed.
-2. **Update a stack by merging, never by rebasing.** Catch up with the GraphQL merge-update, never `gh stack rebase`
-   or `gh stack sync`, which rebase and force-push. Signed commits and no force-push stay the rule.
+2. **Update a stack by merging, never by rebasing.** Catch up with the GraphQL merge-update, one layer at a time from
+   the bottom up (it does not carry up by itself), never `gh stack rebase` or `gh stack sync`, which rebase and
+   force-push. Signed commits and no force-push stay the rule.
 3. **Every PR in a stack is reviewed and checked on its own.** Each gets its own review round and its own
    `prepr: PASS` (M66). Its CI runs on its own head, but the diff-scoped lints and the coverage ratchet judge the
    cumulative diff from `main` (test.yml's D63 comment), so a red result on an upper PR may come from a lower one.
@@ -68,18 +77,25 @@ The private-name scan, signing windows, the review-round rules and "the owner me
 
 ## 4. Tooling change (its own reviewed PR, before first use)
 
-`scripts/pr_merge_readiness.py` learns stacks, using the stack fields §5 confirms on the PR object:
+A defect found while writing this plan is fixed first, in its own PR: `_branch_rules` asks for
+`repos/{slug}/rules/branch/{base}`, which returns 404 (the endpoint is `rules/branches/{base}`), so it always falls
+back to every active ruleset, branch or tag, whatever it targets, and reports, for example, the ledger branch's
+signed-commits rule as gating `main`.
+
+Then `scripts/pr_merge_readiness.py` learns stacks, using the PR object's `stack` field (null outside a stack):
 - detect that a PR is in a stack, and judge every PR from the bottom of the stack up to the given one;
 - judge each PR's checks on its own head, but read the branch rules, the required contexts, the suite-of-record pin,
   the code-scanning rule and the up-to-date state against `main`, the stack's final base. Today these are read from
-  the PR's `baseRefName`, which for an upper PR is the lower PR's unprotected branch: the ruleset rules (required
-  signatures, code scanning) and `strict` are judged against that branch, the suite-of-record pin is read from a file
-  the lower PR can edit, and required checks fall back to name patterns;
-- require `main`'s tip to be an ancestor of every head in the stack (compare API, `behind_by == 0`); otherwise the
-  verdict is UNSETTLED, because no run covers current `main` plus every layer;
-- report code scanning as absent, not clean, for a PR whose base is not `main`, unless §5 shows GitHub analyses it;
+  the PR's `baseRefName`, which for an upper PR is the lower PR's unprotected branch: `strict` is judged against that
+  branch, the suite-of-record pin is read from a file the lower PR can edit, and required checks fall back to name
+  patterns. Once the defect above is fixed, the ruleset rules (code scanning, and signatures if `main` ever enforces
+  them) would also be read for that branch and come back empty, so the stack change reads them for `main`;
+- require `main`'s tip to be an ancestor of every head in the stack (compare API, `behind_by == 0`), and not trust an
+  upper layer's `mergeStateStatus` for this (§2); otherwise the verdict is UNSETTLED, because no run covers current
+  `main` plus every layer;
 - refuse READY if a PR's head moved since the head its last review round read (a rebase or an unreviewed push);
-- for a stacked PR, name `merge-async` as the merge path, and make the BEHIND message name the GraphQL merge-update.
+- for a stacked PR, name `merge-async` (top PR only) as the merge path, and make the BEHIND message name the GraphQL
+  merge-update for each layer from the bottom up.
 
 Tests in `tests/unit/test_pr_merge_readiness.py` cover: a stack whose middle PR is red; a stack missing a check on
 one head; an upper PR whose base branch has no rules; a stack behind `main`; a lower head that moved after the upper
@@ -88,21 +104,15 @@ PR's CI ran; and a PR outside any stack (verdict unchanged).
 `scripts/pr_overlap.py::parse_prs` keeps only PRs based on `main`, so it lists stacked PRs as "stacked on #N"
 under their bottom PR.
 
-## 5. Measurements before first use
+## 5. Measurements
 
-On a throwaway **public** repository (a free plan allows branch rules there), loaded with the same protection as
-`scripts/repo_settings_expected.json`, with an unsigned commit, a red required check and a behind-`main` branch each
-planted on an upper PR in turn:
-- does each failure block `merge-async` of the whole stack?
-- is `strict` (up to date) applied to each layer against `main`, and is code scanning run on a PR whose base is not
-  `main`?
-- does unlinking, then merging the bottom PR, keep the upper PRs' SHAs, and which command unlinks?
-- does a merge-update of one PR carry up through the stack?
-- does a stack merge change anything `scripts/check_repo_settings.py` reads?
-
-If any failure does not block the stack merge, no stack is used on this repository until §4 refuses it. If
-unlinking and then merging the bottom PR rewrites the upper PRs, rule 4's escape is unavailable, and a chain that may
-need a partial merge is never linked.
+Done 2026-12-19 (§2), with every failure planted on an upper layer in turn. Each blocked the whole-stack merge, and
+unlinking keeps the upper PRs' SHAs, so rule 4's escape is available. One finding changes the rules: a lower PR of a
+linked stack can be merged on its own even while an upper layer is red, so rule 1 forbids it outright. The repository
+settings `scripts/check_repo_settings.py` reads were unchanged after the stack merges. Still open: the classic
+branch-protection path (§2). It is measured on the public scratch repository, not here: classic protection (required
+check, `strict`, admin enforcement) is added there and the red-upper-layer case re-run, with the refusal's message
+naming the failing check. A red stack is never pushed at this repository's `main` to test it.
 
 ## 6. First use: a supervised trial
 
@@ -113,13 +123,16 @@ fills a release-gate item). The coordinator records the merge, checks that every
 then moves the rules from this plan into `docs/agents/ci-testing.md` and CLAUDE.md. That move also updates every
 place that assumes the gating run is a PR's own final run into `main` with `strict` re-running it on a fresh merge
 ref: `scripts/lint_release_gates.py`'s "Git and environment" docstring (plus a stack-rewrite entry in its Residuals),
+`scripts/check_repo_settings.py`'s Residuals sentence that CodeQL default setup analyses PRs to the default branch only
+(§2 measured it analysing every layer),
 the D63 comment in `.github/workflows/test.yml`, the diff-scoped-lints row and the `push_base` rule in
 `docs/agents/ci-testing.md`, and the coordinator's own notes that say "update-branch for catch-ups".
 
 ## 7. Enforcement
 
-Rule 1's red-gate case is enforced by `scripts/lint_release_gates.py` on the rewritten PR's own CI, once §5
-confirms that a red required check on any layer blocks the stack merge. Rule 5 is
+Rule 1's red-gate case is enforced by `scripts/lint_release_gates.py` on the rewritten PR's own CI, and a red
+required check on any layer blocks the stack merge (§2; the classic-protection path is confirmed in §5). Nothing
+stops a lone merge of a lower PR of a linked stack; M110 (b) would detect the rewrite that follows, after the fact. Rule 5 is
 enforced once §4 ships. Rule 3's `prepr` half is M66. Everything else (rules 0, 2, 4 and 6, and rule 1 beyond red
 gates) is a process invariant until a check enforces it: mechanization backlog row M110
 ([outstanding.md](outstanding.md)).
