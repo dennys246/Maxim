@@ -422,22 +422,39 @@
           "id": "1123.health-hint",
           "ref": "#1123",
           "scope": "The orchestrator's set_entity_sensor guidance does not advertise health, which no shipped body can write.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_offers_no_health_on_a_body_whose_health_is_derived_1123",
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_static_entry_offers_no_health_and_no_unit_range_1123"
+          ],
+          "red_gate": {
+            "commit": "4085fbc6b9f6512ab5defd8c916549898a624fcd",
+            "nodeid": "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_offers_no_health_on_a_body_whose_health_is_derived_1123"
+          }
         },
         {
           "id": "1123.range-text",
           "ref": "#1123",
           "scope": "The orchestrator's set_entity_sensor guidance does not state a fixed 0.0-1.0 range; value mode clamps each sensor to its declared range (signed sensors are [-1, 1]).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_states_each_sensors_own_range_not_a_unit_range_1123"
+          ],
+          "red_gate": {
+            "commit": "4085fbc6b9f6512ab5defd8c916549898a624fcd",
+            "nodeid": "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_states_each_sensors_own_range_not_a_unit_range_1123"
+          }
         },
         {
           "id": "1123.value-default",
           "ref": "#1123",
           "scope": "set_entity_sensor's schema no longer silently defaults value to 1.0 when a call gives neither value nor delta.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_a_call_with_neither_value_nor_delta_fails_and_writes_nothing_1123",
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_a_call_that_names_no_sensor_fails_and_writes_nothing_1123"
+          ],
+          "red_gate": {
+            "commit": "4085fbc6b9f6512ab5defd8c916549898a624fcd",
+            "nodeid": "tests/unit/test_set_entity_sensor_guide_1123.py::test_a_call_with_neither_value_nor_delta_fails_and_writes_nothing_1123"
+          }
         },
         {
           "id": "932.resume-sim",

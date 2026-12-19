@@ -120,6 +120,12 @@ class ReflexSpec:
                 )
             if "delta" not in self.response.params:
                 raise ValueError(f"Reflex {self.name!r}: a set_entity_sensor reflex must declare 'delta'")
+            if not self.response.params.get("sensor"):
+                # set_entity_sensor requires it (#1123): without it each firing fails, and a failed firing spends no
+                # cooldown, so it would fail again on every matching tick instead of once at load.
+                raise ValueError(f"Reflex {self.name!r}: a set_entity_sensor reflex must declare 'sensor'")
+        if self.response.tool == "damage_component" and not self.response.params.get("component"):
+            raise ValueError(f"Reflex {self.name!r}: a damage_component reflex must declare 'component' (#1123)")
 
 
 ReflexOutcome = Literal["acted", "failed", "suppressed", "dry_run"]

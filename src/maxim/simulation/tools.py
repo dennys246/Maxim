@@ -7,6 +7,7 @@ and evaluate simulation progress.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
@@ -96,14 +97,18 @@ _NARRATOR_TOOL_DESCRIPTIONS_SOURCE: dict[str, dict[str, Any]] = {
         "params": {"reason": "Why you're ending the simulation", "summary": "(optional) Summary of findings"},
         "followup_type": None,
     },
+    # The fallback only: with the tool registered, SimToolRegistry.tool_descriptions() names the body's own
+    # settable sensors and ranges here (SetEntitySensorTool.prompt_entry, #1123).
     "set_entity_sensor": {
-        "description": "Set an agent body sensor to a value. Use for healing, feeding "
-        "(reduce hunger to 0), resting (restore stamina to 1), environmental changes, "
-        "or any non-combat sensor modification. The agent feels the change.",
+        "description": "Set one of the agent's body sensors to a value, or adjust it by a delta (pass exactly "
+        "one). Use for feeding, resting, temperature, environmental changes, or any non-combat "
+        "sensor change (damage_component is for injury). The agent feels the change.",
         "params": {
-            "sensor": "Which sensor: health, stamina, hunger, visibility, etc.",
-            "value": "Target value 0.0-1.0",
-            "source": "What caused the change (e.g., 'healing_potion', 'food', 'rest')",
+            "sensor": "Which body sensor (a body part's is part.sensor, e.g. arms.thermal); "
+            "a failed call lists the sensors the body has",
+            "value": "Target value, clamped to the sensor's declared range",
+            "delta": "(instead of value) Amount to add to the sensor",
+            "source": "What caused the change (e.g., 'food', 'rest', 'campfire')",
         },
         "example": '{"tool_name": "set_entity_sensor", "params": {"sensor": "hunger", "value": 0.0, "source": "food"}}',
         "followup_type": "process",
@@ -116,15 +121,15 @@ _NARRATOR_TOOL_DESCRIPTIONS_SOURCE: dict[str, dict[str, Any]] = {
     "damage_component": {
         "description": "Apply physical damage to a specific body part of the agent. "
         "Use EVERY TIME a scene entity attacks or the environment causes harm. "
-        "Specify WHICH body part takes the hit (head, torso, wing, leg, arm, etc.). "
+        "Specify WHICH body part takes the hit. "
         "This makes damage REAL — the body part's integrity drops, pain fires, "
         "and the agent learns which body parts are vulnerable.",
         "params": {
-            "component": "Which body part to damage (e.g., 'head', 'wing', 'torso', 'leg'). Default: torso",
+            "component": "Which body part to damage; a failed call lists the parts that can take damage",
             "amount": "Damage amount 0.0-1.0 (default: 0.1). 0.1=light, 0.3=heavy, 0.5=devastating",
             "source": "What caused the damage (e.g., 'dragon_fire_breath', 'falling_rocks')",
         },
-        "example": '{"tool_name": "damage_component", "params": {"component": "wing", "amount": 0.3, "source": "sword_slash"}}',
+        "example": None,  # a part name would be wrong for some body; prompt_entry gives the body's own (#1123)
         "followup_type": "process",
     },
     "respond": {
@@ -166,13 +171,17 @@ _NARRATOR_TOOL_DESCRIPTIONS_SOURCE: dict[str, dict[str, Any]] = {
         "followup_type": "process",
     },
 }
+
+
+def _freeze_entry(entry: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A read-only copy of one tool-description entry, its ``params`` too (the overlay's contract, #1260)."""
+    return MappingProxyType(
+        {key: MappingProxyType(dict(value)) if isinstance(value, Mapping) else value for key, value in entry.items()}
+    )
+
+
 NARRATOR_TOOL_DESCRIPTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType(
-    {
-        tool: MappingProxyType(
-            {key: MappingProxyType(dict(value)) if isinstance(value, dict) else value for key, value in entry.items()}
-        )
-        for tool, entry in _NARRATOR_TOOL_DESCRIPTIONS_SOURCE.items()
-    }
+    {tool: _freeze_entry(entry) for tool, entry in _NARRATOR_TOOL_DESCRIPTIONS_SOURCE.items()}
 )
 del _NARRATOR_TOOL_DESCRIPTIONS_SOURCE
 
@@ -233,8 +242,22 @@ class SimToolRegistry(EffectAdmission):
         return [name for name, tool in self._tools.items() if getattr(tool, "advertised", True)]
 
     def tool_descriptions(self) -> Mapping[str, Mapping[str, Any]]:
-        """The narrator's own tool descriptions, ``NARRATOR_TOOL_DESCRIPTIONS`` (#1260, as ``ToolRegistry``)."""
-        return NARRATOR_TOOL_DESCRIPTIONS
+        """The narrator's own tool descriptions, ``NARRATOR_TOOL_DESCRIPTIONS`` (#1260, as ``ToolRegistry``).
+
+        A registered tool that defines ``prompt_entry()`` builds its own entry from the body it acts on, which replaces
+        the static one (#1123): ``set_entity_sensor`` names the settable sensors with their ranges, and
+        ``damage_component`` the parts that can take damage, so the guide never offers what that body lacks.
+        Read once per run at setup (``loop_state.tool_description_overlay``), after the tools are registered.
+        """
+        built = {}
+        for name, tool in list(self._tools.items()):
+            prompt_entry = getattr(tool, "prompt_entry", None)
+            entry = prompt_entry() if callable(prompt_entry) else None
+            if entry is not None:
+                built[name] = _freeze_entry(entry)
+        if not built:
+            return NARRATOR_TOOL_DESCRIPTIONS
+        return MappingProxyType({**NARRATOR_TOOL_DESCRIPTIONS, **built})
 
     def list_all(self) -> list[str]:
         """Scene-scoped API compat — SimToolRegistry has no deactivated tools."""
@@ -613,6 +636,8 @@ def _unit_interval_arg(kwargs: dict[str, Any], key: str, default: float) -> tupl
     message)`` so the tool can fail with an error the model can retry on.
     """
     raw = kwargs.get(key, default)
+    if isinstance(raw, bool):  # float(True) is 1.0: a JSON true would land as the full amount
+        return math.nan, f"{key} must be a number from 0.0 to 1.0, got {raw!r}"
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -627,6 +652,12 @@ def _takes_damage(component: Any) -> bool:
     return (
         component is not None and hasattr(component, "apply_damage") and bool(getattr(component, "vital_metrics", None))
     )
+
+
+def _damageable_parts(root: Any) -> list[str]:
+    """The parts of ``root`` that ``damage_component`` can land on, sorted: the failed call's error and the
+    narrator's guide (``DamageComponentTool.prompt_entry``, #1123) read this one list."""
+    return sorted(name for name, mod in list(getattr(root, "modulators", {}).items()) if _takes_damage(mod))
 
 
 class DamageComponentTool(Tool):
@@ -657,7 +688,7 @@ class DamageComponentTool(Tool):
         "error lists the parts that can take damage."
     )
     input_schema = {
-        "component": (str, "torso"),  # modulator name
+        "component": str,  # modulator name; required (#1123): a call that named no part used to hit the torso
         "amount": (float, 0.1),
         "source": (str, ""),  # e.g., "dragon_fire_breath"
         "damage_type": (str, ""),  # level 3 only: "slash", "blunt", "fire", etc.
@@ -669,13 +700,40 @@ class DamageComponentTool(Tool):
         self._embodiment = embodiment
         self._entity_map = entity_map
 
+    def _validate_input(self, kwargs: dict[str, Any]) -> None:
+        # ``component`` stays required in the schema, but execute() refuses a missing one itself (#1123), listing the
+        # parts that can take damage as INVALID_INPUT; Tool.run's generic "Missing required input" is neither.
+        super()._validate_input({"component": None, **kwargs})
+
+    def prompt_entry(self) -> Mapping[str, Any] | None:
+        """The narrator's guide for this tool, built from the body it damages (#1123), or ``None`` with no body.
+
+        Names the parts that can take damage (``_damageable_parts``, the list a failed call's error gives), so it
+        never offers a part the body lacks (``host_machine`` has no torso, a humanoid no wing); a body with none
+        (``minecraft_player``) is told the tool is not available to it.
+        """
+        root = getattr(self._embodiment, "root", None)
+        if root is None:
+            return None
+        fallback = NARRATOR_TOOL_DESCRIPTIONS[self.name]
+        params = dict(fallback["params"])
+        parts = _damageable_parts(root)
+        if not parts:  # every call would fail: say so, and show no example to copy
+            params["component"] = "None: this body has no part that can take damage"
+            description = "NOT AVAILABLE on this body: it has no part that can take damage, so every call fails."
+            return {**fallback, "description": description, "params": params, "example": None}
+        params["component"] = f"Which body part takes the hit, one of: {', '.join(parts)}"
+        part = "wing" if "wing" in parts else parts[0]
+        example = {"tool_name": self.name, "params": {"component": part, "amount": 0.3, "source": "sword_slash"}}
+        return {**fallback, "params": params, "example": json.dumps(example)}
+
     def execute(self, **kwargs: Any) -> ToolOutput:
         if self._hold_dispatch is not None and not self._hold_dispatch():
             return ToolOutput(success=False, error=_NOT_SENT_ERROR)
-        component_name = kwargs.get("component", "torso")
+        component_name = kwargs.get("component")
         amount, error = _unit_interval_arg(kwargs, "amount", 0.1)
-        if error is not None:
-            return ToolOutput(success=False, error=error)
+        if error is not None:  # bad input, as a bad part is (#1123)
+            return ToolOutput(success=False, error=error, error_kind=ToolErrorKind.INVALID_INPUT)
         source = kwargs.get("source", "unknown")
         damage_type = kwargs.get("damage_type", "") or None
 
@@ -691,13 +749,18 @@ class DamageComponentTool(Tool):
         # evaluate_failures() re-derived health from the parts and the damage vanished; on a flat-``hp``
         # body it landed on an orphan ``health`` key. How a partless body should take damage is
         # docs/plans/deferred/reflex_layering.md's open question, not a silent default here.
-        component = root.get_component(component_name)
+        named = isinstance(component_name, str) and bool(component_name)
+        component = root.get_component(component_name) if named else None
         if not _takes_damage(component):
-            parts = sorted(name for name, mod in getattr(root, "modulators", {}).items() if _takes_damage(mod))
+            parts = _damageable_parts(root)
             return ToolOutput(
                 success=False,
                 error=(
-                    f"Body {root.name!r} has no part {component_name!r} that can take damage. "
+                    (
+                        f"Body {root.name!r} has no part {component_name!r} that can take damage. "
+                        if named
+                        else f"component must name a part of body {root.name!r}, got {component_name!r}. "
+                    )
                     + (f"Parts that can: {', '.join(parts)}." if parts else "It has no parts that can take damage.")
                 ),
                 error_kind=ToolErrorKind.INVALID_INPUT,
@@ -1035,11 +1098,13 @@ class SetEntitySensorTool(Tool):
         "derived from its parts cannot have health set; a failed call lists the "
         "sensors the body has."
     )
+    # sensor is required and value has no default (#1123): a call that named no sensor wrote health, and one that
+    # named neither value nor delta set the sensor to 1.0, both reporting success.
     input_schema = {
-        "sensor": (str, "health"),
-        "value": (float, 1.0),
-        "delta": (float, None),  # adjust instead of set; exclusive with value
-        "source": (str, ""),  # e.g., "healing_potion", "food", "rest"
+        "sensor": str,
+        "value": (float, None),
+        "delta": (float, None),  # adjust instead of set; exactly one of value / delta
+        "source": (str, ""),  # e.g., "food", "rest", "campfire"
     }
 
     def __init__(self, *, embodiment: Any, entity_map: Any, hold_dispatch: Callable[[], bool] | None = None) -> None:
@@ -1048,14 +1113,46 @@ class SetEntitySensorTool(Tool):
         self._embodiment = embodiment
         self._entity_map = entity_map
 
+    def _validate_input(self, kwargs: dict[str, Any]) -> None:
+        # ``sensor`` stays required in the schema (to_json_schema), but execute() refuses a missing one itself, so the
+        # error lists the body's sensors and is INVALID_INPUT; Tool.run's generic "Missing required input" is neither.
+        super()._validate_input({"sensor": None, **kwargs})
+
+    def prompt_entry(self) -> Mapping[str, Any] | None:
+        """The narrator's guide for this tool, built from the body it writes (#1123), or ``None`` with no body.
+
+        Names every sensor a call can set with the range its write is clamped to (``_settable_sensors``, the list a
+        failed call's error gives), so it never offers a derived ``health`` or a sensor the body lacks, and never a
+        fixed 0.0-1.0 range. ``SimToolRegistry.tool_descriptions()`` puts it over the static fallback entry.
+        """
+        root = getattr(self._embodiment, "root", None)
+        sensors = _settable_sensors(root) if root is not None else []
+        if not sensors:
+            return None
+        fallback = NARRATOR_TOOL_DESCRIPTIONS[self.name]
+        listing = "; ".join(f"{name} [{lo:g}, {hi:g}]" for name, lo, hi in sensors)
+        params = dict(fallback["params"])
+        params["sensor"] = f"One of this body's settable sensors, each with its range: {listing}"
+        if any(name == "hunger" for name, _, _ in sensors):
+            return {**fallback, "params": params}  # the fallback's own example (feeding: hunger to 0) fits this body
+        name, lo, hi = sensors[0]
+        example = {"tool_name": self.name, "params": {"sensor": name, "value": (lo + hi) / 2, "source": "environment"}}
+        return {**fallback, "params": params, "example": json.dumps(example)}
+
     def execute(self, **kwargs: Any) -> ToolOutput:
         if self._hold_dispatch is not None and not self._hold_dispatch():
             return ToolOutput(success=False, error=_NOT_SENT_ERROR)
-        sensor = kwargs.get("sensor", "health")
+        sensor = kwargs.get("sensor")
         source = kwargs.get("source", "unknown")
         delta_raw = kwargs.get("delta")
-        if delta_raw is not None and kwargs.get("value") is not None:
-            return ToolOutput(success=False, error="pass exactly one of value / delta, not both")
+        raw_value = kwargs.get("value")
+        if (delta_raw is None) == (raw_value is None):
+            got = "both" if delta_raw is not None else "neither"
+            return ToolOutput(
+                success=False,
+                error=f"pass exactly one of value / delta (got {got})",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
 
         if self._embodiment is None:
             return ToolOutput(success=False, error="No embodiment configured")
@@ -1063,6 +1160,12 @@ class SetEntitySensorTool(Tool):
         root = self._embodiment.root
         if root is None:
             return ToolOutput(success=False, error="No root entity")
+        if not isinstance(sensor, str) or not sensor:
+            return ToolOutput(
+                success=False,
+                error=f"sensor must name a sensor of body {root.name}, got {sensor!r}; {_sensor_listing(root)}",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
 
         if _is_derived(root, sensor):
             # evaluate_failures re-derives it from the components on every call, so a
@@ -1071,6 +1174,7 @@ class SetEntitySensorTool(Tool):
                 success=False,
                 error=f"sensor {sensor!r} is derived from the body's component integrity and cannot be set; "
                 "use damage_component to change it",
+                error_kind=ToolErrorKind.INVALID_INPUT,
             )
         if delta_raw is not None:
             return self._adjust(root, sensor, delta_raw, source)
@@ -1078,19 +1182,32 @@ class SetEntitySensorTool(Tool):
         from maxim.embodiment.sem import _resolve_sensor_slot
         from maxim.embodiment.tool_bridge import _write_sensor
 
-        raw_value = kwargs.get("value", 1.0)
         if isinstance(raw_value, bool):
-            return ToolOutput(success=False, error=f"value must be a number, got {raw_value!r}")
+            return ToolOutput(
+                success=False,
+                error=f"value must be a number, got {raw_value!r}",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
         try:
             value = float(raw_value)
         except (TypeError, ValueError):
-            return ToolOutput(success=False, error=f"value must be a number, got {kwargs.get('value')!r}")
+            return ToolOutput(
+                success=False,
+                error=f"value must be a number, got {kwargs.get('value')!r}",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
         if not math.isfinite(value):
-            return ToolOutput(success=False, error=f"value must be finite, got {kwargs.get('value')!r}")
+            return ToolOutput(
+                success=False,
+                error=f"value must be finite, got {kwargs.get('value')!r}",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
 
         slot = _resolve_sensor_slot(root, sensor)
         if slot is None:
-            return ToolOutput(success=False, error=_missing_sensor_error(root, sensor))
+            return ToolOutput(
+                success=False, error=_missing_sensor_error(root, sensor), error_kind=ToolErrorKind.INVALID_INPUT
+            )
         metrics, key, _, _ = slot
         old_val = metrics[key]
         new_val = _write_sensor(root, sensor, slot, value)
@@ -1121,13 +1238,23 @@ class SetEntitySensorTool(Tool):
     def _adjust(self, root: Any, sensor: str, delta_raw: Any, source: str) -> ToolOutput:
         """Apply ``delta`` through the shared sensor resolve/write path (#871, #874)."""
         if isinstance(delta_raw, bool):
-            return ToolOutput(success=False, error=f"delta must be a number, got {delta_raw!r}")
+            return ToolOutput(
+                success=False,
+                error=f"delta must be a number, got {delta_raw!r}",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
         try:
             delta = float(delta_raw)
         except (TypeError, ValueError):
-            return ToolOutput(success=False, error=f"delta must be a number, got {delta_raw!r}")
+            return ToolOutput(
+                success=False,
+                error=f"delta must be a number, got {delta_raw!r}",
+                error_kind=ToolErrorKind.INVALID_INPUT,
+            )
         if not math.isfinite(delta):
-            return ToolOutput(success=False, error=f"delta must be finite, got {delta_raw!r}")
+            return ToolOutput(
+                success=False, error=f"delta must be finite, got {delta_raw!r}", error_kind=ToolErrorKind.INVALID_INPUT
+            )
 
         from maxim.embodiment.sem import _resolve_sensor_slot
         from maxim.embodiment.tool_bridge import _write_sensor
@@ -1136,7 +1263,9 @@ class SetEntitySensorTool(Tool):
         if slot is None:
             # Returning success would report a response that did not happen
             # (the #870 shape). Fail the call instead.
-            return ToolOutput(success=False, error=_missing_sensor_error(root, sensor))
+            return ToolOutput(
+                success=False, error=_missing_sensor_error(root, sensor), error_kind=ToolErrorKind.INVALID_INPUT
+            )
         metrics, key, _, _ = slot
         old_val = metrics[key]
         new_val = _write_sensor(root, sensor, slot, old_val + delta)
@@ -1160,15 +1289,46 @@ def _is_derived(root: Any, sensor: str) -> bool:
     return sensor == "health" and metadata.get("health") == "derived" and root.derive_health() is not None
 
 
+def _settable_sensor_names(root: Any) -> list[str]:
+    """The names ``set_entity_sensor`` can write on ``root``: root sensors (not a derived ``health``), then each body
+    part's as ``part.sensor``. The failed call's error lists these; it parses no range, so a malformed one cannot
+    break the error."""
+    # Snapshots: the AUT's own loop can add a key (its first evaluate_failures writes a derived health) while the
+    # narrator reads this at setup, and a dict that grows mid-iteration raises.
+    names = sorted(
+        k for k, v in list(root.vital_metrics.items()) if v is not None and "." not in k and not _is_derived(root, k)
+    )
+    for mod_name, mod in list(root.modulators.items()):
+        metrics = getattr(mod, "vital_metrics", None) or {}
+        names.extend(sorted(f"{mod_name}.{k}" for k, v in list(metrics.items()) if v is not None))
+    return names
+
+
+def _settable_sensors(root: Any) -> list[tuple[str, float, float]]:
+    """``_settable_sensor_names`` with the range each write is clamped to, for the narrator's guide (#1123).
+
+    Each name resolves through ``_resolve_sensor_slot``, the one rule the write itself uses, so the guide and the
+    failed call's error name the same sensors.
+    """
+    from maxim.embodiment.sem import _resolve_sensor_slot
+
+    sensors: list[tuple[str, float, float]] = []
+    for name in _settable_sensor_names(root):
+        slot = _resolve_sensor_slot(root, name)
+        if slot is not None:
+            sensors.append((name, float(slot[2]), float(slot[3])))
+    return sensors
+
+
 def _missing_sensor_error(root: Any, sensor: str) -> str:
     """The error for a sensor the body lacks, naming the sensors it can set (so the orchestrator can correct itself)."""
-    names = sorted(
-        k for k, v in root.vital_metrics.items() if v is not None and "." not in k and not _is_derived(root, k)
-    )
-    for mod_name, mod in root.modulators.items():
-        metrics = getattr(mod, "vital_metrics", None) or {}
-        names.extend(sorted(f"{mod_name}.{k}" for k, v in metrics.items() if v is not None))
-    return f"sensor {sensor!r} not found on body {root.name}; it has: {', '.join(names)}"
+    return f"sensor {sensor!r} not found on body {root.name}; {_sensor_listing(root)}"
+
+
+def _sensor_listing(root: Any) -> str:
+    """The error's tail naming the sensors ``root`` can set, or saying it has none (never a dangling list)."""
+    names = _settable_sensor_names(root)
+    return f"it has: {', '.join(names)}" if names else "it has no sensor that can be set"
 
 
 class InjectPainTool(Tool):
