@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 # Schema constants (FROZEN at 1.0)
 # ─────────────────────────────────────────────────────────────────────────────
 
-CONFIG_FORMAT_VERSION: str = "1.6"
+CONFIG_FORMAT_VERSION: str = "1.7"
 """The config.json format version. Bumped per CC1 on shape changes AND on changes
 to what a key means: minor for additive fields or meanings (an older build reading
 a future minor tolerates the keys it does not know, with a warning), major (2.0)
@@ -76,7 +76,8 @@ read by "value != default" until it is rewritten (see
 (remote update stopped being on by default for leaders); 1.4 (2026-10-30) adds ``console.stop_budget_s`` (the
 console's bounded stop, #1438); 1.5 (2026-11-03) adds ``llm.offline`` (the atonia gate's offline latch, #1315
 item 10); 1.6 (2026-12-06) adds the ``voice`` section, ``voice.max_actions_per_minute`` (the voice-turn gate's rate
-cap, #1729). Every field path is pinned per version in
+cap, #1729); 1.7 (2026-12-17) adds ``sim.aut_turn_wait_for_park`` (B4 prereq 4: a turn bounded by action, not time).
+Every field path is pinned per version in
 ``tests/fixtures/config_schema_by_version.json``, and how each version
 resolves in ``tests/fixtures/config_resolution_by_version.json``; a change
 of either without a bump fails ``tests/unit/test_config_format_version_856.py``."""
@@ -84,6 +85,11 @@ of either without a bump fails ``tests/unit/test_config_format_version_856.py``.
 # The first format whose keys are the operator's choices (keys present = explicit).
 SPARSE_FORMAT_SINCE: tuple[int, int] = (1, 2)
 
+# ``sim.aut_turn_timeout_s`` is CLAMPED to this range, never refused; the B4 fence's pins check equates its own copy to
+# these (scripts/_b4_fence.py::AUT_TURN_TIMEOUT_CLAMP, pinned by tests/unit/test_b4_prereq4_stamps.py), because a pin
+# outside it would be clamped silently.
+AUT_TURN_TIMEOUT_MIN_S: float = 5.0
+AUT_TURN_TIMEOUT_MAX_S: float = 1800.0
 _VALID_ROLES: frozenset[str] = frozenset({"leader", "peer", "solo"})
 _VALID_BACKENDS: frozenset[str] = frozenset({"llama_cpp", "pytorch"})
 _VALID_REDACTION_POLICIES: frozenset[str] = frozenset({"standard", "relaxed", "strict"})
@@ -442,6 +448,11 @@ class SimConfigSection:
     aut_turn_timeout_s: float = 30.0
     substrate_explore_bonus_weight: float = 0.0
     drive_gate_enabled: bool = False
+    # B4 prereq 4 (owner decision 2026-12-17): when True, the sim bridge ends an AUT turn only once the AUT loop has
+    # PARKED after the turn's last action (its last LLM job consumed, nothing pending), bounded by the turn timeout,
+    # instead of 3 s after the last action. A turn bounded by action, not time. Config-only, default off, so every
+    # other sim keeps today's pacing; B4's pinned config.json turns it on and the B4 fence requires it.
+    aut_turn_wait_for_park: bool = False
 
 
 @dataclass(frozen=True)
@@ -633,9 +644,10 @@ _FIELD_TO_ENV: dict[str, str] = {
     "voice.max_actions_per_minute": "MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE",
 }
 
-_CONFIG_ONLY_FIELDS: frozenset[str] = frozenset({"llm.offline"})
+_CONFIG_ONLY_FIELDS: frozenset[str] = frozenset({"llm.offline", "sim.aut_turn_wait_for_park"})
 """Scalar fields settable only in config.json, with no env alias: ``llm.offline`` (#1315 item 10a), whose env
-counterpart is the latch's own ``MAXIM_OFFLINE``."""
+counterpart is the latch's own ``MAXIM_OFFLINE``; ``sim.aut_turn_wait_for_park`` (B4 prereq 4), which a run must take
+from its pinned config, never a stray env var."""
 
 SETTABLE_FIELDS: frozenset[str] = frozenset(_FIELD_TO_ENV) | _CONFIG_ONLY_FIELDS
 """Every scalar field path ``maxim config get/set/unset/list`` and :func:`resolve_setting` accept."""
@@ -884,6 +896,7 @@ def _coerce_for_field(raw: str, field_path: str) -> Any:
         "auto_spawn.tunnel",
         "proxy.allow_remote_update",
         "sim.drive_gate_enabled",
+        "sim.aut_turn_wait_for_park",
         "console.sandbox",
     }:
         return _coerce_bool(raw, field_path)
@@ -934,7 +947,7 @@ def _coerce_for_field(raw: str, field_path: str) -> Any:
         # Malformed (non-numeric) still raises via _coerce_float — the
         # sim-side reader falls back to the 30s default on that.
         value = _coerce_float(raw, field_path)
-        return max(5.0, min(value, 1800.0))
+        return max(AUT_TURN_TIMEOUT_MIN_S, min(value, AUT_TURN_TIMEOUT_MAX_S))
     if field_path == "sim.substrate_explore_bonus_weight":
         # Exploration novelty-bonus weight (substrate_exploration_policy.md).
         # CLAMP to >= 0 rather than raise: a negative weight is meaningless

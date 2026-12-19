@@ -60,6 +60,19 @@ def read_substrate_actions_per_turn_env() -> int | None:
     return value
 
 
+def _resolve_wait_for_park() -> bool:
+    """``sim.aut_turn_wait_for_park`` (config-only, default False; B4 prereq 4). A resolution error is reported and
+    reads False: today's pacing, and a B4 row fails its fence, which requires the setting on."""
+    try:
+        from maxim.runtime.config_loader import resolve_setting
+
+        value, _ = resolve_setting("sim.aut_turn_wait_for_park")
+        return value is True
+    except Exception:
+        log_swallowed_exception(site="bridge.py:_resolve_wait_for_park")
+        return False
+
+
 class PauseGate:
     """An operator pause that the dispatch path enforces (#1262).
 
@@ -167,6 +180,13 @@ class SimulationBridge:
         self.response_policy = response_policy or auto_approve()
         self._response_timeout = response_timeout
         self._settle_s = settle_s
+        # B4 prereq 4 (docs/plans/b4_prereq4_stamps_approach.md §2): one record per AUT turn, and every agent action
+        # that landed between turn windows. Read at seal through ``turn_stamp``; live, never persisted.
+        self._turn_records: list[dict[str, Any]] = []
+        self._orphan_actions = 0
+        self._last_turn_end_idx: int | None = None
+        self._turn_stats_lock = threading.Lock()
+        self._wait_for_park = _resolve_wait_for_park()
         self._stop_event = stop_event
         self._prompt_gate = prompt_gate  # SimPromptHandler — block percepts while prompting
         self._max_actions_per_turn = max(1, max_actions_per_turn)
@@ -250,9 +270,15 @@ class SimulationBridge:
         salience: float = 0.8,
         novelty: float = 0.7,
         origin: InputSource | None = None,
+        timeout_source: str | None = None,
+        runner: str | None = None,
     ) -> dict[str, Any]:
         """Inject a percept and block until the AUT responds or timeout (see :meth:`_send_and_wait`). The turn
         counts as in progress for the whole call, exceptions included.
+
+        ``timeout_source`` is where the caller's ``timeout`` came from (``resolve_setting``'s source); a call with no
+        ``timeout`` is recorded as ``"bridge_default"``. ``runner`` names the caller. Both go into this turn's record
+        for the B4 ``aut_turn`` stamp (prereq 4, §2).
 
         ``origin`` is who wrote ``text``, for this turn only (``ConversationalSource.inject_cli(origin=)``, #1944):
         console talk passes ``InputSource.OPERATOR`` for a person's chat; ``None`` keeps the source's own (SIM).
@@ -283,7 +309,14 @@ class SimulationBridge:
         self._turn_active.set()
         try:
             return self._send_and_wait(
-                text, timeout=timeout, settle_s=settle_s, salience=salience, novelty=novelty, origin=origin
+                text,
+                timeout=timeout,
+                settle_s=settle_s,
+                salience=salience,
+                novelty=novelty,
+                origin=origin,
+                timeout_source=timeout_source,
+                runner=runner,
             )
         finally:
             self._turn_active.clear()
@@ -297,6 +330,8 @@ class SimulationBridge:
         salience: float,
         novelty: float,
         origin: InputSource | None = None,
+        timeout_source: str | None = None,
+        runner: str | None = None,
     ) -> dict[str, Any]:
         """Inject a percept and block until the AUT responds or timeout.
 
@@ -317,6 +352,7 @@ class SimulationBridge:
         """
         start = time.time()
         action_count_before = len(self.action_sink.actions)
+        self._count_orphans(action_count_before)
         short_text = text[:60].replace("\n", " ") + ("..." if len(text) > 60 else "")
         # Trace: send_and_wait entry — if this doesn't fire but the
         # orchestrator's LLM produced a send_message action, the tool
@@ -342,6 +378,7 @@ class SimulationBridge:
         # memory when it reasons about the message. Skipped along with
         # injection in substrate-primary mode since the AUT never
         # reasons about the text.
+        injected_at = time.time()
         if self._aut_mode != "substrate-primary":
             if self.percept_anxiety_hook is not None:
                 try:
@@ -365,10 +402,12 @@ class SimulationBridge:
         deadline = time.time() + timeout_s
         last_action_count = action_count_before
         settle_deadline: float | None = None
+        ended_by = "deadline"  # unless a break below says otherwise (prereq 4, §2)
 
         self._spinner.update(f"Turn {self._turn_count}: Waiting for AUT response...")
         while time.time() < deadline:
             if self._stop_event and self._stop_event.is_set():
+                ended_by = "stopped"
                 break
             # Extend deadline while the AUT is waiting for user input —
             # don't count prompt time against the response timeout.
@@ -391,14 +430,31 @@ class SimulationBridge:
                         new_count,
                         self._turn_count,
                     )
+                    ended_by = "action_cap"
                     break
                 settle_deadline = time.time() + settle_timeout
             elif settle_deadline and time.time() >= settle_deadline:
+                if self._wait_for_park and not self._parked_since(action_count_before, injected_at):
+                    # Bounded by action, not time (owner 2026-12-17): the AUT is still working, so keep waiting
+                    # until its loop parks or the deadline ends the turn.
+                    time.sleep(0.2)
+                    continue
+                ended_by = "settle"
                 break
             time.sleep(0.2)
 
         new_actions = self.action_sink.actions[action_count_before:]
         self._last_observed_action_idx = len(self.action_sink.actions)
+        self._record_turn(
+            ended_by,
+            new_actions,
+            end_idx=action_count_before + len(new_actions),
+            injected_at=injected_at,
+            timeout_s=timeout_s,
+            settle_s=settle_timeout,
+            timeout_source=timeout_source if timeout else "bridge_default",
+            runner=runner,
+        )
 
         # The AUT's words this turn: each speech action's utterance (#1261), never its result_output,
         # which for ``respond`` is a delivery receipt.
@@ -440,6 +496,88 @@ class SimulationBridge:
             "timed_out": len(real_actions) == 0,
             "noop_count": len(new_actions) - len(real_actions),
             "duration_ms": (time.time() - start) * 1000,
+        }
+
+    def _parked_since(self, start_idx: int, injected_at: float) -> bool:
+        """Whether the AUT loop parked after both the injection and this turn's newest record so far."""
+        parked_at = getattr(self.percept_source, "parked_at", lambda: None)()
+        last = max((a.timestamp for a in self.action_sink.actions[start_idx:]), default=injected_at)
+        return parked_at is not None and parked_at > max(injected_at, last)
+
+    def _count_orphans(self, upto: int) -> None:
+        """Count agent actions that landed after the previous turn's window closed and before this one opens.
+
+        Every non-synthetic record counts, with no ``agent_id`` filter: only the AUT's executor writes this sink
+        (reflexes call ``tool.execute`` directly), and a filter would drop a record whose context was unbound.
+        """
+        with self._turn_stats_lock:
+            if self._last_turn_end_idx is not None:
+                gap = self.action_sink.actions[self._last_turn_end_idx : upto]
+                self._orphan_actions += sum(1 for a in gap if not a.is_synthetic)
+            self._last_turn_end_idx = upto  # a turn that never closes leaves nothing double-counted
+
+    def _record_turn(
+        self,
+        ended_by: str,
+        new_actions: list[Any],
+        *,
+        end_idx: int,
+        injected_at: float,
+        timeout_s: float,
+        settle_s: float,
+        timeout_source: str | None,
+        runner: str | None,
+    ) -> None:
+        """One turn's record (B4 prereq 4, §2). A settle break is ``settled`` only when the AUT loop PARKED
+        (``ConversationalSource.note_parked``) after both the injection and the turn's last record; otherwise the
+        settle window cut a working AUT, ``settle_cut``."""
+        if ended_by == "settle":
+            parked_at = getattr(self.percept_source, "parked_at", lambda: None)()
+            last = max((a.timestamp for a in new_actions), default=injected_at)
+            ended_by = "settled" if parked_at is not None and parked_at > max(injected_at, last) else "settle_cut"
+        real = sum(1 for a in new_actions if not a.is_synthetic and a.tool_name != DELIBERATION_NOOP)
+        with self._turn_stats_lock:
+            self._turn_records.append(
+                {
+                    "runner": runner,
+                    "timeout_s": timeout_s,
+                    "settle_s": settle_s,
+                    "wait_for_park": self._wait_for_park,
+                    "timeout_source": timeout_source,
+                    "ended_by": ended_by,
+                    "real_actions": real,
+                    "noops": sum(1 for a in new_actions if a.tool_name == DELIBERATION_NOOP),
+                }
+            )
+            # The window closes where THIS turn's slice ended, never at the sink's length now: a record appended
+            # between the slice and here belongs to no turn, so it must count as an orphan (code review, exec S2).
+            self._last_turn_end_idx = end_idx
+
+    def turn_stamp(self) -> dict[str, Any]:
+        """The ``aut_turn`` stamp: what ended each AUT turn, the timeouts used and their sources (B4 prereq 4, §2).
+
+        Actions that landed after the last turn closed count as orphans too, so a turn cut by the end of the run is
+        not invisible.
+        """
+        with self._turn_stats_lock:
+            records = list(self._turn_records)
+            orphans = self._orphan_actions
+            if self._last_turn_end_idx is not None:
+                tail = self.action_sink.actions[self._last_turn_end_idx :]
+                orphans += sum(1 for a in tail if not a.is_synthetic)
+        counts: dict[str, int] = {}
+        for r in records:
+            counts[r["ended_by"]] = counts.get(r["ended_by"], 0) + 1
+        return {
+            "turns": len(records),
+            "ended_by_counts": counts,
+            "orphan_actions": orphans,
+            "timeout_s_used": sorted({r["timeout_s"] for r in records}),
+            "settle_s_used": sorted({r["settle_s"] for r in records}),
+            "wait_for_park": sorted({r["wait_for_park"] for r in records}),
+            "timeout_source": sorted({str(r["timeout_source"]) for r in records}),
+            "runner": sorted({str(r["runner"]) for r in records}),
+            "actions_per_turn": [r["real_actions"] for r in records],
         }
 
     def inject_pain(self, pain_type: str = "external_signal", intensity: float = 0.5, **context: Any) -> bool:

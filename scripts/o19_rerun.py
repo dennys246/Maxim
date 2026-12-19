@@ -958,7 +958,7 @@ def _mock_b0_fields(index: int, cap: int) -> dict:
     proved (every value None, the shape the gate checks)."""
     counts = {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0}
     return {
-        "provenance_schema": 4,
+        "provenance_schema": 5,
         "run_evidence": _mock_run_evidence(),
         "serving_captured": True,
         "concurrent_sims": False,

@@ -619,13 +619,10 @@ def b4_block_preflight(b4: B4Launch) -> None:
     got = _b4_launch.maxim_file_in_child(interpreter, kwargs)
     if got is None or Path(got).resolve() != expected:
         raise _b4_launch.BlockHalt(f"a B4 row's child imports maxim from {got!r}, not this repo ({expected})")
-    models = b4.pins.data.get("semantic_models") or {}
-    failures = _b4_launch.encoder_preflight(
-        interpreter,
-        kwargs,
-        encoder_models=[models["encoder"]] if models.get("encoder") else [],
-        similarity_models=[models["similarity"]] if models.get("similarity") else [],
-    )
+    by_arm = b4.pins.data.get("semantic_components_by_arm") or {}
+    specs = [c["component_index"] for c in by_arm.values() if isinstance(c, dict) and "component_index" in c]
+    failures = _b4_launch.encoder_preflight(interpreter, kwargs, component_index=specs)
+    failures += _b4_launch.turn_preflight(interpreter, kwargs, b4.pins.data.get("aut_turn") or {})
     if failures:
         raise _b4_launch.BlockHalt(f"semantic preflight failed: {'; '.join(failures)}")
     _halt_if_server(interpreter, kwargs, b4.server_port, pids=[], expect_pids=False, when="at block start")

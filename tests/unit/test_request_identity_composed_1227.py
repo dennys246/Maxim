@@ -231,7 +231,7 @@ def _b0b_report(arm: str, tmp_path_factory: pytest.TempPathFactory) -> dict[str,
 def test_b0b_the_dual_arms_reports_stamp_established(runs: dict[str, dict[str, Any]], arm: str) -> None:
     report = RUN_SIDE[arm]["identity"]["report"]
     prov = report["provenance"]
-    assert prov["provenance_schema"] == 4
+    assert prov["provenance_schema"] == 5
     assert (prov["aut_model_attribution"], prov["aut_model_attribution_reasons"]) == ("established", []), (
         report["finish_reason"],
         prov["aut_model_attribution_reasons"],

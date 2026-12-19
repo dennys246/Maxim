@@ -3292,13 +3292,13 @@ def test_exp63b_the_smoke_never_reads_r3a_or_r3d(exp63b_phases) -> None:
 
 def test_exp63b_c4_double_prime_is_the_gates_b0(mock_attempt, monkeypatch) -> None:
     """C4'' restates the evidence gate's B0 checks: over the mock's sim and each perturbation of it, ``b0_problems``
-    finds a problem exactly when ``judge_b0_fields`` (with the executed code writing the mock's schema, 4 since #1944
-    PR B) fails it, B0b's ``judge_b0b_attribution`` and the run-evidence shape check included."""
+    finds a problem exactly when ``judge_b0_fields`` (with the executed code writing the mock's schema, 5 since B4
+    prereq 4) fails it, B0b's ``judge_b0b_attribution`` and the run-evidence shape check included."""
     import _evidence_records as R
 
     rows, _out = _exp63b(mock_attempt, monkeypatch)
     sim = json.loads(rows.read_text().splitlines()[1])["sims"][0]
-    repo = type("FakeRepo", (), {"blob": lambda self, c, p: b"PROVENANCE_SCHEMA = 4\n"})()
+    repo = type("FakeRepo", (), {"blob": lambda self, c, p: b"PROVENANCE_SCHEMA = 5\n"})()
     monkeypatch.setattr(R, "provenance_schema_anchor", lambda repo, base: None)
     ctx = R.Ctx(repo=repo, base="HEAD", ref="HEAD", legacy={}, prereg={}, table={}, retired={})
 
