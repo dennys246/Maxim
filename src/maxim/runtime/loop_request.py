@@ -70,10 +70,10 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.agents.bus import StreamEvent, context_origin
 from maxim.runtime import loop_state as _lstate
-from maxim.runtime.loop_controller import take_replan_inputs
+from maxim.runtime.loop_controller import is_unread_input, take_replan_inputs
 from maxim.runtime.loop_external import planning_submit_shared_kwargs, submit_tick_context
 from maxim.runtime.loop_intake import IntakeOutcome, accept_llm_proposal, answers_a_fresh_input
-from maxim.runtime.loop_perception import is_tool_followup, stored_input_origin, waiting_input_texts
+from maxim.runtime.loop_perception import stored_input_origin, waiting_input_texts
 from maxim.runtime.loop_planning import annotate_tool_variance
 from maxim.runtime.loop_state import operational_mode
 from maxim.runtime.loop_submit import SubmitGate, prepare_submission
@@ -190,7 +190,7 @@ def submit_tick(
             internet_access = state.data.get("internet_access", False)
             internet_policy_summary = state.data.get("internet_policy_summary", "")
 
-            _keep_newest_cli_input(context, processed_cli_inputs, new_cli_input, _stored_origin(state, new_cli_input))
+            _keep_newest_cli_input(context, processed_cli_inputs, new_cli_input, state, gate=_submit)
 
             available_tools, _wire3_embodiment, _wire3_degraded = _surface_tools(
                 mode_info=mode_info,
@@ -327,20 +327,35 @@ def _stored_origin(state: Any, text: Any) -> InputSource:
 
 
 def _keep_newest_cli_input(
-    context: Any, processed_cli_inputs: Any, new_cli_input: str | None, new_origin: InputSource = InputSource.UNKNOWN
+    context: Any, processed_cli_inputs: Any, new_cli_input: str | None, state: Any, *, gate: SubmitGate
 ) -> None:
-    """Narrow the context's CLI inputs to the newest unprocessed one (moved verbatim from ``submit_tick``, #1743)."""
+    """Narrow the context's CLI inputs to the newest unprocessed one (moved from ``submit_tick``, #1743; #835 changed
+    it as below). A tick's new input missing from the list (a minimal context has none) is seeded with its stored
+    origin.
+
+    The new input keeps the origin ``store_user_input`` recorded for it (``_stored_origin``). A request that answers a
+    tool follow-up (``gate.followup``) keeps NO input (#835 design pass, finding 3): the
+    line kept there was the synthetic follow-up line, and without it the newest unprocessed line can be an input still
+    waiting in ``DEFERRED_INPUT_SLOT`` (#1928), which would then reach the request before it is taken. The inputs the
+    follow-up folds travel as the request's deferred inputs. With neither, it keeps the newest line ``is_unread_input``
+    passes, so a line still waiting in ``DEFERRED_INPUT_SLOT`` is never kept here either (#835 review)."""
     # Filter CLI inputs to only include new ones (not already processed)
     # This prevents the LLM from seeing the same input multiple times
-    if context.cli_inputs:
+    if context.cli_inputs or new_cli_input:  # a minimal context has none: its new input is seeded (#835 review)
         # Each input keeps its origin through the narrowing (#1729: the request's origin counts what it renders)
-        pairs = list(zip(context.cli_inputs, _cli_origins(context)))
-        new_pairs = [(inp, o) for inp, o in pairs if inp not in processed_cli_inputs or inp == new_cli_input]
+        pairs = list(zip(context.cli_inputs or [], _cli_origins(context)))
         # Only keep the most recent new input
         if new_cli_input:
-            kept = [p for p in pairs if p[0] == new_cli_input][-1:] or [(new_cli_input, new_origin)]
+            kept = [p for p in pairs if p[0] == new_cli_input][-1:] or [
+                (new_cli_input, _stored_origin(state, new_cli_input))
+            ]
+        elif gate.followup is not None:
+            kept = []
         else:
-            kept = new_pairs[-1:] if new_pairs else []
+            # The newest UNREAD line, by the one test every reader shares: never one still waiting in
+            # DEFERRED_INPUT_SLOT (#1928; #835 review)
+            waiting = waiting_input_texts(state)
+            kept = [(inp, o) for inp, o in pairs if is_unread_input(inp, processed_cli_inputs, waiting=waiting)][-1:]
         context.cli_inputs = [inp for inp, _o in kept]
         if hasattr(context, "cli_input_origins"):
             context.cli_input_origins = [o for _inp, o in kept]
@@ -658,7 +673,9 @@ def _submit_request(
         autonomy_level=autonomy_controller.current_level,
         _failed_tools=_failed_tools,
         **_triggering(new_cli_input, gate, pending_modification, state),
-        origin=request_origin(context, state, new_cli_input, pending_modification, _carried_inputs),
+        origin=request_origin(
+            context, state, new_cli_input, pending_modification, _carried_inputs, followup_origin=gate.followup_origin
+        ),
         pending_modification=pending_modification,
         prefetch_context_text=prefetch_context_text,
         skip_exploration=skip_exploration,
@@ -672,8 +689,8 @@ def _submit_request(
     ctrl.last_llm_submit_time = now
     # Log submission for both user input and followups
     if submitted:
-        # Check if this is a followup submission
-        is_followup = context.cli_inputs and any(is_tool_followup(inp) for inp in context.cli_inputs)
+        # A follow-up submission is the request that answers one (#835: read from the gate, never found by a prefix)
+        is_followup = gate.followup is not None
         if is_followup:
             logger.info("Submitted followup to LLM for processing")
         elif new_cli_input:
@@ -681,6 +698,8 @@ def _submit_request(
                 "Submitted to LLM: %s",
                 new_cli_input[:50] if len(new_cli_input) > 50 else new_cli_input,
             )
+            if gate.accompanying_followup is not None:
+                logger.info("Submitted input with accompanying followup (tool=%s)", gate.accompanying_followup.tool)
         log_agentic(
             "agent_loop",
             "llm_submit",
@@ -691,7 +710,11 @@ def _submit_request(
                 "tools_available": len(available_tools),
             },
         )
-        sim.log("EXEC", f"LLM submit: {new_cli_input if new_cli_input else 'followup'}")
+        # The sim logs (MAXIM_LOG_FILE, the session JSONL) keep this line's text; a result riding a new input's
+        # request (#835, #1721) is named there by its tool, never its words
+        _riding = gate.accompanying_followup
+        _with = f" (with tool result: {_riding.tool})" if _riding is not None else ""
+        sim.log("EXEC", f"LLM submit: {new_cli_input if new_cli_input else 'followup'}{_with}")
     return submitted, _shared_submit
 
 
@@ -855,6 +878,7 @@ def _carried(first: Any) -> dict:
         "carried_request_source": str(getattr(request, "triggering_input_source", "") or ""),
         "carried_request_origin": as_input_source(getattr(request, "triggering_input_origin", None)),
         "followup": getattr(request, "followup", None),
+        "accompanying_followup": getattr(request, "accompanying_followup", None),  # #835: same turn, same result
     }
 
 
@@ -862,7 +886,8 @@ def _triggering(new_cli_input: Any, gate: SubmitGate, pending_modification: Any,
     """The input a §6 submit answers (the new input, else the follow-up's original query, else a pending plan
     modification's text; moved out of ``_run_agentic_loop_body``, rule T for #1451), its channel (the source
     ``store_user_input`` recorded for that same text, "CLI" or "voice", "" otherwise: request data, never a trust), its
-    bound origin (#1943, point 1), and the follow-up it answers (``gate.followup``, or None).
+    bound origin (#1943, point 1), the follow-up it answers (``gate.followup``, or None), and the follow-up riding a new
+    input's request (``gate.accompanying_followup``, #835, or None).
 
     The origin is what the prompt's label reads, never the channel: the stored input's recorded origin; a scanned
     input's origin from its own position (``gate.new_cli_input_origin``), the least-trusted of the two when both
@@ -893,6 +918,7 @@ def _triggering(new_cli_input: Any, gate: SubmitGate, pending_modification: Any,
         "triggering_input_source": source,
         "triggering_input_origin": origin,
         "followup": followup,
+        "accompanying_followup": gate.accompanying_followup,
     }
 
 
@@ -902,14 +928,18 @@ def request_origin(
     new_cli_input: Any,
     pending_modification: Any,
     deferred_inputs: list[tuple[str, InputSource]],
+    *,
+    followup_origin: InputSource | None = None,
 ) -> InputSource:
     """Where a §6 request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it
     renders as an instruction. The triggering input (the origin ``store_user_input`` recorded for that same text;
     UNKNOWN when the text is not the stored input), a requested change (who asked for it), every input held in
     ``DEFERRED_INPUT_SLOT`` (each carries its source since #1185), every ``=== New Instructions ===`` deferred input
-    (its own origin, carried with its text since #1943 PR B: B3), and everything the context renders (``StructuredContext.
-    instruction_origins``: its inputs, a folded follow-up's parent, speech, the percept, comms). Nothing human
-    rendered is SELF."""
+    (its own origin, carried with its text since #1943 PR B: B3), a follow-up's parent (``followup_origin``, the
+    composite ``ActionFollowup.origin``, whenever a follow-up rides the request, answered or accompanying: #835 carries
+    it here, where it once rode in as an appended input line's origin), and everything the context renders
+    (``StructuredContext.instruction_origins``: its inputs, speech, the percept, comms). Nothing human rendered is
+    SELF."""
     data = state.data
     origins: list[Any] = []
     if new_cli_input:
@@ -919,6 +949,8 @@ def request_origin(
     for held in data.get("pending_deferred_input") or ():  # DEFERRED_INPUT_SLOT
         origins.append(held.get("source") if isinstance(held, dict) else InputSource.UNKNOWN)
     origins += [origin for _text, origin in deferred_inputs or ()]
+    if followup_origin is not None:
+        origins.append(followup_origin)
     return context_origin(context, *origins)
 
 

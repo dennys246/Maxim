@@ -21,7 +21,7 @@ python -m pytest tests/integration/test_memory_hub.py -q
 ```
 
 Additional guardrails:
-- **Test interactive changes with logging.** When touching interactive mode (display, prompts, stdin reader, orchestrator sim loop), capture a logged session and read the JSONL; check for `ACTION_FOLLOWUP` entries to confirm user responses reach the LLM. Command: [docs/agents/simulation-experiments.md](docs/agents/simulation-experiments.md) §4.
+- **Test interactive changes with logging.** When touching interactive mode (display, prompts, stdin reader, orchestrator sim loop), capture a logged session and read the JSONL; check the `sim_exec` lines `LLM submit: <words>` (user input) and `LLM submit: followup` (mostly tool results; the brief says what else prints it) to confirm both reach the LLM. Command: [docs/agents/simulation-experiments.md](docs/agents/simulation-experiments.md) §4.
 - **No band-aid fixes.** If you spot a bug while working on a task, determine whether the fix addresses the root cause or merely hides the symptom. If it's the latter — a special case, a swallowed exception, a flag that toggles around broken behavior, a fix that would need to be repeated elsewhere — stop, describe the root cause and the scope of the proper fix, and ask the user how to proceed. Never silently choose the smaller fix because it's easier. **Filing an issue is not a fix either** — see "Filing is not fixing" under Lessons learned.
 - Prefer editing existing modules over creating new ones — this codebase favors many small files already
 - Don't rename bio-system classes (Hippocampus, ATL, NAc, SCN, EC, AngularGyrus) — names are load-bearing for the mental model

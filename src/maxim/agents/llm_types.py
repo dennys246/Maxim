@@ -133,8 +133,9 @@ class InboundFeed(Protocol):
 
 @dataclass(frozen=True)
 class FollowupView:
-    """A tool follow-up as a prompt renders it (#1943, P3): built ONCE by ``runtime.loop_submit.followup_view``, which
-    shares its framing step with the synthetic ``[ACTION_FOLLOWUP`` string kept for memory and logs. It carries the
+    """A tool follow-up as a prompt renders it (#1943, P3): built ONCE by ``runtime.loop_submit.followup_view``, the
+    only producer, through the one framing step (``_framed_followup``; #835 deleted the synthetic ``[ACTION_FOLLOWUP``
+    input line, so the result never travels as an input). It carries the
     ALREADY-FRAMED result and the SAFE tool name (``content_safety.safe_tool_name``), never the raw result or the raw
     tool name, plus the query the follow-up answers and that query's bound origin, so the follow-up prompt's
     ``=== Original Request ===`` section is labelled by who said it.
@@ -204,9 +205,12 @@ class LLMRequest:
     # The tool follow-up this request answers (#1943, P3), carried structurally: the prompt renders the follow-up from
     # it and never re-finds one by a text prefix in ``context.cli_inputs``. None: the request answers no follow-up.
     followup: FollowupView | None = field(default=None, compare=False)
+    # A tool follow-up riding a request that answers a NEW input of the same tick (#835, #1721; owner 2026-12-18): the
+    # prompt shows its result as a typed ``Tool Result`` section, never as an input. Never set with ``followup``.
+    accompanying_followup: FollowupView | None = field(default=None, compare=False)
     # Where the request's instructions came from (#1729, owner decision 2): the LEAST-trusted human input it renders
-    # as an instruction (the triggering input, every held and deferred input, the context's inputs, a folded
-    # follow-up's parent). Copied onto every proposal built from it, never recomputed. UNKNOWN (gated like voice) by
+    # as an instruction (the triggering input, every held and deferred input, the context's inputs, a riding
+    # follow-up's parent, #835). Copied onto every proposal built from it, never recomputed. UNKNOWN (gated like voice) by
     # default.
     origin: InputSource = field(default=InputSource.UNKNOWN, compare=False)
 
