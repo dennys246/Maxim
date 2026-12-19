@@ -501,14 +501,17 @@ class TestClosedOrMergedPr:
 
 
 class TestBranchRulesFallback:
-    """Live-run finding: /rules/branch 404s on some repos — a 404 is not 'no rules'."""
+    """A failed /rules/branches read is not 'no rules': fall back to active rulesets.
+
+    (The script first called /rules/branch/ — singular — which 404s on EVERY repo, so the
+    fallback ran every time and reported other branches' rulesets as gating main.)"""
 
     def test_falls_back_to_active_rulesets(self, monkeypatch):
         import pr_merge_readiness as mod
 
         def fake(args, **kw):
             path = args[1]
-            if "/rules/branch/" in path:
+            if "/rules/branches/" in path:
                 raise RuntimeError("gh: Not Found (HTTP 404)")
             if path.endswith("/rulesets"):
                 return [{"id": 1}]
@@ -534,7 +537,7 @@ class TestBranchRulesFallback:
 
         def fake(args, **kw):
             path = args[1]
-            if "/rules/branch/" in path:
+            if "/rules/branches/" in path:
                 raise RuntimeError("404")
             if path.endswith("/rulesets"):
                 return [{"id": 1}]
@@ -553,6 +556,260 @@ class TestBranchRulesFallback:
         monkeypatch.setattr(mod, "_gh_json", boom)
         _, _, err = mod._branch_rules("o/r", "main")
         assert err is not None and "could not read" in err
+
+
+class TestBranchRulesScope:
+    """A ruleset for another branch must never be reported as gating the PR's base."""
+
+    @staticmethod
+    def _fake(rulesets, *, effective_fails=True, default_branch="main"):
+        def fake(args, **kw):
+            path = args[1]
+            if "/rules/branches/" in path:
+                if effective_fails:
+                    raise RuntimeError("gh: Not Found (HTTP 404)")
+                return [{"type": "deletion"}]
+            if path.endswith("/rulesets"):
+                return [{"id": i} for i in rulesets]
+            if "/rulesets/" in path:
+                return rulesets[int(path.rsplit("/", 1)[1])]
+            if default_branch is None:
+                raise RuntimeError("repo read failed")
+            return {"default_branch": default_branch}
+
+        return fake
+
+    def test_effective_endpoint_is_plural_branches(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        seen = []
+
+        def fake(args, **kw):
+            seen.append(args[1])
+            return [{"type": "code_scanning"}]
+
+        monkeypatch.setattr(mod, "_gh_json", fake)
+        rules, _, err = mod._branch_rules("o/r", "main")
+        assert seen == ["repos/o/r/rules/branches/main"]
+        assert rules == ["code_scanning"] and err is None
+
+    def test_fallback_skips_ruleset_for_another_branch(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        rulesets = {
+            1: {
+                "enforcement": "active",
+                "target": "branch",
+                "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                "rules": [{"type": "code_scanning"}],
+            },
+            2: {
+                "enforcement": "active",
+                "target": "branch",
+                "conditions": {"ref_name": {"include": ["refs/heads/b4-fire-ledger"], "exclude": []}},
+                "rules": [
+                    {"type": "required_signatures"},
+                    {
+                        "type": "required_status_checks",
+                        "parameters": {"required_status_checks": [{"context": "ledger-only"}]},
+                    },
+                ],
+            },
+            3: {"enforcement": "active", "target": "tag", "rules": [{"type": "creation"}]},
+        }
+        monkeypatch.setattr(mod, "_gh_json", self._fake(rulesets))
+        rules, contexts, err = mod._branch_rules("o/r", "main")
+        assert err is None
+        assert rules == ["code_scanning"]
+        assert contexts == []
+
+    def test_ruleset_applies_patterns(self):
+        import pr_merge_readiness as mod
+
+        def rs(include, exclude=()):
+            return {
+                "target": "branch",
+                "conditions": {"ref_name": {"include": list(include), "exclude": list(exclude)}},
+            }
+
+        assert mod._ruleset_applies(rs(["~ALL"]), "main", "main")
+        assert mod._ruleset_applies(rs(["refs/heads/main"]), "main", "main")
+        assert mod._ruleset_applies(rs(["refs/heads/rel*"]), "release-1", "main")
+        assert not mod._ruleset_applies(rs(["~DEFAULT_BRANCH"]), "feature", "main")
+        assert not mod._ruleset_applies(rs(["~ALL"], ["refs/heads/main"]), "main", "main")
+        # Fail-closed: unknown default branch and wildcard excludes both keep the ruleset.
+        assert mod._ruleset_applies(rs(["~DEFAULT_BRANCH"]), "main", None)
+        assert mod._ruleset_applies(rs(["~ALL"], ["~DEFAULT_BRANCH"]), "release", None)
+        assert not mod._ruleset_applies(rs(["~ALL"], ["~DEFAULT_BRANCH"]), "main", "main")
+        # A bare-name exclude matches nothing on GitHub, so it must not drop the ruleset.
+        assert mod._ruleset_applies(rs(["~ALL"], ["main"]), "main", "main")
+        # Brace patterns cannot be evaluated here: count them as covering base.
+        assert mod._ruleset_applies(rs(["refs/heads/{main,dev}"]), "main", "main")
+        # Malformed conditions read as "no ref condition", never a crash.
+        assert mod._ruleset_applies({"conditions": {"ref_name": ["x"]}}, "main", "main")
+        assert mod._ruleset_applies({"conditions": ["x"]}, "main", "main")
+        assert mod._ruleset_applies(rs(["~ALL"], ["refs/heads/ma*"]), "main", "main")
+        # No ref_name condition: applies to every branch.
+        assert mod._ruleset_applies({"target": "branch"}, "main", "main")
+
+    def test_empty_base_is_unverified_not_empty(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        monkeypatch.setattr(mod, "_gh_json", lambda *a, **k: [])
+        rules, _, err = mod._branch_rules("o/r", "")
+        assert rules == [] and err is not None
+
+    def test_base_is_url_quoted(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        seen = []
+        monkeypatch.setattr(mod, "_gh_json", lambda args, **k: seen.append(args[1]) or [])
+        mod._branch_rules("o/r", "feat/a#b")
+        assert seen == ["repos/o/r/rules/branches/feat/a%23b"]
+
+    def test_malformed_ruleset_detail_is_unverified(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        monkeypatch.setattr(mod, "_gh_json", self._fake({1: ["not", "a", "dict"]}))
+        _, _, err = mod._branch_rules("o/r", "main")
+        assert err is not None and "could not read" in err
+
+    def test_unreadable_default_branch_keeps_default_branch_rulesets(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        rulesets = {
+            1: {
+                "enforcement": "active",
+                "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+                "rules": [{"type": "code_scanning"}],
+            }
+        }
+        monkeypatch.setattr(mod, "_gh_json", self._fake(rulesets, default_branch=None))
+        rules, _, err = mod._branch_rules("o/r", "main")
+        assert rules == ["code_scanning"] and err is None
+
+
+class TestClassicProtectionContexts:
+    """Required checks held by CLASSIC branch protection are read exactly, and CodeQL (D63,
+    gated by a ruleset rule, never a context) stays required alongside them."""
+
+    @staticmethod
+    def _read(monkeypatch, payload):
+        import pr_merge_readiness as mod
+
+        def fake(args, **kw):
+            if isinstance(payload, Exception):
+                raise payload
+            return payload
+
+        monkeypatch.setattr(mod, "_gh_json", fake)
+        return mod._classic_required_contexts("o/r", "main")
+
+    def test_protected_branch_contexts_are_read(self, monkeypatch):
+        payload = {
+            "protected": True,
+            "protection": {
+                "required_status_checks": {"enforcement_level": "everyone", "contexts": ["unit-tests", "lint"]}
+            },
+        }
+        assert self._read(monkeypatch, payload) == ["unit-tests", "lint"]
+
+    def test_unprotected_branch_requires_none(self, monkeypatch):
+        assert self._read(monkeypatch, {"protected": False}) == []
+
+    def test_enforcement_off_requires_none(self, monkeypatch):
+        payload = {"protected": True, "protection": {"required_status_checks": {"enforcement_level": "off"}}}
+        assert self._read(monkeypatch, payload) == []
+
+    def test_invisible_or_failed_read_is_unknown(self, monkeypatch):
+        assert self._read(monkeypatch, {"protected": True}) is None
+        assert self._read(monkeypatch, RuntimeError("403")) is None
+        assert self._read(monkeypatch, ["not", "a", "dict"]) is None
+
+    def test_fetch_merges_classic_contexts_into_required(self, monkeypatch):
+        """The composition: `_fetch` hands classic protection's contexts to `evaluate`."""
+        import pr_merge_readiness as mod
+
+        def fake(args, **_):
+            if args[:2] == ["pr", "view"]:
+                return {"state": "OPEN", "headRefOid": "aaa", "baseRefName": "main"}
+            if args[:2] == ["repo", "view"]:
+                return {"nameWithOwner": "o/r"}
+            if "check-runs" in args[1]:
+                return [{"check_runs": []}]
+            if args[1] == "repos/o/r/branches/main":
+                return {
+                    "protected": True,
+                    "protection": {"required_status_checks": {"enforcement_level": "everyone", "contexts": ["lint"]}},
+                }
+            return []
+
+        monkeypatch.setattr(mod, "_gh_json", fake)
+        assert mod._fetch(1, None)["required_contexts"] == ("lint",)
+
+    def test_required_check_sources(self):
+        from pr_merge_readiness import (
+            ALWAYS_REQUIRED_PATTERNS,
+            REQUIRED_CHECK_PATTERNS,
+            required_check_sources,
+        )
+
+        # Classic unknown: ruleset contexts are KEPT and every pattern applies too.
+        assert required_check_sources(["ruleset-ctx"], None) == (("ruleset-ctx",), REQUIRED_CHECK_PATTERNS)
+        assert required_check_sources([], None) == (None, REQUIRED_CHECK_PATTERNS)
+        assert required_check_sources(["a", "b"], ["b", "c"]) == (("a", "b", "c"), ALWAYS_REQUIRED_PATTERNS)
+        assert required_check_sources([], []) == (None, REQUIRED_CHECK_PATTERNS)
+
+    def test_unknown_classic_still_checks_ruleset_contexts(self):
+        """Review delta 2: an unreadable classic list must not drop a ruleset-required check."""
+        from pr_merge_readiness import required_check_sources
+
+        contexts, patterns = required_check_sources(["Python 3.11 compatibility"], None)
+        result = evaluate(
+            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE"},
+            checks=list(_REQUIRED),
+            alerts=[],
+            ruleset_rules=[],
+            required_contexts=contexts,
+            required_patterns=patterns,
+            fetch_errors=(),
+            suite_app_id=_ACTIONS,
+            head_sha="abc123def4567890",
+            suite_reuse="",
+        )
+        assert result.exit_code == BLOCKED
+        assert any("Python 3.11 compatibility" in f.detail for f in result.findings)
+
+    def test_codeql_stays_required_with_exact_contexts(self):
+        import pr_merge_readiness as mod
+
+        checks = [c for c in _REQUIRED if c["name"] != "CodeQL"]
+        contexts, patterns = mod.required_check_sources(
+            ["unit-tests", "lint"], ["Release build (wheel contents + version)"]
+        )
+        result = evaluate(
+            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE"},
+            checks=checks,
+            alerts=[],
+            ruleset_rules=[],
+            required_contexts=contexts,
+            required_patterns=patterns,
+            fetch_errors=(),
+            suite_app_id=_ACTIONS,
+            head_sha="abc123def4567890",
+            suite_reuse="",
+        )
+        assert result.exit_code == BLOCKED
+        assert any(f.code == "required-check-absent" and "codeql" in f.detail for f in result.findings)
+
+    def test_exact_contexts_with_codeql_present_are_ready(self):
+        result = _eval(contexts=("unit-tests", "lint", "Release build (wheel contents + version)"))
+        assert result.exit_code == READY
+
+    def test_exact_context_missing_blocks(self):
+        checks = [c for c in _REQUIRED if c["name"] != "lint"]
+        result = _eval(checks=checks, contexts=("unit-tests", "lint", "Release build (wheel contents + version)"))
+        assert result.exit_code == BLOCKED
 
 
 class TestSuiteOfRecord:
