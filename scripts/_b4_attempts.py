@@ -94,9 +94,17 @@ def _marker(kind: str, b4: dict[str, Any], now: float, key: AttemptKey | None = 
 
 
 def attempt_open_record(
-    fire: FireIdentity, run_id: str, key: AttemptKey, arms: Sequence[str], now: float
+    fire: FireIdentity, run_id: str, key: AttemptKey, arms: Sequence[str], chain_order: Sequence[str], now: float
 ) -> dict[str, Any]:
-    b4 = {**fire.stamp(), "harness_run_id": run_id, "attempt": key[2], "arms": list(arms)}
+    """``arms`` stays in pinned order (the verdict compares it to the pins in order); ``chain_order`` is the order
+    drawn from the trial's seed, committed here before the attempt's first sim (docs/plans/b4_prereq6_harness_approach.md)."""
+    b4 = {
+        **fire.stamp(),
+        "harness_run_id": run_id,
+        "attempt": key[2],
+        "arms": list(arms),
+        "chain_order": list(chain_order),
+    }
     return _marker(OPEN, b4, now, key)
 
 
@@ -345,12 +353,47 @@ def attempt_verdict(
         out.append(f"row of unpinned arm {arm!r}")
     if attempt == 2 and _attempt_1_passed(scenario, trial, records, pins, ancestors, evidence_judge):
         out.append("attempt 2 over a passing attempt 1")
+    out.extend(_chain_problems(key, opens[0], ok, pins))
     for r in ok:
         reasons = F.b4_row_fence(r, records, pins, ancestors=ancestors)
         out.extend(f"{r.get('arm')}: {reason}" for reason in reasons)
     if ok:
         out.extend(f"evidence gate: {reason}" for reason in evidence_judge(ok))
     return out
+
+
+def _chain_problems(
+    key: AttemptKey, opened: Mapping[str, Any], ok: Sequence[Mapping[str, Any]], pins: F.Pins
+) -> list[str]:
+    """The attempt's run order (docs/plans/b4_prereq6_harness_approach.md, SF1/SF5/SF6): the marker committed the
+    order drawn from the trial's seed; the ok rows sit at positions 0..n-1 of it, each prior directly before the arm
+    resumed from it; and the children's own start times show they RAN in that order, without overlap."""
+    scenario, trial, _ = key
+    seed = F.trial_seed(pins.data, trial)
+    if seed is None:
+        return ["the trial's seed cannot be derived from the pins"]
+    drawn = F.chain_order(seed, scenario, pins.arms)
+    out = []
+    if list(_b4(opened).get("chain_order") or []) != drawn:
+        out.append(f"the attempt_open's chain_order is not the order drawn from seed {seed}: {drawn}")
+    positions = [_b4(r).get("chain_position") for r in ok]
+    if not all(F._is_int(p) for p in positions) or sorted(positions) != list(range(len(ok))):
+        out.append(f"the ok rows' chain positions {positions} are not 0..{len(ok) - 1} without duplicates")
+        return out
+    by_position = sorted(ok, key=lambda r: _b4(r).get("chain_position"))
+    for earlier, later in zip(by_position, by_position[1:], strict=False):
+        t0, d0, t1 = _start(earlier), earlier.get("duration_s"), _start(later)
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (t0, d0, t1)):
+            out.append(f"no child start time or duration to order {earlier.get('arm')!r} before {later.get('arm')!r}")
+        elif t1 < t0 + d0:
+            out.append(f"{later.get('arm')!r} started before {earlier.get('arm')!r} ended: not run in the drawn order")
+    return out
+
+
+def _start(row: Mapping[str, Any]) -> Any:
+    """The child's own start time: its report's top-level ``ts``, per process and never restored on resume."""
+    sims = row.get("sims")
+    return sims[0].get("ts") if isinstance(sims, list) and len(sims) == 1 and isinstance(sims[0], dict) else None
 
 
 def _attempt_1_passed(

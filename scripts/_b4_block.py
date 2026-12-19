@@ -28,12 +28,14 @@ import _b4_attempts as A
 import _b4_fence as F
 import _b4_launch
 
-# The arms the harness can run today. maxim_all_off and C_prior (and so C) are prereq 6's: until it lands, pins that
-# name them are refused at start instead of failing every attempt.
+# The arms the harness can run today. The chain runner (prereq 6a) runs any chain, but C_prior (and so C) needs prereq
+# 2's fire-free arc (benchmark_cross_session.B4_PRIOR_GOAL), and maxim_all_off and the bare arms need prereq 1's
+# --aut-stack and baseline floors B2/B3: until those land, pins that name them are refused at start instead of failing
+# every attempt.
 RUNNABLE_ARMS = ("A", "B")
 # The stamps the fence reads from ``sims[0]``. Each must be projected by ``_provenance._EVIDENCE_PROVENANCE`` before
 # an attempt can be spent on rows that cannot carry it (S5).
-FENCE_STAMP_KEYS = ("run_evidence", F.SEMANTIC_STAMPS_KEY, F.SERVED_IDENTITY_KEY)
+FENCE_STAMP_KEYS = ("run_evidence", "global_seed", "ts", F.SEMANTIC_STAMPS_KEY, F.SERVED_IDENTITY_KEY)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 _SHA64 = re.compile(r"[0-9a-f]{64}")
 _SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -72,7 +74,27 @@ def check_arms(arms: Sequence[str], pins: F.Pins) -> None:
         raise _b4_launch.LaunchRefused(f"--arms {list(arms)} is not the pinned arm set {list(pins.arms)}")
     unbuilt = sorted(set(pins.arms) - set(RUNNABLE_ARMS))
     if unbuilt:
-        raise _b4_launch.LaunchRefused(f"arms {unbuilt} are prereq 6's and the harness cannot run them yet")
+        raise _b4_launch.LaunchRefused(
+            f"arms {unbuilt} cannot run yet: C_prior/C wait on prereq 2's fire-free arc, maxim_all_off and the bare "
+            "arms on prereq 1 (--aut-stack) and baseline floors B2/B3"
+        )
+
+
+def check_seeds(pins: F.Pins, planned: Sequence[A.AttemptKey]) -> None:
+    """Every planned trial's seed fits a child's ``seed_all`` (numpy and PYTHONHASHSEED refuse 2**32 and above)
+    before the ledger push spends an attempt on it (delta pass NIT 3)."""
+    bad = sorted({k[1] for k in planned if not 1 <= (F.trial_seed(pins.data, k[1]) or 0) < F.SEED_LIMIT})
+    if bad:
+        raise _b4_launch.LaunchRefused(f"trials {bad} have a seed outside [1, 2**32) under seed_base")
+
+
+def check_scenarios(pins: F.Pins, planned: Sequence[A.AttemptKey]) -> None:
+    """Every planned scenario has its pinned goal, so a scenario the pins never name is refused before the ledger
+    push instead of failing every row of its attempts (delta review 2, NIT 2)."""
+    named = set(pins.data.get("goal_sha256_by_scenario") or {})
+    unknown = sorted({k[0] for k in planned} - named)
+    if unknown:
+        raise _b4_launch.LaunchRefused(f"scenarios {unknown} are planned but the pins name no goal for them")
 
 
 def emission_problems(projected: Sequence[str], *, smoke_lane: bool) -> list[str]:
@@ -81,7 +103,7 @@ def emission_problems(projected: Sequence[str], *, smoke_lane: bool) -> list[str
     lane exists, and then no block starts."""
     out = [f"the harness does not project {key!r} into its rows" for key in FENCE_STAMP_KEYS if key not in projected]
     if not smoke_lane:
-        out.append("the emission check's smoke lane (prereq 6) does not exist yet")
+        out.append("the emission check's smoke lane (prereq 6b) does not exist yet")
     return out
 
 
@@ -323,6 +345,7 @@ class Block:
     planned: tuple[A.AttemptKey, ...]
     arms: tuple[str, ...]
     ledger_tip: str
+    seed_base: int
     opened: list[A.AttemptKey] = dataclasses.field(default_factory=list)
     current: A.AttemptKey | None = None
 
@@ -332,10 +355,19 @@ class Block:
         record["b4"]["attempt"] = key[2]
         return record
 
+    def seed(self, key: A.AttemptKey) -> int:
+        """Every arm and attempt of a trial runs on ``seed_base + trial`` (OB19)."""
+        return self.seed_base + key[1]
+
+    def arm_order(self, key: A.AttemptKey) -> list[str]:
+        """The pinned arms in the order this attempt runs them, drawn from the trial's seed."""
+        return F.arm_order(self.seed(key), key[0], self.arms)
+
     def open(self, out_f: IO[str], key: A.AttemptKey) -> None:
         if key not in self.planned or key in self.opened or self.current is not None:
             raise RuntimeError(f"attempt {key} is not the next planned attempt of this block")
-        _write_synced(out_f, A.attempt_open_record(self.fire, self.run_id, key, self.arms, time.time()))
+        order = F.chain_order(self.seed(key), key[0], self.arms)
+        _write_synced(out_f, A.attempt_open_record(self.fire, self.run_id, key, self.arms, order, time.time()))
         self.opened.append(key)
         self.current = key
 
