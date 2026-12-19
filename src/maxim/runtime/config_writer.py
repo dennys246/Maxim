@@ -298,6 +298,7 @@ _NON_SECURITY_FIELDS = frozenset(
         "memory.s_base",
         "sim.aut_turn_timeout_s",
         "sim.drive_gate_enabled",
+        "sim.aut_turn_wait_for_park",
         "sim.substrate_explore_bonus_weight",
     }
 )

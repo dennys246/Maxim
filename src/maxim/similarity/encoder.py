@@ -34,6 +34,24 @@ _encoder_model: Any = None
 _encoder_model_name: str = ""
 
 
+def loaded_model_identity(model: Any) -> tuple[str | None, str | None]:
+    """``(name, snapshot commit)`` read off a loaded SentenceTransformer, or ``(None, None)``.
+
+    The commit is the HF snapshot the weights came from (``config._commit_hash``, equal to the cache's
+    ``snapshots/<commit>`` directory), so a pin binds the weights, not just the name (B4 prereq 4, round 1 S5). Any
+    shape that does not expose them yields ``None``, which the B4 fence refuses.
+    """
+    if model is None:
+        return None, None
+    try:
+        config = model[0].auto_model.config
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return None, None
+    name = getattr(config, "_name_or_path", None)
+    rev = getattr(config, "_commit_hash", None)
+    return (name if isinstance(name, str) and name else None, rev if isinstance(rev, str) and rev else None)
+
+
 def _get_encoder(model_name: str = "all-mpnet-base-v2") -> Any | None:
     """Lazy-load the sentence-transformers model.
 

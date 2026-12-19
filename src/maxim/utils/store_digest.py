@@ -25,8 +25,12 @@ whose bytes the two digests cannot bind, with the reason:
   could never match across a resume. No AUT file tool reaches it: their containment (``tools/base.py::contained_path``)
   is the sandbox and the run's ``sim_sandbox/<run>`` directory, or without a sandbox the cwd, never the data home's
   root. The code-execution tools (``bash``, ``execute_file``, ``run_tests``) reach any path, and with it every store
-  here; that is the tool channel, not this file. The gates line's prereq 4 makes ``_b4_fence`` refuse every tool
-  that reaches a process, in every registry; it is not on ``main`` yet, and B4 cannot run before it lands.
+  here; that is the tool channel, not this file. ``_b4_fence`` (B4 prereq 4, #2009) is a verdict gate, not a
+  runtime block: it fails any B4 row, and refuses any pin, that admits a class in any of the four registries (aut,
+  sub_aut, reflex, narrator) when that class is on the analysed sink list (``tests/fixtures/sink_reaching_tools.json``,
+  which includes those three) or on its fixed, hand-listed set of readers that bypass ``contained_path``
+  (``UNCONTAINED_READERS``, not proven complete). A row tool that records ``Effect.ALL`` fails unless its
+  (class, registry) pair is on the reviewed list. No B4 row can pass the fence before #2009 lands.
 - ``util/active_llm_model.solo.txt``: which model a solo node loads, written from ``--language-model`` before the boot
   digest. The run READS it (its model choice), so it is bound elsewhere: by the launch spec's pinned
   ``--language-model`` argv slot, and by the served model's identity (server identity, #1632). The solo suffix only:

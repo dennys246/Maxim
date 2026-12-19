@@ -539,7 +539,7 @@ class TestEntityNaming:
 
 
 class TestAutTurnTimeout:
-    """``generative_runner._aut_turn_timeout_s`` — AUT per-turn response
+    """``generative_runner._aut_turn_timeout`` — AUT per-turn response
     timeout, resolved via the config precedence chain (CLI > env >
     config.json > 30s default). Default 30s for fast models; widen to e.g.
     300 for reasoning models whose <think> chains exceed 30s/action.
@@ -552,14 +552,14 @@ class TestAutTurnTimeout:
 
     def _fn(self):
         from maxim.runtime.config_loader import reset_config_cache
-        from maxim.simulation.generative_runner import _aut_turn_timeout_s
+        from maxim.simulation.generative_runner import _aut_turn_timeout
 
         # Clear any cached config so a config.json written by another test
         # doesn't leak into the env-precedence resolution here. XDG is
         # isolated to an empty dir by conftest, so the config layer is the
         # 30s default unless a test writes one.
         reset_config_cache()
-        return _aut_turn_timeout_s
+        return lambda: _aut_turn_timeout()[0]
 
     def test_default_when_unset(self, monkeypatch):
         monkeypatch.delenv("MAXIM_SIM_AUT_TURN_TIMEOUT_S", raising=False)
