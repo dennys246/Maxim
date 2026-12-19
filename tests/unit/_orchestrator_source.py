@@ -268,6 +268,10 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_teardown.py", "_write_aut_state_owed"): "#1867: the marker a deferred session snapshot leaves until it lands",
     ("sim_teardown.py", "read_aut_state_owed"): "#1867: the stores a session's owed marker names (the resume reads it)",
     ("sim_teardown.py", "_session_save_lock"): "#1867: one lock per session dir, so a save and its marker run as one",
+    ("sim_teardown.py", "semantic_components_stamp"): "B4 prereq 4 (#2009): the semantic_components stamp, read "
+    "from this run's AUT hub and trigger; refresh_report_stamp's helper",
+    ("sim_teardown.py", "aut_turn_stamp"): "B4 prereq 4 (#2009): the aut_turn stamp from the run's bridge; "
+    "refresh_report_stamp's helper",
     ("sim_teardown.py", "_save_and_mark"): "#1867: the session snapshot's save and its owed-marker update",
 }
 
@@ -312,6 +316,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("bridge.py", "_resolve_wait_for_park"): (
+        "B4 prereq 4 (#2009): resolves sim.aut_turn_wait_for_park for the bridge's turn pacing; config read, not "
+        "orchestrator run code"
+    ),
     ("sim_types.py", "read_resume_report_at"): (
         "#1944 PR B5: the resume read with the SHA-256 of the bytes it parsed (inherited_from's report_sha256); it "
         "replaced load_resume_context_at. Evidence support, not orchestrator run code"

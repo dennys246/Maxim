@@ -24,7 +24,7 @@ from typing import Any
 from maxim.simulation.operator_input import start_operator_input
 from maxim.simulation.sim_abort import current_setup_abort, setup_abort_guarded, setup_refusals
 from maxim.simulation.tty_stdin import read_post_sim_goal_raw
-from maxim.exceptions import SECURITY_REFUSALS, StopStillPending
+from maxim.exceptions import SECURITY_REFUSALS, SandboxUnavailable, StopStillPending
 from maxim.utils.cancellation import current_stop
 
 
@@ -70,7 +70,7 @@ def _setup_sim_sandbox(
     populate: bool = True,
     announce: bool = False,
     pain_bus: Any | None = None,
-) -> tuple[Any, str | None, Any]:
+) -> tuple[Any, str, Any]:
     """Build the AUT pain bus + sandbox for a simulation run.
 
     This helper exists to make the ordering contract explicit and
@@ -95,8 +95,15 @@ def _setup_sim_sandbox(
             ``build_bio_stack`` attaches learners later.
 
     Returns:
-        (sim_sandbox, sandbox_root, aut_pain_bus). Any element may
-        be ``None`` if creation failed (error logged at WARNING).
+        (sim_sandbox, sandbox_root, aut_pain_bus). Only ``aut_pain_bus``
+        may be ``None`` (its early build failed, logged at WARNING).
+
+    Raises:
+        SandboxUnavailable: the sandbox could not be built, or has no
+            workspace root (#1596). The run refuses to start rather than
+            run unsandboxed; a half-built sandbox is cleaned up first.
+        SECURITY_REFUSALS: re-raised as they are (e.g. ``--sandbox
+            docker`` refused offline, #1315 item 10b).
     """
     # Build the pain bus first — the sandbox's PainTriggerLayer needs it.
     # The bus is intentionally created without learners here; build_bio_stack
@@ -145,6 +152,8 @@ def _setup_sim_sandbox(
             permissions=sandbox_perms,
         )
         sandbox_root = sim_sandbox.workspace_root
+        if not sandbox_root:
+            raise SandboxUnavailable(f"The simulation sandbox ({backend}) has no workspace folder.")
 
         # Report the ACTUAL backend selected (auto may have fallen
         # through to tmpdir if Docker wasn't reachable).
@@ -171,12 +180,30 @@ def _setup_sim_sandbox(
                 backend,
                 actual_backend,
             )
+        return sim_sandbox, sandbox_root, aut_pain_bus
     except SECURITY_REFUSALS:
-        raise  # --sandbox docker refused offline: never "no sandbox at all" (#1315 item 10b)
+        _discard_half_built_sandbox(sim_sandbox)
+        raise  # --sandbox docker refused offline (#1315 item 10b), or no root: never "no sandbox at all"
     except Exception as e:
-        logger.warning("Sandbox creation failed: %s", e)
+        _discard_half_built_sandbox(sim_sandbox)
+        raise SandboxUnavailable(f"The simulation sandbox ({backend}) could not be built: {e}") from e
+    except BaseException:
+        _discard_half_built_sandbox(sim_sandbox)  # an interrupt mid-setup: release it, then let the interrupt go on
+        raise
 
-    return sim_sandbox, sandbox_root, aut_pain_bus
+
+def _discard_half_built_sandbox(sim_sandbox: Any) -> None:
+    """Clean up a sandbox ``_setup_sim_sandbox`` built before it refused (#1596).
+
+    The teardown's ``CLEANUP_SANDBOX`` step is armed only after the helper returns, so a started container would
+    otherwise outlive the refused run. A failing cleanup is logged and does not replace the refusal.
+    """
+    if sim_sandbox is None:
+        return
+    try:
+        sim_sandbox.cleanup()
+    except Exception as e:
+        logger.warning("Cleanup of the refused simulation sandbox failed: %s", e, exc_info=True)
 
 
 def _prepare_sim_workspace(stamp: str | None = None) -> tuple[Path, Path, str]:

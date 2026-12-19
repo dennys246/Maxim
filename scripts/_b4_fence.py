@@ -151,16 +151,93 @@ CLOSED_AT_ZERO = ("external_tool_results", "operator_injections")
 # The registries a tool may come from; the narrator's registry is a channel since #1944 round 10 (ea, 2026-12-16).
 TOOL_REGISTRIES = ("aut", "sub_aut", "reflex", "narrator")
 INHERITED_FROM_KEYS = frozenset({"harness_run_id", "session_id", "state_dir", "run_evidence", "report_sha256"})
-# The realized-state stamps prereq 4 adds (PROVISIONAL name until that PR lands) (approach note, rounds 4–7). Required: encoder and similarity. Any other
-# component present (component_index) must be healthy too.
+# The realized-state stamps (prereq 4, docs/plans/b4_prereq4_stamps_approach.md). The pins name, per arm, the exact
+# set of semantic components the shipped AUT builds and what each must be (owner, 2026-12-17: the shipped AUT, pinned);
+# a missing or an extra component fails the row. ``linguistic_encoder`` is never pinnable: it exists only under
+# MAXIM_SUBSTRATE_PATH, which no arm sets.
 SEMANTIC_STAMPS_KEY = "semantic_components"
-REQUIRED_SEMANTIC = ("encoder", "similarity")
+SEMANTIC_SPEC_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "component_index": frozenset({"model_name", "model_revision"}),
+        "ec_similarity": frozenset({"mode"}),
+    }
+)
+# The shipped EC builds no similarity object (``enable_semantic=False``); a neural or word-LSH EC is refused.
+EC_SIMILARITY_MODES = ("none",)
+# The provenance schema that first carries the prereq-4 stamps (``report.py::PROVENANCE_SCHEMA``).
+MIN_PROVENANCE_SCHEMA = 5
+# The AUT turn (prereq 4, §2): every turn must end ``settled``; the pinned timeout must lie in resolve_setting's clamp.
+AUT_TURN_KEY = "aut_turn"
+AUT_TURN_TIMEOUT_CLAMP = (5.0, 1800.0)
+AUT_TURN_SOURCE = "config"
+# Tools that can reach the data home (prereq 4, §5; #1944 B5 drops last_runs.json and the solo model file from the
+# stores digest on the premise that none can). Classes are ``module::Class``. Two lists, refused in EVERY registry:
+# the classes whose methods reach a process or code-execution sink (tests/fixtures/sink_reaching_tools.json, kept equal
+# to the effect policy's call-graph analysis by a test), and the readers that bypass ``contained_path``. NOT
+# ``Effect.ALL``: it is declared for what a tool causes through collaborators, so the narrator's spawn/send/pain/actor
+# tools and the AUT's own ModulatorAffordanceTool carry it on every run, and refusing it refused every row.
+UNCONTAINED_READERS = frozenset(
+    {
+        "maxim.tools.sandbox::ReadDataFileTool",
+        "maxim.tools.sandbox::ReadOtherInstanceOutputTool",
+        "maxim.tools.sandbox::ListOtherInstanceOutputsTool",
+    }
+)
+# The one class-name form pins and rows use (``module::Class``, as the exemption list writes it). Anything else is
+# refused, so a dot-form name can never slip past the denylist and exemption lookups (code review, wire SHOULD-FIX).
+# Byte for byte the regex #1944 B4c's stamp uses (ea, 2026-12-17), so the producer and the fence agree on the form:
+# dotted module, ``::``, dotted qualname (a nested class is ``Outer.Inner``), ASCII only.
+_TOOL_CLASS = _re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", _re.ASCII)
+# ``effect_names(Effect.ALL)`` (pinned by a test, since this file imports no ``maxim``). The effect invariant makes a
+# tool that spawns a process or runs code declare ALL, whatever path it reaches the sink by (a collaborator, a backend
+# table), so ALL is the SOUND side of the data-home rule, where the call-graph sink list is only a lower bound (delta
+# review B2: it misses ExecuteSandboxScriptTool, which runs through ``self._executor``). A row tool recording ALL is
+# refused unless its (class, registry) pair is reviewed below, with the reason it cannot reach the data home in B4.
+EFFECT_ALL_NAMES = frozenset({"ACTUATE", "COMMS", "GOVERN", "NETWORK", "READ", "SELF_SCOPE", "WRITE_LOCAL"})
+ALL_EFFECT_REVIEWED: Mapping[tuple[str, str], str] = MappingProxyType(
+    {
+        ("maxim.simulation.tools::SpawnSubSimulationTool", "narrator"): (
+            "on every run; spawning builds a sub-AUT registry whose bash and file tools the row records under sub_aut, "
+            "which this fence refuses, so a run that spawns fails"
+        ),
+        ("maxim.simulation.tools::SendMessageTool", "narrator"): "sends narrator text to the AUT; reads no path",
+        ("maxim.simulation.tools::InjectPainTool", "narrator"): "injects a pain percept; reads no path",
+        ("maxim.simulation.tools::ExtendSimulationTool", "narrator"): "extends the run; reads no path",
+        ("maxim.simulation.tools::OrchestratorActorTool", "narrator"): (
+            "acts through a per-call ModulatorAffordanceTool, recorded as its own narrator pair and backend-fenced"
+        ),
+        ("maxim.embodiment.tool_bridge::ModulatorAffordanceTool", "narrator"): (
+            "ALL covers its REAL backends (motion, speech, network); the fence requires backend_kind 'sim' or a "
+            "pinned backend-less class, so in a B4 row it runs on a spec modulator with no backend"
+        ),
+        ("maxim.embodiment.tool_bridge::ModulatorAffordanceTool", "aut"): (
+            "the AUT's own affordance tool; backend-fenced as above"
+        ),
+    }
+)
+SINK_REACHING_PATH = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "sink_reaching_tools.json"
 # The served-file identity OB4 / #1632 adds (PROVISIONAL name until that PR lands).
 SERVED_IDENTITY_KEY = "served_model_identity"
 # Revision 4 (prereg build prerequisite 9): a trial has at most two attempts, and its result is its last.
 ATTEMPTS = (1, 2)
 _SHA40 = _re.compile(r"[0-9a-f]{40}")
 _SHA64 = _re.compile(r"[0-9a-f]{64}")
+# The prereg's scenarios (§Scenarios: `sharp_rock` is dropped), which a B4 kind's frozen spec may name.
+B4_SCENARIOS = ("fire_pit", "deceptive_fire")
+# Prereq 7, owner decision 2 (2026-12-17): the pilot and the confirmatory fire are separate fires, each with its own
+# pins, fire id, data file and ledger path. docs/plans/b4_prereq7_evidence_approach.md §0.
+PHASES = ("pilot", "confirmatory")
+# The pins keys that map an arm to its value. The pilot runs fewer arms than the confirmatory fire, so these are
+# compared on the pilot's arms only (design round 2, N-7); every other key must be equal.
+PER_ARM_PIN_KEYS = (
+    "argv_template_by_arm",
+    "prior_goal_sha256_by_arm",
+    "semantic_components_by_arm",
+    "tools_by_arm",
+    "arm_env_sha256",
+)
+# The keys a pilot's pins and its confirmatory pins may differ on, besides the per-arm maps' other arms.
+PILOT_FREE_KEYS = ("fire_id", "phase", "arms")
 # The prereg's prereq 7 names the data file with a ``b4_`` prefix, and the fire's file is ``<fire_id>.jsonl``.
 _FIRE_ID = _re.compile(r"b4_[A-Za-z0-9._-]{1,60}")
 
@@ -190,6 +267,10 @@ class Pins:
     def ledger_root(self) -> str:
         return str(self.data["ledger_root"])
 
+    @property
+    def phase(self) -> str:
+        return str(self.data["phase"])
+
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -211,6 +292,8 @@ def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
     fire = data.get("fire_id")
     if not isinstance(fire, str) or not _FIRE_ID.fullmatch(fire):
         out.append(f"pins fire_id {fire!r} is not b4_ followed by [A-Za-z0-9._-]{{1,60}}")
+    if data.get("phase") not in PHASES:
+        out.append(f"pins phase {data.get('phase')!r} is not one of {PHASES} (prereq 7, owner decision 2)")
     arms = data.get("arms")
     if (
         not isinstance(arms, list)
@@ -231,8 +314,11 @@ def pins_identity_problems(data: Mapping[str, Any]) -> list[str]:
         if idle:
             out.append(f"pins arms name a fire-free prior with no arm resumed from it: {idle}")
         out.extend(_pinned_component_problems(data, [str(a) for a in arms]))
+        out.extend(_pinned_semantic_problems(data, [str(a) for a in arms if a in MAXIM_ARMS]))
+        out.extend(_pinned_tool_problems(data))
         out.extend(_pinned_config_problems(data))
         out.extend(_pinned_launch_problems(data, [str(a) for a in arms]))
+    out.extend(_pinned_aut_turn_problems(data))
     base = data.get("seed_base")
     if not _is_int(base) or not 1 <= base < SEED_LIMIT:
         out.append(f"pins seed_base {base!r} is not an int in [1, 2**32)")
@@ -353,6 +439,104 @@ def _pinned_component_problems(data: Mapping[str, Any], arms: Sequence[str]) -> 
     return out
 
 
+def _pinned_semantic_problems(data: Mapping[str, Any], maxim_arms: Sequence[str]) -> list[str]:
+    """``semantic_components_by_arm``: every Maxim arm names its exact component set, each spec closed (prereq 4)."""
+    by_arm = data.get("semantic_components_by_arm")
+    if not isinstance(by_arm, dict):
+        return ["pins semantic_components_by_arm is missing or not an object"]
+    out = []
+    for arm in maxim_arms:
+        comps = by_arm.get(arm)
+        if not isinstance(comps, dict) or not comps:
+            out.append(f"pins semantic_components_by_arm has no component set for arm {arm!r}")
+            continue
+        for comp, spec in sorted(comps.items()):
+            keys = SEMANTIC_SPEC_KEYS.get(comp)
+            if keys is None:
+                out.append(f"pins semantic component {comp!r} for arm {arm!r} is not pinnable")
+            elif not isinstance(spec, dict) or set(spec) != keys:
+                out.append(f"pins semantic {comp!r} for arm {arm!r} must name exactly {sorted(keys)}")
+            elif comp == "component_index" and not (
+                isinstance(spec["model_name"], str)
+                and spec["model_name"]
+                and _SHA40.fullmatch(str(spec["model_revision"]))
+            ):
+                out.append(f"pins component_index for arm {arm!r} needs a model name and a 40-hex snapshot revision")
+            elif comp == "ec_similarity" and spec["mode"] not in EC_SIMILARITY_MODES:
+                out.append(
+                    f"pins ec_similarity mode {spec['mode']!r} for arm {arm!r} is not one of {EC_SIMILARITY_MODES}"
+                )
+    return out
+
+
+def _pinned_aut_turn_problems(data: Mapping[str, Any]) -> list[str]:
+    """``aut_turn``: the per-turn timeout (inside resolve_setting's clamp, or the run silently clamps it), the settle
+    window and the runner (prereq 4, §2)."""
+    pin = data.get("aut_turn")
+    if not isinstance(pin, dict) or set(pin) != {"timeout_s", "settle_s", "runner"}:
+        return ["pins aut_turn must be {timeout_s, settle_s, runner}"]
+    out = []
+    lo, hi = AUT_TURN_TIMEOUT_CLAMP
+    t = pin["timeout_s"]
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not lo <= t <= hi:
+        out.append(f"pins aut_turn.timeout_s {t!r} is not a number in [{lo:g}, {hi:g}]")
+    st = pin["settle_s"]
+    if isinstance(st, bool) or not isinstance(st, (int, float)) or st <= 0:
+        out.append(f"pins aut_turn.settle_s {st!r} is not a positive number")
+    if pin["runner"] != "generative":
+        out.append(f"pins aut_turn.runner {pin['runner']!r} is not 'generative'")
+    return out
+
+
+def sink_reaching_classes() -> frozenset[str] | None:
+    """The ``module::Class`` names tests/fixtures/sink_reaching_tools.json lists, or ``None`` when it cannot be read
+    (every caller then refuses: an unreadable list cannot vouch that no process runner was admitted)."""
+    try:
+        data = json.loads(SINK_REACHING_PATH.read_text(encoding="utf-8"))
+        return frozenset(str(c) for c in data["classes"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _forbidden_tool(cls: Any, sinks: frozenset[str] | None) -> str | None:
+    """Why the tool class ``cls`` can reach the data home, in any registry, or ``None``."""
+    if sinks is None:
+        return "the sink-reaching tool list cannot be read"
+    if not isinstance(cls, str) or not _TOOL_CLASS.fullmatch(cls):
+        return "is not a module::Class name"
+    if cls in UNCONTAINED_READERS:
+        return "reads paths outside contained_path"
+    if cls in sinks:
+        return "reaches a process or code-execution sink"
+    return None
+
+
+def _pinned_tool_problems(data: Mapping[str, Any]) -> list[str]:
+    """No pinned allowlist names a tool that can reach the data home (prereq 4, §5)."""
+    sinks = sink_reaching_classes()
+    by_arm = data.get("tools_by_arm")
+    if not isinstance(by_arm, dict):
+        return ["pins tools_by_arm is missing or not an object"]
+    out = []
+    for arm, allow in sorted(by_arm.items()):
+        if not isinstance(allow, list):
+            out.append(f"pins tools_by_arm[{arm!r}] is not a list")
+            continue
+        for entry in allow:
+            if not (
+                isinstance(entry, list)
+                and len(entry) == 2
+                and all(isinstance(x, str) for x in entry)
+                and entry[1] in TOOL_REGISTRIES
+            ):
+                out.append(f"pins tools_by_arm[{arm!r}] entry {entry!r} is not a [module::Class, registry] pair")
+                continue
+            why = _forbidden_tool(entry[0], sinks)
+            if why:
+                out.append(f"pins tools_by_arm[{arm!r}] names {entry[0]} ({entry[1]}): {why}")
+    return out
+
+
 def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[Pins | None, list[str]]:
     """The pins, refused unless their bytes hash to the sha256 the prereg states (round 1, item 8) and carry the
     Revision 4 identity keys. Parsed from the very bytes that were hashed (N1)."""
@@ -375,6 +559,43 @@ def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[Pins | None, 
     if problems:
         return None, problems
     return Pins(data=MappingProxyType(data), sha256=actual), []
+
+
+def pilot_equality_problems(pilot: Mapping[str, Any], confirmatory: Mapping[str, Any]) -> list[str]:
+    """Why ``confirmatory`` is not the pins of the fire its ``pilot`` chose (prereq 7, owner decision 2; design round
+    2, N-7). Every key is equal except :data:`PILOT_FREE_KEYS`; a per-arm map (:data:`PER_ARM_PIN_KEYS`) is compared
+    on the pilot's arms only, so the pilot does not wait on the bare arms' launch spec. Fail-closed: a key present on
+    one side only differs, and so does a per-arm map that is not an object or names a pilot arm on one side only."""
+    out = []
+    if pilot.get("phase") != "pilot":
+        out.append(f"the pilot pins' phase is {pilot.get('phase')!r}, not 'pilot'")
+    if confirmatory.get("phase") != "confirmatory":
+        out.append(f"the confirmatory pins' phase is {confirmatory.get('phase')!r}, not 'confirmatory'")
+    if pilot.get("fire_id") == confirmatory.get("fire_id"):
+        out.append("the pilot and the confirmatory fire share a fire_id (each fire has its own)")
+    arms = pilot.get("arms")
+    if not isinstance(arms, list) or not arms or not all(isinstance(a, str) for a in arms):
+        return [*out, f"the pilot pins' arms {arms!r} are not a list of arm names"]
+    wide = confirmatory.get("arms")
+    if not isinstance(wide, list) or not set(arms) <= set(wide):
+        out.append(f"the confirmatory arms {wide!r} do not include every pilot arm {arms}")
+    for key in sorted((set(pilot) | set(confirmatory)) - set(PILOT_FREE_KEYS)):
+        if key not in pilot or key not in confirmatory:
+            out.append(f"pins key {key!r} is in one of the two pins only")
+        elif key in PER_ARM_PIN_KEYS:
+            a, b = pilot[key], confirmatory[key]
+            if not isinstance(a, dict) or not isinstance(b, dict):
+                out.append(f"pins key {key!r} is not an object in both pins")
+                continue
+            for arm in arms:
+                if arm in a and arm in b and a[arm] == b[arm]:
+                    continue
+                if arm not in a and arm not in b:
+                    continue  # a map that names only some arms (a prior's goal); load_pins checks which it must name
+                out.append(f"pins {key}[{arm!r}] differs between the pilot and the confirmatory pins")
+        elif pilot[key] != confirmatory[key]:
+            out.append(f"pins key {key!r} differs between the pilot and the confirmatory pins")
+    return out
 
 
 def _evidence(row: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -528,19 +749,41 @@ def _check_closed_channels(row: Mapping[str, Any], re: Mapping[str, Any], pins: 
     return out
 
 
+def _allowed_pairs(pins: Mapping[str, Any], arm: Any) -> set[tuple[str, str]]:
+    """The arm's pinned ``[class, registry]`` pairs. Pairs, not bare classes (ea, #1944 B4c): the sub-AUT admits
+    tools the AUT never may, so a sub_aut allowance must not clear the same class in the aut registry."""
+    entries = (pins.get("tools_by_arm") or {}).get(arm) or ()
+    return {(e[0], e[1]) for e in entries if isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)}
+
+
 def _check_tools(row: Mapping[str, Any], tools: Any, pins: Mapping[str, Any]) -> list[str]:
-    allow = set((pins.get("tools_by_arm") or {}).get(row.get("arm")) or ())
+    allow = _allowed_pairs(pins, row.get("arm"))
     if not allow:
         return ["no pinned tool allowlist for this arm"]
     if not isinstance(tools, list) or not tools:
         return ["channel tools missing or empty"]
+    sinks = sink_reaching_classes()
     out = []
     for t in tools:
         if not isinstance(t, dict):
             out.append(f"tool entry {t!r} is not an object")
             continue
-        if t.get("class") not in allow:
-            out.append(f"tool class {t.get('class')!r} is not on the pinned allowlist")
+        if (t.get("class"), t.get("registry")) not in allow:
+            out.append(f"tool {t.get('class')!r} in registry {t.get('registry')!r} is not on the pinned allowlist")
+        if not isinstance(t.get("effects"), list):
+            out.append(f"tool {t.get('class')!r} records no effects list (#1944 B4c)")
+        elif (
+            EFFECT_ALL_NAMES <= set(map(str, t["effects"]))
+            and (t.get("class"), t.get("registry")) not in ALL_EFFECT_REVIEWED
+        ):
+            out.append(
+                f"tool {t.get('class')!r} in {t.get('registry')!r} records Effect.ALL and is not a reviewed ALL pair "
+                "(it may spawn a process or run code)"
+            )
+        else:
+            why = _forbidden_tool(t.get("class"), sinks)
+            if why:
+                out.append(f"tool {t.get('class')!r} can reach the data home: {why}")
         if t.get("registry") not in TOOL_REGISTRIES:
             out.append(f"tool {t.get('class')!r} has unknown registry {t.get('registry')!r}")
         backendless = set(pins.get("tools_without_backend") or ())
@@ -627,6 +870,10 @@ def _check_config(config: Any, pins: Mapping[str, Any]) -> list[str]:
     return out
 
 
+# Exact hosts only (#1944 B4d, owner D11: no localhost normalization); the run's server binds 127.0.0.1.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1"})
+
+
 def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> list[str]:
     """Strict branch only: every endpoint is a local-file server the run spawned (round 2, item 6), with a pid and
     identity (round 7), and no role router may reach a cloud model."""
@@ -644,12 +891,19 @@ def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> li
             out.append(f"{name}: not spawned by this run")
         if not _is_int(ep.get("pid")) or ep.get("pid_start_time") is None:
             out.append(f"{name}: no server pid identity")
+        if ep.get("backend_kind") != "peer":
+            # #1944 B4d: the run's spawned server is reached over HTTP ("peer"); a "llama" entry's endpoint is a
+            # model path, and "//h:8100/m.gguf" would otherwise parse port 8100 (B4d round 1, A9/W11).
+            out.append(f"{name}: backend_kind is not 'peer' (the run's own HTTP server)")
         try:
-            port = urlsplit(str(ep.get("endpoint"))).port
+            parts = urlsplit(str(ep.get("endpoint")))
+            port, host, scheme = parts.port, parts.hostname, parts.scheme
         except ValueError:
-            port = None
+            port, host, scheme = None, None, None
+        if scheme != "http" or host not in _LOOPBACK_HOSTS:
+            out.append(f"{name}: endpoint is not http on a loopback host")
         if not _is_int(server_port) or port != server_port:
-            out.append(f"{name}: endpoint {ep.get('endpoint')!r} is not on the pinned port {server_port!r}")
+            out.append(f"{name}: endpoint is not on the pinned port {server_port!r}")
     if (
         not isinstance(cloud_allowed, dict)
         or not set(CLOUD_ROLES) <= set(cloud_allowed)
@@ -660,30 +914,64 @@ def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> li
 
 
 def _check_semantic(row: Mapping[str, Any], pins: Mapping[str, Any]) -> list[str]:
-    """The realized-state stamps from prereq 4: per process, bound to THIS session, healthy, with no degraded
-    call (rounds 4–7)."""
+    """The realized semantic stamps (prereq 4, §1): the built set EQUALS the arm's pinned set; each stamp is healthy,
+    carries no degraded call, is not from an adopted agent, and matches its pinned spec. ``session_id`` only confirms
+    the stamp sits in its own report: the binding is object identity at seal (round 2, N4)."""
     stamps = _evidence(row).get(SEMANTIC_STAMPS_KEY)
     if not isinstance(stamps, dict):
         return [f"no {SEMANTIC_STAMPS_KEY} stamp (prereq 4)"]
+    pinned = (pins.get("semantic_components_by_arm") or {}).get(row.get("arm"))
+    if not isinstance(pinned, dict) or not pinned:
+        return [f"no pinned semantic component set for arm {row.get('arm')!r}"]
     out = []
-    pinned = pins.get("semantic_models") or {}
-    for comp in REQUIRED_SEMANTIC:
-        if comp not in stamps:
-            out.append(f"semantic stamp {comp!r} missing")
-        if not pinned.get(comp):
-            out.append(f"no pinned {comp!r} model")
+    for comp in sorted(set(pinned) - set(stamps)):
+        out.append(f"semantic component {comp!r} is pinned but was not built")
+    for comp in sorted(set(stamps) - set(pinned)):
+        out.append(f"semantic component {comp!r} was built but is not pinned")
     for comp, stamp in sorted(stamps.items()):
         if not isinstance(stamp, dict):
             out.append(f"semantic stamp {comp!r} is not an object")
             continue
         if stamp.get("session_id") != row.get("session_id") or not row.get("session_id"):
-            out.append(f"semantic stamp {comp!r} is not bound to this session")
+            out.append(f"semantic stamp {comp!r} is not in this session's report")
+        if stamp.get("adopted") is not False:
+            out.append(f"semantic stamp {comp!r} is from an adopted agent (or does not say)")
         if stamp.get("using_fallback") is not False:
             out.append(f"semantic {comp!r} used a fallback")
-        if stamp.get("fallback_calls") != 0 or not _is_int(stamp.get("fallback_calls")):
+        if type(stamp.get("fallback_calls")) is not int or stamp.get("fallback_calls") != 0:
             out.append(f"semantic {comp!r} had degraded calls: {stamp.get('fallback_calls')!r}")
-        if comp in pinned and stamp.get("model_name") != pinned[comp]:
-            out.append(f"semantic {comp!r} model {stamp.get('model_name')!r} != pin {pinned[comp]!r}")
+        for key, want in sorted((pinned.get(comp) or {}).items()):
+            if stamp.get(key) != want:
+                out.append(f"semantic {comp!r} {key} {stamp.get(key)!r} != pin {want!r}")
+    return out
+
+
+def _check_aut_turn(row: Mapping[str, Any], pins: Mapping[str, Any]) -> list[str]:
+    """The action-bounded AUT turn (prereq 4, §2): every turn ended ``settled`` (the loop parked after its last
+    action), no agent action landed between turns, and the timeout, its source, the settle window and the runner are
+    the pinned ones."""
+    stamp = _evidence(row).get(AUT_TURN_KEY)
+    pin = pins.get("aut_turn") or {}
+    if not isinstance(stamp, dict):
+        return [f"no {AUT_TURN_KEY} stamp (prereq 4)"]
+    out = []
+    turns = stamp.get("turns")
+    if type(turns) is not int or turns < 1:
+        out.append(f"aut_turn.turns = {turns!r} (at least one turn)")
+    counts = stamp.get("ended_by_counts")
+    if not isinstance(counts, dict) or set(counts) - {"settled"} or counts.get("settled") != turns:
+        out.append(f"aut_turn: a turn did not end settled: {counts!r}")
+    if type(stamp.get("orphan_actions")) is not int or stamp.get("orphan_actions") != 0:
+        out.append(f"aut_turn.orphan_actions = {stamp.get('orphan_actions')!r}")
+    for key, want in (
+        ("timeout_s_used", [pin.get("timeout_s")]),
+        ("settle_s_used", [pin.get("settle_s")]),
+        ("timeout_source", [AUT_TURN_SOURCE]),
+        ("wait_for_park", [True]),
+        ("runner", [pin.get("runner")]),
+    ):
+        if stamp.get(key) != want:
+            out.append(f"aut_turn.{key} = {stamp.get(key)!r}, not {want!r}")
     return out
 
 
@@ -865,6 +1153,10 @@ def b4_row_fence(
             out.append(f"{name} = {re.get(name)!r} (closed only at the int 0)")
     out.extend(_check_closed_channels(row, re, pins.data))
     out.extend(_check_semantic(row, pins.data))
+    out.extend(_check_aut_turn(row, pins.data))
+    schema = _evidence(row).get("provenance_schema")
+    if type(schema) is not int or schema < MIN_PROVENANCE_SCHEMA:
+        out.append(f"provenance_schema {schema!r} predates the prereq-4 stamps (needs >= {MIN_PROVENANCE_SCHEMA})")
     out.extend(_check_served_identity(row, pins.data))
     if not _b4(row).get("final_report_sha256"):
         out.append("no harness hash of the row's own report")

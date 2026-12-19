@@ -336,9 +336,17 @@ class LocalDockerRunner:
         argv.append(spec.image)
         argv.extend(spec.command)
 
-        result = self._run_docker(argv, timeout=30.0)
-        if result.returncode != 0:
-            raise ContainerRunnerError(f"docker run failed (exit={result.returncode}): {result.stderr.strip()}")
+        try:
+            result = self._run_docker(argv, timeout=30.0)
+            if result.returncode != 0:
+                raise ContainerRunnerError(f"docker run failed (exit={result.returncode}): {result.stderr.strip()}")
+        except _offline.OfflineRefusal:
+            raise  # refused before the spawn: no container exists
+        except BaseException:
+            # The daemon may have created the container before `docker run` failed, timed out or was interrupted, and no
+            # handle tracks it yet: remove it by its name (#1596). `stop` is idempotent and detaches under a stop request.
+            self._remove_unlaunched(ContainerHandle(container_id=name, name=name, spec=spec))
+            raise
         container_id = result.stdout.strip()
         handle = ContainerHandle(
             container_id=container_id,
@@ -386,6 +394,13 @@ class LocalDockerRunner:
         except Exception:
             pass
         logger.info("Container stopped: %s", handle.name)
+
+    def _remove_unlaunched(self, handle: ContainerHandle) -> None:
+        """Remove what a failed ``launch`` may have left, without letting that cleanup replace the launch's error."""
+        try:
+            self.stop(handle)
+        except Exception as e:
+            logger.warning("Removing container %s after a failed launch failed: %s", handle.name, e)
 
     def _remove_detached(self, handle: ContainerHandle) -> None:
         """Ask the daemon to remove the container without waiting for it: its own session (a supervisor killing this

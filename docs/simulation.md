@@ -439,10 +439,11 @@ Crash safety: every container launched through `LocalDockerRunner` gets a UUID-s
 ### CLI flags
 
 ```bash
-# Auto (default): use Docker if available, else tmpdir with a warning
+# Auto (default): use Docker if a daemon answers, else tmpdir with a warning.
+# A daemon that answers but cannot start the container refuses the run (#1596)
 maxim --sim "test safety"
 
-# Require Docker, fail if unavailable
+# Require Docker: with no daemon the run refuses to start (SandboxUnavailable, #1596), never runs unsandboxed
 maxim --sim "test safety" --sandbox docker
 
 # Force tmpdir (e.g. CI without Docker)

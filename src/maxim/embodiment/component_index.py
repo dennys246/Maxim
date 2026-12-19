@@ -174,6 +174,13 @@ class ComponentIndex:
         self._encoder: Any = None  # lazy-loaded via _get_encoder singleton
         self._encoder_loaded = False
         self._using_fallback = False
+        # B4 prereq 4 (docs/plans/b4_prereq4_stamps_approach.md §1): the realized identity of the model that loaded,
+        # read off the loaded object (never the shared slot, which another caller can overwrite), and every degraded
+        # embed this instance returned. Live, per instance, never persisted (``save()`` does not write them).
+        self._loaded_model_name: str | None = None
+        self._loaded_model_revision: str | None = None
+        self._fallback_calls = 0
+        self._fallback_lock = threading.Lock()
 
         # Persistence
         if cache_path is not None:
@@ -181,8 +188,10 @@ class ComponentIndex:
         else:
             self._cache_path = None  # resolved lazily from data_home
 
-        # Build from registry if provided
+        # Build from registry if provided. The model loads HERE, at build, so an empty registry still has a health
+        # reading and the seal-time stamp never loads a model during teardown (prereq 4, round 2 N3).
         if registry is not None:
+            self._ensure_encoder()
             self._build_from_registry(registry)
 
     # -- public API ---------------------------------------------------------
@@ -556,10 +565,11 @@ class ComponentIndex:
                 return
 
             try:
-                from maxim.similarity.encoder import _get_encoder
+                from maxim.similarity.encoder import _get_encoder, loaded_model_identity
 
                 self._encoder = _get_encoder(self._encoder_model_name)
                 self._using_fallback = self._encoder is None
+                self._loaded_model_name, self._loaded_model_revision = loaded_model_identity(self._encoder)
                 if self._encoder is not None:
                     log.info("ComponentIndex using shared encoder: %s", self._encoder_model_name)
                 else:
@@ -576,10 +586,36 @@ class ComponentIndex:
         self._ensure_encoder()
 
         if self._encoder is not None:
-            vec = self._encoder.encode(text, convert_to_numpy=True)
+            try:
+                vec = self._encoder.encode(text, convert_to_numpy=True)
+            except Exception:
+                # Counted, then re-raised: callers such as bio_enrichment's find_similar swallow this at DEBUG, so the
+                # count is the only record that recall degraded (prereq 4, round 1 S4).
+                self._count_fallback()
+                raise
             return np.asarray(vec, dtype=np.float32)
 
+        self._count_fallback()
         return self._fallback_embed(text)
+
+    def _count_fallback(self) -> None:
+        with self._fallback_lock:
+            self._fallback_calls += 1
+
+    def semantic_stamp(self) -> dict[str, Any]:
+        """This instance's realized semantic state, for ``report.provenance["semantic_components"]`` (B4 prereq 4).
+
+        Read at seal from the run's own index (``sim_teardown``), so it is bound by object identity. ``model_name`` and
+        ``model_revision`` are what loaded (``None`` when nothing did, which fails the B4 fence closed).
+        """
+        with self._fallback_lock:
+            calls = self._fallback_calls
+        return {
+            "model_name": self._loaded_model_name,
+            "model_revision": self._loaded_model_revision,
+            "using_fallback": bool(self._using_fallback) if self._encoder_loaded else None,
+            "fallback_calls": calls,
+        }
 
     @staticmethod
     def _fallback_embed(text: str, dim: int = 384) -> np.ndarray:

@@ -609,8 +609,22 @@ def ledger_ref(root: str) -> str:
     return f"{LEDGER_REF_PREFIX}{root}"
 
 
-def read_ledger(repo_root: Path, fire_id: str, *, root: str) -> tuple[list[dict[str, Any]], str]:
-    """(the fire's block-open records, the ledger tip read). The fetch must SUCCEED, and the ledger must be
+def read_ledger(repo_root: Path, fire_id: str, *, root: str, at: str | None = None) -> tuple[list[dict[str, Any]], str]:
+    """(the fire's block-open records, the ledger tip read): :func:`_read_ledger` for one fire."""
+    return _read_ledger(repo_root, fire_id, root=root, at=at)
+
+
+def read_ledger_fires(repo_root: Path, *, root: str, at: str | None) -> tuple[dict[str, list[dict[str, Any]]], str]:
+    """(every fire's block-open records by fire id, the tip read), checked as :func:`_read_ledger` checks one fire;
+    ``at=None`` reads the fetched tip. The evidence gate's voids rule reads every fire (prereq 7 approach note §12)."""
+    return _read_ledger(repo_root, None, root=root, at=at)
+
+
+def _read_ledger(repo_root: Path, fire_id: str | None, *, root: str, at: str | None) -> tuple[Any, str]:
+    """(the fire's block-open records, the ledger tip read). With ``at`` (a tip a verdict stamped, prereq 7 design
+    round 2, N-5) the records are read at that commit, which must be an ancestor of the fetched tip: a stamped tip that
+    is gone or off the ledger's line raises, so the evidence gate reads exactly the ledger the analyzer read. The
+    fetch must SUCCEED, and the ledger must be
     append-only: a failed fetch, a missing branch, a root other than the pinned ``root``, a merge, any commit that
     deletes, modifies or renames a record, or an unreadable record raises :class:`LedgerUnavailable`, never an
     empty or shortened ledger.
@@ -656,6 +670,26 @@ def read_ledger(repo_root: Path, fire_id: str, *, root: str) -> tuple[list[dict[
     if not tip:
         raise LedgerUnavailable(f"cannot resolve {ref}")
     _check_append_only(git, tip, root)
+    if at is not None:
+        if not F._SHA40.fullmatch(at) or git("merge-base", "--is-ancestor", at, tip).returncode != 0:
+            raise LedgerUnavailable(f"the stamped ledger tip {at[:12]!r} is not on the fetched ledger at {tip[:12]}")
+        tip = at
+    if fire_id is not None:
+        return _fire_records(git, tip, fire_id), tip
+    listing = git("ls-tree", "--name-only", tip, "fires/")
+    if listing.returncode != 0:
+        raise LedgerUnavailable(f"cannot list {LEDGER_BRANCH} at {tip}")
+    every = {}
+    for name in listing.stdout.splitlines():  # one name per line: a name with a space is one (refused) entry
+        fire = name.removeprefix("fires/")
+        if not F._FIRE_ID.fullmatch(fire):
+            raise LedgerUnavailable(f"ledger entry {name} at {tip[:12]} is not a fire directory")
+        every[fire] = _fire_records(git, tip, fire)
+    return every, tip
+
+
+def _fire_records(git: Callable[..., subprocess.CompletedProcess[str]], tip: str, fire_id: str) -> list[dict[str, Any]]:
+    """One fire's block-open records at ``tip``: every one readable and named for its own run."""
     listing = git("ls-tree", "--name-only", tip, f"fires/{fire_id}/")
     if listing.returncode != 0:
         raise LedgerUnavailable(f"cannot list {LEDGER_BRANCH} at {tip}")
@@ -669,7 +703,7 @@ def read_ledger(repo_root: Path, fire_id: str, *, root: str) -> tuple[list[dict[
         if not isinstance(rec, dict) or ledger_path(fire_id, str(rec.get("harness_run_id"))) != name:
             raise LedgerUnavailable(f"ledger record {name} at {tip[:12]} is unreadable or misnamed")
         out.append(rec)
-    return out, tip
+    return out
 
 
 def _check_append_only(git: Callable[..., subprocess.CompletedProcess[str]], tip: str, root: str) -> None:

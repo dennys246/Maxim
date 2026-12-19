@@ -368,6 +368,49 @@ def test_the_ledger_is_read_from_the_fetched_branch_and_refuses_a_failed_fetch(t
     assert got == [_ledger("run-1"), _ledger("run-2")] and tip == _git(writer, "rev-parse", "HEAD")
 
 
+def test_the_ledger_is_read_at_a_stamped_tip_on_the_fetched_line(tmp_path: Path) -> None:
+    """Prereq 7, design round 2, N-5: the gate reads the ledger at the tip the verdict stamped, so it sees exactly what
+    the analyzer saw; a stamped tip that is not on the fetched ledger (gone, or another history) refuses."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    first = _git(writer, "rev-parse", "HEAD")
+    _add_record(writer, "run-2")
+    reader = _reader(tmp_path, origin)
+    got, tip = A.read_ledger(reader, "b4_fire-1", root=root, at=first)
+    assert got == [_ledger("run-1")] and tip == first
+    _git(writer, "checkout", "-q", "--orphan", "elsewhere")
+    _git(writer, "commit", "-q", "--allow-empty", "-m", "not the ledger")
+    off_line = _git(writer, "rev-parse", "HEAD")
+    for stamped in (off_line, "e" * 40, "not-a-sha"):
+        with pytest.raises(A.LedgerUnavailable, match="not on the fetched ledger"):
+            A.read_ledger(reader, "b4_fire-1", root=root, at=stamped)
+
+
+def _push_file(writer: Path, rel: str, body: str) -> None:
+    path = writer / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    _git(writer, "add", rel)
+    _git(writer, "commit", "-q", "-m", f"add {rel}")
+    _git(writer, "push", "-q", "origin", A.LEDGER_BRANCH)
+
+
+def test_every_fire_is_read_at_the_stamped_tip(tmp_path: Path) -> None:
+    """Prereq 7 §12: the evidence gate's voids rule reads every fire on the ledger, with the one-fire reader's checks,
+    at a stamped tip or the fetched one; a directory under ``fires/`` that is not a fire id refuses."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    _push_file(writer, A.ledger_path("b4_fire-2", "run-9"), json.dumps({**_ledger("run-9"), "fire_id": "b4_fire-2"}))
+    tip = _git(writer, "rev-parse", "HEAD")
+    reader = _reader(tmp_path, origin)
+    fires, got_tip = A.read_ledger_fires(reader, root=root, at=tip)
+    assert got_tip == tip and sorted(fires) == ["b4_fire-1", "b4_fire-2"]
+    assert fires["b4_fire-1"] == [_ledger("run-1")] and [r["harness_run_id"] for r in fires["b4_fire-2"]] == ["run-9"]
+    assert A.read_ledger_fires(reader, root=root, at=None)[0] == fires  # the fetched tip (§12): the same, here
+    _push_file(writer, "fires/not a fire/x.json", "{}")
+    tip = _git(writer, "rev-parse", "HEAD")
+    with pytest.raises(A.LedgerUnavailable, match="not a fire directory"):
+        A.read_ledger_fires(reader, root=root, at=tip)
+
+
 def test_a_misnamed_record_is_refused(tmp_path: Path) -> None:
     origin, writer, root = _ledger_origin(tmp_path)
     _add_record(writer, "run-2", name="run-3")
