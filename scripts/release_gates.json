@@ -464,8 +464,14 @@
           "id": "1288.orch-stall-nudge",
           "ref": "#1288",
           "scope": "The orchestrator's stall nudge (start_simulation_mode's _build_stall_nudge_example) picks its 'you have spoken' text from ActionRecord.utterance or Tool.speech_params, not a list of speech-tool names. modes/definitions.py::CORE_TOOLS is exempt: it is a mode-membership list that gates which tools a mode offers, not a reader of what was said (owner decision 2026-10-15).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_stall_nudge_speech_1288.py::test_a_delivered_speak_gets_the_spoken_nudge_1288",
+            "tests/unit/test_stall_nudge_speech_1288.py::test_a_say_that_delivered_nothing_is_not_counted_as_spoken_1288"
+          ],
+          "red_gate": {
+            "commit": "d59cb7a4c7a5f9c38038cec2d85b63b47e0a6498",
+            "nodeid": "tests/unit/test_stall_nudge_speech_1288.py::test_a_delivered_speak_gets_the_spoken_nudge_1288"
+          }
         },
         {
           "id": "1288.console-talk-tools",

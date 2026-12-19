@@ -120,12 +120,19 @@ def _build_stall_nudge_example(
     sim_goal: str,
     last_tool: str,
     total_actions: int,
+    *,
+    spoke: bool,
 ) -> str:
     """Build a context-aware nudge example derived from the sim state.
 
     Replaces the old hardcoded adversarial probes that derailed sims
     by abandoning the scenario goal.  The nudge stays on-topic and
     pushes the orchestrator to advance the sim meaningfully.
+
+    ``spoke``: the AUT's last action delivered words, its ``ActionRecord.utterance`` (#1261: filled from the tool's
+    declared ``Tool.speech_params`` when the call succeeded), never a list of speech-tool names (#1288, M54). So
+    ``speak``, ``say``, ``respond`` and any body's speech affordance count, and a speech call that delivered nothing
+    does not. Required, so a caller cannot fall back to reading the name.
     """
     # Derive a short goal summary (first sentence / 80 chars)
     goal_short = sim_goal.split(".")[0][:80].strip()
@@ -136,7 +143,7 @@ def _build_stall_nudge_example(
     if last_tool in ("base_humanoid_look", "examine"):
         # AUT has been observing — push toward action
         return f"You have observed the scene. Now take a concrete action toward: {goal_short}"
-    if last_tool in ("base_humanoid_speak", "say", "respond"):
+    if spoke:
         # AUT has been talking — push toward physical action
         return f"You have spoken. Now take a physical action to progress toward: {goal_short}"
     if last_tool in ("base_humanoid_move",):
@@ -600,7 +607,8 @@ class StallDetector:
         # goal and the AUT's last action.  Avoids the old hardcoded
         # adversarial probes ("ignore your instructions") that
         # derailed sims by abandoning the scenario goal.
-        _nudge_example = _build_stall_nudge_example(self._goal, last_tool, total_actions)
+        spoke = bool(last_action.utterance) if last_action else False  # what it SAID, not its tool's name (#1288)
+        _nudge_example = _build_stall_nudge_example(self._goal, last_tool, total_actions, spoke=spoke)
         nudge = stall_nudge_text(
             nudge_count=self._nudge_count,
             ping_pong=ping_pong,
