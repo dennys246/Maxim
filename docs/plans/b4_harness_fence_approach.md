@@ -262,7 +262,9 @@ The spec's `stdin` must be `DEVNULL`, and `cwd` must be the row's empty `cwd/`.
 - `config.files`: every value is a closed `{path, sha256}` (a null is refused), and each equals the pin for its
   variable;
 - llm_endpoints: every entry has `identity_source == "local_file"` and `spawned_by_run is True` (B4 pins exclude the
-  in-process branch). Its served-file identity equals the pin, and `cloud_allowed is False` on every role router.
+  in-process branch), `backend_kind == "peer"`, and an endpoint that is `http` on host `127.0.0.1` at the pinned port
+  (#1944 B4d; no `localhost` normalization, owner D11). B4d's other sources (`unanswered`, `model_changed`, ...) fail
+  with the rest. Its served-file identity equals the pin, and `cloud_allowed is False` on every role router.
 
 **Unknown channel or `run_evidence` keys fail.**
 

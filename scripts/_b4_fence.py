@@ -811,6 +811,10 @@ def _check_config(config: Any, pins: Mapping[str, Any]) -> list[str]:
     return out
 
 
+# Exact hosts only (#1944 B4d, owner D11: no localhost normalization); the run's server binds 127.0.0.1.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1"})
+
+
 def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> list[str]:
     """Strict branch only: every endpoint is a local-file server the run spawned (round 2, item 6), with a pid and
     identity (round 7), and no role router may reach a cloud model."""
@@ -828,12 +832,19 @@ def _check_endpoints(endpoints: Any, cloud_allowed: Any, server_port: Any) -> li
             out.append(f"{name}: not spawned by this run")
         if not _is_int(ep.get("pid")) or ep.get("pid_start_time") is None:
             out.append(f"{name}: no server pid identity")
+        if ep.get("backend_kind") != "peer":
+            # #1944 B4d: the run's spawned server is reached over HTTP ("peer"); a "llama" entry's endpoint is a
+            # model path, and "//h:8100/m.gguf" would otherwise parse port 8100 (B4d round 1, A9/W11).
+            out.append(f"{name}: backend_kind is not 'peer' (the run's own HTTP server)")
         try:
-            port = urlsplit(str(ep.get("endpoint"))).port
+            parts = urlsplit(str(ep.get("endpoint")))
+            port, host, scheme = parts.port, parts.hostname, parts.scheme
         except ValueError:
-            port = None
+            port, host, scheme = None, None, None
+        if scheme != "http" or host not in _LOOPBACK_HOSTS:
+            out.append(f"{name}: endpoint is not http on a loopback host")
         if not _is_int(server_port) or port != server_port:
-            out.append(f"{name}: endpoint {ep.get('endpoint')!r} is not on the pinned port {server_port!r}")
+            out.append(f"{name}: endpoint is not on the pinned port {server_port!r}")
     if (
         not isinstance(cloud_allowed, dict)
         or not set(CLOUD_ROLES) <= set(cloud_allowed)

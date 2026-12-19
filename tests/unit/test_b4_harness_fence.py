@@ -544,8 +544,8 @@ def _run_evidence(origin: str, *, inherited: Any = None, boot: str = "d0", end: 
             "llm_endpoints": [
                 {
                     "serial": 1,
-                    "lane": "large",
-                    "backend_kind": "local_server",
+                    "lane": "lane-large",
+                    "backend_kind": "peer",
                     "endpoint": "http://127.0.0.1:8100",
                     "identity_source": "local_file",
                     "spawned_by_run": True,
@@ -1180,6 +1180,35 @@ def test_a_fire_free_prior_needs_only_the_always_core() -> None:
     assert any("outside" in r for r in F._check_components(row, _channels(row)["components"], PINS))  # no fire
     row["arm"] = "A"
     assert any("required core" in r for r in F._check_components(row, reads, PINS))
+
+
+def _endpoint(r: dict[str, Any]) -> dict[str, Any]:
+    return _channels(r)["llm_endpoints"][0]
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        ({"identity_source": "unanswered"}, "identity_source"),
+        ({"identity_source": "model_changed"}, "identity_source"),
+        ({"backend_kind": "llama", "endpoint": "//h:8100/m.gguf"}, "backend_kind"),
+        ({"backend_kind": "llama", "endpoint": "//h:8100/m.gguf"}, "loopback"),
+        ({"backend_kind": "other"}, "backend_kind"),
+        ({"endpoint": "https://127.0.0.1:8100"}, "loopback"),
+        ({"endpoint": "http://10.1.2.3:8100"}, "loopback"),
+        ({"endpoint": "http://localhost:8100"}, "loopback"),
+        ({"endpoint": "http://127.0.0.1:8101"}, "pinned port"),
+        ({"endpoint": ""}, "loopback"),
+        ({"endpoint": "http://127.0.0.1:99999"}, "loopback"),  # .port raises ValueError
+    ],
+)
+def test_an_endpoint_that_is_not_the_runs_own_loopback_server_fails(change: dict[str, Any], fragment: str) -> None:
+    """#1944 B4d: only a "peer" (HTTP) entry on http://127.0.0.1:<pinned port> passes; its two new identity
+    literals are refused like every source but local_file; the endpoint value never reaches the message."""
+    assert _b_row_reasons(lambda r: None) == []
+    reasons = _b_row_reasons(lambda r: _endpoint(r).update(change))
+    assert any(fragment in r for r in reasons), reasons
+    assert not any("10.1.2.3" in r or "m.gguf" in r for r in reasons), reasons
 
 
 @pytest.mark.parametrize(
