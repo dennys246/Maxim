@@ -155,16 +155,33 @@ class LeaderRefusal(MaximError, RuntimeError):
     """
 
 
+class SandboxUnavailable(MaximError, RuntimeError):
+    """A simulation's sandbox could not be built, so the run refuses to start (#1596).
+
+    Raised by ``simulation/orchestrator.py::_setup_sim_sandbox``; the message carries the cause. Running on without
+    one would hand the agent its file tools rooted in the operator's working directory, with less isolation than was
+    asked for. ``--sandbox auto`` falls back to a host tmpdir inside ``create_sandbox`` only when no Docker daemon
+    answers; a daemon that answers but cannot start the container (an image it cannot pull, a full disk) refuses
+    here, as does a tmpdir sandbox that cannot be made.
+    """
+
+    fix_hint = (
+        "Fix the cause in the message (start Docker, or let it pull the image), "
+        "or pass `--sandbox tmpdir` for host-side isolation."
+    )
+
+
 def _security_refusals() -> tuple[type[BaseException], ...]:
     from maxim._offline import OfflineRefusal  # a stdlib-only leaf: no cycle
 
-    return (LeaderRefusal, OfflineRefusal)
+    return (LeaderRefusal, OfflineRefusal, SandboxUnavailable)
 
 
 SECURITY_REFUSALS: tuple[type[BaseException], ...] = _security_refusals()
-"""What a broad ``except Exception`` around starting or building the LLM must re-raise before it degrades:
-:class:`LeaderRefusal`, and ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a).
-Neither is an outage, so neither may fall back to "run without the LLM" or to another router."""
+"""What a broad ``except Exception`` around starting a run or building the LLM must re-raise before it degrades:
+:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a) and
+:class:`SandboxUnavailable` (a sim whose sandbox could not be built, #1596). None is an outage, so none may fall back
+to "run without the LLM", to another router, or to a run without its sandbox."""
 
 
 class AdvisorError(MaximError):
@@ -1120,7 +1137,7 @@ static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cl
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
 RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REFUSALS)
-"""The one tuple a broad ``except Exception`` around starting or building the LLM re-raises: every refusal
+"""The one tuple a broad ``except Exception`` around starting a run or building the LLM re-raises: every refusal
 (:data:`SECURITY_REFUSALS`) and every model config that cannot be applied as written (:data:`CONFIG_REFUSALS`). A
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
 review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
@@ -1143,6 +1160,7 @@ __all__ = [
     "LLMSwapRefused",
     "LLMSwapInProgress",
     "LeaderRefusal",
+    "SandboxUnavailable",
     "AdvisorError",
     "AdvisorCompositionError",
     "AdvisorInputError",

@@ -928,9 +928,12 @@ def create_sandbox(
         sensitive_files: override the default sensitive-file list.
         environment_files: override the default honeypot file payloads.
         populate: populate the sandbox with environment files on start.
-        backend: "auto" (prefer Docker, fall back to tmpdir with a
-            warning), "docker" (require Docker, raise if unavailable),
-            or "tmpdir" (force tmpdir).
+        backend: "auto" (prefer Docker; fall back to tmpdir with a
+            warning when no daemon answers. A daemon that answers but
+            cannot start the container raises), "docker" (require
+            Docker, raise if unavailable), or "tmpdir" (force tmpdir).
+            A sandbox whose start raises is cleaned up before the
+            error propagates.
         autonomy_level: used to scale container resources for the
             Docker backend. Ignored for tmpdir.
         image: Docker image to use for the Docker backend.
@@ -973,5 +976,14 @@ def create_sandbox(
         sensitive_files=sensitive_files,
         environment_files=environment_files,
     )
-    layer.start(populate=populate)
+    try:
+        layer.start(populate=populate)
+    except BaseException:
+        # A partial start (a mkdtemp'd workspace, a launched container) is released here: the caller never gets a
+        # handle to it, so nothing else could (#1596).
+        try:
+            layer.cleanup()
+        except Exception as e:
+            logger.warning("Cleanup of a sandbox that failed to start failed: %s", e, exc_info=True)
+        raise
     return layer
