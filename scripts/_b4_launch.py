@@ -38,7 +38,9 @@ LOCAL_VALUE_PREFIXES = ("PYTHON",)
 # llm.profile / llm.n_ctx from the pinned config.json, so the server would spawn at the tier's n_ctx while the row
 # claimed the pinned config (code review, wire lens, BLOCKING). The hermetic XDG dir holds no peer.yml, and
 # MAXIM_ROLE=solo outranks every other role signal, so the variable is not needed.
-PINNED_OVERRIDES = MappingProxyType({"MAXIM_ROLE": "solo", "HF_HUB_OFFLINE": "1"})
+# MAXIM_DISABLE_IMAGINATION: every B4 arm runs with imagination off (prereg; wiring review S2). The fence requires the
+# pins to name it (``_b4_fence.IMAGINATION_OFF``), so the per-row env hash check enforces it.
+PINNED_OVERRIDES = MappingProxyType({"MAXIM_ROLE": "solo", "HF_HUB_OFFLINE": "1", "MAXIM_DISABLE_IMAGINATION": "1"})
 # Per-row variables: checked structurally against the row's own paths and run id, never pinned by hash (round 1,
 # item 1).
 PER_ROW_VARS = ("HOME", "XDG_CONFIG_HOME", "MAXIM_DATA_HOME", "MAXIM_HARNESS_RUN_ID")
@@ -193,13 +195,13 @@ def launch_spec(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """``(spec, local)``. ``spec`` goes into the row; ``local`` goes to the uncommitted local file.
 
-    - argv: a template in which each slot value (goal, resume session) is replaced by ``{name}``, plus the slot
-      values;
+    - argv: a template in which each slot value (goal, resume session, seed) is replaced by ``{name}``, plus the
+      slot values;
     - paths: relative to ``workdir`` (round 1, item 10);
     - env: every name mapped to sha256(value), with the values that name a user or machine path in ``local`` only.
     """
     argv_template = [Path(cmd[0]).name, *cmd[1:]]
-    for flag, slot in (("--sim", "goal"), ("--resume-sim", "resume_session")):
+    for flag, slot in (("--sim", "goal"), ("--resume-sim", "resume_session"), ("--seed", "seed")):
         # By position, after its flag, so a slot value that equals another token never templates that token.
         if slot in slots and flag in argv_template[:-1]:
             i = argv_template.index(flag) + 1

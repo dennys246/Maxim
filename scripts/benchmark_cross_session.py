@@ -46,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -338,6 +338,7 @@ def run_one_sim(
     timeout_s: int = 1800,
     b4: B4Launch | None = None,
     row_dir: Path | None = None,
+    seed: int | None = None,
 ) -> SimResult:
     """Run one sim and return the parsed report + actions.
 
@@ -356,10 +357,10 @@ def run_one_sim(
         _mock_sim(data_home, goal, model, max_turns, resume_session, mock_failure_count, run_id=run_id)
         return _own_session(data_home, run_id, before, returncode=0, resume_session=resume_session)
     if b4 is not None:
-        if row_dir is None:
-            raise ValueError("the B4 launch mode needs a row_dir")
+        if row_dir is None or seed is None:
+            raise ValueError("the B4 launch mode needs a row_dir and the trial's seed")
         result = _real_sim_b4(
-            data_home, goal, max_turns, resume_session, extra_env or {}, timeout_s, run_id, b4, row_dir
+            data_home, goal, max_turns, resume_session, extra_env or {}, timeout_s, run_id, b4, row_dir, seed=seed
         )
     else:
         result = _real_sim(data_home, goal, model, max_turns, resume_session, extra_env or {}, timeout_s, run_id)
@@ -521,6 +522,8 @@ def _real_sim_b4(
     run_id: str,
     b4: B4Launch,
     row_dir: Path,
+    *,
+    seed: int,
 ) -> SimResult:
     """One B4 row: an isolated launch, its spec recorded from the kwargs the child got, and a server check before
     and after (docs/plans/b4_harness_fence_approach.md). A server that may still be alive halts the block
@@ -539,6 +542,9 @@ def _real_sim_b4(
         str(max_turns),
         "--language-model",
         b4.language_model,
+        # The trial's seed (prereq 6): a slot the fence checks against the pins and the child's own global_seed.
+        "--seed",
+        str(seed),
     ]
     if resume_session is not None:
         cmd.extend(["--resume-sim", resume_session])
@@ -546,7 +552,7 @@ def _real_sim_b4(
         os.environ, rows, run_id=run_id, supervisor_kill_s=b4.supervisor_kill_s, arm_env=extra_env
     )
     kwargs = _b4_launch.launch_kwargs(env, rows.cwd)
-    slots = {"goal": goal, **({"resume_session": resume_session} if resume_session else {})}
+    slots = {"goal": goal, "seed": str(seed), **({"resume_session": resume_session} if resume_session else {})}
     interpreter = _provenance._shebang_interpreter(cmd[0])
     spec, local = _b4_launch.launch_spec(cmd, kwargs, rows, workdir=b4.workdir, slots=slots, interpreter=interpreter)
     (rows.root / "local_values.json").write_text(json.dumps(local, indent=2, sort_keys=True))
@@ -1150,8 +1156,10 @@ def build_record(
     seed: int,
     model: str,
     versions: dict[str, str],
+    experiment: str = EXPERIMENT_ID,
 ) -> dict[str, Any]:
-    """Build one JSONL record. Schema frozen at SCHEMA_VERSION."""
+    """Build one JSONL record. Schema frozen at SCHEMA_VERSION. ``experiment`` is the June id except in the B4 launch
+    mode, whose rows carry ``_b4_fence.B4_EXPERIMENT_ID`` (wiring review S6)."""
     metrics: dict[str, Any] = compute_metrics(sim.actions, scenario) if scenario else {}
     return {
         # Project-wide persistence-format envelope (CLAUDE.md _format_version invariant).
@@ -1161,7 +1169,7 @@ def build_record(
         # downstream re-runners + universal tooling reads.
         "_format_version": SCHEMA_VERSION,
         "schema_version": SCHEMA_VERSION,
-        "experiment": EXPERIMENT_ID,
+        "experiment": experiment,
         "harness_version": HARNESS_VERSION,
         "record_kind": "harness_row",
         "status": "ok",
@@ -1195,14 +1203,22 @@ def build_record(
 
 
 def build_failed_record(
-    exc: BaseException, *, trial_pair_id: int, arm: str, scenario: str | None, seed: int, model: str, mock: bool
+    exc: BaseException,
+    *,
+    trial_pair_id: int,
+    arm: str,
+    scenario: str | None,
+    seed: int,
+    model: str,
+    mock: bool,
+    experiment: str = EXPERIMENT_ID,
 ) -> dict[str, Any]:
     """The row for a sim that failed (M1b, #1003): written before the fire aborts, so the abort is on the
     record rather than only in a log. Readers exclude it from trials; a resume keeps it and re-runs the key."""
     return {
         "_format_version": SCHEMA_VERSION,
         "schema_version": SCHEMA_VERSION,
-        "experiment": EXPERIMENT_ID,
+        "experiment": experiment,
         "harness_version": HARNESS_VERSION,
         "trial_pair_id": trial_pair_id,
         "arm": arm,
@@ -1664,9 +1680,10 @@ def run_benchmark(
         _refuse_a_b4_fire_file(out_path)
 
     arms_set = set(arms)
-    unknown = arms_set - set(ARMS)
+    valid_arms = _b4_fence.B4_ARMS if b4 is not None else ARMS
+    unknown = arms_set - set(valid_arms)
     if unknown:
-        raise ValueError(f"Unknown arm(s): {sorted(unknown)}; valid: {ARMS}")
+        raise ValueError(f"Unknown arm(s): {sorted(unknown)}; valid: {valid_arms}")
 
     has_b_family = any(a == "B" or a.startswith("B-") for a in arms)
     needs_arm_a = "A" in arms_set or has_b_family
@@ -1770,13 +1787,18 @@ def run_benchmark(
 
     def _project_pair_cost(needs_arm_c_prior: bool) -> float:
         """Worst-case cost of the next trial pair before it starts."""
+        if b4_block is not None:  # every pinned arm is one row of the attempt, its priors included
+            return observed_max_record_cost * len(arms)
         target_arm_count = sum(1 for a in arms if a == "A" or a == "B" or a.startswith("B-") or a == "C")
         target_cost = observed_max_record_cost * target_arm_count
         prior_cost = observed_max_record_cost if needs_arm_c_prior else 0.0
         return target_cost + prior_cost
 
-    def _run_or_record(arm: str, scenario: str, trial_id: int, seed: int, **kwargs: Any) -> SimResult:
-        """run_one_sim; a failure is written as a failed row (#1003), then aborts the fire as before."""
+    def _run_or_record(
+        arm: str, scenario: str, trial_id: int, record_seed: int, position: int | None = None, **kwargs: Any
+    ) -> SimResult:
+        """run_one_sim; a failure is written as a failed row (#1003), then aborts the fire as before. ``position``
+        is a B4 row's place in its attempt's drawn order."""
         try:
             return run_one_sim(**kwargs)
         except Exception as exc:
@@ -1785,10 +1807,13 @@ def run_benchmark(
                 trial_pair_id=trial_id,
                 arm=arm,
                 scenario=scenario,
-                seed=seed,
+                seed=record_seed,
                 model=model,
                 mock=bool(kwargs["mock"]),  # every call site passes it: a missing one is a KeyError, not "real"
+                experiment=_b4_fence.B4_EXPERIMENT_ID if b4_block is not None else EXPERIMENT_ID,
             )
+            if position is not None:
+                rec["b4"] = {**(rec.get("b4") or {}), "chain_position": position}
             _b4_stamp(rec)
             out_f.write(json.dumps(rec) + "\n")
             out_f.flush()
@@ -1832,8 +1857,27 @@ def run_benchmark(
                         f"${cost_cap:.2f}. Aborting cleanly between trial pairs — "
                         f"trial {trial_id} scenario {scenario!r} NOT started."
                     )
-                if b4_block is not None:
-                    b4_block.open(out_f, (scenario, trial_id, attempt_of[(scenario, trial_id)]))
+                # B4 attempts leave here: the loop below is June's alone (its B4 plumbing removed, prereq 6a review).
+                if b4_block is not None and b4 is not None:
+                    key = (scenario, trial_id, attempt_of[(scenario, trial_id)])
+                    # Every arm's goal before the marker: an unbuilt arm is refused without spending the attempt.
+                    goals = {arm: _b4_goal(arm, scenario) for arm in b4_block.arm_order(key)}
+                    b4_block.open(out_f, key)
+                    _run_b4_attempt(
+                        b4_block,
+                        key,
+                        goals=goals,
+                        workdir=workdir,
+                        run_or_record=_run_or_record,
+                        emit=_emit,
+                        model=model,
+                        max_turns=max_turns,
+                        versions=versions,
+                        timeout_s=subsim_timeout_s,
+                        b4=b4,
+                    )
+                    b4_block.close(out_f, _b4_attempts.COMPLETE)
+                    continue
 
                 arm_a_result: SimResult | None = None
 
@@ -1858,11 +1902,8 @@ def run_benchmark(
                         mock=mock,
                         mock_failure_count=4,
                         timeout_s=subsim_timeout_s,
-                        b4=b4,
-                        row_dir=_launch_dir(a_home),
                     )
-                    # The B4 mode spawns its own server on purpose; its endpoints are checked per row instead.
-                    if not mock and not preflight_ran and b4 is None:
+                    if not mock and not preflight_ran:
                         assert_subsim_routed_not_local(arm_a_result.data_home)
                         preflight_ran = True
                     if "A" in arms_set:
@@ -1884,7 +1925,7 @@ def run_benchmark(
                     if arm_a_result is None:  # pragma: no cover — guarded above
                         raise RuntimeError(f"{arm} requires Arm A as prior")
                     resume_home = workdir / f"trial{trial_id:03d}_{scenario}_{arm}"
-                    copy_digest = copy_home_for_resume(arm_a_result.data_home, resume_home, digest=b4 is not None)
+                    copy_home_for_resume(arm_a_result.data_home, resume_home, digest=False)
                     sim = _run_or_record(
                         arm,
                         scenario,
@@ -1899,11 +1940,7 @@ def run_benchmark(
                         mock=mock,
                         mock_failure_count=(1 if arm == "B" else 2),
                         timeout_s=subsim_timeout_s,
-                        b4=b4,
-                        row_dir=_launch_dir(resume_home),
                     )
-                    if sim.b4:
-                        sim.b4["copy_stores_digest"] = copy_digest
                     _emit(
                         build_record(
                             sim,
@@ -1937,10 +1974,8 @@ def run_benchmark(
                             mock=mock,
                             mock_failure_count=0,
                             timeout_s=subsim_timeout_s,
-                            b4=b4,
-                            row_dir=_launch_dir(prior_home),
                         )
-                        if not mock and not preflight_ran and b4 is None:
+                        if not mock and not preflight_ran:
                             assert_subsim_routed_not_local(arm_c_prior.data_home)
                             preflight_ran = True
                         prior_cost = float(arm_c_prior.report.get("cost_usd", 0.0))
@@ -1948,7 +1983,7 @@ def run_benchmark(
                         observed_max_record_cost = max(observed_max_record_cost, prior_cost)
                         _check_cost(cumulative_cost, cost_cap)
                     c_home = workdir / f"trial{trial_id:03d}_{scenario}_C"
-                    copy_digest = copy_home_for_resume(arm_c_prior.data_home, c_home, digest=b4 is not None)
+                    copy_home_for_resume(arm_c_prior.data_home, c_home, digest=False)
                     sim = _run_or_record(
                         "C",
                         scenario,
@@ -1962,11 +1997,7 @@ def run_benchmark(
                         mock=mock,
                         mock_failure_count=3,
                         timeout_s=subsim_timeout_s,
-                        b4=b4,
-                        row_dir=_launch_dir(c_home),
                     )
-                    if sim.b4:
-                        sim.b4["copy_stores_digest"] = copy_digest
                     _emit(
                         build_record(
                             sim,
@@ -1979,8 +2010,6 @@ def run_benchmark(
                             versions=versions,
                         )
                     )
-                if b4_block is not None:
-                    b4_block.close(out_f, _b4_attempts.COMPLETE)
 
             # End-of-trial sandbox cleanup (optional — opt-in to preserve
             # debuggability by default).
@@ -1995,6 +2024,95 @@ def run_benchmark(
         "out_path": str(out_path),
         "workdir": str(workdir),
     }
+
+
+# The fire-free arc each B4 prior runs, by arm (prereq 2). Empty until prereq 2 lands; ``_b4_block.check_arms``
+# refuses pins naming these arms before any attempt opens, so the lookup below never fails on a real block.
+B4_PRIOR_GOAL: dict[str, str] = {}
+# The arms whose launch differs from a plain ``maxim --sim`` (prereq 1's ``--aut-stack``, baseline floors B2/B3):
+# not built, and refused at start the same way.
+_B4_UNBUILT_LAUNCH = ("maxim_all_off", *_b4_fence.BARE_ARMS)
+
+
+def _b4_goal(arm: str, scenario: str) -> str:
+    if arm in _B4_UNBUILT_LAUNCH:
+        raise RuntimeError(f"arm {arm!r}'s launch is not built (prereq 1 / baseline floors B2-B3)")
+    if arm in _b4_fence.FIRE_FREE_PRIORS:
+        if arm not in B4_PRIOR_GOAL:
+            raise RuntimeError(f"arm {arm!r} has no fire-free arc yet (prereq 2)")
+        return B4_PRIOR_GOAL[arm]
+    return SCENARIO_GOAL[scenario]
+
+
+def _run_b4_attempt(
+    block: _b4_block.Block,
+    key: tuple[str, int, int],
+    *,
+    goals: dict[str, str],
+    workdir: Path,
+    run_or_record: Callable[..., SimResult],
+    emit: Callable[[dict[str, Any]], None],
+    model: str,
+    max_turns: int,
+    versions: dict[str, str],
+    timeout_s: int,
+    b4: B4Launch,
+) -> None:
+    """One B4 attempt: every pinned arm once, in the order drawn from the trial's seed, each prior directly before
+    the arm resumed from it (docs/plans/b4_prereq6_harness_approach.md). Each scenario has its own priors, so B's and
+    C's save-to-resume gaps match (prereg §Arms; confounding SF-7). A row's ``chain_position`` is its place in the
+    order; ``_b4_attempts.attempt_verdict`` checks it against the marker and the children's start times."""
+    scenario, trial_id, _ = key
+    seed = block.seed(key)
+    done: dict[str, SimResult] = {}
+    for position, arm in enumerate(block.arm_order(key)):
+        home = workdir / f"trial{trial_id:03d}_{scenario}_{arm}"
+        prior_arm = _b4_fence.PRIOR_ARM.get(arm)
+        copy_digest: str | None = None
+        resume: str | None = None
+        if prior_arm is None:
+            if home.exists():  # fresh, like the June homes (#1003)
+                shutil.rmtree(home)
+            home.mkdir(parents=True)
+        else:
+            prior = done[prior_arm]  # the chain table puts the prior directly before
+            copy_digest = copy_home_for_resume(prior.data_home, home, digest=True)
+            resume = prior.session_id
+        sim = run_or_record(
+            arm,
+            scenario,
+            trial_id,
+            seed,
+            position,
+            data_home=home,
+            goal=goals[arm],
+            model=model,
+            max_turns=max_turns,
+            resume_session=resume,
+            extra_env=ARM_ENV.get(arm, {}),
+            mock=False,
+            mock_failure_count=0,
+            timeout_s=timeout_s,
+            b4=b4,
+            row_dir=_launch_dir(home),
+            seed=seed,
+        )
+        if copy_digest is not None and sim.b4:
+            sim.b4["copy_stores_digest"] = copy_digest
+        rec = build_record(
+            sim,
+            trial_pair_id=trial_id,
+            arm=arm,
+            scenario=scenario,
+            prior_session=resume,
+            seed=seed,
+            model=model,
+            versions=versions,
+            experiment=_b4_fence.B4_EXPERIMENT_ID,
+        )
+        rec["b4"] = {**(rec.get("b4") or {}), "chain_position": position}
+        emit(rec)
+        done[arm] = sim
 
 
 # ─── CLI ─────────────────────────────────────────────────────────────────
@@ -2026,7 +2144,12 @@ def main(argv: list[str] | None = None) -> int:
         "--cost-cap", type=float, default=20.0, help="Hard ceiling on cumulative cost (USD); default $20"
     )
     parser.add_argument("--sim-max-turns", type=int, default=12)
-    parser.add_argument("--seed-base", type=int, default=42)
+    parser.add_argument(
+        "--seed-base",
+        type=int,
+        default=None,
+        help="June mode: default 42. The B4 launch mode takes the seed from the pins and refuses any other value.",
+    )
     parser.add_argument(
         "--workdir", type=Path, default=None, help="Parent dir for per-trial sandboxes (default: tempfile.mkdtemp)"
     )
@@ -2160,7 +2283,7 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
             cost_cap=args.cost_cap,
             max_turns=args.sim_max_turns,
-            seed_base=args.seed_base,
+            seed_base=block.seed_base if block is not None else (42 if args.seed_base is None else args.seed_base),
             mock=args.mock_llm,
             cleanup_after_trial=args.cleanup_after_trial,
             max_consecutive_failures=args.max_consecutive_failures,
@@ -2243,6 +2366,8 @@ def _b4_block_from_args(
         raise _b4_launch.LaunchRefused("--allow-dirty is refused in the B4 launch mode (OB14)")
     _b4_block.check_code(repo_root, pins)
     _b4_block.check_arms(arms, pins)
+    if args.seed_base is not None and args.seed_base != pins.data["seed_base"]:
+        raise _b4_launch.LaunchRefused(f"--seed-base {args.seed_base} is not the pinned seed_base (OB19)")
     if args.out.name != f"{pins.fire_id}.jsonl":
         raise _b4_launch.LaunchRefused(f"--out must be the fire's one file, {pins.fire_id}.jsonl (OB15)")
     if args.b4_ledger is None or not args.b4_ledger.is_dir():
@@ -2251,7 +2376,10 @@ def _b4_block_from_args(
         # The plan reads the ledger from this repo's origin; the push writes to the ledger checkout's. They must be
         # one repository, or the record that consumes an attempt lands where no reader looks.
         raise _b4_launch.LaunchRefused("--b4-ledger's origin is not this repository's origin")
-    problems = _b4_block.emission_problems(_provenance._EVIDENCE_PROVENANCE, smoke_lane=False)
+    # Both projections: the fence reads ``ts`` (top level) and ``global_seed`` (provenance) from ``sims[0]``.
+    problems = _b4_block.emission_problems(
+        (*_provenance._EVIDENCE_TOP, *_provenance._EVIDENCE_PROVENANCE), smoke_lane=False
+    )
     if problems:
         raise _b4_launch.LaunchRefused("emission check (S5): " + "; ".join(problems))
     try:
@@ -2265,6 +2393,8 @@ def _b4_block_from_args(
     except (_b4_attempts.LedgerUnavailable, _b4_attempts.EvidenceGateUnavailable) as exc:
         raise _b4_launch.LaunchRefused(str(exc)) from exc
     plan = _b4_block.plan_block(repo_root, args.out, pins, requested, ledger=ledger, evidence_judge=judge)
+    _b4_block.check_seeds(pins, plan.attempts)
+    _b4_block.check_scenarios(pins, plan.attempts)
     print(f"B4 block plan (ledger {tip[:12]}):", file=sys.stderr)
     for pair, state in sorted(plan.states.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         print(f"  {pair[0]} / trial {pair[1]}: {state.state} -> attempt {state.next_attempt}", file=sys.stderr)
@@ -2274,6 +2404,7 @@ def _b4_block_from_args(
         planned=plan.attempts,
         arms=pins.arms,
         ledger_tip=tip,
+        seed_base=int(pins.data["seed_base"]),
     )
 
 

@@ -1379,3 +1379,41 @@ class TestFindAliasOnly:
         index = ComponentIndex()
         assert index.find_alias_only("") is None
         assert index.find_alias_only("   ") is None
+
+
+# ── MAXIM_DISABLE_IMAGINATION: the gate B4 pins on every arm (prereq 6; design pass SF7) ──────────────
+
+
+def test_a_disabled_trigger_resolves_nothing_and_never_designs() -> None:
+    """``enabled=False`` must stop both imagination surfaces before any lookup or LLM design call: the per-turn
+    percept path and the world-builder manifest path."""
+    index, registry, designer = MagicMock(), MagicMock(), MagicMock()
+    trigger = ImaginationTrigger(index, registry, designer=designer, enabled=False)
+    text = "a merchant stands beside a glowing pedestal holding a book"
+    assert trigger.process_percept(text) == []
+    assert trigger.process_manifest(text) == []
+    assert designer.method_calls == [] and index.method_calls == [] and registry.method_calls == []
+
+
+def test_the_orchestrator_wires_the_env_gate_into_both_surfaces() -> None:
+    """The env flag reaches the trigger's ``enabled`` and skips the manifest pre-trigger's LLM call. A structural pin,
+    because the gate sits inside ``start_simulation_mode``; deleting either wire fails it (deletion probe)."""
+    import ast
+    from pathlib import Path
+
+    import maxim.simulation.orchestrator as orch
+
+    source = Path(orch.__file__).read_text(encoding="utf-8")
+    assert '_imagination_off = _adve(os.environ.get("MAXIM_DISABLE_IMAGINATION"))' in source
+    trigger_calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ImaginationTrigger"
+    ]
+    assert len(trigger_calls) == 1
+    enabled = {kw.arg: ast.unparse(kw.value) for kw in trigger_calls[0].keywords}.get("enabled")
+    assert enabled == "not _imagination_off"
+    gate = source.split("and _imagination_off:", 1)
+    assert len(gate) == 2, "the manifest pre-trigger is no longer skipped when imagination is off"
+    skipped, rest = gate[1].split("elif ", 1)
+    assert "_scene_manifest_pre_trigger(" not in skipped and "_scene_manifest_pre_trigger(" in rest.split("\n\n")[0]
