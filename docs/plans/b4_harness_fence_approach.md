@@ -226,6 +226,7 @@ row (as built; code review delta round):
 | `fire_id` | harness, fence | `b4_` + `[A-Za-z0-9._-]{1,60}`; names the fire's one file (OB15) |
 | `arms` | harness, fence | the fire's distinct arm set, with the priors its resumed arms bind to, and no fire-free prior without an arm resumed from it (S2; prereq 6a) |
 | `ledger_root` | harness, analyzer | the root commit of `b4-fire-ledger`, full 40-hex (OB17) |
+| `phase` | harness, analyzer, gate | `pilot` or `confirmatory`: separate fires (prereq 7, owner decision 2); the evidence gate requires it to equal the verdict kind's frozen phase |
 
 `binary_sha256` hashes the console script, whose shebang holds the absolute venv path, so that pin binds ONE venv
 on ONE box (the Linux leader, per D6). A venv rebuild means new pins and a new prereg hash.

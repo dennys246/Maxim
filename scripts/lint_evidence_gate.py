@@ -37,10 +37,12 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 REPO_ROOT = SCRIPTS_DIR.parent
 
+import _b4_fence as F  # noqa: E402
 import _ledger as L  # noqa: E402
 import _lint_git  # noqa: E402
 import lint_prereg_precedes_data as P  # noqa: E402
 from _evidence_records import (  # noqa: E402  (re-exported: the gate's record vocabulary)
+    B4_KINDS,
     DATA_ROOT,
     ESTABLISHED,
     EXCEPTED,
@@ -180,11 +182,13 @@ def pass_table_problems(table, where: str, *, at_base: bool = False) -> list[str
                 t in L.RANK and isinstance(v, list) and all(isinstance(x, str) for x in v) for t, v in targets.items()
             )
             or not isinstance(require, dict)
-            or set(entry) - {"rows", "targets", "require", "note", "complete", "scopes", "obliges"}
+            or set(entry) - {"rows", "targets", "require", "note", "complete", "scopes", "obliges", "values"}
         ):
             out.append(f"{PASS_TABLE} at {where}: entry {kind!r} is malformed (rows / targets / require)")
-        elif obliges_problem(entry):
-            out.append(f"{PASS_TABLE} at {where}: entry {kind!r}: {obliges_problem(entry)}")
+        elif values_problem(kind, entry, at_base=at_base):
+            out.append(f"{PASS_TABLE} at {where}: entry {kind!r}: {values_problem(kind, entry, at_base=at_base)}")
+        elif obliges_problem(entry, table, kind=kind):
+            out.append(f"{PASS_TABLE} at {where}: entry {kind!r}: {obliges_problem(entry, table, kind=kind)}")
         elif "REPRODUCED" in targets and kind not in O19_KINDS:
             # #1059 S5: REPRODUCED is a successor O19 campaign's label; no other kind has campaigns.
             out.append(f"{PASS_TABLE} at {where}: entry {kind!r} targets REPRODUCED, which only an O19 kind may")
@@ -196,13 +200,45 @@ def pass_table_problems(table, where: str, *, at_base: bool = False) -> list[str
     return out
 
 
-def obliges_problem(entry: dict) -> str | None:
+def values_problem(kind: str, entry: dict, *, at_base: bool = False) -> str | None:
+    """`values` (B4 prerequisite 7, §1): the closed set of verdict values a kind's writer may stamp, so "the kind
+    follows from the value" is checked (``judge_verdict`` refuses any other). A non-empty list of unique strings that
+    holds every value its targets list. REQUIRED at HEAD for the B4 kinds, whose obligation reads values across
+    kinds; optional for every other kind."""
+    if "values" not in entry:
+        return "needs `values` (the closed set of its verdict values)" if kind in B4_KINDS and not at_base else None
+    values = entry["values"]
+    if (
+        not isinstance(values, list)
+        or not values
+        or not all(isinstance(v, str) for v in values)
+        or len(set(values)) != len(values)
+    ):
+        return "`values` must be a non-empty list of unique strings"
+    targeted = {v for vs in (entry.get("targets") or {}).values() for v in vs}
+    if not targeted <= set(values):
+        return f"its targets name values outside `values`: {sorted(targeted - set(values))}"
+    return None
+
+
+# What a cross-kind obligation (B4 prerequisite 7, §4) may require of its row, strictest last: `narrow` is BF2's
+# "PARTIAL (narrow: …) dated on or after the data, or below PARTIAL"; `DROPPED` is exactly DROPPED.
+OBLIGED_STATUS = ("narrow", "DROPPED")
+
+
+def obliges_problem(entry: dict, table: dict | None = None, *, kind: str | None = None) -> str | None:
     """`obliges` (BF2, docs/plans/archive/baseline_floors_b1_evidence.md §3): read by scripts/lint_bf2_obligation.py from the
     MERGE-BASE table, so a PR cannot loosen its own obligation. Shape: {row: one of the entry's rows, values: the
-    non-empty obliging verdict values (each a value the entry's targets list), clears: the clearing values}."""
+    non-empty obliging verdict values (each a value the entry's targets list), clears: the clearing values}.
+
+    The cross-kind form (B4 prerequisite 7, §4) adds `kinds` (the kinds whose verdicts are read together, each in
+    the table and supporting the row) and `status` (each obliging value -> one of :data:`OBLIGED_STATUS`); its
+    values and clears are values those kinds list."""
     ob = entry.get("obliges")
     if ob is None:
         return None
+    if isinstance(ob, dict) and ("kinds" in ob or "status" in ob):
+        return _cross_kind_obliges_problem(entry, ob, table, kind)
     supported = {v for vs in (entry.get("targets") or {}).values() for v in vs}
     if (
         not isinstance(ob, dict)
@@ -216,6 +252,45 @@ def obliges_problem(entry: dict) -> str | None:
         or set(ob["values"]) & set(ob["clears"])
     ):
         return "`obliges` must be {row: one of its rows, values: obliging values its targets list, clears: [values]}"
+    return None
+
+
+def _cross_kind_obliges_problem(entry: dict, ob: dict, table: dict | None, owner: str | None) -> str | None:
+    shape = (
+        "a cross-kind `obliges` must be {row, kinds: [kinds in the table supporting the row], values: obliging "
+        "values those kinds list, status: {value: narrow | DROPPED}, clears: [values those kinds list]}"
+    )
+    kinds, values, status, clears = ob.get("kinds"), ob.get("values"), ob.get("status"), ob.get("clears")
+    if (
+        set(ob) != {"row", "kinds", "values", "status", "clears"}
+        or ob.get("row") not in (entry.get("rows") or [])
+        or not isinstance(kinds, list)
+        or not kinds
+        or not all(isinstance(k, str) for k in kinds)
+        or len(set(kinds)) != len(kinds)
+        or not isinstance(values, list)
+        or not values
+        or not isinstance(clears, list)
+        or not all(isinstance(v, str) for v in values + clears)
+        or not isinstance(status, dict)
+        or set(status) != set(values)
+        or not all(s in OBLIGED_STATUS for s in status.values())
+        or set(values) & set(clears)
+    ):
+        return shape
+    if owner is not None and owner not in kinds:
+        # The block's own kind stays in its block, else a block could be re-pointed at other kinds (executor 3).
+        return f"`obliges.kinds` must include its own kind {owner!r}"
+    if table is None:
+        return None
+    listed: set[str] = set()
+    for k in kinds:
+        other = table.get(k)
+        if not isinstance(other, dict) or ob["row"] not in (other.get("rows") or []):
+            return f"`obliges.kinds` names {k!r}, which is not in the table supporting {ob['row']}"
+        listed |= set(other.get("values") or ()) | {v for vs in (other.get("targets") or {}).values() for v in vs}
+    if not set(values) | set(clears) <= listed:
+        return f"`obliges` names values its kinds do not list: {sorted((set(values) | set(clears)) - listed)}"
     return None
 
 
@@ -302,6 +377,22 @@ def obliges_change_problems(base_table, head_table) -> list[str]:
                 f"{PASS_TABLE}: {kind}'s `obliges` may only tighten: row {ob.get('row')!r} -> {new.get('row')!r}, "
                 f"obliging values dropped {sorted(dropped)}, clearing values added {sorted(added)}"
             )
+        # B4 prerequisite 7 §4: the cross-kind keys tighten too. A kind leaving `kinds` would take its verdicts out of
+        # the obligation; a status may only move toward DROPPED (the strict end of OBLIGED_STATUS).
+        # A block with no `kinds` is its own kind's block (lint_bf2_obligation.obligations reads it so), so that is
+        # what a later `kinds` must keep (executor review 3).
+        old_kinds = set(ob["kinds"]) if isinstance(ob.get("kinds"), list) else {kind}
+        new_kinds = set(new["kinds"]) if isinstance(new.get("kinds"), list) else {kind}
+        if old_kinds - new_kinds:
+            out.append(f"{PASS_TABLE}: {kind}'s `obliges.kinds` may not drop {sorted(old_kinds - new_kinds)}")
+        old_status = ob.get("status") if isinstance(ob.get("status"), dict) else {}
+        new_status = new.get("status") if isinstance(new.get("status"), dict) else {}
+        for value, was in sorted(old_status.items()):
+            now = new_status.get(value)
+            if was in OBLIGED_STATUS and (
+                now not in OBLIGED_STATUS or OBLIGED_STATUS.index(now) < OBLIGED_STATUS.index(was)
+            ):
+                out.append(f"{PASS_TABLE}: {kind}'s `obliges.status[{value!r}]` may not loosen from {was!r} to {now!r}")
     return out
 
 
@@ -343,6 +434,8 @@ def complete_problem(kind: str, complete, *, at_base: bool = False) -> str | Non
         return None
     if not isinstance(complete, dict) or complete.get("rule") != rule:
         return f"needs a `complete` block with rule {rule!r}"
+    if rule == "b4_fire":
+        return b4_complete_problem(complete)
     if rule == "exp53_runs":
         manifest = complete.get("manifest")
         if set(complete) != {"rule", "start", "manifest"} or not isinstance(complete.get("start"), dict):
@@ -657,6 +750,33 @@ def judged_class(row: L.Row) -> bool:
     """Positive rows, PARTIAL rows (on every change: owner decision 2026-10-01) and RE-VALIDATED-BY-TESTS (noted:
     named, not checked)."""
     return row.token in L.POSITIVE or row.token in ("PARTIAL", L.BY_TESTS)
+
+
+def b4_complete_problem(complete: dict) -> str | None:
+    """The ``b4_fire`` spec (B4 prerequisite 7, §3): the frozen phase, arm set, scenarios and trial numbers a fire of
+    this kind must run whole. The pins' phase and arms must equal it (``_evidence_b4``)."""
+    arms, scenarios, trials = complete.get("arms"), complete.get("scenarios"), complete.get("trials")
+    if set(complete) != {"rule", "phase", "arms", "scenarios", "trials"} or complete.get("phase") not in F.PHASES:
+        return f"`complete` must be exactly {{rule, phase, arms, scenarios, trials}} with phase one of {F.PHASES}"
+    if (
+        not isinstance(arms, list)
+        or not arms
+        or len(set(map(str, arms))) != len(arms)
+        or not set(arms) <= set(F.B4_ARMS)
+    ):
+        return "`complete.arms` must be a non-empty list of distinct B4 arms"
+    if not isinstance(scenarios, list) or not scenarios or not all(x in F.B4_SCENARIOS for x in scenarios):
+        return f"`complete.scenarios` must be a non-empty list of B4 scenarios {F.B4_SCENARIOS}"
+    if len(set(scenarios)) != len(scenarios):
+        return "`complete.scenarios` must be distinct"
+    if (
+        not isinstance(trials, list)
+        or not trials
+        or not all(type(t) is int and t >= 1 for t in trials)
+        or len(set(trials)) != len(trials)
+    ):
+        return "`complete.trials` must be a non-empty list of distinct positive integers"
+    return None
 
 
 def build_ctx(repo: Repo, base: str, *, prereg: dict[str, str] | None = None) -> tuple[Ctx, list[str]]:
