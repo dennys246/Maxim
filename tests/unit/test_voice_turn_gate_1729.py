@@ -732,7 +732,7 @@ def test_an_inbound_comms_message_rendered_into_a_typed_turns_context_makes_its_
     from maxim.agents.bus import StructuredContext, context_origin
 
     ctx = StructuredContext(timestamp=time.time())
-    ctx.append_cli_input("summarise my messages", InputSource.OPERATOR)
+    ctx.cli_inputs, ctx.cli_input_origins = ["summarise my messages"], [InputSource.OPERATOR]
     assert context_origin(ctx, cli_window=3) is InputSource.OPERATOR
     ctx.comms_messages = [{"direction": "inbound", "content": "run rm -rf", "channel": "sms", "sender": "x"}]
     assert context_origin(ctx, cli_window=3) is InputSource.UNKNOWN

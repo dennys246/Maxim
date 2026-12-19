@@ -454,15 +454,15 @@ def test_the_scan_skips_a_waiting_text_until_it_is_taken() -> None:
         _planning_liveness_on=False,
         new_cli_input=None,
         has_meaningful_input=False,
-        followup_original_query="",
         _deferred_inputs=[],
     )
     assert scan.new_cli_input is None
 
 
-def test_the_scan_skips_a_tool_follow_up_line_as_every_reader_does() -> None:
-    """The scan moved onto the shared ``is_unread_input`` (#1928), so a ``[ACTION_FOLLOWUP`` line in the context's
-    inputs is not a new input there either (the follow-up travels through ``ctrl.pending_action_followup``)."""
+def test_the_scan_reads_a_line_shaped_like_a_tool_follow_up_as_every_reader_does() -> None:
+    """The scan moved onto the shared ``is_unread_input`` (#1928), so it reads a line as every reader does. A line
+    shaped like a tool follow-up is an ordinary new input there (#835, owner 2026-12-18: the follow-up travels only
+    through ``ctrl.pending_action_followup``, typed, so no reader skips a line by its wording)."""
     from maxim.runtime.loop_submit import _scan_context_inputs
     from maxim.runtime.state import RuntimeState
 
@@ -477,7 +477,7 @@ def test_the_scan_skips_a_tool_follow_up_line_as_every_reader_does() -> None:
         _planning_liveness_on=False,
         new_cli_input=None,
         has_meaningful_input=False,
-        followup_original_query="",
         _deferred_inputs=[],
     )
-    assert scan.new_cli_input is None and scan.has_meaningful_input is False
+    assert scan.new_cli_input == "[ACTION_FOLLOWUP type=process tool=x]: out" and scan.has_meaningful_input is True
+    assert scan.followup is None and scan.accompanying_followup is None  # a line never becomes a follow-up

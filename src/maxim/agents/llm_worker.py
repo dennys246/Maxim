@@ -1089,6 +1089,7 @@ class LLMWorker:
         triggering_input_origin: InputSource = InputSource.UNKNOWN,
         carried_request_origin: InputSource = InputSource.UNKNOWN,
         followup: FollowupView | None = None,
+        accompanying_followup: FollowupView | None = None,
         conversation_history_text: str = "",
         pending_modification: dict[str, Any] | None = None,
         prefetch_context: str = "",
@@ -1126,6 +1127,7 @@ class LLMWorker:
             triggering_input_origin: Who said it (#1943): the prompt's label reads this; UNKNOWN (labelled) unsaid
             carried_request_origin: A deliberation continuation's carried request's origin, likewise
             followup: The tool follow-up the request answers (#1943), or None
+            accompanying_followup: A tool follow-up riding a request that answers a new input (#835), or None
             deferred_input_origins: Who said each of ``deferred_inputs``, by position (#1943, point 5); a missing or
                 short list leaves the rest UNKNOWN (labelled unverified), never trusted
             origin: The least-trusted human input the request renders as an instruction (#1729); UNKNOWN unsaid
@@ -1154,6 +1156,7 @@ class LLMWorker:
             triggering_input_origin=triggering_input_origin,
             carried_request_origin=carried_request_origin,
             followup=followup,
+            accompanying_followup=accompanying_followup,
             conversation_history_text=conversation_history_text,
             pending_modification=pending_modification,
             prefetch_context=prefetch_context,

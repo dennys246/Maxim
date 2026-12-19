@@ -549,11 +549,13 @@ def _followup_hook(obs: Any) -> None:
     )
 
 
-def test_with_no_new_input_the_newest_unprocessed_line_rides(monkeypatch, tmp_path):
-    """A follow-up pass: memory still lists the processed "first"; only the follow-up line is kept."""
+def test_a_follow_up_pass_keeps_no_input_line(monkeypatch, tmp_path):
+    """A follow-up pass: memory still lists the processed "first". The request keeps NO input line (#835 design pass,
+    finding 3): the line kept here was the synthetic follow-up line, and the newest unprocessed line could now be an
+    input still waiting to be taken (#1928). The follow-up rides the request typed."""
     obs = _run(monkeypatch, tmp_path, inputs={0: "first"}, hooks={1: _followup_hook}, steps=3)
-    second = obs.worker.submits[1]["cli_inputs"]
-    assert len(second) == 1 and second[0].startswith("[ACTION_FOLLOWUP")
+    assert obs.worker.submits[1]["cli_inputs"] == []
+    assert obs.worker.submits[1]["kw"]["followup"] is not None
 
 
 # ── carried value 2: the prefetch ────────────────────────────────────────────
@@ -1073,8 +1075,9 @@ def test_1743_a_late_follow_up_answer_does_not_end_the_next_turn(monkeypatch, tm
     from maxim.simulation.sinks import RecordingSink
 
     sink = RecordingSink()
-    followup = SimpleNamespace(triggering_input="one", context=SimpleNamespace(cli_inputs=["[ACTION_FOLLOWUP x"]))
-    continuation = SimpleNamespace(triggering_input="", context=SimpleNamespace(cli_inputs=["one"]))
+    # #835: a request answers a follow-up when it carries one typed (``followup``), never by an input line's prefix.
+    followup = SimpleNamespace(triggering_input="one", followup=object(), context=SimpleNamespace(cli_inputs=[]))
+    continuation = SimpleNamespace(triggering_input="", followup=None, context=SimpleNamespace(cli_inputs=["one"]))
     answers = []
     for request in (followup, continuation):
         p = _proposal(reasoning="done")
@@ -1092,8 +1095,8 @@ def test_1743_a_late_follow_up_answer_does_not_end_the_next_turn(monkeypatch, tm
     ids=["deliberated", "deliberated-cycles-2", "section-2"],
 )
 def test_1743_a_declined_answer_to_a_tool_follow_up_records_no_marker(monkeypatch, tmp_path, deliberates, first_ready):
-    """The composed path: a real pending follow-up (``_scan_context_inputs`` adds its line, ``_keep_newest_cli_input``
-    keeps it), answered with no action. The bridge settled on the tool's own record, so a marker here could land in
+    """The composed path: a real pending follow-up (``_scan_context_inputs`` carries it typed on the request, #835),
+    answered with no action. The bridge settled on the tool's own record, so a marker here could land in
     its next turn (delta round 2: the deliberation decided with cycle 1's request, as §2 does)."""
     from maxim.simulation.sinks import RecordingSink
 
@@ -1111,7 +1114,7 @@ def test_1743_a_declined_answer_to_a_tool_follow_up_records_no_marker(monkeypatc
         action_sink=sink,
         steps=2,
     )
-    assert worker.submits and worker.submits[0]["cli_inputs"][0].startswith("[ACTION_FOLLOWUP")
+    assert worker.submits and worker.submits[0]["kw"]["followup"] is not None  # the request answers the follow-up
     assert (len(obs.delib_updates) > 0) is deliberates  # the deliberation did (or did not) run
     assert _noops(sink) == []
 
@@ -1178,6 +1181,7 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
         "carried_request_source": first_kw.get("triggering_input_source", ""),
         "carried_request_origin": first_kw["triggering_input_origin"],  # who said it, carried with it (#1943)
         "followup": None,  # cycle 1 answered no follow-up
+        "accompanying_followup": None,  # and none rode it (#835)
         "pending_modification": None,
         "prefetch_context": "",
         "skip_exploration": False,

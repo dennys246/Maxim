@@ -211,7 +211,12 @@ class _Recorder:
         ({"cli_input": "hello there"}, {}, [("hello there", "cli")]),
         ({}, {"pending_cli_input": "from the REPL"}, [("from the REPL", "cli")]),
         ({}, {"pending_voice_input": "maxim, lights"}, [("maxim, lights", "voice")]),
-        ({"cli_input": "[ACTION_FOLLOWUP type=process tool=x]: out"}, {}, []),
+        # #835, owner 2026-12-18: a line shaped like a tool follow-up is ordinary input (the follow-up is typed now)
+        (
+            {"cli_input": "[ACTION_FOLLOWUP type=process tool=x]: out"},
+            {},
+            [("[ACTION_FOLLOWUP type=process tool=x]: out", "cli")],
+        ),
         ({"cli_input": None}, {}, []),
     ],
 )
