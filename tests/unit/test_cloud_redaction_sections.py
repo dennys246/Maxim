@@ -595,10 +595,10 @@ def _sent_text(backend: _RecordingBackend) -> str:
 
 
 def _followup_request(followup: tuple[str, str, str, str], **kw: Any) -> Any:
-    """A request answering a follow-up (type, tool, query, result), as the loop builds it (#1943, P3): the synthetic
-    string in ``cli_inputs`` (memory and logs) and the structured view the prompt renders."""
+    """A request answering a follow-up (type, tool, query, result), as the loop builds it: the structured view the
+    prompt renders (#1943, P3), and inputs that hold no follow-up line (#835)."""
     from maxim.agents.bus import StructuredContext
-    from maxim.runtime.loop_submit import _followup_synthetic_input, followup_view
+    from maxim.runtime.loop_submit import followup_view
     from maxim.runtime.loop_types import ActionFollowup
 
     followup_type, tool, query, result = followup
@@ -611,7 +611,7 @@ def _followup_request(followup: tuple[str, str, str, str], **kw: Any) -> Any:
         timestamp=0.0,
         query_origin=InputSource.OPERATOR,
     )
-    context = StructuredContext(timestamp=time.time(), cli_inputs=[_followup_synthetic_input(action)])
+    context = StructuredContext(timestamp=time.time())
     request = _request(context=context, **kw)
     request.available_tools = {"respond", "read_file"}
     request.followup = followup_view(action)
@@ -809,12 +809,14 @@ def test_the_carried_request_comes_from_cycle_ones_request_and_is_not_a_fresh_in
         "carried_request_source": "voice",
         "carried_request_origin": InputSource.VOICE,
         "followup": None,
+        "accompanying_followup": None,  # #835: a same-tick result rides the continuation too
     }
     assert _carried(SimpleNamespace()) == {
         "carried_request": "",
         "carried_request_source": "",
         "carried_request_origin": InputSource.UNKNOWN,  # nothing carried: unverified, labelled (#1943)
         "followup": None,
+        "accompanying_followup": None,
     }
     continuation = SimpleNamespace(triggering_input="", original_request=None, next_actions=[], action=None)
     assert not answers_a_fresh_input(continuation)
@@ -1383,3 +1385,18 @@ def test_a_line_floor_truncator_is_kept_by_the_bisection_not_dropped() -> None:
     assert len(calls) > 2  # the first cut and the retry overran: the bisection kept it
     first = next(r for r in range(1, 400) if kept(r))
     assert all(kept(r) for r in range(first, counter.count_tokens(CAUSAL_HEADER + "\n" + body) + 5))
+
+
+@pytest.mark.parametrize(
+    ("tool", "private"), [("read_file", True), ("some_new_tool", True), ("internet_search", False)]
+)
+def test_a_same_tick_result_riding_a_new_input_is_redacted_by_its_tool(tool: str, private: bool) -> None:
+    """#835 (review SF6): a tool result that rides a new input's request (``accompanying_followup``) is shown under
+    its tool's own ``tool_result_header``, so strict redaction treats it as every follow-up result: a private or
+    unknown tool's output never reaches a cloud call, a public one is kept."""
+    body = f"contents: {SECRET}"
+    prompt = _builder().build_prompt(_request(accompanying_followup=_view("process", tool, body)))
+    assert SECRET in prompt  # the result really is in the prompt the local model would see
+    result = _strict(_cloud_user(prompt))
+    assert (SECRET not in result.user) is private
+    assert ("tool_outputs" in result.categories_redacted) is private

@@ -18,7 +18,7 @@ from maxim.agents.bus import StructuredContext
 from maxim.agents.llm_types import LLMRequest, ModeInfo
 from maxim.agents.llm_worker import LLMWorker
 from maxim.agents.prompt_builder import PromptBuilder, build_failed_tools_section
-from maxim.runtime.loop_submit import _followup_synthetic_input, followup_view
+from maxim.runtime.loop_submit import followup_view
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.utils.call_identity import CallRole
 from maxim.utils.input_source import InputSource
@@ -35,9 +35,7 @@ FOLLOWUP = ActionFollowup(
     timestamp=0.0,
     query_origin=InputSource.OPERATOR,
 )
-# As the loop carries it (#1943, P3): the synthetic string in ``cli_inputs`` (memory, logs) and the view the prompt
-# renders on the request.
-FOLLOWUP_TEXT = _followup_synthetic_input(FOLLOWUP)
+# As the loop carries it: the view the prompt renders on the request (#1943, P3); the inputs hold none (#835).
 
 
 def _builder() -> PromptBuilder:
@@ -46,7 +44,6 @@ def _builder() -> PromptBuilder:
 
 def _request(tools: set[str]) -> LLMRequest:
     ctx = StructuredContext(timestamp=1_700_000_000.0)
-    ctx.cli_inputs = [FOLLOWUP_TEXT]
     return LLMRequest(
         request_id="r1",
         context=ctx,
@@ -99,7 +96,6 @@ def test_the_worker_retry_carries_the_correction_into_the_next_prompt() -> None:
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())
-        ctx.cli_inputs = [FOLLOWUP_TEXT]
         assert worker.submit_context(
             context=ctx,
             mode=_make_mode_info(),

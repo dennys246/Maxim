@@ -32,7 +32,7 @@ from maxim.agents.prompt_builder import (
     build_tool_guidance_extended,
     is_realtime_request,
 )
-from maxim.runtime.loop_submit import _followup_synthetic_input, followup_view
+from maxim.runtime.loop_submit import followup_view
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.simulation.stall_detector import stall_nudge_text
 from maxim.utils.input_source import InputSource
@@ -85,9 +85,9 @@ def _request(
     followup: ActionFollowup | None = None,
 ) -> LLMRequest:
     """``followup``: the request answers that tool follow-up, carried as the loop carries it (#1943, P3): its
-    structured view on the request, its synthetic string in ``cli_inputs`` (memory and logs)."""
+    structured view on the request; the inputs hold only human input (#835)."""
     ctx = context or StructuredContext(timestamp=1_700_000_000.0)
-    ctx.cli_inputs = list(cli_inputs or []) + ([_followup_synthetic_input(followup)] if followup else [])
+    ctx.cli_inputs = list(cli_inputs or [])
     return LLMRequest(
         request_id="r1",
         context=ctx,

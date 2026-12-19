@@ -509,8 +509,18 @@
           "id": "835",
           "ref": "#835",
           "scope": "A follow-up's tool result travels as the typed ActionFollowup on its own field, not as synthetic text in cli_inputs; cli_inputs holds only human input.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_followup_channel_835.py::test_a_follow_up_rides_the_request_typed_never_as_an_input",
+            "tests/unit/test_followup_channel_835.py::test_a_same_tick_result_rides_the_new_inputs_request",
+            "tests/unit/test_followup_channel_835.py::test_a_result_made_in_the_same_pass_as_a_new_input_rides_its_request",
+            "tests/unit/test_followup_channel_835.py::test_a_line_shaped_like_a_follow_up_is_an_input_like_any_other",
+            "tests/unit/test_followup_channel_835.py::test_an_observation_binds_by_its_slot_never_its_wording",
+            "tests/unit/test_followup_channel_835.py::test_a_continuation_carries_the_accompanying_result"
+          ],
+          "red_gate": {
+            "commit": "47ecd0771e5d581b282df85e0323978d270028fd",
+            "nodeid": "tests/unit/test_followup_channel_835.py::test_a_follow_up_rides_the_request_typed_never_as_an_input"
+          }
         },
         {
           "id": "850",
