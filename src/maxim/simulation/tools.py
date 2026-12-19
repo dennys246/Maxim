@@ -751,7 +751,7 @@ class DamageComponentTool(Tool):
         # docs/plans/deferred/reflex_layering.md's open question, not a silent default here.
         named = isinstance(component_name, str) and bool(component_name)
         component = root.get_component(component_name) if named else None
-        if not _takes_damage(component):
+        if component is None or not _takes_damage(component):
             parts = _damageable_parts(root)
             return ToolOutput(
                 success=False,
@@ -1182,7 +1182,7 @@ class SetEntitySensorTool(Tool):
         from maxim.embodiment.sem import _resolve_sensor_slot
         from maxim.embodiment.tool_bridge import _write_sensor
 
-        if isinstance(raw_value, bool):
+        if raw_value is None or isinstance(raw_value, bool):  # None: unreachable past the exactly-one check
             return ToolOutput(
                 success=False,
                 error=f"value must be a number, got {raw_value!r}",
