@@ -185,7 +185,9 @@ UNCONTAINED_READERS = frozenset(
 )
 # The one class-name form pins and rows use (``module::Class``, as the exemption list writes it). Anything else is
 # refused, so a dot-form name can never slip past the denylist and exemption lookups (code review, wire SHOULD-FIX).
-_TOOL_CLASS = _re.compile(r"[A-Za-z_][\w.]*::[A-Za-z_]\w*")
+# Byte for byte the regex #1944 B4c's stamp uses (ea, 2026-12-17), so the producer and the fence agree on the form:
+# dotted module, ``::``, dotted qualname (a nested class is ``Outer.Inner``), ASCII only.
+_TOOL_CLASS = _re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", _re.ASCII)
 # ``effect_names(Effect.ALL)`` (pinned by a test, since this file imports no ``maxim``). The effect invariant makes a
 # tool that spawns a process or runs code declare ALL, whatever path it reaches the sink by (a collaborator, a backend
 # table), so ALL is the SOUND side of the data-home rule, where the call-graph sink list is only a lower bound (delta
