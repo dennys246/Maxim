@@ -53,6 +53,7 @@ re-run when it settles) · 3 tool error.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import subprocess
@@ -63,9 +64,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# Fallback only — the effective ruleset contexts are preferred when readable.
-# CodeQL is included per bugs ledger D63, whose durable fix names it explicitly.
+# Fallback only — the exact required contexts (rulesets + classic branch protection) are
+# preferred when readable. CodeQL is included per bugs ledger D63, whose durable fix names it
+# explicitly.
 REQUIRED_CHECK_PATTERNS: tuple[str, ...] = ("unit-tests", "lint", "release build", "codeql")
+# Checked even when exact contexts are known: D63 requires CodeQL, and GitHub gates it through
+# a ruleset `code_scanning` rule, never as a required status-check context.
+ALWAYS_REQUIRED_PATTERNS: tuple[str, ...] = ("codeql",)
 
 # M64: the check whose green run on the head SHA is the final full suite, the settings file
 # that pins which app may post it, and the step a floors-only re-use (#1640) skips.
@@ -155,12 +160,15 @@ def _required_missing(
     required_contexts: tuple[str, ...] | None,
     required_patterns: tuple[str, ...],
 ) -> list[str]:
-    """Names/patterns with no corresponding check run. Exact match when contexts are known."""
-    if required_contexts:
-        present = {str(c.get("name", "")) for c in checks}
-        return [ctx for ctx in required_contexts if ctx not in present]
-    joined = " | ".join(str(c.get("name", "")).lower() for c in checks)
-    return [p for p in required_patterns if p.lower() not in joined]
+    """Names/patterns with no corresponding check run: exact contexts, then substring patterns.
+
+    Both apply as given; which patterns still apply once exact contexts are known is decided
+    where the surfaces are read (``required_check_sources``).
+    """
+    present = {str(c.get("name", "")) for c in checks}
+    missing = [ctx for ctx in required_contexts or () if ctx not in present]
+    joined = " | ".join(name.lower() for name in present)
+    return missing + [p for p in required_patterns if p.lower() not in joined]
 
 
 def suite_app_id_from_settings(data: Any) -> int | None:
@@ -365,7 +373,11 @@ def evaluate(
 
     # ── 4. Required checks PRESENT — a negative claim, so gate it on settledness.
     missing = _required_missing(checks, required_contexts, required_patterns)
-    source = "ruleset-required contexts" if required_contexts else "fallback name patterns"
+    source = " + ".join(
+        part
+        for part, used in (("exact required contexts", required_contexts), ("name patterns", required_patterns))
+        if used
+    )
     for name in missing:
         if unsettled:
             findings.append(
@@ -390,9 +402,7 @@ def evaluate(
         if str(c.get("conclusion") or "").lower() != "skipped":
             continue
         label = str(c.get("name", ""))
-        is_required = (required_contexts and label in required_contexts) or (
-            not required_contexts and any(p.lower() in label.lower() for p in required_patterns)
-        )
+        is_required = label in (required_contexts or ()) or any(p.lower() in label.lower() for p in required_patterns)
         if is_required:
             findings.append(
                 Finding(
@@ -460,7 +470,7 @@ def evaluate(
                 "blocked-unexplained",
                 "mergeStateStatus is BLOCKED but no check, alert, or readable ruleset rule explains it — "
                 "look for required reviews, CODEOWNERS, or an org-level ruleset "
-                "(`gh api repos/<o>/<r>/rules/branch/<base>`)",
+                "(`gh api repos/<o>/<r>/rules/branches/<base>`)",
             )
         )
         blocking = [f for f in findings if f.severity == "BLOCKING"]
@@ -584,13 +594,17 @@ def _fetch(pr_number: int, repo: str | None) -> dict[str, Any]:
     rules, contexts, rule_err = _branch_rules(slug, pr.get("baseRefName") or "")
     if rule_err:
         errors.append(rule_err)
+    required_contexts, required_patterns = required_check_sources(
+        contexts, _classic_required_contexts(slug, pr.get("baseRefName") or "")
+    )
 
     return {
         "pr": pr,
         "checks": checks,
         "alerts": alerts,
         "ruleset_rules": rules,
-        "required_contexts": tuple(contexts) or None,
+        "required_contexts": required_contexts,
+        "required_patterns": required_patterns,
         "fetch_errors": tuple(errors),
         "suite_app_id": suite_app_id,
         "head_sha": pr["headRefOid"],
@@ -598,46 +612,140 @@ def _fetch(pr_number: int, repo: str | None) -> dict[str, Any]:
     }
 
 
+def _collect_rule(rule: dict[str, Any], rules: list[str], contexts: list[str]) -> None:
+    if not isinstance(rule, dict):
+        raise TypeError(f"ruleset rule is not an object: {rule!r:.80}")
+    rtype = rule.get("type")
+    if rtype:
+        rules.append(rtype)
+    if rtype == "required_status_checks":
+        for chk in (rule.get("parameters") or {}).get("required_status_checks", []) or []:
+            if chk.get("context"):
+                contexts.append(chk["context"])
+
+
+def _ruleset_applies(detail: dict[str, Any], base: str, default_branch: str | None) -> bool:
+    """Whether a ruleset's target and ``ref_name`` conditions cover branch ``base``.
+
+    Errs toward "applies": a wildcard EXCLUDE is not honoured (fnmatch is looser than
+    GitHub's matcher, so honouring it could drop a rule that does gate ``base``), and
+    ``~DEFAULT_BRANCH`` counts as a match when the default branch could not be read. An
+    over-reported rule makes the reader look for a gate; an under-reported one hides it.
+    """
+    if str(detail.get("target") or "branch").lower() != "branch":
+        return False
+    conditions = detail.get("conditions")
+    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
+    if not isinstance(ref_name, dict):
+        return True  # no readable ref condition: treat as covering every branch
+    ref = f"refs/heads/{base}"
+
+    def hits(pattern: str, *, including: bool) -> bool:
+        # Every uncertainty resolves toward keeping the ruleset: an unknown include matches,
+        # an unknown exclude does not (so an exclude can never fail open).
+        if pattern == "~ALL":
+            return True
+        if pattern == "~DEFAULT_BRANCH":
+            return including if default_branch is None else default_branch == base
+        if including:
+            # fnmatch has no brace expansion; a "{a,b}" pattern counts as covering base.
+            return "{" in pattern or fnmatch.fnmatchcase(ref, pattern) or fnmatch.fnmatchcase(base, pattern)
+        return pattern == ref  # GitHub matches against refs/heads/...; a bare name excludes nothing
+
+    if any(hits(p, including=False) for p in ref_name.get("exclude") or []):
+        return False
+    return any(hits(p, including=True) for p in ref_name.get("include") or [])
+
+
 def _branch_rules(slug: str, base: str) -> tuple[list[str], list[str], str | None]:
     """Effective rules for ``base``, falling back to the repo's active rulesets.
 
-    ``/rules/branch/{branch}`` is the precise answer (it honours enforcement and ref
-    conditions) but 404s on some repos/plans, so a 404 there is NOT "no rules" — it
-    falls back to enumerating active rulesets. Only when BOTH fail is the surface
-    reported unverified, because silently returning [] would tell the reader that a
-    gate they cannot see does not exist.
+    ``/rules/branches/{branch}`` is the precise answer (it honours enforcement and ref
+    conditions). If it fails, that is NOT "no rules": the fallback enumerates active
+    rulesets and keeps those whose target and ``ref_name`` conditions cover ``base``
+    (``_ruleset_applies``), so a ruleset on another branch is never reported as gating
+    this one. Only when BOTH fail is the surface reported unverified, because silently
+    returning [] would tell the reader that a gate they cannot see does not exist.
+
+    Rulesets only: required checks held by CLASSIC branch protection are read by
+    ``_classic_required_contexts`` and merged by the caller.
     """
     rules: list[str] = []
     contexts: list[str] = []
+    if not base:
+        return rules, contexts, "could not read branch rules (PR has no base branch name)"
     try:
-        for rule in _gh_json(["api", f"repos/{slug}/rules/branch/{base}"]) or []:
-            rtype = rule.get("type")
-            if rtype:
-                rules.append(rtype)
-            if rtype == "required_status_checks":
-                for chk in (rule.get("parameters") or {}).get("required_status_checks", []) or []:
-                    if chk.get("context"):
-                        contexts.append(chk["context"])
+        for rule in _gh_json(["api", f"repos/{slug}/rules/branches/{urllib.parse.quote(base, safe='/')}"]) or []:
+            _collect_rule(rule, rules, contexts)
         return rules, contexts, None
-    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        pass  # not fatal — fall back below
+    except (RuntimeError, TypeError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        rules, contexts = [], []  # not fatal — fall back below, from a clean slate
 
+    default_branch: str | None = None
+    try:
+        default_branch = (_gh_json(["api", f"repos/{slug}"]) or {}).get("default_branch") or None
+    except (RuntimeError, AttributeError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        default_branch = None  # unknown: ~DEFAULT_BRANCH then counts as a match (fail-closed)
     try:
         for rs in _gh_json(["api", f"repos/{slug}/rulesets"]) or []:
             detail = _gh_json(["api", f"repos/{slug}/rulesets/{rs['id']}"]) or {}
+            if not isinstance(detail, dict):
+                raise TypeError(f"ruleset {rs['id']} is not an object")
             if str(detail.get("enforcement", "")).lower() != "active":
                 continue
+            if not _ruleset_applies(detail, base, default_branch):
+                continue
             for rule in detail.get("rules", []) or []:
-                rtype = rule.get("type")
-                if rtype:
-                    rules.append(rtype)
-                if rtype == "required_status_checks":
-                    for chk in (rule.get("parameters") or {}).get("required_status_checks", []) or []:
-                        if chk.get("context"):
-                            contexts.append(chk["context"])
+                _collect_rule(rule, rules, contexts)
         return rules, contexts, None
-    except (RuntimeError, KeyError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+    except (RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         return rules, contexts, f"could not read branch rules or rulesets ({exc})"
+
+
+def required_check_sources(
+    ruleset: list[str], classic: list[str] | None
+) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+    """The exact contexts and the name patterns a PR's checks are held to.
+
+    Classic protection known: the union of both exact lists, plus only
+    ``ALWAYS_REQUIRED_PATTERNS``. Classic unknown (``None``): the ruleset contexts AND every
+    fallback pattern, because the exact list is then incomplete and the patterns are the only
+    cover for classic's checks. No exact context at all: every fallback pattern.
+    """
+    exact = tuple(dict.fromkeys([*ruleset, *(classic or [])])) or None
+    if classic is None or not exact:
+        return exact, REQUIRED_CHECK_PATTERNS
+    return exact, ALWAYS_REQUIRED_PATTERNS
+
+
+def _classic_required_contexts(slug: str, base: str) -> list[str] | None:
+    """Required status-check contexts from CLASSIC branch protection on ``base``.
+
+    ``[]`` when the branch is readable and requires none (unprotected, or required checks
+    with ``enforcement_level`` "off"); None when that cannot be established (read failed, or a protected
+    branch whose required checks are not visible to this token). None makes the caller fall
+    back to name patterns rather than treat the exact list as complete.
+    """
+    if not base:
+        return None
+    try:
+        branch = _gh_json(["api", f"repos/{slug}/branches/{urllib.parse.quote(base, safe='/')}"])
+    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
+    if not isinstance(branch, dict):
+        return None
+    if branch.get("protected") is False:
+        return []
+    protection = branch.get("protection")
+    status = protection.get("required_status_checks") if isinstance(protection, dict) else None
+    if not isinstance(status, dict):
+        return None
+    if str(status.get("enforcement_level") or "").lower() == "off":
+        return []
+    contexts = status.get("contexts")
+    if not isinstance(contexts, list):
+        return None
+    return [c for c in contexts if isinstance(c, str) and c]
 
 
 _FETCH_ERRORS = (RuntimeError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired, OSError)
