@@ -228,9 +228,18 @@ def _narrator_registration() -> list[type]:
 def _narrator_registry():  # type: ignore[no-untyped-def]
     from maxim.simulation.tools import SimToolRegistry
 
+    from maxim.embodiment.body import Embodiment
+    from maxim.embodiment.component_registry import ComponentRegistry
+
     registry = SimToolRegistry()
+    # A tool that builds its own guide entry from the AUT's body (prompt_entry, #1123) is built on a real body, so
+    # the names it puts in the prompt are checked too; the rest need names + class attributes only.
+    embodiment = Embodiment(ComponentRegistry().instantiate("bodies/infant_humanoid"), pain_bus=None)
     for cls in _narrator_registration():
-        registry._tools[cls.name] = cls.__new__(cls)  # names + class attributes only; no constructor wiring
+        if hasattr(cls, "prompt_entry"):
+            registry._tools[cls.name] = cls(embodiment=embodiment, entity_map=None)
+        else:
+            registry._tools[cls.name] = cls.__new__(cls)  # no constructor wiring
     return registry
 
 

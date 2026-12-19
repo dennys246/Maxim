@@ -180,11 +180,7 @@ class MediaLoopMixin:
             # The agentic system handles all decision-making; live() just does I/O
             # Note: Must happen AFTER _media_lock is created for CaptureManager to use it
             audio_input_rate, audio_output_rate = self._start_media_audio()
-            if mode != "sleep":
-                try:
-                    self._start_agentic_runtime()
-                except Exception as e:
-                    warn_unless_refusal("Failed to start agentic runtime: %s", e, logger=self.log)
+            self._start_agentic_unless_head_still(mode)
 
             frame_obs_queue: queue.Queue = queue.Queue(maxsize=1)
             frame_save_queue: queue.Queue = queue.Queue(maxsize=512)
@@ -482,11 +478,28 @@ class MediaLoopMixin:
             sink_plays_locally=device_speech_plays_locally(getattr(self, "mini", None)),
         )
 
+    def _start_agentic_unless_head_still(self, mode: str) -> None:
+        """Start the agent loop unless ``mode`` keeps the head still (``HEAD_STILL_RUN_MODES``: ``sleep``), the rule
+        ``maxim embody``'s plan block states (moved out of ``live``, #1806 PR 2b-ii, the touch rule)."""
+        from maxim.modes.definitions import HEAD_STILL_RUN_MODES
+
+        if mode in HEAD_STILL_RUN_MODES:
+            return
+        try:
+            self._start_agentic_runtime()
+        except Exception as e:
+            warn_unless_refusal("Failed to start agentic runtime: %s", e, logger=self.log)
+
     def _effective_wake_up(self, wake_up: bool) -> bool:
-        """Whether to run the wake-up motion: never in sleep mode, or when sleep was requested."""
-        if str(getattr(self, "mode", "") or "").strip().lower() == "sleep":
+        """Whether to run the wake-up motion: never in a head-still mode (``HEAD_STILL_RUN_MODES``: sleep), or when
+        one was requested."""
+        from maxim.modes.definitions import HEAD_STILL_RUN_MODES
+
+        if str(getattr(self, "mode", "") or "").strip().lower() in HEAD_STILL_RUN_MODES:
             return False
-        return str(getattr(self, "requested_mode", "") or "").strip().lower() != "sleep" and bool(wake_up)
+        return str(getattr(self, "requested_mode", "") or "").strip().lower() not in HEAD_STILL_RUN_MODES and bool(
+            wake_up
+        )
 
     def _start_media_audio(self) -> tuple[int | None, int | None]:
         """Start the robot's speaker player, then read the mic/speaker rates (the live loop's media start).

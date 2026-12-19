@@ -26,6 +26,8 @@ from maxim.utils.paths import resolve_user_state
 
 # Args that indicate a "real" run worth saving
 _SAVEABLE_INDICATORS = {"--sim", "--mode", "--generate-simulation"}
+# Subcommands worth saving: matched as argv[0] only, never as a value (``--robot-name embody``)
+_SAVEABLE_SUBCOMMANDS = {"embody"}
 
 # Args that should NOT trigger a save (meta/utility commands)
 _SKIP_INDICATORS = {
@@ -37,6 +39,7 @@ _SKIP_INDICATORS = {
     "--clear-cache",
     "--clear-memory",
     "--audit-architecture",
+    "--save-defaults",  # maxim embody --save-defaults writes robots.yaml: a replay must not write it again
 }
 
 _MAX_SAVED_RUNS = 5
@@ -58,7 +61,7 @@ def should_save(argv: list[str]) -> bool:
     flags = {arg.split("=", 1)[0] for arg in argv}
     if flags & _SKIP_INDICATORS:
         return False
-    return bool(flags & _SAVEABLE_INDICATORS)
+    return bool(flags & _SAVEABLE_INDICATORS) or bool(argv[:1] and argv[0] in _SAVEABLE_SUBCOMMANDS)
 
 
 def save_last_run(argv: list[str]) -> None:

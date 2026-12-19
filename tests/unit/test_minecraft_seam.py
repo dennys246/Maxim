@@ -469,3 +469,77 @@ class TestConnectConfirmRetry:
         client = MinecraftClient(connection_factory=factory)
         with pytest.raises(ConnectionError, match="busy"):
             client.connect(confirm_timeout_s=0.3, retries=2, backoff_s=0.02)
+
+    def test_busy_is_reported_when_the_reader_lags_past_the_deadline(self, monkeypatch):
+        # The CI flake (run 50352741469): the confirm deadline elapsed while
+        # the reader was still handling the busy line, the events were
+        # drained before the reader appended it, and the client said "no
+        # world state" when the bridge had said busy. Force that lag: the
+        # reader takes 0.3 s per line against a 0.05 s confirm window.
+        real_handle = MinecraftClient._handle_line
+
+        def slow_handle(self, raw):
+            time.sleep(0.3)
+            real_handle(self, raw)
+
+        monkeypatch.setattr(MinecraftClient, "_handle_line", slow_handle)
+
+        def factory():
+            ours, theirs = socket.socketpair()
+            ours.sendall(
+                json.dumps({"type": "event", "kind": "error", "text": "bridge busy: one client at a time"}).encode()
+                + b"\n"
+            )
+            ours.close()
+            return theirs
+
+        client = MinecraftClient(connection_factory=factory)
+        with pytest.raises(ConnectionError, match="busy"):
+            client.connect(confirm_timeout_s=0.05, retries=0)
+
+    def test_busy_on_an_earlier_attempt_survives_a_silent_last_attempt(self):
+        # The last attempt alone decided the diagnosis, so a busy rejection
+        # followed by a silent timeout read as "no world state" only.
+        keep = []
+
+        def factory():
+            ours, theirs = socket.socketpair()
+            keep.append(ours)
+            if len(keep) == 1:
+                ours.sendall(
+                    json.dumps({"type": "event", "kind": "error", "text": "bridge busy: one client at a time"}).encode()
+                    + b"\n"
+                )
+                ours.close()
+            return theirs  # the second attempt: open, but no state ever
+
+        client = MinecraftClient(connection_factory=factory)
+        try:
+            with pytest.raises(ConnectionError, match=r"no world state.*bridge busy on 1 earlier attempt"):
+                client.connect(confirm_timeout_s=0.2, retries=1, backoff_s=0.02)
+        finally:
+            for sock in keep:
+                sock.close()
+
+    def test_a_reused_client_is_not_confirmed_by_its_previous_state(self):
+        # connect() kept the last connection's state timestamp, so a reused
+        # client "confirmed" at once against a bridge that never sent state.
+        keep = []
+
+        def factory():
+            ours, theirs = socket.socketpair()
+            keep.append(ours)
+            if len(keep) == 1:
+                ours.sendall(json.dumps({"type": "state", "data": {"y_altitude": 64.0}}).encode() + b"\n")
+            return theirs  # the second connection: open, silent
+
+        client = MinecraftClient(connection_factory=factory)
+        try:
+            client.connect(confirm_timeout_s=2.0)
+            client.close()
+            with pytest.raises(ConnectionError, match="no world state"):
+                client.connect(confirm_timeout_s=0.2)
+        finally:
+            client.close()
+            for sock in keep:
+                sock.close()

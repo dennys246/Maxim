@@ -649,20 +649,15 @@ def _source_checkout_root(package_file: str = __file__) -> str | None:
     A checkout is ``<root>/src/maxim/models/language/config.py`` with ``<root>/pyproject.toml``; an installed wheel's
     ``site-packages/maxim/...`` has neither the ``src`` level nor the ``pyproject.toml``.
     """
+    from maxim.utils.paths import source_checkout_root
+
     package_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(package_file))))  # .../maxim
-    src_dir = os.path.dirname(package_dir)
-    root = os.path.dirname(src_dir)
-    if os.path.basename(src_dir) != "src" or not os.path.isfile(os.path.join(root, "pyproject.toml")):
-        return None
-    return root
+    return source_checkout_root(package_dir)
 
 
 def llm_config_file() -> str | None:
     """The ``llm.json`` :func:`load_llm_config` reads: the first existing :func:`_llm_config_candidates` entry."""
     return next((path for path in _llm_config_candidates() if path and os.path.isfile(path)), None)
-
-
-_ignored_cwd_warning_emitted = False
 
 
 def _warn_ignored_cwd_llm_json(winner: str | None, candidates: list[str]) -> None:
@@ -674,30 +669,19 @@ def _warn_ignored_cwd_llm_json(winner: str | None, candidates: list[str]) -> Non
     :func:`_log_shadowed_llm_configs` reports (round 5 S1). Nor is one the pre-#1806 order would also have skipped,
     because an env-named or user-config file won.
     """
-    global _ignored_cwd_warning_emitted
-    if _ignored_cwd_warning_emitted:
-        return
     if winner is not None and winner not in _repo_root_candidates():
         return  # an env or user-config file won: the old order read no launch-directory file here either (fold NIT)
-    try:
-        cwd = os.getcwd()
-    except OSError as exc:  # a deleted launch directory: nothing there to warn about, and loading must not fail (S2)
-        logger.debug("llm.json launch-directory check skipped: %s", exc)
-        return
-    known = {os.path.realpath(path) for path in candidates if path}
-    for path in (os.path.join(cwd, "data", "util", "llm.json"), os.path.join(cwd, "llm.json")):
-        if os.path.isfile(path) and os.path.realpath(path) not in known:
-            _ignored_cwd_warning_emitted = True
-            from maxim.utils.paths import data_home
+    from maxim.utils.paths import data_home, warn_ignored_launch_dir_config
 
-            logger.warning(
-                "%s is NOT read (since #1806 Maxim reads no llm.json from the launch directory); %s. "
-                "Move it to %s to use it.",
-                path,
-                f"using {winner}" if winner else "using the built-in defaults",
-                data_home() / "config" / "llm.json",
-            )
-            return
+    # One helper for every launch-directory config (#1825): a deleted launch directory warns nothing and loading
+    # never fails (S2), and a file that is itself a candidate is shadowed, not ignored.
+    warn_ignored_launch_dir_config(
+        "llm.json",
+        candidates,
+        move_to=data_home() / "config" / "llm.json",
+        since="#1806",
+        using=f"using {winner}" if winner else "using the built-in defaults",
+    )
 
 
 def configured_profile_uses_llama_cpp() -> bool:
@@ -731,6 +715,78 @@ def get_profile(name: str) -> dict[str, Any] | None:
     dict is the live table entry."""
     _ensure_user_profiles()
     return _BUILTIN_PROFILES.get(name)
+
+
+def profile_cloud_flag(profile: str) -> bool | None:
+    """The profile's own ``cloud`` field when it is registered (builtin or ``maxim model add``), else ``None``.
+
+    The one reading: the CLI's cloud auto-detect and ``maxim embody``'s plan block both ask it (#1806 PR 2b-ii)."""
+    entry = get_profile(normalize_llm_profile(profile))
+    return None if entry is None else bool(entry.get("cloud", False))
+
+
+# Cloud backend type → (import name, pyproject extra). Used to validate that an
+# explicitly-requested cloud model's SDK is installed BEFORE any worker thread
+# starts. The openai-compatible providers (gemini/groq/together/fireworks/
+# mistral/deepseek) all route through the ``openai`` SDK. (Moved from ``cli_utils`` so ``maxim embody``'s plan, in
+# ``devices``, can ask it without importing the CLI, #1806 PR 2b-ii delta review.)
+_CLOUD_BACKEND_DEPENDENCY: dict[str, tuple[str, str]] = {
+    "anthropic": ("anthropic", "llm-anthropic"),
+    "claude": ("anthropic", "llm-anthropic"),
+    "openai": ("openai", "llm-openai"),
+    "openai_compatible": ("openai", "llm-openai"),
+    "openai_compat": ("openai", "llm-openai"),
+}
+
+
+def missing_backend_dependency(backend_type: str) -> tuple[str, str] | None:
+    """Return ``(import_name, extra)`` if a cloud backend's SDK is missing.
+
+    Returns ``None`` when the backend has no optional dependency (or the
+    dependency is already importable). Read through :func:`cloud_profile_refusal`, so a
+    requested-but-missing cloud SDK fails loudly + synchronously.
+    """
+    from maxim.utils.optional_deps import optional_dependency_available
+
+    dep = _CLOUD_BACKEND_DEPENDENCY.get(str(backend_type).strip().lower())
+    if dep is None:
+        return None
+    import_name, extra = dep
+    if optional_dependency_available(import_name):
+        return None
+    return import_name, extra
+
+
+def cloud_profile_refusal(profile: dict[str, Any]) -> str | None:
+    """Why a run could not reach the cloud profile ``profile`` (its registry dict), or ``None`` (also for a local
+    one): its API key variable is unset, or its backend's SDK is not installed. The one check: ``--llm``
+    (``cli_utils.normalize_args``), ``--cloud-fallback``/``--cloud-lane`` and ``maxim embody``'s plan
+    (:func:`llm_profile_refusal`) all ask it, each prefixing its own subject (#1806 PR 2b-ii delta review). Without
+    the SDK check a missing package surfaces only as a swallowed worker warning and the run completes with cost=$0
+    and every action an ``_llm_unavailable`` fallback (the 2026-06-05 cloud-dispatch incident)."""
+    if not profile.get("cloud"):
+        return None
+    key = str(profile.get("api_key_env", "") or "")
+    if key and not os.environ.get(key):
+        return f"requires {key} to be set.\n  Fix: export {key}=<your-key>"
+    missing = missing_backend_dependency(str(profile.get("backend", "")))
+    if missing is not None:
+        import_name, extra = missing
+        return f"needs the {import_name!r} package, which is not installed.\n  Fix: pip install 'pymaxim[{extra}]'"
+    return None
+
+
+def llm_profile_refusal(name: str) -> str | None:
+    """Why a run could not load the LLM profile ``name``, or ``None``: not a known profile (builtin, ``maxim model
+    add`` or llm.json), or a cloud profile :func:`cloud_profile_refusal` refuses. Asked by ``maxim embody``'s plan
+    (#1806 PR 2b-ii review) so a plan that cannot launch is refused, not shown; ``normalize_args`` keeps its own
+    unknown-name branch only for its "did you mean" hint, and asks :func:`cloud_profile_refusal` for the rest."""
+    selected = normalize_llm_profile(name)
+    available = list_llm_profiles()
+    if available and selected not in available:
+        return f"unknown LLM profile {name!r} (`maxim --list-models` lists them)"
+    reason = cloud_profile_refusal(get_profile(selected) or {})
+    return None if reason is None else f"LLM profile {name!r} {reason}"
 
 
 def iter_profiles() -> list[tuple[str, dict[str, Any]]]:

@@ -139,7 +139,8 @@ def play_audio_local(
 #
 # The SDK's ``push_audio_sample`` returns None whether or not anything plays: before
 # ``start_playing()`` the LOCAL pipeline drops the buffer, with ``media.audio is None``
-# it drops after a log line, and an unconnected WebRTC send chain drops silently. No
+# it drops after a log line, and an unconnected WebRTC send chain drops (silently in
+# SDK 1.8.3, with a warning in 1.8.4). No
 # public SDK query says whether the player is started, so the lifecycle owner RECORDS
 # it here and the sink reads the record (docs/plans/speaker_sink_1435.md, D1). The
 # record is keyed on the MediaManager object: ``acquire_media()`` and a reconnect
@@ -173,15 +174,16 @@ def _webrtc_send_chain_ready(media: Any) -> bool:
     """Whether a WebRTC media manager's audio send chain has been BUILT (owner decision 2026-10-24).
 
     The ONE read of SDK private state in this module: ``GstWebRTCClient`` sets
-    ``_appsrc`` only when the peer connection adds the send chain, and its
-    ``push_audio_sample`` silently returns while it is None. No public query exists.
-    Known gap: the SDK (1.8.3) never clears ``_appsrc``, so after the peer drops
+    ``_appsrc`` only when the peer connection adds the send chain, and its push
+    drops the sample while it is None (silently in 1.8.3; 1.8.4's ``AudioBase``
+    push logs a warning). No public query exists.
+    Known gap: the SDK (1.8.3, 1.8.4) never clears ``_appsrc``, so after the peer drops
     mid-session this stays True and a push is a silent drop reported as played; the
     device plan's step 3 (PLAYS) owns closing it. (For LOCAL, ``_appsrc`` exists before
     ``start_playing``, which is why the record, not this, is LOCAL's truth.) The
     attribute's shape is pinned by a contract test against the installed SDK
-    (tests/unit/test_reachy_speaker_sink.py); it skips in CI until the R2 reachy cell
-    exists (mechanization backlog M69) and runs wherever the SDK is installed.
+    (tests/unit/test_reachy_speaker_sink.py), which the R2 extras matrix's reachy
+    cells run at the SDK's floor and its latest (#1980).
     """
     return getattr(getattr(media, "audio", None), "_appsrc", None) is not None
 

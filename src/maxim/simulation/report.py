@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -731,8 +732,13 @@ def build_report(
     )
 
 
-def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
-    """Persist the full report as JSON to a session directory."""
+def save_report(
+    report: SimulationReport, base_dir: str | None = None, *, before_write: Callable[[], None] | None = None
+) -> Path:
+    """Persist the full report as JSON to a session directory: the bio telemetry, then ``report.json``.
+
+    ``before_write`` runs between the two, after the session directory's last write other than ``report.json``:
+    ``sim_teardown.seal_run`` takes the run's end digest there and re-stamps the report (#1944 PR B5)."""
     if base_dir is None:
         from maxim.utils.paths import sim_reports
 
@@ -750,6 +756,8 @@ def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
     except Exception as e:
         logger.debug("Bio telemetry save failed: %s", e)
 
+    if before_write is not None:
+        before_write()
     report_path = session_dir / "report.json"
     from maxim.utils.atomic_io import atomic_write_json
     from maxim.utils.format_version import with_format_version

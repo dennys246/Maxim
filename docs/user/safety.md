@@ -156,8 +156,11 @@ singularity included, and no approval lifts it (#1806):
   counter, so an agent cannot reset it to make you reissue an old release sequence, and `util/cost_state.json` holds
   the cloud spend your budget cap is enforced from, so an agent cannot zero it to reset the cap across a restart. `config/llm.json` holds the budget caps themselves
   (`routing`), whether cloud calls are allowed (`cloud_enabled`) and each provider's URL, so an agent cannot raise
-  the cap, turn on cloud calls or re-point a provider by editing it. The default `~/.maxim/` copies stay protected when a run sets
-  `MAXIM_DATA_HOME` elsewhere.
+  the cap, turn on cloud calls or re-point a provider by editing it. `util/key_responses.json`,
+  `util/phrase_responses.json` and `util/whisper.json` map your keypresses and spoken phrases to Maxim calls and set
+  what the microphone transcribes, so they are protected too. Since #1825 Maxim reads none of the three from the
+  directory it was started in: a copy there is ignored, with one warning naming where to move it. The default
+  `~/.maxim/` copies stay protected when a run sets `MAXIM_DATA_HOME` elsewhere.
 
 The check resolves symlinks, compares filesystem identity (so other spellings, another case, an NFD name or an
 existing hardlink are caught too), and also refuses any path that ends in `.maxim/` followed by one of those

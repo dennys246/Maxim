@@ -448,6 +448,177 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return found
 
 
+ADVERTISED_REVEAL = "reveal_advertised_text"
+ADVERTISED_MANGLED = "_Advertised__"
+ADVERTISED_CLASS = "Advertised"
+# The only src/ modules that may reveal advertised mDNS text (#1806 PR 3, owner D37; M106's discovery half): the
+# operator's display and --json, the type's own module, and this rule (which names what it looks for). Relative to
+# src/maxim/; scripts/ is scanned with no exceptions.
+ADVERTISED_REVEAL_ALLOWED = frozenset({"cli_device.py", "hardware/reachy/discovery.py", "utils/audit.py"})
+
+
+def advertised_reveal_violations(
+    src_root: str | Path | None = None, *, allowed: frozenset[str] = ADVERTISED_REVEAL_ALLOWED
+) -> list[AuditViolation]:
+    """Every way to reach an ``Advertised`` value's text outside :data:`ADVERTISED_REVEAL_ALLOWED` (D37).
+
+    ``hardware/reachy/discovery.py::Advertised`` formats as ``<advertised>`` everywhere, so advertised text reaches
+    a log, an exception or a prompt only through its one reader. Flagged: a ``reveal_advertised_text`` name,
+    attribute or import (aliased, relative); any string constant containing that name or starting with
+    ``_Advertised__`` (``getattr``, ``operator.methodcaller``/``attrgetter``); any ``_Advertised__`` name or
+    attribute (the slot); and any other ``class Advertised``, inside which ``self.__text`` would mangle into the
+    slot. Docstrings are prose. Residuals, caught only in review: a computed name (``getattr(x, "reveal_" + ...)``),
+    and ``object.__getattribute__``/``__class__``/``gc`` tricks. Scans every module.
+    """
+    if src_root is None:
+        src_root = Path(__file__).resolve().parent.parent
+    src_root = Path(src_root)
+    found: list[AuditViolation] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(src_root).as_posix()
+        if rel in allowed:
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError, UnicodeDecodeError) as e:
+            found.append(AuditViolation(rel, 0, "advertised", "?", f"unparseable, so unaudited ({e})"))
+            continue
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if id(node) in docstrings:
+                continue
+            what = _advertised_reach(node)
+            if what is not None:
+                found.append(
+                    AuditViolation(
+                        file=rel,
+                        line=getattr(node, "lineno", 0),
+                        layer=rel.split("/")[0],
+                        imported_module="maxim.hardware.reachy.discovery",
+                        rule=f"only {sorted(allowed)} may reveal advertised text (#1806 D37, M106)",
+                        names=(what,),
+                    )
+                )
+    return found
+
+
+def _is_advertised_name(text: str) -> bool:
+    return text == ADVERTISED_REVEAL or text.startswith(ADVERTISED_MANGLED)
+
+
+def _advertised_reach(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name) and _is_advertised_name(node.id):
+        return node.id
+    if isinstance(node, ast.Attribute) and _is_advertised_name(node.attr):
+        return node.attr
+    if isinstance(node, ast.alias) and any(
+        _is_advertised_name(n) for n in (node.name.split(".")[-1], node.asname or "")
+    ):
+        return node.name
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if ADVERTISED_REVEAL in node.value or node.value.startswith(ADVERTISED_MANGLED):
+            return node.value[:60]
+    if isinstance(node, ast.ClassDef) and node.name == ADVERTISED_CLASS:
+        return f"class {ADVERTISED_CLASS}"
+    return None
+
+
+# The second layer of M106's discovery half (#1806 PR 3, D37 "second layer"): who may import the discovery module and
+# the operator verbs at all. Exact paths relative to src/maxim/. ``maxim/__init__.py`` holds the lazy ``devices``
+# entry and this module names them, as strings only.
+DISCOVERY_GUARDED = ("maxim.hardware.reachy.discovery", "maxim.devices")
+DISCOVERY_IMPORTERS = frozenset({"devices/__init__.py", "devices/_read.py", "devices/_write.py", "cli_device.py"})
+DISCOVERY_NAMERS = frozenset({"__init__.py", "utils/audit.py"})
+# What the rest of maxim may take from cli_device (cli.py's dispatch): the CLI entry points only, never a helper that
+# could hand on a report.
+CLI_DEVICE_SURFACE = frozenset(
+    {"run_device_subcommand", "run_connect_subcommand", "run_discover_subcommand", "plan_embody"}
+)
+
+
+def _guarded(module: str) -> str | None:
+    for root in DISCOVERY_GUARDED:
+        if module == root or module.startswith(root + "."):
+            return root
+    return None
+
+
+def discovery_importer_violations(src_root: str | Path | None = None) -> list[AuditViolation]:
+    """Every reference to the discovery module or ``maxim.devices`` outside the exact importer allowlist, and every
+    use of ``cli_device`` beyond its pinned entry points (D37's second layer).
+
+    Flagged outside :data:`DISCOVERY_IMPORTERS`: an import of ``maxim.hardware.reachy.discovery`` or
+    ``maxim.devices*`` (absolute, relative, ``from maxim import devices``, ``from maxim.hardware.reachy import
+    discovery``, ``from maxim import *``); a ``.devices``/``.discovery`` attribute load (``maxim.devices``, a report's
+    ``.devices``); and, outside :data:`DISCOVERY_NAMERS` too, a string naming either module. Outside ``cli_device.py``
+    itself: an import of ``cli_device`` as a module object, or of a name not in :data:`CLI_DEVICE_SURFACE`. The
+    ``Advertised`` type is the first layer (:func:`advertised_reveal_violations`); a value passed on at run time is
+    that layer's to stop. Scans every module. The attribute rule is receiver-agnostic on purpose (fail-closed): a
+    future, unrelated ``x.devices`` or ``x.discovery`` anywhere is flagged too, so rename it or extend the allowlist
+    with a reason.
+    """
+    if src_root is None:
+        src_root = Path(__file__).resolve().parent.parent
+    src_root = Path(src_root)
+    found: list[AuditViolation] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(src_root).as_posix()
+        if rel in DISCOVERY_IMPORTERS:
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError, UnicodeDecodeError) as e:
+            found.append(AuditViolation(rel, 0, "discovery", "?", f"unparseable, so unaudited ({e})"))
+            continue
+        package_parts = list(Path(rel).parent.parts)
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if id(node) in docstrings:
+                continue
+            for what in _discovery_reach(node, rel, package_parts):
+                found.append(
+                    AuditViolation(
+                        file=rel,
+                        line=getattr(node, "lineno", 0),
+                        layer=rel.split("/")[0],
+                        imported_module=what[0],
+                        rule=f"{what[0]} is reached only from {sorted(DISCOVERY_IMPORTERS)} (#1806 D37)",
+                        names=(what[1],),
+                    )
+                )
+    return found
+
+
+def _discovery_reach(node: ast.AST, rel: str, package_parts: list[str]) -> list[tuple[str, str]]:
+    hits: list[tuple[str, str]] = []
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            root = _guarded(alias.name)
+            if root is not None:
+                hits.append((root, alias.name))
+            elif alias.name == "maxim.cli_device" and rel != "cli_device.py":
+                hits.append(("maxim.cli_device", "module object"))
+    elif isinstance(node, ast.ImportFrom):
+        module = _resolve_from_module(node, package_parts)
+        root = _guarded(module)
+        for alias in node.names:
+            full = f"{module}.{alias.name}" if module else alias.name
+            if root is not None or _guarded(full) is not None:
+                hits.append((root or str(_guarded(full)), alias.name))
+            elif alias.name == "*" and module in ("maxim", "maxim.hardware.reachy"):
+                hits.append((module, "*"))
+            elif module == "maxim.cli_device" and alias.name not in CLI_DEVICE_SURFACE and rel != "cli_device.py":
+                hits.append(("maxim.cli_device", alias.name))
+            elif full == "maxim.cli_device" and rel != "cli_device.py":
+                hits.append(("maxim.cli_device", "module object"))
+    elif isinstance(node, ast.Attribute) and node.attr in ("devices", "discovery") and isinstance(node.ctx, ast.Load):
+        hits.append((DISCOVERY_GUARDED[0] if node.attr == "discovery" else DISCOVERY_GUARDED[1], f".{node.attr}"))
+    elif isinstance(node, ast.Constant) and isinstance(node.value, str) and rel not in DISCOVERY_NAMERS:
+        if any(module in node.value for module in DISCOVERY_GUARDED) or "reachy.discovery" in node.value:
+            hits.append(("string", node.value[:60]))
+    return hits
+
+
 def _resolve_from_module(node: ast.ImportFrom, package_parts: list[str]) -> str:
     """Absolute dotted module for an ``ImportFrom``, relative to the maxim package root.
 

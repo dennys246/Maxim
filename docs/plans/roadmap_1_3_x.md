@@ -453,7 +453,7 @@ told apart from the refactor.
 - **After the orchestrator's characterization tests** (the first slice of its decomposition; **landed as #1269,
   2026-10-14**). None of the three below has landed. The remaining orchestrator slices are not in 1.3.2, and by owner decision
   (2026-10-15) they hard-gate 1.4.0 (§The decomposition), so each stays open on its issue, lands with or after the
-  slice that moves its code, and is a 1.4.0 gate item: #932's lookup (`_load_resume_context_at`) sits in §9, the
+  slice that moves its code, and is a 1.4.0 gate item: #932's lookup (`_load_resume_context_at`; since #1944 PR B5, `_read_resume_report_at` in `_inject_opening`) sits in §9, the
   campaign dispatch slice; #1123's three parts (the `health` hint, the range text, the `value` default) sit in §5,
   the `build_orchestrator` slice; and #863's three DROP-class orchestrator SEM_TRACE wraps widen #863 beyond its
   own scan by the same decision.
@@ -1284,6 +1284,11 @@ they are ready, and the gate takes the next free number when it is done, still o
   no phone work is part of this exit; D6.)*
 
 ### 1.3.6, "The loop, phase 2"
+> **1.3.6 itself shipped as "Who said it" (2026-12-17):** its plan and released block live in
+> [release_1_3_6.md](release_1_3_6.md), and its release notes in
+> [docs/announcements/release_1_3_6.md](../announcements/release_1_3_6.md). Loop phase 2 below did not gate it and
+> continues as a line (release_1_3_6.md line 3).
+>
 - **`run_agentic_loop` and `execute_and_learn`** ([#1150](https://github.com/dennys246/Maxim/issues/1150)) to 1,000 lines or fewer
   (item `1323.functions-1000`; it was 200 until #1323).
 - **[loop_stack_builder.md](loop_stack_builder.md)** (owner decision 2026-10-17): its trigger fired

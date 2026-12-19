@@ -18,7 +18,7 @@ from typing import Any, TypeVar
 import yaml
 
 from maxim.exceptions import ConfigurationError, InvalidConfigError, RobotsConfigError
-from maxim.hardware.devices_types import HARDWARE_ID_PATTERN, UNPINNED_LITERAL, DevicePin
+from maxim.hardware.devices_types import HARDWARE_ID_PATTERN, UNPINNED_LITERAL, DeviceEntry, DevicePin, ResolvedDevice
 from maxim.hardware.registry import RobotRegistry
 from maxim.utils.format_version import check_format_version
 
@@ -192,6 +192,12 @@ def _parse_launch(robot_id: str, raw: Any) -> dict[str, Any]:
     for key, value in raw.items():
         if type(value) is not _LAUNCH_KEYS[key]:
             raise _entry_error(robot_id, f"'launch.{key}' must be a {_LAUNCH_KEYS[key].__name__}, got {value!r}")
+    from maxim.modes.definitions import EMBODIED_RUN_MODES
+
+    if "mode" in raw and raw["mode"] not in EMBODIED_RUN_MODES:  # §3a: agentic and operational names are refused
+        raise _entry_error(
+            robot_id, f"'launch.mode' must be an embodied run mode {sorted(EMBODIED_RUN_MODES)}, got {raw['mode']!r}"
+        )
     return dict(raw)
 
 
@@ -709,7 +715,12 @@ class RobotRequest:
     new, strict surface. Otherwise the run is legacy: ``typed_name`` is a typed ``--robot``/``--robot-name`` (or a
     library caller's ``robot_name=``, labelled by ``typed_source``), else ``$MAXIM_ROBOT_NAME``, else the default.
     ``unpinned`` is the operator's typed ``--unpinned`` grant. ``robot_id`` is a library caller's registry id
-    override (``Maxim(robot_id=...)``), the legacy lookup key in place of the daemon name.
+    override (``Maxim(robot_id=...)``), the legacy lookup key in place of the daemon name. ``media_required`` is the
+    typed ``--require-media`` grant (#1806 PR 2b-i): the runtime requires a live camera at connect when its run mode
+    perceives (``embodied_runtime.connection.ConnectionMixin._camera_required``). ``verified`` is ``maxim embody``'s
+    checked plan (#1806 PR 2b-ii, owner D29): the selection refuses unless the entry is still exactly the one planned,
+    and the connect dials the plan's verified address first, so nothing is re-resolved between the plan block and the
+    launch.
 
     In-process only (the CLI hands it to ``selfy.Maxim``); it never persists or crosses a wire, so CC3 does not
     apply.
@@ -721,10 +732,20 @@ class RobotRequest:
     typed_source: str = "--robot-name"
     unpinned: bool = False
     robot_id: str | None = None
+    media_required: bool = False  # the run's typed --require-media (#1806 PR 2b-i): connect with the camera or refuse
+    verified: ResolvedDevice | None = None  # maxim embody's resolution (PR 2b-ii, D29); only with ``device``
+
+    def __post_init__(self) -> None:
+        # a plan's address may only be dialled for the entry it planned: never for a legacy or another selection
+        if self.verified is not None and (self.device is None or self.verified.entry.name != self.device):
+            raise ValueError(
+                f"RobotRequest.verified is for entry {self.verified.entry.name!r} and needs device= that names it "
+                f"(got device={self.device!r})"
+            )
 
     def describe(self) -> str:
         """The request for the startup log: never ``None``, and it names the source (§3.1, adversarial N12)."""
-        grant = ", --unpinned" if self.unpinned else ""
+        grant = (", --unpinned" if self.unpinned else "") + (", --require-media" if self.media_required else "")
         if self.device is not None:
             return f"entry {self.device!r} ({self.device_source}{grant})"
         name, source = resolve_daemon_name(self.typed_name, typed_source=self.typed_source)
@@ -753,6 +774,7 @@ def robot_request(
     unpinned: bool = False,
     typed_source: str = "--robot-name",
     robot_id: str | None = None,
+    media_required: bool = False,
     log: logging.Logger | None = None,
 ) -> RobotRequest:
     """The run's :class:`RobotRequest` from typed flags and the environment, in §3.1's precedence.
@@ -781,12 +803,29 @@ def robot_request(
             )
         if device is not None:
             _log_outranked_robot_name(f"--device {device!r}", log)
-            return RobotRequest(device=_explicit_name(device, "--device"), unpinned=unpinned, robot_id=robot_id)
-        return RobotRequest(typed_name=typed_name, typed_source=typed_source, unpinned=unpinned, robot_id=robot_id)
+            return RobotRequest(
+                device=_explicit_name(device, "--device"),
+                unpinned=unpinned,
+                robot_id=robot_id,
+                media_required=media_required,
+            )
+        return RobotRequest(
+            typed_name=typed_name,
+            typed_source=typed_source,
+            unpinned=unpinned,
+            robot_id=robot_id,
+            media_required=media_required,
+        )
     if env_device is not None:
         _log_outranked_robot_name(f"${DEVICE_ENV}={env_device!r}", log)
-        return RobotRequest(device=env_device, device_source=f"${DEVICE_ENV}", unpinned=unpinned, robot_id=robot_id)
-    return RobotRequest(unpinned=unpinned, robot_id=robot_id)
+        return RobotRequest(
+            device=env_device,
+            device_source=f"${DEVICE_ENV}",
+            unpinned=unpinned,
+            robot_id=robot_id,
+            media_required=media_required,
+        )
+    return RobotRequest(unpinned=unpinned, robot_id=robot_id, media_required=media_required)
 
 
 def _log_outranked_robot_name(chosen: str, log: logging.Logger) -> None:
@@ -861,24 +900,27 @@ def select_robot(robots_config: RobotsConfig, request: RobotRequest) -> RobotSel
     return _select_legacy(robots_config, request)
 
 
-def mesh_name_claim(name: str) -> str | None:
-    """The mesh node name (``~/.config/maxim/mesh.yml``) that claims ``name``, compared casefolded, else ``None``.
-
-    One name namespace (#1806 §1): a device name may not also be a node's. No mesh.yml (a solo box) claims nothing;
-    a malformed or unreadable one is a WARNING and claims nothing, so a broken mesh file never blocks a robot.
-    """
+def mesh_node_names(*, why: str) -> list[str]:
+    """The mesh node names (``~/.config/maxim/mesh.yml``); none on a solo box. One name namespace (#1806 §1): a
+    device name may not also be a node's. A malformed or unreadable mesh.yml is a WARNING (``why`` says what is not
+    being checked) and names nothing, so a broken mesh file never blocks a robot. The one reader of mesh.yml for
+    device names: :func:`mesh_name_claim` and ``maxim discover``'s mesh-node listing."""
     from maxim.exceptions import ConfigDirUnreadable
     from maxim.peer.mesh_config import MeshConfigError, read_mesh_config
 
     try:
         mesh = read_mesh_config()
     except (MeshConfigError, ConfigDirUnreadable, OSError) as e:
-        logger.warning("mesh.yml could not be read (%s); not checking %r against mesh node names", e, name)
-        return None
-    if mesh is None:
-        return None
+        logger.warning("mesh.yml could not be read (%s); %s", e, why)
+        return []
+    return [node.name for node in mesh.nodes] if mesh is not None else []
+
+
+def mesh_name_claim(name: str) -> str | None:
+    """The mesh node name that claims ``name``, compared casefolded, else ``None`` (:func:`mesh_node_names`)."""
     folded = name.casefold()
-    return next((node.name for node in mesh.nodes if node.name.casefold() == folded), None)
+    names = mesh_node_names(why=f"not checking {name!r} against mesh node names")
+    return next((node for node in names if node.casefold() == folded), None)
 
 
 def _select_explicit(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:
@@ -907,10 +949,23 @@ def _select_explicit(robots_config: RobotsConfig, request: RobotRequest) -> Robo
             f"robots.yaml entry {name!r} has no address (no host:, hostname: or config.robot_name); {source} never "
             "dials a guessed <name>.local for an unpinned entry, --unpinned or not"
         )
+    _refuse_changed_since_plan(entry, request)
     daemon_name = str(entry.config.get("robot_name") or DEFAULT_ROBOT_NAME)
     # a library caller's explicit robot_id= stays the registry id here too (review W6), else the entry's id
     robot_id = request.robot_id or entry.robot_id
     return RobotSelection(entry=entry, robot_id=robot_id, daemon_name=daemon_name, source=source, strict=True)
+
+
+def _refuse_changed_since_plan(entry: RobotConfig, request: RobotRequest) -> None:
+    """``maxim embody``'s launch connects only the entry its plan block showed (#1806 PR 2b-ii, D29): any field
+    edited since (the pin, the address, the config) refuses the run rather than launch something unshown."""
+    from maxim.exceptions import DeviceSelectionRefused
+
+    planned = request.verified
+    if planned is not None and DeviceEntry.from_robot_config(entry) != planned.entry:
+        raise DeviceSelectionRefused(
+            f"robots.yaml entry {entry.robot_id!r} changed after maxim embody checked it; run maxim embody again"
+        )
 
 
 def _select_legacy(robots_config: RobotsConfig, request: RobotRequest) -> RobotSelection:
@@ -1036,6 +1091,7 @@ def resolve_robot_connection(
     # where .local resolution is blocked. Declared keys win over the inline defaults; wiring-layer keys (body,
     # audio_localization) are filtered to the constructor's signature by connect_robot.
     connect_config = entry_connect_config(entry, {"robot_name": selection.daemon_name, "media_backend": media_backend})
+    connect_config = _dial_verified_address(connect_config, request.verified)
     if entry is None and robots_cfg.robots:
         # F1: several robots, none matching and none marked primary. Never adopt a foreign robot's config or body.
         log.warning(
@@ -1061,6 +1117,15 @@ def resolve_robot_connection(
         # not set one (or there is no entry), so a LOCAL backend never reaches a networked connect.
         connect_config = check_reachy_media(connect_config, where="the run's media_backend", error=InvalidConfigError)
     return selection, robot_type, connect_config
+
+
+def _dial_verified_address(connect_config: dict[str, Any], verified: ResolvedDevice | None) -> dict[str, Any]:
+    """``maxim embody``'s verified IPv4 as the address dialled first (#1806 PR 2b-ii, D29), for a networked entry the
+    plan reached; a tunnel or ``localhost_only`` entry, or a plan that dialled nothing, is left as configured. The
+    connect still checks the pin on its own session (§4.3): this carries the address, never the trust."""
+    if verified is None or verified.address is None or verified.entry.link != "network":
+        return connect_config
+    return {**connect_config, "host": verified.address}
 
 
 def connect_configured_robots(

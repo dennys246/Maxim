@@ -171,18 +171,20 @@ def test_the_cell_installs_only_the_extra_verifies_it_and_runs_offline():
 
 
 # M69 (docs/plans/outstanding.md), mechanized: every extra is in the matrix, or named here. The order of R2's rollout
-# (readiness_and_extras_standards.md §R2 "Order"): tts and console in 1.3.3; reachy and audio next; the rest after.
+# (readiness_and_extras_standards.md §R2 "Order"): tts and console in 1.3.3; reachy (#1980); audio next; the rest after.
 # This list may only SHRINK: an extra leaves it in the PR that adds its cells, and a new extra is born in the matrix.
 _NOT_YET_IN_MATRIX = frozenset(
     {
         "audio", "comms", "database", "llm-anthropic", "llm-llama", "llm-openai", "llm-server", "llm-torch", "pi",
-        "reachy", "search", "semantic", "sign", "temporal", "training", "vision", "yolo",
+        "search", "semantic", "sign", "temporal", "training", "vision", "yolo",
     }
 )  # fmt: skip
 # Not libraries a user installs for a capability: an aggregate of the others, and the dev/test toolchain. CLOSED: a
 # new extra may not be parked here to dodge the matrix and the ceiling (the test pins it exactly).
 _NOT_A_CAPABILITY = frozenset({"all", "test"})
-_NOT_YET_CEILING = 17  # the count with tts and console in (1.3.3); lower it with the list, never raise it
+_NOT_YET_CEILING = (
+    16  # 17 with tts and console in (1.3.3), 16 with reachy (#1980); lower it with the list, never raise it
+)
 
 
 def test_every_extra_is_in_the_matrix_or_named_as_not_yet():
@@ -194,3 +196,81 @@ def test_every_extra_is_in_the_matrix_or_named_as_not_yet():
     assert not set(M.EXTRAS) & _NOT_YET_IN_MATRIX
     assert len(_NOT_YET_IN_MATRIX) <= _NOT_YET_CEILING
     assert _NOT_A_CAPABILITY == {"all", "test"}
+
+
+def _repo_local_imports(path: Path) -> set[str]:
+    """Repo paths of the ``tests/`` and ``scripts/`` modules ``path`` imports (any depth in the file) or names as a
+    ``pytest_plugins`` entry, at any depth under ``tests/`` and ``scripts/`` (a package maps to its ``__init__.py``).
+    Not ``src/``: it is not the lane's own code (each extra's table lists the ``src/`` paths it exercises). Not
+    derivable, so listed by hand: the shell and non-import files the lane runs (``ci_netns.sh``, its probe), and
+    relative imports (none in these files). A dotted name resolves from the repo root (``tests.thread_guard``); a bare
+    one from the importing file's own directory too (a script puts ``scripts/`` on ``sys.path`` for ``_child_env``)."""
+    import ast
+
+    modules: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules.add(node.module)
+            modules |= {f"{node.module}.{a.name}" for a in node.names}
+        elif isinstance(node, ast.Import):
+            modules |= {a.name for a in node.names}
+        elif isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "pytest_plugins" for t in node.targets):
+            elts = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+            modules |= {e.value for e in elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+    found = set()
+    for module in modules:
+        base = module.replace(".", "/")
+        for root in (ROOT, path.parent):
+            for candidate in (root / f"{base}.py", root / base / "__init__.py"):  # a module, or a package
+                if candidate.is_file() and ROOT in candidate.resolve().parents:
+                    found.add(str(candidate.resolve().relative_to(ROOT)))
+    return {f for f in found if f.startswith(("tests/", "scripts/"))}
+
+
+def test_the_shared_paths_hold_every_repo_module_the_lane_loads():
+    """#1980 design pass S5: SHARED_PATHS had missed thread_guard.py, package_attribute_guard.py and _child_env.py,
+    so a PR changing one ran no cell. Derived, not listed: what the conftest, the helper and the roster script
+    import from tests/ and scripts/, transitively, must each be shared."""
+    todo = ["tests/conftest.py", "scripts/extras_matrix.py", "scripts/check_lane_roster.py"]
+    seen: set[str] = set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        todo.extend(_repo_local_imports(ROOT / path) - seen)
+    missing = sorted(seen - set(M.SHARED_PATHS))
+    assert not missing, f"the lane loads these but scripts/extras_matrix.py::SHARED_PATHS lacks them: {missing}"
+
+
+def test_the_cell_only_extras_are_the_matrix_minus_the_other_lanes_extras():
+    """The conftest's unmarked-skip guard (#1980) covers exactly the matrix extras no other lane installs: an extra
+    whose only lane is its R2 cell. Derived from the workflows' ``--require-extras=`` lists, so an extra that gains a
+    cell (audio next) or loses its other lane joins the guard here, not by memory."""
+    from tests.conftest import _MARKER_REQUIRED_WHEN_SKIPPED
+
+    other_lanes: set[str] = set()
+    for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for value in re.findall(r"--require-extras=(\S+)", workflow.read_text(encoding="utf-8")):
+            if "matrix.extra" not in value:
+                other_lanes |= {e.strip(" \\'\"") for e in value.split(",") if e.strip(" \\'\"")}
+    assert other_lanes, "the parse found no other lane's extras"
+    assert set(_MARKER_REQUIRED_WHEN_SKIPPED) == set(M.EXTRAS) - other_lanes
+
+
+def test_the_reachy_cell_installs_what_the_aarch64_check_says_pygobject_and_pycairo_build_with():
+    """#1980 wire review N1: the build inputs are listed by hand in several places (this cell, the aarch64 jobs,
+    scripts/check_aarch64_install.py::_SOURCE_OK). The cell must hold every package the check names, bar
+    ``python3-dev`` (setup-python's interpreter ships its headers), so a change there reaches the cell."""
+    from scripts import check_aarch64_install
+
+    step = next(
+        s for s in JOB["steps"] if "reachy" in str(s.get("if", "")) and "ci_apt_install.sh" in str(s.get("run"))
+    )
+    installed = set(str(step["run"]).split())
+    wanted = {p for packages in check_aarch64_install._SOURCE_OK.values() for p in packages.split()} - {"python3-dev"}
+    assert wanted <= installed, sorted(wanted - installed)
+    names = [s.get("name") for s in JOB["steps"]]
+    assert names.index(step["name"]) < names.index("Pin the extra's requirements"), (
+        "the latest dry-run builds the sdists"
+    )
