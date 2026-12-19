@@ -250,7 +250,7 @@ def test_every_nudge_the_detector_sends_names_no_tool_of_the_agent(ping_pong: bo
     from types import SimpleNamespace
 
     agent = ["sense_tools", "base_humanoid_turn_left"]
-    detector, injected = _detector([SimpleNamespace(tool_name=t, blocked=False) for t in agent])
+    detector, injected = _detector([SimpleNamespace(tool_name=t, blocked=False, utterance=None) for t in agent])
     for _ in range(3):  # nudges 1 and 2, then the REPEATED STALL
         detector._nudge(ping_pong, 6, 2)
     assert len(injected) == 3 and injected[2].startswith("SYSTEM: REPEATED STALL (#3)")
