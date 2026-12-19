@@ -1796,6 +1796,7 @@ def run_benchmark(
     ) -> SimResult:
         """run_one_sim; a failure is written as a failed row (#1003), then aborts the fire as before. ``position``
         is a B4 row's place in its attempt's drawn order."""
+        launched = time.time()
         try:
             return run_one_sim(**kwargs)
         except Exception as exc:
@@ -1811,6 +1812,8 @@ def run_benchmark(
             )
             if position is not None:
                 rec["b4"] = {**(rec.get("b4") or {}), "chain_position": position}
+            if b4_block is not None:
+                rec["ts"] = launched  # prereq 7 §6: a failed B4 row has no child start, so its own launch time
             _b4_stamp(rec)
             out_f.write(json.dumps(rec) + "\n")
             out_f.flush()
@@ -2041,6 +2044,16 @@ def _b4_goal(arm: str, scenario: str) -> str:
     return SCENARIO_GOAL[scenario]
 
 
+def _set_b4_row_ts(rec: dict[str, Any]) -> None:
+    """A B4 row's top-level ``ts`` is its child's start, ``sims[0].ts`` (prereq 7 §6), never the write time, so the
+    prereg-precedes-data check and the BF2 data time read when the row RAN. June's ``build_record`` output is
+    untouched. A row whose child stamped no start gets none (its attempt then fails the chain-order check)."""
+    sims = rec.get("sims")
+    start = sims[0].get("ts") if isinstance(sims, list) and len(sims) == 1 and isinstance(sims[0], dict) else None
+    if isinstance(start, (int, float)) and not isinstance(start, bool):
+        rec["ts"] = start
+
+
 def _run_b4_attempt(
     block: _b4_block.Block,
     key: tuple[str, int, int],
@@ -2108,6 +2121,7 @@ def _run_b4_attempt(
             experiment=_b4_fence.B4_EXPERIMENT_ID,
         )
         rec["b4"] = {**(rec.get("b4") or {}), "chain_position": position}
+        _set_b4_row_ts(rec)
         emit(rec)
         done[arm] = sim
 

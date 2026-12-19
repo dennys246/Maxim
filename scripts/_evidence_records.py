@@ -929,6 +929,15 @@ def judge_verdict(rec: dict, j: Judgement, ctx: Ctx) -> None:
     if rec.get("mock") is not False or any(r.get("mock") is not False for r in rows):
         j.fail("verdict over mock (or unmarked) rows")
         return
+    values = as_dict(ctx.table.get(str_field(rec, "kind"))).get("values")
+    if isinstance(values, list) and rec.get("verdict") not in values:
+        j.fail(f"verdict {rec.get('verdict')!r} is not a value its kind lists {values} (prereq 7, §1)")
+    if str_field(rec, "kind") in B4_KINDS:
+        # Its rows file carries the B4 marker kinds, accepted for these kinds only, and only the passing final
+        # attempts' rows are judged as evidence: the rule does both (prereq 7 §3, S4).
+        judge_provenance(rec.get("provenance"), j, ctx, "verdict provenance", allow_dirty_ok=False)
+        judge_complete(rec, rows, scoped, set(), j, ctx)
+        return
     kinds = {kind_of(r) for r in rows}
     sub = Judgement(path=data_rel, status=ESTABLISHED)
     j_counted: set[str] = set()
@@ -971,7 +980,12 @@ COMPLETE_RULES = {
     "exp61_verdict": "campaign_pairs",
     "exp62_verdict": "campaign_seeds",
     "b1_verdict": "b1_campaign",
+    # B4 prerequisite 7a (docs/plans/b4_prereq7_evidence_approach.md §3): one rule over the whole fire, in _evidence_b4.
+    "b4_verdict": "b4_fire",
+    "b4_narrow_verdict": "b4_fire",
+    "b4_pilot_verdict": "b4_fire",
 }
+B4_KINDS = frozenset(k for k, rule in COMPLETE_RULES.items() if rule == "b4_fire")
 
 
 def judge_complete(rec: dict, rows: list[dict], scoped: list[dict], counted: set[str], j: Judgement, ctx: Ctx):
@@ -1268,12 +1282,20 @@ def b1_campaign(rec, rows, scoped, counted, spec, j: Judgement, ctx: Ctx) -> Non
         j.fail("complete-run: every attempt_start needs exactly one row and every row its attempt_start")
 
 
+def b4_fire(rec, rows, scoped, counted, spec, j: Judgement, ctx: Ctx) -> None:
+    """The B4 fire rule lives in ``_evidence_b4`` (it imports this module, so the import is here, at call time)."""
+    import _evidence_b4
+
+    _evidence_b4.b4_fire(rec, rows, scoped, counted, spec, j, ctx)
+
+
 RULES = {
     "exp53_runs": exp53_runs,
     "seeds_per_run_arm": seeds_per_run_arm,
     "campaign_pairs": campaign_pairs,
     "campaign_seeds": campaign_seeds,
     "b1_campaign": b1_campaign,
+    "b4_fire": b4_fire,
 }
 
 
