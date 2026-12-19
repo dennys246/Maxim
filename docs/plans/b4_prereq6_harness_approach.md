@@ -122,7 +122,7 @@ Arms whose build is missing stay refused at start as today (pins naming any arm 
     them in rows AND in pins, so an open entry pinned from a reference run cannot match itself. A component needs a
     root in {bundled, data_home, campaign}, a relative path with no `..` segment, backslash or drive letter, and a hex64
     sha256; a config file or `llm_config` entry needs `{path: str, sha256: hex64}`. `llm_config` is the absolute
-    realpath. Problem messages print root and sha only, never a path that could carry a home directory.
+    realpath. Problem messages print root and sha only (`llm_config`: sha only; a wrong cwd or pins file: no value), never a path that could carry a home directory.
   - **`channels.cloud_allowed`** must hold both role routers, `llm` and `aut`, each False: every run with an LLM binds
     both (one key per role even when shared; ea, B4a round 1). A stamp missing either no longer passes as "every
     router is False".
