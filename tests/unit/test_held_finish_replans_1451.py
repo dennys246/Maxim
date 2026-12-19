@@ -186,7 +186,6 @@ def test_the_second_finish_runs_and_names_the_unread_inputs(caplog: pytest.LogCa
     ("tool", "liveness_on", "heard"),
     [
         ("finish_simulation", True, ["goal"]),  # nothing unread
-        ("finish_simulation", True, ["goal", "[ACTION_FOLLOWUP type=x tool=y query='z']: r"]),  # not an input
         ("finish_simulation", False, ["goal", "USER GUIDANCE: wait"]),  # no planning liveness (the AUT)
         ("send_message", True, ["goal", "USER GUIDANCE: wait"]),  # does not end the run
     ],
@@ -244,12 +243,16 @@ def test_the_follow_up_fold_and_the_re_plan_share_one_unread_test() -> None:
     from maxim.runtime.loop_submit import _take_deferred_inputs
     from maxim.runtime.loop_controller import _unread_inputs, is_unread_input
 
-    lines = ["", "seen", "[ACTION_FOLLOWUP type=x]: r", "new"]
-    assert [c for c in lines if is_unread_input(c, ["seen"], waiting=())] == ["new"]
+    # A line shaped like a tool follow-up is a heard input like any other (#835, owner 2026-12-18): the follow-up
+    # rides the request typed and never enters the inputs, so no reader skips a line by its wording.
+    lookalike = "[ACTION_FOLLOWUP type=x]: r"
+    lines = ["", "seen", lookalike, "new"]
+    assert [c for c in lines if is_unread_input(c, ["seen"], waiting=())] == [lookalike, "new"]
     ctrl, memory, _e, _s = _seam(heard=lines[1:], processed=["seen"])
-    assert _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=()) == [("new", InputSource.UNKNOWN)]
+    expected = [(lookalike, InputSource.UNKNOWN), ("new", InputSource.UNKNOWN)]
+    assert _unread_inputs(memory, ctrl.processed_cli_inputs, waiting=()) == expected
     taken = _take_deferred_inputs(SimpleNamespace(cli_inputs=list(lines)), ["seen"], True, waiting=())
-    assert taken == [("new", InputSource.UNKNOWN)]
+    assert taken == expected
 
 
 def test_the_tool_a_call_would_run_is_resolved_through_its_alias() -> None:

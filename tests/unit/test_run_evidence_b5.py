@@ -460,6 +460,12 @@ def _seal_run_for_real(monkeypatch: pytest.MonkeyPatch, data_home: Path, token: 
         writers=None,
         aut_thread=None,
         dm_thread=None,
+        # B4 prereq 4 (#2009): the fields the semantic_components and aut_turn stamps read
+        session_id="S_end",
+        adopted=None,
+        aut_memory_hub=None,
+        aut_imagination_trigger=None,
+        bridge=None,
     )
     report = SimulationReport(session_id="S_end", goal="g", mode="narrator")
     reports = data_home / "sim_reports"

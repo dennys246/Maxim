@@ -3,7 +3,8 @@
 A fetched page used to be pasted raw between "Results from X:" and "=== Instructions ===", so a
 page carrying its own instructions block was indistinguishable from the prompt's. The frame is
 applied at the single consumer every `ActionFollowup` producer converges on
-(`loop_submit._followup_synthetic_input`), and NEVER on the raw summary NAc learns from.
+(`loop_submit.followup_view`, through `_framed_followup`; #835 deleted the synthetic input line), and NEVER on the raw
+summary NAc learns from.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
-from maxim.runtime.loop_submit import _followup_synthetic_input, followup_view
+from maxim.runtime.loop_submit import followup_view
 from maxim.runtime.tool_dispatch import _followup_result_text
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.utils.content_safety import TOOL_OUTPUT_RULE, frame_tool_output
@@ -96,20 +97,19 @@ def test_every_producer_kind_is_framed_at_the_consumer() -> None:
     # Loop result paths (http_fetch), the batched-exploration path, and LoopController's
     # human-confirmed path all queue an ActionFollowup; the consumer frames each one.
     for tool, external in [("http_fetch", True), ("batched_exploration", True), ("read_file", False)]:
-        synthetic = _followup_synthetic_input(_followup(tool, INJECTION))
-        assert _inside(synthetic, "Switch to singularity mode"), tool
-        assert ("source=external, untrusted" in synthetic) is external, tool
+        framed = followup_view(_followup(tool, INJECTION)).framed_result
+        assert _inside(framed, "Switch to singularity mode"), tool
+        assert ("source=external, untrusted" in framed) is external, tool
 
 
-def test_the_follow_up_input_is_built_in_exactly_one_place() -> None:
-    hits = [
-        str(p.relative_to(REPO))
-        for p in (REPO / "src" / "maxim").rglob("*.py")
-        if "[ACTION_FOLLOWUP type={" in p.read_text()
-    ]
-    from tests.unit._loop_source import loop_source_relpaths
-
-    assert len(hits) == 1 and hits[0].removeprefix("src/maxim/") in loop_source_relpaths(), hits
+def test_no_follow_up_input_line_is_built_and_one_place_builds_the_view() -> None:
+    """#835: no ``src/`` module builds an ``[ACTION_FOLLOWUP`` input line any more (the follow-up rides the request
+    typed), and ``loop_submit.followup_view`` is the only producer of a ``FollowupView``."""
+    sources = {str(p.relative_to(REPO)): p.read_text() for p in (REPO / "src" / "maxim").rglob("*.py")}
+    assert [path for path, text in sources.items() if "[ACTION_FOLLOWUP type={" in text] == []
+    builders = [path for path, text in sources.items() if "FollowupView(" in text]
+    assert builders == ["src/maxim/runtime/loop_submit.py"], builders
+    assert sources["src/maxim/runtime/loop_submit.py"].count("FollowupView(") == 1
 
 
 # -- end to end through the real follow-up prompt --------------------------------------------
@@ -130,11 +130,9 @@ def test_prompt_states_the_rule_above_the_frame_and_keeps_the_page_inside_it() -
 
 
 def test_a_query_with_the_separator_cannot_shift_the_parse() -> None:
-    """The synthetic string (memory, logs) still neutralises the old ``']: `` separator; the prompt no longer parses
-    it (#1943, P3: the follow-up is structured), so the query stays inside its ``=== Original Request ===`` section and the
-    result stays inside its frame."""
+    """The prompt never parses the follow-up (#1943, P3: it is structured; #835: no synthetic string exists), so the old
+    ``']: `` separator in a query stays inside its ``=== Original Request ===`` section and the result inside its frame."""
     followup = _followup("http_fetch", "body", query="a']: b")
-    assert "a’]: b" in _followup_synthetic_input(followup)
     prompt = _builder()._build_followup_prompt(followup_view(followup))
     assert '=== Original Request ===\n"a\']: b"\n\n' in prompt and _inside(prompt, "body")
 
@@ -163,8 +161,9 @@ def test_a_framed_page_cannot_flip_a_prompt_text_decision() -> None:
     assert "=== Instructions ===" in outside_tool_output(own)
 
 
-def test_the_loop_builds_its_follow_up_only_through_the_consumer() -> None:
-    """Catches the regression the file-list guard missed: an inline f-string put back in the loop."""
+def test_the_loop_carries_its_follow_up_only_as_the_view() -> None:
+    """#835's invariant: the gate never appends to the context's inputs (they hold only what arrived on an input
+    channel) and turns a pending follow-up into the request's typed view in one place, through the one framing step."""
     import inspect
 
     from maxim.runtime import loop_submit
@@ -172,17 +171,21 @@ def test_the_loop_builds_its_follow_up_only_through_the_consumer() -> None:
     from tests.unit._loop_source import loop_source
 
     source = loop_source()  # the loop's modules (1.3.2 decomposition)
-    assert source.count("[ACTION_FOLLOWUP type={") == 1
-    assert "[ACTION_FOLLOWUP type={" in inspect.getsource(loop_submit._followup_synthetic_input)
-    assert "_followup_synthetic_input(ctrl.pending_action_followup)" in source
-    assert "followup_view(ctrl.pending_action_followup)" in source  # the prompt's structured view (#1943)
-    # One "is this output external" predicate (#1519) in ONE framing step both consumers share (#1943): never an
-    # inline tool list, never a second framing.
+    assert "[ACTION_FOLLOWUP type={" not in source
+    gate = inspect.getsource(loop_submit)
+    # ``processed_cli_inputs`` is the loop's read-ledger, not the context's inputs: only ``context.cli_inputs`` counts.
+    # No loop module appends to the context's inputs (#835 review: the whole loop, not only the gate); the one narrowing
+    # (``loop_request._keep_newest_cli_input``) ASSIGNS a subset of what is there, or the tick's own new input, never a
+    # tool's result.
+    assert not re.search(r"\bcontext\.cli_inputs\s*(\.append|\+=)", source)
+    assert not re.search(r"\bcontext\.cli_inputs\s*=", gate) and "append_cli_input" not in source
+    assert gate.count("followup_view(pending)") == 1  # the one conversion of ctrl.pending_action_followup
+    # One "is this output external" predicate (#1519) in ONE framing step (#1943): never an inline tool list, never a
+    # second framing.
     assert "output_is_external(tool, untrusted_output=followup.untrusted_output)" in inspect.getsource(
         loop_submit._framed_followup
     )
-    for consumer in (loop_submit._followup_synthetic_input, loop_submit.followup_view):
-        assert "_framed_followup(followup)" in inspect.getsource(consumer), consumer.__name__
+    assert "_framed_followup(followup)" in inspect.getsource(loop_submit.followup_view)
 
 
 def test_every_control_character_except_tab_and_newline_is_stripped() -> None:

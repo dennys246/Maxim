@@ -70,8 +70,9 @@ class RunResult:
     duration_s: float = 0.0
     turns: int = 0
     error: str | None = None
-    #: The run was refused (``RUN_REFUSALS``: the offline latch, a leader refusal, or an llm.json the model's build
-    #: cannot apply, #1601), not failed: ``error`` says why, and the run is never scored (#1315 item 10b, owner
+    #: The run was refused (``RUN_REFUSALS``: the offline latch, a leader refusal, an llm.json the model's build
+    #: cannot apply, #1601, or a sim sandbox that could not be built, #1596, which is the box's and so repeats for
+    #: every model), not failed: ``error`` says why, and the run is never scored (#1315 item 10b, owner
     #: decision V26).
     refused: bool = False
 
@@ -96,7 +97,7 @@ class ModelResult:
     #: Whether the applied thresholds held, on their own. ``passed`` is the verdict: thresholds held, at least one
     #: applied, every expectation met, no run errored (owner decision 2026-10-17). None = a report saved before it.
     thresholds_passed: bool | None = None
-    #: Why a run of this model was refused (offline, a leader refusal), or None: a refused model is reported, not
+    #: Why a run of this model was refused (offline, a leader refusal, no sandbox), or None: a refused model is reported, not
     #: scored or ranked (#1315 item 10b, owner decision V26).
     refused: str | None = None
 
