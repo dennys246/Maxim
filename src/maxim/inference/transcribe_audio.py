@@ -49,21 +49,22 @@ def load_whisper_config() -> WhisperConfig:
 
     Config sources (in order of precedence):
     1. Environment variables (MAXIM_WHISPER_*)
-    2. data/util/whisper.json
+    2. The file ``MAXIM_WHISPER_CONFIG`` names, else ``<data home>/util/whisper.json``
     3. Default values
+
+    Never the launch directory (#1825): a ``whisper.json`` there is ignored with one WARNING naming where to move it.
     """
     default = WhisperConfig()
 
     # Find config file
-    from maxim.utils.paths import resolve_user_state
+    from maxim.utils.paths import resolve_user_state, warn_ignored_launch_dir_config
 
     candidates = [
         os.getenv("MAXIM_WHISPER_CONFIG", ""),
         str(resolve_user_state("util/whisper.json")),
-        os.path.join(os.getcwd(), "whisper.json"),
     ]
-
     raw: dict[str, Any] = {}
+    found = False
     for path in candidates:
         if path and os.path.isfile(path):
             try:
@@ -71,9 +72,12 @@ def load_whisper_config() -> WhisperConfig:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     raw = loaded
+                    found = True
                     break
             except Exception:
                 pass
+    if not found:  # the old order went on to ./whisper.json only here, and never read ./data/util/whisper.json
+        warn_ignored_launch_dir_config("whisper.json", candidates, move_to=Path(candidates[1]), launch_dirs=((),))
 
     # Helper to get config value with env override
     def get_str(key: str, default_val: str) -> str:
