@@ -214,9 +214,9 @@ class LoopController:
         (``UserInput.loop_reply``: a sim response policy's answer, the non-interactive auto-yes, a timeout retry's
         answer) is not one (owner decision 2026-11-28, #1845 (a)): before, a sim's "yes" to each confirmation reset
         the count, so a model that kept naming a gate-refused tool re-planned for the whole run. It still preempts,
-        as before. A tool's ``[ACTION_FOLLOWUP`` result does neither. Its two lines log as the loop's (``_loop_logger``),
+        as before. A tool's result never arrives here (#835: it rides the request typed, never as an input), so a line
+        that only LOOKS like one is a person's words like any other. Its two lines log as the loop's (``_loop_logger``),
         as they did in the body."""
-        from maxim.runtime.loop_perception import is_tool_followup
 
         # ───────────────────────────────────────────────────────────────
         # PREEMPTION: New user/sim input interrupts followup chains
@@ -226,8 +226,6 @@ class LoopController:
         # When a new percept arrives from the orchestrator during this
         # loop, we must cancel the pending followup so the new input
         # gets submitted to the LLM instead.
-        if is_tool_followup(cli_text):
-            return
         if not user_input.loop_reply:
             self.note_user_input(cli_text, user_input.source)  # a new user turn, whatever its channel (#1413)
         if self.pending_action_followup:
@@ -424,16 +422,13 @@ class LoopController:
     ) -> bool:
         """The tick's input as the answer to whichever gating prompt is pending (#1185): the action confirmation,
         the timeout retry, then the plan approval. True when the input was the answer (consumed: the caller drops
-        it, as the next turn it is not). A tool's ``[ACTION_FOLLOWUP`` result is never an answer to any prompt.
+        it, as the next turn it is not). A tool's result never arrives here (#835), and who may answer is
+        ``answer_source``'s to say, never the text's wording.
         The callables are the run's (``LoopRun``), ``observation`` this tick's, ``sim`` the run's adapter, and
         ``answer_source`` who this tick's input came from (``UserInput.source``; required: these handlers run before
         ``store_user_input``, so ``state.data["pending_user_input_source"]`` still names the previous input's), and
         ``answers`` the prompt the loop's own reply answers (``UserInput.answers``; required, "" for any other input:
         a reply routed by the old order could answer the wrong prompt)."""
-        from maxim.runtime.loop_perception import is_tool_followup
-
-        if is_tool_followup(cli_text):
-            return False
         # The loop's own reply names the prompt it answers (#1185), whoever made it (the sim's policy or the loop): a
         # timeout retry's "yes" must never reach a confirmation pending at the same time (it would run the parked
         # action, or be refused there, and strand the retry), and vice versa.
@@ -1338,22 +1333,15 @@ def _warn_replan_off_once(obj: Any, lacks: str) -> None:
 def is_unread_input(line: Any, processed_cli_inputs: Any, *, waiting: Collection[str]) -> bool:
     """THE test of an input the loop has heard but not yet submitted, shared by all three readers of memory's inputs:
     the triggering-input scan (``loop_submit._scan_context_inputs``), the follow-up's fold of held inputs
-    (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). A synthetic follow-up line is not an input.
-    Nor is a text still waiting in ``DEFERRED_INPUT_SLOT`` (``waiting``, REQUIRED: ``loop_perception.
+    (``loop_submit._take_deferred_inputs``, #1048) and the re-plan (#1451). Every line it sees arrived on an input
+    channel (#835: a tool follow-up never enters the inputs). A text still waiting in ``DEFERRED_INPUT_SLOT`` (``waiting``, REQUIRED: ``loop_perception.
     waiting_input_texts(state)``, the stripped words as published): memory heard it at arrival, and it is submitted
     once, when it is taken as a tick's input (#1928); matched by stripped words, so an identical text is held until
     the waiting entry is taken (dedup by text is pre-existing). The scan applies its own rules on top (the
     ``SKIP_LLM_COMMANDS`` list, a voice input without its wake word); the fold and the re-plan do not: the scan marks
     such inputs processed as it meets them, and a planning-liveness loop's inputs are the narrator's CLI lines, which
     those rules never skip (its operator text arrives prefixed ``USER GUIDANCE:``)."""
-    from maxim.runtime.loop_perception import is_tool_followup
-
-    return (
-        bool(line)
-        and line not in processed_cli_inputs
-        and not is_tool_followup(str(line))
-        and str(line).strip() not in waiting
-    )
+    return bool(line) and line not in processed_cli_inputs and str(line).strip() not in waiting
 
 
 def _unread_inputs(

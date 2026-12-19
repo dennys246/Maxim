@@ -1157,6 +1157,18 @@ def _request_body(text: str, origin: Any) -> str:
     return f'{source_label(origin, long=True)}"{neutralize_section_body(_defanged(text))}"'
 
 
+def _warn_dropped_accompanying_result(request: Any, dropped: list[str]) -> None:
+    """A same-tick tool result the budget dropped (#835): its follow-up is already consumed, so its loss is said aloud,
+    by shape only (#1775: the tool and the result's length, never its text)."""
+    followup = getattr(request, "accompanying_followup", None)
+    if followup is not None and "accompanying_tool_result" in dropped:
+        logger.warning(
+            "the prompt budget dropped the accompanying tool result unshown (#835): tool=%s, %d chars",
+            followup.tool,
+            len(followup.framed_result),
+        )
+
+
 def original_request_section(query: str, origin: Any) -> str:
     """A follow-up's ``=== Original Request ===`` section (#1943, owner decision 2026-12-10): the query it answers,
     rendered as the User Request is (``_request_body``), under its own header. Every follow-up template takes it."""
@@ -1246,8 +1258,7 @@ class PromptBuilder:
         context = request.context
         request.inbound_frame_ids = {}  # #1481: this build's frames only (a retry never keeps a stale nonce)
 
-        # The tool follow-up this request answers, carried structurally (#1943, P3): never re-found by a text prefix
-        # in ``context.cli_inputs``, so an outside line starting ``[ACTION_FOLLOWUP`` cannot pose as one.
+        # The tool follow-up this request answers, carried structurally (#1943, P3); the inputs never hold one (#835).
         if request.followup is not None:
             prompt = self._build_followup_prompt(request.followup, tools=set(request.available_tools))
             # Inputs held back while the previous planning request was in flight (#1048) follow the result.
@@ -1293,6 +1304,12 @@ class PromptBuilder:
         # time: the tool-aware one in its datetime section, ANSWER_ONLY as the block before its first blank line. Under
         # a port that declares no calendar neither does (I1): the section is left out, and ANSWER_ONLY's block says so.
         if not request.use_tool_prompting or not request.available_tools:
+            if request.accompanying_followup is not None:  # #835: no section to carry it in; said by shape only
+                logger.warning(
+                    "a request with no tool prompt drops its accompanying tool result unshown (tool=%s, %d chars)",
+                    request.accompanying_followup.tool,
+                    len(request.accompanying_followup.framed_result),
+                )
             if request.deferred_inputs:  # only a planning-liveness loop carries them, and it prompts with tools
                 logger.warning(
                     "a request with no tool prompt drops %d held input(s) unshown (#1451): %s",
@@ -1439,6 +1456,7 @@ class PromptBuilder:
             source="data",
             header=NEW_INSTRUCTIONS_HEADER,
         )
+        self._add_accompanying_followup_sections(budgeter, request)
         self._add_deliberation_transcript_section(budgeter, request.context, response_reserve)
         self._add_working_memory_section(budgeter, request.context)
         self._add_memory_sections(
@@ -1469,6 +1487,7 @@ class PromptBuilder:
                     len(request.deferred_inputs),
                     [d[:80] for d in request.deferred_inputs],
                 )
+            _warn_dropped_accompanying_result(request, dropped)
 
         stable_text, dynamic_text = _no_segment_delimiter(stable_text), _no_segment_delimiter(dynamic_text)
         return f"TOOL_PROMPT|{stable_text}{PROMPT_SEGMENT_DELIMITER}{dynamic_text}"
@@ -2220,6 +2239,40 @@ class PromptBuilder:
             truncate_fn=_truncate_transcript,
             source="data",
             header=DELIBERATION_HEADER,
+        )
+
+    def _add_accompanying_followup_sections(self, budgeter: PromptBudgeter, request: LLMRequest) -> None:
+        """A tool result that arrived in the same tick as the new input this request answers (#835, #1721; owner
+        2026-12-18): shown as the follow-up prompt shows a result, typed, never as an input. The query it answered
+        under ``=== Original Request ===`` labelled by who said it (``_request_body``), then the already-framed result
+        under its tool's ``=== Tool Result (<level>) ===`` header (the one ``cloud_redaction`` classifies) with the
+        frame rule above it. Both are budgeted data sections (IMPORTANT): a large page is dropped whole rather than
+        overflowing the context, and the budgeter logs a drop by section name only."""
+        followup = request.accompanying_followup
+        if followup is None:
+            return
+        from maxim.utils.content_safety import TOOL_OUTPUT_RULE
+
+        budgeter.add(
+            "accompanying_followup_request",
+            _request_body(followup.query, followup.query_origin) if followup.query else "",
+            SectionPriority.IMPORTANT,
+            source="data",
+            header=ORIGINAL_REQUEST_HEADER,
+        )
+        # A hard rejection's follow-up (#1413) says, outside the frame, that the tool did not run, as the refused
+        # follow-up prompt does; otherwise the policy's words would read as the tool's output (#835 review).
+        refused = (
+            f"Your action '{followup.tool}' was REFUSED by the safety policy. It did not run.\n"
+            if followup.followup_type == "refused"
+            else ""
+        )
+        budgeter.add(
+            "accompanying_tool_result",
+            f"{refused}{TOOL_OUTPUT_RULE}\n{followup.framed_result}",
+            SectionPriority.IMPORTANT,
+            source="data",
+            header=tool_result_header(followup.tool),
         )
 
     @staticmethod

@@ -266,6 +266,7 @@ def submit_tick_context(
     triggering_input_source: str,
     triggering_input_origin: Any,
     followup: Any,
+    accompanying_followup: Any,
     pending_modification: Any,
     prefetch_context_text: str,
     skip_exploration: bool,
@@ -279,7 +280,10 @@ def submit_tick_context(
     attached (#1481). The ``finally`` stays the one place that releases the carried inputs; the inbound messages are
     never released here: they are acknowledged at dispatch, when the turn is acted on. The carried inputs arrive as
     (text, origin) pairs (#1943, point 5) and are split HERE, the last step before the request: the texts stay the
-    embedder's ``deferred_inputs`` and the string identity the release matches on; the origins ride beside them."""
+    embedder's ``deferred_inputs`` and the string identity the release matches on; the origins ride beside them.
+
+    ``accompanying_followup`` (#835): a same-tick tool result riding the new input's request (``LLMRequest.
+    accompanying_followup``), shown as its own typed section."""
     _texts = [text for text, _origin in _deferred_inputs]
     submitted = False
     try:
@@ -291,6 +295,7 @@ def submit_tick_context(
             triggering_input_source=triggering_input_source,
             triggering_input_origin=triggering_input_origin,  # who said it: the label reads this (#1943)
             followup=followup,  # the follow-up the request answers, carried structurally (#1943, P3)
+            accompanying_followup=accompanying_followup,  # a same-tick follow-up riding the new input's request (#835)
             pending_modification=pending_modification,
             prefetch_context=prefetch_context_text,
             skip_exploration=skip_exploration,

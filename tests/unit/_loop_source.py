@@ -51,7 +51,8 @@ wrapper), and every pin below reads the body:
     ``::test_safe_tool_name_is_capped_and_the_cap_lists_only_real_names`` (the cap lists only real names): read the
     whole ``loop_execute`` module since slice 8, where the cap's note now lives.
   - ``test_tool_output_framing.py`` and ``test_planning_liveness.py``: ``inspect.getsource`` of the
-    module-level helpers ``_followup_synthetic_input`` (read from ``loop_submit`` since slice 7a), ``_drop_stale_proposal``
+    module-level helpers ``_framed_followup`` / ``followup_view`` (read from ``loop_submit`` since slice 7a; #835 deleted
+    ``_followup_synthetic_input``), ``_drop_stale_proposal``
     and ``_proposal_without_action_reason`` (read from ``loop_intake`` since slice 6; no re-export).
 
 Slice 8 (§4's pending-action execution -> ``loop_execute.execute_pending_tick``, 1.3.6) re-pointed the roster pin's

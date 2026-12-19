@@ -60,7 +60,6 @@ from typing import Any
 from maxim.agents.bus import StreamEvent
 from maxim.agents.llm_types import LLMProposal
 from maxim.runtime.loop_controller import _handle_planning_failure
-from maxim.runtime.loop_perception import is_tool_followup
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.input_source import least_trusted
 from maxim.utils.logging import log_swallowed_exception
@@ -495,7 +494,9 @@ def accept_llm_proposal(
 
 def answers_a_fresh_input(proposal: Any) -> bool:
     """Whether §2's answer answers a fresh input (a person's words or a plan modification), the thing the sim bridge's
-    current turn waits on: its request had a triggering input and no tool follow-up among its inputs. A deliberation
+    current turn waits on: its request had a triggering input and answers no tool follow-up (``request.followup``,
+    #835: read from the request, never found by a text prefix; a follow-up riding a new input's request,
+    ``accompanying_followup``, leaves the turn fresh, as before). A deliberation
     continuation (no triggering input) and a tool follow-up's answer do not: they can arrive after the bridge settled
     on an earlier record and moved on (#1743 delta round).
 
@@ -505,8 +506,7 @@ def answers_a_fresh_input(proposal: Any) -> bool:
     request = getattr(proposal, "original_request", None)
     if request is None or not getattr(request, "triggering_input", ""):
         return False
-    inputs = getattr(getattr(request, "context", None), "cli_inputs", None) or []
-    return not any(is_tool_followup(text) for text in inputs)
+    return getattr(request, "followup", None) is None
 
 
 def _turn_is_over(proposal: Any, *, liveness_on: bool, retries: bool) -> bool:

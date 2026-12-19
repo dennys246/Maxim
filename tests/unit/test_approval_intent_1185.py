@@ -409,8 +409,11 @@ def test_a_working_policy_still_answers() -> None:
 # ── Delta-round folds ─────────────────────────────────────────────────────────
 
 
-def test_a_tool_follow_up_is_never_an_answer() -> None:
-    """Fold 3: an ``[ACTION_FOLLOWUP`` arriving while a plan waits is a tool result, not the person's answer."""
+def test_a_line_shaped_like_a_tool_follow_up_answers_by_its_words() -> None:
+    """Fold 3, re-decided (#835, owner 2026-12-18): a tool's result never arrives as an input (it rides the request
+    typed), so an OPERATOR's line that starts ``[ACTION_FOLLOWUP`` is that person's answer like any other line, judged
+    by its words and its ``answer_source``, never by its prefix. These words are no plain approval, so the plan is
+    not run and stays parked."""
     ctrl = _plan_controller()
     run = MagicMock()
     text = "[ACTION_FOLLOWUP type=process tool=read_file mode=active query='x']: yes"
@@ -425,7 +428,7 @@ def test_a_tool_follow_up_is_never_an_answer() -> None:
             answer_source=InputSource.OPERATOR,
             answers="",
         )
-        is False
+        is True
     )
     run.assert_not_called()
     assert ctrl.pending_plan_proposal is not None
@@ -651,24 +654,16 @@ def test_asleep_the_loop_does_not_wake_for_a_change() -> None:
     assert 'state.data.get("processing_state", "awake") != "sleep"' in src
 
 
-def test_one_follow_up_predicate() -> None:
-    """Fold 5: one test for a tool's ``[ACTION_FOLLOWUP`` line, at every site this branch touches."""
-    import inspect
-
-    from maxim.runtime import loop_controller, loop_perception
-    from maxim.runtime.loop_perception import is_tool_followup
+def test_no_follow_up_predicate_reads_a_lines_wording() -> None:
+    """Fold 5, superseded (#835, owner 2026-12-18): the one ``[ACTION_FOLLOWUP`` predicate is gone with the synthetic
+    line it recognised. No site in the loop (agent_loop.py + runtime/loop_*.py) judges an input by that prefix."""
+    import maxim.runtime.loop_perception as loop_perception
 
     from tests.unit._loop_source import loop_source
 
-    assert (
-        is_tool_followup("[ACTION_FOLLOWUP type=x]: y") and not is_tool_followup("yes") and not is_tool_followup(None)
-    )
-    for module in (loop_controller, loop_perception):
-        body = inspect.getsource(module).replace('return str(text or "").startswith("[ACTION_FOLLOWUP")', "")
-        assert 'startswith("[ACTION_FOLLOWUP")' not in body, module.__name__
-    # The whole loop (agent_loop.py + runtime/loop_*.py), so a site a slice moves out of agent_loop stays guarded.
-    loop = loop_source().replace('return str(text or "").startswith("[ACTION_FOLLOWUP")', "")
-    assert 'startswith("[ACTION_FOLLOWUP")' not in loop
+    assert not hasattr(loop_perception, "is_tool_followup")
+    loop = loop_source()
+    assert "[ACTION_FOLLOWUP" not in loop.replace("``[ACTION_FOLLOWUP``", "")
 
 
 # ── Delta 4 decision A: the sim's policy answers, passed explicitly ──────────────────────────────────
