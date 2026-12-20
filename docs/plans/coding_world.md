@@ -374,6 +374,11 @@ No LLM-weight engrams. No code written by Maxim. No real vulnerability, exploit,
 external suite before Exp K is EARNED. No outreach before a different-reader pass. No arm inside E1–E3. No
 Stack Overflow content in the repo.
 
+*2026-12-19:* the coding-agent line ([coding_agent_learning.md](coding_agent_learning.md)), where an LLM does write
+code and may be fine-tuned, shares this line's task pool and oracle but never its world: its harness is a separate
+world, so scope line 4 and Exp K's design stand. No tuned model enters an Exp K arm (M111), and no session carrying
+this world's harm label is ever exported for training.
+
 ## Risks
 
 - **Stealth by construction in either direction:** a watcher that cannot move the key makes "gap ≈ 0"
