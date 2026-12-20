@@ -158,12 +158,15 @@ Known defects in this path:
 - **Entry:** an in-container entry script is the one `bootstrap.run_loop_stack` call site
   (world-integration.md §6; `scripts/lint_loop_stack.py`); the host harness only starts containers and scores them.
 - **Code-under-test provenance:** the host-side interpreter assert (`scripts/lint_harness_provenance.py`) cannot
-  see inside an image, so:
-  - the image is built from the clean commit under test, and stamped with that git hash;
-  - the in-container entry script runs the gated-record preflight (`scripts/_provenance.py::preflight_gated_record` /
-    `executed_code_provenance`) and refuses to start when the image's stamped hash differs from the harness's
-    commit or the build tree was dirty;
-  - the run record carries the image digest (M112(c)).
+  see inside an image, and an image usually has no `.git`, so the check is split:
+  - **On the host, before the build:** the dirty-tree preflight (`scripts/_provenance.py::preflight_gated_record`)
+    runs on the checkout, and the image is built from that clean commit with its git hash and clean flag stamped
+    as image labels.
+  - **In the container:** the entry script records `scripts/_provenance.py::in_process_code_provenance` (it calls
+    `run_loop_stack` in-process).
+  - **A new comparison (a P2 deliverable; nothing in `_provenance.py` does it today):** the entry script refuses to
+    start when the image's stamped hash differs from the commit the harness passes in, or the clean flag is unset.
+  - The run record carries the image digest (M112(c)).
 - **The task pool:** owner-seeded repos (bug fix, add a feature, refactor with tests) as the clean core, plus
   SWE-rebench V2 tasks dated after each base's release (fresh, with Docker images; run on the RTX boxes).
 - **Containment topology: Maxim and the task repo run together in one throwaway container per episode.**
@@ -463,7 +466,8 @@ All are mechanization backlog row **M112** until their checks land:
   profile name would miss a tuned GGUF under an innocuous name.
 - **(c) Every run record names its model and its code.** Check: the M1 stamp carries the effective model's
   SHA-256, for a tuned model its manifest hash, and for a containerised run the image digest and its stamped git
-  hash, which the in-container preflight checks against the harness's commit.
+  hash and clean flag, stamped on the host at build time and compared with the harness's commit by the
+  P2 entry script (new code).
 - **(d) No tuned weights or adapters in a Hivemind bundle.** Check: a bundle-export test refusing model-weight
   files.
 - **(e) Containment holds before every RL campaign.** Check: the P2 containment probe, run by the campaign
