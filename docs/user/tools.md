@@ -72,7 +72,7 @@ Execute arbitrary bash commands. High-risk -- always reviewed by FearAgent.
 Search code with regex patterns across the codebase.
 
 ### RunTestsTool
-Run pytest and return structured results (pass/fail counts, failure details).
+Run a test command (default `python -m pytest`) and return the end of its stdout (2,000 characters) and stderr (1,000) plus its return code. Pass/fail counts are not parsed.
 
 ---
 

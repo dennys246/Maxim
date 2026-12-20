@@ -914,7 +914,7 @@ EXAMPLES:
         "followup_type": "process",
     },
     "run_tests": {
-        "description": "Run test suite and return results. Parses output for pass/fail counts.",
+        "description": "Run a test command and return the end of its stdout and stderr plus its return code. Pass/fail counts are not parsed: read them from the output.",
         "params": {
             "command": "(Optional, default 'python -m pytest') Test command",
             "test_path": "(Optional) Specific test file or directory",

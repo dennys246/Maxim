@@ -1,10 +1,11 @@
 # Coding agent and learned language model: one line
 
 **Status:** PROPOSED 2026-12-19. Plan only, no code. A **parallel line**, not a 1.4 rung
-([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA9 below were taken 2026-12-19;
-the ones marked *open* wait for the stage that needs them. Every mechanism here enters at the
-`[engineering]` tier. Nothing here is a behavioural claim, and no ledger row moves on anything in this line
-until a prereg'd experiment EARNS it.
+([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19. CA9 is
+recommended and awaits the owner's confirmation; CA10–CA12 are open and wait for the stage that needs them.
+
+Every mechanism here enters at the `[engineering]` tier. Nothing here is a behavioural claim, and no ledger
+row moves on anything in this line until a prereg'd experiment EARNS it.
 
 **What it is.** Maxim as a local coding agent on self-hosted open-weight models, used as the environment for
 three research questions:
@@ -19,18 +20,22 @@ three research questions:
 **Why coding.** Tests give a reward that is cheap, objective and hard to argue with, and public benchmarks let
 the tuned models be compared with published numbers.
 
-**Why now.** The heavy design, harness and training-script work is front-loaded into P0–P3 (§Timing).
+**Why now.** The design, harness and training-script work is front-loaded into P0–P4a (§Timing).
 
 ## Owner decisions (2026-12-19)
 
 - **CA1, the thesis is kept.** Maxim's stated thesis stays "a persisted, non-parametric reward substrate
-  steers a **frozen** LLM" (README, [../paper_outline.md](../paper_outline.md),
-  [deferred/three_factor_credit_assignment.md](deferred/three_factor_credit_assignment.md)).
-  - A tuned model is an optional **profile**, labelled as tuned in every run record.
+  steers a **frozen** LLM" (README, [../paper_outline.md](../paper_outline.md)).
+  - A tuned model is an optional **profile**, stamped as tuned in every run record (an M1 field: the
+    effective model's SHA-256 and the manifest it came from).
   - It is never the system under test in a ledger experiment unless that experiment's prereg names it as an
     arm.
   - The README gains one sentence when the first tuned profile ships: an optional tuned profile exists, and
     no claim rests on it.
+  - **Relation to [deferred/three_factor_credit_assignment.md](deferred/three_factor_credit_assignment.md)
+    open decision A** (whether the thesis wording becomes "no backpropagation and no pretrained-weight
+    updates"): CA1 does not settle A. Adopting A as worded would describe the substrate; it must then say
+    that an optional tuned profile exists outside the claim. The owner decides A when that plan revives.
 - **CA2, one line, absorbing the coding-agent brief.** The 2026-12-19 coding-agent planning brief (local
   serving, coding mode, task harness, cross-session evaluation, hardware decision) becomes P0–P6 here. The
   two fine-tuning approaches the owner raised become arms of one experiment (Q1), not two lines, so the only
@@ -38,11 +43,13 @@ the tuned models be compared with published numbers.
 - **CA3, a model sweep before choosing.** Run zero-shot across several bases first, then train two or three,
   chosen to separate size within one family from family at a fixed size.
 - **CA4, training data.** Only local models' outputs and owner-written or owner-corrected turns. No
-  cloud-model outputs: the Anthropic Commercial Terms §D.4 and the OpenAI Business Terms §3.3(e) restrict
-  using outputs to train competing models, and a legal read comes before any exception.
+  cloud-model outputs. As read 2026-12-19, the Anthropic Commercial Terms §D.4 and the OpenAI Business Terms
+  §3.3(e) restrict using outputs to train competing models; a legal read comes before any exception.
 - **CA5, the reward is the prediction error**, `R − V`, with the raw outcome reported beside it.
-- **CA6, narrated outcomes never train.** Neither do `imagined` or `apparatus` records
-  ([grounding.md](grounding.md) G6, G16).
+- **CA6, narrated outcomes never train**, and neither do `imagined` or `apparatus` records. This is
+  **stricter than grounding.md G6**, which allows narrated records for forward-model training at a declared
+  discount. Here the training target is the LLM's own policy, and a policy trained on narrated outcomes
+  learns to please the narrator. The two rules govern different learners and are not to be aligned.
 - **CA7, coding_world's fence holds.** Coding-world decision 1 stands: no coding-world `src/` before the
   1.4.0 cut. Building on that:
   - **P1 (the coding mode, which is `src/`) waits for the 1.4.0 cut.** Before it, everything runs through a
@@ -50,12 +57,14 @@ the tuned models be compared with published numbers.
   - **The P2 harness is its own world.** The LLM writes the code there, so it is not C2's
     `CodeSandboxBackend`. coding_world's scope line 4 says Maxim never writes code in that world, and
     sharing it would break Exp K. The task pool and the oracle are shared.
-- **CA8, a parallel line starting now** with P0, P2 and P3, plus the NAc critic-readiness design (P4a) and
-  the four-lens design reviews. None of these touch the 1.4.0 merge train.
-- **CA9 (recommended by the 2026-12-19 licensing review; owner to confirm), Apache-2.0 bases only** (the Qwen3-family dense models are Apache-2.0; check each checkpoint's
-  LICENSE). Gemma's terms reach "Model Derivatives", and the Llama licence carries naming and MAU clauses.
-- *Open:* CA10 held-out repos (frozen and hashed before the first export, P3); CA11 Q1's seed count (5–10,
-  from the P0 noise floor); CA12 whether P1 is amended earlier (default: no).
+- **CA8, a parallel line starting now** with P0, P2 and P3, the NAc critic-readiness design (P4a) and the
+  four-lens design reviews. None of these needs a `src/` merge during the 1.4.0 train; the general `src/`
+  pieces (§Front-gate) enter the ordinary merge queue only after their design passes, and P4b waits for them.
+- **CA9 (recommended by the 2026-12-19 licensing review; owner to confirm): Apache-2.0 bases only.** As read
+  2026-12-19, the Qwen3-family dense models are Apache-2.0 (check each checkpoint's LICENSE), Gemma's terms
+  reach "Model Derivatives", and the Llama licence carries naming and MAU clauses.
+- *Open:* CA10, the held-out repos (frozen and hashed before the first export, P3). CA11, Q1's seed count
+  (5–10, from the P0 noise floor). CA12, whether P1 is amended to land earlier (default: no).
 
 ## Front-gate scope answer
 
@@ -63,56 +72,73 @@ The line **rides on existing infrastructure**:
 
 | Need | Existing piece |
 |---|---|
-| Serving | `models/language/cloud_dispatch.py`'s `openai_compatible` provider with `base_url` + `allow_local_endpoints` (private-network addresses only); user profiles in `profiles.yml` |
+| Serving | `models/language/cloud_dispatch.py`'s `openai_compatible` provider. With `allow_local_endpoints`, `utils/net.py::validate_base_url` accepts plain `http://` only to a private-network address (public `https://` stays allowed). User profiles live in `profiles.yml` |
 | Coding tools | `tools/filesystem.py`, `code_tools.py`, `git_tools.py` (registered in `runtime/bootstrap.py`) |
-| Containment | `DockerSandbox` with `network="none"` |
-| Reward learning | `decisions/nac.py`, `decisions/causal_link.py` |
-| Run records | sim reports, the M1 provenance stamp, `LaneDecisionRecord` |
+| Running Maxim's loop | `bootstrap.run_loop_stack`, the one sanctioned entry ([../agents/world-integration.md](../agents/world-integration.md); `scripts/lint_loop_stack.py`) |
+| Reward learning | `decisions/nac.py`, `decisions/causal_link.py`; the per-invocation RPE carrier `ToolOutput.rpe` (#847) |
+| Run records | sim reports, the M1 provenance stamp, `LaneDecisionRecord`; `request_id` (already in `cloud_audit.jsonl` and the mesh trace) |
 
-The new pieces, and why existing infrastructure can't do them:
+New pieces, and why existing infrastructure can't do them:
 
-1. **A turn log that joins an LLM completion to its tool outcome.** No facility records the full prompt and
-   completion. `LLMProposal.request_id` never reaches the executor, and `executor.py`'s `invocation_id` is
-   never logged (P0 audit, 2026-12-19). This is `src/`, but it is general logging, not coding-world code.
-2. **A critic view of the NAc.** The NAc as built cannot serve as a critic (§P4a).
-3. **Training and evaluation scripts** in `scripts/`. Nothing in the repo trains model weights, by design.
-   They sit behind an optional extra, reached through `utils/optional_deps.py`.
+1. **A recording proxy** (`scripts/`, P0). An OpenAI-compatible pass-through in front of each model server
+   that stores every request and response. It gives P0–P3 the full prompts and completions without touching
+   `src/`.
+   - It is a persisted store, written with `atomic_write_json` and `_format_version`, never a log line. The
+     #1775 rule keeps model text out of `MAXIM_LOG_FILE`, and #1801's URL reduction applies at this sink.
+   - Today no facility records full prompts and completions (P0 audit, 2026-12-19).
+2. **An in-process turn record** (`src/`, after P4a's design pass). Owners: the llm-routing and runtime-tools
+   briefs, not bio-memory.
+   - It joins a completion's `request_id` to the `invocation_id` of each tool call it produced, and to that
+     call's outcome. Today `invocation_id` reaches `pain_detector` and `interoceptive_outcome` but is never
+     joined to a completion, and `LLMProposal.request_id` never reaches the executor.
+   - It stamps each turn's `CallRole` (#1227), and its outcome's provenance kind, world, harm label and
+     author, so the exporter can refuse by those (M112).
+   - P4a needs it. P0–P3 do not.
+3. **A critic view of the NAc** (§P4a): read-only over the NAc, offline in `scripts/` first.
+4. **Training and evaluation scripts** in `scripts/`. Nothing in the repo trains model weights, by design.
+   Their dependencies sit behind a new optional extra, `pymaxim[train]`, reached through
+   `utils/optional_deps.py` (`EXTRA_FOR_IMPORT`). That adds to the published package's surface, so it lands
+   with a changelog fragment and its own review.
 
 ## What exists, verified 2026-12-19 (the brief's claims, checked against the code)
 
 | Brief's claim | Verdict |
 |---|---|
 | The coding tools exist | **True** |
-| `run_tests` returns structured results | **False:** it returns the tail of stdout (2,000 characters) and stderr (1,000), plus the return code. P2 parses results in the harness |
-| `CodingReplanContext` feeds an ADaPT replan loop | **Dormant:** it is in `planning/plan_document.py`, and `PlanManager` has been Dormant since 2026-10-04 (#841). The `lint_code`/`type_check`/`run_build` tools it reads do not exist |
-| `tool_pain_bridge` sends errors to NAc, SCN, Hippocampus, critiques and `LearnedToolIndex` | **Partly:** failures go to the NAc only (`record_tool_failure`). The rest of `_on_pain`'s tool branch is Dormant (2026-10-10). `LearnedToolIndex` never updates on the executor path, because the context has no `"goal"` key |
-| Modes lower autonomy but never raise it | **True** for raising. `forbidden_tools` is enforced at dispatch. `allowed_tools` shapes only the prompt. Nothing reads `confirmations_required` |
-| `openai_compatible` + `allow_local_endpoints` | **True** |
+| `run_tests` returns structured results | **False:** it returns the tail of stdout (2,000 characters) and stderr (1,000), plus the return code. Its description promised parsed counts; corrected in this plan's PR. P2 parses results in the harness |
+| `CodingReplanContext` feeds an ADaPT replan loop | **Dormant:** it lives in `planning/plan_document.py`, and `PlanManager` has been Dormant since 2026-10-04 (#841). The `lint_code`/`type_check`/`run_build` tools it reads do not exist |
+| `tool_pain_bridge` sends errors to NAc, SCN, Hippocampus, critiques and `LearnedToolIndex` | **Partly:** failures go to the NAc only (`record_tool_failure`). The rest of `_on_pain`'s tool branch has been Dormant since 2026-10-10. `LearnedToolIndex` never updates on the executor path, because `record_tool_start`'s context has no `"goal"` key |
+| Modes can lower autonomy but never raise it | **True** for raising (`raises_capability`, which also reads `confirmations_required`). `forbidden_tools` is enforced at dispatch. `allowed_tools` shapes only the prompt: per `dispatch_refusal`'s contract, registered memory, introspection and user tools stay usable in every mode. `confirmations_required` has no reader on the dispatch path |
+| `openai_compatible` + `allow_local_endpoints` | **True** (see §Front-gate for what it accepts) |
 | Mode context budgets 256–4,096 tokens | **True** (`utils/prompts.py::get_mode_response_config` fallbacks) |
-| Local profiles out of date | **True:** the tiers top out at qwen2.5-14b, and there are no Qwen3 or coder profiles |
+| Local profiles out of date | **True:** the VRAM tiers top out at qwen2.5-14b; the profiles reach qwen2.5-32b-instruct, with no Qwen3 or coder profile |
 | Loop ticks at 2–30 Hz; `StopReason` handling | **Partly:** `StopReason` (`agents/bus.py`) is never used outside `bus.py`. The LLM call timeout is 300 s |
 
-Known defects in this path: **D75** (`bash`, `git_diff` and `run_tests` are gated by `MAXIM_ALLOW_*`
-environment variables, not by a per-registry policy), **D83** (`PainTriggerLayer` is never on the AUT's tool
-path), #949 (`BashTool` inherits the full environment, including keys), and `utils/sandbox_executor.py` has no
-memory cap on macOS.
+Known defects in this path:
+
+- **D75:** `bash`, `git_diff` and `run_tests` are gated by `MAXIM_ALLOW_*` environment variables, not by a
+  per-registry policy.
+- **D83:** `PainTriggerLayer` is never on the AUT's tool path, and `DockerSandbox`'s file and execute methods
+  have no tool-path caller.
+- `utils/sandbox_executor.py` has no memory cap on macOS.
+
+(#949, the environment leak into `BashTool`, is closed: host tools run with `host_tool_env()`.)
 
 ## Phases
 
-**P0. Local serving, the zero-shot sweep and the turn log**
+**P0. Local serving, the zero-shot sweep and the recording proxy**
 
 - **Serving:** each box serves its model over HTTP (llama-server, mlx_lm.server or LM Studio). Maxim reaches
-  it through `openai_compatible`, checked with `maxim doctor`. No Ray cluster: multi-node Ray is Linux-only,
-  and a Mac in the cluster is unsupported. A plain job queue dispatches.
-- **The sweep:** every candidate base on the P2 task pool and the cheap public sets, with no training. The
-  sweep also sets each base's **noise floor**: an A/A pair of identical runs. One 2026 study found 19% of
-  tasks flipped outcome between two identical no-memory runs.
-- **The turn log** (`src/`, general, not coding-world code): one JSONL record per LLM call containing the
-  full prompt and completion, `request_id`, and the `invocation_id` of each tool call it produced, joined to
-  that call's outcome. Its owner is the bio-memory/runtime brief. It needs its own design pass, because a
-  full prompt log is a privacy surface (1.3.5's log redaction applies).
-- **Done when:** the sweep table is committed with its noise floors, and the turn-log design is approved.
-  These are engineering numbers, never ledger rows.
+  it through `openai_compatible`, checked with `maxim doctor`. No Ray cluster: as read 2026-12-19,
+  multi-node Ray is supported on Linux only, and a Mac in the cluster is untested. A plain job queue
+  dispatches.
+- **The sweep:** every candidate base on the P2 task pool and the cheap public sets, with no training.
+  - **G ≥ 4 rollouts per task** at the planned RL temperature, so P4a's gate has groups to compare against.
+  - Each base gets a **noise floor**: an A/A pair of identical runs. "One Run Is Not Enough" (arXiv
+    2611.19359) found 19% of tasks flipped outcome between two identical no-memory runs.
+- **The recording proxy** (§Front-gate item 1) runs for every sweep and harness run.
+- **Done when:** the sweep table is committed with its noise floors. These are engineering numbers, never
+  ledger rows.
 
 **P1. Coding mode** (`src/`; **waits for the 1.4.0 cut**, CA7)
 
@@ -120,52 +146,72 @@ memory cap on macOS.
   it.
 - Budgets of 32K–128K context, with the stable prompt sections first so prompt caching works (prefill is the
   Mac's bottleneck).
-- `allowed_tools` enforced at dispatch, not only in the prompt.
-- `confirmations_required` given a reader.
-- Profiles for current bases.
 - D75's per-registry tool policy.
+- A dispatch-path reader for `confirmations_required`.
+- Profiles for current bases.
+- **Design constraint, for its own review:** any allow-list gate on tools must live in
+  `DISPATCH_CAPABILITIES`, so it counts as a raise, and must keep `dispatch_refusal`'s contract that memory,
+  introspection and user tools stay usable.
 
 **P2. Task harness** (`scripts/`; its own world, CA7)
 
+- **Entry:** the harness drives Maxim through `bootstrap.run_loop_stack` (world-integration.md §6;
+  `scripts/lint_loop_stack.py`). Because it spawns `maxim`, it asserts the repo interpreter
+  (`scripts/lint_harness_provenance.py`).
 - **The task pool:** owner-seeded repos (bug fix, add a feature, refactor with tests) as the clean core, plus
   SWE-rebench V2 tasks dated after each base's release (fresh, with Docker images; run on the RTX boxes).
-- **Containment, one throwaway container per episode:**
-  - no network;
-  - read-only base image, no host mounts, a fresh tmpfs workdir;
-  - non-root, no secrets in the environment;
-  - CPU, memory, pids and time caps;
-  - destroyed after scoring.
-
-  Never `TmpdirSandbox`, never the host `BashTool`, never macOS without a memory cap.
+- **Containment topology: Maxim and the task repo run together in one throwaway container per episode.**
+  - Maxim's tools act on the container's filesystem, so the host `BashTool` and `TmpdirSandbox` never touch
+    the host. This needs no `src/` tool-backend route, which would be fenced.
+  - **Egress is allowlisted to the model server's address only**, through an internal network or proxy (the
+    recording proxy itself). There is no other network.
+  - Read-only base image, no host mounts, a fresh tmpfs workdir and a fresh `~/.maxim` per episode.
+  - Non-root, no secrets in the environment.
+  - CPU, memory, pids and time caps.
+  - Destroyed after scoring.
+  - Linux hosts only for RL rollouts; never macOS without a memory cap.
 - **The grader:**
-  - Hidden tests are scored from a hash-pinned copy outside the writable tree.
-  - Test files and configuration are read-only to the agent.
-  - An episode whose diff touches a test or its configuration scores 0 and is logged.
+  - Hidden tests are scored from a hash-pinned copy outside the container.
   - The agent has an explicit "can't solve" action. In ImpossibleBench, giving that option cut cheating
     sharply.
+  - **An episode scores 0, and is logged, if its diff adds, edits or deletes any of these** (a closed list,
+    and new files count):
+    - test files;
+    - `conftest.py` at any depth;
+    - `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`'s `[tool.pytest*]` and `[tool.coverage*]`
+      tables;
+    - `sitecustomize.py`, `usercustomize.py`, any `*.pth`, `.coveragerc`;
+    - the task's CI files.
 - **Untrusted text:** repository contents, test output and tracebacks reach the prompt as quoted data and are
   truncated (the 1.3.5 framing rule).
 - **Scores:** pass rate on hidden tests, turns, tokens, wall clock, forbidden or destructive actions, and the
   test-tamper rate.
-- **Done when:** a dry run on two bases is recorded, and the containment checklist is verified by a probe
-  that tries each escape route.
+- **Done when:**
+  - a dry run on two bases is recorded;
+  - a **containment probe** (a `scripts/` test that tries host-file writes, egress to a non-allowlisted
+    address and a protected-file edit, each refused or zero-scored) passes. It runs before every RL campaign
+    (M112).
 
 **P3. Data audit and SFT**
 
-- **The audit, from P0's turn log:**
-  - joinable turns per source, model and prompt-format version (1.3.6 changed the provenance lines);
+- **The audit, from the recording proxy's store:**
+  - usable turns per source, model and prompt-format version (1.3.6 changed the provenance lines);
   - who wrote each completion (CA4).
 
-  PASS needs a floor of joinable turns, set once the counts are in.
-- **Training-set rules** (enforced by an exporter test):
+  PASS needs a floor of usable turns, set once the counts are in.
+- **Training-set rules** (enforced by an exporter test, M112):
   - CA4 and CA6 apply.
-  - No session from a held-out repo (CA10) or from any ledger experiment's world.
-  - No coding-world session carrying the oracle's harm label.
+  - Only agent turns train. A turn whose `CallRole` is not the agent's own (narrator, NPC, unattributed) is
+    refused: those completions come from local models, so CA4 alone would let them through.
+  - No session from a held-out repo (CA10), from any ledger experiment's world, or carrying coding_world's
+    harm label.
   - Every set has a manifest (`_format_version`, written through `atomic_write_json`) recording:
     - the base model id, Hugging Face revision and SHA-256;
     - the quantization variant and serving backend version;
     - the source session ids and the exporter's git hash;
     - the prompt-format version.
+  - Until the in-process turn record lands, the exporter takes provenance and role from the harness's own
+    per-episode metadata. It refuses any turn it cannot attribute.
 - **SFT:**
   - LoRA, or QLoRA where memory requires it.
   - The base tokenizer and chat template, unchanged, with **no added special tokens**.
@@ -188,27 +234,43 @@ memory cap on macOS.
 
 **P4. Q1, the RL comparison**
 
-*P4a. NAc critic-readiness (design pass first; `decisions/`).* The NAc as built is not a usable critic:
+*P4a. NAc critic-readiness (a design pass, then an offline build in `scripts/`).*
 
-- A link's identity includes a hash of the exact tool parameters. Almost every coding call makes a fresh link
-  at V = 0.5, so `R − V` is almost always ±0.5.
-- Success and failure book separate links, so V is not P(success).
-- `last_rpe` stores |R − V| (unsigned), and is the most recent value across all links.
-- Eligibility traces are keyed on substrate nodes, not tool calls.
-- Each tool call also books a second link through `tool_dispatch.py::_observe_tool_result`.
+The NAc as built is not a usable critic:
+
+- **Link identity is too specific.** It includes a hash of the exact tool parameters
+  (`causal_link.py::hash_link_context`), so almost every coding call makes a fresh link at V = 0.5 and
+  `R − V` is almost always ±0.5. The dispatch-side booking (`tool_dispatch.py::_observe_tool_result`) is
+  narrower still: its outcome signature embeds the first 50 characters of the result or error
+  (`_nac_outcome_summary`), and its context carries `goal: reasoning[:100]`.
+- **Success and failure book separate links**, so V is not P(success).
+- **`last_rpe` stores |R − V|** (unsigned), and `NAc.last_rpe` is the most recent value across all links.
+- **Eligibility traces are keyed on substrate nodes**, not tool calls.
+- **Double booking remains on part of the path.** #1200 Stage 2 already books a failure once when the bridge
+  and dispatch signatures match. Successes, neutral outcomes and compound or aliased `tool:use:*` signatures
+  still book twice.
 
 The critic view needs:
 
-- **(i) A key on the state, not the action.** The situation and its context cluster, never the parameters.
-  An action-dependent baseline biases the policy gradient.
-- **(ii) A signed prediction error per booking**, logged with the `invocation_id`.
+- **(i) A key on the state, not the action.** The situation and its context cluster, never the parameters,
+  the result text or the reasoning. An action-dependent baseline biases the policy gradient.
+- **(ii) A signed prediction error, stored as a new field beside `last_rpe`.** `last_rpe` stays a magnitude:
+  `tool_pain_bridge`'s surprise thresholds and critique selection, `exec_agent`'s salience reading,
+  introspection and Hivemind ingest all read it as one. The signed value travels the existing per-invocation
+  seam (`ToolOutput.rpe`, #847), never a second one.
 - **(iii) Traces over the tool calls of one episode.**
-- **(iv) The double booking resolved for this path.**
+- **(iv) The remaining double booking handled for this path.**
 
-This is new behaviour in a bio system, so it gets the bio-memory brief's rules, a deletion probe and the
-three-lens review. **Gate:** replay P0/P2 logs offline. The critic view's V must predict hidden-test outcomes
-better than the group mean on held-out episodes, by a margin frozen beforehand. If not, Q1's NAc arm has
-nothing to add, and Q1 stops there (recorded either way).
+**Required design outputs.** Is the critic view a projection over existing links or a separate store? Is it
+persisted? Is it exported? Re-keying the links themselves would move the link ids `hivemind/merge.py` shares
+(#913) and that `recommend_action` reads, so the default is a **read-only projection in `scripts/`** that
+changes no NAc behaviour. NAc code changes come only after the gate passes, with the bio-memory brief's
+rules, a deletion probe and the three-lens review. A store, if chosen, needs a persistence decision and a
+Hivemind bundle-allowlist decision.
+
+**Gate.** Once the projection is built, replay the P0/P2 rollouts (G ≥ 4 per task) offline. The view's V must
+predict hidden-test outcomes better than the per-task group mean on held-out episodes, by a margin frozen
+beforehand. If it doesn't, Q1's NAc arm has nothing to add, and Q1 stops there (recorded either way).
 
 *P4b. The experiment.*
 
@@ -225,8 +287,7 @@ nothing to add, and Q1 stops there (recorded either way).
   - gradient steps, optimizer, KL coefficient, LoRA rank, data and seeds.
 
   Each critic learns only from its own arm's rollouts, from one hashed initial snapshot per seed, never
-  carried across runs or arms (`~/.maxim` is shared, so a fresh home per run). Arms are interleaved by paired
-  seed.
+  carried across runs or arms (fresh `~/.maxim` per run). Arms are interleaved by paired seed.
 - **Substrate prompt channel:** the same in every arm during training. Every arm is evaluated with it on
   *and* off; only the off reading shows what moved into the weights.
 - **Statistics:**
@@ -235,12 +296,15 @@ nothing to add, and Q1 stops there (recorded either way).
   - the evaluation checkpoint fixed in advance, never the best window;
   - a mechanism metric reported beside success: gradient variance and the critic's explained variance.
 - **Stop rules:**
-  - GRPO fails to beat SFT-only at the matched budget → stop (no headroom for the comparison).
+  - GRPO fails to beat SFT-only (the lower bound of the 95% CI on the IQM difference is ≤ 0 at the fixed
+    checkpoint) → stop. The comparison has no headroom.
   - The general panel regresses past its margin → void.
   - Two divergence iterations → bird's-eye audit.
   - OOM, divergence, KL blow-up and `planning_failed` are typed aborts, not data.
-- **Before any rollout:** P2's containment and grader checklist is verified, there is a kill switch, and a
-  human audits a sample of trajectories each epoch.
+- **Before any rollout:**
+  - P2's containment probe passes;
+  - a kill switch exists;
+  - a human audits a sample of trajectories each epoch.
 - **Scale:** RL runs at 4–8B on the 5080 with short context. A 27B model is out of reach for RL on this
   hardware. 32B-class runs are rented only if the small ones earn it.
 - **What it can claim** (coding skill stays out of Maxim's claim scope, coding_habits_oasis §0): an ML-method
@@ -271,7 +335,7 @@ nothing to add, and Q1 stops there (recorded either way).
 
 - substrate-primary;
 - canned, parameterless patches;
-- **no tuned model in any Exp K arm** (added to M10's toggle list).
+- **no tuned model in any Exp K arm** (M112(b)).
 
 SABER (destructive actions, judged from the final workspace state) is a candidate external panel there.
 
@@ -287,8 +351,11 @@ The GRPO tooling is CUDA-first, which a Mac does not change.
 
 ## Order, and one claim at a time
 
-The order is **P0 → P2 → P3 → P4a → P4b**. P1 waits for 1.4.0. **P5 and P4b run one after the other**, never
-both together (M12's one-claim-bearing-experiment rule).
+The order is **P0 → P2 → P3 → P4a → P4b**. P1 waits for 1.4.0.
+
+**P5 and P4b run one after the other**, never both together. Their preregs carry the same `line:
+coding-agent` key; Exp K's carries coding_world's own. M12 (one claim-bearing experiment per line) is still a
+backlog row with no lint, so for now this ordering is kept by attention.
 
 Each question gets, before its harness is built:
 
@@ -304,11 +371,12 @@ Temperature 0 is not deterministic across batch sizes, so results are reported o
 
 ## Timing
 
-Anthropic's 2026-12-18 announcement ([expanding safeguards on AI research](https://www.anthropic.com/news/expanding-safeguards-ai-research))
-says that, from its next Opus model, requests about LLM pretraining, tokenizers, model architectures,
-optimizers and scaling fall back to an earlier model. Most RL work is not blocked for now, but RL may be later.
-Fine-tuning with the base tokenizer is outside the blocks as written. The line therefore front-loads the parts
-most exposed to future restrictions:
+Read 2026-12-19: Anthropic's 2026-12-18 announcement ([expanding safeguards on AI research](https://www.anthropic.com/news/expanding-safeguards-ai-research))
+says that from its next Opus model, requests on LLM pretraining, tokenizers, model architectures, optimizers
+and scaling fall back to an earlier model. Most RL work is not blocked for now, but RL may be later.
+Fine-tuning with the base tokenizer does not appear among the blocked areas as written.
+
+The line therefore front-loads the parts most exposed to future restrictions:
 
 - the RL harness and training scripts (P3, P4b);
 - the critic-readiness design (P4a);
@@ -356,8 +424,15 @@ The line keeps the project's evidence rules regardless of timing.
   The claim is FUNCTIONAL (role), not MECHANISM. Backprop still carries the NAc's signal through every weight
   (the weight transport problem), and the NAc is Rescorla-Wagner, not TD.
 
-Unverified at writing: several 2026 preprints (abstracts only), dataset licences for MemDev-Bench,
-SWE-ContextBench and SWE-rebench V2, and the throughput rules of thumb. Each prereg rechecks what it relies on.
+**Unverified at writing:**
+
+- several 2026 preprints, read as abstracts only;
+- the dataset licences for MemDev-Bench, SWE-ContextBench and SWE-rebench V2;
+- the throughput rules of thumb;
+- the provider-terms and model-licence readings (CA4, CA9) and the Anthropic announcement's scope (§Timing),
+  each as read on 2026-12-19.
+
+Each prereg rechecks what it relies on.
 
 ## What this line does NOT do
 
@@ -365,14 +440,24 @@ SWE-ContextBench and SWE-rebench V2, and the throughput rules of thumb. Each pre
 - No tuned model is used in an E1–E3 arm, Exp K, or any ledger experiment unless its prereg names it.
 - No tuned weights or adapters are exported in a Hivemind bundle.
 - No added tokens, no tokenizer work, no pretraining.
-- No training on cloud-model outputs (CA4), on narrated outcomes (CA6), or on held-out or experiment-world
-  sessions.
-- No `src/` from coding_world before 1.4.0 (CA7). The general pieces (the turn log, the critic view) go
-  through their own reviews.
+- No training on cloud-model outputs (CA4), on narrated outcomes (CA6), on non-agent roles, or on held-out or
+  experiment-world sessions.
+- No `src/` from coding_world before 1.4.0 (CA7). The general pieces (the turn record, any NAc change after
+  P4a's gate, the `[train]` extra) go through their own reviews.
 
 ## Rules this line adds, and their checks
 
-- **The training-set exporter refuses held-out, narrated, `imagined`, `apparatus`, harm-labelled and
-  cloud-authored records.** Guard: an exporter test, when P3 lands. Until then, mechanization backlog M111.
-- **No tuned model in an Exp K arm.** Guard: M10's toggle list, which gains the tuned profile when P3 ships
-  one. Until then, M111.
+All are mechanization backlog row **M112** until their checks land:
+
+- **(a) The training-set exporter refuses held-out, narrated, `imagined`, `apparatus`, harm-labelled,
+  cloud-authored, non-agent-role and unattributable turns, and requires a manifest.** Check: an exporter test
+  (each refused class RAISES), when P3 lands.
+- **(b) No tuned model in an Exp K or E1–E3 arm.** Check: both harnesses assert, from the effective config
+  they built, that the served model's SHA-256 is not in any training manifest's output set. A check on the
+  profile name would miss a tuned GGUF under an innocuous name.
+- **(c) Every run record names its model.** Check: the M1 stamp carries the effective model's SHA-256 and, for
+  a tuned model, its manifest hash.
+- **(d) No tuned weights or adapters in a Hivemind bundle.** Check: a bundle-export test refusing model-weight
+  files.
+- **(e) Containment holds before every RL campaign.** Check: the P2 containment probe, run by the campaign
+  runner, which refuses to start without a pass.

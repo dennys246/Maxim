@@ -961,7 +961,7 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   gates 1.4.0; never active in an E1–E3 arm; rig per Track C item 4. Claims are candidate 1.5 headlines.
 
 - **Coding agent and learned language model** ([coding_agent_learning.md](coding_agent_learning.md),
-  PROPOSED 2026-12-19, owner decisions CA1–CA9): Maxim as a local coding agent on open-weight models, as the
+  PROPOSED 2026-12-19, owner decisions CA1–CA8, CA9 pending): Maxim as a local coding agent on open-weight models, as the
   environment for three questions: Q1, RL fine-tuning with the NAc as critic against a group-mean baseline and a
   matched critic twin; Q2, memory across sessions on the same repo; Q3, coding_world's Exp K (owned there). **The
   thesis is kept (CA1):** a tuned model is an optional profile, never the system under test in a ledger experiment
@@ -969,8 +969,9 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   sweep with noise floors, the turn log), P2 (a `scripts/` task harness, its own world), P3 (data audit + LoRA SFT)
   and P4a (the NAc critic-readiness design: the NAc as built keys links on exact tool parameters, so it is not yet
   a critic). **P1, the coding mode, is `src/` and waits for the 1.4.0 cut** (coding_world decision 1, CA7). Never
-  active in an E1–E3 arm; one claim-bearing experiment at a time (M12); backlog row M111.
- owner decisions
+  active in an E1–E3 arm; one claim-bearing experiment at a time (M12); backlog row M112.
+
+- **Baseline floors** ([baseline_floors.md](baseline_floors.md), PROPOSED 2026-10-10; owner decisions
   BF1–BF2): a bare LLM (`bare_llm`), a generic-memory LLM (`llm_notes`) and a non-LLM learner
   (`tabular_q`, `random`) beside every claim, so a result reports its gain over a plain agent on the same
   model, tools and seeds. **Touches the ladder only as declared arms:** under BF2 a new substrate-path
@@ -1071,8 +1072,11 @@ Exp 55 leaves the Shared-perception deferral), [outstanding.md](outstanding.md) 
 *2026-12-19 (coding agent and learned language model):* §Parallel lines gains "Coding agent and learned language
 model"; §What is NOT in 1.4 gains one line. Companion edits: [coding_agent_learning.md](coding_agent_learning.md)
 (new), [coding_world.md](coding_world.md) (a pointer: the line shares its tasks and oracle, never its world, and no
-tuned model enters Exp K), [README.md](README.md) (§Active entry), [outstanding.md](outstanding.md) (M111),
-DECISIONS.md (2026-12-19 record), ARCHITECTURE.md (four claims the line's audit found wrong, corrected).
+tuned model enters Exp K), [README.md](README.md) (§Active entry), [outstanding.md](outstanding.md) (M112),
+DECISIONS.md (2026-12-19 record), [deferred/three_factor_credit_assignment.md](deferred/three_factor_credit_assignment.md)
+(a note under open decision A), ARCHITECTURE.md and [../decisions.md](../decisions.md) (claims the line's audit found
+wrong, corrected), and the `run_tests` descriptions (`tools/code_tools.py`, `modes/definitions.py`,
+[../user/tools.md](../user/tools.md)), which promised parsed pass/fail counts the tool never returns.
 
 *2026-10-07 (grounding line):*
 - **This file:**

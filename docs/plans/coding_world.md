@@ -376,7 +376,7 @@ Stack Overflow content in the repo.
 
 *2026-12-19:* the coding-agent line ([coding_agent_learning.md](coding_agent_learning.md)), where an LLM does write
 code and may be fine-tuned, shares this line's task pool and oracle but never its world: its harness is a separate
-world, so scope line 4 and Exp K's design stand. No tuned model enters an Exp K arm (M111), and no session carrying
+world, so scope line 4 and Exp K's design stand. No tuned model enters an Exp K arm (M112), and no session carrying
 this world's harm label is ever exported for training.
 
 ## Risks

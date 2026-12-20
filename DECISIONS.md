@@ -12,7 +12,7 @@ This file tracks decisions that affect public behavior, repo structure, and long
 - **One line, three questions.** The coding-agent brief and the fine-tuning idea merge into one parallel line:
   Q1 (RL with the NAc as critic, against a group-mean baseline and a matched critic twin), Q2 (memory across
   sessions), Q3 (coding_world's Exp K, which stays owned there and never uses a tuned model).
-- **Training data** comes from local models and owner-written turns only; narrated, imagined, apparatus,
+- **Training data** comes from local models and owner-written or owner-corrected turns only; narrated, imagined, apparatus,
   held-out and harm-labelled records never train.
 - **coding_world's fence holds:** the coding mode (`src/`) waits for the 1.4.0 cut; until then the line runs
   through a `scripts/` harness that is its own world.

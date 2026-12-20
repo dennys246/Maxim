@@ -7,7 +7,7 @@ The decisions module provides causal inference and outcome prediction through th
 The NAc (Nucleus Accumbens) is inspired by the brain's reward prediction system. It:
 
 1. **Observes** action-outcome pairs during execution
-2. **Learns** causal relationships via temporal difference learning
+2. **Learns** causal relationships with the Rescorla-Wagner delta rule (no TD bootstrapping)
 3. **Predicts** outcomes for future actions
 4. **Enables** proactive decision-making based on expected results
 
