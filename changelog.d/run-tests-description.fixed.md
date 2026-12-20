@@ -1,3 +1,4 @@
-- **`run_tests` no longer promises parsed pass/fail counts**: its tool description (and the prompt-side copy in the
-  operational modes) now says what it returns, the end of stdout and stderr plus the return code, so the model
-  reads the counts from the output instead of expecting a field that never arrives.
+- **`run_tests` no longer promises results it does not deliver**: its tool description (and the prompt-side copy in
+  the operational modes) said it returned structured pass/fail counts. It now says what the model actually sees:
+  the last part of stdout, where pytest prints its summary; counts are not parsed, and stderr and the exit code are
+  not shown.

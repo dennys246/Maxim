@@ -112,7 +112,10 @@ class CodeSearchTool(Tool):
 
 
 class RunTestsTool(Tool):
-    """Run a test command and return its output tails and return code (no parsed pass/fail counts).
+    """Run a test command; the model sees the end of its stdout (counts are not parsed).
+
+    ``output`` is the last 2,000 characters of stdout; the return code goes to ``metadata`` and the stderr tail to
+    ``error`` (on failure only), neither of which the follow-up prompt renders while ``output`` is a string.
 
     Contained (#949): it runs in ``tool_workdir(allowed_dirs)`` -- the project when it lies inside the
     mode's ``allowed_dirs``, else ``allowed_dirs[0]`` -- ``test_path`` must resolve inside ``allowed_dirs``,
@@ -124,7 +127,8 @@ class RunTestsTool(Tool):
     name = "run_tests"
     effect = Effect.ALL  # spawns a model-chosen argv
     description = (
-        "Run a test command; returns the end of its stdout and stderr and its return code (counts are not parsed)"
+        "Run a test command; returns the last part of its stdout, where pytest prints its pass/fail summary. "
+        "Counts are not parsed, and stderr and the exit code are not shown"
     )
     timeout = 300.0  # 5 minutes for test suites
     input_schema = {
