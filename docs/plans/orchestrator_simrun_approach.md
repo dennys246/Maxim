@@ -857,14 +857,17 @@ bounded cost, and process state like `register_agent_nickname`, so the ledger do
 **Owed to PR B from PR A's review:** split the combined AUT-live skip warning (lease restore plus DN unsubscribe) into
 one line per step, since the ledger can arm the lease without the DN bridge (architecture NIT 3).
 
-## 9. As built: the `build_aut` slice (2026-12-16, on main `dbbb75fd`)
+## 9. As built: the `build_aut` slice (re-cut 2026-12-21 on main `5565b71e2`)
 
-P1 measured 443 lines (1632–2074) on the merge it lands on, not §1's 514. `start_simulation_mode` falls from 1,340 to
-947 lines; the call site passes 18 keywords and unpacks 24 `SimAut` fields, one line each. At 947 every gated function, its
+The first cut (#1990, 2026-12-16 on `dbbb75fd`) was closed unmerged: #1944 PR B3 then landed inside P1 (the prompt
+handler choice became `_aut_prompting`, which also returns the operator counter), so the slice was re-cut from main
+(owner decision 2026-12-20) to stay a verbatim move. P1 measured 432 lines (1765–2196) on main, not §1's 514.
+`start_simulation_mode` falls from 1,318 to 938 lines; the call site passes 19 keywords and unpacks 25 `SimAut`
+fields, one line each. At 938 every gated function, its
 `split_from` closure and every def in the three gated files is under 1,000 lines, so this slice satisfies the 1.4.0
 gate item `1323.functions-1000`: its strict red gate (6043c62b2) is lifted and the item records its evidence.
 
-1. **Four pieces, each 200 lines or fewer (owner decision 3).** `build_aut` (175) keeps P1's core text inline
+1. **Four pieces, each 200 lines or fewer (owner decision 3).** `build_aut` (166) keeps P1's core text inline
    (environment, state, memory, registry, decision engine, agent, autonomy, energy) and calls, in source order,
    `_build_aut_agent` (110: the AgentFactory instance, its bio-system handles, the session restore),
    `_wire_aut_tools` (156: the tracers, the introspection and narrative tools, the sim-irrelevant tool drop; it
@@ -879,7 +882,8 @@ gate item `1323.functions-1000`: its strict red gate (6043c62b2) is lifted and t
    the fear gate's re-bind is a wrap's first argument. Inside `sim_aut_build` the executor is only repacked
    (`test_the_unwrapped_executor_only_passes_through_sim_aut_build`: one load in `_build_aut_agent`'s parts bundle,
    one in `build_aut`'s `SimAut`). The `wire_aut_late` slice replaces both tests with §3's.
-3. **Helpers (rule (a)).** Eleven move with P1. Two have callers that stay in `orchestrator.py` (`_warm_aut_router`
+3. **Helpers (rule (a)).** Twelve move with P1: the first cut's eleven and #1944 PR B3's `_aut_prompting`, which only
+   P1 calls. Two have callers that stay in `orchestrator.py` (`_warm_aut_router`
    from `_build_aut_router`, `_sem_trace` from P2b's scene manifest), so `orchestrator.py` imports them back from
    `sim_aut_build`; the allowed direction. `_restore_aut_from_session` moved verbatim apart from two annotations (next
    item); its strict #1361 xfail stays, its reason naming the new home. **S3a is unowned** (maxim-69, 2026-12-16): it
@@ -903,8 +907,9 @@ gate item `1323.functions-1000`: its strict red gate (6043c62b2) is lifted and t
    `lint_request_identity`'s `ROLE_CTOR_SITES`, the tool-policy census, the world-clock census (`_FENCED`, empty
    today) and the `_orchestrator_source.py` registry are re-keyed.
 7. **The bundles' field names.** Public fields drop the locals' leading underscore (`aut_bio_stack`,
-   `aut_entity_map`, `aut_instance`, `aut_thought_gate`, `sim_prompt_handler`; §3's table wrote
-   `_sim_prompt_handler`); the unpack restores the original local names. `SimAut` also carries **`aut_pain_bus`**,
+   `aut_entity_map`, `aut_instance`, `aut_thought_gate`, `count_operator_injection`, `sim_prompt_handler`; §3's table
+   wrote `_sim_prompt_handler`); the unpack restores the original local names. `count_operator_injection` is #1944 PR
+   B3's operator counter, which `start_operator_input` reads after P1, and `build_aut` takes `start_provenance` for it. `SimAut` also carries **`aut_pain_bus`**,
    which §3's table predates: P1 re-binds it to the stack's own bus (`_aut_instance.pain_bus`, #1858), a different
    object from P0's early sandbox bus. So `SimRun`'s field will be **`aut_pain_bus_early`** (the `aut_router_cold`
    pattern; §3's table now says so), read only by `build_aut`, and §3's "no field name in two bundles" holds. All fields are `Any`, so
