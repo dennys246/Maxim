@@ -253,8 +253,8 @@ def test_the_real_sim_stops_before_it_arms_the_aut_tools(tmp_path: Path) -> None
     ``_arm_sandboxed_aut_subprocess_tools`` (the throwaway AUT's first step after the sandbox). The harness pins
     ``sandbox_backend="tmpdir"``, so the failure is injected at ``create_sandbox``."""
     from maxim.exceptions import SandboxUnavailable
-    from maxim.simulation import orchestrator as orch
     from maxim.simulation import sandbox
+    from maxim.simulation import sim_aut_build as aut_build  # build_aut (S2) calls the helper from its new home
     from tests.unit._orch_harness import run_arm
 
     def no_daemon(**_k: Any) -> Any:
@@ -267,7 +267,7 @@ def test_the_real_sim_stops_before_it_arms_the_aut_tools(tmp_path: Path) -> None
             tmp_path,
             extra_patches=(
                 (sandbox, "create_sandbox", no_daemon),
-                (orch, "_arm_sandboxed_aut_subprocess_tools", lambda *a, **k: armed.append(True)),
+                (aut_build, "_arm_sandboxed_aut_subprocess_tools", lambda *a, **k: armed.append(True)),
             ),
         )
     assert "not reachable" in str(info.value.__cause__)
