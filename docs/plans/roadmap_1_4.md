@@ -1004,7 +1004,7 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
 
 - **A cancel the SDK backends honour on time** (#2016, follow-up to #1902, from Overdrive's evidence; reproduced at
   `f5c40b379` on 2026-12-19). The transport raises the cancel within 0.25 s, but
-  `_OpenAIBackend` returns 1.2–1.6 s after it and `_AnthropicBackend` 5.5 s after it. Each SDK retries the cancel as
+  `_OpenAIBackend` returns 1.2–1.6 s after it and `_AnthropicBackend` 5.5–5.7 s after it. Each SDK retries the cancel as
   a timeout behind its default `max_retries`, and the Anthropic retry loop has no `is_cancelled()` check or
   cancel-aware wait. The fix is about 30–50 `src/` lines in one PR, with a loopback guard test through
   `complete_with_usage` for both backends. **Target 1.3.7, 1.3.8 at the latest.** It adds no gate item. Whether a
