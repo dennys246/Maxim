@@ -1,0 +1,12 @@
+{
+  "_format_version": "1.0",
+  "_comment": "Every Tool class whose methods reach a process or code-execution sink, as tests/unit/test_atonia_red_gates_effect_policy.py's call-graph analysis (_Reach) finds them. Read at RUN time by the B4 fence (scripts/_b4_fence.py::sink_reaching_classes): a B4 row whose run admitted any of these, in any registry, fails, because such a tool can read the data home that #1944 B5's stores digest leaves unbound. tests/unit/test_b4_prereq4_stamps.py::test_the_sink_reaching_list_is_the_analysis_result keeps it equal to the analysis.",
+  "classes": [
+    "maxim.tools.code_tools::RunTestsTool",
+    "maxim.tools.filesystem::BashTool",
+    "maxim.tools.filesystem::ExecuteFileTool",
+    "maxim.tools.git_tools::GitCommitTool",
+    "maxim.tools.git_tools::GitDiffTool",
+    "maxim.tools.reachy::FocusInterestsTool"
+  ]
+}

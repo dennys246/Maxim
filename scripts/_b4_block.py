@@ -35,7 +35,15 @@ import _b4_launch
 RUNNABLE_ARMS = ("A", "B")
 # The stamps the fence reads from ``sims[0]``. Each must be projected by ``_provenance._EVIDENCE_PROVENANCE`` before
 # an attempt can be spent on rows that cannot carry it (S5).
-FENCE_STAMP_KEYS = ("run_evidence", "global_seed", "ts", F.SEMANTIC_STAMPS_KEY, F.SERVED_IDENTITY_KEY)
+FENCE_STAMP_KEYS = (
+    "run_evidence",
+    "global_seed",
+    "ts",
+    "provenance_schema",
+    F.SEMANTIC_STAMPS_KEY,
+    F.AUT_TURN_KEY,
+    F.SERVED_IDENTITY_KEY,
+)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 _SHA64 = re.compile(r"[0-9a-f]{64}")
 _SHA40 = re.compile(r"[0-9a-f]{40}")

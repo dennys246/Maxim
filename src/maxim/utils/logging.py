@@ -482,7 +482,8 @@ def warn_unless_refusal(message: str, exc: BaseException, *, logger: Optional[lo
     wrong for a :class:`maxim.exceptions.LeaderRefusal` (a leader with no key, an exposed
     llama-cpp-server), where carrying on leaves the proxy forwarding to what was refused, or for an
     ``OfflineRefusal`` (a lane the offline latch refused), where carrying on runs without the LLM the operator
-    configured: both are :data:`maxim.exceptions.SECURITY_REFUSALS`. Nor for a model config that cannot be applied as
+    configured: both are :data:`maxim.exceptions.SECURITY_REFUSALS`, as is ``SandboxUnavailable`` (a sim whose
+    sandbox could not be built, #1596). Nor for a model config that cannot be applied as
     written (``profiles.yml``, llm.json routing): :data:`maxim.exceptions.CONFIG_REFUSALS`, re-raised too (#1601).
     Together they are :data:`maxim.exceptions.RUN_REFUSALS`.
     """

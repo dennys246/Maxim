@@ -216,7 +216,9 @@ def test_the_obligation_lives_in_the_pass_table_and_is_pinned_to_the_b1_harness(
     from survival_world import b1_floor_run
 
     table = json.loads((REPO / "docs/experiments/evidence_pass_table.json").read_text())
-    row, obliging, clearing = B.obligations(table)["b1_verdict"]
+    ob = B.obligations(table)["b1_verdict"]
+    row, obliging, clearing = ob.row, ob.obliging, ob.clearing
+    assert ob.kinds == ("b1_verdict",) and set(ob.status.values()) == {"narrow"}
     entry = table["b1_verdict"]
     assert row == "T1-13" and entry["rows"] == [row]
     assert obliging == set(entry["targets"]["PARTIAL"]) and obliging <= set(b1_floor_run.VERDICTS)
