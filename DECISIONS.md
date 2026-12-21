@@ -2,6 +2,32 @@
 
 This file tracks decisions that affect public behavior, repo structure, and long-term maintenance.
 
+## 2026-12-19 — A coding-agent line that may fine-tune a model, with the frozen-LLM thesis kept
+
+### Decision (owner, 2026-12-19; docs/plans/coding_agent_learning.md CA1–CA8)
+
+- **The thesis is kept.** Maxim's claims stay about a non-parametric substrate steering a frozen LLM. A fine-tuned
+  model is an optional profile, labelled as tuned in every run record, and never the system under test in a ledger
+  experiment unless that experiment's prereg names it as an arm.
+- **One line, three questions.** The coding-agent brief and the fine-tuning idea merge into one parallel line:
+  Q1 (RL with the NAc as critic, against a group-mean baseline and a matched critic twin), Q2 (memory across
+  sessions), Q3 (coding_world's Exp K, which stays owned there and never uses a tuned model).
+- **Training data** comes from local models and owner-written or owner-corrected turns only; narrated, imagined, apparatus,
+  held-out and harm-labelled records never train.
+- **coding_world's fence holds:** the coding mode (`src/`) waits for the 1.4.0 cut; until then the line runs
+  through a `scripts/` harness that is its own world.
+
+### Reason
+
+Tests give a clean reward, and the owner wants the NAc's reward learning to reach the language model. Keeping
+the thesis means no earned result is reread, and a Q1 win can later be argued as a new claim on its own evidence.
+
+### Tradeoffs
+
+- The NAc as built is not a usable critic (links keyed on exact tool parameters, an unsigned prediction error, no
+  completion-to-outcome join), so Q1 waits for a critic-readiness design (P4a) that may show it has nothing to add.
+- RL on consumer hardware limits Q1 to 4–8B models; a 27B model is out of reach for RL locally.
+
 ## 2026-12-06 — A voice-origin action above the voice ceiling needs a typed operator (#1729 PR 1, #1519 part b)
 
 ### Decision (owner, 2026-11-21 O1-O5 and 2026-12-06; docs/plans/voice_turn_gate_1519_approach.md)
