@@ -201,8 +201,8 @@ Items keep `OD-` ids where Overdrive's drafts already named them. Maxim may reas
     no claim.
   - **Owner decision 2026-11-19: the front gate passes** on replay, one door and trust. Scale is the weakest of the
     five (a shared gateway could be added to the seam), and is not needed for the verdict. Passing the front gate
-    accepts the case for a new runtime mode, not a design: Overdrive's embeddable-agent plan still gets its own review
-    round before any Maxim `src/` lands for it.
+    accepts the case for a new runtime mode, not a design. That design review is now Maxim's own sub-plan,
+    [embeddable_agent.md](embeddable_agent.md) (owner ruling 2026-12-19), and no Maxim `src/` lands for the mode before it.
 - **Fix at the root where the robot path has the defect too** (review SF-3, CLAUDE.md "no band-aid fixes"). Each path
   below says whether the robot behaviour is a defect (fix it for everyone, in tier A) or intended (closed only on the
   embedded path).
@@ -237,8 +237,8 @@ Items keep `OD-` ids where Overdrive's drafts already named them. Maxim may reas
     `LLMWorker._process_request`) builds a canned reply from `triggering_input`. **This one lands with B1**, which
     introduces the cancelled variant.
 - **Guard:** one integration test per path, plus the static ban, each proven by deletion.
-- **Venue:** a section of Overdrive's embeddable-agent plan, after its front gate. The robot-path defects are filed as
-  issues. **Line:** on its own clock, except the cancel bypass (with B1).
+- **Venue:** Maxim's [embeddable_agent.md](embeddable_agent.md) (owner ruling 2026-12-19, route (b)). The robot-path
+  defects are fixed there on their own clock (EA-2a). **Line:** on its own clock, except the cancel bypass (with B1).
 
 ### A5. Pickle-free embeddings
 
@@ -414,8 +414,12 @@ the robot** before it moves a Maxim claim.
    decision 2026-11-19). The prompt guards and the seed substreams come
    first, because replay needs them. **A1** runs in parallel with #984.
 2. **A3 A-post** with #1361's slices and 1.3.6.
-3. **A4:** the front gate passed (owner, 2026-11-19); built once Overdrive's embeddable-agent plan passes review. Its robot-path defects are filed and fixed
-   earlier, on their own.
+3. **A4:** the front gate passed (owner, 2026-11-19). **Planned in Maxim as [embeddable_agent.md](embeddable_agent.md)**
+   (owner ruling 2026-12-19, route (b): the plan entered `docs/plans/` with Maxim's three-lens review, ending the wait
+   in which each side waited for the other's plan), owned by the embeddable-agent lane. EA-1 to EA-4 are placed before
+   the 1.4.0 cut (likely, not certain). EA-5 (the id source) is placed by that plan's Q2; under D-WC1 it comes after the cut. EA-6 (`step`)
+   waits for #1361. Its robot-path defects are still fixed earlier, on their own: the prefetch `find` swallow is EA-2a,
+   which has no dependency.
 4. **B2 (#1150) with A6,** after A3 A-post, sequenced with R4's routing audit and the 1.4.0 function gate.
 5. **B1 and B3** after the 1.4.0 cut, with hybrid §A.1b and the decomposition slices. A4's parser bypass lands here.
 6. **Tier C:** each only through its own prereg and transfer check.
