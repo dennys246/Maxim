@@ -41,15 +41,34 @@ _REQUIRED = [
 _ACTIONS = 15368  # the app scripts/repo_settings_expected.json pins for unit-tests
 
 
-def _eval(*, pr=None, checks=None, alerts=None, rules=None, contexts=None, errors=(), app_id=_ACTIONS, reuse=""):
+_SIGNED = [{"sha": "c0ffee" * 6 + "c0ff", "verified": True, "parents": ["p"], "committer_email": "dev@example.com"}]
+
+
+def _eval(
+    *,
+    pr=None,
+    checks=None,
+    alerts=None,
+    rules=None,
+    contexts=None,
+    errors=(),
+    app_id=_ACTIONS,
+    reuse="",
+    default_branch="main",
+    commits=None,
+):
+    # Owner decisions 1-2 (2026-12-19) apply to every PR: the default fake PR merges into the
+    # default branch and carries one signed commit, so the tests below judge what they always did.
     return evaluate(
-        pr=pr or {"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE"},
+        pr={"baseRefName": "main", **(pr or {"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE"})},
         checks=checks if checks is not None else list(_REQUIRED),
         alerts=alerts or [],
         ruleset_rules=rules or [],
         required_contexts=contexts,
         fetch_errors=tuple(errors),
         suite_app_id=app_id,
+        default_branch=default_branch,
+        commits=list(_SIGNED) if commits is None else commits,
         head_sha="abc123def4567890",
         suite_reuse=reuse,
     )
@@ -766,7 +785,7 @@ class TestClassicProtectionContexts:
 
         contexts, patterns = required_check_sources(["Python 3.11 compatibility"], None)
         result = evaluate(
-            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE"},
+            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "baseRefName": "main"},
             checks=list(_REQUIRED),
             alerts=[],
             ruleset_rules=[],
@@ -774,6 +793,8 @@ class TestClassicProtectionContexts:
             required_patterns=patterns,
             fetch_errors=(),
             suite_app_id=_ACTIONS,
+            default_branch="main",
+            commits=list(_SIGNED),
             head_sha="abc123def4567890",
             suite_reuse="",
         )
@@ -788,7 +809,7 @@ class TestClassicProtectionContexts:
             ["unit-tests", "lint"], ["Release build (wheel contents + version)"]
         )
         result = evaluate(
-            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE"},
+            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "baseRefName": "main"},
             checks=checks,
             alerts=[],
             ruleset_rules=[],
@@ -796,6 +817,8 @@ class TestClassicProtectionContexts:
             required_patterns=patterns,
             fetch_errors=(),
             suite_app_id=_ACTIONS,
+            default_branch="main",
+            commits=list(_SIGNED),
             head_sha="abc123def4567890",
             suite_reuse="",
         )
@@ -1034,6 +1057,14 @@ def _fake_gh(*, heads, suite_conclusion="success", base_pin=15368):
         if args[:2] == ["repo", "view"]:
             return {"nameWithOwner": "o/r"}
         path = " ".join(args)
+        # Owner decisions 1-3 (2026-12-19): the default branch, the PR's REST record (unstacked), the
+        # open-stacks list, and its commits (signed).
+        if args[:2] == ["api", "repos/o/r"]:
+            return {"default_branch": "main"}
+        if args[1:2] and args[1].startswith("repos/o/r/pulls/") and args[1].count("/") == 4:
+            return {"stack": None, "base": {"ref": "main", "repo": {"id": 1}}}
+        if "pulls/" in path and "/commits" in path:
+            return [[{"sha": "aaa", "parents": [{"sha": "p"}], "commit": {"verification": {"verified": True}}}]]
         if "check-runs" in path:
             runs = [
                 {"name": c["name"], "id": i, "status": "completed", "conclusion": "success", "app": {"id": 15368}}
@@ -1137,13 +1168,21 @@ class TestWait:
     @staticmethod
     def _surfaces(*, checks=None, state="CLEAN"):
         return {
-            "pr": {"state": "OPEN", "mergeStateStatus": state, "mergeable": "MERGEABLE", "headRefOid": "aaa"},
+            "pr": {
+                "state": "OPEN",
+                "mergeStateStatus": state,
+                "mergeable": "MERGEABLE",
+                "headRefOid": "aaa",
+                "baseRefName": "main",
+            },
             "checks": checks if checks is not None else list(_REQUIRED),
             "alerts": [],
             "ruleset_rules": [],
             "required_contexts": None,
             "fetch_errors": (),
             "suite_app_id": _ACTIONS,
+            "default_branch": "main",
+            "commits": list(_SIGNED),
             "head_sha": "aaa",
             "suite_reuse": "",
         }
@@ -1320,3 +1359,831 @@ class TestDraftFlag:
         monkeypatch.setattr(mod, "_gh_json", spy)
         mod._fetch(7, None)
         assert "isDraft" in asked[0].split(",")
+
+
+# ── Linked stacks and owner decisions 1-3 (docs/plans/stacked_prs_readiness_approach.md) ──────
+
+_REPO_ID = 1503452312  # the shapes below are those of dennys246/stack-rules-scratch, read 2026-12-19
+_TIP = "e0e1323543e9ae1da453220db2f23c71d38dd6de"
+
+
+def _sha(c):
+    return c * 40
+
+
+def _gh_commit(sha, parents, *, verified=True, committer="noreply@github.com"):
+    return {
+        "sha": sha,
+        "parents": [{"sha": p} for p in parents],
+        "commit": {"verification": {"verified": verified}, "committer": {"email": committer}},
+    }
+
+
+class _StackRepo:
+    """A `gh` stand-in for a repo holding one linked stack, answering in the REST shapes measured on
+    the scratch repo (`pulls/N`, `stacks/N`, `stacks?state=open`, `compare`, `pulls/N/commits`)."""
+
+    def __init__(self, layers=None, *, number=25, base_ref="main", default="main"):
+        self.number, self.base_ref, self.default = number, base_ref, default
+        self.layers = layers or [
+            {"number": 22, "ref": "t6a", "head": _sha("a")},
+            {"number": 23, "ref": "t6b", "head": _sha("b")},
+            {"number": 24, "ref": "t6c", "head": _sha("c")},
+        ]
+        for layer in self.layers:
+            layer.setdefault("state", "open")
+            layer.setdefault("merged", False)
+            layer.setdefault("draft", False)
+            layer.setdefault("repo_id", _REPO_ID)
+            layer.setdefault("body", f"Stack layer.\n\nReviewed-head: {layer['head']}\n")
+            layer.setdefault("checks", [dict(c) for c in _REQUIRED])
+            layer.setdefault("commits", [_gh_commit(layer["head"], [_sha("9")])])
+            layer.setdefault("merge_state", "CLEAN")
+        self.compares = {}  # (base, head) -> response; default: base is an ancestor of head
+        self.seen = []
+        self.stack_reads = 0
+        self.on_second_stack_read = None
+        self.unstacked = []  # numbers whose pulls/N carries no stack
+        self.tip = _TIP
+        self.unsigned = set()  # SHAs whose commits/{sha} verification is false
+
+    def layer(self, number):
+        return next(layer for layer in self.layers if layer["number"] == number)
+
+    def _bases(self):
+        below, bases = self.base_ref, {}
+        for layer in self.layers:
+            bases[layer["number"]] = below
+            if layer["state"] == "open":
+                below = layer["ref"]
+        return bases
+
+    def _stack_object(self):
+        bases = self._bases()
+        return {
+            "id": 5486758,
+            "number": self.number,
+            "base": {"ref": self.base_ref},
+            "open": True,
+            "pull_requests": [
+                {
+                    "number": layer["number"],
+                    "head": {"ref": layer["ref"], "sha": layer["head"], "repo": {"id": layer["repo_id"]}},
+                    "base": {"ref": bases[layer["number"]], "repo": {"id": _REPO_ID}},
+                    "state": "closed" if layer["merged"] else layer["state"],
+                    "merged_at": "2026-12-19T16:30:50Z" if layer["merged"] else None,
+                    "draft": layer["draft"],
+                }
+                for layer in self.layers
+            ],
+        }
+
+    def _pull(self, number):
+        layer = self.layer(number)
+        position = self.layers.index(layer) + 1
+        data = {
+            "number": number,
+            "state": "closed" if layer["merged"] else layer["state"],
+            "merged": layer["merged"],
+            "draft": layer["draft"],
+            "body": layer["body"],
+            "head": {"ref": layer["ref"], "sha": layer["head"], "repo": {"id": layer["repo_id"]}},
+            "base": {"ref": self._bases()[number], "repo": {"id": _REPO_ID}},
+        }
+        if number not in self.unstacked:  # GitHub omits the key for an unstacked PR (measured)
+            data["stack"] = {
+                "base": {"ref": self.base_ref, "sha": self.tip},
+                "id": 5486758,
+                "number": self.number,
+                "position": position,
+                "size": len(self.layers),
+            }
+        return data
+
+    def _view(self, number, fields):
+        layer = self.layer(number)
+        if fields == "headRefOid":
+            return {"headRefOid": layer["head"]}
+        return {
+            "state": "MERGED" if layer["merged"] else layer["state"].upper(),
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": layer["merge_state"],
+            "headRefOid": layer["head"],
+            "baseRefName": self._bases()[number],
+            "isDraft": layer["draft"],
+        }
+
+    def _check_runs(self, sha):
+        layer = next(layer for layer in self.layers if layer["head"] == sha)
+        runs = [
+            {
+                "name": c["name"],
+                "id": i,
+                "status": c.get("status", "completed"),
+                "conclusion": c.get("conclusion"),
+                "app": {"id": c.get("app_id", 15368)},
+            }
+            for i, c in enumerate(layer["checks"], 1)
+        ]
+        return [{"check_runs": runs}]
+
+    def __call__(self, args, **_):
+        self.seen.append(args)
+        if args[:2] == ["pr", "view"]:
+            return self._view(int(args[2]), args[args.index("--json") + 1])
+        if args[:2] == ["repo", "view"]:
+            return {"nameWithOwner": "o/r"}
+        path = args[1]
+        if path == "repos/o/r":
+            return {"default_branch": self.default}
+        if path.startswith("repos/o/r/pulls/") and path.endswith("/commits"):
+            return [self.layer(int(path.split("/")[4]))["commits"]]
+        if path.startswith("repos/o/r/pulls/"):
+            return self._pull(int(path.split("/")[4]))
+        if path == f"repos/o/r/stacks/{self.number}":
+            self.stack_reads += 1
+            if self.stack_reads == 2 and self.on_second_stack_read:
+                self.on_second_stack_read(self)
+            return self._stack_object()
+        if path.startswith("repos/o/r/stacks?state=open"):
+            return [[self._stack_object()]]
+        if path.startswith("repos/o/r/git/ref/heads/"):
+            return {"object": {"sha": self.tip}}
+        if path.startswith("repos/o/r/commits/") and path.count("/") == 4:
+            sha = path.rsplit("/", 1)[1]
+            return {"sha": sha, "commit": {"verification": {"verified": sha not in self.unsigned}}}
+        if path.startswith("repos/o/r/compare/"):
+            base, head = path.split("/compare/")[1].split("...")
+            answer = self.compares.get((base, head), {"status": "ahead", "ahead_by": 1, "behind_by": 0})
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if "check-runs" in path:
+            return self._check_runs(path.split("/")[4])
+        if "contents/scripts/repo_settings_expected.json" in args[-1]:
+            return {"protection": {"required_status_checks": {"checks": [{"context": "unit-tests", "app_id": 15368}]}}}
+        return []
+
+
+def _stack_run(monkeypatch, repo, pr_number):
+    import pr_merge_readiness as mod
+
+    monkeypatch.setattr(mod, "_gh_json", repo)
+    surfaces = mod._fetch(pr_number, None)
+    return mod.verdict(surfaces)
+
+
+def _member(result, number):
+    return next(m for m in result.members if m.number == number)
+
+
+class TestStackVerdict:
+    """Plan §4's list: the whole stack is judged, bottom-up, on its own heads, against main."""
+
+    def test_a_green_stack_is_ready_bottom_up_through_main(self, monkeypatch, capsys):
+        import pr_merge_readiness as mod
+
+        repo = _StackRepo()
+        monkeypatch.setattr(mod, "_gh_json", repo)
+        assert mod.main(["24"]) == READY
+        out = capsys.readouterr().out
+        listed = out[out.index("Stack #25") :]
+        assert listed.index("  #22 ") < listed.index("  #23 ") < listed.index("  #24 ")
+        assert "merge-async on #24 merges #22..#24" in out and "Stack #25" in out
+        assert f"reviewed {_sha('b')}" in out
+
+    def test_a_stack_whose_middle_pr_is_red_is_blocked(self, monkeypatch):
+        repo = _StackRepo()
+        repo.layer(23)["checks"][0]["conclusion"] = "failure"
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED
+        assert "check-failed" in _codes(_member(result, 23).result)
+        assert _member(result, 22).result.exit_code == READY
+
+    def test_a_stack_missing_a_check_on_one_head_is_blocked(self, monkeypatch):
+        repo = _StackRepo()
+        repo.layer(22)["checks"] = [c for c in repo.layer(22)["checks"] if c["name"] != "lint"]
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED
+        assert "required-check-absent" in _codes(_member(result, 22).result)
+
+    def test_an_upper_pr_is_judged_against_main_not_its_unprotected_base(self, monkeypatch):
+        """The upper PRs' bases (t6a, t6b) have no rules and no pin file of their own; every rule,
+        required-context and pin read must name main."""
+        repo = _StackRepo()
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == READY
+        rule_reads = [a[1] for a in repo.seen if a[0] == "api" and ("/rules/" in a[1] or "/branches/" in a[1])]
+        pin_reads = [a[-1] for a in repo.seen if "repo_settings_expected.json" in a[-1]]
+        assert rule_reads and all(r.endswith("/main") for r in rule_reads), rule_reads
+        assert len(pin_reads) == 3 and all(r.endswith("?ref=main") for r in pin_reads)
+
+    def test_an_upper_pr_never_reads_rules_for_its_feature_base(self, monkeypatch):
+        repo = _StackRepo()
+        _stack_run(monkeypatch, repo, 24)
+        assert not [a for a in repo.seen if any(ref in " ".join(a) for ref in ("t6a", "t6b"))]
+
+    def test_a_stack_behind_main_is_blocked_naming_the_merge_update_bottom_up(self, monkeypatch):
+        repo = _StackRepo()
+        for layer in repo.layers:
+            repo.compares[(_TIP, layer["head"])] = {"status": "diverged", "ahead_by": 1, "behind_by": 14}
+        result = _stack_run(monkeypatch, repo, 24)
+        (finding,) = [f for f in result.stack_findings if f.code == "stack-behind"]
+        assert result.exit_code == BLOCKED and finding.severity == "BLOCKING"
+        assert "updatePullRequestBranch" in finding.detail and "#22, then #23, then #24" in finding.detail
+
+    def test_a_behind_status_names_the_bottom_most_behind_layer(self, monkeypatch):
+        repo = _StackRepo()
+        repo.compares[(_TIP, _sha("b"))] = {"status": "behind", "ahead_by": 0, "behind_by": 2}
+        result = _stack_run(monkeypatch, repo, 24)
+        (finding,) = [f for f in result.stack_findings if f.code == "stack-behind"]
+        assert "#23, then #24" in finding.detail and "#22" not in finding.detail
+
+    def test_a_lower_head_that_moved_after_the_upper_ci_is_not_carried_up(self, monkeypatch):
+        """A fold on #22 after #23's CI ran: #22's head is not in #23's (rule 4)."""
+        repo = _StackRepo()
+        repo.compares[(_sha("a"), _sha("b"))] = {"status": "diverged", "ahead_by": 1, "behind_by": 1}
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED
+        (finding,) = [f for f in result.stack_findings if f.code == "stack-not-carried-up"]
+        assert "#22" in finding.detail and "#23" in finding.detail
+
+    def test_a_pr_outside_any_stack_keeps_the_single_verdict(self, monkeypatch, capsys):
+        import pr_merge_readiness as mod
+
+        monkeypatch.setattr(mod, "_gh_json", _fake_gh(heads=["aaa", "aaa"]))
+        surfaces = mod._fetch(7, None)
+        assert "stack" not in surfaces
+        result = mod.verdict(surfaces)
+        assert result.exit_code == READY and result.stack_number is None
+        assert not _codes(result) & {"stack-state-unknown", "base-not-default", "unsigned-commit"}
+
+
+class TestStackDesignPass:
+    """One test per design-pass item of the approach note."""
+
+    def test_n_not_the_top_is_blocked_naming_the_top(self, monkeypatch):
+        result = _stack_run(monkeypatch, _StackRepo(), 23)
+        (finding,) = [f for f in result.stack_findings if f.code == "stack-not-top"]
+        assert result.exit_code == BLOCKED and "#24" in finding.detail
+
+    def test_top_is_computed_from_open_members_not_size(self, monkeypatch):
+        """Stack 25 as measured: #24 closed, so #23 is the top although `size` is 3."""
+        repo = _StackRepo()
+        repo.layer(24)["state"] = "closed"
+        result = _stack_run(monkeypatch, repo, 23)
+        assert "stack-not-top" not in {f.code for f in result.stack_findings}
+        assert "stack-member-closed" in {f.code for f in result.stack_findings}
+        assert result.exit_code == BLOCKED and _member(result, 24).result is None
+
+    def test_a_missing_stack_key_with_an_open_stack_listing_it_is_unsettled(self, monkeypatch):
+        """GitHub omits `stack` for an unstacked PR (measured), so a missing key is only "unstacked"
+        when no open stack lists the PR; a bottom PR (base main) listed in one is never judged alone."""
+        repo = _StackRepo()
+        original = repo._pull
+
+        def pull(number):
+            data = original(number)
+            if number == 22:
+                del data["stack"]
+            return data
+
+        repo._pull = pull
+        result = _stack_run(monkeypatch, repo, 22)
+        assert result.stack_number is None
+        assert result.exit_code == UNSETTLED and "stack-state-unknown" in _codes(result)
+
+    def test_a_missing_stack_key_and_no_listing_is_unstacked(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        fake = _fake_gh(heads=["aaa", "aaa"])
+
+        def no_stack_key(args, **k):
+            if args[:2] == ["api", "repos/o/r/pulls/7"]:
+                return {"number": 7, "base": {"ref": "main"}}
+            return fake(args, **k)
+
+        monkeypatch.setattr(mod, "_gh_json", no_stack_key)
+        assert mod.verdict(mod._fetch(7, None)).exit_code == READY
+
+    @pytest.mark.parametrize("raw", [RuntimeError("502"), ["not", "a", "pr"], {"stack": "weird"}])
+    def test_an_unreadable_pull_or_stack_value_is_unsettled(self, monkeypatch, raw):
+        import pr_merge_readiness as mod
+
+        fake = _fake_gh(heads=["aaa", "aaa"])
+
+        def broken(args, **k):
+            if args[:2] == ["api", "repos/o/r/pulls/7"]:
+                if isinstance(raw, Exception):
+                    raise raw
+                return raw
+            return fake(args, **k)
+
+        monkeypatch.setattr(mod, "_gh_json", broken)
+        result = mod.verdict(mod._fetch(7, None))
+        assert result.exit_code == UNSETTLED and "stack-state-unknown" in _codes(result)
+
+    def test_an_unreadable_open_stacks_list_is_unsettled(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        fake = _fake_gh(heads=["aaa", "aaa"])
+
+        def broken(args, **k):
+            if args[1:2] and args[1].startswith("repos/o/r/stacks"):
+                raise RuntimeError("502")
+            return fake(args, **k)
+
+        monkeypatch.setattr(mod, "_gh_json", broken)
+        result = mod.verdict(mod._fetch(7, None))
+        assert result.exit_code == UNSETTLED and "stack-state-unknown" in _codes(result)
+
+    def test_null_stack_contradicted_by_the_open_stacks_list_is_unsettled(self, monkeypatch):
+        repo = _StackRepo()
+        repo.unstacked = [22]
+        result = _stack_run(monkeypatch, repo, 22)
+        assert result.stack_number is None
+        assert result.exit_code == UNSETTLED and "stack-state-unknown" in _codes(result)
+
+    def test_a_listed_stack_whose_open_is_false_does_not_contradict_null(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        repo = _StackRepo()
+        repo.unstacked = [22]
+        closed = repo._stack_object()
+        closed["open"] = False
+        monkeypatch.setattr(mod, "_gh_json", repo)
+        monkeypatch.setattr(repo, "_stack_object", lambda: closed)
+        assert mod._open_stacks_listing("o/r", 22) == ([], None)
+
+    def test_a_partially_merged_stack_is_blocked(self, monkeypatch):
+        """Stack 8 as measured: its bottom PR merged alone and the next one was retargeted to main."""
+        repo = _StackRepo()
+        repo.layer(22)["merged"] = True
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED
+        assert "stack-partially-merged" in {f.code for f in result.stack_findings}
+        assert _member(result, 22).state == "merged" and _member(result, 22).result is None
+
+    def test_a_closed_member_below_the_top_is_blocked(self, monkeypatch):
+        repo = _StackRepo()
+        repo.layer(23)["state"] = "closed"
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED and "stack-member-closed" in {f.code for f in result.stack_findings}
+
+    def test_a_fork_member_is_blocked(self, monkeypatch):
+        repo = _StackRepo()
+        repo.layer(23)["repo_id"] = 999
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED and "stack-member-fork" in {f.code for f in result.stack_findings}
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"status": "diverged", "ahead_by": 1, "behind_by": 0},  # a status that contradicts its own counts
+            {"status": "weird", "behind_by": 0},
+            {"status": "ahead"},  # no behind_by
+            RuntimeError("compare 404"),
+        ],
+    )
+    def test_an_unreadable_or_contradictory_compare_is_unsettled(self, monkeypatch, answer):
+        repo = _StackRepo()
+        repo.compares[(_sha("a"), _sha("b"))] = answer
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == UNSETTLED
+        assert "stack-ancestry-unverified" in {f.code for f in result.stack_findings}
+
+    def test_a_diverged_compare_with_commits_missing_blocks(self, monkeypatch):
+        """`diverged` with behind_by > 0 is how GitHub reports a branch that lacks commits of its
+        base while having its own, so it is the behind / not-carried-up case, not an unknown."""
+        repo = _StackRepo()
+        repo.compares[(_TIP, _sha("a"))] = {"status": "diverged", "ahead_by": 1, "behind_by": 3}
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED and "stack-behind" in {f.code for f in result.stack_findings}
+
+    def test_exit_precedence_is_blocked_before_unsettled(self, monkeypatch):
+        """UNSETTLED=2 is numerically larger than BLOCKED=1; the precedence is not the max."""
+        repo = _StackRepo()
+        repo.layer(22)["checks"][1]["conclusion"] = "failure"  # BLOCKED member
+        repo.layer(24)["checks"][1].update(status="in_progress", conclusion=None)  # UNSETTLED member
+        result = _stack_run(monkeypatch, repo, 24)
+        assert _member(result, 24).result.exit_code == UNSETTLED
+        assert result.exit_code == BLOCKED
+
+    def test_exit_code_for_precedence(self):
+        from pr_merge_readiness import Finding, exit_code_for
+
+        assert exit_code_for([Finding("UNSETTLED", "x", ""), Finding("BLOCKING", "y", "")]) == BLOCKED
+        assert exit_code_for([Finding("UNSETTLED", "x", ""), Finding("INFO", "y", "")]) == UNSETTLED
+        assert exit_code_for([Finding("INFO", "y", "")]) == READY
+
+    def test_a_head_that_moves_during_the_read_is_unsettled(self, monkeypatch):
+        repo = _StackRepo()
+
+        def push(r):
+            r.layer(23)["head"] = _sha("d")
+
+        repo.on_second_stack_read = push
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == UNSETTLED
+        assert "stack-moved-during-read" in {f.code for f in result.stack_findings}
+
+    def test_membership_that_changes_during_the_read_is_unsettled(self, monkeypatch):
+        repo = _StackRepo()
+
+        def close(r):
+            r.layer(24)["state"] = "closed"
+
+        repo.on_second_stack_read = close
+        result = _stack_run(monkeypatch, repo, 24)
+        assert "stack-moved-during-read" in {f.code for f in result.stack_findings}
+        assert result.exit_code != READY
+
+    def test_a_member_whose_stack_number_disagrees_is_inconsistent(self, monkeypatch):
+        repo = _StackRepo()
+        original = repo._pull
+
+        def pull(number):
+            data = original(number)
+            if number == 23:
+                data["stack"]["number"] = 99
+            return data
+
+        repo._pull = pull
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == UNSETTLED and "stack-inconsistent" in {f.code for f in result.stack_findings}
+
+    def test_a_stack_based_on_another_branch_is_blocked(self, monkeypatch):
+        repo = _StackRepo(base_ref="develop")
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED
+        assert "stack-base-not-default" in {f.code for f in result.stack_findings}
+        assert "base-not-default" not in _codes(result), "a stacked member's own base is the layer below"
+
+    def test_drafts_are_shown_distinctly(self, monkeypatch):
+        repo = _StackRepo()
+        repo.layer(23)["draft"] = True
+        result = _stack_run(monkeypatch, repo, 24)
+        rendered = result.render()
+        assert "#23 [DRAFT]" in rendered and "#22 [DRAFT]" not in rendered
+        blocking = {f.code for f in _member(result, 23).result.findings if f.severity == "BLOCKING"}
+        assert blocking == {"merge-state-draft"}, "rule 4: only merge-state-draft remains, readable off the list"
+
+
+class TestReviewedHead:
+    """Owner decision 3: `Reviewed-head: <sha>` names the reviewed head of each stacked member."""
+
+    @pytest.mark.parametrize(
+        "body, code",
+        [
+            ("no line here", "reviewed-head-missing"),
+            ("Reviewed-head: abc123", "reviewed-head-invalid"),
+            (f"Reviewed-head: {_sha('b')}\nReviewed-head: {_sha('1')}", "reviewed-head-invalid"),
+            (f"Reviewed-head: {_sha('B')}", "reviewed-head-invalid"),
+        ],
+    )
+    def test_a_missing_or_invalid_line_blocks(self, monkeypatch, body, code):
+        repo = _StackRepo()
+        repo.layer(23)["body"] = body
+        result = _stack_run(monkeypatch, repo, 24)
+        assert result.exit_code == BLOCKED and code in _codes(_member(result, 23).result)
+
+    def test_parse_reviewed_head(self):
+        from pr_merge_readiness import parse_reviewed_head
+
+        assert parse_reviewed_head(f"x\r\n  Reviewed-head: {_sha('a')}  \r\n") == (_sha("a"), None)
+        assert parse_reviewed_head(None) == (None, "missing")
+
+    def test_the_reviewed_sha_is_printed(self, monkeypatch):
+        result = _stack_run(monkeypatch, _StackRepo(), 24)
+        assert f"Reviewed-head {_sha('a')}" in result.render()
+
+
+class TestOwnerDecisionsOnEveryPr:
+    """Decisions 1 and 2 apply outside a stack too."""
+
+    def test_a_non_default_base_blocks(self):
+        result = _eval(pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "baseRefName": "feat/x"})
+        assert result.exit_code == BLOCKED and "base-not-default" in _codes(result)
+
+    def test_an_unreadable_default_branch_withholds_ready(self):
+        result = _eval(default_branch=None)
+        assert result.exit_code == UNSETTLED and "default-branch-unverified" in _codes(result)
+
+    def test_an_unsigned_commit_blocks(self):
+        commits = [*_SIGNED, {"sha": _sha("d"), "verified": False, "parents": [], "committer_email": ""}]
+        result = _eval(commits=commits)
+        assert result.exit_code == BLOCKED and "unsigned-commit" in _codes(result)
+        assert _sha("d")[:12] in result.render()
+
+    def test_unread_commits_are_unverified(self):
+        from pr_merge_readiness import evaluate as ev
+
+        result = ev(
+            pr={"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "baseRefName": "main"},
+            checks=list(_REQUIRED),
+            alerts=[],
+            ruleset_rules=[],
+            suite_app_id=_ACTIONS,
+            default_branch="main",
+            commits=None,
+        )
+        assert result.exit_code == UNSETTLED and "commits-unverified" in _codes(result)
+
+    def test_evaluate_without_the_new_surfaces_is_a_type_error(self):
+        with pytest.raises(TypeError):
+            evaluate(pr={}, checks=[], alerts=[], ruleset_rules=[], suite_app_id=_ACTIONS)
+
+    def test_commits_at_the_api_cap_are_unverified(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        page = [_gh_commit(f"{i:040x}", ["p"]) for i in range(250)]
+        monkeypatch.setattr(mod, "_gh_json", lambda *a, **k: [page])
+        commits, err = mod._pr_commits("o/r", 7)
+        assert commits is None and "cap" in err
+
+    def test_commits_are_read_from_every_page(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        pages = [[_gh_commit(_sha("1"), ["p"])], [_gh_commit(_sha("2"), ["p"], verified=False)]]
+        monkeypatch.setattr(mod, "_gh_json", lambda *a, **k: pages)
+        commits, err = mod._pr_commits("o/r", 7)
+        assert err is None and [c["verified"] for c in commits] == [True, False]
+
+    def test_an_unsigned_commit_blocks_through_fetch(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        fake = _fake_gh(heads=["aaa", "aaa"])
+
+        def unsigned(args, **k):
+            if args[1:2] == ["repos/o/r/pulls/7/commits"]:
+                return [[_gh_commit("aaa", ["p"], verified=False)]]
+            return fake(args, **k)
+
+        monkeypatch.setattr(mod, "_gh_json", unsigned)
+        assert mod.main(["7"]) == BLOCKED
+
+    def test_a_non_default_base_blocks_through_fetch(self, monkeypatch):
+        """#2011's shape: an unlinked chain PR based on another feature branch."""
+        import pr_merge_readiness as mod
+
+        fake = _fake_gh(heads=["aaa", "aaa"])
+
+        def feature_base(args, **k):
+            if args[:2] == ["api", "repos/o/r"]:
+                return {"default_branch": "trunk"}
+            return fake(args, **k)
+
+        monkeypatch.setattr(mod, "_gh_json", feature_base)
+        result = mod.verdict(mod._fetch(7, None))
+        assert result.exit_code == BLOCKED and "base-not-default" in _codes(result)
+
+
+class TestStackWait:
+    """--wait over a stack: fail fast on any member, absence grace per member head."""
+
+    def test_a_failed_member_ends_the_wait_while_another_still_runs(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        repo = _StackRepo()
+        repo.layer(22)["checks"][1]["conclusion"] = "failure"
+        repo.layer(24)["checks"][1].update(status="in_progress", conclusion=None)
+        monkeypatch.setattr(mod, "_gh_json", repo)
+        sleeps = []
+        surfaces, result = mod._wait_for_verdict(
+            24, None, timeout_s=1000, interval_s=10, clock=lambda: 0.0, sleep=sleeps.append
+        )
+        assert result.exit_code == BLOCKED and sleeps == []
+
+    def test_absence_grace_is_tracked_per_member_head(self, monkeypatch):
+        import pr_merge_readiness as mod
+
+        repo = _StackRepo()
+        repo.layer(22)["checks"] = [c for c in repo.layer(22)["checks"] if c["name"] != "lint"]
+        monkeypatch.setattr(mod, "_gh_json", repo)
+        now = [0.0]
+
+        def sleep(s):
+            now[0] += s
+            if now[0] == 20.0:  # a push to #23 mid-wait whose checks have not appeared yet
+                repo.layer(23)["head"] = _sha("d")
+                repo.layer(23)["body"] = f"Reviewed-head: {_sha('d')}"
+                repo.layer(23)["checks"] = [c for c in _REQUIRED if c["name"] != "lint"]
+
+        surfaces, result = mod._wait_for_verdict(
+            24, None, timeout_s=1000, interval_s=10, absent_grace_s=25, clock=lambda: now[0], sleep=sleep
+        )
+        # #22's absence alone would be final at t=30; #23's new head restarts only its own window.
+        assert result.exit_code == BLOCKED and now[0] >= 45.0
+        assert {m.number for m in result.members if m.result and "required-check-absent" in _codes(m.result)} == {
+            22,
+            23,
+        }
+
+
+class _TinyRepo:
+    """A throwaway git repo built from trees and commit-tree alone (never signed, never a checkout)."""
+
+    def __init__(self, root):
+        import subprocess
+
+        self.root, self._sp = root, subprocess
+        self.git("init", "-q")
+
+    def git(self, *args, stdin=None):
+        cmd = ["git", "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
+        return self._sp.run(cmd, cwd=self.root, input=stdin, check=True, capture_output=True, text=True).stdout.strip()
+
+    def tree(self, files):
+        lines = [
+            f"100644 blob {self.git('hash-object', '-w', '--stdin', stdin=body)}\t{name}"
+            for name, body in files.items()
+        ]
+        return self.git("mktree", stdin="\n".join(lines) + "\n")
+
+    def commit(self, tree, *parents):
+        args = [arg for p in parents for arg in ("-p", p)]
+        return self.git("commit-tree", tree, *args, "-m", "c")
+
+    def clean_merge(self, a, b):
+        return self.commit(self.git("merge-tree", "--write-tree", a, b).splitlines()[0], a, b)
+
+
+class TestReviewedHeadLocalGit:
+    """Owner decision 3 as walked by local git (review fold A): no compare cap, tree equality."""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        r = _TinyRepo(tmp_path)
+        r.base = r.commit(r.tree({"f": "base\n"}))
+        r.reviewed = r.commit(r.tree({"f": "base\n", "h": "layer\n"}), r.base)
+        r.main = r.commit(r.tree({"f": "main\n"}), r.base)
+        return r
+
+    @staticmethod
+    def _judge(repo, head, *, reviewed=None, lower=None, tip=None, signed=True, known=True):
+        from pr_merge_readiness import _LocalGit, reviewed_head_findings
+
+        def lookup(sha):
+            return {"commit": {"verification": {"verified": signed}}} if known else None
+
+        sha, findings = reviewed_head_findings(
+            f"Reviewed-head: {reviewed or repo.reviewed}",
+            head,
+            tip=tip or repo.main,
+            lower_head=lower,
+            git=_LocalGit(repo.root),
+            lookup=lookup,
+            slug="o/r",
+        )
+        return {f.code for f in findings if f.severity != "INFO"}, findings
+
+    def test_a_clean_signed_merge_from_main_passes_and_is_printed(self, repo):
+        head = repo.clean_merge(repo.reviewed, repo.main)
+        problems, findings = self._judge(repo, head)
+        assert problems == set()
+        assert any(f.code == "carry-up-accepted" and head in f.detail for f in findings)
+
+    def test_a_clean_owner_signed_carry_up_from_the_member_below_passes(self, repo):
+        lower = repo.commit(repo.tree({"f": "base\n", "l": "lower\n"}), repo.base)
+        head = repo.clean_merge(repo.reviewed, lower)
+        assert self._judge(repo, head, lower=lower)[0] == set()
+
+    def test_a_web_editor_conflict_resolution_blocks(self, repo):
+        """Verified, two parents, made by GitHub: but the merge conflicts, so the content is hand-written."""
+        reviewed = repo.commit(repo.tree({"f": "branch\n"}), repo.base)
+        head = repo.commit(repo.tree({"f": "resolved by hand\n"}), reviewed, repo.main)
+        assert self._judge(repo, head, reviewed=reviewed)[0] == {"reviewed-head-moved"}
+
+    def test_a_merge_whose_tree_differs_from_the_clean_merge_blocks(self, repo):
+        clean = repo.git("merge-tree", "--write-tree", repo.reviewed, repo.main).splitlines()[0]
+        extra = repo.tree({"f": "main\n", "h": "layer\n", "sneaked": "in\n"})
+        assert extra != clean
+        head = repo.commit(extra, repo.reviewed, repo.main)
+        assert self._judge(repo, head)[0] == {"reviewed-head-moved"}
+
+    def test_a_non_merge_commit_after_the_reviewed_head_blocks(self, repo):
+        head = repo.commit(repo.tree({"f": "edited\n"}), repo.reviewed)
+        assert self._judge(repo, head)[0] == {"reviewed-head-moved"}
+
+    def test_an_unsigned_clean_merge_blocks(self, repo):
+        head = repo.clean_merge(repo.reviewed, repo.main)
+        assert self._judge(repo, head, signed=False)[0] == {"reviewed-head-moved"}
+
+    def test_a_merge_of_an_unrelated_branch_blocks(self, repo):
+        other = repo.commit(repo.tree({"f": "base\n", "x": "x\n"}), repo.base)
+        head = repo.clean_merge(repo.reviewed, other)
+        assert self._judge(repo, head)[0] == {"reviewed-head-moved"}
+
+    def test_a_reviewed_head_off_the_first_parent_path_blocks(self, repo):
+        head = repo.clean_merge(repo.main, repo.reviewed)  # the reviewed head came in as the OTHER parent
+        assert self._judge(repo, head)[0] == {"reviewed-head-moved"}
+
+    def test_a_valid_looking_merge_that_skips_the_reviewed_head_blocks(self, repo):
+        """Every commit on the path is a clean signed merge, but the path bottoms out below the
+        reviewed head (it came in as a merge's other parent): only the path check catches this."""
+        head = repo.clean_merge(repo.base, repo.reviewed)
+        assert self._judge(repo, head, lower=repo.reviewed)[0] == {"reviewed-head-moved"}
+
+    def _conflicting_pair(self, repo, files):
+        base = repo.commit(repo.tree({**files, "f": "base\n"}))
+        reviewed = repo.commit(repo.tree({**files, "f": "branch\n"}), base)
+        main = repo.commit(repo.tree({**files, "f": "main\n"}), base)
+        return reviewed, main
+
+    def _outer_merge(self, repo, a, b):
+        """The merge the running checkout would compute (what an attacker would commit)."""
+        import subprocess
+
+        out = subprocess.run(
+            ["git", "merge-tree", "--write-tree", "--no-messages", a, b],
+            cwd=repo.root,
+            capture_output=True,
+            text=True,
+        )
+        assert out.returncode == 0, "the outer repo's attributes/driver must make this merge clean"
+        return repo.commit(out.stdout.splitlines()[0], a, b)
+
+    @pytest.fixture(params=["attr-source", "bare-repo-alone"])
+    def isolation(self, request, monkeypatch):
+        """Each isolation layer on its own: with git < 2.40 no `--attr-source` is passed, so the
+        bare repo and the stripped env alone must keep the outer repo's attributes out."""
+        import pr_merge_readiness as mod
+
+        if request.param == "bare-repo-alone":
+            monkeypatch.setattr(mod._LocalGit, "_git_version", lambda self: (2, 39))
+        return request.param
+
+    def test_a_core_attributes_file_does_not_turn_a_conflict_clean(self, repo, isolation, tmp_path_factory):
+        reviewed, main = self._conflicting_pair(repo, {})
+        attributes = tmp_path_factory.mktemp("global-attrs") / "attributes"
+        attributes.write_text("* merge=union\n")
+        repo.git("config", "core.attributesFile", str(attributes))
+        head = self._outer_merge(repo, reviewed, main)
+        assert self._judge(repo, head, reviewed=reviewed, tip=main)[0] == {"reviewed-head-moved"}
+
+    def test_a_union_attribute_does_not_turn_a_conflict_clean(self, repo, isolation):
+        """`* merge=union` in the committed tree and in the running checkout: the outer repo merges
+        clean, so the check must not run there."""
+        reviewed, main = self._conflicting_pair(repo, {".gitattributes": "* merge=union\n"})
+        (repo.root / ".gitattributes").write_text("* merge=union\n")
+        head = self._outer_merge(repo, reviewed, main)
+        assert self._judge(repo, head, reviewed=reviewed, tip=main)[0] == {"reviewed-head-moved"}
+
+    def test_a_config_merge_driver_does_not_inject_content(self, repo, isolation):
+        reviewed, main = self._conflicting_pair(repo, {})
+        repo.git("config", "merge.evil.driver", "printf 'injected\\n' > %A")
+        (repo.root / ".git" / "info").mkdir(exist_ok=True)
+        (repo.root / ".git" / "info" / "attributes").write_text("* merge=evil\n")
+        head = self._outer_merge(repo, reviewed, main)
+        assert self._judge(repo, head, reviewed=reviewed, tip=main)[0] == {"reviewed-head-moved"}
+
+    def test_a_reviewed_head_more_than_250_commits_behind_main_resolves(self, repo):
+        tip, tree = repo.main, repo.tree({"f": "main\n"})
+        for _ in range(260):
+            tip = repo.commit(tree, tip)
+        head = repo.clean_merge(repo.reviewed, tip)
+        assert self._judge(repo, head, tip=tip)[0] == set()
+
+    def test_a_nonexistent_reviewed_sha_is_invalid_not_unsettled(self, repo):
+        head = repo.clean_merge(repo.reviewed, repo.main)
+        assert self._judge(repo, head, reviewed=_sha("1"), known=False)[0] == {"reviewed-head-invalid"}
+
+    def test_a_reviewed_sha_outside_the_head_history_is_not_an_ancestor(self, repo):
+        head = repo.clean_merge(repo.reviewed, repo.main)
+        assert self._judge(repo, head, reviewed=_sha("1"), known=True)[0] == {"reviewed-head-not-ancestor"}
+        assert self._judge(repo, repo.reviewed, reviewed=repo.main)[0] == {"reviewed-head-not-ancestor"}
+
+    def test_a_git_failure_is_unsettled(self, repo, tmp_path_factory):
+        from pr_merge_readiness import _LocalGit, reviewed_head_findings
+
+        head = repo.clean_merge(repo.reviewed, repo.main)
+        not_a_repo = tmp_path_factory.mktemp("not-a-repo")  # outside the tiny repo, so git finds none
+        _, findings = reviewed_head_findings(
+            f"Reviewed-head: {repo.reviewed}",
+            head,
+            tip=repo.main,
+            lower_head=None,
+            git=_LocalGit(not_a_repo),
+            lookup=lambda sha: pytest.fail("no lookup after a git failure"),
+            slug="o/r",
+        )
+        assert {f.code for f in findings if f.severity == "UNSETTLED"} == {"reviewed-head-unverified"}
+
+    def test_a_stack_with_a_clean_carry_up_is_ready_end_to_end(self, monkeypatch, repo):
+        import pr_merge_readiness as mod
+
+        lower = repo.commit(repo.tree({"f": "base\n", "l": "lower\n"}), repo.base)
+        head = repo.clean_merge(repo.reviewed, repo.main)
+        stack = _StackRepo(
+            [
+                {"number": 22, "ref": "t6a", "head": lower},
+                {"number": 23, "ref": "t6b", "head": head, "body": f"Reviewed-head: {repo.reviewed}"},
+            ]
+        )
+        stack.tip = repo.main
+        monkeypatch.setattr(mod, "_local_git", lambda: mod._LocalGit(repo.root))
+        result = _stack_run(monkeypatch, stack, 23)
+        assert result.exit_code == READY, result.render()
+        assert "carry-up-accepted" in _codes(_member(result, 23).result)
+        stack.unsigned = {head}
+        assert _stack_run(monkeypatch, stack, 23).exit_code == BLOCKED
