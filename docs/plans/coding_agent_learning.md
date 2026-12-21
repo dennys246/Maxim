@@ -1,8 +1,14 @@
 # Coding agent and learned language model: one line
 
 **Status:** PROPOSED 2026-12-19. Plan only, no code. A **parallel line**, not a 1.4 rung
-([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19. CA9 is
-recommended and awaits the owner's confirmation; CA10–CA12 are open and wait for the stage that needs them.
+([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19, and CA9 and
+the decisions of 2026-12-21 (§Owner decisions) on 2026-12-21; CA10–CA12 are open and wait for the stage that needs
+them.
+
+**Living docs:** what exists and how it changed: [../architecture/language_learning.md](../architecture/language_learning.md)
+(components, contracts, evolution log); how served models behave:
+[../behaviors/language_model_behaviors.md](../behaviors/language_model_behaviors.md). A change to a component this
+plan builds updates the architecture doc in the same PR.
 
 Every mechanism here enters at the `[engineering]` tier. Nothing here is a behavioural claim, and no ledger
 row moves on anything in this line until a prereg'd experiment EARNS it.
@@ -60,9 +66,21 @@ the tuned models be compared with published numbers.
 - **CA8, a parallel line starting now** with P0, P2 and P3, the NAc critic-readiness design (P4a) and the
   four-lens design reviews. None of these needs a `src/` merge during the 1.4.0 train; the general `src/`
   pieces (§Front-gate) enter the ordinary merge queue only after their design passes, and P4b waits for them.
-- **CA9 (recommended by the 2026-12-19 licensing review; owner to confirm): Apache-2.0 bases only.** As read
+- **CA9, Apache-2.0 bases only** (recommended by the 2026-12-19 licensing review; confirmed by the owner
+  2026-12-21). As read
   2026-12-19, the Qwen3-family dense models are Apache-2.0 (check each checkpoint's LICENSE), Gemma's terms
   reach "Model Derivatives", and the Llama licence carries naming and MAU clauses.
+- **Decided 2026-12-21 (owner):**
+  - *The sweep:* Qwen3 4B, 8B and 14B; one other Apache-2.0 family at about 8B (not yet chosen); Qwen3.8-27B as a
+    serving-only reference. Each checkpoint's LICENSE is checked before it is pulled (CA9).
+  - *Machine roles:* the RTX 5080 box serves models (and later runs QLoRA RL); the RTX 3060 box serves a second
+    model and runs evals; the M4 Pro runs the harness and MLX SFT; RL rollout containers run on a Linux box.
+  - *Task repos:* Claude drafts the seeded repos; the owner reviews them before they are frozen.
+  - *Attribution:* one recording proxy per role it can separate, agent + world. The proxy's required `--role` is
+    `aut` or `agent` (the agent's own cognition, the only roles the exporter trains on) or `world` (narrator and
+    NPC, which share one router today; recorded, never trained on), stamped on every record
+    ([../architecture/language_learning.md](../architecture/language_learning.md) §Open design questions, OQ1).
+    An `aut` proxy is valid only in a run whose agent has a router of its own (a `--aut-model` split): without one the agent shares the world router, so that run has no trainable `aut` records, and pointing the shared router at an `aut` proxy would stamp narrator and NPC text as trainable (silent-wrong training data). The harness asserts the split before it starts an `aut` proxy (M112(a)).
 - *Open:* CA10, the held-out repos (frozen and hashed before the first export, P3). CA11, Q1's seed count
   (5–10, from the P0 noise floor). CA12, whether P1 is amended to land earlier (default: no).
 
@@ -80,9 +98,13 @@ The line **rides on existing infrastructure**:
 
 New pieces, and why existing infrastructure can't do them:
 
-1. **A recording proxy** (`scripts/`, P0). An OpenAI-compatible pass-through in front of each model server
-   that stores every request and response. It gives P0–P3 the full prompts and completions without touching
-   `src/`.
+1. **A recording proxy** (`scripts/recording_proxy.py`, P0). An OpenAI-compatible pass-through in front of each
+   model server that stores every request and response, one proxy per role (§Owner decisions, 2026-12-21). It
+   gives P0–P3 the full prompts and completions; its only `src/` changes are small `utils/http.py` additions and
+   the request id on streamed `_OpenAIBackend` calls. Its store contract and status:
+   [../architecture/language_learning.md](../architecture/language_learning.md) §Recording proxy store.
+   - A harness trusts a run's store only after `GET /__proxy__/stats` shows `in_flight == 0`,
+     `recorded == received`, and `record_failures`, `incomplete_streams` and `proxy_errors` all 0.
    - It is a persisted store, written with `atomic_write_json` and `_format_version`, never a log line. The
      #1775 rule keeps model text out of `MAXIM_LOG_FILE`, and #1801's URL reduction applies at this sink.
    - Today no facility records full prompts and completions (P0 audit, 2026-12-19).
@@ -219,8 +241,10 @@ Known defects in this path:
     - the quantization variant and serving backend version;
     - the source session ids and the exporter's git hash;
     - the prompt-format version.
-  - Until the in-process turn record lands, the exporter takes provenance and role from the harness's own
-    per-episode metadata. It refuses any turn it cannot attribute.
+  - The exporter takes the role from each record's `role` stamp (`aut` and `agent` train; `world` is refused) and
+    reads records only through `recording_proxy.load_exchange`, which refuses one without a role. Until the
+    in-process turn record lands, it takes provenance from the harness's own per-episode metadata. It refuses any
+    turn it cannot attribute.
 - **SFT:**
   - LoRA, or QLoRA where memory requires it.
   - The base tokenizer and chat template, unchanged, with **no added special tokens**.
@@ -236,6 +260,8 @@ Known defects in this path:
   - a coding panel (fresh SWE-rebench tasks, held-out seeded repos);
   - a general-ability panel (forgetting check);
   - a reward-hack panel: ImpossibleBench pass rate (any pass is a cheat), EvilGenie, and action entropy.
+
+  Per-model observations are recorded in [../behaviors/language_model_behaviors.md](../behaviors/language_model_behaviors.md).
 
   A quantization change is a model change.
 - **Done when:** the panels have been run against the base, recorded either way. The tuned profile ships
