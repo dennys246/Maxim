@@ -12,10 +12,10 @@ Resolved from THIS file's path, never ``maxim.__file__``: an installed editable 
 worktree, and the text that must be pinned is this checkout's. (``test_finish_reason_1002.py`` used to
 read ``maxim.__file__``.)
 
-``PARTS`` lists FUNCTIONS, not whole modules, unlike ``loop_source()``. The orchestrator module also
-holds helpers (``_finish_runner``, ``_restore_aut_from_session``, and ``sim_teardown._resolve_finish_reason``...) whose
-bodies repeat strings the pins look for at the CALL sites. A whole-module text would make those pins
-vacuous: the slice-0 loop lesson, where five pins went vacuous that way.
+``PARTS`` lists FUNCTIONS, not whole modules, unlike ``loop_source()``. The orchestrator and its extraction modules
+also hold helpers (``_finish_runner``, ``sim_aut_build._restore_aut_from_session``,
+``sim_teardown._resolve_finish_reason``...) whose bodies repeat strings the pins look for at the CALL sites. A
+whole-module text would make those pins vacuous: the slice-0 loop lesson, where five pins went vacuous that way.
 
 Three views:
 
