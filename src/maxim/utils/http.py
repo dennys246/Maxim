@@ -586,6 +586,13 @@ class _EndpointRegistry:
         with self._lock:
             return sorted(self._endpoints.keys())
 
+    def unregister(self, name: str) -> None:
+        with self._lock:
+            self._endpoints.pop(name, None)
+            client = self._clients.pop(name, None)
+        if client is not None:
+            client.close()
+
 
 _registry = _EndpointRegistry()
 
@@ -597,6 +604,12 @@ def register_endpoint(endpoint: HTTPEndpoint) -> None:
 
 def get_endpoint(name: str) -> HTTPEndpoint:
     return _registry.get(name)
+
+
+def unregister_endpoint(name: str) -> None:
+    """Remove an endpoint and close its pooled client, for a short-lived owner (a script or a test) that registered
+    a uniquely named endpoint. Unknown names are ignored."""
+    _registry.unregister(name)
 
 
 def is_registered(name: str) -> bool:
@@ -1528,6 +1541,12 @@ def _resolve_timeout(
     return endpoint.timeouts.to_httpx()
 
 
+def _refuse_two_bodies(json: Any, content: bytes | None) -> None:
+    """httpx sends ``content`` and silently drops ``json`` when both are given: refuse the ambiguity instead."""
+    if json is not None and content is not None:
+        raise TypeError("pass json= or content=, not both")
+
+
 def request(
     method: str,
     endpoint_name: str,
@@ -1542,6 +1561,7 @@ def request(
 ) -> Response:
     """Low-level request primitive. Consumers typically call
     :func:`get` / :func:`post`."""
+    _refuse_two_bodies(json, content)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
     final_headers = _build_headers(ep, context, headers)
@@ -1745,6 +1765,7 @@ def fetch_url(
     body or headers is refused (``HTTPTimeout``) at about ``deadline_s``. The DNS lookup is not timed, and an
     ``https://`` proxy's TLS-in-TLS stream is a documented residual (docs/plans/http_deadline_1715.md).
     """
+    _refuse_two_bodies(json, content)
     if max_bytes is not None and (not isinstance(max_bytes, int) or max_bytes < 0):
         raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
     if deadline_s is not None and not (
@@ -1905,6 +1926,7 @@ def stream_post(
     context: RequestContext | None = None,
     headers: Mapping[str, str] | None = None,
     json: Any = None,
+    content: bytes | None = None,
     timeout: TimeoutPolicy | float | None = None,
 ) -> StreamingResponse:
     """Issue a streaming POST against a registered endpoint.
@@ -1921,6 +1943,7 @@ def stream_post(
     failures mid-iteration surface as the typed :class:`HTTPError` (the
     iterators classify them), which the caller maps to a ``BackendError``.
     """
+    _refuse_two_bodies(json, content)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
     final_headers = _build_headers(ep, context, headers)
@@ -1934,6 +1957,7 @@ def stream_post(
             path,
             headers=final_headers,
             json=json,
+            content=content,
             timeout=timeout_obj,
         )
         raw = stream_ctx.__enter__()

@@ -226,6 +226,11 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
     ("src/maxim/simulation/tools.py", "SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut"): (
         {"context_scope": 1},
         "the sub-AUT thread binds its own agent_id (a Thread copies no contextvars)",
+    ),  # the coding-agent line's recording proxy (P0): a request boundary in a separate process
+    ("scripts/recording_proxy.py", "_make_handler.<locals>.Handler._caller_scope"): (
+        {"context_scope": 1, "new_request_context": 1},
+        "binds only the forwarding caller's X-Maxim-Request-Id (validated), so the proxy's http log line joins its "
+        "record; the proxy's endpoint is not internal, so no X-Maxim-* header is added from it",
     ),
 }
 
