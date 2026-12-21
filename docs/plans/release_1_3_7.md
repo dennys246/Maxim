@@ -187,6 +187,8 @@ These are from 1.3.5 and 1.3.6. Each gets a milestone or an explicit "not before
 - #1854 (6 order-dependent cloud-redaction tests)
 - #1893 (the redaction path rule rewrites the date header)
 - #1999 (`semver` ≥7.8.6 in the Minecraft bridge lock file; Dependabot alert #2, a moderate ReDoS; owner, 2026-12-18)
+- #2016 (a cancel the SDK backends honour on time; 1.3.8 at the latest, not a gate; owner, 2026-12-19). Its
+  typed-failures follow-up #2017 is a design pass first, then 1.3.8 or 1.3.9 (`roadmap_1_4.md`, Parallel lines).
 
 ## Owner decisions (asked together; all taken as recommended, 2026-12-17)
 
