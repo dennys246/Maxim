@@ -85,10 +85,25 @@ def test_every_planning_correction_is_exercised_on_both_paths() -> None:
 
 
 NOT_THE_MODELS_FAULT = ("stale_proposal_dropped", "proposal_error:timeout", "planning_job_completed_without_proposal")
-FOLLOWUP = (
-    "[ACTION_FOLLOWUP type=process tool=send_message mode=live query='talk to the agent']: "
-    "{'actions': [{'tool': 'look', 'output': 'a garden'}]}"
-)
+
+
+def _followup_view():
+    """The narrator's send_message follow-up as the loop carries it: a typed view on the request, never an input line
+    (#835)."""
+    from maxim.runtime.loop_submit import followup_view
+    from maxim.runtime.loop_types import ActionFollowup
+
+    return followup_view(
+        ActionFollowup(
+            tool="send_message",
+            result="{'actions': [{'tool': 'look', 'output': 'a garden'}]}",
+            original_query="talk to the agent",
+            followup_type="process",
+            mode="live",
+            timestamp=0.0,
+            query_origin=InputSource.OPERATOR,
+        )
+    )
 
 
 def _narrator_request(*, followup: bool):
@@ -97,7 +112,6 @@ def _narrator_request(*, followup: bool):
     from maxim.agents.llm_types import LLMRequest, ModeInfo
 
     ctx = StructuredContext(timestamp=1_700_000_000.0)
-    ctx.cli_inputs = [FOLLOWUP] if followup else []
     return LLMRequest(
         request_id="r1",
         context=ctx,
@@ -107,6 +121,7 @@ def _narrator_request(*, followup: bool):
         internet_policy_summary="",
         available_tools=set(_narrator_roster()),
         triggering_input="" if followup else GARDEN,
+        followup=_followup_view() if followup else None,
         use_tool_prompting=True,
         deliberation_available=False,
     )
@@ -295,7 +310,7 @@ def test_an_input_held_behind_a_job_in_flight_rides_the_next_follow_up() -> None
     from maxim.runtime.loop_submit import _take_deferred_inputs
 
     checkpoint = "DIVERSITY CHECKPOINT (turn 3): vary your probes"
-    context = SimpleNamespace(cli_inputs=[FOLLOWUP, checkpoint])
+    context = SimpleNamespace(cli_inputs=[checkpoint])  # inputs only: the follow-up rides the request (#835)
     processed: list[str] = []  # the loop's processed_cli_inputs is an append-only deque
     assert _take_deferred_inputs(context, processed, liveness_on=False, waiting=()) == [], "the AUT is unaffected"
     # With its origin (#1943, point 5): this context records none, so UNKNOWN (fail-closed).
@@ -357,7 +372,6 @@ def test_the_worker_carries_held_inputs_into_the_follow_up_prompt() -> None:
     worker.start()
     try:
         ctx = StructuredContext(timestamp=time.time())
-        ctx.cli_inputs = [FOLLOWUP]
         assert worker.submit_context(
             context=ctx,
             mode=_make_mode_info(),
@@ -368,6 +382,7 @@ def test_the_worker_carries_held_inputs_into_the_follow_up_prompt() -> None:
             available_tools=set(_narrator_roster()),
             deliberation_available=False,
             deferred_inputs=["DIVERSITY CHECKPOINT (turn 3): vary your probes"],
+            followup=_followup_view(),
         )
         _wait_for_proposal(worker)
         assert llm.prompts and "DIVERSITY CHECKPOINT (turn 3)" in llm.prompts[0]

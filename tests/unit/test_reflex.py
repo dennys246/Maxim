@@ -641,6 +641,24 @@ class TestSensorReflexDelta:
                 response=ReflexResponse(tool="set_entity_sensor", params={"sensor": "awareness", "value": -0.1}),
             )
 
+    def test_a_sensor_reflex_must_name_its_sensor_1123(self):
+        """set_entity_sensor requires ``sensor`` (#1123): a spec without one fails at load, not on every firing."""
+        with pytest.raises(ValueError, match="'sensor'"):
+            ReflexSpec(
+                name="bad",
+                detect_keywords=("x",),
+                response=ReflexResponse(tool="set_entity_sensor", params={"delta": -0.1}),
+            )
+
+    def test_a_damage_reflex_must_name_its_part_1123(self):
+        """damage_component requires ``component`` (#1123, owner 2026-12-18): it used to default to the torso."""
+        with pytest.raises(ValueError, match="'component'"):
+            ReflexSpec(
+                name="bad",
+                detect_keywords=("x",),
+                response=ReflexResponse(tool="damage_component", params={"amount": 0.1}),
+            )
+
     @pytest.mark.parametrize("archetype", ["humanoid", "infant", "quadruped"])
     def test_shipped_reflex_files_load_in_full(self, archetype):
         """Read each file DIRECTLY: ``load_archetype_reflexes`` swallows a bad

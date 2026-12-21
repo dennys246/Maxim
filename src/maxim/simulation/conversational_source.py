@@ -53,6 +53,7 @@ class ConversationalSource:
         # narrator message (``inject_cli``) or an explicit ``mark_turn()`` -- never a pain or sensor
         # injection inside a turn, and not tied to delivery (a turn may carry no percept at all).
         self._turns: int = 0
+        self._parked_at: float | None = None  # B4 prereq 4: when the AUT loop last parked (note_parked)
         self._transcript_path = transcript_path
         self._transcript_percepts: list[dict[str, Any]] = []
         # A clean simulation's source (#1729, D-E a): its words bind SIM, not UNKNOWN. False here; only
@@ -92,9 +93,10 @@ class ConversationalSource:
 
         ``origin``: who typed it, for this one injection (#1944). ``None`` is the source's own (``_origin``: SIM for
         a clean sim's source, else UNKNOWN). The operator's lines typed into a running sim
-        (``simulation/operator_input.py``) and console talk's chat pass ``InputSource.OPERATOR``, which
-        ``SimulationAdapter.next_observation`` carries to the loop's binder as the observation's
-        ``cli_input_typed_by``. A line typed at the interactive chat's terminal is :meth:`inject_typed_line`."""
+        (``simulation/operator_input.py``) and console talk's chat pass ``InputSource.OPERATOR``; the operator's lines
+        read from a stdin that is not a terminal, and a DM player's answer read that way, pass ``InputSource.UNKNOWN``
+        (#1944 PR B3, owner decision 2026-12-15). ``SimulationAdapter.next_observation`` carries either to the loop's
+        binder as the observation's ``cli_input_typed_by``. A line typed at the interactive chat's terminal is :meth:`inject_typed_line`."""
         if origin is not None and not isinstance(origin, InputSource):
             raise TypeError(f"inject_cli(origin=) needs an InputSource, got {origin!r}")
         self._queue_cli(self._cli_percept(text, salience, novelty, origin), text, salience)
@@ -258,6 +260,20 @@ class ConversationalSource:
     # Turn-based world (``runtime/experience_time.py``): how much experience one delivered turn is
     # worth. A calibration constant (memory-strength Phase 5), not a measurement.
     experience_us_per_turn: int = 5_000_000
+
+    def note_parked(self) -> None:
+        """The AUT loop parked: no wake source and its last LLM job consumed (``runtime/loop_gates._note_parked``).
+
+        The bridge reads :meth:`parked_at` to call a turn ``settled`` only when the loop parked after both the turn's
+        injection and its last action (B4 prereq 4, §2). Wall time, to compare with ``ActionRecord.timestamp``.
+        """
+        with self._lock:
+            self._parked_at = time.time()
+
+    def parked_at(self) -> float | None:
+        """When the loop last parked (``time.time()``), or ``None`` if it never has."""
+        with self._lock:
+            return self._parked_at
 
     def experience_turns(self) -> int:
         """Monotonic count of world turns so far (the experience clock's source)."""

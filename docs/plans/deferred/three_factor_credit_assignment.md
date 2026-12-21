@@ -245,6 +245,9 @@ learning with no backpropagation and no pretrained-weight updates."* More
 accurate, more defensible, and it names a position in the literature rather than
 an absence. Needs an owner call, since it touches how the work is described
 externally.
+*2026-12-19:* [coding_agent_learning.md](../coding_agent_learning.md) CA1 keeps the frozen-LLM thesis and adds an optional
+tuned-model profile that no claim rests on. CA1 does not settle A; if A is adopted as worded, its text must say that
+this profile exists outside the claim.
 
 **B. Do population tuning curves become learnable, or stay hand-specified?**
 Hand-specified is simpler and sufficient for Stage 0b; learnable is the natural

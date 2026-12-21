@@ -23,6 +23,7 @@ from enum import Enum
 from typing import Callable
 
 from maxim.utils.cancellation import interruptible
+from maxim.utils.input_source import InputSource
 
 log = logging.getLogger(__name__)
 
@@ -61,14 +62,31 @@ class PromptRequest:
     timeout_sec: float = 300.0
 
 
+class AnswerSource(str, Enum):
+    """Where a prompt's answer came from (#1944 PR B3), as the built-in handler that read it reports it.
+
+    ``STDIN``: a line was read (a person's, or text piped in); ``DEFAULT``: nothing was read (end of input, a
+    timeout, a stop, or :class:`NonInteractiveHandler`'s fixed answer); ``UNKNOWN``: the handler did not say (a
+    callback, a caller's own handler). A run's evidence trusts the report only from a built-in handler it recorded
+    (``simulation/run_evidence.py::RunEvidence.record_answer``); anything else is UNKNOWN whatever it claims."""
+
+    STDIN = "stdin"
+    DEFAULT = "default"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True)
 class PromptResponse:
-    """What the user responded."""
+    """What the user responded. In-process only: a return value from a handler to its caller, never persisted or
+    sent, so CC3 does not apply; a new field takes a default, as ``answer_source`` does.
+
+    ``answer_source`` (#1944 PR B3) defaults to UNKNOWN, so a response built without it fails closed."""
 
     value: str | list[str]
     timed_out: bool = False
     was_default: bool = False
     elapsed_s: float = 0.0
+    answer_source: AnswerSource = AnswerSource.UNKNOWN
 
 
 # ---------------------------------------------------------------------------
@@ -122,26 +140,32 @@ class PlainPromptHandler(PromptHandler):
         if parts:
             print(f"  [{', '.join(parts)}]")
 
-        # Collect input
+        # Collect input. The source is read from the raw line, before ``strip()`` (#1944 PR B3): ``readline()``
+        # returns "" only at end of input (nothing read: DEFAULT); any other line, an empty one included, was read
+        # (STDIN; counting an empty line is an overcount, which fails closed).
         print("  > ", end="", flush=True)
         response = None
         timed_out = False
+        source = AnswerSource.DEFAULT
 
         try:
             import select
 
             with interruptible():  # a stop signal wakes the read (#1344); the loop then yields at its next tick
                 ready, _, _ = select.select([sys.stdin], [], [], request.timeout_sec)
-                response = sys.stdin.readline().strip() if ready else None
+                raw = sys.stdin.readline() if ready else None
             if not ready:
                 timed_out = True
                 print("(timed out)")
+            elif raw:
+                response, source = raw.strip(), AnswerSource.STDIN
         except KeyboardInterrupt:
             timed_out = True
         except (ImportError, OSError):
             try:
                 with interruptible():
                     response = input()
+                source = AnswerSource.STDIN  # input() returned a line ("" is an empty line; end of input raises)
             except (EOFError, KeyboardInterrupt):
                 timed_out = True
 
@@ -164,6 +188,7 @@ class PlainPromptHandler(PromptHandler):
                 timed_out=timed_out,
                 was_default=timed_out or not response,
                 elapsed_s=elapsed,
+                answer_source=source,
             )
 
         return PromptResponse(
@@ -171,6 +196,7 @@ class PlainPromptHandler(PromptHandler):
             timed_out=timed_out,
             was_default=timed_out or not response,
             elapsed_s=elapsed,
+            answer_source=source,
         )
 
 
@@ -213,12 +239,10 @@ class RichPromptHandler(PromptHandler):
             with interruptible():  # a stop signal wakes the read (#1344); the loop then yields at its next tick
                 result = Confirm.ask(f"  {request.question}", default=default_bool)
             elapsed = time.time() - start
-            return PromptResponse(
-                value="yes" if result else "no",
-                elapsed_s=elapsed,
-            )
+            # A returned ask read a line (Enter on the default included: an overcount, which fails closed, #1944 B3)
+            return PromptResponse(value="yes" if result else "no", elapsed_s=elapsed, answer_source=AnswerSource.STDIN)
         except (EOFError, KeyboardInterrupt):
-            return PromptResponse(value=request.default or "no", timed_out=True)
+            return PromptResponse(value=request.default or "no", timed_out=True, answer_source=AnswerSource.DEFAULT)
 
     def _prompt_choice(self, request: PromptRequest, start: float) -> PromptResponse:
         from rich.panel import Panel
@@ -249,8 +273,10 @@ class RichPromptHandler(PromptHandler):
                     "  Choose",
                     default=request.default or (request.options[0] if request.options else ""),
                 )
+            source = AnswerSource.STDIN
         except (EOFError, KeyboardInterrupt):
             choice_str = request.default or ""
+            source = AnswerSource.DEFAULT
 
         elapsed = time.time() - start
 
@@ -262,9 +288,9 @@ class RichPromptHandler(PromptHandler):
 
         if request.prompt_type == PromptType.MULTI_CHOICE:
             values = [v.strip() for v in choice_str.split(",") if v.strip()]
-            return PromptResponse(value=values, elapsed_s=elapsed)
+            return PromptResponse(value=values, elapsed_s=elapsed, answer_source=source)
 
-        return PromptResponse(value=choice_str, elapsed_s=elapsed)
+        return PromptResponse(value=choice_str, elapsed_s=elapsed, answer_source=source)
 
     def _prompt_text(self, request: PromptRequest, start: float) -> PromptResponse:
         from rich.prompt import Prompt
@@ -272,11 +298,13 @@ class RichPromptHandler(PromptHandler):
         try:
             with interruptible():
                 result = Prompt.ask(f"  {request.question}", default=request.default or "")
+            source = AnswerSource.STDIN
         except (EOFError, KeyboardInterrupt):
             result = request.default or ""
+            source = AnswerSource.DEFAULT
 
         elapsed = time.time() - start
-        return PromptResponse(value=result, elapsed_s=elapsed)
+        return PromptResponse(value=result, elapsed_s=elapsed, answer_source=source)
 
 
 class CallbackPromptHandler(PromptHandler):
@@ -331,7 +359,7 @@ class NonInteractiveHandler(PromptHandler):
                 value = []
         elif request.prompt_type == PromptType.CONFIRM:
             value = request.default or "no"
-        return PromptResponse(value=value, was_default=True)
+        return PromptResponse(value=value, was_default=True, answer_source=AnswerSource.DEFAULT)
 
 
 class SimPromptHandler(PromptHandler):
@@ -346,11 +374,18 @@ class SimPromptHandler(PromptHandler):
     via ``deliver_response()`` instead of being processed as a command.
     """
 
-    def __init__(self, stop_event: threading.Event | None = None) -> None:
+    def __init__(
+        self, stop_event: threading.Event | None = None, *, on_answer: Callable[[], None] | None = None
+    ) -> None:
         self._pending: PromptRequest | None = None
         self._response_queue: queue.Queue[str] = queue.Queue()
         self._lock = threading.Lock()
         self._stop_event = stop_event
+        # Called once per delivered answer (#1944 PR B3): the run's evidence counts it in ``operator_injections``
+        # (``orchestrator._select_aut_prompt_handler`` passes ``RunEvidence.count_operator_injection``). Counted at
+        # delivery, so both readers (``operator_input._process_line``, ``stdin_lines.read_operator_lines``) and every
+        # sink (``request_interaction``, the DM's choice and its ``[Player says: ...]``) are covered once.
+        self._on_answer = on_answer
 
     @property
     def has_pending_prompt(self) -> bool:
@@ -370,8 +405,11 @@ class SimPromptHandler(PromptHandler):
                     lines.append(f"  [{i}] {opt}")
             return "\n".join(lines)
 
-    def deliver_response(self, text: str) -> None:
-        """Called by the stdin reader to forward user input to the blocked tool."""
+    def deliver_response(self, text: str, *, count: bool = True) -> None:
+        """Called by the stdin reader to forward user input to the blocked tool. ``count=False``: the caller already
+        counted the line (``operator_input._process_line`` counts every line it takes, #1944 PR B3)."""
+        if count and self._on_answer is not None:
+            self._on_answer()
         self._response_queue.put(text)
 
     def prompt(self, request: PromptRequest) -> PromptResponse:
@@ -435,6 +473,7 @@ class SimPromptHandler(PromptHandler):
                         timed_out=True,
                         was_default=True,
                         elapsed_s=elapsed,
+                        answer_source=AnswerSource.DEFAULT,
                     )
                 if self._stop_event is not None and self._stop_event.is_set():
                     while not self._response_queue.empty():
@@ -448,6 +487,7 @@ class SimPromptHandler(PromptHandler):
                         timed_out=True,
                         was_default=True,
                         elapsed_s=elapsed,
+                        answer_source=AnswerSource.DEFAULT,
                     )
                 try:
                     response = self._response_queue.get(timeout=min(remaining, 0.5))
@@ -468,7 +508,7 @@ class SimPromptHandler(PromptHandler):
                 except Exception:
                     pass
 
-                return PromptResponse(value=response, elapsed_s=elapsed)
+                return PromptResponse(value=response, elapsed_s=elapsed, answer_source=AnswerSource.STDIN)
         finally:
             with self._lock:
                 self._pending = None
@@ -582,6 +622,15 @@ def typed_at_terminal() -> bool:
         return False
 
 
+def stdin_origin(at_terminal: bool, *, typed: InputSource | None) -> InputSource | None:
+    """The origin a line read from stdin binds (#1944 PR B3; owner decision 2026-12-15): ``typed`` when a person
+    typed it at a terminal (``at_terminal``: :func:`typed_at_terminal`), else UNKNOWN, since piped or redirected text
+    is neither the sim's nor a verified person's. The one rule for both readers that hand a stdin line to the AUT:
+    the operator's (``typed=OPERATOR``) and the DM's player answers (``typed=None``, the bridge's own: in-fiction
+    speech never binds OPERATOR, #1944)."""
+    return typed if at_terminal else InputSource.UNKNOWN
+
+
 def answers_nothing(handler: PromptHandler | None) -> bool:
     """True when ``handler`` cannot collect a person's answer: there is none, or it is the
     :class:`NonInteractiveHandler`, which returns defaults (#1944)."""
@@ -606,3 +655,56 @@ def handler_for_interactive_mode() -> PromptHandler:
         log.info("PromptHandler: NonInteractiveHandler (interactive mode off)")
         return NonInteractiveHandler()
     return create_handler("auto")
+
+
+# The built-in handlers whose ``answer_source`` a run's evidence trusts (#1944 PR B3, approach note §Round-6 folds
+# item 1), matched by EXACT type, never ``isinstance``: a subclass is a caller's handler. Every function and property
+# of each class (``prompt``, Rich's ``_prompt_*`` helpers, the SimPromptHandler's ``deliver_response``) is captured
+# here, at import, so a class whose method was replaced later is not trusted either (round-1 review, Executor 2).
+_SOURCE_REPORTING: tuple[type[PromptHandler], ...] = (
+    NonInteractiveHandler,
+    PlainPromptHandler,
+    RichPromptHandler,
+    SimPromptHandler,
+)
+
+
+def _own_methods(cls: type) -> dict[str, object]:
+    return {name: value for name, value in vars(cls).items() if callable(value) or isinstance(value, property)}
+
+
+_OWN_METHODS = {cls: _own_methods(cls) for cls in _SOURCE_REPORTING}
+
+
+def construction_state(handler: object) -> tuple[object, ...]:
+    """The instance state a built-in handler's answers rely on, captured when the run records the handler and
+    compared by identity at each answer (:func:`reports_its_source`): a :class:`RichPromptHandler` hands off to its
+    internal :class:`PlainPromptHandler` and its console, and a :class:`SimPromptHandler` counts each delivery through
+    ``_on_answer`` and reads answers from ``_response_queue`` (round-1 review, Executor 3), so a swapped one is no
+    longer the handler recorded. The others keep no such state."""
+    if type(handler) is RichPromptHandler:
+        return (handler._fallback, handler._console, handler._rich_available)
+    if type(handler) is SimPromptHandler:
+        return (handler._on_answer, handler._response_queue)
+    return ()
+
+
+def reports_its_source(handler: object, state: tuple[object, ...]) -> bool:
+    """Whether ``handler``'s ``answer_source`` can be believed (#1944 PR B3, §Round-6 folds item 1, §Round-7 folds
+    item 2): its type is exactly one of the built-in handlers, its class still has every method it had at import, no
+    instance attribute shadows any of the class's methods, and its construction state (:func:`construction_state`)
+    is ``state``, element by element. A :class:`RichPromptHandler`'s internal fallback must pass the same check (it
+    answers every prompt when ``rich`` is missing). Anything else is a caller's handler, whatever it reports.
+    ``state`` is what the run recorded when it built the handler; whether this is the handler it built is the
+    caller's check (identity)."""
+    cls = type(handler)
+    if cls not in _OWN_METHODS or _own_methods(cls) != _OWN_METHODS[cls]:
+        return False
+    if any(callable(getattr(cls, name, None)) for name in vars(handler)):
+        return False
+    now = construction_state(handler)
+    if len(now) != len(state) or any(a is not b for a, b in zip(now, state)):
+        return False
+    if cls is RichPromptHandler:
+        return type(now[0]) is PlainPromptHandler and reports_its_source(now[0], ())
+    return True

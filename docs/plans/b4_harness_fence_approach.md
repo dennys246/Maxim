@@ -43,10 +43,20 @@ the harness's overrides:
   and `HF_HOME`. The pinned-pairs equality catches any drift. `HF_HOME` is REQUIRED: the harness refuses to start
   without it, and the fence fails a row whose env lacks it.
 - the overrides are `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID`, `MAXIM_ROLE=solo` and
-  `HF_HUB_OFFLINE=1`, plus the B4 arm variables. NOT `MAXIM_DISABLE_PEER_CONFIG` (code review, wire lens,
+  `HF_HUB_OFFLINE=1`, `MAXIM_DISABLE_IMAGINATION=1` (prereq 6a), plus the B4 arm variables. NOT `MAXIM_DISABLE_PEER_CONFIG` (code review, wire lens,
   BLOCKING): under it `_apply_lane_config_to_env` returns before copying `llm.n_ctx`/`llm.profile` from the pinned
   `config.json`, so the server would spawn at the tier's n_ctx. The hermetic XDG dir holds no `peer.yml`, and
   `MAXIM_ROLE=solo` outranks every role signal.
+
+> **Superseded in part by prereq 4 (2026-12-17; [b4_prereq4_stamps_approach.md](b4_prereq4_stamps_approach.md)).** The
+> shipped AUT builds neither the encoder nor neural semantic similarity (owner decision: the stamps certify the
+> SHIPPED AUT, pinned). `semantic_models` and `REQUIRED_SEMANTIC` gave way to `semantic_components_by_arm`: the exact
+> built set per arm (`component_index` with its model and snapshot revision, `ec_similarity` with mode `none`), and the
+> set must match exactly. Round 7's "captured at build, never filled in at seal" is revised: the stamps are read AT
+> SEAL from live, never-persisted fields of this run's own objects (`SimTail`'s AUT hub and trigger), because a
+> process builds several ECs and a build-time stamp could record the wrong one. That binds by object identity. The
+> preflight now probes only the pinned `component_index` model, through `ComponentIndex`'s own loader. Text below
+> this note is the history it replaced.
 
 **Semantic encoder** (round 2, item 1, fail-open). A hermetic HOME would otherwise move the HF cache. On a cache
 miss, the encoder and semantic similarity fall back silently, to hash embeddings and to lexical matching, and a recall
@@ -172,8 +182,8 @@ never reap. A missed orphan cannot pass a row anyway: the next row would attach 
      June `SCHEMA_VERSION` stays 1.0.
 3. **`final_report_sha256`** on every row: the harness's hash of the child's `report.json`, taken after exit and
    before any copy.
-4. **A fire-free C prior per `(scenario, trial)`.** DEFERRED to the arm-list PR (prereq 6). The June loop still
-   shares one prior across scenarios, so this PR cannot place it. The fence already fails every C row whose prior
+4. **A fire-free C prior per `(scenario, trial)`.** Placed by prereq 6a: B4 mode runs each scenario's own prior in
+   that scenario's chain (the June loop keeps its shared prior). The fence already fails every C row whose prior
    lacks `fire_free_probe == "clean"`, so nothing passes before that PR lands.
 5. **`b4_row_fence(row, rows, pins) -> list[str]`**, pure. It is wired now into `analyze_exp37.py`: every row's
    reason list is recorded there, without gating (round 1, item 11). The B4 analyzer (prereq 7) then gates on it.
@@ -190,26 +200,33 @@ row (as built; code review delta round):
 | `language_model` | harness | the profile passed as `--language-model`; `--model` must equal it |
 | `server_port` | harness, fence | the port the run's server listens on; every endpoint must be on it |
 | `supervisor_kill_s` | harness | `MAXIM_SUPERVISOR_KILL_S` (> 3); must equal `--supervisor-kill-s` |
-| `argv_template_by_arm` | fence | `{arm: argv with "{goal}" / "{resume_session}" slots}` |
-| `goal_sha256_by_scenario` | fence | `{scenario: sha256(goal)}` |
+| `argv_template_by_arm` | fence | `{arm: argv with "{goal}" / "{resume_session}" slots}`; each Maxim arm's carries exactly one `--seed {seed}` (prereq 6a) |
+| `goal_sha256_by_scenario` | fence | `{scenario: sha256(goal)}`; its keys are the fire's scenarios |
+| `prior_goal_sha256_by_arm` | fence | `{C_prior / bare_C_prior: sha256(the fire-free arc's goal)}`, required when such a prior is pinned (prereq 6a) |
+| `seed_base` | harness, fence | an int in [1, 2**32); a trial's seed is `seed_base + trial` for every arm and attempt (OB19). Fixed at pins freeze, never chosen by inspecting the orders it gives (prereq 6a) |
 | `passthrough_env` | fence | `{name: sha256(value)}` for the PASSTHROUGH names |
-| `fixed_env_sha256` | fence | `{name: sha256(value)}` for the fixed overrides and `MAXIM_SUPERVISOR_KILL_S` |
+| `fixed_env_sha256` | fence | `{name: sha256(value)}` for the fixed overrides (`MAXIM_DISABLE_IMAGINATION=1` required) and `MAXIM_SUPERVISOR_KILL_S` |
 | `arm_env_sha256` | fence | `{arm: {name: sha256(value)}}` |
 | `per_row_vars` | fence | `HOME`, `XDG_CONFIG_HOME`, `MAXIM_DATA_HOME`, `MAXIM_HARNESS_RUN_ID` |
 | `config_files` | fence | `{"config.json": sha256, "profiles.yml": sha256}` |
-| `config_env_files` | fence | the `channels.config.files` map expected (normally `{}`) |
-| `llm_config` | fence | `{path, sha256}`, path repo-relative (the tracked `data/util/llm.json`) |
-| `components` | fence | the `[{path, root, sha256}]` set |
+| `config_env_files` | fence | the `channels.config.files` map expected (normally `{}`); REQUIRED, each value a closed `{path, sha256}` (prereq 6a) |
+| `llm_config` | fence | `{path, sha256}`: the ABSOLUTE realpath the producer stamps (of the tracked `data/util/llm.json`), so it binds one checkout on one box, like `binary_sha256` |
+| `components_allowed_by_scenario` | fence | `{scenario: [{path, root, sha256}]}`: every file a row reads must be in its scenario's set (prereq 6a; replaces the single `components` set, since on-demand loads depend on what the AUT does) |
+| `components_allowed_fire_free` | fence | the same, for a fire-free prior's arc; required when one is pinned |
+| `components_required_always` | fence | the core every row must read (the reflex archetype file) |
+| `components_required_by_scenario` | fence | `{scenario: [...]}`, the scenario's entity file, required of every arm but a fire-free prior |
 | `tools_by_arm` | fence | `{arm: [qualified class]}` |
 | `tools_without_backend` | fence | the classes allowed a `None` backend_kind |
-| `semantic_models` | harness, fence | `{"encoder": name, "similarity": name}` (EC's `config.semantic_model`) |
+| `semantic_components_by_arm` | harness, fence | per Maxim arm, the exact built set: `component_index: {model_name, model_revision (40-hex)}`, `ec_similarity: {mode: "none"}` (prereq 4) |
+| `aut_turn` | fence | `{timeout_s (in [5, 1800]), settle_s, runner: "generative"}`; every turn must end `settled` and the timeout's source is `config` (prereq 4) |
 | `served_identity` | fence | the served-file identity (file sha256, quant, n_ctx); never a path or URL |
 | `binary_sha256` | fence | the `maxim` console script's sha256 |
 | `interpreter_sha256` | fence | its shebang interpreter's sha256 |
 | `commit` | harness, fence | the fire's one commit, full 40-hex (OB10) |
 | `fire_id` | harness, fence | `b4_` + `[A-Za-z0-9._-]{1,60}`; names the fire's one file (OB15) |
-| `arms` | harness, fence | the fire's distinct arm set, with the priors its resumed arms bind to (S2) |
+| `arms` | harness, fence | the fire's distinct arm set, with the priors its resumed arms bind to, and no fire-free prior without an arm resumed from it (S2; prereq 6a) |
 | `ledger_root` | harness, analyzer | the root commit of `b4-fire-ledger`, full 40-hex (OB17) |
+| `phase` | harness, analyzer, gate | `pilot` or `confirmatory`: separate fires (prereq 7, owner decision 2); the evidence gate requires it to equal the verdict kind's frozen phase |
 
 `binary_sha256` hashes the console script, whose shebang holds the absolute venv path, so that pin binds ONE venv
 on ONE box (the Linux leader, per D6). A venv rebuild means new pins and a new prereg hash.
@@ -239,11 +256,16 @@ The spec's `stdin` must be `DEVNULL`, and `cwd` must be the row's empty `cwd/`.
 **Each channel's closing rule:**
 - tools: every entry's qualified class is in the pinned allowlist (exact class, not a subclass), and every affordance
   backend is `sim`;
-- components: no root is `"cwd"`, each realpath lies under its root, and the set equals the pins;
-- `config.llm_config`: exactly one distinct pair, and it equals the pin;
-- `config.files`: each entry equals the pin for its variable;
+- components (prereq 6a): every entry is closed (root in `bundled`, `data_home`, `campaign`; a relative path with no
+  `..` segment, backslash or drive letter; a hex64 sha256), every entry is in the scenario's allowed set (or the
+  fire-free arc's for a fire-free prior), and the required core is present;
+- `config.llm_config`: every entry is a closed `{path, sha256}`; exactly one distinct pair, and it equals the pin;
+- `config.files`: every value is a closed `{path, sha256}` (a null is refused), and each equals the pin for its
+  variable;
 - llm_endpoints: every entry has `identity_source == "local_file"` and `spawned_by_run is True` (B4 pins exclude the
-  in-process branch). Its served-file identity equals the pin, and `cloud_allowed is False` on every role router.
+  in-process branch), `backend_kind == "peer"`, and an endpoint that is `http` on host `127.0.0.1` at the pinned port
+  (#1944 B4d; no `localhost` normalization, owner D11). B4d's other sources (`unanswered`, `model_changed`, ...) fail
+  with the rest. Its served-file identity equals the pin, and `cloud_allowed is False` on every role router.
 
 **Unknown channel or `run_evidence` keys fail.**
 
@@ -402,7 +424,7 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   and then run unconditionally.
 - **The ledger.** A dedicated branch, `b4-fire-ledger`. The harness pushes it from its own separate checkout,
   because the run worktree is detached at `pins.commit`. The commits are GPG-signed at block start, when the owner
-  is present anyway to stop the leader. The branch is protected against force pushes and deletion (OB17, below).
+  is present anyway to stop the leader. The branch refuses force pushes, deletion and unsigned commits (OB17, below).
 - **The block-open record** holds only: `fire_id`, the block's `harness_run_id`, `pins_sha256`, the commit, the
   planned `(scenario, trial, attempt)` list and the UTC time. No host name, path or user name. The private-name
   scan gates the push (`scan && push`).
@@ -436,8 +458,9 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
 - **The fire's file is `<fire_id>.jsonl`.** The harness refuses any other `--out` name, so one file is bound to one
   fire.
 - **The emission check's smoke lane is prereq 6's.** The only call site passes `smoke_lane=False`, so B4 refuses to
-  start until prereq 6 lands, as S5 requires. For the same reason, pins naming any arm other than A and B are
-  refused at start.
+  start until prereq 6b lands, as S5 requires. Pins naming any arm other than A and B are refused at start too, now
+  because those arms' builds wait on prereq 2 (the fire-free arc) and prereq 1 (`--aut-stack`, baseline floors
+  B2/B3).
 - **The evidence gate's context.** If its own build reports failures (the prereg lint, for example), the harness
   refuses to start and the analyzer gives no verdict. Otherwise a repo problem would read as a failed attempt 1 and
   buy an attempt 2.
@@ -471,20 +494,22 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   push URL must be github.com URLs naming one repository. gh's own `{owner}/{repo}` would prefer `GH_REPO`, a set
   default or `upstream`, and a `pushurl` would send the record elsewhere than the reader fetches. The harness also
   refuses a ledger checkout whose `origin` differs from the run checkout's. GitHub returns only rules from active
-  rulesets there. The block is refused unless `deletion` and `non_fast_forward` are both present. A failed read, a
-  non-list or a missing rule is a refusal, never a pass.
+  rulesets there. The block is refused unless `deletion`, `non_fast_forward` and `required_signatures` are all
+  present (`_b4_block.LEDGER_PROTECTION_RULES`). A failed read, a non-list or a missing rule is a refusal, never a
+  pass. The read is pinned to github.com (`gh api --hostname`), whatever `GH_HOST` says.
 - **Residuals (accepted, stated).**
   - **A rewind read from a fresh box.** A force push that rewinds the ledger, or rewrites its tail with additions
     only, keeps the root, so a reader that never saw the later tip accepts it. An analyzer on a fresh clone is such
     a reader. Only the branch rule (OB17) prevents it.
   - **Check, then push.** The rules are read, then the record is pushed. Changing the rule in between takes an
-    admin, and the nightly drift check catches it afterwards, once the OB17 settings PR lands.
+    admin, and the nightly drift check (`scripts/check_repo_settings.py`) catches it afterwards.
   - **Bypass is not seen at the point of use.** The rules endpoint does not report bypass actors, so "no bypass,
     admins included" rests on the nightly pin alone.
   - **Forged appended records.** The reader does not verify signatures, so anyone with write access could append a
     block-open record. That can only consume attempts (more EXHAUSTED trials), never un-consume one, so it fails
-    closed. Requiring signed commits on the branch is offered to the owner with the ruleset approval.
-  - **`GH_HOST`.** The explicit path still goes to whichever host gh is configured for.
+    closed. Since 2026-12-15 the branch also requires signed commits (owner decision, below), so GitHub refuses
+    an unsigned one; a record signed by another key GitHub verifies is still accepted, and still fails closed.
+  - ~~`GH_HOST`~~ closed 2026-12-15 (owner decision, below): the point-of-use read passes `--hostname github.com`.
 - **Git failures never read as "not on main".** Ancestry that cannot be established refuses the block. It never
   reads as False, which would fail a passing attempt 1 and buy an attempt 2.
 - **Envelope.** The markers and the ledger record carry `_format_version`. The markers also carry `mock: False` and
@@ -500,12 +525,10 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   across two attempts. Until both change, no evidence entry can cite a fire file. This fails closed. Deferred
   because: `design-pass:`[prereq 7](../experiments/b4_exp37_floors_prereg.md#build-prerequisites-136-after-b2b3-each-src-item-through-its-own-three-lens-review)'s evidence-entry spec, which must name the marker kinds and key on
   (arm, scenario, trial, attempt). It is a gate change, so it gets its own design round.
-- **Protection for `b4-fire-ledger`** against force pushes and deletion: decided (OB17, below). The live rule and
-  its pin land in their own PR, before the first B4 fire. Deferred because: `fenced:owner`: OB17 is decided, and
-  what remains is the owner applying the live repo setting, which an agent must not do. The pin today covers
-  `main` only, so that PR also teaches `scripts/check_repo_settings.py` to read the ledger branch's effective
-  rules. Its design:
-  `docs/plans/b4_ledger_protection_approach.md`, on its own branch until it merges.
+- ~~**Protection for `b4-fire-ledger`**~~ done 2026-12-16 UTC: the owner created the branch (root
+  `17d1bc2ff2a1ef7cc8ea02ce03575439f9ad801f`); the merge-train Claude session created the ruleset (id 29647176) on
+  the owner's explicit instruction to it, under the owner's gh login. The nightly settings check pins it (design:
+  [b4_ledger_protection_approach.md](b4_ledger_protection_approach.md), §As built).
 
 **Owner decisions 2026-12-15, 18:52Z (the strict option on each; re-confirmed the same day):**
 - **OB17: protect the ledger. TAKEN: option 1.** A ruleset on `b4-fire-ledger` blocks deletion and non-fast-forward
@@ -518,6 +541,9 @@ need owner decisions, recorded as OB14–OB16 and not presumed.
   ledger before; the design pass showed it did not, and the reader was fixed as above. The choice of option 1 is
   unaffected.) The rejected options were the same rule with admin bypass, and no protection (which would leave
   "every opened attempt is counted" operator-attested).
+- **OB17 follow-ups (owner, 2026-12-15, relayed by the merge-train session): the strict option on each.** (1) The
+  ruleset also requires signed commits, and the harness's point-of-use check requires that rule too. (2) The
+  harness's GitHub read is pinned to github.com (`_lint_git.gh_api(hostname=...)`).
 - **OB18: a crashing sub-sim. TAKEN: strict.** It writes no close, so it is an untyped stop and its trial is EXHAUSTED
   (OB16). The rejected option was a typed `sim_failed` cause allowing the one re-run.
 

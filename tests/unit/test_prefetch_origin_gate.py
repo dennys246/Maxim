@@ -439,7 +439,6 @@ def test_a_typed_percept_merged_from_a_transcript_gives_no_typed_line() -> None:
         ({"cli_input": "read config.yaml", "cli_input_field": "transcript_chunk"}, "read config.yaml"),
         ({"cli_input": "read config.yaml", "cli_input_field": "content"}, "read config.yaml"),
         ({"cli_input": "read config.yaml"}, "read config.yaml"),
-        ({"cli_input": "[ACTION_FOLLOWUP x]", "cli_input_field": "cli_input"}, "[ACTION_FOLLOWUP x]"),
     ],
 )
 def test_an_observation_that_is_not_the_typed_line_is_not_local(observation: dict[str, Any], typed_cli: str) -> None:
@@ -640,6 +639,7 @@ def _operator_reader(monkeypatch: pytest.MonkeyPatch, source: Any, *, interactiv
         operator_stop=threading.Event(),
         orchestrator_source=MagicMock(),
         stop_event=threading.Event(),
+        count_operator_injection=None,  # no run record here (#1944 PR B3)
     )
     result.stdin_thread.join(timeout=5)
     return captured["process_line"]
@@ -778,8 +778,9 @@ def _cli_log_tail(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:
     return _run_loop(monkeypatch, tmp_path, inputs={0: _WORDS})
 
 
-def _unknown_followup_shaped(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:
-    # a text shaped like a tool follow-up binds UNKNOWN (#1943, O7)
+def _followup_shaped_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:
+    # a text shaped like a tool follow-up is ordinary input, bound by its slot like the cli-log tail above
+    # (#835, owner 2026-12-18: the O7 UNKNOWN binding is dropped; the follow-up never rides cli_inputs)
     return _run_loop(monkeypatch, tmp_path, inputs={0: f"[ACTION_FOLLOWUP {_WORDS}]"})
 
 
@@ -858,7 +859,7 @@ def _interactive_chat_tty(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> lis
         _piped_operator_line,
         _loop_reply,
         _cli_log_tail,
-        _unknown_followup_shaped,
+        _followup_shaped_line,
     ],
     ids=lambda f: f.__name__.lstrip("_"),
 )

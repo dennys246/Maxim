@@ -5,7 +5,8 @@ submit cadence check and the request assembly: it builds the tick's context (``m
 one for a pending follow-up), adds the Wire-A cluster-bias annotations and their sources and the W1 grayscale-tool
 annotations (one kill switch, ``MAXIM_DISABLE_CLUSTER_BIAS_ANNOTATION``), and decides whether anything is worth a
 submission: a fresh CLI percept, a new CLI input in the context (voice needs a wake word, Selfy's commands are skipped),
-spoken "maxim", a keyword or hard-override percept, or a pending action follow-up (folded into the inputs and cleared);
+spoken "maxim", a keyword or hard-override percept, or a pending action follow-up (carried typed on the request and
+cleared, never folded into the inputs: #835);
 nothing meaningful, or sleep without a wake keyword, drops the context. Written BEFORE slice 7a moves the block out of
 ``_run_agentic_loop_body`` and kept green unchanged by that move (``docs/plans/roadmap_1_3_x.md`` §1.3.6;
 coverage-first rule). The request assembly and deliberation (slice 7b) are pinned only as far as their output, the
@@ -22,10 +23,10 @@ auto-sense text (``test_loop_perception_characterization.py``). Not reachable: t
 cli_inputs" trace (every input the gate sees is marked processed before it), pinned as not firing. Equivalent mutant:
 grayscale's ``= None`` in its error handler (the field is set only after a build succeeds).
 
-Pinned AS-IS, each a defect with its own issue (never fixed inside an extraction; #1721, #1722): a Selfy command typed as a
-fresh percept is logged skipped yet submitted, and recorded processed twice; a follow-up arriving with a fresh input is
-folded in and cleared, but the submission keeps only the input, so the tool result never reaches the model; with no
-built context a fresh input is marked processed and never sent.
+Pinned AS-IS, each a defect with its own issue (never fixed inside an extraction; #1722): a Selfy command typed as a
+fresh percept is logged skipped yet submitted, and recorded processed twice; with no built context a fresh input is
+marked processed and never sent. #1721 (a follow-up arriving with a fresh input the context scan found was cleared but
+never shown) is fixed by #835: the result rides the input's request as ``accompanying_followup``.
 """
 
 from __future__ import annotations
@@ -433,22 +434,25 @@ def test_nothing_meaningful_submits_nothing_in_either_mode(monkeypatch, tmp_path
 # ── a pending action follow-up ───────────────────────────────────────────────
 
 
-def test_a_follow_up_becomes_the_input_and_is_cleared(monkeypatch, tmp_path, caplog):
+def test_a_follow_up_becomes_the_request_and_is_cleared(monkeypatch, tmp_path, caplog):
+    """#835: the follow-up is the request's typed ``followup`` (framed result), never an input line."""
     obs = _run(monkeypatch, tmp_path, hooks={0: _set_followup()}, steps=2)
     [(inputs, trigger)] = _brief(obs)
-    assert len(inputs) == 1 and inputs[0].startswith(
-        "[ACTION_FOLLOWUP type=process tool=probe_submit mode=active query='what was asked']: <<TOOL_OUTPUT"
-    )
-    assert "\nthe result\n" in inputs[0] and trigger == "what was asked"
+    view = obs.worker.submits[0]["kw"]["followup"]
+    assert inputs == [] and view.tool == "probe_submit" and view.followup_type == "process"
+    assert view.framed_result.startswith("<<TOOL_OUTPUT") and "\nthe result\n" in view.framed_result
+    assert trigger == "what was asked"
     assert obs.ctrl.pending_action_followup is None and list(obs.ctrl.processed_cli_inputs) == []
     assert _logs(caplog, "Injected action followup") == [
-        "Injected action followup into context: type=process, tool=probe_submit, result_len=10"
+        "Injected action followup into the request: type=process, tool=probe_submit, result_len=10, accompanying=False"
     ]
     assert _logs(caplog, "Submitted followup") == ["Submitted followup to LLM for processing"]
 
 
 def test_a_follow_up_with_a_fresh_input_submits_the_input_and_drops_the_result(monkeypatch, tmp_path):
-    """Pinned as-is (#1721): the follow-up is folded in and cleared, but the submission keeps only the fresh input."""
+    """The input arrived on the tick's own channel, so ``take_tick_input`` PREEMPTS the pending chain before the gate
+    (the bash→follow-up→bash guard; owner 2026-12-18: preemption stays, so this drop is intentional). #1721's other
+    path, an input only the context scan finds, now carries the result: ``..._held_input_rides_the_follow_up``."""
     obs = _run(monkeypatch, tmp_path, hooks={0: _set_followup()}, inputs={0: "new words"}, steps=2)
     assert _brief(obs) == [(["new words"], "new words")]
     assert obs.ctrl.pending_action_followup is None
@@ -458,7 +462,8 @@ def test_a_follow_up_with_no_built_context_gets_a_minimal_one(monkeypatch, tmp_p
     obs = _run(monkeypatch, tmp_path, hooks={0: _set_followup()}, amend=lambda k, ctx: None, steps=2)
     [sub] = obs.worker.submits
     assert sub["mode"] == "active" and sub["autonomy_level"] == "supervised"  # operational mode; the state default
-    assert sub["triggering_input"] == "what was asked" and sub["cli_inputs"][0].startswith("[ACTION_FOLLOWUP")
+    assert sub["triggering_input"] == "what was asked" and sub["cli_inputs"] == []
+    assert sub["kw"]["followup"] is not None  # #835: the follow-up rides the request, typed
     assert _logs(caplog, "Created minimal context") == ["Created minimal context for pending action followup"]
 
 
@@ -475,16 +480,18 @@ def test_a_pending_modification_with_no_built_context_gets_a_minimal_one(monkeyp
 
 def test_with_planning_liveness_a_held_input_rides_the_follow_up(monkeypatch, tmp_path):
     """#1048 through the seam: the held input reaches ``submit_context(deferred_inputs=...)`` beside the follow-up,
-    marked processed; without planning liveness nothing is held, and the input preempts the follow-up (#1721's shape)."""
+    marked processed; without planning liveness nothing is held, the input's request wins, and the result rides it as
+    ``accompanying_followup`` (#1721 fixed by #835; before, it was narrowed away unshown)."""
     held = {"hooks": {0: _set_followup()}, "amend": _ctx_add(cli_inputs=["held words"]), "steps": 2}
     obs = _run(monkeypatch, tmp_path, planning_liveness=True, **held)
     [sub] = obs.worker.submits
     assert sub["kw"]["deferred_inputs"] == ["held words"] and sub["triggering_input"] == "what was asked"
-    assert len(sub["cli_inputs"]) == 1 and sub["cli_inputs"][0].startswith("[ACTION_FOLLOWUP")
+    assert sub["cli_inputs"] == [] and sub["kw"]["followup"] is not None  # #835: no input line, the typed view
     assert list(obs.ctrl.processed_cli_inputs) == ["held words"]
     obs = _run(monkeypatch, tmp_path / "off", **held)
     [sub] = obs.worker.submits
     assert sub["kw"]["deferred_inputs"] == [] and sub["cli_inputs"] == ["held words"]
+    assert sub["kw"]["followup"] is None and "the result" in sub["kw"]["accompanying_followup"].framed_result
 
 
 def test_with_no_built_context_a_fresh_input_is_marked_processed_unsent(monkeypatch, tmp_path):
@@ -591,12 +598,13 @@ def test_a_grayscale_value_error_is_logged_and_the_annotation_dropped(monkeypatc
     assert "Grayscale tools annotation skipped: bad shape" in _logs(caplog, "Grayscale")
 
 
-def test_a_follow_up_joins_the_inputs_memory_already_lists(monkeypatch, tmp_path):
-    """Pass 0 submits a fresh input; on pass 1 memory still lists it (processed) and the follow-up is appended after it,
-    and the submission keeps the follow-up, not the stale input."""
+def test_a_follow_up_after_a_listed_input_keeps_no_input_line(monkeypatch, tmp_path):
+    """Pass 0 submits a fresh input; on pass 1 memory still lists it (processed), and the follow-up's request keeps no
+    input line (#835: neither the stale input nor a follow-up line), carrying the follow-up typed instead."""
     obs = _run(monkeypatch, tmp_path, inputs={0: "first"}, hooks={1: _set_followup()}, steps=3)
-    assert [s["cli_inputs"][0][:16] for s in obs.worker.submits] == ["first", "[ACTION_FOLLOWUP"]
+    assert [s["cli_inputs"] for s in obs.worker.submits] == [["first"], []]
     assert obs.worker.submits[1]["triggering_input"] == "what was asked"
+    assert obs.worker.submits[1]["kw"]["followup"] is not None
 
 
 def test_asleep_spoken_maxim_with_a_wake_keyword_reaches_the_llm(monkeypatch, tmp_path):

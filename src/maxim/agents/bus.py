@@ -854,12 +854,6 @@ class StructuredContext:
         origins += [InputSource.UNKNOWN for m in self.comms_messages if m.get("direction", "inbound") == "inbound"]
         return origins
 
-    def append_cli_input(self, text: str, origin: InputSource) -> None:
-        """Append ``text`` to ``cli_inputs`` with its origin, keeping the two lists parallel (an origin list shorter than
-        its inputs is padded UNKNOWN first)."""
-        self.cli_input_origins = _aligned(self.cli_inputs, self.cli_input_origins) + [origin]
-        self.cli_inputs = list(self.cli_inputs or []) + [text]
-
 
 def percept_has_instruction(percept: Any) -> bool:
     """Whether a percept carries text that can steer a goal (#1729): typed or spoken words, a hard override, or any

@@ -12,11 +12,11 @@ natural-looking gaze behavior.
 from __future__ import annotations
 
 import logging
-import random
 import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
+from maxim.utils.seeding import owned_rng
 
 if TYPE_CHECKING:
     from maxim.attention import SalienceMap
@@ -124,6 +124,7 @@ class GazeController:
 
         # For smooth state transitions
         self._pending_target: tuple[float, float] | None = None
+        self._rng = owned_rng("attention.GazeController")  # #1305: never the global stream
 
     def set_salience_map(self, salience_map: "SalienceMap") -> None:
         """Set or update the salience map.
@@ -303,7 +304,7 @@ class GazeController:
         Uses a truncated normal distribution centered on mean.
         """
         # Sample from normal distribution
-        duration_ms = random.gauss(
+        duration_ms = self._rng.gauss(
             self.config.mean_fixation_ms,
             self.config.fixation_std_ms,
         )

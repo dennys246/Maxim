@@ -448,6 +448,11 @@ class ImaginationTrigger:
         self._enabled = value
 
     @property
+    def component_index(self) -> ComponentIndex:
+        """The AUT's ``ComponentIndex`` this trigger was built with (read by the B4 prereq-4 seal stamp)."""
+        return self._index
+
+    @property
     def cache(self) -> ImaginationCache:
         return self._cache
 

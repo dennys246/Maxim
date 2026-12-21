@@ -194,12 +194,6 @@ LOOP_REPLY_FOR_SLOT = "pending_loop_reply_for"
 DEFERRED_INPUT_SLOT = "pending_deferred_input"
 
 
-def is_tool_followup(text: Any) -> bool:
-    """A tool's result fed back to the model (``agent_loop._format_followup``), never a person's words or an answer
-    to a prompt: the one test for an ``[ACTION_FOLLOWUP`` line (#1185)."""
-    return str(text or "").startswith("[ACTION_FOLLOWUP")
-
-
 def take_user_input(
     observation: Any, state: Any, agent: Any, *, sim_mode: bool, clean_sim: bool = False, typed_cli: str = ""
 ) -> UserInput:
@@ -211,7 +205,7 @@ def take_user_input(
     observation as before), and the voice thread's ``pending_voice_input`` (only forwarded once the wake word opened
     an agentic session). Each slot read is popped. ``addressed`` is what a person said: the pending CLI and voice
     channels always, the observation's ``cli_input`` when its source addresses the agent (``_addresses``), never the
-    loop's own reply or a tool's ``[ACTION_FOLLOWUP`` result. Every arrival is handed to ``agent.publish_arrival`` as
+    loop's own reply (a tool's result never arrives on a channel: it rides the request typed, #835). Every arrival is handed to ``agent.publish_arrival`` as
     it arrives (memory hears every utterance whatever the loop does next; §3 alone used to publish it, which in Talk
     never ran), with ``addressed=``: an observation text that does NOT address the agent (a sim's vision or scenario
     line, game chat) is published too, as observed content under its own source, never as typed input (#1928).
@@ -329,9 +323,9 @@ def _local_cli_entry(arrivals: list[dict[str, Any]], local_text: Any) -> dict[st
 def _typed_observation(observation: Any, text: Any, typed_cli: Any) -> bool:
     """Whether the observation's ``cli_input`` is the line the sim adapter says a person typed at the interactive
     chat's terminal this tick (``typed_cli``): the adapter's ``cli_input`` field (never a transcript or content), the
-    same words, and not shaped like a tool follow-up. Fail-closed: a ``typed_cli`` that is not a non-empty str (a mock
+    same words. Fail-closed: a ``typed_cli`` that is not a non-empty str (a mock
     adapter, an older one) is no typed line."""
-    if not isinstance(typed_cli, str) or not typed_cli.strip() or is_tool_followup(text):
+    if not isinstance(typed_cli, str) or not typed_cli.strip():
         return False
     field = observation.get("cli_input_field") if hasattr(observation, "get") else None
     return field == "cli_input" and str(text or "").strip() == typed_cli.strip()
@@ -344,23 +338,24 @@ def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean
     and UNKNOWN in any other (the CLI ``--sim`` scenario, game chat). A missing ``cli_input_field`` reads as
     ``"content"`` (not a transcript).
 
-    An observation text starting ``[ACTION_FOLLOWUP`` is UNKNOWN (#1943, O7): the agent's own tool result travels
-    structurally (``ctrl.pending_action_followup``), never as observation text, so a line that only LOOKS like one
-    came from outside and must not claim SELF.
+    The text's wording binds nothing (#835, owner 2026-12-18: #1943's O7 rule, which bound a line starting
+    ``[ACTION_FOLLOWUP`` UNKNOWN, is dropped). The agent's own tool result rides the request typed, never as observation
+    text, so no wording can claim SELF, and the slot or stamp below is the whole binding.
 
     A person's text typed into a sim (#1944: the operator's lines in a running sim, console talk's chat) is OPERATOR,
     in a sim too: its percept was stamped OPERATOR at injection, and ``SimulationAdapter.next_observation`` carries
-    that as ``cli_input_typed_by == "operator"`` (no other value is honoured; not ``cli_input_origin``, which names
-    the bound origin in ``state.data``)."""
-    if is_tool_followup(text):
-        logger.debug("an observation text shaped like a tool follow-up binds UNKNOWN (#1943, O7)")
-        return InputSource.UNKNOWN
+    that as ``cli_input_typed_by == "operator"`` (not ``cli_input_origin``, which names the bound origin in
+    ``state.data``). Text stamped UNKNOWN at injection (piped operator text, a DM player's piped answer: owner decision
+    2026-12-15, #1944 PR B3) is carried as ``"unknown"`` and binds UNKNOWN, never the clean sim's SIM. No other value
+    is honoured."""
     field = observation.get("cli_input_field") if hasattr(observation, "get") else None
     if field == "transcript_chunk":
         return InputSource.VOICE
     typed_by = observation.get(CLI_INPUT_TYPED_BY) if hasattr(observation, "get") else None
     if typed_by == InputSource.OPERATOR.value:
         return InputSource.OPERATOR
+    if typed_by == InputSource.UNKNOWN.value:  # only tightens: never above what the stamp says (#1944 PR B3)
+        return InputSource.UNKNOWN
     if not sim_mode:
         return InputSource.OPERATOR
     return InputSource.SIM if clean_sim is True else InputSource.UNKNOWN
@@ -467,11 +462,9 @@ def _publish_arrival(entry: dict[str, Any], state: Any, agent: Any) -> None:
     """Memorize an arrival's words once, as it arrives (Session R; #1928: non-addressed words too, as observed
     content), and keep the record they became. The observation's slot was already popped by ``take_user_input``."""
     addressed = str(entry["addressed"]).strip() if entry["addressed"] else ""
-    if is_tool_followup(addressed):
-        addressed = ""
     entry["addressed"] = addressed
     published = str(entry.get("published") or "").strip()
-    text = addressed or ("" if is_tool_followup(published) else published)
+    text = addressed or published
     if not text:
         return
     # ``maxim.api`` runs duck-typed embedder agents too: one without ``publish_arrival`` (``agents/base.py``'s
@@ -517,8 +510,8 @@ _FOLLOWUP_INPUT_WARNED: set[str] = set()
 
 def followup_without_input(followup: Any, environment: Any) -> Any:
     """``environment.step``'s follow-up as the agentic loop merges it (#1928): a tool's world result, never an input
-    channel, so its ``cli_input`` / ``cli_input_field`` are stripped (a ``[ACTION_FOLLOWUP`` travels through
-    ``ctrl.pending_action_followup``). A truthy dropped text is said once per environment type, never silently. A
+    channel, so its ``cli_input`` / ``cli_input_field`` are stripped (the follow-up travels through
+    ``ctrl.pending_action_followup`` and rides the request typed, #835). A truthy dropped text is said once per environment type, never silently. A
     falsy follow-up merges as ``{}``; a non-dict one is returned as it is."""
     if not followup:
         return {}

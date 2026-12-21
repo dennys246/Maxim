@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tests._child_env import isolation_env
-from tests.unit.test_b4_harness_fence import ANC, COMMIT, PIN, PINS, _p, _pair
+from tests.unit.test_b4_harness_fence import ANC, COMMIT, PIN, PINS, SEED, _p, _pair
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 if str(_SCRIPTS) not in sys.path:
@@ -45,7 +45,8 @@ def _attempt(attempt: int = 1, run_id: str = "run-1", *, cause: str | None = A.C
         row["b4"]["launch_spec"]["per_row"]["MAXIM_HARNESS_RUN_ID"] = run_id
     rows[1]["sims"][0]["run_evidence"]["inherited_from"]["harness_run_id"] = run_id
     key = (*PAIR, attempt)
-    out = [A.attempt_open_record(FIRE, run_id, key, PINS["arms"], UTC), *rows]
+    order = F.chain_order(SEED, PAIR[0], PINS["arms"])
+    out = [A.attempt_open_record(FIRE, run_id, key, PINS["arms"], order, UTC), *rows]
     if cause is not None:
         out.append(A.attempt_close_record(FIRE, run_id, key, cause, UTC))
     return out
@@ -367,6 +368,49 @@ def test_the_ledger_is_read_from_the_fetched_branch_and_refuses_a_failed_fetch(t
     assert got == [_ledger("run-1"), _ledger("run-2")] and tip == _git(writer, "rev-parse", "HEAD")
 
 
+def test_the_ledger_is_read_at_a_stamped_tip_on_the_fetched_line(tmp_path: Path) -> None:
+    """Prereq 7, design round 2, N-5: the gate reads the ledger at the tip the verdict stamped, so it sees exactly what
+    the analyzer saw; a stamped tip that is not on the fetched ledger (gone, or another history) refuses."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    first = _git(writer, "rev-parse", "HEAD")
+    _add_record(writer, "run-2")
+    reader = _reader(tmp_path, origin)
+    got, tip = A.read_ledger(reader, "b4_fire-1", root=root, at=first)
+    assert got == [_ledger("run-1")] and tip == first
+    _git(writer, "checkout", "-q", "--orphan", "elsewhere")
+    _git(writer, "commit", "-q", "--allow-empty", "-m", "not the ledger")
+    off_line = _git(writer, "rev-parse", "HEAD")
+    for stamped in (off_line, "e" * 40, "not-a-sha"):
+        with pytest.raises(A.LedgerUnavailable, match="not on the fetched ledger"):
+            A.read_ledger(reader, "b4_fire-1", root=root, at=stamped)
+
+
+def _push_file(writer: Path, rel: str, body: str) -> None:
+    path = writer / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    _git(writer, "add", rel)
+    _git(writer, "commit", "-q", "-m", f"add {rel}")
+    _git(writer, "push", "-q", "origin", A.LEDGER_BRANCH)
+
+
+def test_every_fire_is_read_at_the_stamped_tip(tmp_path: Path) -> None:
+    """Prereq 7 §12: the evidence gate's voids rule reads every fire on the ledger, with the one-fire reader's checks,
+    at a stamped tip or the fetched one; a directory under ``fires/`` that is not a fire id refuses."""
+    origin, writer, root = _ledger_origin(tmp_path)
+    _push_file(writer, A.ledger_path("b4_fire-2", "run-9"), json.dumps({**_ledger("run-9"), "fire_id": "b4_fire-2"}))
+    tip = _git(writer, "rev-parse", "HEAD")
+    reader = _reader(tmp_path, origin)
+    fires, got_tip = A.read_ledger_fires(reader, root=root, at=tip)
+    assert got_tip == tip and sorted(fires) == ["b4_fire-1", "b4_fire-2"]
+    assert fires["b4_fire-1"] == [_ledger("run-1")] and [r["harness_run_id"] for r in fires["b4_fire-2"]] == ["run-9"]
+    assert A.read_ledger_fires(reader, root=root, at=None)[0] == fires  # the fetched tip (§12): the same, here
+    _push_file(writer, "fires/not a fire/x.json", "{}")
+    tip = _git(writer, "rev-parse", "HEAD")
+    with pytest.raises(A.LedgerUnavailable, match="not a fire directory"):
+        A.read_ledger_fires(reader, root=root, at=tip)
+
+
 def test_a_misnamed_record_is_refused(tmp_path: Path) -> None:
     origin, writer, root = _ledger_origin(tmp_path)
     _add_record(writer, "run-2", name="run-3")
@@ -516,7 +560,7 @@ def test_a_ledger_record_without_its_envelope_is_a_fire_problem() -> None:
 
 def test_markers_carry_the_envelope_the_gate_reads() -> None:
     for rec in (
-        A.attempt_open_record(FIRE, "run-1", (*PAIR, 1), ["A"], UTC),
+        A.attempt_open_record(FIRE, "run-1", (*PAIR, 1), ["A"], ["A>B"], UTC),
         A.attempt_close_record(FIRE, "run-1", (*PAIR, 1), A.COMPLETE, UTC),
         A.block_close_record(FIRE, "run-1", A.COMPLETE, [], UTC),
     ):
@@ -532,3 +576,50 @@ def test_the_evidence_judge_refuses_when_the_gate_context_reports_failures(monke
     monkeypatch.setattr(G, "build_ctx", lambda repo, base: (object(), ["prereg lint: x"]))
     with pytest.raises(A.EvidenceGateUnavailable, match="prereg lint"):
         A.git_evidence_judge(_SCRIPTS.parent)
+
+
+# ─── prereq 6a: the attempt's run order (docs/plans/b4_prereq6_harness_approach.md) ─────────────────────
+
+
+def _verdict(records: list[dict[str, Any]]) -> list[str]:
+    return A.attempt_verdict((*PAIR, 1), records, PIN, ancestors=ANC, evidence_judge=_no_reasons)
+
+
+def test_the_marker_commits_the_drawn_order_and_the_arms_stay_pinned() -> None:
+    opened = _attempt()[0]
+    assert opened["b4"]["chain_order"] == F.chain_order(SEED, PAIR[0], PINS["arms"])
+    assert opened["b4"]["arms"] == PINS["arms"]
+
+
+def test_a_marker_order_other_than_the_drawn_one_fails() -> None:
+    records = _attempt()
+    records[0]["b4"]["chain_order"] = ["maxim_all_off"]
+    assert any("is not the order drawn from seed" in r for r in _verdict(records))
+
+
+def test_duplicate_or_missing_positions_fail() -> None:
+    records = _attempt()
+    records[2]["b4"]["chain_position"] = 0
+    assert any("are not 0..1 without duplicates" in r for r in _verdict(records))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "fragment"),
+    [
+        (lambda b: b["sims"][0].update(ts=1005.0), "started before 'A' ended"),  # overlaps A's 10 s
+        (lambda b: b["sims"][0].update(ts=None), "no child start time"),
+        (lambda b: b.update(sims=[]), "no child start time"),
+    ],
+)
+def test_rows_must_have_run_in_the_drawn_order(mutate: Any, fragment: str) -> None:
+    """SF6: a loop that ran rows in another order while labelling them right fails on the children's own clocks."""
+    records = _attempt()
+    assert _verdict(records) == []
+    mutate(records[2])
+    assert any(fragment in r for r in _verdict(records)), _verdict(records)
+
+
+def test_attempt_2_repeats_attempt_1s_order() -> None:
+    """OB19: the attempt is not a hash input."""
+    first, second = _attempt(1)[0], _attempt(2, "run-2")[0]
+    assert first["b4"]["chain_order"] == second["b4"]["chain_order"]

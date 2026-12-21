@@ -23,14 +23,12 @@ Principle 5. Everything here runs offline against a fake SDK object.
 from __future__ import annotations
 
 import math
-import sys
-import types
 
 import pytest
 
 from maxim.hardware.controller import MotionTarget
 from maxim.hardware.reachy.controller import ReachyMiniController
-from tests.unit._reachy_fakes import prepare_controller, serve_state_from_ws_fake
+from tests.unit._reachy_fakes import install_sdk_utils, prepare_controller, serve_state_from_ws_fake
 
 
 @pytest.fixture(autouse=True)
@@ -41,40 +39,15 @@ def _serve_the_fresh_readback(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _stub_reachy_sdk(monkeypatch):
-    """Supply `reachy_mini.utils.create_head_pose` WITHOUT the optional `reachy` extra.
+    """Supply the SDK modules the motion path imports WITHOUT the optional `reachy` extra.
 
-    THIS FIXTURE IS THE POINT OF THE FILE. The invariant guarded here was
-    previously "guarded" by scripts that cannot run in CI — which is not a guard
-    (CLAUDE.md Principle 5). A guard that passes only where an optional dep happens
-    to be installed is the same non-guard with extra steps: the first version of
-    this file did exactly that — green on a laptop with the `reachy` extra, RED in
-    CI, where `from reachy_mini.utils import create_head_pose` raises and
-    `goto_target` swallows it and returns False.
-
-    `create_head_pose` is pure math (euler -> 4x4), so a faithful stub is cheap and
-    keeps the guard running on every push. Composition is Rz @ Ry @ Rx, matching the
-    controller's own extraction (`atan2(m[1][0], m[0][0])`).
+    A guard that passes only where an optional dep happens to be installed is no guard (CLAUDE.md Principle 5): the
+    first version of this file was green on a laptop with the `reachy` extra and RED in CI, where the SDK import
+    raised and `goto_target` returned False. The controller has composed its own poses since #1499 PR 1
+    (`motion_path.rot_xyz`, pinned to the SDK's `create_head_pose` in `test_reachy_sdk_contract_1499.py`); what it
+    still imports is the SDK's interpolation, supplied here from the shared pinned copy (#2000).
     """
-
-    def create_head_pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, yaw=0.0, mm=False, degrees=True):
-        if degrees:
-            roll, pitch, yaw = map(math.radians, (roll, pitch, yaw))
-        cr, sr = math.cos(roll), math.sin(roll)
-        cp, sp = math.cos(pitch), math.sin(pitch)
-        cy, sy = math.cos(yaw), math.sin(yaw)
-        return [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, x],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, y],
-            [-sp, cp * sr, cp * cr, z],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
-
-    pkg = sys.modules.get("reachy_mini") or types.ModuleType("reachy_mini")
-    utils = types.ModuleType("reachy_mini.utils")
-    utils.create_head_pose = create_head_pose
-    monkeypatch.setattr(pkg, "utils", utils, raising=False)
-    monkeypatch.setitem(sys.modules, "reachy_mini", pkg)
-    monkeypatch.setitem(sys.modules, "reachy_mini.utils", utils)
+    install_sdk_utils(monkeypatch)
 
 
 def _yaw_of(pose_matrix) -> float:
@@ -212,4 +185,42 @@ def test_get_current_pose_exposes_body_yaw(controller):
     fake._body_yaw = 0.33
     assert ctl.get_current_pose().get("body_yaw") == pytest.approx(0.33), (
         "without body_yaw, 'head rides along' silently assumes the body sits at 0"
+    )
+
+
+def test_no_test_module_fakes_create_head_pose():
+    """#2000: no shipped path calls the SDK's `create_head_pose`, so no test fakes it.
+
+    Five files once carried a nested copy each, none checked against the SDK, two dropping translation. A test that
+    needs one has found a new caller: its fake belongs in `_reachy_fakes.py` with a pin in the contract module.
+    (A MagicMock `reachy_mini.utils` that never serves a pose, as the hardware-id and script tests use, is not flagged.)
+    """
+    import ast
+    from pathlib import Path
+
+    name = "create_" + "head_pose"  # split, so this file is scanned too without flagging its own needle
+    tests_root = Path(__file__).resolve().parents[1]
+    offenders = []
+    for path in sorted(tests_root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if name not in text or path == tests_root / "unit" / "_reachy_fakes.py":  # the one home a pinned fake may take
+            continue
+        rel = path.relative_to(tests_root)
+        for node in ast.walk(ast.parse(text, filename=str(path))):
+            line = getattr(node, "lineno", "?")
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+                offenders.append(f"{rel}:{line} defines {name}")
+            elif isinstance(node, ast.Attribute) and node.attr == name and isinstance(node.ctx, ast.Store):
+                offenders.append(f"{rel}:{line} assigns {name} as an attribute")
+            elif isinstance(node, ast.keyword) and node.arg == name:
+                offenders.append(f"{rel}:{line} passes {name}= as a keyword")
+            elif (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and (node.value == name or node.value.endswith("." + name))
+            ):
+                offenders.append(f"{rel}:{line} names {name} as a string (setattr/patch target)")
+    assert offenders == [], (
+        "a new create_head_pose caller? its fake goes in tests/unit/_reachy_fakes.py, pinned in "
+        "test_reachy_sdk_contract_1499.py:\n" + "\n".join(offenders)
     )

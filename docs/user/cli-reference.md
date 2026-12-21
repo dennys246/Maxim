@@ -139,7 +139,7 @@ An unknown or refused name, a refused `connect`, `add`, `repin`, `relocate` or `
 | `--aut-mode` | str | `llm-primary` | **[experimental]** AUT action-selection mode. `llm-primary` (default) proposes actions via the LLM. `substrate-primary` skips the LLM and proposes via `NAc.recommend_action()` — the path Exp 42 / 52 / 53b were measured on (see `docs/substrate_primary.md`). See [docs/plans/grounded_language_acquisition.md](../plans/grounded_language_acquisition.md) and [substrate_primary.md](../substrate_primary.md). |
 | `--campaign` | str | None | Campaign YAML(s) for research mode. Glob patterns accepted. |
 | `--resume-sim` | str | None | Resume a previous simulation session by ID or date prefix |
-| `--sandbox` | str | `auto` | Sandbox type: `auto` (Docker if available, else tmpdir), `docker`, `tmpdir` |
+| `--sandbox` | str | `auto` | Sandbox type: `auto` (Docker if a daemon answers, else tmpdir), `docker`, `tmpdir`. A sandbox that cannot be built (no daemon for `docker`, a container that will not start for `auto`) refuses the run with exit 2 (#1596) |
 | `--sandbox-image` | str | `python:3.12-slim` | Docker image for sandbox container |
 | `--sandbox-network` | str | `none` | Container network: `none` (isolated), `bridge` (outbound), `host` (shared) |
 | `--continuous` | flag | | Never auto-complete, keep testing until `/cancel` |
@@ -147,7 +147,7 @@ An unknown or refused name, a refused `connect`, `add`, `repin`, `relocate` or `
 | `--sim-run-full-turns` | flag | off | Run every `--sim-max-turns` turn: the narrator's `finish_simulation` is refused before the cap (an observe-only narrator is exempt). For re-run harnesses that need the session length they asked for. |
 | `--sim-report` | str | None | Write structured results to a JSON file (requires `--sim`) |
 | `--report-json` | str | None | Emit the full SimulationReport as JSON. Use `-` for stdout or a file path. |
-| `--seed` | int | None | Global deterministic seed for reproducible fixture runs (sets PYTHONHASHSEED, random, numpy, and torch seeds). |
+| `--seed` | int | None | Global deterministic seed for reproducible fixture runs (sets PYTHONHASHSEED, random, numpy, and torch seeds, and the seed the default network's, attention's, spatial map's and significance learner's own generators derive from, #1305). |
 | `--reap-orphans` | flag | off | **[experimental]** Kill stale maxim sim processes at startup. Equivalent to `MAXIM_REAP_ORPHANS=1`. |
 | `--no-embodiment` | flag | off | Disable default embodiment in sim mode. Sims default to `bodies/base_humanoid`; pass this flag for pre-0.7 behavior (no body). |
 

@@ -484,6 +484,7 @@ def _refusals() -> list[BaseException]:
         CloudLaneUnserved,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
+        SandboxUnavailable,
         StopStillPending,
         UserProfilesInvalid,
     )
@@ -493,6 +494,7 @@ def _refusals() -> list[BaseException]:
         AdventureStillEnding("console_agent"),  # #1866 PR 3
         LeaderRefusal("refused"),
         OfflineRefusal("refused"),
+        SandboxUnavailable("no sandbox"),  # #1596
         UserProfilesInvalid("invalid"),
         LLMRoutingConfigInvalid("invalid"),
         CloudLaneUnserved("medium", source="--cloud-lane"),  # #1781

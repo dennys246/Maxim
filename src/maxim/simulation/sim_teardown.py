@@ -1580,6 +1580,47 @@ def refresh_report_stamp(tail: SimTail, report: Any) -> None:
     report.provenance["run_evidence"] = run_evidence.stamp_for(
         (tail.start_provenance or {}).get(RUN_EVIDENCE_TOKEN_KEY)
     )
+    # B4 prereq 4 (docs/plans/b4_prereq4_stamps_approach.md): the realized stamps, top level, never under run_evidence.
+    report.provenance["semantic_components"] = semantic_components_stamp(tail)
+    report.provenance["aut_turn"] = aut_turn_stamp(tail)
+
+
+def semantic_components_stamp(tail: SimTail) -> dict[str, Any]:
+    """Each semantic component THIS run's AUT built, read from live fields of the run's own objects (§1).
+
+    Bound by object identity: the AUT hub's EC and the AUT trigger's ``ComponentIndex`` held on the tail, never a
+    throwaway reset EC, the narrator's hub or a sub-AUT's. Nothing here is persisted or carried from a prior run. A
+    component that was not built is absent, and the B4 fence then refuses the row if its pins name it. ``session_id`` is
+    the tail's own, so the fence's session check only confirms the stamp sits in its own report (round 2, N4).
+    """
+    out: dict[str, Any] = {}
+    hub = tail.aut_memory_hub
+    ec = getattr(hub, "ec", None) if hub is not None else None
+    if ec is not None and hasattr(ec, "similarity_stamp"):
+        out["ec_similarity"] = ec.similarity_stamp()
+    encoder = getattr(hub, "linguistic_encoder", None) if hub is not None else None
+    if encoder is not None:
+        # Built only under MAXIM_SUBSTRATE_PATH; stamped so the B4 fence can refuse it as unpinned.
+        out["linguistic_encoder"] = {
+            "model_name": getattr(getattr(encoder, "config", None), "model_name", None),
+            "using_fallback": getattr(encoder, "using_fallback", None),
+            "fallback_calls": None,
+        }
+    trigger = tail.aut_imagination_trigger
+    index = getattr(trigger, "component_index", None) if trigger is not None else None
+    if index is not None and hasattr(index, "semantic_stamp"):
+        out["component_index"] = index.semantic_stamp()
+    for stamp in out.values():
+        stamp["session_id"] = tail.session_id
+        stamp["adopted"] = tail.adopted is not None  # an adopted agent's hub predates the run; the fence refuses it
+    return out
+
+
+def aut_turn_stamp(tail: SimTail) -> dict[str, Any] | None:
+    """The AUT turns' end causes and timeouts, as the run's one bridge recorded them (§2); ``None`` without one."""
+    bridge = tail.bridge
+    stamp = getattr(bridge, "turn_stamp", None) if bridge is not None else None
+    return stamp() if callable(stamp) else None
 
 
 def seal_run(tail: SimTail, report: Any, report_dir: str, finish_reason: str) -> None:
@@ -1605,12 +1646,27 @@ def seal_run(tail: SimTail, report: Any, report_dir: str, finish_reason: str) ->
         logger.warning("run evidence: no record to seal; the report keeps the empty stamp")
         return
     try:
-        record.seal(finish_reason=finish_reason, writers_alive=_writers_alive(tail), timeout_s=ROUTER_IDLE_TIMEOUT_S)
+        record.seal(
+            finish_reason=finish_reason,
+            writers_alive=_writers_alive(tail),
+            state_owed=os.path.lexists(Path(report_dir) / report.session_id / AUT_STATE_OWED_FILE),
+            timeout_s=ROUTER_IDLE_TIMEOUT_S,
+        )
     except Exception:
         log_swallowed_exception(site="sim_teardown.py:seal_run")
         return
-    refresh_report_stamp(tail, report)
-    save_report(report, base_dir=report_dir)
+
+    def _end_digest_then_stamp() -> None:
+        # After the bio telemetry, the session directory's last write other than report.json, and before that write
+        # (#1944 PR B5, §Round-3 folds item 4): the end digest binds every store a resume of this session reads. A
+        # digest that raises leaves it None (fails closed) and the save goes on: the report is still written.
+        try:
+            record.capture_end()
+        except Exception:
+            log_swallowed_exception(site="sim_teardown.py:seal_run.end_digest")
+        refresh_report_stamp(tail, report)
+
+    save_report(report, base_dir=report_dir, before_write=_end_digest_then_stamp)
 
 
 def run_roundup(tail: SimTail, report: Any, report_dir: str) -> None:

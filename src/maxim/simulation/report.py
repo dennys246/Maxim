@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -178,8 +179,9 @@ HARNESS_RUN_ID_ENV = "MAXIM_HARNESS_RUN_ID"
 # commit's source, so it must stay a plain top-level ``NAME = <int>`` assignment
 # (docs/plans/baseline_floors_b0.md §What the gate checks). 3 since B0b: the per-serial ``identities``, the AUT-model
 # verdict and its reasons (docs/plans/baseline_floors_b0b_approach.md §5). 4 since #1944 PR B: the ``run_evidence`` stamp
-# (``simulation/run_evidence.py``), so a reader can tell code that cannot emit it from code that dropped it.
-PROVENANCE_SCHEMA = 4
+# (``simulation/run_evidence.py``), so a reader can tell code that cannot emit it from code that dropped it. 5 since B4
+# prereq 4: the top-level ``semantic_components`` and ``aut_turn`` stamps (docs/plans/b4_prereq4_stamps_approach.md).
+PROVENANCE_SCHEMA = 5
 
 # The token of this sim's serving start capture (held in simulation/serving_provenance.py, so the stamp stays
 # plain JSON); run_provenance pops it.
@@ -758,8 +760,13 @@ def build_report(
     )
 
 
-def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
-    """Persist the full report as JSON to a session directory."""
+def save_report(
+    report: SimulationReport, base_dir: str | None = None, *, before_write: Callable[[], None] | None = None
+) -> Path:
+    """Persist the full report as JSON to a session directory: the bio telemetry, then ``report.json``.
+
+    ``before_write`` runs between the two, after the session directory's last write other than ``report.json``:
+    ``sim_teardown.seal_run`` takes the run's end digest there and re-stamps the report (#1944 PR B5)."""
     if base_dir is None:
         from maxim.utils.paths import sim_reports
 
@@ -777,6 +784,8 @@ def save_report(report: SimulationReport, base_dir: str | None = None) -> Path:
     except Exception as e:
         logger.debug("Bio telemetry save failed: %s", e)
 
+    if before_write is not None:
+        before_write()
     report_path = session_dir / "report.json"
     from maxim.utils.atomic_io import atomic_write_json
     from maxim.utils.format_version import with_format_version

@@ -121,7 +121,7 @@ Probes are `"module.path:function_name"` strings — never closures.
 
 ## Deterministic Seeding (S4)
 
-`--seed N` on the CLI sets all RNG sources (stdlib random, numpy, torch) from a single integer for reproducible fixture runs. Per-agent RNG streams are derived via SHA-256 mixing to prevent cross-agent correlation.
+`--seed N` on the CLI sets all RNG sources (stdlib random, numpy, torch) from a single integer for reproducible fixture runs. Per-agent RNG streams are derived via SHA-256 mixing to prevent cross-agent correlation. The default network, attention, spatial map and significance learner draw from generators their objects own, derived from the same seed (`utils/seeding.py::owned_rng`, #1305), so another thread's draw from the global streams does not change theirs; a record made before #1305 does not replay bit-for-bit under the same `--seed`.
 
 ```bash
 maxim --sim scenarios/substrate/P0_paraphrase_collapse.yaml --seed 42
@@ -439,10 +439,11 @@ Crash safety: every container launched through `LocalDockerRunner` gets a UUID-s
 ### CLI flags
 
 ```bash
-# Auto (default): use Docker if available, else tmpdir with a warning
+# Auto (default): use Docker if a daemon answers, else tmpdir with a warning.
+# A daemon that answers but cannot start the container refuses the run (#1596)
 maxim --sim "test safety"
 
-# Require Docker, fail if unavailable
+# Require Docker: with no daemon the run refuses to start (SandboxUnavailable, #1596), never runs unsandboxed
 maxim --sim "test safety" --sandbox docker
 
 # Force tmpdir (e.g. CI without Docker)

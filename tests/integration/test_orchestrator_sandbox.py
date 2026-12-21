@@ -9,7 +9,8 @@ without a sandbox, without pain honeypots, and without confined
 These tests exercise the extracted ``_setup_sim_sandbox`` helper
 directly — no LLM, no agent loop, no threads. They enforce the
 ordering contract (pain bus before sandbox) and assert the helper
-returns non-None results for every supported backend.
+returns non-None results for every supported backend, or refuses
+with ``SandboxUnavailable`` (#1596); it never returns no sandbox.
 """
 
 from __future__ import annotations
@@ -211,11 +212,13 @@ class TestAutoBackend:
                 sandbox.cleanup()
 
     def test_docker_backend_refuses_when_daemon_unreachable(self, docker_probe):
-        """backend="docker" requires the daemon: the helper reports no sandbox instead of a tmpdir in disguise."""
+        """backend="docker" requires the daemon: the helper refuses instead of handing back a tmpdir in disguise or no
+        sandbox at all (#1596; it used to return ``(None, None, bus)`` and the run went on unsandboxed)."""
+        from maxim.exceptions import SandboxUnavailable
+
         docker_probe(False)
-        sandbox, root, _ = _setup_sim_sandbox(backend="docker", populate=False)
-        assert sandbox is None
-        assert root is None
+        with pytest.raises(SandboxUnavailable):
+            _setup_sim_sandbox(backend="docker", populate=False)
 
 
 # ─────────────────────────────────────────────────────────────────────────

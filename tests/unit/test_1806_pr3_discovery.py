@@ -249,6 +249,7 @@ def _sdk() -> Any:
     return sdk_discovery
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_sdk_helper_signatures_are_pinned() -> None:
     """The private SDK helper this module calls, and the zeroconf API it uses, keep their shape (D3d-6; D21's pin)."""
     sdk = _sdk()
@@ -261,6 +262,7 @@ def test_sdk_helper_signatures_are_pinned() -> None:
     assert {"Error", "IPVersion", "ServiceBrowser", "Zeroconf"} <= set(dir(zeroconf))
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_darwin_browse_caps_a_flood_and_never_connects(monkeypatch: pytest.MonkeyPatch, socket_spy: list[Any]) -> None:
     sdk = _sdk()
     names = [f"robot-{i}" for i in range(40)]
@@ -284,6 +286,7 @@ def test_darwin_browse_caps_a_flood_and_never_connects(monkeypatch: pytest.Monke
     assert found.records[0].properties["address"].startswith("192.168.1.")
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_darwin_deadline_counts_the_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
     sdk = _sdk()
     monkeypatch.setattr(sdk, "_dnssd_resolve", _forbidden("a resolve past the deadline"))
@@ -566,6 +569,7 @@ def darwin(monkeypatch: pytest.MonkeyPatch) -> Any:
     return sdk
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 @pytest.mark.parametrize("error", [UnicodeError("label empty or too long"), OSError("dns-sd -L failed")])
 def test_dnssd_unresolved_and_resolve_errors_are_counted(
     darwin: Any, monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -584,6 +588,7 @@ def test_dnssd_unresolved_and_resolve_errors_are_counted(
     assert found.unresolved == 2 and found.records == []
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_dnssd_offline_refusal_from_a_resolve_propagates(darwin: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     def resolve(name: str, service_type: str) -> Any:
         raise _offline.OfflineRefusal("offline (test): subprocess.Popen refused")
@@ -594,12 +599,14 @@ def test_dnssd_offline_refusal_from_a_resolve_propagates(darwin: Any, monkeypatc
         discovery._browse_dnssd(0.01, deadline=1e12)
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_dnssd_a_renamed_sdk_helper_is_discovery_unavailable(darwin: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(darwin, "_dnssd_resolve")
     with pytest.raises(DiscoveryUnavailable):
         discovery._browse_dnssd(0.01, deadline=1e12)
 
 
+@pytest.mark.extras_reachy  # the real SDK (#1980): runs in the R2 reachy cells
 def test_dnssd_offline_after_the_browse_resolves_nothing(darwin: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """EX-3: the darwin recheck after the browse."""
     state = {"offline": False}

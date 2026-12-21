@@ -430,22 +430,39 @@
           "id": "1123.health-hint",
           "ref": "#1123",
           "scope": "The orchestrator's set_entity_sensor guidance does not advertise health, which no shipped body can write.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_offers_no_health_on_a_body_whose_health_is_derived_1123",
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_static_entry_offers_no_health_and_no_unit_range_1123"
+          ],
+          "red_gate": {
+            "commit": "4085fbc6b9f6512ab5defd8c916549898a624fcd",
+            "nodeid": "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_offers_no_health_on_a_body_whose_health_is_derived_1123"
+          }
         },
         {
           "id": "1123.range-text",
           "ref": "#1123",
           "scope": "The orchestrator's set_entity_sensor guidance does not state a fixed 0.0-1.0 range; value mode clamps each sensor to its declared range (signed sensors are [-1, 1]).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_states_each_sensors_own_range_not_a_unit_range_1123"
+          ],
+          "red_gate": {
+            "commit": "4085fbc6b9f6512ab5defd8c916549898a624fcd",
+            "nodeid": "tests/unit/test_set_entity_sensor_guide_1123.py::test_the_guide_states_each_sensors_own_range_not_a_unit_range_1123"
+          }
         },
         {
           "id": "1123.value-default",
           "ref": "#1123",
           "scope": "set_entity_sensor's schema no longer silently defaults value to 1.0 when a call gives neither value nor delta.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_a_call_with_neither_value_nor_delta_fails_and_writes_nothing_1123",
+            "tests/unit/test_set_entity_sensor_guide_1123.py::test_a_call_that_names_no_sensor_fails_and_writes_nothing_1123"
+          ],
+          "red_gate": {
+            "commit": "4085fbc6b9f6512ab5defd8c916549898a624fcd",
+            "nodeid": "tests/unit/test_set_entity_sensor_guide_1123.py::test_a_call_with_neither_value_nor_delta_fails_and_writes_nothing_1123"
+          }
         },
         {
           "id": "932.resume-sim",
@@ -472,8 +489,14 @@
           "id": "1288.orch-stall-nudge",
           "ref": "#1288",
           "scope": "The orchestrator's stall nudge (start_simulation_mode's _build_stall_nudge_example) picks its 'you have spoken' text from ActionRecord.utterance or Tool.speech_params, not a list of speech-tool names. modes/definitions.py::CORE_TOOLS is exempt: it is a mode-membership list that gates which tools a mode offers, not a reader of what was said (owner decision 2026-10-15).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_stall_nudge_speech_1288.py::test_a_delivered_speak_gets_the_spoken_nudge_1288",
+            "tests/unit/test_stall_nudge_speech_1288.py::test_a_say_that_delivered_nothing_is_not_counted_as_spoken_1288"
+          ],
+          "red_gate": {
+            "commit": "d59cb7a4c7a5f9c38038cec2d85b63b47e0a6498",
+            "nodeid": "tests/unit/test_stall_nudge_speech_1288.py::test_a_delivered_speak_gets_the_spoken_nudge_1288"
+          }
         },
         {
           "id": "1288.console-talk-tools",
@@ -494,8 +517,18 @@
           "id": "835",
           "ref": "#835",
           "scope": "A follow-up's tool result travels as the typed ActionFollowup on its own field, not as synthetic text in cli_inputs; cli_inputs holds only human input.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_followup_channel_835.py::test_a_follow_up_rides_the_request_typed_never_as_an_input",
+            "tests/unit/test_followup_channel_835.py::test_a_same_tick_result_rides_the_new_inputs_request",
+            "tests/unit/test_followup_channel_835.py::test_a_result_made_in_the_same_pass_as_a_new_input_rides_its_request",
+            "tests/unit/test_followup_channel_835.py::test_a_line_shaped_like_a_follow_up_is_an_input_like_any_other",
+            "tests/unit/test_followup_channel_835.py::test_an_observation_binds_by_its_slot_never_its_wording",
+            "tests/unit/test_followup_channel_835.py::test_a_continuation_carries_the_accompanying_result"
+          ],
+          "red_gate": {
+            "commit": "47ecd0771e5d581b282df85e0323978d270028fd",
+            "nodeid": "tests/unit/test_followup_channel_835.py::test_a_follow_up_rides_the_request_typed_never_as_an_input"
+          }
         },
         {
           "id": "850",
@@ -648,8 +681,18 @@
           "id": "1305.owned-rng",
           "ref": "#1305",
           "scope": "#1305: no module under src/maxim/default_network/, src/maxim/attention/ or src/maxim/spatial/, nor src/maxim/decisions/significance.py, draws from a process-global generator (a call to a function of the stdlib random module, or to numpy's legacy np.random.* functions such as np.random.choice). Each draws from an owned generator instance (random.Random or numpy.random.Generator) whose seed derives from the seed utils/seeding.py::seed_all last set (utils/seeding.py::get_global_seed). So a draw in those modules does not advance the process-global streams, and a thread drawing there cannot disturb a seed-then-draw on another thread; after seed_all(s), the same calls on objects constructed after it yield the same draws.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_owned_rng_1305.py::test_no_scoped_module_draws_from_a_process_global_generator",
+            "tests/unit/test_owned_rng_1305.py::test_seeded_draws_replay_whatever_else_drew_globally",
+            "tests/unit/test_owned_rng_1305.py::test_a_draw_in_the_scoped_modules_does_not_advance_the_global_streams",
+            "tests/unit/test_owned_rng_1305.py::test_each_owner_holds_a_generator_seeded_from_seed_all",
+            "tests/unit/test_owned_rng_1305.py::test_the_movement_helpers_take_the_callers_generator",
+            "tests/unit/test_owned_rng_1305.py::test_the_scan_sees_each_form_of_a_global_draw"
+          ],
+          "red_gate": {
+            "commit": "79777b7db845fc3fb3334e2acc3877c85a8e09e7",
+            "nodeid": "tests/unit/test_owned_rng_1305.py::test_no_scoped_module_draws_from_a_process_global_generator"
+          },
           "source": "#1305 (filed 2026-10-15), split from #1281's fix (a) when #1281 closed: PR #1299 removed the flake's cause (the leaked DefaultNetwork) and a 2026-10-15 probe found no leaked global draws, so what remains is seeded reproducibility (global random drawn on concurrent threads, e.g. significance._random_init on the Minecraft AUT thread). Owner decision 2026-10-15: it stays a 1.4.0 gate item."
         },
         {

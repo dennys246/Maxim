@@ -18,6 +18,7 @@ f-string evaluates, and asserts the raise surfaces FROM the trace statement.
 from __future__ import annotations
 
 import ast
+import threading
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -225,6 +226,10 @@ def test_a_fault_building_the_bridge_entry_trace_surfaces_863() -> None:
     bridge = object.__new__(SimulationBridge)
     bridge.action_sink = SimpleNamespace(actions=[])
     bridge._turn_count = _Turn(0)
+    # B4 prereq 4 (#2009): the turn bookkeeping _send_and_wait updates before its entry trace
+    bridge._turn_stats_lock = threading.Lock()
+    bridge._last_turn_end_idx = None
+    bridge._orphan_actions = 0
     with pytest.raises(_SiteFault) as excinfo:
         bridge._send_and_wait("hello", timeout=None, settle_s=None, salience=0.8, novelty=0.7)
     assert _raised_at(excinfo, "Bridge.send_and_wait ENTER"), excinfo.traceback

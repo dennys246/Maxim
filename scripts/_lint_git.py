@@ -244,11 +244,13 @@ _ACCEPT_KEYS = {"sha", "reason", "owner", "date"}
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def gh_api(path: str, *, cwd: Path | None = None) -> Any:
+def gh_api(path: str, *, cwd: Path | None = None, hostname: str | None = None) -> Any:
     """``gh api <path>`` as JSON, run in ``cwd`` (``gh`` resolves ``{owner}/{repo}`` from it). Raises
-    :class:`GitUnavailable`: a push base nobody can verify is no base."""
+    :class:`GitUnavailable`: a push base nobody can verify is no base. ``hostname`` pins the API host
+    (``--hostname``), so ``GH_HOST`` or a gh default cannot send the read to another server (B4 OB17, owner 2026-12-15)."""
+    cmd = ["gh", "api", *(["--hostname", hostname] if hostname else []), path]
     try:
-        r = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60, cwd=cwd)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitUnavailable(f"gh api {path}: {exc}") from exc
     if r.returncode != 0:

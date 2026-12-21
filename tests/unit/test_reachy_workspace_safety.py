@@ -30,13 +30,11 @@ from __future__ import annotations
 
 import logging
 import math
-import sys
 import threading
 import time
-import types
 
 import pytest
-from tests.unit._reachy_fakes import prepare_controller, serve_state_from_ws_fake
+from tests.unit._reachy_fakes import head_pose, install_sdk_utils, prepare_controller, serve_state_from_ws_fake
 
 from maxim.hardware.controller import MotionTarget
 from maxim.hardware.reachy.controller import ReachyMiniController
@@ -50,32 +48,8 @@ def _serve_the_fresh_readback(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _stub_reachy_sdk(monkeypatch):
-    """Faithful pure-math stub for `reachy_mini.utils.create_head_pose`.
-
-    Same rationale as test_reachy_head_frame.py: the guard must run in CI
-    where the optional `reachy` extra is absent. Composition is Rz @ Ry @ Rx,
-    matching the controller's own extraction (`atan2(m[1][0], m[0][0])`).
-    """
-
-    def create_head_pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, yaw=0.0, mm=False, degrees=True):
-        if degrees:
-            roll, pitch, yaw = map(math.radians, (roll, pitch, yaw))
-        cr, sr = math.cos(roll), math.sin(roll)
-        cp, sp = math.cos(pitch), math.sin(pitch)
-        cy, sy = math.cos(yaw), math.sin(yaw)
-        return [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, x],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, y],
-            [-sp, cp * sr, cp * cr, z],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
-
-    pkg = sys.modules.get("reachy_mini") or types.ModuleType("reachy_mini")
-    utils = types.ModuleType("reachy_mini.utils")
-    utils.create_head_pose = create_head_pose
-    monkeypatch.setattr(pkg, "utils", utils, raising=False)
-    monkeypatch.setitem(sys.modules, "reachy_mini", pkg)
-    monkeypatch.setitem(sys.modules, "reachy_mini.utils", utils)
+    """The SDK modules the motion path imports, without the `reachy` extra: the shared pinned copies (#2000)."""
+    install_sdk_utils(monkeypatch)
 
 
 def _world_yaw_of(pose_matrix) -> float:
@@ -91,8 +65,7 @@ class _FakeMini:
 
     def __init__(self, body_yaw: float = 0.0, head_world_yaw: float = 0.0) -> None:
         self._body_yaw = body_yaw
-        c, s = math.cos(head_world_yaw), math.sin(head_world_yaw)
-        self._head = [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+        self._head = head_pose(yaw=head_world_yaw).tolist()  # the shared pinned convention (#2000)
         self.calls: list[dict] = []
 
     def get_current_head_pose(self):

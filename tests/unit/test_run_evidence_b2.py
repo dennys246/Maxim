@@ -257,7 +257,7 @@ def record() -> Any:
 
 
 def _seal(record: Any, *, finish_reason: str = "completed", writers_alive: bool = False) -> dict[str, Any]:
-    record.seal(finish_reason=finish_reason, writers_alive=writers_alive, timeout_s=1.0)
+    record.seal(finish_reason=finish_reason, writers_alive=writers_alive, state_owed=False, timeout_s=1.0)
     stamp: dict[str, Any] = record.stamp()
     return stamp
 
@@ -393,15 +393,26 @@ def _seal_run(monkeypatch: pytest.MonkeyPatch, token: int, *, stop: Any = None) 
 
     saves: list[Any] = []
     monkeypatch.setattr(sim_teardown, "current_stop", lambda: stop)
-    monkeypatch.setattr(report_mod, "save_report", lambda report, base_dir: saves.append(base_dir))
+
+    def _save(report: Any, base_dir: Any, *, before_write: Any = None) -> None:
+        if before_write is not None:  # the end digest and the re-stamp, between the telemetry and report.json (B5)
+            before_write()
+        saves.append(base_dir)
+
+    monkeypatch.setattr(report_mod, "save_report", _save)
     tail = SimpleNamespace(
         stop=None,
         start_provenance={report_mod.RUN_EVIDENCE_TOKEN_KEY: token},
         writers=None,
         aut_thread=None,
         dm_thread=None,
+        aut_memory_hub=None,
+        aut_imagination_trigger=None,
+        bridge=None,
+        adopted=None,
+        session_id="s1",
     )
-    report = SimpleNamespace(provenance={})
+    report = SimpleNamespace(provenance={}, session_id="S")
     sim_teardown.seal_run(tail, report, "dir", "completed")
     return rev.stamp_for(token), saves
 
@@ -449,7 +460,7 @@ def test_a_lost_seal_closes_the_routers_without_waiting(record: Any) -> None:
     never spends the idle timeout on a seal that is lost anyway (review round 1, Executor 3)."""
     router = _SealableRouter(idle=False)
     record.bind_routers(llm=router)
-    record.seal(finish_reason="completed", writers_alive=True, timeout_s=30.0)
+    record.seal(finish_reason="completed", writers_alive=True, state_owed=False, timeout_s=30.0)
     assert router.sealed_with == 0.0
 
 

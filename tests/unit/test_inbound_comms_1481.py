@@ -456,6 +456,13 @@ def _inbox_with(*texts: str) -> Any:
     return inbox
 
 
+def _followup() -> Any:
+    """A process-type follow-up view, as the loop builds it (#835)."""
+    from tests.unit.test_cloud_redaction_sections import _view
+
+    return _view("process", "x", "result")
+
+
 def test_an_empty_inbox_changes_no_prompt_byte():
     """E1: with nothing held every path emits nothing, so every golden stays byte-identical."""
     from maxim.agents.bus import StructuredContext
@@ -465,7 +472,8 @@ def test_an_empty_inbox_changes_no_prompt_byte():
     with_empty = w._prompt_builder.build_prompt(_request(_inbox_with()))
     assert re.sub(r"\d{2}:\d{2}", "", without) == re.sub(r"\d{2}:\d{2}", "", with_empty)
     req = _request(_inbox_with())
-    req.context = StructuredContext(timestamp=time.time(), cli_inputs=["[ACTION_FOLLOWUP tool=x]\nresult"])
+    req.context = StructuredContext(timestamp=time.time())
+    req.followup = _followup()  # the follow-up rides the request typed (#835), never a cli_inputs line
     assert "Inbound Messages" not in w._prompt_builder.build_prompt(req)
 
 
@@ -487,8 +495,10 @@ def test_the_follow_up_prompt_states_its_own_rule_line():
 
     w = _worker()
     req = _request(_inbox_with("follow-up time message"))
-    req.context = StructuredContext(timestamp=time.time(), cli_inputs=["[ACTION_FOLLOWUP tool=x]\nresult"])
+    req.context = StructuredContext(timestamp=time.time())
+    req.followup = _followup()  # the follow-up rides the request typed (#835), never a cli_inputs line
     prompt = _sent(w, req)
+    assert "You just executed" in prompt  # the follow-up template really built
     assert frame_rule(INBOUND_WORDING) in prompt and "follow-up time message" not in outside_tool_output(prompt)
     assert req.inbound_rendered_ids == [1]
 
