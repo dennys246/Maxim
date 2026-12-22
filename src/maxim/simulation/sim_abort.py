@@ -73,6 +73,7 @@ ABORT_ONLY_STEPS: tuple[tuple[str, str | None, str], ...] = (
         "save_run_report -> report.run_provenance -> serving_provenance.serving_provenance (_release_sim); "
         "end_run's finally -> run_evidence.release",
     ),
+    (td.RELEASE_SESSION_SINK, td.STOP_SIM_LOGGING, "end_run's finally -> lane_metrics.close_session_sink"),
 )
 
 
