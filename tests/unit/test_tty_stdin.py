@@ -215,6 +215,7 @@ def _snapshot() -> dict:
     import maxim.runtime.lane_backends as LB
     from maxim.simulation import operator_input
     from maxim.simulation import orchestrator as orch
+    from maxim.simulation import sim_aut_build as SAB
     from maxim.simulation import sim_logger as SL
 
     return {
@@ -224,7 +225,7 @@ def _snapshot() -> dict:
         "stdin": sys.stdin,
         "cwd": os.getcwd(),
         "maxim_env": {k: v for k, v in os.environ.items() if k.startswith("MAXIM_")},
-        "orch_names": (operator_input.stdin_reader_raw, orch.read_post_sim_goal_raw, orch._select_aut_prompt_handler),
+        "orch_names": (operator_input.stdin_reader_raw, orch.read_post_sim_goal_raw, SAB._select_aut_prompt_handler),
         "router": LB.build_primary_router,
     }
 
@@ -240,6 +241,7 @@ def _run_interactive(work: Path) -> dict:
     from maxim.models.language.cancellation import reset_shutdown
     from maxim.simulation import operator_input
     from maxim.simulation import orchestrator as orch
+    from maxim.simulation import sim_aut_build as SAB
     from maxim.simulation import sim_logger as SL
     from maxim.utils.paths import _reset_caches
 
@@ -256,7 +258,7 @@ def _run_interactive(work: Path) -> dict:
         rec["post_sim"].append(kwargs)
         return ""
 
-    orig_select = orch._select_aut_prompt_handler
+    orig_select = SAB._select_aut_prompt_handler
 
     def spy_select(prompt_handler, stop_event, **kwargs):  # on_answer= (#1944 PR B3)
         out = orig_select(prompt_handler, stop_event, **kwargs)
@@ -266,7 +268,7 @@ def _run_interactive(work: Path) -> dict:
     patches = [
         (operator_input, "stdin_reader_raw", fake_reader),
         (orch, "read_post_sim_goal_raw", fake_post_sim),
-        (orch, "_select_aut_prompt_handler", spy_select),
+        (SAB, "_select_aut_prompt_handler", spy_select),
         (LB, "build_primary_router", lambda *a, **k: (FakeRouter("precampaign"), None)),
     ]
     saved = [(obj, name, getattr(obj, name)) for obj, name, _ in patches]

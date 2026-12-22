@@ -359,7 +359,7 @@ def _resume_dir_with_a_saved_nac(home, name: str) -> None:
 @pytest.mark.single_agent_only
 def test_the_resume_restore_loads_a_real_nac_today(tmp_path, monkeypatch):
     """The control arm for the 1.5 gate below: the same call, at today's version, loads."""
-    from maxim.simulation.orchestrator import _restore_aut_from_session
+    from maxim.simulation.sim_aut_build import _restore_aut_from_session
 
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     _resume_dir_with_a_saved_nac(tmp_path, "prior")
@@ -374,14 +374,15 @@ def test_the_resume_restore_loads_a_real_nac_today(tmp_path, monkeypatch):
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="flips at S3a, which removes apply_decay= from orchestrator._restore_aut_from_session (fenced); until "
+    reason="flips at S3a, which removes apply_decay= from sim_aut_build._restore_aut_from_session (moved there "
+    "verbatim by the build_aut slice; S3a is unowned and must land before any 1.5 cut); until "
     "then a 1.5 version makes NAc.load raise TypeError there, _restore catches it at DEBUG as failed:TypeError, "
     "and a --resume-sim silently starts with an empty NAc",
 )
 @pytest.mark.single_agent_only
 def test_the_resume_restore_still_loads_the_nac_at_1_5(tmp_path, monkeypatch):
     import maxim
-    from maxim.simulation.orchestrator import _restore_aut_from_session
+    from maxim.simulation.sim_aut_build import _restore_aut_from_session
 
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     _resume_dir_with_a_saved_nac(tmp_path, "prior")

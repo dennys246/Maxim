@@ -1013,7 +1013,7 @@ def mock63b_session(
     trace and render) and the JSONL formatter. Nothing the judge computes chooses an id, unlike Exp 63's mock. Written
     by hand, not the sim's: the arrival capture (MemoryAgent's fields, its capture id passed straight in), the
     ``Bridge.send_and_wait ENTER`` line, the reply record, the resume (``load`` called directly, not through
-    ``orchestrator._restore_aut_from_session``) and the one save per phase (report.py's). The sim's own shape of
+    ``sim_aut_build._restore_aut_from_session``) and the one save per phase (report.py's). The sim's own shape of
     those (how many save lines, exactly one restore line) is first seen by ``smoke --exp 63b``."""
     from maxim.integration.bio_enrichment import BioEnrichmentPipeline, EnrichmentContext  # noqa: PLC0415
     from maxim.memory.encoding import EncodingSignals  # noqa: PLC0415

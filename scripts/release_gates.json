@@ -731,8 +731,13 @@
           "id": "1323.functions-1000",
           "ref": "#1323",
           "scope": "Each of src/maxim/simulation/orchestrator.py::start_simulation_mode, src/maxim/runtime/agent_loop.py::run_agentic_loop and src/maxim/runtime/tool_dispatch.py::execute_and_learn, everything split or moved out of them (the function-length baseline's split_from/moved_from closure), and every def in those three files spans at most 1,000 lines, measured with lint_function_length.span.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_release_gate_function_ceiling.py::test_gated_functions_their_split_outs_and_their_files_are_within_the_bound"
+          ],
+          "red_gate": {
+            "commit": "6043c62b268620e780069ab0a97a14206af7ba08",
+            "nodeid": "tests/unit/test_release_gate_function_ceiling.py::test_gated_functions_their_split_outs_and_their_files_are_within_the_bound"
+          },
           "source": "Owner decision 2026-10-16 (#1323), replacing the three 200-line function entries, which are retired."
         }
       ],

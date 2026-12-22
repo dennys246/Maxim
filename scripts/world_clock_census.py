@@ -105,6 +105,14 @@ PLACEMENT_RULES: tuple[Rule, ...] = (
         _FENCED,
         empty_today="no clock site today; the setup-abort ledger (#1839 PR B) reads Deadline and is fenced with the run",
     ),
+    Rule(
+        _ANY,
+        "simulation/sim_aut_build.py",
+        _ANY,
+        _FENCED,
+        empty_today="no clock site today; the AUT build (P1) moved out of orchestrator.py by the build_aut slice stays "
+        "fenced with it",
+    ),
     Rule(_ANY, "runtime/tool_dispatch.py", r"^execute_and_learn$", "A-post with B2: OD-A4's tool duration (#1788)"),
     Rule(_ANY, "runtime/tool_dispatch.py", _ANY, _FENCED),
     Rule(_ANY, "models/language/router.py", _ANY, _HOT),

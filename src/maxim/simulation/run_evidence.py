@@ -350,7 +350,7 @@ class RunEvidence:
 
     def record_prompting(self, *, tool: Any, handler: Any, builtin: bool) -> None:
         """Record the run's ``request_interaction`` tool and the handler it asks (#1944 PR B3, §Round-7 folds items 2
-        and 3), by identity: ``orchestrator._aut_prompting`` calls this once the AUT's registry is built. ``builtin``
+        and 3), by identity: ``sim_aut_build._aut_prompting`` calls this once the AUT's registry is built. ``builtin``
         is whether ``_select_aut_prompt_handler`` built the handler (False for a caller's ``prompt_handler``); only a
         built-in handler's own report of where an answer came from is believed (:meth:`record_answer`). A ``tool``
         that is not a ``RequestInteractionTool`` (none registered) records nothing for it."""
