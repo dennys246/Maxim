@@ -17,6 +17,7 @@ new link's surprise reaches staging through the real bridge's per-invocation sta
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -25,10 +26,6 @@ import pytest
 
 from maxim.agents.maxim_agent import MaximAgent
 from maxim.utils.input_source import InputSource
-
-_GATE = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="#850: staging reads NAc.last_rpe, not the goal's own surprise"
-)
 
 _STRANGER = 0.31  # an unrelated surprise left on NAc by some other update
 
@@ -41,6 +38,16 @@ class _LoopSurface:
 
     def __init__(self, goal: Any) -> None:
         self.goal = goal
+
+
+class _Publisher:
+    """An embedder's publishing surface: ``MaximAgent``'s real ``report_tool_result`` → ``publish_tool_result``."""
+
+    publish_tool_result = MaximAgent.publish_tool_result
+    report_tool_result = MaximAgent.report_tool_result
+
+    def __init__(self, bus: Any) -> None:
+        self._bus = bus
 
 
 def _goal_agent(*, sub_goals: int = 0, bus: Any = None) -> Any:
@@ -100,7 +107,6 @@ def _staged_surprise(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, completed: 
     return value
 
 
-@_GATE
 def test_a_finished_goal_stages_its_own_calls_surprise(monkeypatch, tmp_path):
     """The red gate, on the shipped path: the real ExecAgent and NAc. Goal a's call was surprising (0.8); goal b's
     call was attributed nothing. Before #850 both staged with their contemplation link's first surprise (0.5)."""
@@ -134,7 +140,6 @@ def test_a_finished_goal_stages_its_own_calls_surprise(monkeypatch, tmp_path):
     assert staged == [pytest.approx(0.8), 0.0]
 
 
-@_GATE
 def test_a_goals_staging_reads_its_own_calls_surprise(monkeypatch, tmp_path):
     """A goal whose call was surprising stages with THAT surprise, not the stranger's on NAc."""
     agent = _goal_agent()
@@ -144,7 +149,6 @@ def test_a_goals_staging_reads_its_own_calls_surprise(monkeypatch, tmp_path):
     assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(0.8)
 
 
-@_GATE
 def test_a_goal_with_no_update_of_its_own_reads_no_surprise(monkeypatch, tmp_path):
     """Goal A was surprising; goal B made no NAc update (no causal link attributed its call). B never inherits A's
     surprise, nor the stranger's: it reads 0.0."""
@@ -158,7 +162,6 @@ def test_a_goal_with_no_update_of_its_own_reads_no_surprise(monkeypatch, tmp_pat
     assert _staged_surprise(monkeypatch, tmp_path, second) == 0.0
 
 
-@_GATE
 @pytest.mark.parametrize(
     "rpes", [(0.2, 0.9, 0.4), (0.9, 0.2, None), (-0.9, 0.2)], ids=["peak-in-middle", "peak-first", "signed"]
 )
@@ -173,7 +176,6 @@ def test_a_goal_reads_the_peak_surprise_of_its_calls(monkeypatch, tmp_path, rpes
     assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(0.9)
 
 
-@_GATE
 def test_a_preempted_goals_surprise_never_reaches_the_next_goal(monkeypatch, tmp_path):
     """The reset is at acceptance: goal A's surprising call ran, then goal B preempted A before A completed. A's
     (preempted) completion keeps A's surprise; B, with no update of its own, reads 0.0."""
@@ -191,7 +193,6 @@ def test_a_preempted_goals_surprise_never_reaches_the_next_goal(monkeypatch, tmp
     assert _staged_surprise(monkeypatch, tmp_path, second) == 0.0
 
 
-@_GATE
 def test_a_first_time_links_surprise_is_the_one_staged(monkeypatch, tmp_path):
     """A goal's first call of a tool writes a NEW causal link. Its surprise (the real NAc's Rescorla-Wagner |R - V| on
     that first update, stamped per invocation by the real tool-pain bridge) is what the goal stages with."""
@@ -212,7 +213,6 @@ def test_a_first_time_links_surprise_is_the_one_staged(monkeypatch, tmp_path):
     assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(first_link_rpe)
 
 
-@_GATE
 def test_a_refused_goal_keeps_the_surprise_of_the_calls_that_ran(monkeypatch, tmp_path):
     """A SKIP goal whose first call ran (0.8) and whose second autonomy refused ends ``refused``; its own surprise is
     the call that ran. The refused call adds none."""
@@ -226,7 +226,6 @@ def test_a_refused_goal_keeps_the_surprise_of_the_calls_that_ran(monkeypatch, tm
     assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(0.8)
 
 
-@_GATE
 @pytest.mark.parametrize("rpe, expected", [(None, 0.0), (0.3, 0.3)], ids=["read", "write"])
 def test_a_surprise_kept_under_another_goals_id_is_never_read(monkeypatch, tmp_path, rpe, expected):
     """The peak is keyed by goal id: a close that raced a preemption (ExecAgent's worker accepts goals unlocked) books
@@ -238,3 +237,85 @@ def test_a_surprise_kept_under_another_goals_id_is_never_read(monkeypatch, tmp_p
     [done] = agent.completed
     assert done.goal_id == "b"
     assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("rpe", ["abc", float("nan"), float("inf")], ids=["text", "nan", "inf"])
+def test_an_unreadable_stamp_adds_no_surprise_and_still_closes_the_call(caplog, rpe):
+    """Only an embedder's output could carry one. It is reported, and the goal still ends (it must not strand)."""
+    agent = _goal_agent()
+    agent.propose("a")
+    with caplog.at_level(logging.WARNING):
+        _run_call(agent, rpe=rpe)
+    [done] = agent.completed
+    assert done.surprise == 0.0
+    assert "unreadable rpe" in caplog.text
+
+
+def test_a_close_without_rpe_is_warned_once_per_type(monkeypatch, caplog):
+    """An embedder whose ``close_tool_call`` takes no ``rpe=`` still gets its call closed; the lost surprise is said
+    once per agent type, and only when there was one to lose."""
+    from maxim.runtime import agent_loop
+
+    monkeypatch.setattr(agent_loop, "_NO_RPE_CLOSE_WARNED", set())
+    closed: list[str] = []
+
+    class _OldEmbedder:
+        def close_tool_call(self, tool_call_id, success, result=None, error=None):
+            closed.append(tool_call_id)
+            return True
+
+    def _close(rpe: Any, call_id: str) -> None:
+        intent = {"tool_call_id": call_id, "tool_name": "read_file"}
+        output = SimpleNamespace(success=True, output="ok", error=None, rpe=rpe)
+        agent_loop._close_fallback_call(_OldEmbedder(), intent, {"tool_name": "read_file"}, output)
+
+    with caplog.at_level(logging.WARNING):
+        _close(None, "c0")
+        assert "takes no rpe=" not in caplog.text
+        _close(0.5, "c1")
+        _close(0.6, "c2")
+    assert closed == ["c0", "c1", "c2"]
+    assert caplog.text.count("takes no rpe=") == 1 and "_OldEmbedder" in caplog.text
+
+
+@pytest.mark.parametrize("publisher", ["wire", "goal_agent", "maxim_agent"])
+def test_a_tool_result_on_the_bus_carries_its_surprise(publisher):
+    """The bus close (no loop producer yet, #1727; embedders publish through ``report_tool_result`` /
+    ``publish_tool_result``) carries the stamp too, so a published result does not silently stage its goal at 0.0."""
+    from maxim.agents.bus import ToolResult
+
+    agent = _goal_agent()
+    agent.propose("a")
+    call_id = agent.propose_intent(state=None, memory=None)["tool_call_id"]
+    if publisher == "wire":
+        wire = ToolResult(tool_call_id=call_id, tool_name="read_file", success=True, rpe=0.6).to_dict()
+        agent._bus.publish(ToolResult.from_dict(wire))
+    elif publisher == "goal_agent":
+        agent.report_tool_result(call_id, "read_file", True, rpe=0.6)
+    else:
+        _Publisher(agent._bus).report_tool_result(call_id, "read_file", True, rpe=0.6)
+    [done] = agent.completed
+    assert done.surprise == pytest.approx(0.6)
+
+
+def test_rpe_stats_saved_under_the_old_meaning_are_not_loaded(tmp_path):
+    """Before #850 staging fed the stats NAc's last surprise, a constant 0.5 on the shipped path: a window with no
+    spread, which would saturate every real surprise. Stats saved without the goal-surprise stamp start afresh."""
+    import json
+
+    from maxim.decisions.significance import SignificanceWeightLearner
+
+    path = tmp_path / "significance_weights.json"
+    learner = SignificanceWeightLearner(str(path), MagicMock())
+    for value in (0.2, 0.6, 0.9):
+        learner.update_rpe_stats(value)
+    learner.save()
+    assert list(SignificanceWeightLearner(str(path), MagicMock()).rpe_window) == [0.2, 0.6, 0.9]
+
+    old = json.loads(path.read_text())
+    del old["rpe_source"]
+    old.update(rpe_window=[0.5] * 100, rpe_running_mean=0.5, rpe_running_std=1e-6)
+    path.write_text(json.dumps(old))
+    reloaded = SignificanceWeightLearner(str(path), MagicMock())
+    assert list(reloaded.rpe_window) == []
+    assert (reloaded.rpe_running_mean, reloaded.rpe_running_std) == (0.0, 1.0)

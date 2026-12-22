@@ -435,7 +435,7 @@ told apart from the refactor.
     input. It lands after the slice that owns the follow-up channel, which #834 builds on.
   - [#850](https://github.com/dennys246/Maxim/issues/850): `NAc.last_rpe` is sticky. Its per-goal RPE
     reaches `ExecAgent` only through the loop (`runtime/bio_integration.py`); owner decision on the
-    binding design.
+    binding design (decided 2026-12-21: the peak |RPE| over the goal's own tool calls, `GoalCompleted.surprise`).
   - [#845](https://github.com/dennys246/Maxim/issues/845) item 1: the replan prompt from
     `runtime/loop_state.py`.
   - [#965](https://github.com/dennys246/Maxim/issues/965) (#832's review): the internet policy summary

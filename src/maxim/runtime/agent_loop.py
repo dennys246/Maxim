@@ -39,6 +39,7 @@ from maxim.runtime.loop_external import (
 from maxim.runtime.loop_substrate import substrate_tick
 from maxim.runtime.loop_planning import drain_approved
 from maxim.runtime.loop_perception import (
+    accepts_keyword,
     bind_agent_loop_input,
     bound_origin,
     context_pool_percept,
@@ -820,7 +821,29 @@ def _close_fallback_call(
         error is None and bool(getattr(tool_output, "success", True)),
         getattr(tool_output, "output", None),
         None if failure is None else str(failure),
+        **_close_surprise(close, tool_output),
     )
+
+
+# Agent types already warned that their ``close_tool_call`` takes no ``rpe=`` (one WARNING per type, #850).
+_NO_RPE_CLOSE_WARNED: set[type] = set()
+
+
+def _close_surprise(close: Any, tool_output: Any) -> dict[str, Any]:
+    """The call's stamped surprise (``ToolOutput.rpe``) as ``close_tool_call``'s ``rpe=`` (#850): the goal agent keeps
+    the peak over its own calls for its staging. An embedder's agent whose ``close_tool_call`` predates the keyword is
+    not handed it, and the first such type is said once (its goals then stage with no surprise of their own)."""
+    rpe = getattr(tool_output, "rpe", None)
+    if accepts_keyword(close, "rpe"):
+        return {"rpe": rpe}
+    owner = type(getattr(close, "__self__", close))
+    if rpe is not None and owner not in _NO_RPE_CLOSE_WARNED:
+        _NO_RPE_CLOSE_WARNED.add(owner)
+        logger.warning(
+            "%s.close_tool_call takes no rpe=: its goals' staging reads no surprise of their own (#850)",
+            owner.__name__,
+        )
+    return {}
 
 
 def _fallback_rejected(
