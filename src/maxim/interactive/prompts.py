@@ -382,7 +382,7 @@ class SimPromptHandler(PromptHandler):
         self._lock = threading.Lock()
         self._stop_event = stop_event
         # Called once per delivered answer (#1944 PR B3): the run's evidence counts it in ``operator_injections``
-        # (``orchestrator._select_aut_prompt_handler`` passes ``RunEvidence.count_operator_injection``). Counted at
+        # (``sim_aut_build._select_aut_prompt_handler`` passes ``RunEvidence.count_operator_injection``). Counted at
         # delivery, so both readers (``operator_input._process_line``, ``stdin_lines.read_operator_lines``) and every
         # sink (``request_interaction``, the DM's choice and its ``[Player says: ...]``) are covered once.
         self._on_answer = on_answer

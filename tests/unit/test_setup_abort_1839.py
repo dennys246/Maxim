@@ -55,6 +55,7 @@ def _raiser(where: str) -> Callable[..., Any]:
 def _boundaries() -> dict[str, Callable[[], tuple[tuple[Any, str, Any], ...]]]:
     """Each boundary's patch: the first call of the next phase raises."""
     from maxim.simulation import orchestrator as orch
+    from maxim.simulation import sim_aut_build as SAB
     from maxim.simulation import sim_logger as SL
     from maxim.simulation.spinner import Spinner
     from maxim.simulation.stall_detector import StallDetector
@@ -69,7 +70,7 @@ def _boundaries() -> dict[str, Callable[[], tuple[tuple[Any, str, Any], ...]]]:
 
     return {
         "before_P0": lambda: ((orch, "_build_run_llms", _raiser("before_P0")),),
-        "P0": lambda: ((orch, "_select_aut_prompt_handler", _raiser("P0")),),
+        "P0": lambda: ((SAB, "_select_aut_prompt_handler", _raiser("P0")),),  # build_aut's first helper call
         "P1": lambda: ((orch, "_register_narrator_sim_tools", _raiser("P1")),),
         "P2a": lambda: ((orch, "_orchestrator_agent_config", _raiser("P2a")),),
         "P2b": p2b_banner,

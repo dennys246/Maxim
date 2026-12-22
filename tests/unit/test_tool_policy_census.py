@@ -62,7 +62,7 @@ PERMISSIVE_HELPERS = frozenset(
 
 PERMISSIVE_HELPER_CALLERS: dict[tuple[str, str, str], str] = {
     ("cli.py", "_cli_agent_config", "cli_tool_policy"): "the CLI agent's AgentConfig",
-    ("simulation/orchestrator.py", "_aut_agent_config", "aut_tool_policy"): "the sim AUT's AgentConfig",
+    ("simulation/sim_aut_build.py", "_aut_agent_config", "aut_tool_policy"): "the sim AUT's AgentConfig",
     ("simulation/orchestrator.py", "_orchestrator_agent_config", "orchestrator_tool_policy"): "the narrator's",
     ("console/handle.py", "MaximHandle.__init__", "policy_from_tools_settings"): "the console's tools settings",
 }

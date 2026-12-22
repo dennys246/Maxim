@@ -16,6 +16,7 @@ from maxim.utils.optional_deps import OptionalDependencyError
 logger = logging.getLogger(__name__)
 from maxim.utils.structured_logging import log_agentic, log_structured
 from maxim.models.language import call_accounting
+from maxim.models.language.lane_metrics import record_session_call
 from maxim.models.language.cost_tracker import CostTracker
 from maxim.utils.cloud_redaction import CloudRedactionFilter, RedactionResult, note_dispatch, text_shape
 from maxim.utils.cloud_audit import CloudAuditEntry, CloudAuditLogger
@@ -68,6 +69,27 @@ LLAMA_CPP_PROVIDER_TYPES: tuple[str, ...] = ("llama", "llama_cpp", "llamacpp")
 def normalize_provider_type(raw: object) -> str:
     """A backend/provider type as the router compares it: stripped, lower-cased, ``-`` as ``_``."""
     return str(raw or "").strip().lower().replace("-", "_")
+
+
+def _session_and_lane(request_context: Any) -> tuple[str | None, str | None]:
+    """The simulation session a dispatch is bound to and its lane (#1265): the request dict's value when it has one,
+    else the bound request context's (``utils.http.current_context``, which every sim path binds with
+    ``context_scope``), the same layering as ``llm_worker._normalize_request_context`` without minting a request id.
+    ``None`` for either when neither holds a string. Never raises: it runs before the dispatch's ``try``."""
+    d = request_context if isinstance(request_context, dict) else {}
+    session_id, lane = d.get("session_id"), d.get("lane")
+    if not isinstance(session_id, str) or not isinstance(lane, str):
+        try:
+            from maxim.utils.http import current_context  # lazy: the router's import closure stays httpx-free
+
+            bound = current_context()
+        except Exception:  # never fail the dispatch it measures
+            logger.debug("lane metrics: the bound request context was unreadable", exc_info=True)
+            bound = None
+        if bound is not None:
+            session_id = session_id if isinstance(session_id, str) else getattr(bound, "session_id", None)
+            lane = lane if isinstance(lane, str) else getattr(bound, "lane", None)
+    return (session_id if isinstance(session_id, str) else None), (lane if isinstance(lane, str) else None)
 
 
 def _inference_lock_timeout_s() -> float:
@@ -235,6 +257,8 @@ class LLMRouter:
         self.call_serial = call_accounting.register_router()
         # The served call of the dispatch in progress, set by the successful attempt (under _inference_lock).
         self._dispatch_served: call_accounting.ServedCall | None = None
+        # Whether the answering attempt was treated as cloud (its lane-metrics call kind, #1265), set beside it.
+        self._dispatch_cloud = False
         # Whether the dispatch in progress has counted its stray frame markers (one count per call, #1749/#1753).
         self._dispatch_strays_counted = False
         self._backend: Any | None = None
@@ -1359,8 +1383,11 @@ class LLMRouter:
         identity = call_accounting.current_identity()  # (role, agent_id), read once per dispatch (#1227)
         # #1944 PR B2: the dispatch's origin class, read here, in the dispatching context (design item 1)
         call_accounting.record_start(self.call_serial, identity, call_accounting.classify_origin(request_context))
+        session_id, lane = _session_and_lane(request_context)  # #1265: read once, before the try (never raises)
         outcome: str | None = None
         served: call_accounting.ServedCall | None = None
+        usage: dict[str, Any] | None = None
+        t0 = time.monotonic()
         try:
             text, usage, outcome, served = self._dispatch_locked(
                 system,
@@ -1379,6 +1406,26 @@ class LLMRouter:
             raise
         finally:
             call_accounting.record_outcome(self.call_serial, outcome, served, identity)
+            record_session_call(
+                session_id,
+                lane,
+                latency_ms=(time.monotonic() - t0) * 1000,
+                success=outcome == "success",
+                kind=lambda: self._served_kind(served),  # resolved inside the never-raise guard
+                usage=usage,
+            )
+
+    def _served_kind(self, served: call_accounting.ServedCall | None) -> str | None:
+        """The lane-metrics call kind of the answering attempt (#1265): the in-process llama backend ``local``, a
+        peer ``peer``, a provider the router treated as cloud ``cloud``, any other self-hosted endpoint ``remote``;
+        ``None`` when no attempt answered."""
+        if served is None:
+            return None
+        if served.backend_kind == "llama":
+            return "local"
+        if served.backend_kind == "peer":
+            return "peer"
+        return "cloud" if getattr(self, "_dispatch_cloud", False) else "remote"
 
     def _invoke_backend_noted(self, **kwargs: Any) -> tuple[str, dict[str, Any] | None]:
         """:meth:`_invoke_backend`, and on a non-empty answer the dispatch's served call, built from this attempt's
@@ -1388,6 +1435,7 @@ class LLMRouter:
         text, usage = self._invoke_backend(**kwargs)
         if text:
             note_dispatch(kwargs["redaction_result"])
+            self._dispatch_cloud = bool(kwargs.get("treat_as_cloud"))
             self._dispatch_served = self._served_call_for(
                 kwargs["provider_key"],
                 kwargs["model_override"] or kwargs["model"],
@@ -1481,6 +1529,7 @@ class LLMRouter:
         prompt_tokens = self._estimate_prompt_tokens(system, user)
         now = time.time()
         self._dispatch_served = None
+        self._dispatch_cloud = False
         self._dispatch_strays_counted = False
 
         providers, budget_tier, _totals = self._candidate_providers(prompt_tokens, max_tokens, now)

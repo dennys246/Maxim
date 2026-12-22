@@ -826,27 +826,21 @@ class ExecAgent(Agent):
             return
 
         # Build CycleContext from available signals
-        rpe_raw = 0.0
-        # A refused goal (#1414) made no contemplation observation (``_on_goal_completed`` skips it), so
-        # ``nac.last_rpe`` belongs to whatever NAc observed last, not to this goal: its surprise is 0.0 (no
-        # prediction was tested), never a stranger's (delta review, 2026-11-21).
+        # The goal's OWN surprise (#850, owner 2026-12-21): the peak |RPE| over its own tool calls, as the goal agent
+        # collected them from the executor's per-call stamps (``ToolOutput.rpe``) and carried on ``GoalCompleted``.
+        # It once read ``NAc.last_rpe``, the surprise of whatever NAc update came last. On the shipped path that was
+        # the contemplation observation ``_on_goal_completed`` makes just before this: a link new to every goal (its
+        # outcome signature carries the goal id), whose first update is the prior's |R - V|, so a constant 0.5 for
+        # every non-refused goal (and, for a refused one or a racing thread, another event's surprise). A refused call
+        # (#1414) ran nothing and adds none.
+        #
+        # Before 2026-09-01 this read ``getattr(nac, "last_predicted_valence", 0.5)``, an attribute that never
+        # existed, so ``rpe_raw`` was a constant then too and "surprise makes a memory worth keeping" had never run
+        # (D60).
+        rpe_raw = completed.surprise
+        # A refused goal (#1414) made no contemplation observation, so NAc's state below is not this goal's evidence
+        # (delta review, 2026-11-21).
         nac = None if getattr(completed, "refused", False) else self._nac
-        if nac is not None:
-            try:
-                # Real Rescorla-Wagner prediction error, taken from the causal
-                # link that just updated (`CausalLink.update_prediction_rw`
-                # computes `last_rpe = abs(R - V)`; `NAc.last_rpe` exposes it).
-                #
-                # Until 2026-09-01 this read
-                # `getattr(nac, "last_predicted_valence", 0.5)` — an attribute
-                # that has never existed anywhere in the repo — so `rpe_raw`
-                # was a constant for every outcome and "surprise makes a memory
-                # worth keeping" had never actually run (D60). Nothing looked
-                # broken because the significance weight-learner correctly
-                # learns to zero a constant heuristic out.
-                rpe_raw = float(nac.last_rpe)
-            except Exception:
-                pass
 
         has_user = False
         novelty = 0.5

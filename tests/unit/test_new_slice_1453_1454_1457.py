@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from maxim.simulation import orchestrator, sim_teardown, tty_stdin
+from maxim.simulation import orchestrator, sim_aut_build, sim_teardown, tty_stdin
 from maxim.simulation.report import RESUME_STORES, SimulationReport, resume_stamp
 from tests.unit._orch_harness import GOAL, NEW_GOAL, assert_this_checkout, canonical_json, run_arm
 from tests.unit._orchestrator_source import orchestrator_source
@@ -165,7 +165,7 @@ def test_a_store_this_run_has_and_the_session_lacks_is_missing_and_warns_1454(
     monkeypatch.setattr("maxim.utils.paths.sim_reports", lambda: tmp_path)
     (tmp_path / "s1").mkdir()
     with caplog.at_level(logging.WARNING, logger="maxim.simulation.orchestrator"):
-        record = orchestrator._restore_aut_from_session(
+        record = sim_aut_build._restore_aut_from_session(
             None,
             persistent_agent=None,
             aut_hippocampus=SimpleNamespace(),
@@ -180,7 +180,7 @@ def test_a_store_this_run_has_and_the_session_lacks_is_missing_and_warns_1454(
 
 def test_a_resume_cannot_also_carry_1454() -> None:
     with pytest.raises(ValueError, match="cannot be combined"):
-        orchestrator._restore_aut_from_session(
+        sim_aut_build._restore_aut_from_session(
             "s1", persistent_agent=None, aut_hippocampus=None, aut_nac=None, aut_memory_hub=None, carry_from="s2"
         )
 
