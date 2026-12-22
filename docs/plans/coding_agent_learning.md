@@ -81,7 +81,7 @@ the tuned models be compared with published numbers.
     call on a router the agent does not own: the narrator, DM and campaign paths on a simulation's world router,
     an NPC pool's router; recorded, never trained on), stamped on every record
     ([../architecture/language_learning.md](../architecture/language_learning.md) §Open design questions, OQ1).
-    A trainable proxy (`aut` or `agent`) is valid only behind a router that serves the agent's own cognition and nothing else: no narrator or DM call, no NPC pool (`create.pool` takes whatever router its caller passes), and no world-building command (`maxim --generate-simulation`'s scenario writer and research mode both bind `agent`). For `aut` in a simulation that means a `--aut-model` split; without one the agent shares the world router. The harness asserts this before it starts a trainable proxy and records it in the run's sidecar (M112(f)); otherwise narrator, NPC or world-building text would be stamped trainable (silent-wrong training data).
+    A trainable proxy (`aut` or `agent`) must be reachable from exactly one place in the effective routing config, the agent's own: it is wired in by address, so every router built from a provider entry, profile or lane pointing at it records into it. So no narrator or DM call, no NPC pool (`create.pool` takes whatever router its caller passes), no other router in the process (the benchmark paper writer, research mode's LLM, foundry curation), and neither the scenario writer (`maxim --generate-simulation`) nor research mode's paper writer and reviewer, which also bind `agent`. Today only a standalone `agent` run can meet this, so P0–P3 record and train `agent` runs only (owner decision 2026-12-21, after review round 4): `--aut-model` builds the AUT's router on the same peer and lane addresses as the narrator's, and profiles carry no `base_url`, so the harness refuses an `aut` proxy until the AUT can name an address of its own (#2021). `aut` stays a trainable role. The harness asserts this before it starts a trainable proxy and records it in one sidecar per proxy run (M112(f)); otherwise world or apparatus text would be stamped trainable (silent-wrong training data).
 - *Open:* CA10, the held-out repos (frozen and hashed before the first export, P3). CA11, Q1's seed count
   (5–10, from the P0 noise floor). CA12, whether P1 is amended to land earlier (default: no).
 
@@ -234,7 +234,7 @@ Known defects in this path:
 - **Training-set rules** (enforced by an exporter test, M112):
   - CA4 and CA6 apply.
   - Only the agent's own turns train. A record whose proxy `role` is not `aut` or `agent` is refused, and so is
-    any store whose run sidecar is missing or fails (M112(a), (f)): narrator, NPC and world-building completions
+    any record whose proxy run has no passing sidecar or whose role differs from it (M112(a), (f)): narrator, NPC and world-building completions
     come from local models too, so CA4 alone would let them through.
   - No session from a held-out repo (CA10), from any ledger experiment's world, or carrying coding_world's
     harm label.
@@ -488,8 +488,11 @@ All are mechanization backlog row **M112** until their checks land:
 
 - **(a) The training-set exporter refuses held-out, narrated, `imagined`, `apparatus`, harm-labelled,
   cloud-authored, non-agent-role (a proxy `role` other than `aut` or `agent`) and unattributable turns, and any
-  recording store without a valid run sidecar ((f)), and requires a manifest.** Check: an exporter test (each
-  refused class RAISES, a store with no sidecar or a failing one included), when P3 lands.
+  record whose `proxy_run_id` has no passing run sidecar ((f)) or whose role differs from that sidecar's. It reads
+  exchanges only through `RECORD_FILE_RE` and `load_exchange`, recomputes a sidecar's pass from its stored
+  stats and assertion rather than trusting a pass flag, and requires a manifest.** Check: an exporter test (each
+  refused class RAISES, including a record whose run has no sidecar, a sidecar with unclean stats or a failed
+  assertion, and a role mismatch), when P3 lands.
 - **(b) No tuned model in an Exp K or E1–E3 arm.** Check: both harnesses assert, from the effective config
   they built, that the served model's SHA-256 is not in any training manifest's output set. A check on the
   profile name would miss a tuned GGUF under an innocuous name.
@@ -501,12 +504,23 @@ All are mechanization backlog row **M112** until their checks land:
   files.
 - **(e) Containment holds before every RL campaign.** Check: the P2 containment probe, run by the campaign
   runner, which refuses to start without a pass.
-- **(f) A trainable recording proxy sits behind a router that serves only the agent's own cognition, and every
-  run's store carries a sidecar that says so** (owner decisions 2026-12-21). Before it starts an `aut` or `agent`
-  proxy, the harness asserts from the effective config it built that the proxy's router serves no narrator, DM,
-  NPC-pool or world-building call (for `aut` in a simulation: a `--aut-model` split). After the run it waits for
-  the proxy's `in_flight == 0` and writes a sidecar into the store (`_format_version`, `atomic_write_json`):
-  `proxy_run_id`, the role, the isolation assertion and the final stats. The run fails unless `recorded ==
-  received` and `record_failures`, `incomplete_streams` and `proxy_errors` are 0. Check: a harness test (a trainable
-  proxy on a shared router RAISES; unclean stats fail the run and write a failing sidecar), with P0's sweep runner
-  and the P2 harness.
+- **(f) A trainable recording proxy is reachable from exactly one place in the effective routing config, the
+  agent's own, and every proxy run has a passing sidecar** (owner decisions 2026-12-21). The proxy is wired in by address (a provider's
+  `base_url`), not by router object, so every router the process builds from a profile whose `base_url` is the
+  proxy's records into it, whatever made the call. Before it starts an `aut` or `agent` proxy the harness asserts,
+  from the effective `llm.json` and profiles it built, that the agent's entry resolves to this proxy and no other provider entry, profile, lane or
+  fallback placement does: the narrator/world router, an NPC pool's router and the process's other routers (the
+  benchmark paper writer, research mode's LLM, foundry curation) all reach a different address. For `agent` that
+  is the standalone agent run, not the scenario writer (`--generate-simulation`) or research mode, which also bind
+  `agent`. The harness refuses an `aut` proxy until `--aut-model` can name an address of its own (#2021). After the
+  run the harness stops its clients, reads `/__proxy__/stats` once `in_flight == 0` (the same route whether the
+  proxy runs in process or as `scripts/recording_proxy.py`), stops the proxy, and writes one sidecar per `proxy_run_id`,
+  `run-<proxy_run_id>.json`, which `RECORD_FILE_RE` does not match (its own file type, `_format_version`,
+  `atomic_write_json`): the `proxy_run_id` and role from the proxy's stats, the isolation assertion as structured
+  fields (the agent's profile and address, every other profile and its address) with a pass/fail value, and the
+  final stats. The run fails unless the assertion passed, `in_flight == 0`, `recorded == received` and
+  `record_failures`, `incomplete_streams` and `proxy_errors` are 0. The sidecar is as trusted as the store (whoever
+  can write one can write the other): the exporter checks consistency, not authenticity. Check: a harness test
+  (two config entries resolving to the proxy's address RAISES; an `aut` proxy RAISES until #2021; unclean stats
+  fail the run and write a failing sidecar),
+  with P0's sweep runner and the P2 harness.
