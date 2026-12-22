@@ -526,7 +526,7 @@ class TestCampaignParametersAreThreadedOrRejected:
         """... and the orchestrator hands it to the AUT's request_interaction tool, instead of building its
         own (the helper start_simulation_mode uses; the registry wiring is build_tool_registry's)."""
         from maxim.runtime.bootstrap import build_tool_registry
-        from maxim.simulation.orchestrator import _select_aut_prompt_handler
+        from maxim.simulation.sim_aut_build import _select_aut_prompt_handler
 
         handler = object()
         aut_handler, sim_handler = _select_aut_prompt_handler(handler, stop_event=None)

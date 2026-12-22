@@ -186,6 +186,7 @@ Core keeps the two command lines and the safe/unsafe verb split. Details: `maxim
 - **Deprecated-but-working aliases:** `--cloud-lane`/`--cloud-fallback` (+ `MAXIM_CLOUD_LANE_*`/`MAXIM_CLOUD_FALLBACK_MODEL`) are re-expressed as placement edits; kept through 1.x, drop in 1.2. `--cloud-lane` takes only the large tier (#1781). The env-driven `_maybe_inject_cloud_fallback` runs ONLY for derived lanes (`placement == ()`); explicit placements use tail-injection — exactly one path.
 - **Doctor follow-ups** are no longer tracked as inline TODOs (that claim went stale — zero TODO/FIXME matches in `src/maxim/doctor/`).
 - **`agents/llm_agent.py`** still imports a backend directly — grandfathered on the router-only CI grep allow-list; migration to the router is tracked follow-up work.
+- **Two lane-metrics stores, two audiences (#1265).** The process `MetricsRegistry` (`lane_metrics.get_metrics_registry`) holds only the LeaderProxy's forwards and feeds doctor, the heartbeat and `/metrics`. A simulation's report reads its own session sink instead, fed by `LLMRouter._complete_text_locked` (`record_session_call`, after `call_accounting.record_outcome`, never raising). A new dispatch path that bypasses `_complete_text_locked` is invisible to the report; the invariant lives in [docs/agents/simulation-experiments.md](simulation-experiments.md) §3.
 
 ## 7. Env vars owned
 

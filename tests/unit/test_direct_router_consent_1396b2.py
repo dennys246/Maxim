@@ -419,21 +419,28 @@ def test_a_declined_aut_model_refuses_before_anything_warms_and_releases_the_run
 
 def test_the_run_builds_both_routers_before_the_sandbox_and_warms_the_aut_one_later(monkeypatch) -> None:
     """The order inside ``start_simulation_mode``: ``_build_run_llms`` (both builds, then the shared warmup) before
-    the sandbox; the AUT's own warmup where its worker is built, so the load order is unchanged."""
-    from tests.unit._orchestrator_source import start_simulation_mode_def
+    the sandbox; the AUT's own warmup where its worker is built, so the load order is unchanged. Since the build_aut
+    slice that is inside ``build_aut``, after the sandbox: ``_build_aut_llm`` warms the router, then builds the
+    worker on it."""
+    from tests.unit._orchestrator_source import SIMULATION, start_simulation_mode_def
 
     fn = start_simulation_mode_def()
 
-    def line(name: str) -> int:
-        (call,) = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name]
+    def line(name: str, tree: ast.AST = fn) -> int:
+        (call,) = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name]
         return call.lineno
 
-    assert line("_build_run_llms") < line("_setup_sim_sandbox") < line("_warm_aut_router")
+    assert line("_build_run_llms") < line("_setup_sim_sandbox") < line("build_aut")
     assert not [
-        n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_build_aut_router"
+        n
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("_build_aut_router", "_warm_aut_router")
     ]
+    build = ast.parse((SIMULATION / "sim_aut_build.py").read_text())
+    (llm,) = [n for n in build.body if isinstance(n, ast.FunctionDef) and n.name == "_build_aut_llm"]
+    assert line("_warm_aut_router", llm) < line("LLMWorker", llm)
 
-    from maxim.simulation import orchestrator
+    from maxim.simulation import orchestrator, sim_aut_build
 
     order: list[str] = []
     routers = {
@@ -446,7 +453,7 @@ def test_the_run_builds_both_routers_before_the_sandbox_and_warms_the_aut_one_la
     )
     shared, aut = orchestrator._build_run_llms("shared", aut_model="aut", start_provenance={})
     assert order == ["build shared", "build aut", "warm shared"]
-    assert orchestrator._warm_aut_router(aut, shared, "aut") is aut and order[-1] == "warm aut"
+    assert sim_aut_build._warm_aut_router(aut, shared, "aut") is aut and order[-1] == "warm aut"
 
 
 def test_research_refuses_a_named_model_past_its_broad_except(gate, fallback) -> None:

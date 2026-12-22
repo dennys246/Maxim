@@ -40,6 +40,12 @@ def _pearson(xs: list[float], ys: list[float]) -> float:
     return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / ((n - 1) * sx * sy)
 
 
+# What ``rpe_window`` and its running stats measure, saved with them: a goal's own peak |RPE| over its tool calls
+# (``GoalCompleted.surprise``, #850). Stats saved without it (or under another value) measured something else and are
+# not loaded.
+RPE_SOURCE = "goal_surprise"
+
+
 @dataclass
 class CycleContext:
     """Context available at the end of each agent cycle for significance scoring."""
@@ -174,9 +180,18 @@ class SignificanceWeightLearner:
                     lw.utility_history = deque(uh, maxlen=50)
                     lw.weight_snapshots = deque(ws, maxlen=50)
                     self.weights[name] = lw
-                self.rpe_running_mean = data.get("rpe_running_mean", 0.0)
-                self.rpe_running_std = data.get("rpe_running_std", 1.0)
-                self.rpe_window = deque(data.get("rpe_window", []), maxlen=100)
+                if data.get("rpe_source") == RPE_SOURCE:
+                    self.rpe_running_mean = data.get("rpe_running_mean", 0.0)
+                    self.rpe_running_std = data.get("rpe_running_std", 1.0)
+                    self.rpe_window = deque(data.get("rpe_window", []), maxlen=100)
+                elif data.get("rpe_window"):
+                    # Stats gathered when staging read NAc's last surprise, a constant 0.5 on the shipped path (#850):
+                    # their zero spread would saturate every real surprise to 0 or 1 until 100 new ones arrived.
+                    logging.getLogger(__name__).info(
+                        "significance weights: RPE stats measured %r, not %r; starting them afresh (#850)",
+                        data.get("rpe_source"),
+                        RPE_SOURCE,
+                    )
                 for mid, rec in data.get("tracked_memories", {}).items():
                     self.tracked_memories[mid] = PromotionRecord(**rec)
             except (json.JSONDecodeError, TypeError, KeyError):
@@ -330,6 +345,7 @@ class SignificanceWeightLearner:
             "rpe_running_mean": self.rpe_running_mean,
             "rpe_running_std": self.rpe_running_std,
             "rpe_window": list(self.rpe_window),
+            "rpe_source": RPE_SOURCE,
             "tracked_memories": {mid: asdict(rec) for mid, rec in self.tracked_memories.items()},
         }
         # Serialize LearnableWeight with deque → list conversion

@@ -13,9 +13,10 @@ enough for operational decisions without unbounded memory growth.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +44,7 @@ class LaneMetrics:
     peak_in_flight: int = 0
 
     # Token + cost accumulators
+    calls_without_usage: int = 0  # #1265: a session's dispatches whose backend reported no usage
     total_input_tokens: int = 0
     total_output_tokens: int = 0
     total_cost_usd: float = 0.0
@@ -129,8 +131,10 @@ class LaneMetrics:
         input_tokens: int = 0,
         output_tokens: int = 0,
         cost_usd: float = 0.0,
+        usage_missing: bool = False,
     ) -> None:
-        """Record a call with a known latency (e.g. from the LeaderProxy).
+        """Record a call with a known latency (e.g. from the LeaderProxy). ``usage_missing``: its backend reported no
+        token usage (counted in ``calls_without_usage``, #1265).
 
         Use record_start/record_end for calls where you control both ends.
         Use this for externally-timed calls (proxy logs, etc.).
@@ -160,6 +164,8 @@ class LaneMetrics:
             self.total_input_tokens += input_tokens
             self.total_output_tokens += output_tokens
             self.total_cost_usd += cost_usd
+            if usage_missing:
+                self.calls_without_usage += 1
 
     # ─── derived properties ───────────────────────────────────────────
 
@@ -208,11 +214,7 @@ class LaneMetrics:
 
     def _percentile(self, pct: int) -> float:
         with self._lock:
-            if not self._latencies:
-                return 0.0
-            sorted_lat = sorted(self._latencies)
-            idx = max(0, min(len(sorted_lat) - 1, int(len(sorted_lat) * pct / 100)))
-            return sorted_lat[idx]
+            return _percentile_of(self._latencies, pct)
 
     # ─── snapshot / serialization ─────────────────────────────────────
 
@@ -239,6 +241,11 @@ class LaneMetrics:
                 "total_output_tokens": self.total_output_tokens,
                 "total_cost_usd": round(self.total_cost_usd, 4),
             }
+
+    def latencies(self) -> list[float]:
+        """A copy of the latency reservoir (the most recent 200 samples)."""
+        with self._lock:
+            return list(self._latencies)
 
     def format_compact(self) -> str:
         """One-line summary for doctor / banner output."""
@@ -288,6 +295,15 @@ class MetricsRegistry:
             return {name: m.snapshot() for name, m in self._metrics.items()}
 
 
+def _percentile_of(samples: Any, pct: int) -> float:
+    """The ``pct`` percentile of ``samples`` (nearest rank, as the lanes have always reported it); 0.0 if empty."""
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    idx = max(0, min(len(ordered) - 1, int(len(ordered) * pct / 100)))
+    return ordered[idx]
+
+
 # Module-level singleton — shared between lane manager + proxy
 _global_registry: MetricsRegistry | None = None
 _registry_lock = threading.Lock()
@@ -330,6 +346,130 @@ def reset_backend_unclassified_errors() -> None:
         _backend_unclassified_errors.clear()
 
 
+# ─── #1265: a simulation session's own lane metrics ─────────────────────
+#
+# The process registry above holds the LeaderProxy's forwards and is read by doctor, the heartbeat and the proxy; a
+# sim's own calls never reach it. A sim opens a sink under its ``session_id``; ``LLMRouter._complete_text_locked``
+# records each dispatch into the sink of the session it is bound to (its request dict, else the bound request
+# context), the report reads the sink (``read_session_sink``, as often as the run saves its report), and the run's
+# teardown closes it. A dispatch bound to no open sink counts as unattributed, never dropped.
+
+logger = logging.getLogger(__name__)
+
+# Open sinks are bounded, a backstop: a setup that raises closes its sink through the setup-abort ledger, and the
+# oldest is evicted (logged) only past this many.
+MAX_OPEN_SESSION_SINKS = 32
+
+
+@dataclass
+class _SessionSink:
+    registry: MetricsRegistry
+    unattributed_at_open: int
+    # Two runs opened the same session id (timestamp ids collide within a second): their calls cannot be told apart.
+    collided: bool = False
+
+
+@dataclass(frozen=True)
+class SessionLaneMetrics:
+    """What a session sink holds when read: the session's own registry, how many dispatches in the process were
+    bound to no open sink while it was open (any router user in the process, not only this run), and whether another
+    run opened the same session id (its numbers then mix two runs). In-process only, never persisted or sent: the
+    report reads it into ``lane_breakdown`` and its root fields."""
+
+    registry: MetricsRegistry
+    unattributed_calls: int
+    collided: bool
+
+
+_session_sinks: OrderedDict[str, _SessionSink] = OrderedDict()
+_unattributed_calls = 0
+_record_failure_logged = False
+_sinks_lock = threading.Lock()
+
+
+def open_session_sink(session_id: str) -> None:
+    """Start collecting ``session_id``'s dispatches (a sim's start). An id that is already open is kept and marked
+    collided, never reset: a second run under the same id must not erase the first's calls."""
+    with _sinks_lock:
+        existing = _session_sinks.get(session_id)
+        if existing is not None:
+            existing.collided = True
+            logger.warning("lane metrics: session %s opened twice; its lane metrics mix two runs", session_id)
+            return
+        while len(_session_sinks) >= MAX_OPEN_SESSION_SINKS:
+            evicted, _ = _session_sinks.popitem(last=False)
+            logger.warning("lane metrics: session sink %s evicted unread (too many open sessions)", evicted)
+        _session_sinks[session_id] = _SessionSink(MetricsRegistry(), _unattributed_calls)
+
+
+def read_session_sink(session_id: str | None) -> SessionLaneMetrics | None:
+    """What ``session_id``'s sink holds now, leaving it open (a stopped run saves its report twice); ``None`` if no
+    such sink is open."""
+    if session_id is None:
+        return None
+    with _sinks_lock:
+        sink = _session_sinks.get(session_id)
+        if sink is None:
+            return None
+        return SessionLaneMetrics(sink.registry, _unattributed_calls - sink.unattributed_at_open, sink.collided)
+
+
+def close_session_sink(session_id: str | None) -> None:
+    """Stop collecting ``session_id``'s dispatches (the run's teardown, or its setup's abort). A no-op if not open."""
+    if session_id is None:
+        return
+    with _sinks_lock:
+        _session_sinks.pop(session_id, None)
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _as_float(value: Any) -> float:
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return f if f == f and f not in (float("inf"), float("-inf")) else 0.0
+
+
+def record_session_call(session_id: Any, lane: Any, *, latency_ms: float, success: bool, kind: Any, usage: Any) -> None:
+    """One router dispatch, into the sink of the session it is bound to, or the process's unattributed count.
+
+    ``kind`` is the call kind, or a callable returning it (resolved here, inside the guard). Never raises (it runs in
+    the router's ``finally``): a bad value is coerced (a non-string lane reads ``"unknown"``, non-numeric usage reads
+    0), and an unexpected failure is logged once per process.
+    """
+    global _unattributed_calls, _record_failure_logged
+    try:
+        lane_name = lane if isinstance(lane, str) and lane else "unknown"
+        u = usage if isinstance(usage, dict) else {}
+        call_kind = kind() if callable(kind) else kind
+        with _sinks_lock:
+            sink = _session_sinks.get(session_id) if isinstance(session_id, str) else None
+            if sink is None:
+                _unattributed_calls += 1
+                return
+            # Recorded under the sinks lock, so a close never races a write it would then lose.
+            sink.registry.get(lane_name).record_call(
+                _as_float(latency_ms),
+                success=bool(success),
+                kind=call_kind if isinstance(call_kind, str) else "none",
+                input_tokens=_as_int(u.get("input_tokens")),
+                output_tokens=_as_int(u.get("output_tokens")),
+                cost_usd=_as_float(u.get("cost_usd")),
+                usage_missing="input_tokens" not in u and "output_tokens" not in u,
+            )
+    except Exception:  # never fail the dispatch it measures
+        if not _record_failure_logged:
+            _record_failure_logged = True
+            logger.warning("lane metrics: a session dispatch could not be recorded", exc_info=True)
+
+
 def metrics_snapshot() -> dict[str, Any]:
     """Combined lane + backend-safety-net metrics snapshot.
 
@@ -351,8 +491,13 @@ def metrics_snapshot() -> dict[str, Any]:
 __all__ = [
     "LaneMetrics",
     "MetricsRegistry",
+    "SessionLaneMetrics",
+    "close_session_sink",
     "get_metrics_registry",
     "metrics_snapshot",
+    "open_session_sink",
+    "read_session_sink",
+    "record_session_call",
     "record_backend_unclassified_error",
     "reset_backend_unclassified_errors",
 ]
