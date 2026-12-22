@@ -1,9 +1,9 @@
 # Coding agent and learned language model: one line
 
 **Status:** PROPOSED 2026-12-19. Plan only, no code. A **parallel line**, not a 1.4 rung
-([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19, and CA9 and
-the decisions of 2026-12-21 (§Owner decisions) on 2026-12-21; CA10–CA12 are open and wait for the stage that needs
-them.
+([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19; CA9 and the
+sweep, machine roles, task repos and attribution were decided 2026-12-21 (§Owner decisions). CA10–CA12 are open
+and wait for the stage that needs them.
 
 **Living docs:** what exists and how it changed: [../architecture/language_learning.md](../architecture/language_learning.md)
 (components, contracts, evolution log); how served models behave:
@@ -28,7 +28,7 @@ the tuned models be compared with published numbers.
 
 **Why now.** The design, harness and training-script work is front-loaded into P0–P4a (§Timing).
 
-## Owner decisions (2026-12-19)
+## Owner decisions (2026-12-19, amended 2026-12-21)
 
 - **CA1, the thesis is kept.** Maxim's stated thesis stays "a persisted, non-parametric reward substrate
   steers a **frozen** LLM" (README, [../paper_outline.md](../paper_outline.md)).
@@ -77,10 +77,11 @@ the tuned models be compared with published numbers.
     model and runs evals; the M4 Pro runs the harness and MLX SFT; RL rollout containers run on a Linux box.
   - *Task repos:* Claude drafts the seeded repos; the owner reviews them before they are frozen.
   - *Attribution:* one recording proxy per role it can separate, agent + world. The proxy's required `--role` is
-    `aut` or `agent` (the agent's own cognition, the only roles the exporter trains on) or `world` (narrator and
-    NPC, which share one router today; recorded, never trained on), stamped on every record
+    `aut` or `agent` (the agent's own cognition, the only roles the exporter trains on) or `world` (every other
+    call on a router the agent does not own: the narrator, DM and campaign paths on a simulation's world router,
+    an NPC pool's router; recorded, never trained on), stamped on every record
     ([../architecture/language_learning.md](../architecture/language_learning.md) §Open design questions, OQ1).
-    An `aut` proxy is valid only in a run whose agent has a router of its own (a `--aut-model` split): without one the agent shares the world router, so that run has no trainable `aut` records, and pointing the shared router at an `aut` proxy would stamp narrator and NPC text as trainable (silent-wrong training data). The harness asserts the split before it starts an `aut` proxy (M112(a)).
+    A trainable proxy (`aut` or `agent`) is valid only behind a router that serves the agent's own cognition and nothing else: no narrator or DM call, no NPC pool (`create.pool` takes whatever router its caller passes), and no world-building command (`maxim --generate-simulation`'s scenario writer and research mode both bind `agent`). For `aut` in a simulation that means a `--aut-model` split; without one the agent shares the world router. The harness asserts this before it starts a trainable proxy and records it in the run's sidecar (M112(f)); otherwise narrator, NPC or world-building text would be stamped trainable (silent-wrong training data).
 - *Open:* CA10, the held-out repos (frozen and hashed before the first export, P3). CA11, Q1's seed count
   (5–10, from the P0 noise floor). CA12, whether P1 is amended to land earlier (default: no).
 
@@ -232,8 +233,9 @@ Known defects in this path:
   PASS needs a floor of usable turns, set once the counts are in.
 - **Training-set rules** (enforced by an exporter test, M112):
   - CA4 and CA6 apply.
-  - Only agent turns train. A turn whose `CallRole` is not the agent's own (narrator, NPC, unattributed) is
-    refused: those completions come from local models, so CA4 alone would let them through.
+  - Only the agent's own turns train. A record whose proxy `role` is not `aut` or `agent` is refused, and so is
+    any store whose run sidecar is missing or fails (M112(a), (f)): narrator, NPC and world-building completions
+    come from local models too, so CA4 alone would let them through.
   - No session from a held-out repo (CA10), from any ledger experiment's world, or carrying coding_world's
     harm label.
   - Every set has a manifest (`_format_version`, written through `atomic_write_json`) recording:
@@ -485,8 +487,9 @@ Each prereg rechecks what it relies on.
 All are mechanization backlog row **M112** until their checks land:
 
 - **(a) The training-set exporter refuses held-out, narrated, `imagined`, `apparatus`, harm-labelled,
-  cloud-authored, non-agent-role and unattributable turns, and requires a manifest.** Check: an exporter test
-  (each refused class RAISES), when P3 lands.
+  cloud-authored, non-agent-role (a proxy `role` other than `aut` or `agent`) and unattributable turns, and any
+  recording store without a valid run sidecar ((f)), and requires a manifest.** Check: an exporter test (each
+  refused class RAISES, a store with no sidecar or a failing one included), when P3 lands.
 - **(b) No tuned model in an Exp K or E1–E3 arm.** Check: both harnesses assert, from the effective config
   they built, that the served model's SHA-256 is not in any training manifest's output set. A check on the
   profile name would miss a tuned GGUF under an innocuous name.
@@ -498,3 +501,12 @@ All are mechanization backlog row **M112** until their checks land:
   files.
 - **(e) Containment holds before every RL campaign.** Check: the P2 containment probe, run by the campaign
   runner, which refuses to start without a pass.
+- **(f) A trainable recording proxy sits behind a router that serves only the agent's own cognition, and every
+  run's store carries a sidecar that says so** (owner decisions 2026-12-21). Before it starts an `aut` or `agent`
+  proxy, the harness asserts from the effective config it built that the proxy's router serves no narrator, DM,
+  NPC-pool or world-building call (for `aut` in a simulation: a `--aut-model` split). After the run it waits for
+  the proxy's `in_flight == 0` and writes a sidecar into the store (`_format_version`, `atomic_write_json`):
+  `proxy_run_id`, the role, the isolation assertion and the final stats. The run fails unless `recorded ==
+  received` and `record_failures`, `incomplete_streams` and `proxy_errors` are 0. Check: a harness test (a trainable
+  proxy on a shared router RAISES; unclean stats fail the run and write a failing sidecar), with P0's sweep runner
+  and the P2 harness.

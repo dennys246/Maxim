@@ -2,7 +2,7 @@
 
 **Status:** Living reference. Describes what exists and what the coding-agent line plans to build, marked per component.
 **Last updated:** 2026-12-21 (owner decisions on licences, model sweep and machine roles; P0 recording proxy in review)
-**Plan:** [coding_agent_learning.md](../plans/coding_agent_learning.md) (decisions CA1–CA12, phases P0–P6, rules M112(a)–(e))
+**Plan:** [coding_agent_learning.md](../plans/coding_agent_learning.md) (decisions CA1–CA12, phases P0–P6, rules M112(a)–(f))
 **Maintenance contract:** update this doc **in the same PR** that adds, changes or removes any component listed in
 §Components, changes a contract in §Contracts, or settles an open question in §Open design questions. Add a row to
 §Evolution log in that PR. If the doc and the code disagree, the doc is wrong and must be fixed. The plan says what
@@ -139,7 +139,7 @@ These must hold for every component, present or future. Each names what enforces
 | Every persisted JSON file carries `_format_version` and is written atomically | CLAUDE.md architectural invariants | `tests/integration/test_persistence_compat.py`; `scripts/lint_atomic_io_ratchet.py` |
 | Training data: local-model outputs and owner-written or owner-corrected turns only, never cloud-model outputs | CA4 | [Target] exporter test, M112(a) |
 | Narrated outcomes never train, nor `imagined` or `apparatus` records. Stricter than grounding.md G6, on purpose: this rule governs a different learner | CA6 | [Target] exporter test, M112(a) |
-| Only agent turns train; narrator, NPC and unattributed turns are refused | Plan P3 | [Target] exporter test, M112(a). See the open question below |
+| Only agent turns train; narrator, NPC and unattributed turns are refused, and a trainable proxy sits behind a router serving only the agent's own cognition, recorded in a per-run sidecar | Plan P3, §Rules (f) | [Target] exporter test, M112(a); harness test, M112(f). See the open question below |
 | No tuned model in an Exp K or E1–E3 arm, checked by the served model's SHA-256, never by profile name | M112(b) | [Target] harness assert |
 | Every run record names its model (SHA-256, manifest hash for a tuned model) and its code (image digest, stamped git hash and clean flag for a container) | M112(c), M1 | [Target] M1 stamp + P2 entry script |
 | No tuned weights or adapters in a Hivemind bundle | M112(d) | [Target] bundle-export test |
@@ -157,16 +157,23 @@ The decisions:
 
 - The harness runs one recording proxy per role it can separate, and the proxy's required `--role` is stamped on every
   record (`scripts/recording_proxy.py::RECORDABLE_ROLES`).
-- `aut` and `agent` are the agent's own cognition (inside a simulation, and standalone); they are
-  `TRAINABLE_ROLES`, the only roles the P3 exporter may train on.
-- `world` is the world's shared router: narrator and NPC calls share one router today (`runtime/agent_pool.py` binds
-  NPC turns, `simulation/orchestrator.py` the narrator, both on the world router; only the `--aut-model` split gives
-  the agent a router of its own), so one proxy cannot tell them apart and the label says so. Recorded for the audit,
+- `aut` and `agent` are the agent's own cognition (`aut` inside a simulation, `agent` standalone); they are
+  `TRAINABLE_ROLES`, the only roles the P3 exporter may train on. `CallRole.AGENT` is also bound by non-cognition
+  callers (`cli.py::_handle_generate_simulation` scenario generation, `research_agents.py`), so the role name alone
+  does not make a call trainable: the router behind the proxy does.
+- `world` is a shared world-side router: without `--aut-model`, `simulation/orchestrator.py::_build_aut_router`
+  returns the world router, which also serves the narrator, DM, campaign, foundry and arc-planning calls. The NPC
+  pool runs on whatever router its caller hands `create.py::pool(llm_router=...)` (`runtime/agent_pool.py` binds
+  the NPC role in process). One proxy cannot tell these calls apart and the label says so. Recorded for the audit,
   never trained on.
-- The stamp says which proxy a call reached; it is only as true as the harness's routing: the agent's provider entry
-  points at the agent's proxy and nothing else does.
-- **Rule:** An `aut` proxy is valid only in a run whose agent has a router of its own (a `--aut-model` split): without one the agent shares the world router, so that run has no trainable `aut` records, and pointing the shared router at an `aut` proxy would stamp narrator and NPC text as trainable (silent-wrong training data). The harness asserts the split before it starts an `aut` proxy (M112(a)). (`simulation/orchestrator.py::_build_aut_router` returns the shared router when no
-  `aut_model` is set.) A standalone agent (`agent`) has no world router to share.
+- The stamp says which proxy a call reached; it is only as true as the harness's routing.
+- **Rule (plan §Rules (f), backlog M112(f)):** a trainable (`aut` or `agent`) proxy sits behind a router that serves
+  only the agent's own cognition: no narrator, DM, NPC-pool or world-building call (for `aut` in a simulation, a
+  `--aut-model` split). The harness asserts that from the effective config before it starts the proxy, and after the
+  run (at `in_flight == 0`) writes a sidecar into the store: `proxy_run_id`, the role, the isolation assertion and the
+  final stats. The run fails unless the stats are clean, and the P3 exporter refuses a store with no valid sidecar
+  (M112(a)). Without it, a shared router pointed at a trainable proxy would stamp world text as trainable
+  (silent-wrong training data).
 
 Still open: whether to also send the role on the wire (a remote's header is untrusted text, so it could only ever be a
 hint, never the authority), and the in-process turn record as the longer-term answer.
@@ -235,4 +242,5 @@ Newest last. Every PR that changes a component above adds a row.
 | 2026-12-21 | Owner decisions: CA9 confirmed (Apache-2.0 bases only); sweep = Qwen3 4B/8B/14B + one other Apache-2.0 family at ~8B + Qwen3.8-27B serving-only; machine roles; task repos drafted by Claude, reviewed by the owner | this PR (plan §Owner decisions) | Owner, in session, 2026-12-21 |
 | 2026-12-21 | Attribution decided (owner): one recording proxy per separable role, agent + world; `--role` is `aut`, `agent` (both train) or `world` (narrator + NPC, never trains), stamped on every record (OQ1) | branch `feat/p0-recording-proxy` | `tests/unit/test_recording_proxy.py::test_a_proxy_records_for_exactly_one_named_role` |
 | 2026-12-21 | P0 recording proxy in review: `scripts/recording_proxy.py`; streamed `_OpenAIBackend` calls gain `X-Maxim-Request-Id` | branch `feat/p0-recording-proxy` | `tests/unit/test_recording_proxy.py` on that branch |
+| 2026-12-21 | Attribution rule generalized (review round 2): a trainable proxy's router serves only the agent's own cognition, asserted by the harness and recorded in a per-run sidecar the exporter requires (plan §Rules (f), M112(a)/(f)) | this PR | harness test owed with P0's sweep runner (M112(f)) |
 | 2026-12-21 | This doc created | this PR | none |

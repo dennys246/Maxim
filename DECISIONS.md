@@ -6,6 +6,12 @@ This file tracks decisions that affect public behavior, repo structure, and long
 
 ### Decision (owner, 2026-12-19; docs/plans/coding_agent_learning.md CA1–CA8)
 
+*(Amended 2026-12-21 by the owner: CA9 confirmed, Apache-2.0 bases only. Attribution: one recording proxy per role
+it can separate, agent + world; only `aut` and `agent` records train, and a trainable proxy must sit behind a router
+that serves only the agent's own cognition, asserted by the harness and recorded in a per-run sidecar
+(coding_agent_learning.md §Owner decisions, §Rules (a) and (f)). The sweep, machine roles and task-repo process are
+plan-level, recorded in the plan.)*
+
 - **The thesis is kept.** Maxim's claims stay about a non-parametric substrate steering a frozen LLM. A fine-tuned
   model is an optional profile, labelled as tuned in every run record, and never the system under test in a ledger
   experiment unless that experiment's prereg names it as an arm.
