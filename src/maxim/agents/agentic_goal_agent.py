@@ -6,6 +6,7 @@ Holds and executes goals with priority-based preemption and robust sub-goal chai
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any
 
@@ -73,6 +74,12 @@ class AgenticGoalAgent(Agent):
         # The id of the current goal once one of its SKIP sub-goals was skipped by a REFUSAL (#1414): the goal goes
         # on and may end as a success, but it is still marked refused so contemplation learning skips it.
         self._refused_in_goal: str | None = None
+        # The peak surprise (|RPE|) over the CURRENT goal's own tool calls, as the executor stamped each one
+        # (``ToolOutput.rpe``, #847); reset when a goal is accepted, carried on its ``GoalCompleted`` (#850, owner
+        # 2026-12-21). 0.0 = no call of the goal was attributed a NAc update. Keyed by goal id, as ``_refused_in_goal``
+        # is: a close racing a preemption (ExecAgent's worker accepts goals unlocked) cannot hand one goal's surprise
+        # to the next.
+        self._goal_surprise: tuple[str | None, float] = (None, 0.0)
 
         # Subscribe to messages
         self._bus.subscribe(ProposedGoal, self._on_proposed_goal)
@@ -110,8 +117,10 @@ class AgenticGoalAgent(Agent):
                 error=f"Preempted by higher priority goal: {proposal.description}",
             )
 
-        # Accept the new goal
+        # Accept the new goal; its surprise starts at none (#850). The id key already keeps goals apart; this also clears
+        # a re-proposed id's old peak.
         self._current_goal = proposal
+        self._goal_surprise = (proposal.id, 0.0)
         self._bus.publish(GoalAccepted(goal_id=proposal.id, timestamp=time.time()))
 
         # Update memory with goal info
@@ -177,9 +186,17 @@ class AgenticGoalAgent(Agent):
 
     def _on_tool_result(self, result: ToolResult) -> None:
         """Handle tool completion published on the bus."""
-        self.close_tool_call(result.tool_call_id, result.success, result.result, result.error)
+        self.close_tool_call(result.tool_call_id, result.success, result.result, result.error, rpe=result.rpe)
 
-    def close_tool_call(self, tool_call_id: str, success: bool, result: Any = None, error: str | None = None) -> bool:
+    def close_tool_call(
+        self,
+        tool_call_id: str,
+        success: bool,
+        result: Any = None,
+        error: str | None = None,
+        *,
+        rpe: float | None = None,
+    ) -> bool:
         """Close the pending tool call with the fate of the tool that ran (or raised): the sub-goal policy, then the
         next action or the goal's end. Returns False when ``tool_call_id`` is not the pending call (already closed).
 
@@ -187,12 +204,20 @@ class AgenticGoalAgent(Agent):
         today, and publishing one from §3 alone would wake ``ToolResult``'s dormant subscribers for a biased slice of
         calls and book one failure up to three times (owner decision 2026-11-21: direct close; the bus producer
         belongs to every dispatcher at once, #1727). A refused call is :meth:`refuse_tool_call`'s.
+
+        ``rpe``: the surprise the executor stamped on THIS call's output (``ToolOutput.rpe``; None when no causal link
+        attributed it). The goal keeps the peak over its own calls for its staging (#850). A value that is not a finite
+        number (only an embedder's output could carry one) is reported and adds no surprise; the call still closes.
         """
         goal, pending = self._current_goal, self._pending_tool_call  # one read of each, as in refuse_tool_call
         if goal is None or pending is None or tool_call_id != pending.id:
             return False
 
+        surprise = self._call_surprise(rpe)
         self._pending_tool_call = None
+        if surprise is not None:
+            peak_goal, peak = self._goal_surprise
+            self._goal_surprise = (goal.id, max(peak if peak_goal == goal.id else 0.0, surprise))
 
         # Find the sub-goal that was executing (if any)
         current_sub: SubGoal | None = None
@@ -246,6 +271,20 @@ class AgenticGoalAgent(Agent):
             )
         return True
 
+    def _call_surprise(self, rpe: Any) -> float | None:
+        """``rpe`` as a call's surprise magnitude (#850): ``|rpe|``, or None for no surprise (None, or a value that is not
+        a finite real number, which is reported: a stamp that cannot be read must not strand the goal mid-close)."""
+        if rpe is None:
+            return None
+        try:
+            surprise = abs(float(rpe))
+        except (TypeError, ValueError):
+            surprise = math.nan
+        if not math.isfinite(surprise):
+            self.log.warning("close_tool_call: unreadable rpe %r adds no surprise to the goal's staging (#850)", rpe)
+            return None
+        return surprise
+
     def _complete_goal(
         self,
         success: bool,
@@ -267,6 +306,7 @@ class AgenticGoalAgent(Agent):
             result=result,
             error=error,
             refused=refused,
+            surprise=self._goal_surprise[1] if self._goal_surprise[0] == goal_id else 0.0,
         )
 
         log_structured(
@@ -336,8 +376,10 @@ class AgenticGoalAgent(Agent):
         result: Any = None,
         error: str | None = None,
         params: dict[str, Any] | None = None,
+        *,
+        rpe: float | None = None,
     ) -> None:
-        """Report a tool result back to the goal agent."""
+        """Report a tool result back to the goal agent (``rpe``: the call's stamped surprise, ``ToolOutput.rpe``, #850)."""
         tr = ToolResult(
             tool_call_id=tool_call_id,
             tool_name=tool_name,
@@ -345,6 +387,7 @@ class AgenticGoalAgent(Agent):
             result=result,
             error=error,
             params=params or {},
+            rpe=rpe,
         )
         self._bus.publish(tr)
 
