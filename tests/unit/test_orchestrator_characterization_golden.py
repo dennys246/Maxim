@@ -121,10 +121,12 @@ NEUTRALISED, NOT PINNED (the harness takes them out of the trace, so a fix does 
   - #1264 (fixed): the AUT and narrator loops raced on one CWD-relative ``state_<second>.json``. Each
     run now has its own ``<sim_tmpdir>/runtime_state/<name>/state_<run_id>_<token>.json``; the token is
     random, so the data-home file set excludes ``sim_sandbox/*/runtime_state/`` (``_DATA_HOME_EXCLUDED``).
-  - #1265: the report's ``lane_breakdown`` and latency percentiles read the process-global lane
-    ``MetricsRegistry``, never session-scoped. The harness hands each run a fresh registry
-    (``_GlobalState``), so an earlier sim's (or test's) metrics cannot leak in; a run reading only its
-    own is what a fix would produce, which is why it is not pinned as the leak.
+  - #1265 (FIXED): the report's ``lane_breakdown`` and latency percentiles read the process-global lane
+    ``MetricsRegistry``, which only the LeaderProxy writes, so a run's own calls never appeared and proxy traffic did.
+    The report now reads the session's own lane-metrics sink (every router dispatch bound to its session id) and says
+    ``lane_metrics_scope: "session"``; the golden arms' scripted router views make no router dispatch, so their
+    ``lane_breakdown`` stays empty. Its gates are ``test_session_lane_metrics_1265.py`` (real routers). The fixture was
+    regenerated for it in its own commit.
   - #1451 (fixed): a narrator percept held behind an in-flight planning job rides the next FOLLOW-UP; when that
     job's answer is ``finish_simulation``, the finish is set aside once and the narrator plans again with the
     percept in view (``loop_controller.set_aside_run_end``; its own tests drive the harness's ``PROBE_ARMS``). A
