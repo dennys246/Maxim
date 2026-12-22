@@ -6,7 +6,7 @@ three ``functions`` entries are retired in ``scripts/release_gates.json`` and th
 ``1323.functions-1000``. Everything it reads comes from the gate file and the lint's own measurement, so the bound
 cannot drift away from the gate, and every def in the three files is checked, so a rename plus a short wrapper does
 not pass. It was a strict red gate (6043c62b2) until the decomposition reached the bound: the build_aut slice
-(re-cut from main after #1990) took start_simulation_mode from 1,318 to 938 lines, and the item records it as satisfied.
+(re-cut from main after #1990) took start_simulation_mode from 1,304 to 924 lines, and the item records it as satisfied.
 """
 
 from __future__ import annotations

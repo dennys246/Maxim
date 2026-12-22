@@ -857,15 +857,16 @@ bounded cost, and process state like `register_agent_nickname`, so the ledger do
 **Owed to PR B from PR A's review:** split the combined AUT-live skip warning (lease restore plus DN unsubscribe) into
 one line per step, since the ledger can arm the lease without the DN bridge (architecture NIT 3).
 
-## 9. As built: the `build_aut` slice (re-cut 2026-12-21 on main `5565b71e2`)
+## 9. As built: the `build_aut` slice (re-cut 2026-12-21 on main `5565b71e2`, caught up to `a951f6d5c`)
 
 The first cut (#1990, 2026-12-16 on `dbbb75fd`) was closed unmerged: #1944 PR B3 then landed inside P1 (the prompt
 handler choice became `_aut_prompting`, which also returns the operator counter), so the slice was re-cut from main
-(owner decision 2026-12-20) to stay a verbatim move. P1 measured 432 lines (1765–2196) on main, not §1's 514.
-`start_simulation_mode` falls from 1,318 to 938 lines; the call site passes 19 keywords and unpacks 25 `SimAut`
-fields, one line each. At 938 every gated function, its
-`split_from` closure and every def in the three gated files is under 1,000 lines, so this slice satisfies the 1.4.0
-gate item `1323.functions-1000`: its strict red gate (6043c62b2) is lifted and the item records its evidence.
+(owner decision 2026-12-20) to stay a verbatim move. P1 measured 432 lines (1789–2220 on `a951f6d5c`) on main, not
+§1's 514. `start_simulation_mode` falls from 1,304 to 924 lines (#1265's #1996 moved the session start out first,
+outside P1); the call site passes 19 keywords and unpacks 25 `SimAut` fields, one line each. At 924 every gated
+function, its `split_from` closure and every def in the three gated files is under 1,000 lines, so this slice
+satisfies the 1.4.0 gate item `1323.functions-1000`: its strict red gate (6043c62b2) is lifted and the item records
+its evidence.
 
 1. **Four pieces, each 200 lines or fewer (owner decision 3).** `build_aut` (166) keeps P1's core text inline
    (environment, state, memory, registry, decision engine, agent, autonomy, energy) and calls, in source order,
