@@ -517,12 +517,12 @@ def test_the_response_token_override_reaches_the_mode(monkeypatch, tmp_path):
     assert _kw(obs)["mode"].max_response_tokens == 300
 
 
-def test_internet_access_fields_come_from_state(monkeypatch, tmp_path):
-    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, steps=2)
-    assert (_kw(obs)["internet_access"], _kw(obs)["internet_policy_summary"]) == (False, "")
+def test_the_submit_carries_no_internet_copy(monkeypatch, tmp_path):
+    """#965: the on/off is read live by the tools per request; the loop's submit carries no copy of it, even when a
+    stale key sits in ``state.data``."""
     net = {"internet_access": True, "internet_policy_summary": "allowlist only"}
-    obs = _run(monkeypatch, tmp_path / "net", inputs={0: "hi"}, state_data=net, steps=2)
-    assert (_kw(obs)["internet_access"], _kw(obs)["internet_policy_summary"]) == (True, "allowlist only")
+    obs = _run(monkeypatch, tmp_path, inputs={0: "hi"}, state_data=net, steps=2)
+    assert not {"internet_access", "internet_policy_summary"} & set(_kw(obs))
 
 
 # ── the context's inputs ─────────────────────────────────────────────────────
@@ -1168,7 +1168,7 @@ def test_not_ready_runs_cycle_2_with_its_own_request_and_installs_its_answer(mon
     assert obs.ctrl.pending_proposal is second
     first_kw, second_kw = _kw(obs, 0), _kw(obs, 1)
     shared = (
-        "mode internet_access internet_policy_summary available_tools tool_descriptions context_pool_text "
+        "mode available_tools tool_descriptions context_pool_text "
         "agent_states recent_outcomes use_tool_prompting conversation_history_text is_sleeping protocol_context"
     ).split()
     assert {k: first_kw[k] for k in shared} == {k: second_kw[k] for k in shared}

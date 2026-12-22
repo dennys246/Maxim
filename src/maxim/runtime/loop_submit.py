@@ -227,7 +227,6 @@ def build_tick_context(
             timestamp=time.time(),
             mode=operational_mode(executor, state),
             autonomy_level=state.data.get("autonomy_level", "supervised"),
-            internet_access=state.data.get("internet_access", False),
         )
         logger.info("Created minimal context for pending action followup")
 
@@ -242,7 +241,6 @@ def build_tick_context(
             timestamp=time.time(),
             mode=operational_mode(executor, state),
             autonomy_level=state.data.get("autonomy_level", "supervised"),
-            internet_access=state.data.get("internet_access", False),
         )
         logger.debug("Created minimal context for audio-orient escalation")
 

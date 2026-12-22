@@ -10,7 +10,7 @@ submission); this module holds what follows it, given a context (owner decision 
 ``loop_submit``'s second half):
 
 - ``_tick_mode_info``: the operational mode's ``ModeInfo`` (unknown = passive, #829) with the response-token override.
-- In ``submit_tick``: the internet status, the new-inputs filter, the surfaced list, the context pool and conversation
+- In ``submit_tick``: the new-inputs filter, the surfaced list, the context pool and conversation
   text, the pending plan modification, and the speculative prefetch (consumed here).
 - ``_surface_tools``: the roster shown to the model: the mode's tools, the wired body's SEM tools, Wire 3's filter (and
   its ``WIRE_3_FILTER`` sim event), then the permits/forbid filter ``loop_state._advertisable_tools`` (#1412).
@@ -186,10 +186,6 @@ def submit_tick(
                 _max_response_tokens_override=_max_response_tokens_override,
             )
 
-            # Get internet access status
-            internet_access = state.data.get("internet_access", False)
-            internet_policy_summary = state.data.get("internet_policy_summary", "")
-
             _keep_newest_cli_input(context, processed_cli_inputs, new_cli_input, state, gate=_submit)
 
             available_tools, _wire3_embodiment, _wire3_degraded = _surface_tools(
@@ -237,8 +233,6 @@ def submit_tick(
                 executor=executor,
                 context=context,
                 mode_info=mode_info,
-                internet_access=internet_access,
-                internet_policy_summary=internet_policy_summary,
                 available_tools=available_tools,
                 tool_descriptions=tool_descriptions,
                 context_pool_text=context_pool_text,
@@ -600,8 +594,6 @@ def _submit_request(
     executor: Any,
     context: Any,
     mode_info: Any,
-    internet_access: Any,
-    internet_policy_summary: Any,
     available_tools: list[str],
     tool_descriptions: dict[str, Any],
     context_pool_text: str,
@@ -651,8 +643,6 @@ def _submit_request(
 
     _shared_submit = planning_submit_shared_kwargs(
         mode_info=mode_info,
-        internet_access=internet_access,
-        internet_policy_summary=internet_policy_summary,
         available_tools=available_tools,
         tool_descriptions=tool_descriptions,
         context_pool_text=context_pool_text,

@@ -245,8 +245,8 @@ same process keeps the lower: a mode-switch re-exec, and `maxim peer restart` of
 lowered it. So does a long-lived robot runtime until its process restarts. A `maxim` the agent starts
 through its own `bash` tool does not inherit it (that tool passes no `MAXIM_*` variable).
 - `~/.maxim/util/internet_policy.json` — domain `allow_domains` / `block_domains` lists and fetch
-  limits (`max_fetch_bytes`, `request_timeout_s`, …). Page fetches honour them; search results do
-  not filter by them yet. A file that exists but cannot be read, or has an ill-typed domain list,
+  limits (`max_fetch_bytes`, `request_timeout_s`, …). Page fetches honour all of them; search honours
+  the domain lists, the request rate and the timeout. A file that exists but cannot be read, or has an ill-typed domain list,
   **disables internet access** until it is fixed (fail closed), with an ERROR in the log.
 
 When internet access is enabled, the following safeguards apply:

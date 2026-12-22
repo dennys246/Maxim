@@ -362,12 +362,12 @@ class TestFallbackBehavior:
         assert result.action is None
         assert result.confidence == 0.0
 
-    def test_get_fallback_action_internet_access_param(self):
-        """Verify internet_access param is accepted (future use)."""
+    def test_get_fallback_action_takes_no_internet_argument(self):
+        """#965: the parameter was never read; passing it is now a loud TypeError, not a silent no-op."""
         percept = MagicMock()
         percept.hard_override = None
-        result = FallbackBehavior.get_fallback_action("observe", percept, internet_access=True)
-        assert result == {"tool_name": "focus_interests", "params": {}}
+        with pytest.raises(TypeError):
+            FallbackBehavior.get_fallback_action("observe", percept, internet_access=True)  # type: ignore[call-arg]
 
     def test_get_fallback_action_with_custom_llm_unavailable(self, monkeypatch):
         """Test that custom llm_unavailable messages from config are used."""

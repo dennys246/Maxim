@@ -12,7 +12,7 @@ import math as _math
 import threading
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass, field, fields
+from dataclasses import KW_ONLY, dataclass, field, fields
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, TypeVar, overload
 
@@ -687,10 +687,11 @@ class StructuredContext:
     # writes the OPERATIONAL mode (loop_state.operational_mode, owner decision Q5).
     mode: str = "observe"
 
-    # Autonomy and internet access (Phase 1)
+    # Autonomy (Phase 1). The internet on/off is not carried here: the tools read it live per request (#832, #965).
     autonomy_level: str = "planning"  # "planning", "supervised", "autonomous"
-    internet_access: bool = False
-    internet_policy_summary: str = ""
+    # Keyword-only from here (#965): the two internet fields that sat here were removed, and a positional call
+    # written for them would otherwise slide its values into ``exploration_mode`` and the fields after it.
+    _: KW_ONLY
 
     # Exploration mode (Phase 2)
     exploration_mode: bool = False

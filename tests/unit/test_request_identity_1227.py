@@ -449,8 +449,6 @@ def _submit(worker: Any) -> bool:
             context_window_tokens=2048,
         ),
         autonomy_level=AutonomyLevel.SUPERVISED,
-        internet_access=False,
-        internet_policy_summary="",
         triggering_input="maxim hello",
         use_tool_prompting=True,
         available_tools={"respond"},

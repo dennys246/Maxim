@@ -847,8 +847,6 @@ def _base_submit_kw(**over: Any) -> dict[str, Any]:
         context=StructuredContext(timestamp=time.time(), cli_inputs=["the question"], cli_input_origins=[OPERATOR]),
         mode=_make_mode_info(),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         use_tool_prompting=True,
         available_tools={"send_message", "finish_simulation"},
         deliberation_available=False,

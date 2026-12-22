@@ -2,6 +2,30 @@
 
 This file tracks decisions that affect public behavior, repo structure, and long-term maintenance.
 
+## 2026-12-22 — The internet copies nothing read are deleted, and the policy summary claims only what is enforced (#965)
+
+### Decision (owner, 2026-12-22)
+
+- **Delete, not wire.** `state.data["internet_access"]` / `["internet_policy_summary"]`, the matching
+  `StructuredContext` and `LLMRequest` fields, `LLMWorker.submit_context`'s two parameters, the fallback's
+  `internet_access` parameter and `effective_internet_enabled` are removed end to end. The tools keep reading the
+  effective on/off and the operator's policy live per request (#832); nothing else holds a copy.
+- **Breaking, no shim.** Passing a removed name raises `TypeError`; the fields after `autonomy_level` in both
+  dataclasses are keyword-only so an old positional call cannot shift into the next field.
+- **`InternetAccessPolicy.summary()` says only what a tool enforces, and where.** It feeds only the startup log.
+
+### Reason
+
+No prompt or decision ever read the copies, and the on/off they carried was a launch snapshot that went stale when
+the agent lowered its session (#1345). Wiring a per-turn summary into the prompt would need every sentence enforced
+first; the summary overstated (unsafe-content checks on search snippets) and left out limits that are enforced.
+
+### Tradeoffs
+
+- The model is not told the internet policy. If that is wanted later, it is new work that reads the live getter and
+  renders only enforced rules, not a revival of these fields.
+- Embedders that passed the dead arguments must drop them (a loud break, recorded in the changelog).
+
 ## 2026-12-19 — A coding-agent line that may fine-tune a model, with the frozen-LLM thesis kept
 
 ### Decision (owner, 2026-12-19; docs/plans/coding_agent_learning.md CA1–CA8)
@@ -1125,7 +1149,7 @@ Owner decisions on #832 items 1, 3, 4 and 5 (item 2 waits for #922/#834). The fr
 
 1. **Search obeys the policy.** Results pass the policy's allow/block lists (`domain_refusal`, no DNS); the page limit is `max_pages_per_minute`, read per request.
 2. **`build_tool_registry(internet_launch_enabled=...)` is required and builds the getter.** No caller can hand the tools a policy, and forgetting is a `TypeError`.
-3. **The recorded internet state is the effective value at launch** in both runtimes. The live per-turn read waits for the `agent_loop` slices (#965).
+3. **The recorded internet state is the effective value at launch** in both runtimes. The live per-turn read waits for the `agent_loop` slices (#965). *Superseded 2026-12-22 by #965: nothing read the record, so it was removed.*
 4. **`InternetAccessPolicy` is frozen and operator-only:**
    - `enabled` moved out to a composed, never-persisted `EffectiveInternetPolicy(policy, enabled, source)`;
    - the three fields nothing read are retired;

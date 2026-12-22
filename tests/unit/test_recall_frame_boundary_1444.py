@@ -263,8 +263,6 @@ def _request(
         context=ctx,
         mode=ModeInfo(name="active", goal="help", context_prompt=""),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools={"respond"},
         deferred_inputs=deferred or [],
         followup=followup,  # the follow-up the prompt renders, carried structurally (#1943, P3)

@@ -45,8 +45,6 @@ def _request(*, context: Any = None, feed: Any = None, **kw: Any) -> Any:
         context=context or StructuredContext(timestamp=time.time()),
         mode=ModeInfo(name="active", goal="assist", context_prompt=""),
         autonomy_level=AutonomyLevel.SUPERVISED,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools={"respond"},
         tool_descriptions={"respond": "reply"},
         use_tool_prompting=True,
@@ -842,7 +840,7 @@ NOT_RENDERED_HERE = frozenset(
     {
         "active_goal", "active_goal_sub_goals", "available_environments", "bio_enrichment_context", "cli_inputs",
         "cluster_bias_sources", "comms_messages", "conversation_history", "detected_objects", "detected_people", "exploration_focus",
-        "exploration_session_id", "goal_history", "internet_policy_summary", "percept.content", "provenance_context",
+        "exploration_session_id", "goal_history", "percept.content", "provenance_context",
         "recent_logs", "recent_outcomes", "recent_percepts.cli_input", "recent_percepts.content",
         "recent_percepts.transcript_chunk", "root_goal", "statistical_suggestions", "working_memory_thoughts",
         "working_notes", "workspace_files",
@@ -854,7 +852,6 @@ NOT_RENDERED_HERE = frozenset(
 # sentinel (test_every_context_field_is_planted_or_skipped), so a new field cannot slip past unclassified.
 SKIPPED = {
     "timestamp": "a float",
-    "internet_access": "a bool",
     "exploration_mode": "a bool",
     "exploration_curiosity": "a float",
     "active_pattern_count": "an int (set to 1 to open the statistical section)",

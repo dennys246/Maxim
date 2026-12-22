@@ -190,8 +190,6 @@ def test_a_retry_to_a_stopped_pool_is_rejected() -> None:
             context=FakeContext(cli_inputs=["maxim hello"]),
             mode=_make_mode_info(),
             autonomy_level=AutonomyLevel.SUPERVISED,
-            internet_access=False,
-            internet_policy_summary="",
             triggering_input="maxim hello",
             use_tool_prompting=True,
             available_tools={"respond"},
