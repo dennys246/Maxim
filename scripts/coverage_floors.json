@@ -222,8 +222,8 @@
       "missing": 84
     },
     "src/maxim/simulation/sim_aut_build.py": {
-      "percent": null,
-      "missing": null
+      "percent": 93.7,
+      "missing": 25
     },
     "src/maxim/simulation/sim_teardown.py": {
       "percent": 95.7,
