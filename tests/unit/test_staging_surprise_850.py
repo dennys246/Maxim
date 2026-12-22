@@ -1,0 +1,240 @@
+"""#850 (1.4.0 gate item): the surprise a goal's long-term staging reads belongs to that goal.
+
+``ExecAgent._evaluate_staging`` read ``NAc.last_rpe``: the |RPE| of whatever NAc update came last. On the shipped path
+that was the contemplation observation ``_on_goal_completed`` makes just before staging, a link new to every goal (its
+outcome signature carries the goal id), so every non-refused goal staged with that link's first surprise: a constant
+0.5. Off it (a refused goal, a racing thread) it was some other event's. Owner decision 2026-12-21: staging reads the
+MAXIMUM |RPE| over the goal's OWN tool invocations (the executor stamps ``ToolOutput.rpe`` per invocation, #847), reset
+when the goal is accepted; a goal with no NAc update of its own reads 0.0.
+
+The red gate runs the shipped composition: the agent-fallback close (``agent_loop._close_fallback_call``) → the real
+``MaximAgent.close_tool_call`` → the real ``AgenticGoalAgent`` → the ``GoalCompleted`` it publishes → the real
+``ExecAgent._on_goal_completed`` with a real NAc → ``_evaluate_staging``. The rest call ``_evaluate_staging`` with a
+stranger's surprise left on NAc, so a stale read cannot pass by coincidence. The first-time-link half of the item: a
+new link's surprise reaches staging through the real bridge's per-invocation stamp
+(``test_a_first_time_links_surprise_is_the_one_staged``).
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from maxim.agents.maxim_agent import MaximAgent
+from maxim.utils.input_source import InputSource
+
+_GATE = pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="#850: staging reads NAc.last_rpe, not the goal's own surprise"
+)
+
+_STRANGER = 0.31  # an unrelated surprise left on NAc by some other update
+
+
+class _LoopSurface:
+    """What the loop's §3 reaches: ``MaximAgent``'s real close/refuse methods over a goal agent."""
+
+    close_tool_call = MaximAgent.close_tool_call
+    refuse_tool_call = MaximAgent.refuse_tool_call
+
+    def __init__(self, goal: Any) -> None:
+        self.goal = goal
+
+
+def _goal_agent(*, sub_goals: int = 0, bus: Any = None) -> Any:
+    from maxim.agents.agentic_goal_agent import AgenticGoalAgent
+    from maxim.agents.bus import AgentBus, FailureStrategy, GoalCompleted, GoalPriority, ProposedGoal, SubGoal
+
+    agent = AgenticGoalAgent(bus or AgentBus())
+    agent.completed = []  # type: ignore[attr-defined]
+    agent._bus.subscribe(GoalCompleted, agent.completed.append)  # type: ignore[attr-defined]
+    agent.propose = lambda gid, priority=GoalPriority.HIGH: agent._bus.publish(  # type: ignore[attr-defined]
+        ProposedGoal(
+            id=gid,
+            description=f"goal {gid}",
+            priority=priority,
+            tool_name=None if sub_goals else "read_file",
+            sub_goals=[
+                SubGoal(
+                    id=f"{gid}-s{i}", description=f"step {i}", tool_name="read_file", on_failure=FailureStrategy.SKIP
+                )
+                for i in range(sub_goals)
+            ],
+            origin=InputSource.OPERATOR,
+        )
+    )
+    return agent
+
+
+def _run_call(agent: Any, rpe: Any) -> None:
+    """The fallback path runs the goal's pending call and closes it with the executor-stamped output."""
+    from maxim.runtime import agent_loop
+
+    intent = agent.propose_intent(state=None, memory=None)
+    output = SimpleNamespace(success=True, output="ok", error=None, rpe=rpe)
+    agent_loop._close_fallback_call(_LoopSurface(agent), intent, {"tool_name": "read_file"}, output)
+
+
+def _staged_surprise(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, completed: Any) -> float:
+    """The ``rpe_raw`` ``ExecAgent._evaluate_staging`` builds its cycle context from for ``completed``."""
+    from maxim.agents import exec_agent
+
+    seen: list[float] = []
+
+    class _Stop(Exception):
+        pass
+
+    def _capture(**kw: Any) -> Any:
+        seen.append(kw["rpe_raw"])
+        raise _Stop
+
+    monkeypatch.setattr(exec_agent, "CycleContext", _capture)
+    me = SimpleNamespace(
+        _weight_learner=MagicMock(), _staging_dir=str(tmp_path), _nac=SimpleNamespace(last_rpe=_STRANGER)
+    )
+    with pytest.raises(_Stop):
+        exec_agent.ExecAgent._evaluate_staging(me, completed)
+    [value] = seen
+    return value
+
+
+@_GATE
+def test_a_finished_goal_stages_its_own_calls_surprise(monkeypatch, tmp_path):
+    """The red gate, on the shipped path: the real ExecAgent and NAc. Goal a's call was surprising (0.8); goal b's
+    call was attributed nothing. Before #850 both staged with their contemplation link's first surprise (0.5)."""
+    from maxim.agents import exec_agent
+    from maxim.agents.bus import AgentBus
+    from maxim.agents.memory_agent import MemoryAgent
+    from maxim.decisions.nac import NAc
+    from maxim.utils.call_identity import CallRole
+
+    bus = AgentBus()
+    execs = exec_agent.ExecAgent(bus, MemoryAgent(bus), shared_router=None, role=CallRole.AGENT)
+    execs.wire_nac(NAc())
+    execs.wire_staging(
+        str(tmp_path / "short_term_memory"), MagicMock(), MagicMock(), weights_path=str(tmp_path / "w.json")
+    )
+    staged: list[float] = []
+    real_context = exec_agent.CycleContext
+
+    def _capture(**kw: Any) -> Any:
+        staged.append(kw["rpe_raw"])
+        return real_context(**kw)
+
+    monkeypatch.setattr(exec_agent, "CycleContext", _capture)
+
+    agent = _goal_agent(bus=bus)
+    for gid, rpe in (("a", 0.8), ("b", None)):
+        execs._record_contemplation_meta(gid, contemplated=True, refined=False)
+        agent.propose(gid)
+        _run_call(agent, rpe=rpe)
+    assert [c.goal_id for c in agent.completed] == ["a", "b"]
+    assert staged == [pytest.approx(0.8), 0.0]
+
+
+@_GATE
+def test_a_goals_staging_reads_its_own_calls_surprise(monkeypatch, tmp_path):
+    """A goal whose call was surprising stages with THAT surprise, not the stranger's on NAc."""
+    agent = _goal_agent()
+    agent.propose("a")
+    _run_call(agent, rpe=0.8)
+    [done] = agent.completed
+    assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(0.8)
+
+
+@_GATE
+def test_a_goal_with_no_update_of_its_own_reads_no_surprise(monkeypatch, tmp_path):
+    """Goal A was surprising; goal B made no NAc update (no causal link attributed its call). B never inherits A's
+    surprise, nor the stranger's: it reads 0.0."""
+    agent = _goal_agent()
+    agent.propose("a")
+    _run_call(agent, rpe=0.8)
+    agent.propose("b")
+    _run_call(agent, rpe=None)
+    first, second = agent.completed
+    assert (first.goal_id, second.goal_id) == ("a", "b")
+    assert _staged_surprise(monkeypatch, tmp_path, second) == 0.0
+
+
+@_GATE
+@pytest.mark.parametrize(
+    "rpes", [(0.2, 0.9, 0.4), (0.9, 0.2, None), (-0.9, 0.2)], ids=["peak-in-middle", "peak-first", "signed"]
+)
+def test_a_goal_reads_the_peak_surprise_of_its_calls(monkeypatch, tmp_path, rpes):
+    """The goal's surprise is the MAXIMUM |RPE| over its own calls, wherever the peak falls (a signed stamp counts by
+    its magnitude)."""
+    agent = _goal_agent(sub_goals=len(rpes))
+    agent.propose("a")
+    for rpe in rpes:
+        _run_call(agent, rpe=rpe)
+    [done] = agent.completed
+    assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(0.9)
+
+
+@_GATE
+def test_a_preempted_goals_surprise_never_reaches_the_next_goal(monkeypatch, tmp_path):
+    """The reset is at acceptance: goal A's surprising call ran, then goal B preempted A before A completed. A's
+    (preempted) completion keeps A's surprise; B, with no update of its own, reads 0.0."""
+    agent = _goal_agent(sub_goals=2)
+    agent.propose("a")
+    _run_call(agent, rpe=0.7)
+    from maxim.agents.bus import GoalPriority
+
+    agent.propose("b", GoalPriority.CRITICAL)  # preempts a: a completes as failed, b is accepted
+    _run_call(agent, rpe=None)
+    _run_call(agent, rpe=None)
+    preempted, second = agent.completed
+    assert preempted.goal_id == "a" and not preempted.success
+    assert _staged_surprise(monkeypatch, tmp_path, preempted) == pytest.approx(0.7)
+    assert _staged_surprise(monkeypatch, tmp_path, second) == 0.0
+
+
+@_GATE
+def test_a_first_time_links_surprise_is_the_one_staged(monkeypatch, tmp_path):
+    """A goal's first call of a tool writes a NEW causal link. Its surprise (the real NAc's Rescorla-Wagner |R - V| on
+    that first update, stamped per invocation by the real tool-pain bridge) is what the goal stages with."""
+    from maxim.bridges.tool_pain_bridge import ToolPainBridge
+    from maxim.decisions.nac import NAc
+    from maxim.proprioception.pain import PainDetector
+
+    bridge = ToolPainBridge(nac=NAc(), pain_detector=PainDetector())
+    bridge.record_tool_start("read_file", "inv-1")
+    bridge.record_tool_complete("read_file", "inv-1", success=True)
+    first_link_rpe = bridge.pop_invocation_rpe("inv-1")
+    assert first_link_rpe is not None and first_link_rpe > 0.0
+
+    agent = _goal_agent()
+    agent.propose("a")
+    _run_call(agent, rpe=first_link_rpe)
+    [done] = agent.completed
+    assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(first_link_rpe)
+
+
+@_GATE
+def test_a_refused_goal_keeps_the_surprise_of_the_calls_that_ran(monkeypatch, tmp_path):
+    """A SKIP goal whose first call ran (0.8) and whose second autonomy refused ends ``refused``; its own surprise is
+    the call that ran. The refused call adds none."""
+    agent = _goal_agent(sub_goals=2)
+    agent.propose("a")
+    _run_call(agent, rpe=0.8)
+    intent = agent.propose_intent(state=None, memory=None)
+    assert _LoopSurface(agent).refuse_tool_call(intent["tool_call_id"], "forbidden") is True
+    [done] = agent.completed
+    assert done.refused
+    assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(0.8)
+
+
+@_GATE
+@pytest.mark.parametrize("rpe, expected", [(None, 0.0), (0.3, 0.3)], ids=["read", "write"])
+def test_a_surprise_kept_under_another_goals_id_is_never_read(monkeypatch, tmp_path, rpe, expected):
+    """The peak is keyed by goal id: a close that raced a preemption (ExecAgent's worker accepts goals unlocked) books
+    its surprise under ITS goal, never the goal that replaced it, whether b then reads it or adds its own to it."""
+    agent = _goal_agent()
+    agent.propose("b")
+    agent._goal_surprise = ("a", 0.77)  # a's late close landed after b was accepted
+    _run_call(agent, rpe=rpe)
+    [done] = agent.completed
+    assert done.goal_id == "b"
+    assert _staged_surprise(monkeypatch, tmp_path, done) == pytest.approx(expected)
