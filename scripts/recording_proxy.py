@@ -20,12 +20,15 @@ runs one proxy per role it can separate and points only that role's calls at it.
 The proxy is started with ``--role``, refuses anything else (``unattributed`` included), and stamps the role on every
 record; the exporter takes the role from the record and refuses a record without one. The stamp says which proxy a
 call reached, so it is only as true as the harness's wiring: the agent's provider entry points at the agent's proxy
-and nothing else does. A trainable (``aut`` or ``agent``) proxy is valid only behind a router that serves the
-agent's own cognition and no narrator, DM, NPC-pool or world-building call (for ``aut`` in a simulation, a
-``--aut-model`` split: without one ``simulation/orchestrator.py::_build_aut_router`` returns the shared world
-router). Pointing a shared router at a trainable proxy would stamp world text as trainable. The harness asserts the
-isolation before it starts the proxy, and after the run writes a sidecar (``proxy_run_id``, role, the assertion,
-the final stats) that the exporter requires (M112(a), (f)). **One store per proxy:** a second proxy on a store already in use is
+and nothing else does. The proxy is reached by address, so every router the process builds from a profile whose
+``base_url`` is this proxy records into it. A trainable (``aut`` or ``agent``) proxy is therefore reachable from exactly one
+place in the effective routing config, the agent's own: no other provider entry, profile or lane resolves to its
+address. A shared address would stamp world text as trainable. Today only a standalone ``agent`` run can meet this:
+``--aut-model`` builds the AUT's router on the same peer and lane addresses as the narrator's, so the harness refuses
+an ``aut`` proxy until the AUT can name an address of its own (#2021; owner decision 2026-12-21). The harness
+(P0's sweep runner, then P2's, with its guard test) asserts this before it starts the proxy. After the run it stops
+its clients, reads the stats below once ``in_flight == 0``, stops the proxy, and writes one sidecar per proxy run
+(``run-<proxy_run_id>.json``, which ``RECORD_FILE_RE`` does not match) that the exporter requires (M112(a), (f)). **One store per proxy:** a second proxy on a store already in use is
 refused (an exclusive lock), so ``seq`` stays one run's order.
 
 The store's contract:
@@ -45,7 +48,8 @@ The store's contract:
 - **Secrets in bodies are kept.** ``Authorization`` is forwarded and never written, but a prompt or tool output
   that contains a key keeps it. The store is as sensitive as the session: never commit or upload it unredacted.
 - **Never a log line.** Model text never goes to a logger (#1775); the log carries counts, ids and type names.
-- **Nothing hides.** ``GET /__proxy__/stats`` reports ``received``, ``in_flight``, ``recorded``,
+- **Nothing hides.** ``GET /__proxy__/stats`` reports the run's ``proxy_run_id`` and ``role`` (what a harness
+  needs for its run sidecar, M112(f)) and the counters ``received``, ``in_flight``, ``recorded``,
   ``record_failures``, ``incomplete_streams`` and ``proxy_errors``. A harness waits for ``in_flight == 0``, then
   trusts a run only if ``recorded == received`` and the other three are 0. A plain reply is sent after its record is
   written. A stream's client can finish (the OpenAI SDK stops at ``data: [DONE]``) before the record is written,
@@ -109,12 +113,12 @@ log = logging.getLogger("recording_proxy")
 FILE_TYPE = "recording_proxy_exchange"
 STATS_PATH = "/__proxy__/stats"
 # The roles a proxy records for (owner decisions 2026-12-21, module docstring): the agent's own cognition, in a sim and
-# standalone, which the exporter may train on; and the world's shared router, narrator and NPC together, which it may
-# not. An explicit list, so a new CallRole member becomes recordable only by an edit here.
+# standalone, which the exporter may train on; and a shared world-side router (narrator, DM, NPC pool, world
+# building), which it may not. An explicit list, so a new CallRole member becomes recordable only by an edit here.
 TRAINABLE_ROLES = (CallRole.AUT.value, CallRole.AGENT.value)
 WORLD_ROLE = "world"
 RECORDABLE_ROLES = (*TRAINABLE_ROLES, WORLD_ROLE)
-_FILE_RE = re.compile(r"^(\d{8})-[0-9a-f]{32}\.json$")
+RECORD_FILE_RE = re.compile(r"^(\d{8})-[0-9a-f]{32}\.json$")
 # The caller's X-Maxim-* request headers (as utils/http.py and the backends send them) that are forwarded and kept:
 # identity and routing ids only, never a key. No role header exists, so a record cannot say which role called.
 _MAXIM_HEADERS = tuple(
@@ -174,7 +178,9 @@ class RecordingStore:
         self._dir_fd: int | None = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try:
             fcntl.flock(self._dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self._seq = max((int(m.group(1)) for f in os.listdir(self.root) if (m := _FILE_RE.match(f))), default=0)
+            self._seq = max(
+                (int(m.group(1)) for f in os.listdir(self.root) if (m := RECORD_FILE_RE.match(f))), default=0
+            )
         except BlockingIOError:
             os.close(self._dir_fd)
             raise RuntimeError(
@@ -234,9 +240,11 @@ class RecordingStore:
             return
         self.note("recorded")
 
-    def stats(self) -> dict[str, int]:
+    def stats(self) -> dict[str, int | str]:
         with self._lock:
             return {
+                "proxy_run_id": self.run_id,
+                "role": self.recorded_role,
                 "received": self.received,
                 "in_flight": self.in_flight,
                 "recorded": self.recorded,
@@ -405,7 +413,7 @@ class RecordingProxy:
             self._serving = True
         self.server.serve_forever()
 
-    def shutdown(self, wait_s: float = _SHUTDOWN_WAIT_S) -> dict[str, int]:
+    def shutdown(self, wait_s: float = _SHUTDOWN_WAIT_S) -> dict[str, int | str]:
         """Stop accepting, wait (bounded) for in-flight exchanges to be recorded, then release the upstream and the
         store. Returns the final stats; exchanges still in flight at the bound are logged."""
         with self._state_lock:
@@ -617,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         "--role",
         required=True,
         choices=RECORDABLE_ROLES,
-        help="whose calls this proxy receives: aut or agent (the agent's own), or world (narrator and NPC together)",
+        help="whose calls this proxy receives: aut or agent (the agent's own), or world (narrator, DM, NPC pool, world building)",
     )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8099)

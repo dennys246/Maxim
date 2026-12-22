@@ -182,6 +182,11 @@ def _call_full(
     return resp.status, data, {k.lower(): v for k, v in resp.getheaders()}
 
 
+def _counts(stats: dict[str, Any]) -> dict[str, Any]:
+    """The counters of a stats reply, without the run identity (tested on its own)."""
+    return {k: v for k, v in stats.items() if k not in ("proxy_run_id", "role")}
+
+
 def _stats(**over: int) -> dict[str, int]:
     base = {
         "received": 1,
@@ -232,7 +237,7 @@ def test_plain_exchange_passes_through_and_is_recorded(proxy: RP.RecordingProxy)
     assert rec["maxim_headers"] == {"x-maxim-request-id": "req-1"}
     # ... and is never kept
     assert "sk-secret" not in json.dumps(rec)
-    assert proxy.store.stats() == _stats()
+    assert _counts(proxy.store.stats()) == _stats()
 
 
 def test_stream_is_forwarded_byte_for_byte_and_assembled(proxy: RP.RecordingProxy) -> None:
@@ -291,7 +296,7 @@ def test_a_failed_write_is_counted_and_the_client_still_answered(
     monkeypatch.setattr(RP, "atomic_write_json_at", boom)
     status, _ = _call(proxy, "POST", "/v1/chat/completions", {"model": "m"})
     assert status == 200
-    assert proxy.store.stats() == _stats(recorded=0, record_failures=1)
+    assert _counts(proxy.store.stats()) == _stats(recorded=0, record_failures=1)
     assert any("NOT recorded" in r.getMessage() for r in caplog.records)
     status, data = _call(proxy, "GET", RP.STATS_PATH)
     assert status == 200 and json.loads(data)["record_failures"] == 1
@@ -362,7 +367,7 @@ def test_a_stream_cut_upstream_is_an_error_for_the_client_never_a_short_answer(
         _call(proxy, "POST", "/v1/cut", {"model": "m", "stream": True})
     (rec,) = _records(proxy)
     assert rec["stream_complete"] is False and rec["error"]
-    assert proxy.store.stats() == _stats(incomplete_streams=1)
+    assert _counts(proxy.store.stats()) == _stats(incomplete_streams=1)
     assert any("incomplete" in r.getMessage() for r in caplog.records)
 
 
@@ -376,6 +381,17 @@ def test_maxim_headers_are_forwarded_and_others_are_not(proxy: RP.RecordingProxy
     seen = {k.lower(): v for k, v in _Upstream.seen[0]["headers"].items()}
     assert seen.get("x-maxim-agent-id") == "a1" and "x-other" not in seen
     assert _records(proxy)[0]["maxim_headers"] == {"x-maxim-agent-id": "a1"}
+
+
+def test_stats_name_the_run_its_records_carry(proxy: RP.RecordingProxy) -> None:
+    """A harness fills its run sidecar (M112(f)) from the stats endpoint: run id and role match every record."""
+    _call(proxy, "POST", "/v1/chat/completions", {"model": "m"})
+    (rec,) = _records(proxy)
+    status, data = _call(proxy, "GET", RP.STATS_PATH)
+    got = json.loads(data)
+    assert status == 200
+    assert got["proxy_run_id"] == rec["proxy_run_id"] == proxy.store.run_id
+    assert got["role"] == rec["role"] == proxy.store.recorded_role
 
 
 def test_get_error_passes_through(proxy: RP.RecordingProxy) -> None:
@@ -408,7 +424,7 @@ def test_a_proxy_crash_is_a_recorded_502(proxy: RP.RecordingProxy, monkeypatch: 
     assert status == 502 and json.loads(data)["error"]["type"] == "proxy_RuntimeError"
     (rec,) = _records(proxy)
     assert rec["error"] == "proxy_RuntimeError"
-    assert proxy.store.stats() == _stats(proxy_errors=1)
+    assert _counts(proxy.store.stats()) == _stats(proxy_errors=1)
 
 
 def test_in_flight_counts_an_exchange_until_it_is_recorded(
@@ -429,7 +445,7 @@ def test_in_flight_counts_an_exchange_until_it_is_recorded(
     assert proxy.store.stats()["in_flight"] == 1 and proxy.store.stats()["recorded"] == 0
     gate.set()
     t.join(10)
-    assert proxy.store.stats() == _stats()
+    assert _counts(proxy.store.stats()) == _stats()
 
 
 def test_the_store_is_private_and_a_new_run_continues_its_sequence(tmp_path: Path) -> None:
@@ -511,7 +527,7 @@ def test_a_bad_content_length_is_refused_and_recorded(proxy: RP.RecordingProxy) 
         assert s.recv(4096).startswith(b"HTTP/1.1 400")
     (rec,) = _records(proxy)
     assert rec["error"] == "bad_content_length"
-    assert proxy.store.stats() == _stats()
+    assert _counts(proxy.store.stats()) == _stats()
 
 
 def test_a_crash_on_a_kept_alive_connection_still_answers_502(
@@ -553,7 +569,7 @@ def test_a_stream_that_ends_without_done_is_incomplete(proxy: RP.RecordingProxy)
     assert status == 200 and b"[DONE]" not in data
     (rec,) = _records(proxy)
     assert rec["error"] is None and rec["stream_complete"] is False
-    assert proxy.store.stats() == _stats(incomplete_streams=1)
+    assert _counts(proxy.store.stats()) == _stats(incomplete_streams=1)
 
 
 def test_a_client_that_hangs_up_mid_stream_is_recorded_incomplete(proxy: RP.RecordingProxy) -> None:
@@ -590,7 +606,7 @@ def test_shutdown_waits_for_an_exchange_in_flight(
     threading.Timer(1.5, gate.set).start()  # past BaseServer.shutdown's 0.5 s poll: only wait_idle can cover it
     stats = p.shutdown()
     t.join(10)
-    assert stats == _stats()
+    assert _counts(stats) == _stats()
     assert len(list((tmp_path / "store").glob("*.json"))) == 1
     p.store.close()  # idempotent: a second close touches nothing
 
@@ -692,4 +708,4 @@ def test_a_non_ascii_content_length_is_a_400_not_a_crash(proxy: RP.RecordingProx
         assert s.recv(4096).startswith(b"HTTP/1.1 400")
     (rec,) = _records(proxy)
     assert rec["error"] == "bad_content_length"
-    assert proxy.store.stats() == _stats()
+    assert _counts(proxy.store.stats()) == _stats()
