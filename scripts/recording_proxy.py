@@ -20,8 +20,8 @@ runs one proxy per role it can separate and points only that role's calls at it.
 The proxy is started with ``--role``, refuses anything else (``unattributed`` included), and stamps the role on every
 record; the exporter takes the role from the record and refuses a record without one. The stamp says which proxy a
 call reached, so it is only as true as the harness's wiring: the agent's provider entry points at the agent's proxy
-and nothing else does. The proxy is reached by address, so every router the process builds from a profile whose
-``base_url`` is this proxy records into it. A trainable (``aut`` or ``agent``) proxy is therefore reachable from exactly one
+and nothing else does. The proxy is reached by address, so every router the process builds from a provider entry,
+profile or lane whose address is this proxy records into it. A trainable (``aut`` or ``agent``) proxy is therefore reachable from exactly one
 place in the effective routing config, the agent's own: no other provider entry, profile or lane resolves to its
 address. A shared address would stamp world text as trainable. Today only a standalone ``agent`` run can meet this:
 ``--aut-model`` builds the AUT's router on the same peer and lane addresses as the narrator's, so the harness refuses
