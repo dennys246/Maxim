@@ -12,19 +12,20 @@ item 1). GET requests (``/v1/models``) pass through unrecorded; other methods ge
 **One proxy per role** (owner decisions 2026-12-21). Nothing on the wire says which role made a call, so the harness
 runs one proxy per role it can separate and points only that role's calls at it. The roles (``RECORDABLE_ROLES``):
 
-- ``aut`` and ``agent`` (``utils/call_identity.py::CallRole``): the agent's own cognition, inside a simulation and
-  standalone. These are ``TRAINABLE_ROLES``, the only ones the P3 exporter may train on.
-- ``world``: the world's shared router, narrator and NPC calls together. They share one router today (only the
-  ``--aut-model`` split gives the agent a router of its own), so one proxy cannot tell them apart and the label says
-  so rather than guess. Recorded for the audit, never trained on.
+- ``aut`` and ``agent`` (``utils/call_identity.py::CallRole``): the agent's own cognition, ``aut`` inside a
+  simulation and ``agent`` standalone. These are ``TRAINABLE_ROLES``, the only ones the P3 exporter may train on.
+- ``world``: a shared world-side router (narrator, DM, NPC pool, world building). One proxy cannot tell those calls
+  apart, so the label says so rather than guess. Recorded for the audit, never trained on.
 
 The proxy is started with ``--role``, refuses anything else (``unattributed`` included), and stamps the role on every
 record; the exporter takes the role from the record and refuses a record without one. The stamp says which proxy a
 call reached, so it is only as true as the harness's wiring: the agent's provider entry points at the agent's proxy
-and nothing else does. An ``aut`` proxy is valid only in a run whose agent has a router of its own (a
-``--aut-model`` split, ``simulation/orchestrator.py::_build_aut_router``): without one the agent shares the world
-router, so pointing that router at an ``aut`` proxy would stamp narrator and NPC text as trainable. The harness
-asserts the split before it starts an ``aut`` proxy (M112(a)). **One store per proxy:** a second proxy on a store already in use is
+and nothing else does. A trainable (``aut`` or ``agent``) proxy is valid only behind a router that serves the
+agent's own cognition and no narrator, DM, NPC-pool or world-building call (for ``aut`` in a simulation, a
+``--aut-model`` split: without one ``simulation/orchestrator.py::_build_aut_router`` returns the shared world
+router). Pointing a shared router at a trainable proxy would stamp world text as trainable. The harness asserts the
+isolation before it starts the proxy, and after the run writes a sidecar (``proxy_run_id``, role, the assertion,
+the final stats) that the exporter requires (M112(a), (f)). **One store per proxy:** a second proxy on a store already in use is
 refused (an exclusive lock), so ``seq`` stays one run's order.
 
 The store's contract:
