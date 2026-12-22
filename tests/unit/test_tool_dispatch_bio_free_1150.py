@@ -15,11 +15,12 @@ the call-time imports, and the deletion probe "re-add the import" would stay gre
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+
+from tests._child_env import isolation_env, without_maxim_overrides
 
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -157,9 +158,12 @@ _CALL_PROBE = _PRELUDE + textwrap.dedent(
 
 
 def _run(probe: str, tmp_path: Path) -> dict:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MAXIM_")}
-    env["PYTHONPATH"] = str(SRC)
-    env["HOME"] = str(tmp_path)
+    env = {
+        **without_maxim_overrides(),
+        "PYTHONPATH": str(SRC),
+        "HOME": str(tmp_path),
+        **isolation_env(),  # beside HOME: the host's /etc/cloudflared and LLM spawn records never reach the child
+    }
     proc = subprocess.run(
         [sys.executable, "-c", probe, json.dumps(BIO_PACKAGES), str(SRC)],
         capture_output=True,
