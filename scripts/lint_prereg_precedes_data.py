@@ -167,6 +167,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -302,7 +303,10 @@ class LintError(RuntimeError):
 
 
 def _git(repo_root: Path, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=True, timeout=120)
+    try:
+        r = subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as exc:  # a hung git is a typed failure every caller handles, not a traceback
+        raise LintError(f"git {' '.join(args)}: timed out after {exc.timeout}s") from exc
     if r.returncode != 0 and not check:
         return ""
     if r.returncode != 0:
@@ -501,6 +505,85 @@ def declaration_history(repo_root: Path, ref: str, prereg: Path) -> dict[str, di
             for k in keys:
                 out[kind].setdefault(k, int(ct))
     return out
+
+
+# Any markdown heading outside a fenced code block ends an amendment's body, as the next amendment header does.
+_HEADING = re.compile(r"^#{1,6}\s")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _block_end(text: str, at: int, end: int) -> int:
+    """Where the block starting at ``at`` ends: the first markdown heading line before ``end`` that sits outside a
+    fenced code block (a ``# comment`` in a shell snippet is not a heading; delta review 3), else ``end``. Fences
+    follow CommonMark (delta review 4): a closer is the opener's character, at least as long, with nothing after it,
+    so a fenced ```` ```bash ```` line inside a longer fence does not close it."""
+    pos, fence = at, ""
+    for line in text[at:end].splitlines(keepends=True):
+        m = _FENCE.match(line.rstrip("\n"))
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = ""
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+        elif _HEADING.match(line):  # the header line itself is never a heading
+            return pos
+        pos += len(line)
+    return end
+
+
+def amendment_body(text: str, number: int) -> str:
+    """Amendment ``number``'s text: each block headed ``number``, from its header line to the next amendment header
+    or markdown heading outside a fenced code block, trailing whitespace dropped, so appending the next amendment
+    (with its blank-line separator) never changes it. Two blocks with one number are both its text, so a second
+    header added later changes the body (delta review 3: it cannot borrow the first block's time). Empty when absent.
+    Headers are found line-anchored (:data:`_AMENDMENT_LINE`), so a bold mention in prose is not one."""
+    starts = [(int(m.group(1)), m.start()) for m in _AMENDMENT_LINE.finditer(text)]
+    blocks = []
+    for i, (n, at) in enumerate(starts):
+        if n == number:
+            end = starts[i + 1][1] if i + 1 < len(starts) else len(text)
+            blocks.append(text[at : _block_end(text, at, end)].rstrip())
+    return "\n\n".join(blocks)
+
+
+@dataclass(frozen=True)
+class AmendmentHistory:
+    """One amendment's life on a ref's first-parent line: when it first appeared, each distinct body it has had (in
+    order), and whether it ever disappeared after appearing. Built in memory from git, never persisted, so CC3 does
+    not apply."""
+
+    first_time: int
+    versions: tuple[str, ...]
+    removed: bool
+
+    @property
+    def frozen(self) -> bool:
+        """Unchanged since it first appeared: one body, never removed (B4 7b: a pre-data statement edited after data
+        is not pre-data)."""
+        return len(self.versions) == 1 and not self.removed
+
+
+def amendment_history(repo_root: Path, ref: str, prereg: Path) -> dict[int, AmendmentHistory]:
+    """Every amendment's :class:`AmendmentHistory` on ``ref``'s first-parent chain, read beside
+    :func:`declaration_history` (which dates declarations; this one says whether the text held still)."""
+    first: dict[int, int] = {}
+    versions: dict[int, list[str]] = {}
+    removed: set[int] = set()
+    log = _git(repo_root, "log", "--first-parent", "--reverse", "--format=%H %ct", ref, "--", str(prereg))
+    for line in log.split("\n"):
+        if not line.strip():
+            continue
+        sha, ct = line.split()
+        present = _git(repo_root, "cat-file", "-t", f"{sha}:{prereg.as_posix()}", check=False).strip() == "blob"
+        text = _git(repo_root, "show", f"{sha}:{prereg.as_posix()}") if present else ""
+        numbers = {int(m.group(1)) for m in _AMENDMENT_LINE.finditer(text)}
+        removed |= set(first) - numbers
+        for n in sorted(numbers):
+            body = amendment_body(text, n)
+            first.setdefault(n, int(ct))
+            if not versions.get(n) or versions[n][-1] != body:
+                versions.setdefault(n, []).append(body)
+    return {n: AmendmentHistory(first[n], tuple(versions[n]), n in removed) for n in first}
 
 
 def prereg_map(repo_root: Path) -> tuple[dict[str, set[Path]], dict[str, set[Path]], list[str]]:
