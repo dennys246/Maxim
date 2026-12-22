@@ -16,6 +16,10 @@ from typing import Any, Literal
 from maxim.doctor.platform_detect import PlatformInfo, detect_wsl_ip
 from maxim.runtime.config_loader import SECRET_REDACTED
 
+# ``claimed_by_a_distribution`` lives in ``utils/child_env.py`` (public, shared with ``doctor/advisories.py``, #1295);
+# this module-level name is the one ``check_maxim_install`` calls and ``tests/unit/test_child_env.py`` patches.
+from maxim.utils.child_env import claimed_by_a_distribution as _claimed_by_a_distribution
+
 logger = logging.getLogger(__name__)
 
 Status = Literal["ok", "warn", "fail", "info"]
@@ -2501,22 +2505,6 @@ def check_disk_space() -> CheckResult:
     )
 
 
-def _claimed_by_a_distribution(pkg_dir: Path) -> bool:
-    """True when an installed distribution's RECORD lists ``<pkg_dir>/__init__.py`` (a real, non-editable install)."""
-    from importlib import metadata
-
-    target = (pkg_dir / "__init__.py").resolve()
-    for dist in metadata.distributions():
-        for file in dist.files or ():
-            if file.name == "__init__.py" and file.parent.name == pkg_dir.name:
-                try:
-                    if Path(str(dist.locate_file(file))).resolve() == target:
-                        return True
-                except (OSError, RuntimeError, NotImplementedError):
-                    continue  # a distribution whose files cannot be located claims nothing
-    return False
-
-
 def _child_maxim_dir(timeout: float = 60.0) -> Path | str:
     """Where a child started like Maxim's own spawns (``child_env()``) resolves ``maxim``; the error text on failure."""
     import subprocess
@@ -2602,6 +2590,64 @@ def check_maxim_install(site_dirs: tuple[str, ...] | None = None) -> CheckResult
             fix="Make the checkout the venv's install (`pip install -e .` there), or export PYTHONPATH=<checkout>/src (absolute)",
         )
     return CheckResult(name=name, status="ok", message=f"checkout at {imported}; children import the same tree")
+
+
+OFFLINE_EXEMPT_ATTR = "_handles_offline_itself"
+"""The function attribute that keeps ``_wrap_checks_for_offline`` off a check (R7): set by
+:func:`_handles_offline_itself` next to the check it marks, never kept in a separate list of names."""
+
+
+def _handles_offline_itself(fn: Any) -> Any:
+    """Mark a check the offline wrapper must not touch: it catches ``OfflineRefusal`` itself, and the wrapper would
+    turn its own verdict (an affected FAIL) into INFO once the thread booked a refusal (#1295, A2 and B2)."""
+    setattr(fn, OFFLINE_EXEMPT_ATTR, True)
+    return fn
+
+
+@_handles_offline_itself
+def check_advisories(*, allow_fetch: bool) -> CheckResult:
+    """Published security advisories against this interpreter's install (#1295 piece 1, ``doctor/advisories.py``).
+
+    ``allow_fetch`` is required: ``maxim doctor`` passes True (it may contact api.github.com, at most once per
+    24 h), ``maxim.diagnose()`` passes False (cache only, D10). Exempt from the offline wrapper
+    (``@_handles_offline_itself``): it catches ``OfflineRefusal`` itself and judges its cache, so an affected install
+    stays FAIL offline. An unexpected error is a FAIL row, never a crash.
+    """
+    from maxim.doctor import advisories
+    from maxim.utils.net import redact_urls
+
+    name = "Security advisories"
+    try:
+        enabled, config_note = advisories.check_enabled()
+        if not enabled:
+            return CheckResult(
+                name=name,
+                status="info",
+                message=(
+                    "advisory check off (it contacts api.github.com; "
+                    "`maxim config set doctor.advisory_check true` turns it on)"
+                ),
+            )
+        outcome = advisories.judge(allow_fetch=allow_fetch)
+    except Exception as e:  # the whole check is wrapped: an unexpected error is a FAIL row (the note, C2)
+        detail = redact_urls(str(e))[:200]
+        logger.warning("advisory check failed: %s: %s", type(e).__name__, detail)
+        return CheckResult(
+            name=name,
+            status="fail",
+            message=f"could not check: unexpected {type(e).__name__}: {detail}",
+            fix="Report this; meanwhile check https://github.com/dennys246/Maxim/security/advisories by hand",
+            retry_id="advisories",
+        )
+    notes = [*outcome.notes, *([config_note] if config_note else [])]
+    message = outcome.message + "".join(f" [{n}]" for n in notes if n)
+    return CheckResult(
+        name=name,
+        status=outcome.status,
+        message=message,
+        fix=outcome.fix,
+        retry_id="advisories" if outcome.status in ("warn", "fail") else None,
+    )
 
 
 def check_ram_headroom() -> CheckResult:
@@ -4189,11 +4235,15 @@ def run_all_checks(
     peer_url: str | None = None,
     peer_key: str | None = None,
     embodiment_ref: str | None = None,
+    allow_fetch: bool,
 ) -> list[tuple[str, list[CheckResult]]]:
     """Return ordered ``[(section_name, results)]`` for ``maxim doctor``.
 
     Parameters
     ----------
+    allow_fetch
+        Required (#1295, D10): whether the advisory check may contact api.github.com. ``maxim doctor`` passes
+        True; ``maxim.diagnose()`` passes False, so a library caller never makes an outside call.
     role
         Explicit role override: ``"peer"``, ``"leader"``, ``"solo"``.
         ``None`` triggers auto-detection.
@@ -4215,6 +4265,7 @@ def run_all_checks(
         check_disk_space(),
         check_ram_headroom(),
         check_maxim_install(),
+        check_advisories(allow_fetch=allow_fetch),
         check_storage_footprint(),
         check_user_profiles(),
         check_llm_routing(),
@@ -4350,6 +4401,7 @@ __all__ = [
     "check_disk_space",
     "check_ram_headroom",
     "check_maxim_install",
+    "check_advisories",
     "check_inference_coherence",
     "check_peer_url_reachable",
     "check_peer_key_set",
@@ -4424,7 +4476,7 @@ def _wrap_checks_for_offline() -> None:
     for attr, value in list(module.items()):
         if not (inspect.isfunction(value) and value.__module__ == __name__):
             continue
-        if attr.startswith("check_"):
+        if attr.startswith("check_") and not getattr(value, OFFLINE_EXEMPT_ATTR, False):
             module[attr] = _refused_offline_row(value)
 
 

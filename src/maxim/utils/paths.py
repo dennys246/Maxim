@@ -269,8 +269,7 @@ def data_home() -> Path:
     global _data_home_cache
     if _data_home_cache is not None:
         return _data_home_cache
-    raw = os.environ.get("MAXIM_DATA_HOME", "")
-    base = Path(raw) if raw else Path.home() / ".maxim"
+    base = data_home_path()
     try:
         base.mkdir(parents=True, exist_ok=True)
     except PermissionError:
@@ -282,6 +281,16 @@ def data_home() -> Path:
         )
     _data_home_cache = base
     return base
+
+
+def data_home_path() -> Path:
+    """Where :func:`data_home` is (or would be), WITHOUT creating it, caching it or exiting: the resolved home when
+    there is one, else ``$MAXIM_DATA_HOME`` or ``~/.maxim``. For a reader that must never stop the process on an
+    unwritable home (a run's start reading the advisory cache, #1295)."""
+    if _data_home_cache is not None:
+        return _data_home_cache
+    raw = os.environ.get("MAXIM_DATA_HOME", "")
+    return Path(raw) if raw else Path.home() / ".maxim"
 
 
 def data_home_if_resolved() -> Path | None:

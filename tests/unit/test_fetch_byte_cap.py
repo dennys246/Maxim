@@ -56,6 +56,28 @@ def test_fetch_url_stops_downloading_at_the_cap(served) -> None:
     assert served["body"].pulled <= (1_000_000 // CHUNK) + 2
 
 
+def test_request_on_a_registered_endpoint_stops_at_the_cap(served, monkeypatch) -> None:
+    """``request(max_bytes=)`` (#1295) shares fetch_url's capped read: params and the bounded Accept-Encoding reach
+    the server, and reading stops at the cap."""
+    seen: dict = {}
+    inner = _http._registry._clients[_http._EXTERNAL_ENDPOINT]
+    original = inner._transport.handle_request
+
+    def recording(request: httpx.Request) -> httpx.Response:
+        seen["url"], seen["encoding"] = str(request.url), request.headers.get("accept-encoding")
+        return original(request)
+
+    monkeypatch.setattr(inner._transport, "handle_request", recording)
+    resp = _http.request(
+        "GET", _http._EXTERNAL_ENDPOINT, "https://big.example/file", params={"page": 2}, max_bytes=500_000
+    )
+    assert len(resp.content) == 500_000 and resp.truncated is True
+    assert served["body"].pulled <= (500_000 // CHUNK) + 2
+    assert seen == {"url": "https://big.example/file?page=2", "encoding": "gzip, deflate"}
+    with pytest.raises(ValueError, match="max_bytes"):
+        _http.request("GET", _http._EXTERNAL_ENDPOINT, "https://big.example/file", max_bytes=-1)
+
+
 def test_fetch_url_without_a_cap_is_unchanged(served) -> None:
     resp = _http.fetch_url("https://big.example/file")
     assert len(resp.content) == CHUNK * TOTAL_CHUNKS

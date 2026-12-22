@@ -1276,6 +1276,12 @@ def diagnose(
     Before 1.3.1 this ran without the role the CLI exports at startup, so it skipped the remote-leader
     probe and reported all-passed where ``maxim doctor`` exited 1.
 
+    One difference from ``maxim doctor``, by design: the "Security advisories" row (#1295) never contacts
+    api.github.com from here. It judges the cache ``maxim doctor`` keeps (``<data home>/util/advisory_cache.json``,
+    refreshed at most once per 24 h), so with no cache, or none newer than 7 days, it reports FAIL "could not check"
+    until ``maxim doctor`` runs once with network access. ``maxim config set doctor.advisory_check false`` turns the
+    row off (INFO).
+
     Args:
         peer: Remote peer URL to test (e.g.
             ``"https://maxim.example.com/v1"``).
@@ -1289,7 +1295,8 @@ def diagnose(
     from maxim.doctor.checks import run_all_checks
 
     info = detect_platform()
-    sections = run_all_checks(info, role="peer" if peer else None, peer_url=peer, peer_key=api_key)
+    # Never an outside call from the library (#1295 D10): the advisory row reads the cache `maxim doctor` keeps.
+    sections = run_all_checks(info, role="peer" if peer else None, peer_url=peer, peer_key=api_key, allow_fetch=False)
     return DiagnosticReport(platform=info, sections=sections)
 
 

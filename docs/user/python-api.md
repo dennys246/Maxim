@@ -44,12 +44,18 @@ Top-level functions for common operations. All heavy imports are deferred.
 | `run(model, goal, headless, robot, home_dir, learning)` | Run the agentic cycle; `goal` is initial input and `robot` requires `headless=False` | None (blocks until interruption) |
 | `imagine(goal, mode, scenario, model, resume)` | Run a simulation | `Session` |
 | `connect(robot_type, name, config)` | Connect to a robot (unpinned: robots.yaml and its pins are not read; #1806) | `RobotController` |
-| `diagnose(peer, api_key)` | Environment diagnostics | `DiagnosticReport` |
+| `diagnose(peer, api_key)` | Environment diagnostics (never contacts api.github.com; see below) | `DiagnosticReport` |
 | `observe(subsystem, keyword, limit)` | Query cognitive state | `dict` |
 | `introspect(...)` | Alias for `observe()` | `dict` |
 | `list_models()` | Available LLM profiles (with download/ready status) | `dict[str, list[ModelInfo]]` |
 | `download_model(name)` | Download a local LLM model | `bool` |
 | `delete_model(name)` | Delete a downloaded model to free disk space | `bool` |
+
+`diagnose()` runs `maxim doctor`'s checks with one difference: its "Security advisories" row never makes an outside
+call. `maxim doctor` reads the repository's published advisories from `api.github.com` (unauthenticated, at most once
+per 24 h) into `util/advisory_cache.json` in the data home (default `~/.maxim`); `diagnose()` and every embedder judge that cache only, so with no
+cache, or no good check in 7 days, the row is FAIL "could not check" (WARN while a good check is 1 to 7 days old)
+until `maxim doctor` runs once with network access. `maxim config set doctor.advisory_check false` turns the row off (INFO).
 
 `run(home_dir=...)` roots API-owned memory, data, and session files there. Its path-taking file tools
 (`read_file`, `write_file`, `edit_file`, `glob`, `search_code`, the git tools) refuse any path outside

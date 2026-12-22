@@ -56,6 +56,10 @@ dependencies = [
     # either optional extra still get it. POSIX fcntl + Windows
     # msvcrt wrapped under one API.
     "filelock>=3.0,<4.0",
+    # PEP 440 version ordering for `maxim doctor`'s published-advisory check (#1295 D7): the reference implementation,
+    # not a hand-rolled comparator. A `--no-deps` install without it reads "could not check the install".
+    # No upper cap: `packaging` keeps `Version` stable across majors, and a cap would conflict with other tools' pins.
+    "packaging>=22.0",
 ]
 
 [project.urls]
