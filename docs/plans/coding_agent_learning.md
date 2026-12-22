@@ -506,9 +506,9 @@ All are mechanization backlog row **M112** until their checks land:
   runner, which refuses to start without a pass.
 - **(f) A trainable recording proxy is reachable from exactly one place in the effective routing config, the
   agent's own, and every proxy run has a passing sidecar** (owner decisions 2026-12-21). The proxy is wired in by address (a provider's
-  `base_url`), not by router object, so every router the process builds from a profile whose `base_url` is the
+  `base_url`), not by router object, so every router the process builds from a provider entry, profile or lane whose address is the
   proxy's records into it, whatever made the call. Before it starts an `aut` or `agent` proxy the harness asserts,
-  from the effective `llm.json` and profiles it built, that the agent's entry resolves to this proxy and no other provider entry, profile, lane or
+  from the effective routing config (`llm.json` provider entries, profiles, lanes, fallbacks), that the agent's entry resolves to this proxy and no other provider entry, profile, lane or
   fallback placement does: the narrator/world router, an NPC pool's router and the process's other routers (the
   benchmark paper writer, research mode's LLM, foundry curation) all reach a different address. For `agent` that
   is the standalone agent run, not the scenario writer (`--generate-simulation`) or research mode, which also bind

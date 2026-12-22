@@ -47,7 +47,7 @@ backend makes the HTTP call through `utils/http.py`.
 The fine-tune line uses the `openai_compatible` provider type (`models/language/cloud_dispatch.py::OPENAI_TYPES`),
 served by `models/language/openai_backend.py::_OpenAIBackend`. With `allow_local_endpoints` on the provider entry,
 `utils/net.py::validate_base_url` accepts plain `http://` to a private-network address. This is the seam where the
-recording proxy is inserted: the profile's `base_url` points at the proxy instead of the model server. Nothing above
+recording proxy is inserted: a provider entry's `base_url` points at the proxy instead of the model server. Nothing above
 the backend changes.
 
 Every `_OpenAIBackend` call sends an `X-Maxim-Request-Id` header (`models/language/mesh_trace.py::REQUEST_ID_HEADER`).
