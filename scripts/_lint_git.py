@@ -430,8 +430,8 @@ class PushUnit:
 #   protection bypass, and every consumer still scans the diff.
 # - Merge method. A squash-merged stack resolves like a merge-commit stack: each squash commit is its PR's exact
 #   merge commit, on the same adjacency evidence. A rebase-merged stack's upper member that lands as several
-#   commits does NOT resolve (GitHub's merge_commit_sha is its last commit, whose first parent is its own commit):
-#   its units read as direct pushes. That is stricter for most lints, BUT lint_secrets then skips that PR's title
+#   commits does NOT resolve (GitHub's merge_commit_sha is its last commit, whose first parent is its own commit),
+#   and neither does any member above it (the walk down hits that commit): their units read as direct pushes. That is stricter for most lints, BUT lint_secrets then skips that PR's title
 #   and body (fail-open for PR text; the PR's own run scanned it). Linked stacks merge with a merge commit by
 #   PRACTICE: the owner merges every PR with a merge commit; the repo does not refuse squash or rebase.
 _LISTING_PAGE = 100
