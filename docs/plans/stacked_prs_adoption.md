@@ -1,7 +1,7 @@
 # Adopting GitHub stacked pull requests
 
-Status: **plan, owner-approved in principle (2026-12-19); not yet in force.** The §5 measurements are done except
-the classic-protection path; the rules below take effect when the readiness change in §4 and the trial in §6 are done. Until then, chained PRs keep today's
+Status: **plan, owner-approved in principle (2026-12-19); not yet in force.** The §5 measurements are done,
+including the classic-protection path (2026-12-20 and 12-21); the rules below take effect when the readiness change in §4 and the trial in §6 are done. Until then, chained PRs keep today's
 flow (one PR at a time, each caught up with `main` before it merges), except the single §6 trial stack.
 
 ## 1. Why
@@ -34,12 +34,12 @@ scanning through CodeQL default setup as here, no bypass) plus a signed-commits 
 | Unlink (`gh stack unstack <stack>`, which is `POST /repos/{owner}/{repo}/stacks/{n}/unstack`), then merge the bottom PR | **The upper PRs keep their SHAs.** They are not retargeted: the next PR keeps the merged branch as its base until `gh pr edit <n> --base main`. Deleting the merged branch first **closes** the PR above it. REST update-branch works again once a stack is unlinked. |
 | Bring a linked stack up to date | REST "update branch" (`gh pr update-branch`) is refused for a stacked PR. GraphQL `updatePullRequestBranch(updateMethod: MERGE)` works and makes merge commits signed by GitHub (the same signer as today's update-branch, so no local signing window). It does **not** carry up: each layer is updated in turn, bottom to top, and each merges its own base branch. Until every layer is updated the stack merge is refused ("Stack needs to be rebased: PR #… is not a linear descendant of PR #…'s branch"). |
 | Up to date | `strict` applies to every layer against `main`. An upper layer's `mergeStateStatus` is not reliable (it briefly read CLEAN while behind); the compare API's `behind_by` is. |
-| Merge a linked PR with `gh pr merge` or the REST merge endpoint | Refused; a stacked PR merges through `PUT /repos/{owner}/{repo}/pulls/{n}/merge-async`, whose outcome is read from `GET …/pulls/{n}/merge-async/{id}` (undocumented; found in the gh-stack client). |
+| Merge a linked PR with `gh pr merge` or the REST merge endpoint | Refused; a stacked PR merges through `PUT /repos/{owner}/{repo}/pulls/{n}/merge-async`, whose outcome the gh-stack client reads from `GET …/pulls/{n}/merge-async/{id}` (undocumented). Under classic protection that GET returned 404, and "enqueued" was returned for stacks that then never merged (§5): confirm a merge by ancestry, never by the response. |
 | CI | Runs on every PR's own head, and re-runs after an automatic rebase or a merge-update. |
 
-**Not measured:** this repository enforces its required checks, `strict` and admin enforcement through classic
-branch protection, not a ruleset; the test used a ruleset. §5 re-runs the red-upper-layer case on the public scratch
-repository under classic protection before any rule here is relied on.
+**Classic protection, measured separately:** this repository enforces its required checks, `strict` and admin
+enforcement through classic branch protection, not a ruleset, and the tests above used a ruleset. §5 records the
+red-upper-layer and behind-`main` cases re-run on the public scratch repository under classic protection.
 
 ## 3. The rules
 
@@ -51,8 +51,8 @@ repository under classic protection before any rule here is relied on.
 1. **A linked stack merges whole.** It merges by merging its top PR, and never by merging a lower PR: GitHub merges
    a lower PR of a linked stack on its own even while a layer above is red, and then rewrites every PR above it. For a red gate cited in `scripts/release_gates.json`,
    `scripts/lint_release_gates.py::red_gate_problems` then fails the rewritten PR's own CI, because the cited commit
-   is no longer an ancestor of its head, and a red required check on any layer stops the stack merge (§2; measured
-   under a ruleset, the classic path is §5's remaining check). Every
+   is no longer an ancestor of its head, and a red required check on any layer stops the stack merge (§2 under a
+   ruleset, §5 under classic protection). Every
    other cited SHA goes stale with no check at
    all: the head a review round read, a provenance `git_hash`, a commit named in a doc or handoff. If a red gate's
    commit is ever rewritten, the gate item is re-earned (a new red run on the new commit), never re-pointed.
@@ -107,18 +107,46 @@ stack missing a check on one head, an upper PR whose base branch has no rules, a
 that moved after the upper PR's CI ran, and a PR outside any stack (verdict unchanged apart from the two
 every-PR rules above).
 
-`scripts/pr_overlap.py::parse_prs` keeps only PRs based on `main`; listing stacked PRs as "stacked on #N" under
-their bottom PR is its own small PR.
+`scripts/pr_overlap.py` lists a stacked PR under the bottom PR of its chain as "stacked on #N", and a chain that
+reaches no open PR based on `main` as unrooted, with the branch where it broke. It leaves stacked PRs out of its
+pairwise landing simulation, because their diff against `main` includes the layers below, so an overlap between a
+`main`-based PR and an upper layer is not seen. It reads the open-stacks listing to tell a linked stack from an
+unlinked chain: the bottom PR of a linked stack is marked "never merge alone, the stack merges whole via #top", and
+its place in the suggested merge order names the top PR; an unlinked chain is marked "merge one PR at a time,
+retarget the next". That change is its own small PR, the lower layer of the pair proposed for the §6 trial.
 
 ## 5. Measurements
 
 Done 2026-12-19 (§2), with every failure planted on an upper layer in turn. Each blocked the whole-stack merge, and
 unlinking keeps the upper PRs' SHAs, so rule 4's escape is available. One finding changes the rules: a lower PR of a
 linked stack can be merged on its own even while an upper layer is red, so rule 1 forbids it outright. The repository
-settings `scripts/check_repo_settings.py` reads were unchanged after the stack merges. Still open: the classic
-branch-protection path (§2). It is measured on the public scratch repository, not here: classic protection (required
-check, `strict`, admin enforcement) is added there and the red-upper-layer case re-run, with the refusal's message
-naming the failing check. A red stack is never pushed at this repository's `main` to test it.
+settings `scripts/check_repo_settings.py` reads were unchanged after the stack merges.
+
+The classic branch-protection path (§2) was measured on 2026-12-20 and 2026-12-21, on the public scratch repository,
+never on this repository's `main`. Setup, both days: the scratch repository's ruleset was disabled, so classic
+protection was the only gate on its `main` (the `ci` check required, `strict`, admins included), and a two-PR stack
+was linked. The upper PR's own base branch had no protection.
+- **A red upper layer was refused (12-20).** With the lower PR green and the upper PR red, `merge-async` on the top
+  PR was accepted ("enqueued") but merged nothing, and no readable status came back (a GET on it returns 404). A
+  direct merge was refused with "the base branch policy prohibits the merge", which does not name the failing check.
+- **The control merged (12-20).** With the upper layer made green, a new `merge-async` call merged both PRs, and both
+  heads are ancestors of the scratch `main`.
+- **An enqueued request does not wait for green (12-21).** A red stack's `merge-async` again came back "enqueued",
+  with `expected_head_sha` pinned to the red head. A fix commit then turned the upper layer green, with no new call;
+  eight minutes after its CI passed, nothing had merged. So "enqueued" is not a queued merge that lands later
+  unattended: after any fix, the merge is a new call.
+- **A stack behind `main` was refused (12-21).** With both layers green and `main` moved on by an unrelated PR,
+  `merge-async` came back "enqueued" and merged nothing; a direct merge of the lower PR was refused with "the head
+  branch is not up to date with the base branch".
+- **The repository was restored afterwards (12-21):** the ruleset is active with the rules, conditions and bypass
+  list it had before (compared field by field with a saved copy), the classic protection is removed, and the test
+  PRs are closed.
+
+So under classic protection a red required check on an upper layer, and a stack behind `main`, each block the
+whole-stack merge; unsigned commits and code-scanning alerts were measured under the ruleset only (§2). Since
+GitHub's refusal is silent or unnamed, and "enqueued" is returned either way, `scripts/pr_merge_readiness.py` is the
+place to read why a stack is not ready, and after a `merge-async` the coordinator checks that every PR actually
+merged.
 
 ## 6. First use: a supervised trial
 
