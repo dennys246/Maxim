@@ -272,7 +272,7 @@ class RequestContext:
     filled only by the router's per-dispatch claim (``utils/call_identity.py::claim_call_role``, from a
     component's ``role_scope``), never by a boundary. ``component`` is which code path; a request dict's legacy
     ``"agent"`` / ``"agent_id"`` keys feed it and can never set ``agent_id`` or ``role``
-    (``llm_worker._normalize_request_context``).
+    (``models.language.types._normalize_request_context``).
 
     SHAPE-FROZEN at 1.0 (CC3): no ``extra`` escape hatch, because a dict a request could write into would be a new
     channel for identity, which is the defect #1227 closes. A new field comes by PR.

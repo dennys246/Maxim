@@ -49,14 +49,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Separator between the byte-stable cacheable prefix and the dynamic remainder
-# inside a ``TOOL_PROMPT|`` payload. ASCII Record Separator (0x1e) — never
-# appears in human-readable prompt text, so it is an unambiguous split point.
-# The router (``LLMRouter._generate_tool_response``) splits on this to route the
-# stable segment into the ``system`` message (where ``cache_control`` lives) and
-# the dynamic segment into the ``user`` message. See
-# docs/plans/archive/prompt_caching_for_cloud_backends.md Phase 1.
-PROMPT_SEGMENT_DELIMITER = "\x1e"
+# The ``TOOL_PROMPT|`` segment delimiter lives with the router's prompt formats (B2, #1352); re-exported here.
+from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER  # noqa: E402
 
 
 def _no_segment_delimiter(text: str) -> str:
