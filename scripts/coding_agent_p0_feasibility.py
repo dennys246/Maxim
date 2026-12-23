@@ -1,7 +1,11 @@
-"""Feasibility check for the coding-agent line on one CUDA box (plan: docs/plans/coding_agent_learning.md, P0).
+"""Feasibility check for the coding-agent line on one machine (plan: docs/plans/coding_agent_learning.md, P0).
 
-The plan's hardware lines ("the RTX 5080 does 4–8B QLoRA", "RL runs at 4–8B on the 5080 with short context")
-are rules of thumb; P0 measures them. This script answers, on the box itself:
+The plan's hardware lines are rules of thumb that P0 measures: "the RTX 5080 does 4–8B QLoRA", "RL runs at 4–8B
+on the 5080 with short context", "the M4 Pro (mlx-lm-lora) does SFT/DPO up to about 27B at 4-bit", and the Mac
+Studio rule's "32B-class rollouts on the M4 Pro are prefill-bound past a share set in P0". This script measures
+them on the machine itself, with one of two backends (``--backend``, chosen from the platform by default).
+
+``cuda`` (a Linux or WSL2 box with an NVIDIA GPU):
 
 1. ``env``: does this PyTorch build carry kernels for the GPU (Blackwell is ``sm_120``), and how fast is a bf16
    matmul?
@@ -10,39 +14,60 @@ are rules of thumb; P0 measures them. This script answers, on the box itself:
 4. ``grpo_hf`` / ``grpo_vllm``: peak GPU memory for two GRPO steps (TRL ``GRPOTrainer`` through Unsloth),
    generating with Hugging Face ``generate`` or with Unsloth's colocated vLLM engine.
 
-These are engineering numbers for the plan, never ledger rows, and no stage keeps anything it trains.
+``mlx`` (an Apple-silicon Mac):
 
-**How it measures.** Each stage runs in its own subprocess, in its own process group, pinned to the measured GPU
-(``CUDA_DEVICE_ORDER=PCI_BUS_ID`` and ``CUDA_VISIBLE_DEVICES=--gpu``, the same numbering ``nvidia-smi`` uses). An
-out-of-memory error or a missing kernel in one stage cannot lose the others, and a timed-out stage is killed with
-every process it started (vLLM runs its engine in a separate process). The parent samples ``nvidia-smi`` while a
-stage runs; ``device_peak_mib`` is the device's whole used memory, so it INCLUDES the baseline recorded for that
-stage (a display, for one). Where vLLM runs, it reserves a fixed share of the card up front
-(``gpu_memory_utilization``, recorded in the stage result), so its device peak shows that setting, not the model's
-need. Unsloth's ``"unsloth"`` gradient checkpointing offloads activations to CPU memory; the SFT and GRPO numbers
+1. ``mlx_env``: the Metal device's memory and recommended working set, and a bf16 matmul speed.
+2. ``mlx_gen``: prefill and decode speed for one rollout at each ``--gen-ctx`` total context (mlx-lm), and the
+   share of a rollout's time spent in prefill. The completion always runs to full length (end-of-sequence is
+   ignored, as on cuda). The share is cold, single-turn, batch 1 and without a prompt cache, so it is an UPPER
+   bound on what a cached agent turn spends in prefill.
+3. ``mlx_lora``: peak memory and tokens/s for a few LoRA SFT steps at ``--ctx``, through mlx-lm's own LoRA trainer
+   (every layer, gradient checkpointing). It measures SFT only: not DPO, and not the ``mlx-lm-lora`` package the
+   plan names. ``--ctx`` defaults to 8192; the plan's long-context fit question needs a run at ``--ctx 32768``.
+
+The default MLX models stop at Qwen3.8-27B (owner's choice, 2026-12-22), so the plan's 32B questions are answered
+only for the nearest size. These are engineering numbers for the plan, never ledger rows, and no stage keeps
+anything it trains.
+
+**How it measures.** Each stage runs in its own subprocess, in its own process group; on ``cuda`` it is pinned to
+the measured GPU (``CUDA_DEVICE_ORDER=PCI_BUS_ID`` and ``CUDA_VISIBLE_DEVICES=--gpu``, the numbering ``nvidia-smi``
+uses). An out-of-memory error or a missing kernel in one stage cannot lose the others, and every process a stage
+started is killed when it ends (vLLM runs its engine in a separate process). The parent samples device memory while
+a stage runs and ``device_peak_mib`` is the device's WHOLE used memory, so it includes the baseline recorded for
+that stage: the card's memory from ``nvidia-smi`` on ``cuda``; on ``mlx`` the whole machine's "Memory Used"
+(anonymous less purgeable, plus wired and compressed pages; other programs count), with each stage also reporting
+MLX's own allocator peak, the number to read for fit. The report's ``device.memory_source`` says which. On ``mlx``
+each stage also records its swap-outs: unified memory swaps rather than failing, so a configuration that only fits
+by swapping shows there, not as ``oom``. Where vLLM runs, it reserves a fixed share of the
+card up front (``gpu_memory_utilization``, recorded), so its device peak shows that setting, not the model's need.
+Unsloth's ``"unsloth"`` gradient checkpointing offloads activations to CPU memory; the CUDA SFT and GRPO numbers
 include that saving.
 
-Every stage ends in one typed outcome: ``ok``, ``oom`` (the configuration does not fit: a measurement),
-``unsupported_arch`` (no kernel image for this GPU), ``missing_dependency``, ``gpu_busy`` (memory had not returned
-to baseline before the stage, so it was not run), ``timeout`` or ``error``. Failures are classified from the
-exception lines in the stage's stderr, not its warnings.
+Every stage ends in one typed outcome: ``ok``, ``oom`` (the configuration does not fit: a measurement; on ``mlx`` a
+stage killed by SIGKILL counts here only when the sampled memory was nearly full, with a note), ``unsupported_arch`` (no kernel image for this
+GPU), ``missing_dependency``, ``gpu_busy`` (memory had not returned to baseline before the stage, so it was not
+run), ``timeout`` or ``error``. Failures are classified from the exception lines in the stage's stderr, not its
+warnings.
 
-**Before running.** The check refuses to start while the GPU is already in use (``--max-baseline-mib``), because a
-second consumer such as the leader's llama-server would contend for the card and skew every number: stop the
-model server first. Run it in its OWN virtual environment, never the leader's Maxim environment, because unsloth,
-trl and vllm pin their own torch builds. It needs nothing from Maxim except three standard-library-only helper
-files, which it loads from this checkout by path::
+**Before running.** The check refuses to start while another model server holds the device: on ``cuda`` when the
+GPU already uses more than ``--max-baseline-mib`` (1500 by default), on ``mlx`` when a known model server process
+is running or more than ``--max-baseline-mib`` (half the memory by default) is in use. Stop the model server first.
+Before each stage, memory must be back under that limit and within ``--stage-slack-mib`` of the starting baseline.
+Run it in its OWN virtual environment, never a Maxim environment, because unsloth, trl and vllm pin their own torch
+builds. It needs nothing from Maxim except three standard-library-only helper files, which it loads from this
+checkout by path::
 
     python3 -m venv ~/venvs/coding-agent-p0
-    ~/venvs/coding-agent-p0/bin/pip install unsloth vllm
+    ~/venvs/coding-agent-p0/bin/pip install unsloth vllm      # cuda
+    ~/venvs/coding-agent-p0/bin/pip install mlx-lm            # mlx
     ~/venvs/coding-agent-p0/bin/python scripts/coding_agent_p0_feasibility.py --out ~/coding-agent-p0
 
-**The report** (``feasibility-<UTC stamp>.json``, rewritten after every stage) records the GPU, driver, installed
-package versions, each model's resolved snapshot hash and licence tag, this script's SHA-256 and the checkout's
-git hash and clean flag. Stage stderr is kept only as a redacted tail: the home directory, the venv prefix, the
-cache directories, the Hugging Face token, the host name, the user name and IP addresses (IPv4 and every IPv6 form)
-are replaced before it is stored. Each stage prints its model's snapshot hash and licence before loading it, so
-even a stage that runs out of memory names the exact snapshot it tried.
+**The report** (``feasibility-<UTC stamp>.json``, rewritten after every stage) records the backend, the device,
+driver or OS version, installed package versions, each model's resolved snapshot hash and licence tag, this
+script's SHA-256 and the checkout's git hash and clean flag. Stage stderr is kept only as a redacted tail: the home
+directory, the venv prefix, the cache directories, the Hugging Face token, the host name, the user name and IP
+addresses (IPv4 and every IPv6 form) are replaced before it is stored. Each stage prints its model's snapshot hash
+and licence before loading it, so even a stage that runs out of memory names the exact snapshot it tried.
 """
 
 from __future__ import annotations
@@ -95,11 +120,41 @@ with_format_version = _format_version.with_format_version
 
 REPORT_KIND = "coding_agent_p0_feasibility"
 
-# Apache-2.0 bases only (plan CA9). The bnb-4bit checkpoints load in Unsloth and in vLLM's bitsandbytes path.
-DEFAULT_MODELS = ("unsloth/Qwen3-4B-unsloth-bnb-4bit", "unsloth/Qwen3-8B-unsloth-bnb-4bit")
-DEFAULT_STAGES = ("env", "vllm_gen", "sft", "grpo_hf", "grpo_vllm")
-PER_MODEL_STAGES = frozenset({"vllm_gen", "sft", "grpo_hf", "grpo_vllm"})
+# Apache-2.0 bases only (plan CA9; each repo's licence tag checked 2026-12-22 and recorded per run). The bnb-4bit
+# checkpoints load in Unsloth and in vLLM's bitsandbytes path; the MLX 4-bit builds in mlx-lm.
+BACKENDS = ("cuda", "mlx")
+DEFAULT_MODELS = {
+    "cuda": ("unsloth/Qwen3-4B-unsloth-bnb-4bit", "unsloth/Qwen3-8B-unsloth-bnb-4bit"),
+    "mlx": ("mlx-community/Qwen3-8B-4bit", "mlx-community/Qwen3-14B-4bit", "mlx-community/Qwen3.8-27B-4bit"),
+}
+DEFAULT_STAGES = {
+    "cuda": ("env", "vllm_gen", "sft", "grpo_hf", "grpo_vllm"),
+    "mlx": ("mlx_env", "mlx_gen", "mlx_lora"),
+}
+ALL_STAGES = DEFAULT_STAGES["cuda"] + DEFAULT_STAGES["mlx"]
+PER_MODEL_STAGES = frozenset({"vllm_gen", "sft", "grpo_hf", "grpo_vllm", "mlx_gen", "mlx_lora"})
+DEFAULT_MAX_BASELINE_MIB_CUDA = 1500
+DEFAULT_STAGE_SLACK_MIB = 4096
+MLX_LORA_ITERS = 6
+# Model servers that must not share the machine with the check, matched against each process's command line only
+# where a program sits (the start of the line or the end of a path) or after ``-m``, so an editor open on
+# ``ollama-setup.md``, a ``tail ~/.ollama/...`` or a ``grep mlx_lm.server`` does not count. ``llama_cpp.server`` is the server Maxim itself starts.
+MODEL_SERVERS: dict[str, re.Pattern[str]] = {
+    name: re.compile(pattern)
+    for name, pattern in (
+        ("llama-server", r"(?:^|/)llama-server(?=\s|$)"),
+        ("llama_cpp.server", r"(?:^|\s)-m\s+llama_cpp\.server(?=\s|$)"),
+        ("ollama", r"(?:^|/)ollama\s+(?:serve|runner)(?=\s|$)"),
+        ("LM Studio", r"/LM Studio(?=\s|$)"),
+        ("mlx_lm.server", r"(?:^|/|-m\s+)mlx_lm(?:\.server|\s+server)(?=\s|$)"),
+        ("vllm", r"(?:^|/)vllm\s+serve(?=\s|$)|(?:^|\s)-m\s+vllm\.entrypoints\.\S+"),
+    )
+}
+# On unified memory a SIGKILL counts as ``oom`` only when the sampled peak shows the machine was this full.
+SIGKILL_OOM_SHARE = 0.85
 RESULT_PREFIX = "FEASIBILITY_RESULT "
+# A stage that measures in steps prints what it has so far on this prefix; only RESULT_PREFIX means it finished.
+PARTIAL_PREFIX = "FEASIBILITY_PARTIAL "
 IDENTITY_PREFIX = "FEASIBILITY_IDENTITY "
 BASELINE_SETTLE_S = 30.0
 PACKAGES = (
@@ -117,6 +172,9 @@ PACKAGES = (
     "triton",
     "xformers",
     "flash_attn",
+    "mlx",
+    "mlx-lm",
+    "mlx-metal",
 )
 VLLM_GEN_MEMORY_UTILIZATION = 0.85
 GRPO_VLLM_MEMORY_UTILIZATION = 0.55
@@ -136,6 +194,10 @@ _FAILURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "CUBLAS_STATUS_ALLOC_FAILED",
             "No available memory for the cache blocks",
             "larger than the maximum number of tokens that can be stored in KV cache",
+            "[metal::malloc]",
+            "Insufficient Memory",
+            "kIOGPUCommandBufferCallbackErrorOutOfMemory",
+            "maximum allowed buffer size",
         ),
     ),
     (
@@ -149,8 +211,11 @@ _FAILURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("missing_dependency", ("ModuleNotFoundError", "No module named")),
 )
-# A Python exception line: "pkg.SomeError: message" (warnings are deliberately not matched).
-_EXCEPTION_LINE = re.compile(r"^\s*(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Exit)\b(?::|$)")
+# A Python exception line: "pkg.SomeError: message" (warnings are deliberately not matched), or the C++ runtime's
+# abort line, which is how MLX reports a Metal command buffer that ran out of memory (the process then gets SIGABRT).
+_EXCEPTION_LINE = re.compile(
+    r"^\s*(?:(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Exit)\b(?::|$)|libc\+\+abi: terminating)"
+)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -159,11 +224,12 @@ _EXCEPTION_LINE = re.compile(r"^\s*(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Ex
 
 
 class GpuBusyError(RuntimeError):
-    """The GPU already holds more memory than ``--max-baseline-mib``: something else is using it."""
+    """The device already holds more memory than ``--max-baseline-mib``, or a model server is running."""
 
 
 class GpuQueryError(RuntimeError):
-    """``nvidia-smi`` is missing, failed, or printed a value this script cannot read."""
+    """``nvidia-smi`` (or, on a Mac, ``sysctl``/``vm_stat``/``ps``) is missing, failed, or printed a value this
+    script cannot read."""
 
 
 @dataclass
@@ -172,6 +238,7 @@ class GpuSnapshot:
     driver: str
     used_mib: int
     total_mib: int
+    wired_limit_mb: int | None = None  # mlx only: ``iogpu.wired_limit_mb`` (0 means the macOS default)
 
 
 def parse_gpu_query(text: str) -> GpuSnapshot:
@@ -203,12 +270,98 @@ def query_gpu(gpu_index: int, runner: Callable[..., Any] = subprocess.run) -> Gp
         raise GpuQueryError(f"nvidia-smi query failed: {exc}") from exc
 
 
+def _run_text(argv: list[str], runner: Callable[..., Any]) -> str:
+    proc = runner(argv, capture_output=True, text=True, check=True, timeout=30, env=child_env())
+    return str(proc.stdout)
+
+
+@dataclass
+class VmStat:
+    """One ``vm_stat`` reading: memory in use (MiB) and the cumulative swap-out and page-out counters (pages)."""
+
+    used_mib: int
+    swapouts: int
+    pageouts: int
+
+
+def parse_vm_stat(text: str) -> VmStat:
+    """Memory in use as Activity Monitor's "Memory Used": anonymous pages less purgeable ones, plus wired and
+    compressor-occupied pages. File-backed pages (the disk cache, model weights read from disk) are left out,
+    because macOS frees them on demand; counting them would call the machine busy after every model load."""
+    page = re.search(r"page size of (\d+) bytes", text)
+    if page is None:
+        raise ValueError(f"unexpected vm_stat output: {text[:80]!r}")
+    counts: dict[str, int] = {}
+    for line in text.splitlines():
+        m = re.match(r'^"?([A-Za-z][^:"]*?)"?:\s+(\d+)\.?$', line.strip())
+        if m:
+            counts[m.group(1)] = int(m.group(2))
+    try:
+        pages = (
+            counts["Anonymous pages"]
+            - counts["Pages purgeable"]
+            + counts["Pages wired down"]
+            + counts["Pages occupied by compressor"]
+        )
+        return VmStat(pages * int(page.group(1)) // 2**20, counts["Swapouts"], counts["Pageouts"])
+    except KeyError as exc:
+        raise ValueError(f"vm_stat output lacks {exc}") from exc
+
+
+def mac_vm_stat(runner: Callable[..., Any] = subprocess.run) -> VmStat:
+    try:
+        return parse_vm_stat(_run_text(["vm_stat"], runner))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise GpuQueryError(f"vm_stat failed: {exc}") from exc
+
+
+def query_mac(runner: Callable[..., Any] = subprocess.run) -> GpuSnapshot:
+    """The Mac's unified memory, as one device: chip name, macOS version, used and total MiB, GPU wired limit."""
+    try:
+        total = int(_run_text(["sysctl", "-n", "hw.memsize"], runner).strip()) // 2**20
+        name = _run_text(["sysctl", "-n", "machdep.cpu.brand_string"], runner).strip()
+        wired_limit = int(_run_text(["sysctl", "-n", "iogpu.wired_limit_mb"], runner).strip())
+        version = _run_text(["sw_vers", "-productVersion"], runner).strip()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise GpuQueryError(f"memory query failed: {exc}") from exc
+    used = mac_vm_stat(runner).used_mib
+    return GpuSnapshot(name=name, driver=f"macOS {version}", used_mib=used, total_mib=total, wired_limit_mb=wired_limit)
+
+
+def query_device(args: argparse.Namespace) -> GpuSnapshot:
+    return query_mac() if args.backend == "mlx" else query_gpu(args.gpu)
+
+
+def device_used_mib(args: argparse.Namespace) -> int:
+    """One memory reading for the sampler: on a Mac only ``vm_stat`` changes, so only it runs."""
+    return mac_vm_stat().used_mib if args.backend == "mlx" else query_gpu(args.gpu).used_mib
+
+
+def running_model_servers(ps_output: str, own_pid: int | None = None) -> list[str]:
+    """The known model servers in ``ps -axo pid=,command=`` output (this process excluded)."""
+    found = []
+    for line in ps_output.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if own_pid is not None and pid == str(own_pid):
+            continue
+        found.extend(name for name, pattern in MODEL_SERVERS.items() if pattern.search(command.strip()))
+    return sorted(set(found))
+
+
+def mac_model_servers(runner: Callable[..., Any] = subprocess.run) -> list[str]:
+    try:
+        return running_model_servers(_run_text(["ps", "-axo", "pid=,command="], runner), os.getpid())
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GpuQueryError(f"process list failed: {exc}") from exc
+
+
 def preflight(snapshot: GpuSnapshot, max_baseline_mib: int) -> None:
-    """Refuse a busy GPU: a co-located model server would contend for the card and skew every number."""
+    """Refuse a busy device: a co-located model server would contend for memory and skew every number."""
     if snapshot.used_mib > max_baseline_mib:
         raise GpuBusyError(
-            f"GPU already uses {snapshot.used_mib} MiB of {snapshot.total_mib} (limit {max_baseline_mib}). "
-            "Stop the model server (llama-server, LM Studio, vLLM) and any other GPU job, then run again."
+            f"the device already uses {snapshot.used_mib} MiB of {snapshot.total_mib} (limit {max_baseline_mib}). "
+            "Stop any model server (llama-server, Ollama, LM Studio, vLLM) and other GPU work, then run again; if "
+            "this is the machine's ordinary use, raise the limit with --max-baseline-mib."
         )
 
 
@@ -283,6 +436,21 @@ def parse_result_line(stdout: str) -> dict[str, Any] | None:
             if not isinstance(payload, dict):
                 raise ValueError("stage result is not a JSON object")
             return _finite(payload)
+    return None
+
+
+def parse_partial_line(stdout: str) -> dict[str, Any] | None:
+    """The last well-formed partial result a stage printed (it did not finish), or None.
+
+    A line cut short by a kill mid-write is skipped, so the steps an earlier line recorded survive."""
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(PARTIAL_PREFIX):
+            try:
+                payload = json.loads(line[len(PARTIAL_PREFIX) :])
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                return _finite(payload)
     return None
 
 
@@ -381,6 +549,9 @@ class StageRecord:
     stderr_tail: str = ""
     note: str = ""
     model_identity: dict[str, Any] = field(default_factory=dict)
+    # mlx only: swap-outs and page-outs (pages) during the stage. Unified memory swaps rather than failing, so a
+    # configuration that "fits" only by swapping shows here, not as ``oom``.
+    swap_delta: dict[str, int] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -396,6 +567,7 @@ class StageRecord:
             "stderr_tail": self.stderr_tail,
             "note": self.note,
             "model_identity": self.model_identity,
+            "swap_delta": self.swap_delta,
         }
 
 
@@ -415,6 +587,10 @@ def stage_command(stage: str, model: str | None, args: argparse.Namespace) -> li
         str(args.lora_rank),
         "--revision",
         args.revision,
+        "--backend",
+        args.backend,
+        "--gen-ctx",
+        *[str(c) for c in args.gen_ctx],
     ]
     if model is not None:
         cmd += ["--_model", model]
@@ -442,9 +618,17 @@ def run_stage(
     popen: Callable[..., Any] = subprocess.Popen,
     baseline_mib: int | None = None,
     kill_group: Callable[[Any], None] | None = None,
+    total_mib: int | None = None,
 ) -> StageRecord:
-    """Run one stage in a child process group pinned to ``--gpu``, sampling the device's peak memory."""
-    env = child_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(args.gpu))
+    """Run one stage in its own child process group (pinned to ``--gpu`` on cuda), sampling peak device memory.
+
+    ``total_mib`` (given on unified memory only) lets a SIGKILL count as ``oom`` when the sampled peak shows the
+    machine was nearly full; any other SIGKILL is an ``error``, since an operator or a container may have sent it.
+    """
+    if args.backend == "cuda":
+        env = child_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(args.gpu))
+    else:
+        env = child_env()
     start = time.monotonic()
     timed_out = False
     with PeakSampler(sample) as sampler:
@@ -480,10 +664,18 @@ def run_stage(
         outcome = "ok"
         if classify_failure(stderr, timed_out=False) == "oom":
             note = "ok, but an out-of-memory exception was raised and caught along the way"
+    elif not timed_out and not note and proc.returncode == -signal.SIGKILL:
+        outcome, note = sigkill_outcome(result is not None, sampler.peak_mib, total_mib)
     else:
         outcome = "error" if note else classify_failure(stderr, timed_out)
         if timed_out and result is not None:
             note = "timed out AFTER printing its result (kept); likely a teardown hang"
+    if result is None and outcome != "ok":
+        # Steps measured before the failure are kept; the outcome above was decided without them.
+        result = parse_partial_line(stdout)
+        if result is not None:
+            finished = " (it exited 0 without a finished result)" if proc.returncode == 0 and not timed_out else ""
+            note = (note + "; " if note else "") + f"partial result kept: the stage did not finish{finished}"
     return StageRecord(
         stage,
         model,
@@ -500,11 +692,23 @@ def run_stage(
     )
 
 
+def sigkill_outcome(printed_result: bool, peak_mib: int | None, total_mib: int | None) -> tuple[str, str]:
+    """Outcome of a stage that ended by SIGKILL, which nothing in this script sends before a stage ends."""
+    if printed_result:
+        return "ok", "killed (SIGKILL) AFTER printing its result (kept); the kill came in teardown"
+    if total_mib is not None and peak_mib is not None and peak_mib >= SIGKILL_OOM_SHARE * total_mib:
+        return "oom", f"killed (SIGKILL) with memory at {peak_mib} of {total_mib} MiB: the system's memory kill"
+    return "error", (
+        f"killed (SIGKILL) without the sampled memory showing pressure (peak {peak_mib} of {total_mib} MiB); "
+        "on Linux check dmesg for the OOM killer, otherwise something outside the check sent it"
+    )
+
+
 def plan_runs(stages: tuple[str, ...], models: tuple[str, ...]) -> list[tuple[str, str | None]]:
     runs: list[tuple[str, str | None]] = []
     for stage in stages:
-        if stage not in DEFAULT_STAGES:
-            raise ValueError(f"unknown stage {stage!r}; known: {', '.join(DEFAULT_STAGES)}")
+        if stage not in ALL_STAGES:
+            raise ValueError(f"unknown stage {stage!r}; known: {', '.join(ALL_STAGES)}")
         if stage in PER_MODEL_STAGES:
             runs.extend((stage, m) for m in models)
         else:
@@ -535,13 +739,21 @@ def _git(*argv: str) -> str | None:
     return proc.stdout
 
 
+# What ``device_peak_mib`` and ``baseline_mib`` measure on each backend, and which stage field is the fit number.
+MEMORY_SOURCE = {
+    "cuda": "nvidia-smi memory.used of the measured GPU (the card only); fit: each stage's torch_peak_* fields",
+    "mlx": "vm_stat Memory Used of the WHOLE machine (anonymous - purgeable + wired + compressed), sampled every "
+    "0.5 s, so other programs count; fit: each stage's mlx_peak_mib (MLX's own allocator peak)",
+}
+
+
 def build_report(
     snapshot: GpuSnapshot, args: argparse.Namespace, records: list[StageRecord], started: datetime
 ) -> dict[str, Any]:
     script = Path(__file__).resolve()
     head = _git("rev-parse", "HEAD")
     status = _git("status", "--porcelain")
-    device_names = {r.result.get("device_name") for r in records if r.stage == "env" and r.outcome == "ok"}
+    device_names = {r.result.get("device_name") for r in records if r.stage in ("env", "mlx_env") and r.outcome == "ok"}
     return with_format_version(
         {
             "kind": REPORT_KIND,
@@ -552,13 +764,16 @@ def build_report(
             "git_clean": None if status is None else status.strip() == "",
             "python": sys.version.split()[0],
             "packages": package_versions(),
-            "gpu": {
+            "backend": args.backend,
+            "device": {
                 "name": snapshot.name,
                 "driver": snapshot.driver,
                 "total_mib": snapshot.total_mib,
                 "baseline_used_mib": snapshot.used_mib,
-                "index": args.gpu,
+                "index": args.gpu if args.backend == "cuda" else None,
+                "wired_limit_mb": snapshot.wired_limit_mb,
                 "child_device_names": sorted(n for n in device_names if n),
+                "memory_source": MEMORY_SOURCE[args.backend],
             },
             "device_peak_includes_baseline": True,
             "settings": {
@@ -567,7 +782,9 @@ def build_report(
                 "generations": args.generations,
                 "lora_rank": args.lora_rank,
                 "revision": args.revision,
+                "gen_ctx": list(args.gen_ctx) if "mlx_gen" in args.stages else None,
                 "max_baseline_mib": args.max_baseline_mib,
+                "stage_slack_mib": args.stage_slack_mib,
                 "stage_timeout_s": args.stage_timeout,
                 "baseline_settle_s": args.baseline_settle_s,
                 "vllm_gen_memory_utilization": VLLM_GEN_MEMORY_UTILIZATION,
@@ -605,10 +822,47 @@ def settled_baseline(
         sleep(1.0)
 
 
+def run_mlx_stage(
+    stage: str, model: str | None, args: argparse.Namespace, sample: Callable[[], int], baseline: int, total_mib: int
+) -> StageRecord:
+    """``run_stage`` on unified memory, with the swap counters read around it."""
+    failure = ""
+    try:
+        before: VmStat | None = mac_vm_stat()
+    except GpuQueryError as exc:
+        before, failure = None, str(exc)
+    record = run_stage(stage, model, args, sample, baseline_mib=baseline, total_mib=total_mib)
+    try:
+        after = mac_vm_stat()
+    except GpuQueryError as exc:
+        before, failure = None, str(exc)
+    notes = [record.note] if record.note else []
+    if before is None:
+        # The stage's own measurement stands; only the swap reading is missing, and the report says so.
+        notes.append(f"swap counters not read: {failure}")
+    else:
+        record.swap_delta = {"swapouts": after.swapouts - before.swapouts, "pageouts": after.pageouts - before.pageouts}
+        if record.swap_delta["swapouts"] > 0:
+            notes.append(
+                f"the machine swapped out {record.swap_delta['swapouts']} pages during the stage (a machine-wide "
+                "counter): the fit may not be clean"
+            )
+    record.note = "; ".join(notes)
+    return record
+
+
 def run_all(args: argparse.Namespace) -> int:
     started = datetime.now(timezone.utc)
-    snapshot = query_gpu(args.gpu)
+    snapshot = query_device(args)
+    if args.max_baseline_mib is None:
+        args.max_baseline_mib = DEFAULT_MAX_BASELINE_MIB_CUDA if args.backend == "cuda" else snapshot.total_mib // 2
+    if args.backend == "mlx":
+        servers = mac_model_servers()
+        if servers:
+            raise GpuBusyError(f"model server(s) running: {', '.join(servers)}. Stop them, then run again.")
     preflight(snapshot, args.max_baseline_mib)
+    # Before each stage, memory must be back near where the run started, so no stage measures on top of another.
+    stage_limit = min(args.max_baseline_mib, snapshot.used_mib + args.stage_slack_mib)
     runs = plan_runs(tuple(args.stages), tuple(args.models))
     out_dir = Path(args.out).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -616,12 +870,12 @@ def run_all(args: argparse.Namespace) -> int:
     records: list[StageRecord] = []
 
     def sample() -> int:
-        return query_gpu(args.gpu).used_mib
+        return device_used_mib(args)
 
     for stage, model in runs:
         label = f"{stage}{' ' + model if model else ''}"
-        baseline = settled_baseline(sample, args.max_baseline_mib, settle_s=args.baseline_settle_s)
-        if baseline > args.max_baseline_mib:
+        baseline = settled_baseline(sample, stage_limit, settle_s=args.baseline_settle_s)
+        if baseline > stage_limit:
             # A stage (or something else) left memory behind: measuring on top of it would be wrong.
             record = StageRecord(
                 stage,
@@ -630,11 +884,14 @@ def run_all(args: argparse.Namespace) -> int:
                 0.0,
                 None,
                 baseline,
-                note=f"{baseline} MiB in use before the stage (limit {args.max_baseline_mib})",
+                note=f"{baseline} MiB in use before the stage (limit {stage_limit})",
             )
         else:
             print(f"[feasibility] {label} ...", flush=True)
-            record = run_stage(stage, model, args, sample, baseline_mib=baseline)
+            if args.backend == "mlx":
+                record = run_mlx_stage(stage, model, args, sample, baseline, snapshot.total_mib)
+            else:
+                record = run_stage(stage, model, args, sample, baseline_mib=baseline)
         records.append(record)
         print(
             f"[feasibility]   {label} -> {record.outcome} in {record.seconds:.0f}s, "
@@ -648,7 +905,8 @@ def run_all(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------------------------------------------
-# Child side: one stage, one result line. Heavy imports live here only.
+# Child side: one stage, one finished result line (mlx_gen also prints partial lines as it goes). Heavy imports
+# live here only.
 # --------------------------------------------------------------------------------------------------------------
 
 _FILLER = (
@@ -928,18 +1186,206 @@ def child_vllm_gen(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _mx_call(name: str) -> Any:
+    """``mx.<name>`` (current mlx) or ``mx.metal.<name>`` (older)."""
+    import mlx.core as mx
+
+    fn = getattr(mx, name, None)
+    return fn if fn is not None else getattr(mx.metal, name)
+
+
+def child_mlx_env(_args: argparse.Namespace) -> dict[str, Any]:
+    import mlx.core as mx
+
+    info = dict(_mx_call("device_info")())
+    a = mx.random.normal((4096, 4096)).astype(mx.bfloat16)
+    for _ in range(3):  # warm-up
+        mx.eval(a @ a)
+    start = time.perf_counter()
+    for _ in range(20):
+        mx.eval(a @ a)
+    elapsed = time.perf_counter() - start
+    return {
+        "device_name": info.get("device_name") or info.get("architecture"),
+        "architecture": info.get("architecture"),
+        "memory_mib": int(info.get("memory_size", 0)) // 2**20,
+        "max_recommended_working_set_mib": int(info.get("max_recommended_working_set_size", 0)) // 2**20,
+        "bf16_matmul_tflops": round(20 * 2 * 4096**3 / elapsed / 1e12, 1),
+    }
+
+
+def _hf_tokenizer(tokenizer: Any) -> Any:
+    """mlx-lm wraps the Hugging Face tokenizer; calling it needs the wrapped one."""
+    return getattr(tokenizer, "_tokenizer", tokenizer)
+
+
+def rollout_split(prompt_tokens: int, prompt_tps: float, completion_tokens: int, generation_tps: float) -> dict:
+    """Time one rollout spends in prefill and in decode, from measured speeds, and prefill's share of it."""
+    prefill_s = prompt_tokens / prompt_tps
+    decode_s = completion_tokens / generation_tps
+    return {
+        "prefill_s": round(prefill_s, 2),
+        "decode_s": round(decode_s, 2),
+        "prefill_share": round(prefill_s / (prefill_s + decode_s), 3),
+    }
+
+
+def child_mlx_gen(args: argparse.Namespace) -> dict[str, Any]:
+    resolved = resolve_model(args._model, args.revision)  # identity line first, before the heavy imports
+    from mlx_lm import load, stream_generate
+    from mlx_lm.sample_utils import make_sampler
+
+    model, tokenizer = load(resolved["path"])
+    hf = _hf_tokenizer(tokenizer)
+    sampler = make_sampler(temp=1.0)
+    # Like vLLM's ignore_eos on cuda: every rollout decodes the full completion, so speeds and the split compare.
+    tokenizer.eos_token_ids = []
+    for _ in stream_generate(model, tokenizer, "Say hello.", max_tokens=8, sampler=sampler):
+        pass  # warm-up: compile kernels outside the timed runs
+    runs: list[dict[str, Any]] = []
+    result = {**_public(resolved), "completion_tokens": args.completion_tokens, "runs": runs}
+    for ctx in args.gen_ctx:
+        requested = ctx - args.completion_tokens - 128
+        text = long_prompt(hf, requested)
+        check_prompt_length(chat_prompt_tokens(hf, text), requested, ctx, args.completion_tokens)
+        prompt = hf.apply_chat_template([{"role": "user", "content": text}], tokenize=False, add_generation_prompt=True)
+        _mx_call("reset_peak_memory")()
+        last = None
+        for last in stream_generate(model, tokenizer, prompt, max_tokens=args.completion_tokens, sampler=sampler):
+            pass
+        if last is None or last.generation_tokens < args.completion_tokens:
+            got = None if last is None else last.generation_tokens
+            raise RuntimeError(f"generated {got} of {args.completion_tokens} tokens: the decode was not measured")
+        runs.append(
+            {
+                "ctx": ctx,
+                "prompt_tokens": last.prompt_tokens,
+                "prompt_tps": round(last.prompt_tps, 1),
+                "generated_tokens": last.generation_tokens,
+                "generation_tps": round(last.generation_tps, 1),
+                "mlx_peak_mib": int(_mx_call("get_peak_memory")()) // 2**20,
+                # Cold, single-turn, batch 1, no prompt cache: an UPPER bound on a cached agent turn's prefill share.
+                **rollout_split(last.prompt_tokens, last.prompt_tps, args.completion_tokens, last.generation_tps),
+            }
+        )
+        _mx_call("clear_cache")()
+        emit_result(result, partial=True)  # a later, longer context that fails keeps the shorter ones
+    return result
+
+
+def summarize_lora_reports(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """Steady throughput and allocator peak from mlx-lm's training-loss reports.
+
+    Each report is the dict mlx-lm hands ``TrainingCallback.on_train_loss_report``:
+    ``iteration``, ``tokens_per_second`` and ``peak_memory`` (decimal GB of
+    MLX's allocator peak) are the keys read. The first iteration carries the
+    compile and warm-up, so the median skips it when later ones exist.
+    """
+    if not reports:
+        raise RuntimeError("mlx-lm training reported no iterations")
+    rows = [
+        {
+            "iter": int(r["iteration"]),
+            "tokens_per_s": float(r["tokens_per_second"]),
+            "peak_gb": float(r["peak_memory"]),
+            "train_loss": float(r["train_loss"]),
+        }
+        for r in reports
+    ]
+    steady = sorted(r["tokens_per_s"] for r in rows if r["iter"] > 1) or [rows[-1]["tokens_per_s"]]
+    peak_gb = max(r["peak_gb"] for r in rows)
+    return {
+        "mlx_peak_mib": int(peak_gb * 1e9 / 2**20),
+        "train_tokens_per_s_median": steady[len(steady) // 2],
+        "reports": rows,
+    }
+
+
+def child_mlx_lora(args: argparse.Namespace) -> dict[str, Any]:
+    """LoRA SFT steps through mlx-lm's own trainer, in this (killable) child.
+
+    ``mlx_lm.lora.run`` replaces any callback it is given with its reporting
+    callbacks, so the stage loads the model and data and calls ``train_model``
+    itself, with a callback that records each report as structured values.
+    """
+    resolved = resolve_model(args._model, args.revision)
+    import types
+
+    from mlx_lm import load as mlx_load
+    from mlx_lm.lora import CONFIG_DEFAULTS, train_model
+    from mlx_lm.tuner.callbacks import TrainingCallback
+    from mlx_lm.tuner.datasets import load_dataset
+
+    class _Recorder(TrainingCallback):
+        def __init__(self) -> None:
+            self.reports: list[dict[str, Any]] = []
+
+        def on_train_loss_report(self, train_info: dict) -> None:
+            self.reports.append(dict(train_info))
+
+    model, tokenizer = mlx_load(resolved["path"])
+    hf = _hf_tokenizer(tokenizer)
+    text = long_prompt(hf, args.ctx - 64)
+    seq_tokens = len(hf(text, add_special_tokens=False)["input_ids"])
+    check_prompt_length(seq_tokens, args.ctx - 64, args.ctx, 0)
+    recorder = _Recorder()
+    with tempfile.TemporaryDirectory(prefix="coding-agent-p0-mlx-lora-") as work:
+        data = Path(work) / "data"
+        data.mkdir()
+        for name, n in (("train", 8), ("valid", 2)):
+            (data / f"{name}.jsonl").write_text("".join(json.dumps({"text": text}) + "\n" for _ in range(n)))
+        config = {
+            **CONFIG_DEFAULTS,
+            "model": resolved["path"],
+            "train": True,
+            "data": str(data),
+            "fine_tune_type": "lora",
+            "num_layers": len(model.layers),
+            "batch_size": 1,
+            "iters": MLX_LORA_ITERS,
+            "max_seq_length": args.ctx,
+            "grad_checkpoint": True,
+            "learning_rate": 1e-5,
+            "steps_per_report": 1,
+            "steps_per_eval": 100000,
+            "val_batches": 1,
+            "save_every": 100000,
+            "adapter_path": str(Path(work) / "adapters"),
+            "lora_parameters": {"rank": args.lora_rank, "scale": 20.0, "dropout": 0.0},
+        }
+        ns = types.SimpleNamespace(**config)
+        train_set, valid_set, _test = load_dataset(ns, tokenizer)
+        train_model(ns, model, train_set, valid_set, recorder)
+    return {
+        **_public(resolved),
+        "seq_tokens": seq_tokens,
+        "iters": MLX_LORA_ITERS,
+        "lora_layers": "all",
+        "grad_checkpoint": True,
+        **summarize_lora_reports(recorder.reports),
+    }
+
+
 _CHILDREN: dict[str, Callable[[argparse.Namespace], dict[str, Any]]] = {
     "env": child_env_stage,
     "sft": child_sft,
     "grpo_hf": lambda a: child_grpo(a, use_vllm=False),
     "grpo_vllm": lambda a: child_grpo(a, use_vllm=True),
     "vllm_gen": child_vllm_gen,
+    "mlx_env": child_mlx_env,
+    "mlx_gen": child_mlx_gen,
+    "mlx_lora": child_mlx_lora,
 }
 
 
+def emit_result(result: dict[str, Any], *, partial: bool = False) -> None:
+    """Print a result line; the parent keeps the LAST one. A partial line never makes a stage ``ok``."""
+    prefix = PARTIAL_PREFIX if partial else RESULT_PREFIX
+    print(prefix + json.dumps(_finite(result), default=str, allow_nan=False), flush=True)
+
+
 def run_child(args: argparse.Namespace) -> int:
-    result = _finite(_CHILDREN[args._child](args))
-    print(RESULT_PREFIX + json.dumps(result, default=str, allow_nan=False), flush=True)
+    emit_result(_CHILDREN[args._child](args))
     return 0
 
 
@@ -949,19 +1395,39 @@ def run_child(args: argparse.Namespace) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     p.add_argument("--out", default="~/coding-agent-p0", help="directory for the JSON report")
-    p.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Hugging Face model ids")
+    p.add_argument(
+        "--backend",
+        choices=BACKENDS,
+        default=default_backend(),
+        help="cuda (NVIDIA, via nvidia-smi) or mlx (Apple silicon); default from this platform",
+    )
+    p.add_argument("--models", nargs="+", default=None, help="Hugging Face model ids (default: per backend)")
     p.add_argument("--revision", default="main", help="model revision; the resolved commit hash is recorded")
-    p.add_argument("--stages", nargs="+", default=list(DEFAULT_STAGES), choices=DEFAULT_STAGES)
+    p.add_argument("--stages", nargs="+", default=None, choices=ALL_STAGES, help="default: the backend's stages")
     p.add_argument("--ctx", type=int, default=8192, help="total context per sequence (tokens)")
     p.add_argument("--completion-tokens", type=int, default=1024)
+    p.add_argument(
+        "--gen-ctx",
+        type=int,
+        nargs="+",
+        default=[8192, 32768],
+        help="mlx_gen: total context of each measured rollout (prompt fills the rest after the completion)",
+    )
     p.add_argument("--generations", type=int, default=4, help="GRPO group size G")
     p.add_argument("--lora-rank", type=int, default=16)
     p.add_argument("--gpu", type=int, default=0, help="GPU index as nvidia-smi numbers it (PCI bus order)")
     p.add_argument(
         "--max-baseline-mib",
         type=int,
-        default=1500,
-        help="refuse to start, or to run a stage, while the GPU uses more than this (a display uses some)",
+        default=None,
+        help="refuse to start, or to run a stage, while the device uses more than this "
+        f"(default: {DEFAULT_MAX_BASELINE_MIB_CUDA} on cuda, half the memory on mlx)",
+    )
+    p.add_argument(
+        "--stage-slack-mib",
+        type=int,
+        default=DEFAULT_STAGE_SLACK_MIB,
+        help="before each stage, memory must be within this much of the run's starting baseline",
     )
     p.add_argument(
         "--baseline-settle-s",
@@ -973,9 +1439,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--_child", choices=sorted(_CHILDREN), help=argparse.SUPPRESS)
     p.add_argument("--_model", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.models is None:
+        args.models = list(DEFAULT_MODELS[args.backend])
+    if args.stages is None:
+        args.stages = list(DEFAULT_STAGES[args.backend])
+    foreign = [s for s in args.stages if s not in DEFAULT_STAGES[args.backend]]
+    if foreign:
+        p.error(f"stage(s) {', '.join(foreign)} do not run on the {args.backend} backend")
     if args.completion_tokens + 256 >= args.ctx:
         p.error("--completion-tokens must leave room for a prompt inside --ctx")
+    if "mlx_gen" in args.stages and any(args.completion_tokens + 256 >= c for c in args.gen_ctx):
+        p.error("--completion-tokens must leave room for a prompt inside every --gen-ctx")
     return args
+
+
+def default_backend() -> str:
+    return "mlx" if sys.platform == "darwin" and os.uname().machine == "arm64" else "cuda"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -988,7 +1467,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[feasibility] refused: {exc}", file=sys.stderr)
         return 2
     except GpuQueryError as exc:
-        print(f"[feasibility] cannot read the GPU: {exc}", file=sys.stderr)
+        print(f"[feasibility] cannot read the device: {exc}", file=sys.stderr)
         return 3
 
 
