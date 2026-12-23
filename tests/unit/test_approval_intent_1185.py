@@ -656,7 +656,8 @@ def test_asleep_the_loop_does_not_wake_for_a_change() -> None:
 
 def test_no_follow_up_predicate_reads_a_lines_wording() -> None:
     """Fold 5, superseded (#835, owner 2026-12-18): the one ``[ACTION_FOLLOWUP`` predicate is gone with the synthetic
-    line it recognised. No site in the loop (agent_loop.py + runtime/loop_*.py) judges an input by that prefix."""
+    line it recognised. No site in the loop (agent_loop.py + runtime/loop_*.py + turn/*.py) judges an input by that
+    prefix."""
     import maxim.runtime.loop_perception as loop_perception
 
     from tests.unit._loop_source import loop_source
