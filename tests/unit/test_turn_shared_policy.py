@@ -189,3 +189,42 @@ class TestSameToolCap:
 
         with pytest.raises(AttributeError):
             SameToolCounters().extra = 1  # type: ignore[attr-defined]
+
+
+class TestCorrections:
+    """D8 (owner 2026-12-23): the retry corrections live in ``turn/corrections.py``; ``prompt_builder`` re-exports the
+    same objects, so the worker's gate and both prompt paths read one table."""
+
+    def test_prompt_builder_re_exports_the_moved_objects(self) -> None:
+        from maxim.agents import prompt_builder
+        from maxim.turn import corrections
+
+        for name in (
+            "PLANNING_CORRECTIONS",
+            "build_planning_correction",
+            "build_followup_retry_correction",
+            "build_failed_tools_section",
+            "_echoes_rejected_names",
+        ):
+            assert getattr(prompt_builder, name) is getattr(corrections, name), name
+
+    def test_the_worker_gates_on_the_moved_table(self) -> None:
+        from maxim.agents import llm_worker
+        from maxim.turn.corrections import PLANNING_CORRECTIONS
+
+        assert llm_worker.PLANNING_CORRECTIONS is PLANNING_CORRECTIONS
+
+    def test_a_duck_request_renders_the_latest_correction(self) -> None:
+        from types import SimpleNamespace
+
+        from maxim.turn.corrections import build_followup_retry_correction
+
+        request = SimpleNamespace(
+            available_tools={"say", "look"},
+            failed_tools=[],
+            planning_corrections=["proposal_not_ready_to_act", "proposal_without_action"],
+        )
+        assert build_followup_retry_correction(request) == (
+            "=== Correction ===\nYour last answer called no tool. Every answer must call exactly one of your tools: "
+            "'look', 'say'."
+        )

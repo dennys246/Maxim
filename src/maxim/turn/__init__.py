@@ -3,7 +3,8 @@
 What one turn of an agent loop does around the model call, independent of the bio stack: the planning-failure budget
 and which proposals are dropped and how a drop is classified (``planning``), the consecutive same-tool cap
 (``caps``), the refusal follow-up cap (``refusal``), the stall surfacing and its ``_llm_unavailable`` record
-(``stall``), when a reply is lost and the fallback text that answers it (``fallback``), the call timeout, the
+(``stall``), when a reply is lost and the fallback text that answers it (``fallback``), the corrections a
+planning retry carries (``corrections``), the call timeout, the
 timeout-retry prompt and the machine's own answer to it (``timeout``), the tool roster and the mode it is read under (``mode``), the
 follow-up rendering (``followup``), the observation text (``observation``) and the per-percept sensing
 (``auto_sense``).

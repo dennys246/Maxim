@@ -4,7 +4,8 @@
   re-export), `maxim.time`'s package init re-exports `SCN`, `TemporalSignature`, `circular_distance`,
   `OscillatorNetwork` and `OscillatorConfig` lazily (`from maxim.time import SCN` still works; importing
   `maxim.time.agent_time` no longer loads the SCN), and the turn policy the agent and
-  the floor arm share moves into a new bio-free `src/maxim/turn/` package. The architecture audit gains one canonical
+  the floor arm share moves into a new bio-free `src/maxim/turn/` package (the planning-retry corrections included,
+  text unchanged). The architecture audit gains one canonical
   bio list (`utils/audit.py::BIO_LAYERS`), dotted-module entries, a `may_import` exception list and a per-name
   reading of a package's lazy re-export table (`from maxim.time import SCN` is judged as `maxim.time.scn`), with rules for
   `turn/` and `baselines/`.

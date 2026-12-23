@@ -1,8 +1,8 @@
 # B2: the bare-LLM floor loop, approach note
 
 Issue [#1352](https://github.com/dennys246/Maxim/issues/1352). Spec: [baseline_floors.md](baseline_floors.md) §Arms,
-§Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D7 decided (D7 on
-2026-12-23), design pass closed (2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
+§Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D8 decided (D7, D8 on
+2026-12-23; D8's rewording held), design pass closed (2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
 (2026-12-23, `plan/b2-bare-llm`; its three-lens code review folded, §PR 1 as built); PR 2 (`baselines/bare_llm`) not
 started.
 
@@ -219,6 +219,15 @@ D1 (`<think>` stripping in the AUT) is withdrawn by finding 2.
   `__init__` holds a module-level `_LAZY` dict literal, each imported name in that table is judged by the leaf module
   it resolves to (read statically, never imported), so `from maxim.time import SCN` in `turn/` or `baselines/` is
   flagged as `time.scn`, and `from maxim.time import agent_time` stays allowed.
+- **D8. The planning corrections move to `turn/` with arm-neutral wording.** `PLANNING_CORRECTIONS`,
+  `build_planning_correction`, `_echoes_rejected_names`, `build_followup_retry_correction` and the failed-tools
+  section moved verbatim into `turn/corrections.py` (`prompt_builder` re-exports them; the worker's
+  `_add_planning_correction` / `_add_failed_tool_feedback` stay worker plumbing: append-if-new, gated on the table).
+  **The rewording of `unregistered_tool_proposed` is held for the owner:** the premise that it is in the AUT's prompt
+  does not hold. Only a planning-liveness loop records a correction, and only the sim narrator opts in (pinned by
+  `test_narrator_agent_tools_1592.py::test_only_the_sim_narrator_opts_into_planning_liveness`); the AUT, and so the
+  bare arm that mirrors its retry policy, gets no correction. Rewording it changes the narrator's prompt (the world
+  both arms play), the text #1592 tuned against mistral-7b.
 
 ## Risks
 
