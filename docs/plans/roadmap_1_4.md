@@ -961,7 +961,8 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   gates 1.4.0; never active in an E1–E3 arm; rig per Track C item 4. Claims are candidate 1.5 headlines.
 
 - **Coding agent and learned language model** ([coding_agent_learning.md](coding_agent_learning.md),
-  PROPOSED 2026-12-19, owner decisions CA1–CA8, CA9 pending): Maxim as a local coding agent on open-weight models, as the
+  PROPOSED 2026-12-19, owner decisions CA1–CA9, CA9 confirmed 2026-12-21; architecture and evolution log:
+  [../architecture/language_learning.md](../architecture/language_learning.md)): Maxim as a local coding agent on open-weight models, as the
   environment for three questions: Q1, RL fine-tuning with the NAc as critic against a group-mean baseline and a
   matched critic twin; Q2, memory across sessions on the same repo; Q3, coding_world's Exp K (owned there). **The
   thesis is kept (CA1):** a tuned model is an optional profile, never the system under test in a ledger experiment

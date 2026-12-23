@@ -13,7 +13,7 @@ The biological NAc story is dopaminergic reward-prediction error via
 temporal-difference learning (δ = r + γV(s') − V(s)). This module does NOT
 implement TD — no bootstrapping, no discount factor, no value chaining.
 What IS earned: per-link value learning uses the genuine Rescorla-Wagner
-delta rule (``CausalLink.update_from_outcome``: ΔV = α(R − V), with
+delta rule (``CausalLink.update_prediction_rw``: ΔV = α(R − V), with
 ``last_rpe`` = |R − V| a true single-trial prediction error) — the
 non-bootstrapped sibling of TD. The credit-assignment layer above it
 (eligibility-trace proportional distribution) shares the biological ROLE,
