@@ -763,5 +763,6 @@ Each of these has a deferred plan documenting when to revive it.
 - **Deferred plans:** [../plans/deferred/llm_path_multi_peer_dispatch.md](../plans/deferred/llm_path_multi_peer_dispatch.md), [../plans/deferred/llm_path_async_router.md](../plans/deferred/llm_path_async_router.md), [../plans/deferred/llm_path_fair_scheduling.md](../plans/deferred/llm_path_fair_scheduling.md), [../plans/deferred/llm_mesh_capability_aware.md](../plans/deferred/llm_mesh_capability_aware.md)
 - **Operator runbook** — deferred to Plan 4 Stage C (`mesh_operations.md` does not exist yet; will be created when `mesh.yml` + admin API ship)
 - **Troubleshooting:** [../troubleshooting/http_debugging.md](../troubleshooting/http_debugging.md), [../troubleshooting/peer_diagnosis_runbook.md](../troubleshooting/peer_diagnosis_runbook.md), [../troubleshooting/mesh_debug.md](../troubleshooting/mesh_debug.md)
+- **Language learning line:** [language_learning.md](language_learning.md) — where the coding-agent line's recording proxy sits relative to these layers (between an `openai_compatible` backend and the model server) and how recorded calls feed fine-tuning
 - **Codebase reference:** [../reference.md](../reference.md)
 - **Project guide:** [../../CLAUDE.md](../../CLAUDE.md)

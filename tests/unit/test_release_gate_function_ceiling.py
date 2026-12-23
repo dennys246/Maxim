@@ -5,7 +5,8 @@ lines; the owner moved 1.4.0's bound to 1,000 and will reassess 200 (or about 50
 three ``functions`` entries are retired in ``scripts/release_gates.json`` and this test is the evidence of item
 ``1323.functions-1000``. Everything it reads comes from the gate file and the lint's own measurement, so the bound
 cannot drift away from the gate, and every def in the three files is checked, so a rename plus a short wrapper does
-not pass. It stays a strict red gate until the decomposition reaches the bound; then the item records it.
+not pass. It was a strict red gate (6043c62b2) until the decomposition reached the bound: the build_aut slice
+(re-cut from main after #1990) took start_simulation_mode from 1,304 to 924 lines, and the item records it as satisfied.
 """
 
 from __future__ import annotations
@@ -14,19 +15,12 @@ import json
 import re
 from pathlib import Path
 
-import pytest
-
 from scripts import lint_release_gates as L
 
 ROOT = Path(__file__).resolve().parents[2]
 ITEM_ID = "1323.functions-1000"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#1323: start_simulation_mode and run_agentic_loop are still over 1,000 lines",
-)
 def test_gated_functions_their_split_outs_and_their_files_are_within_the_bound():
     gate = json.loads((ROOT / "scripts" / "release_gates.json").read_text(encoding="utf-8"))["gates"]["1.4.0"]
     item = next(i for i in gate["items"] if i["id"] == ITEM_ID)

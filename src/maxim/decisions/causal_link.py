@@ -2,7 +2,7 @@
 
 Represents learned causal relationships between events and outcomes.
 
-Bio-mapping: MECHANISM (Rescorla-Wagner value learning). ``update_from_outcome``
+Bio-mapping: MECHANISM (Rescorla-Wagner value learning). ``update_prediction_rw``
 implements the delta rule ``dV = alpha * (R - V)`` with a novelty-adaptive
 learning rate, and ``last_rpe`` is the genuine single-trial reward-prediction
 error magnitude ``|R - V|``. NOT implemented: temporal-difference bootstrapping

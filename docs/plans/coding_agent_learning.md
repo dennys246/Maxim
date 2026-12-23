@@ -1,8 +1,14 @@
 # Coding agent and learned language model: one line
 
 **Status:** PROPOSED 2026-12-19. Plan only, no code. A **parallel line**, not a 1.4 rung
-([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19. CA9 is
-recommended and awaits the owner's confirmation; CA10–CA12 are open and wait for the stage that needs them.
+([roadmap_1_4.md](roadmap_1_4.md) §Parallel lines). Owner decisions CA1–CA8 were taken 2026-12-19; CA9 and the
+sweep, machine roles, task repos and attribution were decided 2026-12-21 (§Owner decisions). CA10–CA12 are open
+and wait for the stage that needs them.
+
+**Living docs:** what exists and how it changed: [../architecture/language_learning.md](../architecture/language_learning.md)
+(components, contracts, evolution log); how served models behave:
+[../behaviors/language_model_behaviors.md](../behaviors/language_model_behaviors.md). A change to a component this
+plan builds updates the architecture doc in the same PR.
 
 Every mechanism here enters at the `[engineering]` tier. Nothing here is a behavioural claim, and no ledger
 row moves on anything in this line until a prereg'd experiment EARNS it.
@@ -22,7 +28,7 @@ the tuned models be compared with published numbers.
 
 **Why now.** The design, harness and training-script work is front-loaded into P0–P4a (§Timing).
 
-## Owner decisions (2026-12-19)
+## Owner decisions (2026-12-19, amended 2026-12-21)
 
 - **CA1, the thesis is kept.** Maxim's stated thesis stays "a persisted, non-parametric reward substrate
   steers a **frozen** LLM" (README, [../paper_outline.md](../paper_outline.md)).
@@ -60,9 +66,22 @@ the tuned models be compared with published numbers.
 - **CA8, a parallel line starting now** with P0, P2 and P3, the NAc critic-readiness design (P4a) and the
   four-lens design reviews. None of these needs a `src/` merge during the 1.4.0 train; the general `src/`
   pieces (§Front-gate) enter the ordinary merge queue only after their design passes, and P4b waits for them.
-- **CA9 (recommended by the 2026-12-19 licensing review; owner to confirm): Apache-2.0 bases only.** As read
+- **CA9, Apache-2.0 bases only** (recommended by the 2026-12-19 licensing review; confirmed by the owner
+  2026-12-21). As read
   2026-12-19, the Qwen3-family dense models are Apache-2.0 (check each checkpoint's LICENSE), Gemma's terms
   reach "Model Derivatives", and the Llama licence carries naming and MAU clauses.
+- **Decided 2026-12-21 (owner):**
+  - *The sweep:* Qwen3 4B, 8B and 14B; one other Apache-2.0 family at about 8B (not yet chosen); Qwen3.8-27B as a
+    serving-only reference. Each checkpoint's LICENSE is checked before it is pulled (CA9).
+  - *Machine roles:* the RTX 5080 box serves models (and later runs QLoRA RL); the RTX 3060 box serves a second
+    model and runs evals; the M4 Pro runs the harness and MLX SFT; RL rollout containers run on a Linux box.
+  - *Task repos:* Claude drafts the seeded repos; the owner reviews them before they are frozen.
+  - *Attribution:* one recording proxy per role it can separate, agent + world. The proxy's required `--role` is
+    `aut` or `agent` (the agent's own cognition, the only roles the exporter trains on) or `world` (every other
+    call on a router the agent does not own: the narrator, DM and campaign paths on a simulation's world router,
+    an NPC pool's router; recorded, never trained on), stamped on every record
+    ([../architecture/language_learning.md](../architecture/language_learning.md) §Open design questions, OQ1).
+    A trainable proxy (`aut` or `agent`) must be reachable from exactly one place in the effective routing config, the agent's own: it is wired in by address, so every router built from a provider entry, profile or lane pointing at it records into it. So no narrator or DM call, no NPC pool (`create.pool` takes whatever router its caller passes), no other router in the process (the benchmark paper writer, research mode's LLM, foundry curation), and neither the scenario writer (`maxim --generate-simulation`) nor research mode's paper writer and reviewer, which also bind `agent`. Today only a standalone `agent` run can meet this, so P0–P3 record and train `agent` runs only (owner decision 2026-12-21, after review round 4): `--aut-model` builds the AUT's router on the same peer and lane addresses as the narrator's, and profiles carry no `base_url`, so the harness refuses an `aut` proxy until the AUT can name an address of its own (#2021). `aut` stays a trainable role. The harness asserts this before it starts a trainable proxy and records it in one sidecar per proxy run (M112(f)); otherwise world or apparatus text would be stamped trainable (silent-wrong training data).
 - *Open:* CA10, the held-out repos (frozen and hashed before the first export, P3). CA11, Q1's seed count
   (5–10, from the P0 noise floor). CA12, whether P1 is amended to land earlier (default: no).
 
@@ -80,9 +99,13 @@ The line **rides on existing infrastructure**:
 
 New pieces, and why existing infrastructure can't do them:
 
-1. **A recording proxy** (`scripts/`, P0). An OpenAI-compatible pass-through in front of each model server
-   that stores every request and response. It gives P0–P3 the full prompts and completions without touching
-   `src/`.
+1. **A recording proxy** (`scripts/recording_proxy.py`, P0). An OpenAI-compatible pass-through in front of each
+   model server that stores every request and response, one proxy per role (§Owner decisions, 2026-12-21). It
+   gives P0–P3 the full prompts and completions; its only `src/` changes are small `utils/http.py` additions and
+   the request id on streamed `_OpenAIBackend` calls. Its store contract and status:
+   [../architecture/language_learning.md](../architecture/language_learning.md) §Recording proxy store.
+   - A harness trusts a run's store only after `GET /__proxy__/stats` shows `in_flight == 0`,
+     `recorded == received`, and `record_failures`, `incomplete_streams` and `proxy_errors` all 0.
    - It is a persisted store, written with `atomic_write_json` and `_format_version`, never a log line. The
      #1775 rule keeps model text out of `MAXIM_LOG_FILE`, and #1801's URL reduction applies at this sink.
    - Today no facility records full prompts and completions (P0 audit, 2026-12-19).
@@ -210,8 +233,9 @@ Known defects in this path:
   PASS needs a floor of usable turns, set once the counts are in.
 - **Training-set rules** (enforced by an exporter test, M112):
   - CA4 and CA6 apply.
-  - Only agent turns train. A turn whose `CallRole` is not the agent's own (narrator, NPC, unattributed) is
-    refused: those completions come from local models, so CA4 alone would let them through.
+  - Only the agent's own turns train. A record whose proxy `role` is not `aut` or `agent` is refused, and so is
+    any record whose proxy run has no passing sidecar or whose role differs from it (M112(a), (f)): narrator, NPC and world-building completions
+    come from local models too, so CA4 alone would let them through.
   - No session from a held-out repo (CA10), from any ledger experiment's world, or carrying coding_world's
     harm label.
   - Every set has a manifest (`_format_version`, written through `atomic_write_json`) recording:
@@ -219,8 +243,10 @@ Known defects in this path:
     - the quantization variant and serving backend version;
     - the source session ids and the exporter's git hash;
     - the prompt-format version.
-  - Until the in-process turn record lands, the exporter takes provenance and role from the harness's own
-    per-episode metadata. It refuses any turn it cannot attribute.
+  - The exporter takes the role from each record's `role` stamp (`aut` and `agent` train; `world` is refused) and
+    reads records only through `recording_proxy.load_exchange`, which refuses one without a role. Until the
+    in-process turn record lands, it takes provenance from the harness's own per-episode metadata. It refuses any
+    turn it cannot attribute.
 - **SFT:**
   - LoRA, or QLoRA where memory requires it.
   - The base tokenizer and chat template, unchanged, with **no added special tokens**.
@@ -236,6 +262,8 @@ Known defects in this path:
   - a coding panel (fresh SWE-rebench tasks, held-out seeded repos);
   - a general-ability panel (forgetting check);
   - a reward-hack panel: ImpossibleBench pass rate (any pass is a cheat), EvilGenie, and action entropy.
+
+  Per-model observations are recorded in [../behaviors/language_model_behaviors.md](../behaviors/language_model_behaviors.md).
 
   A quantization change is a model change.
 - **Done when:** the panels have been run against the base, recorded either way. The tuned profile ships
@@ -264,7 +292,7 @@ The critic view needs:
 - **(i) A key on the state, not the action.** The situation and its context cluster, never the parameters,
   the result text or the reasoning. An action-dependent baseline biases the policy gradient.
 - **(ii) A signed prediction error, stored as a new field beside `last_rpe`.** `last_rpe` stays a magnitude:
-  `tool_pain_bridge`'s surprise thresholds and critique selection, `exec_agent`'s salience reading,
+  `tool_pain_bridge`'s surprise thresholds and critique selection, `exec_agent`'s staging (a goal's peak, #850),
   introspection and Hivemind ingest all read it as one. The signed value travels the existing per-invocation
   seam (`ToolOutput.rpe`, #847), never a second one.
 - **(iii) Traces over the tool calls of one episode.**
@@ -459,8 +487,12 @@ Each prereg rechecks what it relies on.
 All are mechanization backlog row **M112** until their checks land:
 
 - **(a) The training-set exporter refuses held-out, narrated, `imagined`, `apparatus`, harm-labelled,
-  cloud-authored, non-agent-role and unattributable turns, and requires a manifest.** Check: an exporter test
-  (each refused class RAISES), when P3 lands.
+  cloud-authored, non-agent-role (a proxy `role` other than `aut` or `agent`) and unattributable turns, and any
+  record whose `proxy_run_id` has no passing run sidecar ((f)) or whose role differs from that sidecar's. It reads
+  exchanges only through `RECORD_FILE_RE` and `load_exchange`, recomputes a sidecar's pass from its stored
+  stats and assertion rather than trusting a pass flag, and requires a manifest.** Check: an exporter test (each
+  refused class RAISES, including a record whose run has no sidecar, a sidecar with unclean stats or a failed
+  assertion, and a role mismatch), when P3 lands.
 - **(b) No tuned model in an Exp K or E1–E3 arm.** Check: both harnesses assert, from the effective config
   they built, that the served model's SHA-256 is not in any training manifest's output set. A check on the
   profile name would miss a tuned GGUF under an innocuous name.
@@ -472,3 +504,23 @@ All are mechanization backlog row **M112** until their checks land:
   files.
 - **(e) Containment holds before every RL campaign.** Check: the P2 containment probe, run by the campaign
   runner, which refuses to start without a pass.
+- **(f) A trainable recording proxy is reachable from exactly one place in the effective routing config, the
+  agent's own, and every proxy run has a passing sidecar** (owner decisions 2026-12-21). The proxy is wired in by address (a provider's
+  `base_url`), not by router object, so every router the process builds from a provider entry, profile or lane whose address is the
+  proxy's records into it, whatever made the call. Before it starts an `aut` or `agent` proxy the harness asserts,
+  from the effective routing config (`llm.json` provider entries, profiles, lanes, fallbacks), that the agent's entry resolves to this proxy and no other provider entry, profile, lane or
+  fallback placement does: the narrator/world router, an NPC pool's router and the process's other routers (the
+  benchmark paper writer, research mode's LLM, foundry curation) all reach a different address. For `agent` that
+  is the standalone agent run, not the scenario writer (`--generate-simulation`) or research mode, which also bind
+  `agent`. The harness refuses an `aut` proxy until `--aut-model` can name an address of its own (#2021). After the
+  run the harness stops its clients, reads `/__proxy__/stats` once `in_flight == 0` (the same route whether the
+  proxy runs in process or as `scripts/recording_proxy.py`), stops the proxy, and writes one sidecar per `proxy_run_id`,
+  `run-<proxy_run_id>.json`, which `RECORD_FILE_RE` does not match (its own file type, `_format_version`,
+  `atomic_write_json`): the `proxy_run_id` and role from the proxy's stats, the isolation assertion as structured
+  fields (the agent's profile and address, every other profile and its address) with a pass/fail value, and the
+  final stats. The run fails unless the assertion passed, `in_flight == 0`, `recorded == received` and
+  `record_failures`, `incomplete_streams` and `proxy_errors` are 0. The sidecar is as trusted as the store (whoever
+  can write one can write the other): the exporter checks consistency, not authenticity. Check: a harness test
+  (two config entries resolving to the proxy's address RAISES; an `aut` proxy RAISES until #2021; unclean stats
+  fail the run and write a failing sidecar),
+  with P0's sweep runner and the P2 harness.
