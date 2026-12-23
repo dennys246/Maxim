@@ -1,10 +1,11 @@
 """The consecutive same-tool cap (refinement plan 1.5e) and the SYSTEM outcome note that tells the model why its call
 did not run, moved out of ``runtime/loop_execute.py`` and ``runtime/loop_controller.py`` (B2 #1352).
 
-``same_tool_cap`` takes the cap's three counters as values and returns them as they now stand; the caller keeps them
-between passes and drops its pending proposal when the cap fires (``loop_execute._same_tool_cap``, the AUT's thin
-wrapper). The content digest is the in-process builtin ``hash()`` of the params' text: compared within one run only,
-never persisted (a persisted value would need ``utils/seeding.py::stable_hash_32``).
+``same_tool_cap`` reads and updates the cap's state, a ``SameToolCounters`` the caller keeps between passes, and the
+caller drops its pending proposal when the cap fires (``loop_execute._same_tool_cap``, the AUT's thin wrapper, which
+keeps the three counters as loop locals and builds the state from them each pass). The content digest is the
+in-process builtin ``hash()`` of the params' text: compared within one run only, never persisted (a persisted value
+would need ``utils/seeding.py::stable_hash_32``); ``SameToolCounters`` is not serialized anywhere.
 
 The code LOGS on the ``maxim.runtime.agent_loop`` logger, the name its records have always had.
 """
@@ -28,7 +29,20 @@ logger = logging.getLogger("maxim.runtime.agent_loop")
 MAX_CONSECUTIVE_SAME_TOOL: int = 5
 
 
+class SameToolCounters:
+    """The consecutive same-tool cap's state (mutable, one per loop): the last tool called, how many times in a row
+    with identical params, and the in-process digest of those params (builtin ``hash()``, never persisted)."""
+
+    __slots__ = ("tool", "count", "content_hash")
+
+    def __init__(self, tool: str = "", count: int = 0, content_hash: int = 0) -> None:
+        self.tool: str = tool
+        self.count: int = count
+        self.content_hash: int = content_hash
+
+
 def same_tool_cap(
+    counters: SameToolCounters,
     *,
     action: Any,
     executor: Any,
@@ -36,16 +50,18 @@ def same_tool_cap(
     sim: Any,
     recent_outcomes: Any,
     max_recent_outcomes: int,
-    _get_all_tools: Callable[[], set[str]],
-    _consecutive_same_tool: str,
-    _consecutive_same_tool_count: int,
-    _consecutive_same_content_hash: int,
-) -> tuple[bool, str, int, int]:
-    """Whether this action is the ``MAX_CONSECUTIVE_SAME_TOOL + 1``-th identical call in a row, with the three
-    counters (tool, count, content digest) as they now stand. On ``True`` a SYSTEM outcome has told the model (the
-    roster in it filtered by ``advertisable_tools``, eight names at most), the counters are reset, and the caller
-    must drop the proposal and end its pass. Reads ``executor.permits``, ``autonomy_controller.forbids_tool``,
-    ``sim.log`` and ``_get_all_tools()``; appends to ``recent_outcomes``."""
+    get_all_tools: Callable[[], set[str]],
+) -> bool:
+    """Whether this action is the ``MAX_CONSECUTIVE_SAME_TOOL + 1``-th identical call in a row; ``counters`` is
+    updated to stand after it. On ``True`` a SYSTEM outcome has told the model (the roster in it filtered by
+    ``advertisable_tools``, eight names at most), the counters are reset, and the caller must drop the proposal and
+    end its pass. Reads ``executor.permits``, ``autonomy_controller.forbids_tool``, ``sim.log`` and
+    ``get_all_tools()``; appends to ``recent_outcomes``. The body is the block moved out of the loop, its counters read
+    into the locals it always used and written back to ``counters`` at each exit."""
+    _get_all_tools = get_all_tools
+    _consecutive_same_tool = counters.tool
+    _consecutive_same_tool_count = counters.count
+    _consecutive_same_content_hash = counters.content_hash
     # ── Consecutive same-tool cap (respond loop prevention) ──────
     # Content-aware: only counts consecutive calls with the SAME
     # tool AND same params hash.  Different params (e.g. varied
@@ -100,8 +116,13 @@ def same_tool_cap(
         _consecutive_same_tool_count = 0
         _consecutive_same_tool = ""
         _consecutive_same_content_hash = 0
-        return True, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash
-    return False, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash
+        _capped = True
+    else:
+        _capped = False
+    counters.tool = _consecutive_same_tool
+    counters.count = _consecutive_same_tool_count
+    counters.content_hash = _consecutive_same_content_hash
+    return _capped
 
 
 def note_system_outcome(recent_outcomes: list[Any], max_recent: int, tool: str, message: str, error: str) -> None:

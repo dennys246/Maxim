@@ -51,7 +51,7 @@ from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_par
 
 # Consecutive same-tool cap — prevents respond loops (refinement plan 1.5e); policy and constant live in turn/ (B2 #1352).
 from maxim.turn.caps import MAX_CONSECUTIVE_SAME_TOOL as _MAX_CONSECUTIVE_SAME_TOOL  # noqa: F401
-from maxim.turn.caps import same_tool_cap as _same_tool_cap_policy
+from maxim.turn.caps import SameToolCounters, same_tool_cap as _same_tool_cap_policy
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
 from maxim.utils.input_source import InputSource, as_input_source, gated_origin_label
@@ -327,23 +327,20 @@ def _same_tool_cap(
     tells the model, and the counters reset), with the three counters as they now stand. The body's
     ``continue`` after the reset is the ``True`` return; the caller ends the pass on it. The policy is
     ``turn.caps.same_tool_cap`` (B2 #1352, shared with the bare-LLM arm); this wrapper drops ``ctrl``'s proposal."""
-    _capped, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash = (
-        _same_tool_cap_policy(
-            action=action,
-            executor=executor,
-            autonomy_controller=autonomy_controller,
-            sim=sim,
-            recent_outcomes=recent_outcomes,
-            max_recent_outcomes=max_recent_outcomes,
-            _get_all_tools=_get_all_tools,
-            _consecutive_same_tool=_consecutive_same_tool,
-            _consecutive_same_tool_count=_consecutive_same_tool_count,
-            _consecutive_same_content_hash=_consecutive_same_content_hash,
-        )
+    counters = SameToolCounters(_consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash)
+    _capped = _same_tool_cap_policy(
+        counters,
+        action=action,
+        executor=executor,
+        autonomy_controller=autonomy_controller,
+        sim=sim,
+        recent_outcomes=recent_outcomes,
+        max_recent_outcomes=max_recent_outcomes,
+        get_all_tools=_get_all_tools,
     )
     if _capped:
         ctrl.pending_proposal = None
-    return _capped, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash
+    return _capped, counters.tool, counters.count, counters.content_hash
 
 
 def execute_pending_tick(

@@ -141,3 +141,51 @@ class TestClassifyDropped:
     def test_an_action_that_is_not_a_dict_names_no_tool(self) -> None:
         verdict = planning.classify_dropped(SimpleNamespace(reasoning="", action="respond"))
         assert verdict.failed_tool == "" and verdict.reason == "unregistered_tool_proposed"
+
+
+# ── turn.caps: the same-tool cap over its own state ──────────────────────────
+
+
+class TestSameToolCap:
+    def _call(self, counters, action, outcomes):
+        from maxim.turn.caps import same_tool_cap
+
+        executor = SimpleNamespace(permits=lambda _t: True)
+        autonomy = SimpleNamespace(forbids_tool=lambda _t: False)
+        sim = SimpleNamespace(log=lambda *_a: None)
+        return same_tool_cap(
+            counters,
+            action=action,
+            executor=executor,
+            autonomy_controller=autonomy,
+            sim=sim,
+            recent_outcomes=outcomes,
+            max_recent_outcomes=10,
+            get_all_tools=lambda: {"probe", "other"},
+        )
+
+    def test_the_counters_are_the_state_and_the_sixth_identical_call_is_capped(self) -> None:
+        from maxim.turn.caps import MAX_CONSECUTIVE_SAME_TOOL, SameToolCounters
+
+        counters, outcomes = SameToolCounters(), []
+        action = {"tool_name": "probe", "params": {"n": 1}}
+        results = [self._call(counters, action, outcomes) for _ in range(MAX_CONSECUTIVE_SAME_TOOL + 1)]
+        assert results == [False] * MAX_CONSECUTIVE_SAME_TOOL + [True]
+        assert (counters.tool, counters.count, counters.content_hash) == ("", 0, 0)  # reset at the cap
+        assert outcomes[-1]["error"] == "consecutive_tool_cap" and "Available tools: other" in outcomes[-1]["result"]
+
+    def test_different_params_restart_the_count(self) -> None:
+        from maxim.turn.caps import SameToolCounters
+
+        counters = SameToolCounters()
+        self._call(counters, {"tool_name": "probe", "params": {"n": 1}}, [])
+        self._call(counters, {"tool_name": "probe", "params": {"n": 1}}, [])
+        assert (counters.tool, counters.count) == ("probe", 2)
+        self._call(counters, {"tool_name": "probe", "params": {"n": 2}}, [])
+        assert (counters.tool, counters.count) == ("probe", 1)
+
+    def test_the_state_has_slots_only(self) -> None:
+        from maxim.turn.caps import SameToolCounters
+
+        with pytest.raises(AttributeError):
+            SameToolCounters().extra = 1  # type: ignore[attr-defined]
