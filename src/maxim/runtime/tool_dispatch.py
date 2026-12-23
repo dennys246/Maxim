@@ -25,8 +25,16 @@ from maxim.runtime.loop_perception import followup_without_input
 from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_gate_message, tool_to_run
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
+from maxim.turn import refusal as _turn_refusal
+from maxim.turn.refusal import (  # the refusal cap's policy, shared with the bare-LLM arm (B2 #1352)
+    AUTONOMY_REJECTION_PREFIX,
+    MAX_REJECTION_FOLLOWUPS,  # noqa: F401  (re-export)
+    is_refusal as _is_refusal,
+    origin_of as _origin_of,
+    parent_of as _parent_of,
+)
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
-from maxim.utils.input_source import InputSource, as_input_source
+from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
 from maxim.utils.cloud_redaction import loggable_tool_text, text_shape, tool_text_is_loggable
@@ -1189,14 +1197,9 @@ def book_machine_refusal(
     )
 
 
-#: How many rejection follow-ups one user turn gets before the turn ends with the refusal (#1413; owner decision
-#: 2026-10-22): the model may re-plan twice; a third refusal in the same turn ends it.
-MAX_REJECTION_FOLLOWUPS = 2
-
-#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550), which the
-#: refusal-chain test (:func:`_is_refusal`) keys on. ``console.handle._describe_silent_turn`` and ``agent_loop``
-#: carry their own copy of the literal (a test pins that they still match it).
-AUTONOMY_REJECTION_PREFIX = "Rejected by autonomy"
+# ``MAX_REJECTION_FOLLOWUPS`` (how many rejection follow-ups one user turn gets, #1413) and
+# ``AUTONOMY_REJECTION_PREFIX`` (the label every autonomy rejection's outcome error starts with, #1550) live in
+# ``maxim.turn.refusal`` with the cap (B2 #1352), imported above under these names.
 
 
 def book_hard_rejection(
@@ -1279,61 +1282,14 @@ def book_hard_rejection(
     )
 
 
-def _origin_of(proposal: Any) -> InputSource:
-    """The origin a follow-up inherits from the proposal it follows (#1729, O4); UNKNOWN when it carries none."""
-    return as_input_source(getattr(proposal, "origin", InputSource.UNKNOWN))
-
-
-def _parent_of(proposal: Any) -> tuple[str, InputSource]:
-    """The query a follow-up of ``proposal`` shows and who said it (#1943, P3), from ONE read of the request the
-    proposal answered: its triggering input with ``triggering_input_origin``, else a deliberation continuation's
-    carried request with ``carried_request_origin``. A proposal with no request falls back to its own
-    ``triggering_input``, UNKNOWN (labelled unverified)."""
-    request = getattr(proposal, "original_request", None)
-    if request is not None:
-        if getattr(request, "triggering_input", ""):
-            return str(request.triggering_input), as_input_source(getattr(request, "triggering_input_origin", None))
-        if getattr(request, "carried_request", ""):
-            return str(request.carried_request), as_input_source(getattr(request, "carried_request_origin", None))
-    return str(getattr(proposal, "triggering_input", "") or ""), InputSource.UNKNOWN
-
-
-def _is_refusal(outcome: dict[str, Any] | None) -> bool:
-    """Whether a recent outcome is a refusal that continues a refusal chain: §4's hard rejection (or a batched one,
-    #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain."""
-    outcome = outcome or {}
-    return bool(outcome.get("refused")) or str(outcome.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX)
-
-
 def _refusal_followup(
     ctrl: Any, aut_mode: str, proposal: Any, tool_name: str, message: str, *, blocks: list[tuple[str, str, Any]]
 ) -> ActionFollowup | None:
-    """The refusal follow-up cap :func:`book_hard_rejection` documents, shared with :func:`cap_gate_refusal` (#1549):
-    a ``refused`` follow-up while the chain is under :data:`MAX_REJECTION_FOLLOWUPS`, else ``None`` (the turn ends),
-    recording each of ``blocks`` (tool name, reason, params) as a BLOCKED action through the run's executor."""
-    if aut_mode == "substrate-primary":
-        return None
-    if ctrl.rejection_followups < MAX_REJECTION_FOLLOWUPS:
-        ctrl.rejection_followups += 1
-        query, query_origin = _parent_of(proposal)
-        if not query:  # the turn's input, with the origin ``note_user_input`` recorded beside it (#1943)
-            query, query_origin = str(ctrl.rejection_turn or ""), as_input_source(ctrl.rejection_turn_origin)
-        return ActionFollowup(
-            tool=tool_name,
-            result=message,
-            original_query=query,
-            followup_type="refused",
-            mode=operational_mode(ctrl.executor, ctrl.state),
-            timestamp=time.time(),
-            origin=_origin_of(proposal),  # the parent's (#1729, O4)
-            query_origin=query_origin,
-        )
-    record_block = getattr(ctrl.executor, "record_block", None)  # the run's InstrumentedExecutor, given a sink
-    if callable(record_block):
-        for blocked_tool, reason, params in blocks:
-            record_block(blocked_tool, reason, dict(params))
-    logger.info("Rejection cap reached (%d) for this turn: ending it on %s", MAX_REJECTION_FOLLOWUPS, tool_name)
-    return None
+    """The refusal follow-up cap (``turn.refusal.refusal_followup``, B2 #1352) on the loop's ``ctrl``: its rejection
+    counters and its run's executor and state."""
+    return _turn_refusal.refusal_followup(
+        ctrl, ctrl.executor, ctrl.state, aut_mode, proposal, tool_name, message, blocks=blocks
+    )
 
 
 def cap_gate_refusal(
@@ -1345,22 +1301,18 @@ def cap_gate_refusal(
     error: str | None,
     previous: dict[str, Any] | None,
 ) -> ActionFollowup | None:
-    """The follow-up for an action a dispatch gate refused (``gate_refusal_of``), already booked by
-    :func:`execute_and_learn` (#1549; owner decision 2026-11-27): §4's refusal cap, not a new mechanism. The model is
-    told the tool was refused and re-plans, at most :data:`MAX_REJECTION_FOLLOWUPS` times in a chain of refusals of
-    either kind; then the turn ends. Before, a ``process`` tool's follow-up fired on every refusal, so a model that
-    kept naming a refused tool looped without end, and the ``max_consecutive_failures`` violation it raised
-    (severity ``error``) stopped nothing. No blocked record at the cap: the executor already recorded the refused
-    call, so a second record would count the one action twice.
-
-    ``previous``: the newest recent outcome BEFORE the refused action was dispatched (the caller's snapshot), the
-    one the chain test reads, as :func:`book_hard_rejection` reads its own before booking. Not ``[-2]``:
-    ``execute_and_learn`` books a second entry when a step after its booking raises."""
-    tool_name = action.get("tool_name", "unknown")
-    if not _is_refusal(previous):
-        ctrl.rejection_followups = 0
-    message = f"Refused (the tool did not run): {redact_urls(str(error or 'refused by a dispatch gate'))}"
-    return _refusal_followup(ctrl, aut_mode, proposal, tool_name, message, blocks=[])
+    """The follow-up for an action a dispatch gate refused (#1549): ``turn.refusal.cap_gate_refusal`` (B2 #1352; its
+    docstring has the contract) on the loop's ``ctrl``, its rejection counters and its run's executor and state."""
+    return _turn_refusal.cap_gate_refusal(
+        ctrl,
+        ctrl.executor,
+        ctrl.state,
+        aut_mode=aut_mode,
+        proposal=proposal,
+        action=action,
+        error=error,
+        previous=previous,
+    )
 
 
 def capped_execute_and_learn(

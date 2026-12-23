@@ -45,7 +45,7 @@ class ActionFollowup:
     # follow-up request inherits it. UNKNOWN (gated like voice) by default.
     origin: InputSource = InputSource.UNKNOWN
     # Who ``original_query``'s words came from (#1943, P3): the SHOWN query's own origin, read from the same request
-    # as the text (``tool_dispatch._parent_of``), so the follow-up prompt's ``=== Original Request ===`` section is
+    # as the text (``turn.refusal.parent_of``), so the follow-up prompt's ``=== Original Request ===`` section is
     # labelled.
     # Not ``origin`` above, which is the least-trusted composite the voice gate reads. Required and keyword-only: a
     # construction site that forgets it is a ``TypeError``, never an unlabelled line.
