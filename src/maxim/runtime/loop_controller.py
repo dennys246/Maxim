@@ -24,6 +24,8 @@ from maxim.runtime.loop_state import (
     safe_agent_name as _safe_agent_name,
     tool_to_run,
 )
+from maxim.turn.planning import PlanningBudget
+from maxim.turn.refusal import RejectionCounters
 from maxim.runtime.loop_types import (
     ActionFollowup,
     PendingConfirmation,
@@ -161,9 +163,9 @@ class LoopController:
         # #1413: the rejection follow-ups the current user turn has had (``tool_dispatch.book_hard_rejection``) and
         # that turn's input. A turn starts when a fresh user input arrives (``note_user_input``), never by comparing
         # proposal text: a repeated utterance is a new turn, and deliberated proposals carry no input.
-        self.rejection_turn: str | None = None
-        self.rejection_turn_origin: InputSource = InputSource.UNKNOWN  # who said ``rejection_turn`` (#1943)
-        self.rejection_followups: int = 0
+        # The counters live in ``turn.refusal.RejectionCounters`` (B2 #1352); ``rejection_turn``,
+        # ``rejection_turn_origin`` (who said it, #1943) and ``rejection_followups`` are properties over it.
+        self.rejection = RejectionCounters()
         # A proposal parked for the user's yes/no (#1133: typed, on the controller, off ``state.data``).
         self.pending_confirmation: PendingConfirmation | None = None
         self.pending_prefetch: Any | None = None
@@ -175,13 +177,10 @@ class LoopController:
         # last_proposal_time < last_llm_submit_time at idle-gate time means a
         # planning submit went out and NOTHING ever came back — a lost turn.
         self.last_proposal_time: float = 0.0
-        self.planning_failure_streak: int = 0
-        self.planning_retry_limit: int = 3
-        self.planning_transport_failure_streak: int = 0
-        self.planning_transport_retry_limit: int = 3
-        self.planning_exhausted: bool = False
-        self.planning_exhausted_status: str = "llm_wedged"
-        self.planning_exhausted_reason: str = ""
+        # The D13 budget lives in ``turn.planning.PlanningBudget`` (B2 #1352); ``planning_failure_streak``,
+        # ``planning_retry_limit`` (settable per instance), ``planning_transport_failure_streak``,
+        # ``planning_transport_retry_limit`` and ``planning_exhausted*`` are properties over it.
+        self.planning_budget = PlanningBudget()
         self.processed_cli_inputs: collections.deque[str] = collections.deque(maxlen=20)
         # #1451: a run-ending answer was set aside for the inputs held behind it, and the re-plan's answer has not
         # run yet. "Once": while it is set, a run-ending answer runs (``set_aside_run_end``).
@@ -312,59 +311,107 @@ class LoopController:
     # ── Planning liveness (bugs ledger D13) ──────────────────────────────
 
     def record_planning_failure(self, *, reason: str, exhausted_status: str = "llm_wedged") -> str:
-        """Bounded-retry state machine for failed planning turns.
+        """Bounded-retry state machine for failed planning turns: ``turn.planning.PlanningBudget.record_failure``
+        (its docstring has the contract). Kept as the call path (``_handle_planning_failure`` calls it on ``ctrl``).
 
-        A planning submit that ends in parse failure, an invalid response,
-        a dropped proposal, or a silently-expired await window must LOUDLY
-        reschedule or abort — never fall through to idle (the D13 livelock).
-        This method only decides; the caller does the logging and requeueing.
-
-        Returns:
-            ``"retry"`` — within budget; caller requeues the request and
-            re-stamps ``last_llm_submit_time``.
-            ``"exhausted"`` — this failure spent the budget; caller emits the
-            loud abort. ``planning_exhausted`` latches True.
-            ``"already_exhausted"`` — budget was already spent; caller must
-            not retry or re-log.
+        Returns ``"retry"``, ``"exhausted"`` (``planning_exhausted`` latches True) or ``"already_exhausted"``.
         """
-        if self.planning_exhausted:
-            return "already_exhausted"
-        self.planning_failure_streak += 1
-        if self.planning_failure_streak > self.planning_retry_limit:
-            self.planning_exhausted = True
-            self.planning_exhausted_status = exhausted_status
-            self.planning_exhausted_reason = reason
-            return "exhausted"
-        return "retry"
+        return self.planning_budget.record_failure(reason=reason, exhausted_status=exhausted_status)
 
     def record_planning_transport_failure(self, *, reason: str) -> str:
-        """Bound retries for a worker job that could not run or publish.
-
-        Transport failures do not spend the model-planning budget, but they
-        cannot retry forever either. Exhaustion is reported separately as
-        ``worker_unavailable`` so a healthy model is never labeled wedged.
-        """
-        if self.planning_exhausted:
-            return "already_exhausted"
-        self.planning_transport_failure_streak += 1
-        if self.planning_transport_failure_streak > self.planning_transport_retry_limit:
-            self.planning_exhausted = True
-            self.planning_exhausted_status = "worker_unavailable"
-            self.planning_exhausted_reason = reason
-            return "exhausted"
-        return "retry"
+        """Bound retries for a worker job that could not run or publish (``PlanningBudget.record_transport_failure``:
+        exhaustion is ``worker_unavailable``, so a healthy model is never labeled wedged)."""
+        return self.planning_budget.record_transport_failure(reason=reason)
 
     def reset_planning_transport_failures(self) -> None:
         """A worker job completed and published; transport is healthy."""
-        self.planning_transport_failure_streak = 0
+        self.planning_budget.reset_transport()
 
     def reset_planning_failures(self) -> None:
         """An executable proposal arrived — planning is alive again."""
-        self.planning_failure_streak = 0
-        self.reset_planning_transport_failures()
-        self.planning_exhausted = False
-        self.planning_exhausted_status = "llm_wedged"
-        self.planning_exhausted_reason = ""
+        self.planning_budget.reset()
+
+    # ── Policy state views (B2 #1352): the old attribute names over the turn/ state objects ──────────────
+
+    @property
+    def planning_failure_streak(self) -> int:
+        return self.planning_budget.failure_streak
+
+    @planning_failure_streak.setter
+    def planning_failure_streak(self, value: int) -> None:
+        self.planning_budget.failure_streak = value
+
+    @property
+    def planning_retry_limit(self) -> int:
+        return self.planning_budget.retry_limit
+
+    @planning_retry_limit.setter
+    def planning_retry_limit(self, value: int) -> None:
+        self.planning_budget.retry_limit = value
+
+    @property
+    def planning_transport_failure_streak(self) -> int:
+        return self.planning_budget.transport_streak
+
+    @planning_transport_failure_streak.setter
+    def planning_transport_failure_streak(self, value: int) -> None:
+        self.planning_budget.transport_streak = value
+
+    @property
+    def planning_transport_retry_limit(self) -> int:
+        return self.planning_budget.transport_limit
+
+    @planning_transport_retry_limit.setter
+    def planning_transport_retry_limit(self, value: int) -> None:
+        self.planning_budget.transport_limit = value
+
+    @property
+    def planning_exhausted(self) -> bool:
+        return self.planning_budget.exhausted
+
+    @planning_exhausted.setter
+    def planning_exhausted(self, value: bool) -> None:
+        self.planning_budget.exhausted = value
+
+    @property
+    def planning_exhausted_status(self) -> str:
+        return self.planning_budget.exhausted_status
+
+    @planning_exhausted_status.setter
+    def planning_exhausted_status(self, value: str) -> None:
+        self.planning_budget.exhausted_status = value
+
+    @property
+    def planning_exhausted_reason(self) -> str:
+        return self.planning_budget.exhausted_reason
+
+    @planning_exhausted_reason.setter
+    def planning_exhausted_reason(self, value: str) -> None:
+        self.planning_budget.exhausted_reason = value
+
+    @property
+    def rejection_followups(self) -> int:
+        return self.rejection.rejection_followups
+
+    @rejection_followups.setter
+    def rejection_followups(self, value: int) -> None:
+        self.rejection.rejection_followups = value
+
+    @property
+    def rejection_turn(self) -> str | None:
+        return self.rejection.rejection_turn
+
+    @rejection_turn.setter
+    def rejection_turn(self, value: str | None) -> None:
+        self.rejection.rejection_turn = value
+
+    @property
+    def rejection_turn_origin(self) -> InputSource:
+        return self.rejection.rejection_turn_origin
+
+    @rejection_turn_origin.setter
+    def rejection_turn_origin(self, value: InputSource) -> None:
+        self.rejection.rejection_turn_origin = value
 
     # ── Tool registry cache ──────────────────────────────────────────────
 
