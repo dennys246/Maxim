@@ -159,8 +159,10 @@ The bare arm stays bare without anyone watching:
   `LAYER_RULES["baselines"]` denies `memory`, `decisions`, `embodiment`, `harm`, `default_network`,
   `salience`, `imagination`, `integration`, `reactions`, `proprioception`, `runtime` and `agents`; ARCHITECTURE.md §Layer Ownership gains the row.
   *(2026-12-23, B2 PR 1, [b2_bare_llm_approach.md](b2_bare_llm_approach.md)): the bio part is one canonical list,
-  `utils/audit.py::BIO_LAYERS` (the list above plus `similarity`, `hivemind`, the SCN modules of `time` and
-  `math.angular_gyrus`; `time.agent_time`, the clock port, is not bio), which every guard derives from. Owner Q5,
+  `utils/audit.py::BIO_LAYERS` (the list above plus `similarity`, `hivemind`, `spatial`, `attention`, `bridges`,
+  `retrieval`, `planning`, the whole of `math` (its `__init__` loads `math.angular_gyrus`) and the SCN modules of
+  `time`; `time.agent_time`, the clock port, is not bio, and `energy`, which records resource spend, is left out),
+  which every guard derives from. Owner Q5,
   widened by D6 (2026-12-22): `baselines` may import exactly `runtime.tool_dispatch`, `runtime.executor` and
   `agents.autonomy` (`may_import`). The shared turn policy lives in `src/maxim/turn/`, whose rule denies the same
   with no exception.)*

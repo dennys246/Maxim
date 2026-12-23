@@ -26,8 +26,8 @@ from maxim.utils.audit import (
     format_diff,
     load_baseline,
     parse_baseline,
+    _forbidden_entry,
     render_baseline,
-    target_layer,
 )
 
 
@@ -150,11 +150,19 @@ class TestImportShapes:
         (v,) = self._run(tmp_path, "import maxim.agents.bus\n")
         assert v.names == ("maxim.agents.bus",)
 
-    def test_target_layer(self):
-        assert target_layer("maxim.tools.base") == "tools"
-        assert target_layer("tools.base") == "tools"
-        assert target_layer("maxim") is None
-        assert target_layer("numpy") is None
+    def test_forbidden_entry(self):
+        assert _forbidden_entry("maxim.tools.base", ["tools"]) == "tools"
+        assert _forbidden_entry("tools.base", ["tools"]) == "tools"
+        assert _forbidden_entry("maxim.time.scn.SCN", ["time.scn"]) == "time.scn"  # the matched rule entry, dotted
+        assert _forbidden_entry("maxim", ["tools"]) is None
+        assert _forbidden_entry("numpy", ["tools"]) is None
+
+    def test_a_bare_stdlib_name_is_never_a_layer(self):
+        """``import math`` / ``import time`` are the stdlib: a bare name is read as a layer (``test_detect_bare_import``)
+        only when it is not a standard-library module, or the bio list's whole ``math`` entry would deny the stdlib."""
+        assert _forbidden_entry("math", ["math"]) is None
+        assert _forbidden_entry("time.monotonic", ["time.scn", "time"]) is None
+        assert _forbidden_entry("maxim.math", ["math"]) == "math"
 
 
 class TestEdgeCases:
@@ -197,8 +205,8 @@ class TestBareArmLayers:
             "from ..runtime import tool_dispatch\n",
             "from ..agents.autonomy import AutonomyController\n",
             "from maxim.time.agent_time import PerceivedTime\n",  # the clock port is not bio
-            "from maxim.math.linalg import solve\n",
             "from maxim.models.language.router import LLMRouter\n",
+            "import math\nimport time\nfrom time import monotonic\n",  # the stdlib, not maxim.math / maxim.time
         ],
     )
     def test_the_bare_arm_may_import_its_three_modules(self, tmp_path, body):
@@ -239,7 +247,19 @@ class TestBareArmLayers:
             ("from maxim.time import scn\n", [("baselines must_not_import time.scn", "maxim.time.scn")]),
             (
                 "from maxim.math.angular_gyrus import AngularGyrus\n",
-                [("baselines must_not_import math.angular_gyrus", "maxim.math.angular_gyrus")],
+                [("baselines must_not_import math", "maxim.math.angular_gyrus")],
+            ),
+            # ``math`` is whole: its __init__ loads angular_gyrus, so every maxim.math import loads the memory stack
+            ("from maxim.math.ips import IPS\n", [("baselines must_not_import math", "maxim.math.ips")]),
+            ("from maxim.math.linalg import solve\n", [("baselines must_not_import math", "maxim.math.linalg")]),
+            ("from maxim.math import AngularGyrus\n", [("baselines must_not_import math", "maxim.math")]),
+            (
+                "from maxim.planning import AdaptivePlanner\n",
+                [("baselines must_not_import planning", "maxim.planning")],
+            ),
+            (
+                "from maxim.retrieval.base import RetrievalSignal\n",
+                [("baselines must_not_import retrieval", "maxim.retrieval.base")],
             ),
             ("from maxim.similarity import lsh\n", [("baselines must_not_import similarity", "maxim.similarity")]),
         ],
@@ -262,10 +282,32 @@ class TestBareArmLayers:
             ("from maxim.decisions.nac import NAc\n", [("turn must_not_import decisions", "maxim.decisions.nac")]),
             ("from maxim.time.agent_time import PerceivedTime\n", []),
             ("from maxim.utils.input_source import InputSource\n", []),
+            ("import math\nimport time\n", []),  # the stdlib
+            ("from maxim.math.ips import IPS\n", [("turn must_not_import math", "maxim.math.ips")]),
+            ("from maxim.math import AngularGyrus\n", [("turn must_not_import math", "maxim.math")]),
+            (
+                "from maxim.bridges.nac_bridge import X\n",
+                [("turn must_not_import bridges", "maxim.bridges.nac_bridge")],
+            ),
+            ("from maxim.spatial import SpatialMap\n", [("turn must_not_import spatial", "maxim.spatial")]),
+            (
+                "from maxim.attention.network import AttentionNetwork\n",
+                [("turn must_not_import attention", "maxim.attention.network")],
+            ),
         ],
     )
     def test_the_turn_policy_has_no_exception(self, tmp_path, body, expected):
         assert self._rules(tmp_path, "turn", body) == expected
+
+    def test_the_time_package_cannot_reach_a_denied_leaf(self):
+        """``maxim/time/__init__`` re-exports nothing, so the dotted ``time.*`` entries cannot be bypassed through
+        the package (``from maxim.time import SCN`` would be judged as ``maxim.time.SCN``, a name no entry covers)."""
+        import maxim.time
+
+        for name in ("SCN", "TemporalSignature", "circular_distance", "OscillatorNetwork", "OscillatorConfig"):
+            with pytest.raises(ImportError):
+                exec(f"from maxim.time import {name}", {})
+        assert not hasattr(maxim.time, "__getattr__")
 
     def test_both_layers_deny_the_whole_canonical_bio_list(self):
         for layer in ("baselines", "turn"):
@@ -593,7 +635,7 @@ class TestRealCodebase:
         # silently stop matching nothing (keys ignore rule) — pin it here.
         for entry in load_baseline().values():
             layer, _, target = entry.rule.partition(" must_not_import ")
-            assert target_layer(entry.imported_module) == target, entry.key
+            assert _forbidden_entry(entry.imported_module, LAYER_RULES[layer]["must_not_import"]) == target, entry.key
             assert target in LAYER_RULES[layer]["must_not_import"], entry.key
             assert entry.file.startswith(f"maxim/{layer}/"), entry.key
             assert entry.symbols, entry.key

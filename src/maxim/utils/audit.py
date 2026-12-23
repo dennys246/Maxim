@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -146,13 +147,19 @@ def baseline_key(file: str, imported_module: str, scope: str) -> str:
     return f"{file}::{imported_module}::{scope}"
 
 
-# The canonical bio list (B2 #1352): the packages and modules that carry Maxim's bio stack (learned state, the
-# memory systems and the circadian index). The bare-LLM floor arm (``baselines``) and the shared turn policy (``turn``)
-# deny it statically below, and every import-closure test derives its list from it, so the guards cannot drift
-# (``test_loop_intake_bio_free.py``, the ``baselines`` subprocess check). An entry is a package or a dotted module
-# under ``maxim``: ``time`` is split because ``time.agent_time`` (the clock and perceived-time ports, no state) is
-# world plumbing the prompt's calendar line needs, while the SCN and its signatures are the bio index;
-# ``math.angular_gyrus`` is a ``MemoryLayer``, the rest of ``math`` is computation.
+# The canonical bio list (B2 #1352): the packages and modules that carry Maxim's bio stack (the memory systems and
+# their retrieval, learned state, the bio bridges, attention and spatial memory, the adaptive planner, the circadian
+# index). The bare-LLM floor arm (``baselines``) and the shared turn policy (``turn``) deny it statically below, and
+# the import-closure tests derive their lists from it, so the guards cannot drift (``test_loop_intake_bio_free.py``,
+# ``test_turn_bio_free.py``, the router isolation test in ``test_router_prompt_cache_split.py``). An entry is a
+# package or a dotted module under ``maxim``, matched on a module boundary. ``time`` is split because
+# ``time.agent_time`` (the clock and perceived-time ports, no state) is world plumbing the prompt's calendar line
+# needs, while the SCN, the oscillator and the temporal signatures are the bio index; ``maxim/time/__init__``
+# re-exports nothing, so the package cannot be used to reach a denied leaf. ``math`` is whole: its ``__init__``
+# loads ``math.angular_gyrus`` (a ``MemoryLayer``) eagerly, so any ``maxim.math`` import loads the memory stack.
+# ``energy`` is left out on purpose: it records resource spend (LLM tokens, compute time) and imports no bio module;
+# what is learned from it is learned in ``decisions`` (the NAc), which is listed, and the bare arm's roster drops its
+# ``energy_status`` tool anyway (D3).
 BIO_LAYERS: tuple[str, ...] = (
     "memory",
     "decisions",
@@ -166,12 +173,17 @@ BIO_LAYERS: tuple[str, ...] = (
     "proprioception",
     "similarity",
     "hivemind",
+    "spatial",
+    "attention",
+    "bridges",
+    "retrieval",
+    "planning",
+    "math",
     "time.scn",
     "time.oscillator",
     "time.temporal_signature",
     "time.temporal_event",
     "time.circadian",
-    "math.angular_gyrus",
 )
 
 # ``must_not_import`` entries are a package (``tools``) or a dotted module under it (``time.scn``), matched on a module
@@ -702,27 +714,19 @@ def _resolve_from_module(node: ast.ImportFrom, package_parts: list[str]) -> str:
     return ".".join(["maxim", *base]) if base else "maxim"
 
 
-def target_layer(import_name: str) -> str | None:
-    """The layer an import name points at: ``maxim.tools.base`` / ``tools.base`` → ``"tools"``."""
-    parts = import_name.split(".")
-    if not parts:
-        return None
-    if parts[0] == "maxim":
-        return parts[1] if len(parts) > 1 else None
-    return parts[0] if parts[0] in LAYER_RULES or parts[0] in _ALL_TARGETS else None
-
-
-_ALL_TARGETS: frozenset[str] = frozenset(
-    t.split(".")[0] for rules in LAYER_RULES.values() for t in rules["must_not_import"]
-)
+_ALL_TARGETS: frozenset[str] = frozenset(t for rules in LAYER_RULES.values() for t in rules["must_not_import"])
 
 
 def _layer_path(import_name: str) -> str | None:
-    """``maxim.time.scn.SCN`` / ``time.scn`` → ``"time.scn.SCN"`` / ``"time.scn"``: the dotted path under ``maxim``."""
+    """``maxim.time.scn.SCN`` / ``tools.base`` → ``"time.scn.SCN"`` / ``"tools.base"``: the dotted path under ``maxim``.
+
+    A bare absolute name (no ``maxim.`` prefix) is read as a layer when its first segment names one, but never when it
+    is a standard-library module: ``import math`` and ``import time`` are the stdlib, not ``maxim.math`` or
+    ``maxim.time`` (relative imports are already resolved to ``maxim.*`` by ``_resolve_from_module``)."""
     parts = import_name.split(".")
     if parts[0] == "maxim":
         parts = parts[1:]
-    elif parts[0] not in LAYER_RULES and parts[0] not in _ALL_TARGETS:
+    elif parts[0] in sys.stdlib_module_names or (parts[0] not in LAYER_RULES and parts[0] not in _ALL_TARGETS):
         return None
     return ".".join(parts) or None
 
