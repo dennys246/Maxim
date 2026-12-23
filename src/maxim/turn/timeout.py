@@ -11,24 +11,44 @@ caller's state:
   row, then "no" with the exhausted detail handed to an injected ``report_exhausted`` (``machine_answer``), and the
   rule that resets its count (``after_llm_turn``);
 - what an answer to the prompt decides (``timeout_retry_decision``: decline, retry with ``new_time_limit``, or ask
-  again with ``TIMEOUT_RETRY_REASK``).
+  again with ``TIMEOUT_RETRY_REASK``);
+- the timed router call itself (``TimedCaller.call_with_timeout``, out of ``LLMWorker._call_llm_with_timeout``): the
+  call on a daemon thread of its own (``start_call_thread``, #1902), the cancel Event bound before the context copy
+  and set before ``future.cancel()`` (Plan 3.5 R4), the copy under the caller's role (#1227), the 0.5 s stop poll,
+  the ``allowed_s`` stamp the stall detector reads, and ``TIMED_OUT``.
 
 Not shared: where the count is kept (the AUT's ``state.data["machine_timeout_retries"]``), the logging, the status
 line and the sim's unavailable marker (``tool_dispatch._machine_timeout_answer``), the yes/no classification of a
 person's reply (``runtime.approval.classify_yes_no``, which the caller passes in), and the resubmit
-(``LLMWorker.retry_with_timeout``, worker plumbing). The old names stay importable where they were.
+(``LLMWorker.retry_with_timeout``, worker plumbing). Of the timed call, the caller keeps its stop gate (the AUT's
+``_calls_open``), its in-flight registry (``track_cancel`` / ``untrack_cancel``; ``LLMWorker.stop`` sets every
+registered Event), the logging of a failed or timed-out call, and the reply it makes of ``TIMED_OUT`` (the AUT's
+``{"_timeout": True, "_timeout_s": <its base timeout>}``). The loop glue around the timeout retry (the AUT's
+``LoopController.handle_timeout_retry``: stash the pending retry, decide, re-ask or resubmit) is loop control each
+loop writes; it calls the functions here. The old names stay importable where they were.
 
 The env warnings LOG on the ``maxim.agents.llm_worker`` logger, the name their records have always had.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
+import itertools
 import logging
 import os
+import threading
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Final
 
 from maxim.turn.fallback import LOST_REPLY_REASONING
+from maxim.utils.call_identity import CallRole, role_scope
+from maxim.utils.cancellation import (
+    mark_abandons_on_stop,
+    reset_abandons_on_stop,
+    reset_cancel_event,
+    set_cancel_event,
+)
 
 logger = logging.getLogger("maxim.agents.llm_worker")
 
@@ -219,3 +239,164 @@ def timeout_retry_decision(answer: str | None, response: str, timeout_s: float) 
     if new_timeout_s is None:
         return REASK, None
     return RETRY, new_timeout_s
+
+
+# ── The timed router call (moved out of ``LLMWorker._call_llm_with_timeout`` / ``llm_worker._start_call_thread``) ──
+
+_call_thread_ids = itertools.count()
+
+
+def start_call_thread(fn: Any, *args: Any, **kwargs: Any) -> concurrent.futures.Future[Any]:
+    """Run ``fn(*args, **kwargs)`` on a thread of its own and return its Future.
+
+    A daemon thread, never a ``ThreadPoolExecutor`` worker: ``concurrent.futures`` joins every executor worker at
+    interpreter exit, daemon or not, so a call this worker had already abandoned (a stop, its own timeout) and whose
+    backend was still blocked held the process until the backend returned: a robot killed at its 20 s grace (#1902).
+    An abandoned call still unwinds through its cancel event (``utils/http.py`` ends its read); a backend that never
+    checks one (an in-process model) no longer keeps the process alive past its stop. Same shape as the router's
+    abandonable helper (``LLMRouter._complete_text_abandonable``)."""
+    future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+    def _run() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as e:  # re-raised to the waiter by future.result(), as the executor did
+            future.set_exception(e)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=_run, name=f"LLMCall_{next(_call_thread_ids)}", daemon=True).start()
+    return future
+
+
+class _TimedOut:
+    """The type of ``TIMED_OUT``: what ``call_with_timeout`` returns when the call outlived its allowance."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "TIMED_OUT"
+
+
+#: ``TimedCaller.call_with_timeout``'s answer when the call outlived ``timeout_s`` (a stop returns None instead). The caller
+#: turns it into its own timed-out reply (the AUT's ``{"_timeout": True, "_timeout_s": ...}``, which becomes the
+#: timeout-retry prompt, ``timeout_retry_action``).
+TIMED_OUT: Final = _TimedOut()
+
+_POLL_INTERVAL_S = 0.5
+
+
+class TimedCaller:
+    """Runs a router call under the agent-level timeout, for one caller (the AUT's ``LLMWorker``; the bare-LLM floor
+    arm's loop in PR 2). A class rather than a function because the call's identity copy must be taken under
+    ``role_scope(self._role)`` and ``.run`` once in the same def (``scripts/lint_request_identity.py``, #1227): the
+    role is fixed and type-checked at construction, never passed per call.
+
+    ``stop_event``: the caller's stop; a set event abandons the call at the next 0.5 s poll. ``track_cancel`` /
+    ``untrack_cancel`` register each call's cancel Event with the caller for the call's lifetime, so the caller's own
+    stop can abandon every call in flight at once (``LLMWorker.stop``, #1902).
+
+    Runtime-ephemeral (never persisted or sent over a wire).
+    """
+
+    __slots__ = ("_role", "_stop_event", "_track_cancel", "_untrack_cancel")
+
+    def __init__(
+        self,
+        *,
+        role: CallRole,
+        stop_event: threading.Event,
+        track_cancel: Callable[[threading.Event], Any],
+        untrack_cancel: Callable[[threading.Event], Any],
+    ) -> None:
+        if not isinstance(role, CallRole):
+            raise TypeError(f"TimedCaller: role= must be a CallRole, got {role!r} (#1227)")
+        self._role = role
+        self._stop_event = stop_event
+        self._track_cancel = track_cancel
+        self._untrack_cancel = untrack_cancel
+
+    def call_with_timeout(
+        self,
+        fn: Callable[..., Any],
+        *args: Any,
+        timeout_s: float,
+        request_context: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Run the router call ``fn(*args, request_context=..., **kwargs)`` on its own daemon thread (#1902) and wait
+        at most ``timeout_s`` for it, polling the stop event every 0.5 s. Returns the call's result, ``TIMED_OUT``,
+        or None after a stop or a cancelled future. Exceptions the call raises reach the caller (after the cleanup
+        below).
+
+        Plan 3.5 R4: a cancellation Event is bound in the current context BEFORE the context is copied for the call
+        thread, so the call's next checkpoint sees it; on a stop or the timeout the Event is set BEFORE
+        ``future.cancel()`` (which only sets a flag), so the orphan raises ``BackendDown`` and unwinds
+        ``router._inference_lock`` cleanly instead of holding it until its HTTP call errors (the 125 s
+        stacked-timeout cascade trace2 exposed).
+
+        #1227: the call's identity is the BOUND one; the copy is taken under ``role_scope(self._role)``, so the one
+        dispatch it carries claims the caller's role. The call is marked as abandoning on the process stop itself
+        (``mark_abandons_on_stop``, #1438 PR 1b), so the router runs it inline rather than abandoning it again.
+
+        ``timeout_s`` is stamped on a dict ``request_context`` as ``allowed_s``, so the in-flight registry, and the
+        simulation stall detector reading it, judge a non-streaming call by the time IT was given (a timeout-retry's
+        doubled allowance included)."""
+        # Plan 3.5 R4: bind a cancellation Event in the current context
+        # BEFORE capturing the context for the worker thread. The Event
+        # is shared by reference — mutations in this thread are visible
+        # in the worker thread on its next checkpoint check.
+        cancel_event = threading.Event()
+        cancel_token = set_cancel_event(cancel_event)
+        self._track_cancel(cancel_event)
+        try:
+            # This worker abandons its own call when the process stop is requested (its stop event is registered
+            # with it, #1438 PR 1b), so the router runs the call inline rather than abandoning it a second time. Set
+            # inside the try, so the finally always resets it: a leaked marker would exempt this thread's later
+            # direct router calls from the stop's abandon.
+            abandons_token = mark_abandons_on_stop()
+            # copy_context() snapshots the current context (including the
+            # cancellation binding we just set). ctx.run(worker_fn, *args)
+            # executes worker_fn inside that captured context in the
+            # worker thread. Without this wrapper, ContextVars don't
+            # propagate across ThreadPoolExecutor boundaries — see the
+            # regression test in tests/unit/test_cancellation.py.
+            with role_scope(self._role):  # the ONE dispatch this copy carries claims the caller's role (#1227)
+                ctx = contextvars.copy_context()
+            # The time this call is allowed, stamped for the in-flight registry so the simulation stall detector
+            # judges a non-streaming call by the time IT was given (a timeout-retry's doubled allowance included).
+            if isinstance(request_context, dict):
+                request_context = {**request_context, "allowed_s": timeout_s}
+            future = start_call_thread(ctx.run, fn, *args, request_context=request_context, **kwargs)
+            # Wait with timeout, checking stop_event periodically
+            timeout_remaining = timeout_s
+            while timeout_remaining > 0:
+                if self._stop_event.is_set():
+                    # Signal the orphan to unwind, then drop the future.
+                    cancel_event.set()
+                    future.cancel()
+                    return None
+                try:
+                    return future.result(timeout=min(_POLL_INTERVAL_S, timeout_remaining))
+                except concurrent.futures.TimeoutError:
+                    timeout_remaining -= _POLL_INTERVAL_S
+                    continue
+            # Plan 3.5 R4: set the cancellation Event BEFORE future.cancel().
+            # The orphan thread's next checkpoint check (inside the backend)
+            # will see is_cancelled() → True and raise BackendDown, which
+            # unwinds router._inference_lock cleanly via the with-block.
+            cancel_event.set()
+            future.cancel()
+            # Each call has its own thread (#1902), so an orphan wedged before its next checkpoint never queues the
+            # next call behind it; the cancellation Event is what unwinds it.
+            return TIMED_OUT
+        except concurrent.futures.CancelledError:
+            return None
+        finally:
+            # Always restore the prior cancellation binding to avoid
+            # leaking this request's Event into any later context.
+            reset_cancel_event(cancel_token)
+            self._untrack_cancel(cancel_event)
+            reset_abandons_on_stop(abandons_token)

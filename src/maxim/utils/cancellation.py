@@ -52,7 +52,7 @@ Both rules are enforced by regression tests in
 those tests fail loudly.
 
 Usage pattern (generic; ``LLMWorker`` runs its calls on daemon threads,
-``llm_worker._start_call_thread``, because interpreter exit joins every
+``turn.timeout.start_call_thread``, because interpreter exit joins every
 ``ThreadPoolExecutor`` worker, so an abandoned call on one holds the process,
 #1902)::
 

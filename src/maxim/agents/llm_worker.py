@@ -7,8 +7,6 @@ LLM is slow or unavailable.
 
 from __future__ import annotations
 
-import concurrent.futures
-import itertools
 import json
 import logging
 import queue
@@ -67,11 +65,17 @@ from maxim.agents.llm_fallback import (  # noqa: F401
     generate_llm_fallback,
 )
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
-from maxim.turn.timeout import (  # noqa: F401  (the call timeout, moved to turn/, B2 #1352)
+
+# Re-exports (B2 #1352): the call timeout and the timed call live in ``turn/timeout.py``. A patch must target
+# ``maxim.turn.timeout``; patching these names here changes nothing the code reads.
+from maxim.turn.timeout import (  # noqa: F401
+    TIMED_OUT,
     _HTTP_LAYER_TIMEOUT_FLOOR_S,
     _LLM_CALL_TIMEOUT_MAX_S,
     DEFAULT_LLM_CALL_TIMEOUT_S,
+    TimedCaller,
     read_llm_call_timeout_env as _read_llm_call_timeout_env,
+    start_call_thread as _start_call_thread,
     timeout_retry_action,
     timeout_retry_message as _timeout_retry_message,
 )
@@ -114,33 +118,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-
-_call_thread_ids = itertools.count()
-
-
-def _start_call_thread(fn: Any, *args: Any, **kwargs: Any) -> concurrent.futures.Future[Any]:
-    """Run ``fn(*args, **kwargs)`` on a thread of its own and return its Future.
-
-    A daemon thread, never a ``ThreadPoolExecutor`` worker: ``concurrent.futures`` joins every executor worker at
-    interpreter exit, daemon or not, so a call this worker had already abandoned (a stop, its own timeout) and whose
-    backend was still blocked held the process until the backend returned: a robot killed at its 20 s grace (#1902).
-    An abandoned call still unwinds through its cancel event (``utils/http.py`` ends its read); a backend that never
-    checks one (an in-process model) no longer keeps the process alive past its stop. Same shape as the router's
-    abandonable helper (``LLMRouter._complete_text_abandonable``)."""
-    future: concurrent.futures.Future[Any] = concurrent.futures.Future()
-
-    def _run() -> None:
-        if not future.set_running_or_notify_cancel():
-            return
-        try:
-            result = fn(*args, **kwargs)
-        except BaseException as e:  # re-raised to the waiter by future.result(), as the executor did
-            future.set_exception(e)
-        else:
-            future.set_result(result)
-
-    threading.Thread(target=_run, name=f"LLMCall_{next(_call_thread_ids)}", daemon=True).start()
-    return future
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -358,11 +335,18 @@ class LLMWorker:
 
         self._stop_event = threading.Event()
 
-        # Timeout-wrapped LLM calls run on threads of their own (``_start_call_thread``, #1902) while the worker is
+        # Timeout-wrapped LLM calls run on threads of their own (``turn.timeout.start_call_thread``, #1902) while the worker is
         # started; each in-flight call's cancel event is held so ``stop()`` abandons it at once.
         self._calls_open = False
         self._inflight_lock = threading.Lock()
         self._inflight_cancels: set[threading.Event] = set()
+        # The timed call itself (B2 #1352): its own thread, the cancel Event, this worker's role on the copy.
+        self._timed_caller = TimedCaller(
+            role=self._role,
+            stop_event=self._stop_event,
+            track_cancel=self._track_inflight_cancel,
+            untrack_cancel=self._untrack_inflight_cancel,
+        )
 
         # Metrics
         self._requests_processed = 0
@@ -669,67 +653,27 @@ class LLMWorker:
     ) -> dict[str, Any] | None:
         """Call LLM with timeout to allow graceful shutdown.
 
-        Plan 3.5 R4: wires a cooperative cancellation Event into the
-        submitted work via ``contextvars.copy_context().run``. When the
-        agent-level timeout fires (or ``_stop_event`` is set), we call
-        ``cancel_event.set()`` so the orphan thread's next checkpoint
-        check sees it and raises ``BackendDown``, unwinding the
-        ``router._inference_lock`` context manager cleanly. Without this,
-        ``future.cancel()`` only sets a flag and the orphan keeps the
-        lock held until the underlying HTTP call naturally errors —
-        which was the 125s stacked-timeout cascade exposed by trace2.
+        The timed call itself (its own daemon thread, the cancel Event bound before the context copy and set before
+        ``future.cancel()``, the role-scoped copy, the ``allowed_s`` stamp) is ``turn/timeout.py``
+        (``TimedCaller.call_with_timeout``, B2 #1352), shared with the bare-LLM floor arm; this method adds the worker's stop gate, its in-flight
+        registry (``stop()`` abandons every call at once) and its logging.
 
         Returns:
             LLM response dict or None if timeout/error/shutdown.
         """
-        import contextvars
-
-        from maxim.utils.cancellation import (
-            mark_abandons_on_stop,
-            reset_abandons_on_stop,
-            reset_cancel_event,
-            set_cancel_event,
-        )
-        from maxim.utils.call_identity import role_scope
-
         if self._stop_event.is_set() or not self._calls_open:
             return None
 
-        # Plan 3.5 R4: bind a cancellation Event in the current context
-        # BEFORE capturing the context for the worker thread. The Event
-        # is shared by reference — mutations in this thread are visible
-        # in the worker thread on its next checkpoint check.
-        cancel_event = threading.Event()
-        cancel_token = set_cancel_event(cancel_event)
-        with self._inflight_lock:
-            self._inflight_cancels.add(cancel_event)
         # #1227: the call's identity is the BOUND one (the boundary's context_scope, re-entered by the pool job from
         # the request's capture, ``_process_request``). Before #1227 this re-bound the contextvar from the request
         # dict, so every AUT planning call reported ``llm_worker``; the dict now names only the code path.
         try:
-            # This worker abandons its own call when the process stop is requested (its stop event is registered
-            # with it, #1438 PR 1b), so the router runs the call inline rather than abandoning it a second time. Set
-            # inside the try, so the finally always resets it: a leaked marker would exempt this thread's later
-            # direct router calls from the stop's abandon.
-            abandons_token = mark_abandons_on_stop()
-            # copy_context() snapshots the current context (including the
-            # cancellation binding we just set). ctx.run(worker_fn, *args)
-            # executes worker_fn inside that captured context in the
-            # worker thread. Without this wrapper, ContextVars don't
-            # propagate across ThreadPoolExecutor boundaries — see the
-            # regression test in tests/unit/test_cancellation.py.
-            with role_scope(self._role):  # the ONE dispatch this copy carries claims the worker's role (#1227)
-                ctx = contextvars.copy_context()
-            # The time this call is allowed, stamped for the in-flight registry so the simulation stall detector
-            # judges a non-streaming call by the time IT was given (a timeout-retry's doubled allowance included).
-            if isinstance(request_context, dict):
-                request_context = {**request_context, "allowed_s": timeout_override or self._llm_timeout}
-            future = _start_call_thread(
-                ctx.run,
+            result = self._timed_caller.call_with_timeout(
                 self._llm.generate_json,
                 prompt,
                 temperature,
                 max_tokens,
+                timeout_s=timeout_override or self._llm_timeout,
                 provider_hint=provider_hint,
                 request_context=request_context,
                 system_override=system_override,
@@ -737,34 +681,6 @@ class LLMWorker:
                 thinking=thinking,
                 stream=stream,
             )
-            # Wait with timeout, checking stop_event periodically
-            timeout_remaining = timeout_override or self._llm_timeout
-            poll_interval = 0.5
-            while timeout_remaining > 0:
-                if self._stop_event.is_set():
-                    # Signal the orphan to unwind, then drop the future.
-                    cancel_event.set()
-                    future.cancel()
-                    return None
-                try:
-                    result = future.result(timeout=min(poll_interval, timeout_remaining))
-                    return result
-                except concurrent.futures.TimeoutError:
-                    timeout_remaining -= poll_interval
-                    continue
-            # Final timeout exceeded
-            logger.warning("LLM call timed out after %.1fs", self._llm_timeout)
-            # Plan 3.5 R4: set the cancellation Event BEFORE future.cancel().
-            # The orphan thread's next checkpoint check (inside the backend)
-            # will see is_cancelled() → True and raise BackendDown, which
-            # unwinds router._inference_lock cleanly via the with-block.
-            cancel_event.set()
-            future.cancel()
-            # Each call has its own thread (#1902), so an orphan wedged before its next checkpoint never queues the
-            # next call behind it; the cancellation Event is what unwinds it.
-            return {"_timeout": True, "_timeout_s": self._llm_timeout}
-        except concurrent.futures.CancelledError:
-            return None
         except OptionalDependencyError as e:
             # A requested backend's optional dependency is not installed. This
             # is a SETUP error: the agent loop runs inference in a worker
@@ -784,13 +700,20 @@ class LLMWorker:
         except Exception as e:
             logger.error("LLM call failed: %s", e)
             return None
-        finally:
-            # Always restore the prior cancellation binding to avoid
-            # leaking this request's Event into any later context.
-            reset_cancel_event(cancel_token)
-            with self._inflight_lock:
-                self._inflight_cancels.discard(cancel_event)
-            reset_abandons_on_stop(abandons_token)
+        if result is TIMED_OUT:
+            # Final timeout exceeded
+            logger.warning("LLM call timed out after %.1fs", self._llm_timeout)
+            return {"_timeout": True, "_timeout_s": self._llm_timeout}
+        return result
+
+    def _track_inflight_cancel(self, cancel_event: threading.Event) -> None:
+        """Register a call's cancel Event so ``stop()`` can abandon it (#1902)."""
+        with self._inflight_lock:
+            self._inflight_cancels.add(cancel_event)
+
+    def _untrack_inflight_cancel(self, cancel_event: threading.Event) -> None:
+        with self._inflight_lock:
+            self._inflight_cancels.discard(cancel_event)
 
     def _record_usage(
         self,

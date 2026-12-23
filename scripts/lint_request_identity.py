@@ -163,10 +163,12 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"copy_context": 1, "Context.run": 1},
         "the abandonable helper's copy: the cancel event and the bound identity ride into its one thread",
     ),
-    # the LLMWorker: its role-scoped copy (run once on its own call thread, #1902) and the pool job's re-entry
-    (_W, "LLMWorker._call_llm_with_timeout"): (
+    # the LLMWorker's timed call (in turn/timeout.py since B2 #1352): its role-scoped copy, run once on its own call
+    # thread (#1902), and the pool job's re-entry
+    ("src/maxim/turn/timeout.py", "TimedCaller.call_with_timeout"): (
         {"copy_context": 1, "Context.run": 1},
-        "the worker's role_scope'd copy, run once on its own call thread (note §3.2, §3.4; #1902)",
+        "the timed call's role_scope'd copy (the caller's constructor-checked role), run once on its own call thread "
+        "(note §3.2, §3.4; #1902)",
     ),
     (_W, "LLMWorker._run_request"): (
         {"context_scope": 1},
@@ -298,6 +300,10 @@ ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
 # role forwarded from the caller. Fail-closed (#1879 decision): any other non-literal role is a finding.
 _SUB = "the sub-AUT's component takes the spawning tool's role (SpawnSubSimulationTool's own role= is pinned above)"
 ROLE_CTOR_PASSTHROUGH: dict[tuple[str, str, str], tuple[int, str]] = {
+    (_W, "LLMWorker.__init__", "TimedCaller"): (
+        1,
+        "the worker's timed call (turn/timeout.py, B2 #1352) runs under the worker's own constructor-checked role",
+    ),
     ("src/maxim/agents/exec_agent.py", "ExecAgent._ensure_llm_worker", "LLMWorker"): (
         1,
         "ExecAgent's own worker thinks under ExecAgent's constructor-checked role",

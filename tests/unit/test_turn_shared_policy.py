@@ -228,3 +228,111 @@ class TestCorrections:
             "=== Correction ===\nYour last answer called no tool. Every answer must call exactly one of your tools: "
             "'look', 'say'."
         )
+
+
+class TestTimedCaller:
+    """The timed router call (``turn/timeout.py::TimedCaller``, out of ``LLMWorker._call_llm_with_timeout``): the
+    bare arm's loop calls it with its own role, stop event and in-flight registry."""
+
+    @staticmethod
+    def _caller(stop_event=None, role=None):
+        import threading
+
+        from maxim.utils.call_identity import CallRole
+
+        tracked: list = []
+        untracked: list = []
+        caller = timeout.TimedCaller(
+            role=role or CallRole.AGENT,
+            stop_event=stop_event or threading.Event(),
+            track_cancel=tracked.append,
+            untrack_cancel=untracked.append,
+        )
+        return caller, tracked, untracked
+
+    def test_the_call_runs_in_a_copy_carrying_the_role_the_cancel_event_and_the_allowance(self) -> None:
+        from maxim.utils.call_identity import CallRole, claim_call_role
+        from maxim.utils.cancellation import abandons_on_stop, current_cancel_event
+
+        seen: dict = {}
+
+        def fn(prompt, *, request_context=None, extra=None):
+            import threading
+
+            seen.update(
+                prompt=prompt,
+                role=claim_call_role(),
+                cancel=current_cancel_event(),
+                abandons=abandons_on_stop(),
+                context=request_context,
+                extra=extra,
+                thread=threading.current_thread(),
+            )
+            return {"ok": True}
+
+        caller, tracked, untracked = self._caller(role=CallRole.NARRATOR)
+        result = caller.call_with_timeout(fn, "p", timeout_s=5.0, request_context={"lane": "large"}, extra=1)
+        assert result == {"ok": True}
+        assert seen["prompt"] == "p" and seen["extra"] == 1
+        assert seen["role"] is CallRole.NARRATOR
+        assert seen["context"] == {"lane": "large", "allowed_s": 5.0}
+        assert seen["abandons"] is True
+        assert tracked == untracked == [seen["cancel"]] and not seen["cancel"].is_set()
+        assert seen["thread"].daemon and seen["thread"].name.startswith("LLMCall_")  # its own daemon thread (#1902)
+        assert current_cancel_event() is None and abandons_on_stop() is False  # the bindings are reset
+
+    def test_a_timeout_sets_the_cancel_event_and_answers_timed_out(self) -> None:
+        import threading
+
+        from maxim.utils.cancellation import current_cancel_event
+
+        release = threading.Event()
+        events: list = []
+
+        def fn(*, request_context=None):
+            events.append(current_cancel_event())
+            release.wait(5.0)
+
+        caller, tracked, untracked = self._caller()
+        try:
+            assert caller.call_with_timeout(fn, timeout_s=0.5) is timeout.TIMED_OUT
+            assert events and events[0].is_set(), "the orphan's cancel event must be set before it is dropped"
+            assert tracked == untracked == events
+        finally:
+            release.set()
+
+    def test_a_stop_abandons_the_call_and_answers_none(self) -> None:
+        import threading
+
+        stop = threading.Event()
+        release = threading.Event()
+        events: list = []
+
+        def fn(*, request_context=None):
+            from maxim.utils.cancellation import current_cancel_event
+
+            events.append(current_cancel_event())
+            stop.set()
+            release.wait(5.0)
+
+        caller, _tracked, untracked = self._caller(stop_event=stop)
+        try:
+            assert caller.call_with_timeout(fn, timeout_s=30.0) is None
+            assert events[0].is_set() and untracked == events
+        finally:
+            release.set()
+
+    def test_an_error_reaches_the_caller_after_the_cleanup(self) -> None:
+        def fn(*, request_context=None):
+            raise RuntimeError("backend down")
+
+        caller, tracked, untracked = self._caller()
+        with pytest.raises(RuntimeError, match="backend down"):
+            caller.call_with_timeout(fn, timeout_s=5.0)
+        assert tracked == untracked and len(tracked) == 1
+
+    def test_the_role_is_type_checked_at_construction(self) -> None:
+        import threading
+
+        with pytest.raises(TypeError, match="CallRole"):
+            timeout.TimedCaller(role="aut", stop_event=threading.Event(), track_cancel=print, untrack_cancel=print)  # type: ignore[arg-type]

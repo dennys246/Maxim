@@ -263,7 +263,6 @@ def test_one_live_call_keeps_the_narrator_busy_beside_a_zombie(monkeypatch):
 def test_the_router_registers_the_time_the_caller_allowed():
     """LLMWorker stamps its effective timeout on request_context["allowed_s"]; the router puts it on the entry."""
     import dataclasses
-    import inspect
 
     from maxim.agents import llm_worker
     from maxim.models.language.config import LLMConfig
@@ -289,5 +288,19 @@ def test_the_router_registers_the_time_the_caller_allowed():
                     request_context={"agent_id": "llm_worker", "lane": "large", "allowed_s": 600.0},
                 )  # fmt: skip
     assert [a for _age, a in seen["calls"]] == [600.0], seen
-    src = inspect.getsource(llm_worker.LLMWorker._call_llm_with_timeout)
-    assert '"allowed_s": timeout_override or self._llm_timeout' in src  # the worker stamps its effective timeout
+
+    # the worker stamps its effective timeout (``turn/timeout.py::call_with_timeout``, B2 #1352), the override first
+    stamped: list = []
+
+    class _Router:
+        def generate_json(self, *_a, request_context=None, **_k):
+            stamped.append(request_context["allowed_s"])
+            return {"tool_name": "say"}
+
+    from maxim.utils.call_identity import CallRole
+
+    worker = llm_worker.LLMWorker(llm=_Router(), llm_timeout_s=300.0, role=CallRole.AUT)
+    worker._calls_open = True
+    worker._call_llm_with_timeout("p", 0.0, 8, request_context={"lane": "large"})
+    worker._call_llm_with_timeout("p", 0.0, 8, request_context={"lane": "large"}, timeout_override=600.0)
+    assert stamped == [300.0, 600.0]
