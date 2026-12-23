@@ -197,6 +197,11 @@ def _str(v: Any, cap: int | None = None) -> str | None:
     return s[:cap] if cap is not None else s
 
 
+def _session_scoped(report: dict[str, Any]) -> bool:
+    """Whether a report's lane metrics are its own session's (``lane_metrics_scope`` ``"session"``, #1265)."""
+    return report.get("lane_metrics_scope") == "session"
+
+
 def _num(v: Any) -> float | None:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
@@ -386,8 +391,10 @@ def read_report(run_id: str) -> dict[str, Any]:
         "cost_usd": _num(report.get("cost_usd")),
         "total_input_tokens": _int(report.get("total_input_tokens")),
         "total_output_tokens": _int(report.get("total_output_tokens")),
-        "latency_p50_ms": _num(report.get("latency_p50_ms")),
-        "latency_p99_ms": _num(report.get("latency_p99_ms")),
+        # Only a report whose lane metrics are its own session's (#1265): an older report's latencies were the
+        # in-process LeaderProxy's traffic, and an unavailable one's are zeros, so neither mixes into run history.
+        "latency_p50_ms": _num(report.get("latency_p50_ms")) if _session_scoped(report) else None,
+        "latency_p99_ms": _num(report.get("latency_p99_ms")) if _session_scoped(report) else None,
         "language_model": _str(report.get("language_model"), 256),
         "aut_model": _str(report.get("aut_model"), 256),
         "tool_usage": {str(k)[:128]: _int(v) for k, v in (usage or {}).items() if _int(v) is not None}

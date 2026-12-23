@@ -10,9 +10,95 @@ Re-check any number before citing it later. The owner took every recommendation 
 override the B4 preregistration; #1596 found already overdue; four hand checks from 1.3.6's cut restored to the exit
 list; #1992 merged (fb34a4b0d), so the gate reads 12 of 30.
 
+**Amended 2026-12-21 (owner): 1.3.7 cuts early, as a security release.** Security fixes that are ready do not wait
+3.5 weeks for gates that are not. What ships is announced at publication, not here.
+
+- **How to read version numbers written before this amendment** (owner, 2026-12-21: dates govern). In this file and
+  in every other plan, a version written before this amendment merged names its date: read the old 1.3.7 as the 2027-01-15 cut,
+  now **1.3.8**; the old 1.3.8 (mid-February) as **1.3.9**; the old 1.3.9 (mid-March) as **1.3.10**. "The cut" in
+  §Exit and in Lines 1–5 is the 2027-01-15 cut. Only this amendment uses the new 1.3.7.
+- **1.3.7 = every security fix ready on the cut day, plus everything on `main` then.** The owner names the cut day.
+  It is cut from `main`, not as a back-port onto v1.3.6. A back-ported 1.3.6.1 was weighed and dropped: it needs each
+  fix re-made and re-reviewed against old code, and a fourth-place number promises a fixes-only release, which a cut
+  from `main` cannot keep. So its release notes cover everything since 1.3.6, and §Exit item 6's list is re-derived
+  from the fragments on `main` on the cut day.
+- **Its exit list** is §Exit items 1 (changed as follows), 2, 3 and 5–10. Item 5's clause is `release-1.3.7-T1-2`
+  for this early 1.3.7; 1.3.8 commits its own `release-1.3.8-T1-2`.
+  - Item 1: before the bump, in the exceptions-first PR, each row whose `fixed_by` names the 1.3.7 cut is either
+    repaid by a fix that ships or renewed
+    "by the 1.3.8 cut (2027-01-15)" in a committed owner exception with a written reason. "No session" is not a
+    reason. For security-1342 that is its second renewal and third deferral. The owner approved it on 2026-12-21, to
+    "by the 1.3.8 cut (2027-01-15)". The written reason: item 1 lands on #1811's write-policy wiring (Line 1), which
+    is still being built.
+  - security-1825 is already repaid (#2004, merged as 23fe0cea3; #1825 closed 2026-12-19), so its row is removed
+    with this amendment, so three of the four rows this plan names remain.
+  - Item 4 (#1295 piece 1) moves to 1.3.8.
+- **1.3.8 (2027-01-15)** gates on every row still open, on #1295 piece 1, and on §Exit items 5–10, run again for
+  1.3.8. B2 and B3 gate 1.3.9 (mid-February). The backward plan from April depends on those dates, not on version
+  numbers, so it is unchanged.
+- **Release day: the advisory-fork route** (owner, 2026-12-21). It follows
+  [publication_guide.md](../publication_guide.md) §"The order", except that the fixes and the bump go public through
+  merges of the private advisory fork PRs. GitHub runs no CI on those PRs and enforces no branch protection when they
+  merge, so every PR-time check runs locally first, on the exact tree that will land:
+  0. **Before the cut, the route is rehearsed once on the public scratch repository** (the one
+     [stacked_prs_adoption.md](stacked_prs_adoption.md) §5 used; never this one). First the scratch `main` gets this
+     repository's gate as `scripts/repo_settings_expected.json` pins it: the classic protection (the three required
+     checks, `strict`, `enforce_admins`), and a copy of `main`'s ruleset with the same `effective_rules` (code
+     scanning with CodeQL at the pinned thresholds, `deletion`, `non_fast_forward`), `active` enforcement and the same
+     bypass actors, with CodeQL default setup configured. A looser copy could make "no bypass" a false negative. Then: a draft advisory, its temporary fork, a PR
+     there, and its merge. The rehearsal records whether the fork merge skips CI and branch protection, and whether
+     GitHub logs it as a ruleset bypass, which `check_repo_settings.py` (the nightly's repo-settings job) fails on
+     unless it is acknowledged. If GitHub does, the acknowledgement PR's text is drafted before the cut, and its
+     bypass id and `at` are filled in from `rule-suites` after step 4 (neither exists until the fork merges happen);
+     step 4a merges it.
+  1. The exceptions-first PR (the guide's step 1) merges.
+  2. A nightly on `main`'s tip goes green (§2b), and `main` freezes: nothing else merges until the tag.
+  3. Privately, the fixes are resynced with that tip, and the bump (the contents of step 2) goes on top. On that exact
+     combined tree, run:
+     - every step that the `lint`, `unit-tests` and `Release build` jobs in `.github/workflows/test.yml` run on a
+       bump, read from that file on the day. That covers a plain `prepr: PASS`, the local full suite, the MemoryHub
+       gate, `lint_coverage.py`, `lint_release_gates.py`, `changelog_fragments.py check`, and the console pin, wheel
+       build, `twine check` and `audit_release_build.py`;
+     - `check_release_tag.py notes --version 1.3.7`, which must print `ok`.
+
+     Step 2's review rounds and the different-reader pass run on that tree too. CodeQL cannot run before the merge.
+  4. The fork PR or PRs merge one right after another, the last carrying the bump. Every open PR in a fork must be
+     mergeable, and a fork merges only its own PRs. Then `git rev-parse origin/main^{tree}` must equal the tree
+     checked in step 3.
+  4a. Only if step 0 found that the fork merges are logged as bypasses: the acknowledgement PR merges next, the one
+     allowed exception to the freeze (it changes only `scripts/repo_settings_expected.json`). Its `Release build`
+     check cannot go green here: with the version bumped and no tag yet, that check wants a green nightly on `main`'s
+     tip, and none exists until the acknowledgement lands. So it takes the red-nightly path below: its `unit-tests` and
+     `lint` must be green, the owner turns `enforce_admins` off, merges it, and turns it back on at once, and this is
+     recorded in the release notes. Then `git diff --name-only` between the tree checked in step 3 and `origin/main`
+     must list that file and nothing else. The nightly, the tag and everything after it in step 5 use the
+     acknowledgement's merge commit. This adds its CI time (about 40 minutes) to the exposure below.
+  5. Before the tag, the CodeQL analysis of the push to `main` shows no new alert at high or above. Then the guide's
+     steps 4–7 run: the nightly on the last merge commit (step 4's, or step 4a's), the signed tag, `release.yml`, and the owner's `pypi` approval.
+     The Linux nightly on that exact commit and `release.yml`'s own checks still gate PyPI.
+  6. Any advisory is published, with 1.3.7 as the patched version, once PyPI serves the wheel.
+
+  The fixes are public from step 4 until PyPI serves them: at least about 1.5 hours (1.3.6 took about 3 from its
+  merge to `release.yml` finishing).
+
+  **If the nightly in step 5 is red:**
+  - It is dispatched once more, in case of a flake.
+  - For a real failure, the fix PR is made, and its `unit-tests` and `lint` must be green. The owner then turns off
+    branch protection's `enforce_admins`, merges that PR past `Release build`, and turns `enforce_admins` back on at
+    once (`check_repo_settings.py` fails the nightly while it is off). This is recorded in the release notes.
+  - The nightly then re-runs on the new commit and must be green before the tag.
+  - A nightly that is red only because a fork merge was logged as an unacknowledged bypass (step 0 did not predict
+    it, so step 4a did not run) takes the same path for its acknowledgement PR.
+  - Any advisory waits for a 1.3.7 wheel on PyPI.
+- **Housekeeping at the cut:**
+  - create milestones 1.3.8 (due 2027-01-15), 1.3.9 (mid-February: B2 #1352, B3 #1353) and 1.3.10 (mid-March);
+  - move each open 1.3.7-milestone item to the milestone its old target date names;
+  - set the 1.3.7 milestone's due date to the cut day, and close it once 1.3.7 is published.
+
 **What this plan follows.** [release_1_3_6.md](release_1_3_6.md) and its rule that a release is defined by its lines:
 work takes a version number when it is ready, and only the exception rows and the items below marked **gates** hold
-the cut. The cadence is the owner's (2026-12-10): 1.3.7 mid-January, 1.3.8 mid-February, 1.3.9 mid-March, 1.4.0
+the cut. The cadence is the owner's (2026-12-10; the numbers in this sentence are the old ones, now 1.3.8, 1.3.9 and 1.3.10, see the amendment
+above): 1.3.7 mid-January, 1.3.8 mid-February, 1.3.9 mid-March, 1.4.0
 April. T1-2 ships STALE under the standing rule for patches (2026-12-10). 1.4.0 takes no such clause, so B4 must run
 before April.
 
@@ -49,6 +135,8 @@ before April.
 - **The robot is still down.** Nothing that needs the robot or a rig run can be on this exit list.
 
 ## Exit
+
+*(Written before the 2026-12-21 amendment: this cut is now 1.3.8, and the early 1.3.7 is described at the top.)*
 
 **Target cut: Friday 2027-01-15, or earlier if every gate below is met** (owner, 2026-12-17; Q1). A session holding an exception row says by
 **2026-12-31** whether its fix makes that date. A row that will not is renewed in a committed owner exception with a
@@ -187,8 +275,9 @@ These are from 1.3.5 and 1.3.6. Each gets a milestone or an explicit "not before
 - #1854 (6 order-dependent cloud-redaction tests)
 - #1893 (the redaction path rule rewrites the date header)
 - #1999 (`semver` ≥7.8.6 in the Minecraft bridge lock file; Dependabot alert #2, a moderate ReDoS; owner, 2026-12-18)
-- #2016 (a cancel the SDK backends honour on time; 1.3.8 at the latest, not a gate; owner, 2026-12-19). Its
-  typed-failures follow-up #2017 is a design pass first, then 1.3.8 or 1.3.9 (`roadmap_1_4.md`, Parallel lines).
+- #2016 (a cancel the SDK backends honour on time; the mid-February cut at the latest, now 1.3.9, not a gate;
+  owner, 2026-12-19). Its typed-failures follow-up #2017 is a design pass first, then the mid-February or mid-March
+  cut, now 1.3.9 or 1.3.10 (`roadmap_1_4.md`, Parallel lines).
 
 ## Owner decisions (asked together; all taken as recommended, 2026-12-17)
 

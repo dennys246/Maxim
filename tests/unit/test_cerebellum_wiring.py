@@ -218,7 +218,9 @@ class TestNAcExposesRealRPE:
         from maxim.agents.exec_agent import ExecAgent
 
         src = inspect.getsource(ExecAgent._evaluate_staging)
-        assert "nac.last_rpe" in src
+        # #850: staging reads the goal's OWN surprise (GoalCompleted.surprise), never NAc's last one
+        # (tests/unit/test_staging_surprise_850.py pins the behaviour).
+        assert "rpe_raw = completed.surprise" in src
         # The dead name may still appear in the explanatory comment — that is
         # the point of the comment. Check only EXECUTABLE lines. (My first
         # draft asserted the string was absent from the whole source and

@@ -12,10 +12,10 @@ Resolved from THIS file's path, never ``maxim.__file__``: an installed editable 
 worktree, and the text that must be pinned is this checkout's. (``test_finish_reason_1002.py`` used to
 read ``maxim.__file__``.)
 
-``PARTS`` lists FUNCTIONS, not whole modules, unlike ``loop_source()``. The orchestrator module also
-holds helpers (``_finish_runner``, ``_restore_aut_from_session``, and ``sim_teardown._resolve_finish_reason``...) whose
-bodies repeat strings the pins look for at the CALL sites. A whole-module text would make those pins
-vacuous: the slice-0 loop lesson, where five pins went vacuous that way.
+``PARTS`` lists FUNCTIONS, not whole modules, unlike ``loop_source()``. The orchestrator and its extraction modules
+also hold helpers (``_finish_runner``, ``sim_aut_build._restore_aut_from_session``,
+``sim_teardown._resolve_finish_reason``...) whose bodies repeat strings the pins look for at the CALL sites. A
+whole-module text would make those pins vacuous: the slice-0 loop lesson, where five pins went vacuous that way.
 
 Three views:
 
@@ -91,9 +91,10 @@ PARTS: tuple[tuple[str, str], ...] = (
     # router's warmup, split from its build
     ("orchestrator.py", "_build_run_llms"),
     ("orchestrator.py", "_build_run_sources"),  # #1944 PR B2: the bridge and narrator-source construction, moved out
-    ("orchestrator.py", "_aut_prompting"),  # #1944 PR B3: the AUT prompt handler choice and registry build, moved out
+    ("sim_aut_build.py", "_aut_prompting"),  # #1944 PR B3: the AUT prompt handler choice and registry build; moved with
+    # P1 by the build_aut slice (rule (a): only P1 calls it)
     ("orchestrator.py", "_inject_opening"),  # #1944 PR B5: the narrator's opening inject (resume or kickoff), moved out
-    ("orchestrator.py", "_warm_aut_router"),
+    ("sim_aut_build.py", "_warm_aut_router"),  # moved with P1 by the build_aut slice; the orchestrator imports it back
     # #1840 (rule T): the sim AUT thread's body, its loop started through run_loop_stack
     ("orchestrator.py", "_run_sim_aut"),
     # #1858 PR A (rule T): the sim AUT's DefaultNetwork build; #1866 PR 3 (rule T) moved its UNSUBSCRIBE_DN_PAIN_BRIDGE
@@ -186,8 +187,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("orchestrator.py", "_record_liveness_abort"),
     # #863 step 2 (#1838, rule T): the SEM discovery trace and the unwrapped SEM_TRACE emit (P1 and P2b; both move
     # with build_aut / wire_aut_late to sim_aut_build.py, docs/plans/orchestrator_simrun_approach.md §5)
-    ("orchestrator.py", "_trace_sem_tools"),
-    ("orchestrator.py", "_sem_trace"),
+    ("sim_aut_build.py", "_trace_sem_tools"),
+    ("sim_aut_build.py", "_sem_trace"),  # P2b's scene-manifest emits still call it: the orchestrator imports it back
     # #1227 (rule T): the scene manifest pre-trigger and the generative campaign, moved verbatim, each under the main
     # thread's own agent_id="sim_orchestrator" scope (maxim-e6's option 1a)
     ("orchestrator.py", "_scene_manifest_pre_trigger"),
@@ -202,6 +203,18 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_teardown.py", "stop_spinner"),
     ("sim_teardown.py", "shut_down_aut_instance"),
     ("sim_teardown.py", "release_start_provenance"),
+    # #1265: the abort-only close of the session's lane-metrics sink
+    ("sim_teardown.py", "release_session_sink"),
+    # #1265 (rule T): the session start (refuse-a-stop, start time, session id, its lane-metrics sink, start provenance)
+    ("orchestrator.py", "_begin_session"),
+    # #1265: the result's JSON-parse stats as this session's delta since _begin_session's baseline
+    ("sim_teardown.py", "_json_stats_since"),
+    # the build_aut slice (docs/plans/orchestrator_simrun_approach.md, P1): the AUT's build, moved verbatim to
+    # sim_aut_build.py in four pieces of 200 lines or fewer (owner decision 3), in source order
+    ("sim_aut_build.py", "build_aut"),
+    ("sim_aut_build.py", "_build_aut_agent"),
+    ("sim_aut_build.py", "_wire_aut_tools"),
+    ("sim_aut_build.py", "_build_aut_llm"),
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -214,6 +227,7 @@ EXTRACTION_MODULES: tuple[str, ...] = (
     "maxim.simulation.stdin_lines",
     "maxim.simulation.operator_input",
     "maxim.simulation.sim_abort",
+    "maxim.simulation.sim_aut_build",
 )
 
 # Top-level functions of an extraction module that are NOT the run's code, with the reason: module-level
@@ -232,6 +246,26 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
     "stdin phase, its only caller (#1839 PR B)",
     ("sim_teardown.py", "_stop_by_operator"): "module level in orchestrator.py (the only setter of operator_stop, "
     "#1002), moved below it for the tail's join slice (#1866 PR 1a); the orchestrator imports it back",
+    # the build_aut slice: module-level helpers of orchestrator.py whose only caller was P1, moved with it (rule (a))
+    ("sim_aut_build.py", "_arm_sandboxed_aut_subprocess_tools"): "module level in orchestrator.py (the throwaway "
+    "AUT's subprocess-tool arming), moved with P1, its only caller",
+    ("sim_aut_build.py", "_restore_aut_from_session"): "module level in orchestrator.py (the AUT's resume/carry "
+    "restore, #1003), moved with P1, its only caller",
+    (
+        "sim_aut_build.py",
+        "_aut_state_owed",
+    ): "module level in orchestrator.py (the owed-marker read, #1867), moved with "
+    "_restore_aut_from_session, its only caller",
+    ("sim_aut_build.py", "_select_aut_prompt_handler"): "module level in orchestrator.py (the AUT's prompt handler, "
+    "#1944), moved with P1, its only caller",
+    ("sim_aut_build.py", "_aut_registry"): "module level in orchestrator.py (the AUT's tool registry), moved with P1, "
+    "its only caller",
+    ("sim_aut_build.py", "_aut_autonomy"): "module level in orchestrator.py (the AUT's AutonomyController, #1729), "
+    "moved with P1, its only caller",
+    ("sim_aut_build.py", "_aut_maxim_agent"): "module level in orchestrator.py (the AUT's MaximAgent, #1227), moved "
+    "with P1, its only caller",
+    ("sim_aut_build.py", "_aut_agent_config"): "module level in orchestrator.py (the AUT's AgentConfig, #1315 item 3), "
+    "moved with P1, its only caller",
 }
 
 # Top-level functions of an extraction module that are NEW support for the run, neither its moved code nor a moved
@@ -291,6 +325,8 @@ NEW_SIMULATION_IMPORTS: dict[str, str] = {
 }
 
 NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
+    "maxim.models.language.lane_metrics": "#1265: _begin_session opens the session's lane-metrics sink (the report's "
+    "lane_breakdown is this session's router dispatches); a new dependency, not run code moved out",
     "maxim.exceptions": "#1438 PR 1c: a simulation started under a process stop request refuses with "
     "StopStillPending (at entry, and again if the stop lands during the model load)",
     "maxim.utils.cancellation": "#1438 PR 1c: a simulation started under a process stop request refuses "
@@ -316,6 +352,10 @@ NEW_ORCHESTRATOR_IMPORTS: dict[str, str] = {
 # (ordinary new code in, e.g., ``report.py``), as (file, name) with the reason. Empty at slice 0; the #1261 fix,
 # which is not a slice, added the first entries.
 NEW_PRE_SLICE_MODULE_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("report.py", "_lane_breakdown"): (
+        "#1265 (rule T): build_report's lane / latency breakdown, read from the session's lane-metrics sink; report "
+        "assembly, not orchestrator run code"
+    ),
     ("bridge.py", "_resolve_wait_for_park"): (
         "B4 prereq 4 (#2009): resolves sim.aut_turn_wait_for_park for the bridge's turn pacing; config read, not "
         "orchestrator run code"
