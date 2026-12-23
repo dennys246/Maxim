@@ -292,7 +292,7 @@ The critic view needs:
 - **(i) A key on the state, not the action.** The situation and its context cluster, never the parameters,
   the result text or the reasoning. An action-dependent baseline biases the policy gradient.
 - **(ii) A signed prediction error, stored as a new field beside `last_rpe`.** `last_rpe` stays a magnitude:
-  `tool_pain_bridge`'s surprise thresholds and critique selection, `exec_agent`'s salience reading,
+  `tool_pain_bridge`'s surprise thresholds and critique selection, `exec_agent`'s staging (a goal's peak, #850),
   introspection and Hivemind ingest all read it as one. The signed value travels the existing per-invocation
   seam (`ToolOutput.rpe`, #847), never a second one.
 - **(iii) Traces over the tool calls of one episode.**

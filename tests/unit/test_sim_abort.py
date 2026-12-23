@@ -110,6 +110,7 @@ def test_the_abort_order_is_the_tail_table_with_the_abort_only_steps_placed() ->
         td.END_IMAGINATION_SESSION,
         td.RESET_LLM_CANCELLATION,
         td.STOP_SIM_LOGGING,
+        td.RELEASE_SESSION_SINK,
         td.RELEASE_START_PROVENANCE,
     )
     order = sim_abort.ABORT_ORDER
@@ -842,7 +843,12 @@ def test_each_abort_only_steps_counterpart_still_releases_on_the_normal_path() -
     from tests.unit._orchestrator_source import start_simulation_mode_def
 
     counterparts = {step: counterpart for step, _, counterpart in sim_abort.ABORT_ONLY_STEPS}
-    assert set(counterparts) == {td.STOP_SPINNER, td.SHUT_DOWN_AUT_INSTANCE, td.RELEASE_START_PROVENANCE}
+    assert set(counterparts) == {
+        td.STOP_SPINNER,
+        td.SHUT_DOWN_AUT_INSTANCE,
+        td.RELEASE_START_PROVENANCE,
+        td.RELEASE_SESSION_SINK,
+    }
 
     # STOP_SPINNER: the main try's finally stops the spinner.
     run = start_simulation_mode_def()
@@ -884,6 +890,9 @@ def test_each_abort_only_steps_counterpart_still_releases_on_the_normal_path() -
     finals = [n for n in ast.walk(end_run) if isinstance(n, ast.Try) and n.finalbody]
     assert any("run_evidence.release" in _called(ast.Module(body=t.finalbody, type_ignores=[])) for t in finals)
     assert "run_evidence.release" in _called(_function(sim / "report.py", "release_start_provenance"))
+    # RELEASE_SESSION_SINK (#1265): end_run's finally closes the session's lane-metrics sink, after the last save.
+    assert any("close_session_sink" in _called(ast.Module(body=t.finalbody, type_ignores=[])) for t in finals)
+    assert "close_session_sink" in _called(_function(sim / "sim_teardown.py", "release_session_sink"))
 
 
 def test_the_abort_only_step_functions_release_what_they_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -929,14 +938,24 @@ def _setup_functions() -> list[tuple[str, ast.FunctionDef]]:
 
 
 def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
-    """Each ``setup_abort=setup_abort`` keyword the run passes names a builder the census reads."""
-    (_, run), *builders = _setup_functions()
+    """Each ``setup_abort=setup_abort`` keyword the run, or a builder it handed the ledger to, passes names a builder
+    the census reads (the build_aut slice: ``build_aut`` hands it on to its sub-builders)."""
+    setup = _setup_functions()
     handed = {
         ast.unparse(n.func)
-        for n in ast.walk(run)
+        for _, fn in setup
+        for n in ast.walk(fn)
         if isinstance(n, ast.Call) and any(k.arg == "setup_abort" for k in n.keywords)
     }
-    assert handed == {name for name, _ in builders} == {"start_operator_input", "_build_aut_default_network"}
+    assert handed == {name for name, _ in setup[1:]}
+    assert handed == {
+        "start_operator_input",
+        "_build_aut_default_network",
+        "build_aut",
+        "_build_aut_agent",
+        "_build_aut_llm",
+        "_begin_session",
+    }
 
 
 def _is_ledger_call(node: ast.AST, method: str) -> bool:
@@ -1150,9 +1169,9 @@ def test_every_step_is_armed_and_each_resource_under_its_own_key() -> None:
 
 
 def test_the_aut_instance_is_armed_only_on_the_throwaway_branch() -> None:
-    """Never for an adopted agent (D2-E1): its owner shuts it down."""
-    (_, run), *_ = _setup_functions()
-    for n in ast.walk(run):
+    """Never for an adopted agent (D2-E1): its owner shuts it down. The branch lives wherever the run's setup does (the
+    build_aut slice moved it to ``_build_aut_agent``), so every function in the census is searched."""
+    for n in (m for _, fn in _setup_functions() for m in ast.walk(fn)):
         if isinstance(n, ast.If) and ast.unparse(n.test) == "_adopted is not None":
             in_adopted = [m for s in n.body for m in ast.walk(s) if _is_ledger_call(m, "arm")]
             in_throwaway = [m for s in n.orelse for m in ast.walk(s) if _is_ledger_call(m, "arm")]

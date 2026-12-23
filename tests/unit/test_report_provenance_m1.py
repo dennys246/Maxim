@@ -571,21 +571,26 @@ def _calls(fn: ast.AST, name: str) -> list[ast.Call]:
 
 
 def test_the_sim_takes_its_code_stamp_before_building_any_router() -> None:
+    from tests.unit._orchestrator_source import SIMULATION, _function
+
     fn = _start_simulation_mode()
-    (capture,) = _calls(fn, "capture_start_provenance")
+    # The session's start (#1265): ``_begin_session`` takes the stamp and returns it as ``start_provenance``.
+    (begin,) = _calls(fn, "_begin_session")
     # The run's router builds: the shared one (#1586) and the dual-LLM AUT's (#1538), both in one helper since #1396
     # bullet 2's review round (_build_run_llms: the AUT's refusal lands before any warmup and before the sandbox).
     routers = _calls(fn, "_build_run_llms")
     assert len(routers) == 1, "start_simulation_mode's router builds moved: re-pin this ordering"
-    assert capture.lineno < min(c.lineno for c in routers)
-    assigned = [
-        n
-        for n in ast.walk(fn)
-        if isinstance(n, ast.Assign)
-        and n.value is capture
-        and [ast.unparse(t) for t in n.targets] == ["start_provenance"]
-    ]
-    assert assigned, "the start stamp must be the value run_provenance receives"
+    assert begin.lineno < min(c.lineno for c in routers)
+    (assigned,) = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and n.value is begin]
+    assert ast.unparse(assigned.targets[0]) == "(start_time, session_id, start_provenance, json_stats_at_start)"
+    begin_def, _ = _function(SIMULATION / "orchestrator.py", "_begin_session")
+    (capture,) = _calls(begin_def, "capture_start_provenance")
+    (stamped,) = [n for n in ast.walk(begin_def) if isinstance(n, ast.Assign) and n.value is capture]
+    assert [ast.unparse(t) for t in stamped.targets] == ["start_provenance"]
+    (ret,) = [n for n in ast.walk(begin_def) if isinstance(n, ast.Return)]
+    assert ast.unparse(ret.value) == "(start_time, session_id, start_provenance, json_stats_at_start)", (
+        "the stamp is returned in its slot"
+    )
 
 
 def test_the_sim_passes_its_start_and_its_workers_to_the_report() -> None:

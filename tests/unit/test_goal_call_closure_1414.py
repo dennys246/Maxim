@@ -370,7 +370,8 @@ def test_a_refused_goals_staging_never_borrows_another_events_surprise(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, refused: bool
 ) -> None:
     """A refused goal made no contemplation observation, so NAc's ``last_rpe`` is some other event's surprise: staging
-    scores the refused goal at 0.0, while a goal that ran keeps the real RPE (delta review, 2026-11-21)."""
+    never reads it (delta review, 2026-11-21). Since #850 no goal reads it: staging reads the goal's own surprise
+    (``GoalCompleted.surprise``, 0.0 here), whether the goal was refused or ran."""
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
@@ -390,7 +391,7 @@ def test_a_refused_goals_staging_never_borrows_another_events_surprise(
     me = SimpleNamespace(_weight_learner=MagicMock(), _staging_dir=str(tmp_path), _nac=SimpleNamespace(last_rpe=0.7))
     with pytest.raises(_Stop):
         exec_agent.ExecAgent._evaluate_staging(me, GoalCompleted(goal_id="g", success=False, refused=refused))
-    assert seen == [0.0 if refused else 0.7]
+    assert seen == [0.0]  # never NAc's 0.7, refused or not (#850)
 
 
 def test_a_subscriber_contract_error_does_not_strand_the_goal() -> None:

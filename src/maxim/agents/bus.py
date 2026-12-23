@@ -1181,6 +1181,9 @@ class GoalCompleted:
     # memory, metrics and replanning, but a refused call is not evidence about how the goal was drafted, so
     # ExecAgent's contemplation learning skips it (owner decisions 2026-11-21).
     refused: bool = False
+    # The peak surprise (|RPE|) over the goal's OWN tool calls (#850, owner 2026-12-21): what its long-term staging
+    # reads. 0.0 when no call of the goal was attributed a NAc update; never another goal's or event's surprise.
+    surprise: float = 0.0
 
 
 @dataclass
@@ -1207,6 +1210,10 @@ class ToolResult:
     result: Any = None
     error: str | None = None
     params: dict[str, Any] = field(default_factory=dict)
+    # The surprise the executor stamped on this call's output (``ToolOutput.rpe``), for the goal's staging (#850).
+    # Nothing in the loop publishes a ToolResult yet (#1727); an embedder can, through ``report_tool_result`` /
+    # ``publish_tool_result``, which take ``rpe=``. A result published without it stages its goal with no surprise.
+    rpe: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1216,6 +1223,7 @@ class ToolResult:
             "result": self.result,
             "error": self.error,
             "params": self.params,
+            "rpe": self.rpe,
         }
 
     @classmethod
@@ -1227,6 +1235,7 @@ class ToolResult:
             result=d.get("result"),
             error=d.get("error"),
             params=d.get("params", {}),
+            rpe=d.get("rpe"),
         )
 
 

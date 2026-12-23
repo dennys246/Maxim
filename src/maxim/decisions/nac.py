@@ -3444,7 +3444,9 @@ class NAc(StoreFileOwnership):
         ``agents/exec_agent.py::_evaluate_staging`` read a
         ``last_predicted_valence`` attribute that has never existed and its
         significance heuristic was a constant (D60). Mirrors what
-        ``bridges/tool_pain_bridge.py`` already does internally.
+        ``bridges/tool_pain_bridge.py`` already does internally. Since #850
+        staging reads the goal's own surprise instead, and ``last_rpe`` is
+        dormant (see it).
         """
         if rpe is None:
             return
@@ -3458,8 +3460,15 @@ class NAc(StoreFileOwnership):
         """|RPE| of the most recent outcome, 0.0 before any is recorded.
 
         Surprise, in the Rescorla-Wagner sense: how far the outcome fell from
-        what the causal link predicted. Consumed by the significance
-        weight-learner to decide what is worth staging to long-term memory.
+        what the causal link predicted. Whose outcome it was is not recorded:
+        it is whatever NAc updated last.
+
+        Dormant since 2026-12-21: no production reader. Acute staging read it
+        until #850, and on the shipped path got the goal's own new
+        contemplation link's first surprise, a constant 0.5; it now reads the
+        goal's own tool calls' surprise (``GoalCompleted.surprise``).
+        ``docs/plans/hybrid_arbitration.md`` names it as a future "recent
+        surprise" input. Behaviour tier: n/a.
         """
         return self._last_rpe
 

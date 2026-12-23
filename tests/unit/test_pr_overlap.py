@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -125,7 +126,7 @@ def test_fetch_heads_points_at_the_fetched_commit_and_drop_refs_cleans_up(repo, 
 
 def test_main_drops_its_refs_even_when_the_analysis_fails(monkeypatch, capsys):
     dropped = []
-    monkeypatch.setattr(O, "list_prs", lambda: [_pr(1)])
+    monkeypatch.setattr(O, "list_prs", lambda: ([_pr(1)], O.Stacks()))
     monkeypatch.setattr(O, "fetch_heads", lambda prs, ns: ns)
     monkeypatch.setattr(O, "drop_refs", lambda ns: dropped.append(ns))
 
@@ -140,7 +141,7 @@ def test_main_drops_its_refs_even_when_the_analysis_fails(monkeypatch, capsys):
 def test_main_drops_its_refs_when_the_fetch_itself_fails_part_way(monkeypatch):
     """Delta S2: a fetch that wrote some refs then failed must still be cleaned up."""
     dropped = []
-    monkeypatch.setattr(O, "list_prs", lambda: [_pr(1)])
+    monkeypatch.setattr(O, "list_prs", lambda: ([_pr(1)], O.Stacks()))
 
     def half_fetch(prs, ns):
         raise O.ToolError("git fetch: cannot lock ref")
@@ -244,3 +245,188 @@ def test_as_json_carries_the_order_and_the_owed_lists():
     doc = O.as_json(prs, ps)
     assert doc["order"] == [1, 2]
     assert doc["pairs"] == [{"a": 1, "b": 2, "shared": ["x.py"], "owed": {"1": ["x.py"], "2": None}}]
+
+
+# ── stacked PRs (docs/plans/stacked_prs_adoption.md §4) ─────────────────────────────────────────────────────────
+
+
+def _raw(n, base="main", head=None, *, draft=False, fork=False):
+    return {
+        "number": n,
+        "title": f"pr {n}",
+        "headRefOid": f"sha{n}",
+        "headRefName": head or f"b{n}",
+        "baseRefName": base,
+        "isDraft": draft,
+        "isCrossRepository": fork,
+        "mergeStateStatus": "BLOCKED",
+    }
+
+
+def test_two_and_three_layer_chains_are_listed_under_their_bottom_pr():
+    raw = [_raw(10), _raw(11, "b10"), _raw(12, "b11", draft=True), _raw(20), _raw(21, "b20")]
+    assert [p.number for p in O.parse_prs(raw)] == [10, 20]  # the simulated set is unchanged
+    st = O.parse_stacks(raw)
+    assert {k: [(s.pr.number, s.below) for s in v] for k, v in st.under.items()} == {
+        10: [(11, [10]), (12, [10, 11])],
+        20: [(21, [20])],
+    }
+    assert st.unrooted == []
+    text = O.report(O.parse_prs(raw), [], st)
+    assert (
+        "    ↳ #11 pr 11 — unit-tests absent; stacked on #10\n" in text
+    )  # no merge state: unreliable on an upper layer
+    assert "    ↳ #12 pr 12 [draft] — unit-tests absent; stacked on #11 (bottom-up: #10 → #11 → #12)" in text
+    assert text.index("#10 pr 10") < text.index("#11 pr 11") < text.index("#12 pr 12") < text.index("#20 pr 20")
+    assert "3 stacked PR(s) (↳) are not simulated" in text
+
+
+def test_a_pr_with_no_open_chain_to_main_is_listed_never_dropped():
+    """Its base branch has no open PR, or the only PR with that head is a fork's (its branch lives in the fork)."""
+    raw = [_raw(1), _raw(2, "gone"), _raw(3, "b4"), _raw(4, "main", "b4", fork=True)]
+    st = O.parse_stacks(raw)
+    assert st.under == {}
+    assert [(s.pr.number, s.base, s.reason) for s in st.unrooted] == [
+        (2, "gone", "no open PR has head branch gone"),
+        (3, "b4", "no open PR has head branch b4"),
+    ]
+    text = O.report(O.parse_prs(raw), [], st)
+    assert "#2 pr 2 — unit-tests absent; based on gone, no open PR chain to main" in text
+
+
+def test_an_unrooted_reason_names_the_branch_where_the_chain_broke_and_the_prs_walked():
+    """#3 sits on #2's branch, and #2 on a branch with no open PR: the break is at b1, not at b2."""
+    raw = [_raw(2, "b1"), _raw(3, "b2")]
+    by_pr = {s.pr.number: s for s in O.parse_stacks(raw).unrooted}
+    assert (by_pr[3].below, by_pr[3].reason) == ([2], "no open PR has head branch b1")
+    text = O.report([], [], O.parse_stacks(raw))
+    assert (
+        "#3 pr 3 — unit-tests absent; based on b2 via #2, no open PR chain to main (no open PR has head branch b1)"
+        in text
+    )
+
+
+def test_a_cycle_ends_the_walk_and_is_reported():
+    raw = [_raw(1, "b2"), _raw(2, "b3"), _raw(3, "b1")]
+    st = O.parse_stacks(raw)
+    assert [s.pr.number for s in st.unrooted] == [1, 2, 3] and st.under == {}
+    assert all(s.reason.startswith("cycle through #") for s in st.unrooted)
+    assert st.unrooted[0].reason == "cycle through #1"
+
+
+def test_main_based_output_is_unchanged_when_nothing_is_stacked():
+    prs = [_pr(1, files={"x.py"}), _pr(2, files={"x.py"})]
+    ps = [O.Pair(1, 2, {"x.py"}, {1: [], 2: []})]
+    assert O.report(prs, ps, O.Stacks()) == O.report(prs, ps)
+    assert "stacked" not in O.report(prs, ps) and "↳" not in O.report(prs, ps)
+
+
+def test_as_json_adds_stacked_and_unrooted_and_keeps_the_old_keys():
+    raw = [_raw(10), _raw(11, "b10"), _raw(12, "b11"), _raw(30, "gone")]
+    prs = O.parse_prs(raw)
+    doc = O.as_json(prs, [], O.parse_stacks(raw))
+    assert set(doc) == {"prs", "pairs", "order", "unrooted"}
+    (entry,) = doc["prs"]
+    assert set(entry) == {"number", "merge_state", "unit_tests", "main_conflicts", "stacked", "linked_stack"}
+    assert entry["stacked"] == [
+        {
+            "number": 11,
+            "base": "b10",
+            "below": [10],
+            "draft": False,
+            "merge_state": "BLOCKED",
+            "unit_tests": "absent",
+            "stacked_on": 10,
+        },
+        {
+            "number": 12,
+            "base": "b11",
+            "below": [10, 11],
+            "draft": False,
+            "merge_state": "BLOCKED",
+            "unit_tests": "absent",
+            "stacked_on": 11,
+        },
+    ]
+    assert doc["unrooted"] == [
+        {
+            "number": 30,
+            "base": "gone",
+            "below": [],
+            "draft": False,
+            "merge_state": "BLOCKED",
+            "unit_tests": "absent",
+            "reason": "no open PR has head branch gone",
+        },
+    ]
+    assert doc["order"] == [10]  # stacked PRs are not in the merge order
+
+
+def _stack_line(n, *members):
+    """One listing line; a member given as a negative number is closed (or merged: the API says "closed" for both)."""
+    prs = [{"number": abs(m), "state": "closed" if m < 0 else "open"} for m in members]
+    return json.dumps({"n": n, "prs": prs}) + "\n"
+
+
+def test_parse_linked_maps_every_member_to_its_stack_and_top():
+    lines = _stack_line(31, 29, 30) + _stack_line(40, 41, 42, 43)
+    assert O.parse_linked(lines) == {29: (31, 30), 30: (31, 30), 41: (40, 43), 42: (40, 43), 43: (40, 43)}
+    assert O.parse_linked("") == {}
+
+
+def test_a_closed_member_is_never_the_top_and_an_all_closed_stack_is_skipped():
+    """Measured on the scratch repo: an open stack kept a closed top member (stack 25: 22, 23 open, 24 closed)."""
+    assert O.parse_linked(_stack_line(25, 22, 23, -24)) == {22: (25, 23), 23: (25, 23)}
+    assert O.parse_linked(_stack_line(26, -1, -2)) == {}
+
+
+def test_a_linked_bottom_pr_is_never_offered_alone_and_an_unlinked_one_says_retarget():
+    raw = [_raw(10), _raw(11, "b10"), _raw(20), _raw(21, "b20"), _raw(30)]
+    st = O.parse_stacks(raw)
+    st.linked = {10: (7, 11), 11: (7, 11)}
+    prs = O.parse_prs(raw)
+    text = O.report(prs, [], st)
+    assert (
+        "#10 pr 10 — BLOCKED, unit-tests absent; LINKED stack #7: never merge #10 alone, the stack merges whole via #11"
+        in text
+    )
+    assert "#20 pr 20 — BLOCKED, unit-tests absent; unlinked chain: merge one PR at a time, retarget the next" in text
+    assert "#30 pr 30 — BLOCKED, unit-tests absent\n" in text  # nothing stacked on it: no mark
+    assert text.splitlines()[-1] == "Suggested merge order: #10 (whole stack #7 via #11) → #20 → #30"
+    doc = O.as_json(prs, [], st)
+    assert [e["linked_stack"] for e in doc["prs"]] == [{"stack": 7, "top": 11}, None, None]
+
+
+def test_main_wires_the_stacks_listing_through_to_text_and_json(monkeypatch, capsys):
+    """The caller seam: list_prs reads both gh answers and main passes the stacks to report and as_json."""
+    raw = [_raw(10), _raw(11, "b10")]
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[:3])
+        out = json.dumps(raw) if cmd[:3] == ["gh", "pr", "list"] else _stack_line(7, 10, 11)
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(O, "_run", fake_run)
+    monkeypatch.setattr(O, "fetch_heads", lambda prs, ns: ns)
+    monkeypatch.setattr(O, "analyse", lambda prs: [])
+    monkeypatch.setattr(O, "drop_refs", lambda ns: None)
+    assert O.main([]) == 0
+    text = capsys.readouterr().out
+    assert "    ↳ #11 pr 11" in text and "LINKED stack #7" in text and "#10 (whole stack #7 via #11)" in text
+    assert calls == [["gh", "pr", "list"], ["gh", "api", "--paginate"]]
+    assert O.main(["--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["prs"][0]["stacked"][0]["number"] == 11 and doc["prs"][0]["linked_stack"] == {"stack": 7, "top": 11}
+
+
+def test_the_stacks_listing_is_not_read_when_nothing_is_stacked(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[:3])
+        return subprocess.CompletedProcess(cmd, 0, json.dumps([_raw(1)]), "")
+
+    monkeypatch.setattr(O, "_run", fake_run)
+    O.list_prs()
+    assert calls == [["gh", "pr", "list"]]

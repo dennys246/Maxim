@@ -1175,7 +1175,7 @@ def test_the_constructor_tables_name_real_members_files_and_reasons():
 
 def test_a_dropped_constructor_pin_in_the_real_tree_fails(real_report):
     """Deletion probe on the real ROLE_CTOR_SITES: drop the AUT's MaximAgent pin, and the real tree fails on it."""
-    key = ("src/maxim/simulation/orchestrator.py", "_aut_maxim_agent", "MaximAgent")
+    key = ("src/maxim/simulation/sim_aut_build.py", "_aut_maxim_agent", "MaximAgent")  # P1, moved (build_aut slice)
     ctors = dict(L.ROLE_CTOR_SITES)
     del ctors[key]
     findings = _real_judge(real_report, ctors=ctors)
