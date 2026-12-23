@@ -24,6 +24,7 @@ from maxim.runtime.loop_state import (
     safe_agent_name as _safe_agent_name,
     tool_to_run,
 )
+from maxim.turn.caps import note_system_outcome  # moved to turn/ (B2 #1352); importable here under its old name
 from maxim.turn.planning import PlanningBudget
 from maxim.turn.refusal import RejectionCounters
 from maxim.runtime.loop_types import (
@@ -1328,42 +1329,6 @@ class LoopController:
 # Kept for log continuity; a later slice may adopt the module's own logger. The handlers' records keep
 # the ``maxim.runtime.agent_loop`` name they have always had (the SAME object as agent_loop.logger).
 _loop_logger = logging.getLogger("maxim.runtime.agent_loop")
-
-
-def note_system_outcome(recent_outcomes: list[Any], max_recent: int, tool: str, message: str, error: str) -> None:
-    """Tell the agent, through the recent outcomes its next prompt shows, why its call did not run: the
-    consecutive-same-tool cap (moved out of the loop's body) and a run-ending answer set aside (#1451). A failed outcome
-    of ``tool`` carrying a ``SYSTEM:`` message; the list is trimmed to its newest ``max_recent``. Never
-    ``pending_cli_input``: that single-slot user-input channel would overwrite real input.
-
-    The note is SYSTEM-WRITTEN guidance (``system_note``), shown unframed (#1519): an instruction, so it never carries
-    outside text. Callers name a tool only through ``content_safety.safe_tool_name`` (a model-proposed name is
-    cleaned to ``[\\w-]``), and ``tool`` is cleaned here too. The checks below guard against a PROGRAMMER error
-    only (model output cannot reach them once names are cleaned): one ``SYSTEM:`` line by the one splitter, no C0/C1
-    control or format character, no frame-marker shape."""
-    from maxim.utils.content_safety import defang_frame_markers, has_format_character, split_lines
-
-    controls = any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 for c in message) or has_format_character(message)
-    if not message.startswith("SYSTEM: ") or split_lines(message) != [message] or controls:
-        raise ValueError(
-            f"a system outcome note is one 'SYSTEM: ' line with no control character, got {message[:80]!r}"
-        )
-    if defang_frame_markers(message)[1]:
-        raise ValueError(f"a system outcome note carries a frame-marker shape: {message[:80]!r}")
-    tool = safe_tool_name(tool)
-    recent_outcomes.append(
-        {
-            "tool": tool,
-            "tool_name": tool,
-            "success": False,
-            "result": message,
-            "error": error,
-            "timestamp": time.time(),
-            "system_note": True,
-        }
-    )
-    if len(recent_outcomes) > max_recent:
-        recent_outcomes.pop(0)
 
 
 # Memory and executor types already warned about lacking what the re-plan reads (one WARNING per type, #1451).

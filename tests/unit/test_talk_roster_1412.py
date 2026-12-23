@@ -47,11 +47,14 @@ def test_the_forbid_check_is_static_not_the_moment() -> None:
 
 def test_both_roster_sites_in_the_loop_use_the_one_filter() -> None:
     """The prompt roster and the loop-cap message's "available tools" list: both advertise tools to the model."""
-    from maxim.runtime import loop_execute, loop_request
+    from maxim.runtime import loop_request
+    from maxim.turn import caps
 
-    # The loop-cap message moved with §4 (slice 8, ``_same_tool_cap``); the prompt roster moved with §6 (slice 7b).
-    src = inspect.getsource(loop_execute._same_tool_cap) + inspect.getsource(loop_request._surface_tools)
-    assert src.count("_advertisable_tools(") == 2
+    # The loop-cap message moved with §4 (slice 8, ``_same_tool_cap``), its policy into ``turn.caps.same_tool_cap``
+    # (B2 #1352: the filter there is ``turn.mode.advertisable_tools``, which ``loop_state._advertisable_tools`` names);
+    # the prompt roster moved with §6 (slice 7b).
+    src = inspect.getsource(caps.same_tool_cap) + inspect.getsource(loop_request._surface_tools)
+    assert src.count("advertisable_tools(") == 2
     assert "executor.permits(t)" not in src
 
 

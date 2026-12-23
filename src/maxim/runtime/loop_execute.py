@@ -17,7 +17,8 @@ body:
 
 By rule (a) the two log helpers called only from this code moved here too: ``_log_goal_proposed`` and
 ``_log_autonomy_check`` (each moved out of the body earlier, rule T for #1775 and #1185). ``_MAX_CONSECUTIVE_SAME_TOOL``
-was a constant local of the body read only here, so it is a module constant.
+was a constant local of the body read only here, so it became a module constant; since B2 #1352 the cap's policy and
+the constant live in ``maxim.turn.caps`` (shared with the bare-LLM arm) and ``_same_tool_cap`` is the AUT's wrapper.
 
 **What it returns.** ``ExecuteOutcome``: whether the rest of the pass is skipped (the body's ``continue`` after the
 cap, the parallel batch and the plan gate; the body continues on it, so §5 to §9 do not run and the pass is not
@@ -43,10 +44,14 @@ from typing import Any
 from maxim.agents.autonomy import ActionVerdict, AutonomyLevel
 from maxim.agents.llm_types import LLMProposal
 from maxim.runtime import loop_state as _lstate
-from maxim.runtime.loop_controller import note_system_outcome, set_aside_run_end
+from maxim.runtime.loop_controller import set_aside_run_end
 from maxim.runtime.loop_perception import waiting_input_texts
 from maxim.runtime.tool_dispatch import batch_followup
 from maxim.runtime.tool_dispatch import execute_parallel_actions as _execute_parallel
+
+# Consecutive same-tool cap — prevents respond loops (refinement plan 1.5e); policy and constant live in turn/ (B2 #1352).
+from maxim.turn.caps import MAX_CONSECUTIVE_SAME_TOOL as _MAX_CONSECUTIVE_SAME_TOOL  # noqa: F401
+from maxim.turn.caps import same_tool_cap as _same_tool_cap_policy
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.content_safety import safe_tool_name
 from maxim.utils.input_source import InputSource, as_input_source, gated_origin_label
@@ -58,9 +63,6 @@ from maxim.runtime import substrate_proposal as _sp
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
 # the ``maxim.runtime.agent_loop`` name.
 logger = logging.getLogger("maxim.runtime.agent_loop")
-
-# Consecutive same-tool cap — prevents respond loops (refinement plan 1.5e)
-_MAX_CONSECUTIVE_SAME_TOOL: int = 5
 
 
 @dataclass(frozen=True)
@@ -320,68 +322,28 @@ def _same_tool_cap(
     _consecutive_same_tool_count: int,
     _consecutive_same_content_hash: int,
 ) -> tuple[bool, str, int, int]:
-    """§4's consecutive same-tool cap (refinement plan 1.5e), moved verbatim: whether this action is the
+    """§4's consecutive same-tool cap (refinement plan 1.5e): whether this action is the
     ``_MAX_CONSECUTIVE_SAME_TOOL + 1``-th identical call in a row (then the proposal is dropped, a SYSTEM outcome
     tells the model, and the counters reset), with the three counters as they now stand. The body's
-    ``continue`` after the reset is the ``True`` return; the caller ends the pass on it."""
-    # ── Consecutive same-tool cap (respond loop prevention) ──────
-    # Content-aware: only counts consecutive calls with the SAME
-    # tool AND same params hash.  Different params (e.g. varied
-    # send_message text) reset the counter — the cap targets
-    # hallucination loops, not legitimate varied usage.
-    _this_tool = action.get("tool_name", "") if isinstance(action, dict) else ""
-    _this_params = action.get("params", {}) if isinstance(action, dict) else {}
-    try:
-        _this_content_hash = hash(
-            str(sorted(_this_params.items())) if isinstance(_this_params, dict) else str(_this_params)
+    ``continue`` after the reset is the ``True`` return; the caller ends the pass on it. The policy is
+    ``turn.caps.same_tool_cap`` (B2 #1352, shared with the bare-LLM arm); this wrapper drops ``ctrl``'s proposal."""
+    _capped, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash = (
+        _same_tool_cap_policy(
+            action=action,
+            executor=executor,
+            autonomy_controller=autonomy_controller,
+            sim=sim,
+            recent_outcomes=recent_outcomes,
+            max_recent_outcomes=max_recent_outcomes,
+            _get_all_tools=_get_all_tools,
+            _consecutive_same_tool=_consecutive_same_tool,
+            _consecutive_same_tool_count=_consecutive_same_tool_count,
+            _consecutive_same_content_hash=_consecutive_same_content_hash,
         )
-    except Exception:
-        _this_content_hash = 0
-    if _this_tool == _consecutive_same_tool and _this_content_hash == _consecutive_same_content_hash:
-        _consecutive_same_tool_count += 1
-    elif _this_tool == _consecutive_same_tool:
-        # Same tool, different content — reset count (varied usage)
-        _consecutive_same_tool_count = 1
-        _consecutive_same_content_hash = _this_content_hash
-    else:
-        _consecutive_same_tool = _this_tool
-        _consecutive_same_tool_count = 1
-        _consecutive_same_content_hash = _this_content_hash
-
-    if _consecutive_same_tool_count > _MAX_CONSECUTIVE_SAME_TOOL:
-        logger.warning(
-            "Consecutive same-tool cap hit: %s called %d times with identical params — breaking chain",
-            _this_tool,
-            _consecutive_same_tool_count,
-        )
-        sim.log(
-            "EXEC",
-            f"CAPPED: {_this_tool} repeated {_consecutive_same_tool_count}x (identical params) — breaking respond loop",
-        )
-        # Fix 2: Tell the LLM the cap fired so it doesn't blindly
-        # re-propose the same call.  Inject into recent_outcomes
-        # which the prompt builder surfaces in the LLM's context.
-        # NOTE: we deliberately do NOT write to pending_cli_input
-        # because that's a single-slot user-input channel and
-        # using it for system feedback risks silent overwrite of
-        # real input (cross-confirmed by both review lenses).
-        _other_tools = sorted(
-            _lstate._advertisable_tools(_get_all_tools() - {_this_tool}, executor, autonomy_controller)
-        )
-        _cap_msg = (
-            f"SYSTEM: '{safe_tool_name(_this_tool)}' was called {_consecutive_same_tool_count} times "
-            f"with identical parameters — blocked to prevent a loop. "
-            f"Try a DIFFERENT tool or different parameters. "
-            f"Available tools: {', '.join([t for t in _other_tools if safe_tool_name(t) == t][:8]) if _other_tools else 'none'}"
-        )
-        note_system_outcome(recent_outcomes, max_recent_outcomes, _this_tool, _cap_msg, "consecutive_tool_cap")
-
+    )
+    if _capped:
         ctrl.pending_proposal = None
-        _consecutive_same_tool_count = 0
-        _consecutive_same_tool = ""
-        _consecutive_same_content_hash = 0
-        return True, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash
-    return False, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash
+    return _capped, _consecutive_same_tool, _consecutive_same_tool_count, _consecutive_same_content_hash
 
 
 def execute_pending_tick(
