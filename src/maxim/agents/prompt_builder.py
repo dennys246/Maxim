@@ -20,6 +20,7 @@ from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 
 # The follow-up rendering and the roster gate live in ``maxim.turn`` (B2 #1352: both loops render the same text);
 # re-exported here under their old names.
+from maxim.turn.auto_sense import AUTO_SENSE_HEADER, add_auto_sense_section  # noqa: F401
 from maxim.turn.followup import (  # noqa: F401
     ORIGINAL_REQUEST_HEADER,
     build_followup_prompt,
@@ -119,8 +120,8 @@ USER_REQUEST_HEADER = "=== User Request ==="
 # ``maxim.turn.followup`` (B2 #1352), imported above.
 NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
 ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
+# ``AUTO_SENSE_HEADER`` lives with the auto-sense sweep in ``maxim.turn.auto_sense`` (B2 #1352), imported above.
 AGENT_STATES_HEADER = "=== Agent States ==="
-AUTO_SENSE_HEADER = "=== What you perceive right now ==="
 BODY_STATE_HEADER = "=== Body State ==="  # the default; the producer names the pain-relevant one
 
 
@@ -2041,20 +2042,8 @@ class PromptBuilder:
                 header=BIO_ENRICHMENT_HEADER,
             )
 
-        # Auto-sense: passive perception of surroundings + body state.
-        # Injected by the agent loop's auto-sense sweep (section 1.15).
-        _auto_sense = getattr(context, "auto_sense_context", "") or ""
-        if _auto_sense:
-            budgeter.add(
-                "auto_sense",
-                _auto_sense,
-                SectionPriority.IMPORTANT,
-                truncatable=True,
-                min_tokens=30,
-                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(1, m // 15 - 1)]),
-                source="data",
-                header=AUTO_SENSE_HEADER,
-            )
+        # Auto-sense: passive perception of surroundings + body state (``turn.auto_sense``, B2 #1352).
+        add_auto_sense_section(budgeter, context, priority=SectionPriority.IMPORTANT)
 
     def _add_deliberation_transcript_section(
         self,
