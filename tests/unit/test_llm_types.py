@@ -128,8 +128,6 @@ def _make_request(priority=0, timestamp=None, **kwargs):
         context=MagicMock(),
         mode=ModeInfo(name="m", goal="g", context_prompt="p"),
         autonomy_level=AutonomyLevel.SUPERVISED,
-        internet_access=False,
-        internet_policy_summary="none",
     )
     defaults.update(kwargs)
     if timestamp is not None:

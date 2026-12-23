@@ -65,8 +65,6 @@ def _prompt(context: Any, **request_fields: Any) -> str:
         context=context,
         mode=ModeInfo(name="active", goal="assist", context_prompt=""),
         autonomy_level=AutonomyLevel.SUPERVISED,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools={"respond"},
         tool_descriptions={"respond": "reply"},
         use_tool_prompting=True,

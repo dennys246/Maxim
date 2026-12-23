@@ -122,8 +122,6 @@ def _make_turn_request(turn: int) -> LLMRequest:
         context=ctx,
         mode=_cradle_mode(),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         use_tool_prompting=True,
         available_tools=set(_CRADLE_TOOLS),
         tool_descriptions=dict(_TOOL_DESCRIPTIONS),

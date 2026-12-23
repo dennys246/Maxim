@@ -53,8 +53,6 @@ def _make_request(
         context=context,
         mode=mode,
         autonomy_level=AutonomyLevel.PLANNING,
-        internet_access=False,
-        internet_policy_summary="",
     )
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -162,8 +162,9 @@ class LLMRequest:
     context: StructuredContext = field(compare=False)
     mode: ModeInfo = field(compare=False)
     autonomy_level: AutonomyLevel = field(compare=False)
-    internet_access: bool = field(compare=False)
-    internet_policy_summary: str = field(compare=False)
+    # Keyword-only from here (#965): the two internet fields that sat here were removed, and a positional call
+    # written for them would otherwise slide its values into ``timestamp`` and ``priority`` without an error.
+    _: KW_ONLY
     timestamp: float = field(default_factory=time.time, compare=False)
     priority: int = field(default=0, compare=False)  # Higher = more urgent
 

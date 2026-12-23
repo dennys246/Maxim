@@ -1072,8 +1072,6 @@ class LLMWorker:
         context: StructuredContext,
         mode: ModeInfo,
         autonomy_level: AutonomyLevel,
-        internet_access: bool,
-        internet_policy_summary: str,
         priority: int = 0,
         *,
         available_tools: Collection[str] | None = None,
@@ -1113,8 +1111,6 @@ class LLMWorker:
             context: Structured context from memory agent
             mode: Current mode information
             autonomy_level: Current autonomy level
-            internet_access: Whether internet is available
-            internet_policy_summary: Summary of internet policy
             priority: Request priority (higher = more urgent)
             available_tools: Tool names available in current mode (the loop passes a set or a list)
             tool_descriptions: Dict of tool name -> description for prompts
@@ -1140,8 +1136,6 @@ class LLMWorker:
             context=context,
             mode=mode,
             autonomy_level=autonomy_level,
-            internet_access=internet_access,
-            internet_policy_summary=internet_policy_summary,
             priority=priority,
             available_tools=available_tools or set(),
             tool_descriptions=tool_descriptions or {},

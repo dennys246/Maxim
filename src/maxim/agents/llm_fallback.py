@@ -370,7 +370,6 @@ class FallbackBehavior:
     def get_fallback_action(
         mode_name: str,
         percept: Percept | None,
-        internet_access: bool = False,
     ) -> dict[str, Any] | None:
         """Return safe default action for mode."""
         if percept is None:
@@ -420,10 +419,9 @@ class FallbackBehavior:
     def get_fallback_proposal(
         mode_name: str,
         percept: Percept | None,
-        internet_access: bool = False,
     ) -> LLMProposal:
         """Create a fallback proposal when LLM is unavailable."""
-        action = FallbackBehavior.get_fallback_action(mode_name, percept, internet_access)
+        action = FallbackBehavior.get_fallback_action(mode_name, percept)
 
         return LLMProposal(
             request_id=f"fallback-{time.time_ns()}",

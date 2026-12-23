@@ -61,8 +61,6 @@ def _request(cli_inputs: list[str]) -> object:
         context=StructuredContext(timestamp=time.time(), cli_inputs=cli_inputs),
         mode=ModeInfo(name="active", goal="assist", context_prompt=""),
         autonomy_level=AutonomyLevel.SUPERVISED,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools={"respond"},
         tool_descriptions={"respond": "reply"},
         use_tool_prompting=True,

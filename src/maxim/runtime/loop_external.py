@@ -223,8 +223,6 @@ def _release_unsent_deferred_inputs(processed_cli_inputs: Any, deferred: list[st
 def planning_submit_shared_kwargs(
     *,
     mode_info: Any,
-    internet_access: bool,
-    internet_policy_summary: str,
     available_tools: Any,
     tool_descriptions: Any,
     context_pool_text: str,
@@ -241,8 +239,6 @@ def planning_submit_shared_kwargs(
     the feed, ``deliberation_available``, ``failed_tools``, prefetch) stays explicit at each call site, never here."""
     return {
         "mode": mode_info,
-        "internet_access": internet_access,
-        "internet_policy_summary": internet_policy_summary,
         "available_tools": available_tools,
         "tool_descriptions": tool_descriptions,
         "context_pool_text": context_pool_text,

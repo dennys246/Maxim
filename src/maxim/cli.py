@@ -3294,11 +3294,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     agentic_agent, args, logger, embodiment_ref=_embodiment_ref, component_registry=_component_registry
                 )
 
-                # The EFFECTIVE state at launch (the cap AND the persisted toggle/policy), not the cap
-                # alone (#832). A launch snapshot: the live per-turn read is #965 (agent_loop slices).
-                from maxim.utils.internet_access import effective_internet_enabled
-
-                state.data["internet_access"] = effective_internet_enabled(internet_enabled)
                 state.data["autonomy_level"] = initial_level.value
 
                 logger.info(

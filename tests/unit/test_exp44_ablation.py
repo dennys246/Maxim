@@ -74,8 +74,6 @@ def _make_request() -> LLMRequest:
             context_window_tokens=4096,
         ),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         use_tool_prompting=True,
         available_tools={"infant_humanoid_touch", "sense_tools"},
         tool_descriptions={

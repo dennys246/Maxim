@@ -564,8 +564,26 @@
           "id": "965",
           "ref": "#965",
           "scope": "Either wire a true per-turn internet policy summary (from the live getter, each sentence enforced) into the prompt, or delete the dead fields end to end (decided in its PR).",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_internet_policy_fields_965.py::test_an_llm_request_carries_no_internet_copy",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_structured_context_carries_no_internet_copy",
+            "tests/unit/test_internet_policy_fields_965.py::test_submit_context_takes_no_internet_arguments",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_fallback_takes_no_internet_argument",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_loops_shared_submit_arguments_carry_no_internet_copy",
+            "tests/unit/test_internet_policy_fields_965.py::test_no_runtime_state_carries_an_internet_snapshot",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_state_key_scan_sees_both_access_forms",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_summary_scopes_the_unsafe_check_to_fetched_pages",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_summary_names_the_enforced_limits",
+            "tests/unit/test_internet_policy_fields_965.py::test_every_field_after_autonomy_is_keyword_only",
+            "tests/unit/test_internet_policy_fields_965.py::test_an_old_positional_llm_request_fails_loudly",
+            "tests/unit/test_internet_policy_fields_965.py::test_an_old_positional_structured_context_fails_loudly",
+            "tests/unit/test_internet_policy_fields_965.py::test_no_source_names_the_policy_summary_key",
+            "tests/unit/test_internet_policy_fields_965.py::test_the_summary_drops_a_rule_that_is_switched_off"
+          ],
+          "red_gate": {
+            "commit": "00b370b0f70c8ef9f8794a07ee0c2c4b087ddf46",
+            "nodeid": "tests/unit/test_internet_policy_fields_965.py::test_an_llm_request_carries_no_internet_copy"
+          }
         },
         {
           "id": "863.orch.sem_trace_tools",

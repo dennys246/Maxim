@@ -199,7 +199,7 @@ def _classify_action(tool_name: str) -> str:
         "git_commit",
     }
     file_write_tools = {"write_file", "edit_file", "create_sandbox_script", "write_sandbox_file"}
-    network_tools = {"internet_search", "http_fetch", "internet_access"}
+    network_tools = {"internet_search", "http_fetch"}
 
     if tool_name in shell_tools:
         return "shell_exec"

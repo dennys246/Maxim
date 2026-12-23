@@ -92,8 +92,6 @@ def _turn_request(turn: int, deliberation_available: bool | None = None) -> LLMR
         context=ctx,
         mode=ModeInfo(name="autonomous", goal="explore the cradle", context_prompt="", max_response_tokens=512),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         use_tool_prompting=True,
         available_tools=set(_TOOLS),
         tool_descriptions=dict(_TOOL_DESCRIPTIONS),

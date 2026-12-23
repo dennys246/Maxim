@@ -93,8 +93,6 @@ def _request(
         context=ctx,
         mode=mode or ModeInfo(name="live", goal="narrate", context_prompt=""),
         autonomy_level=autonomy,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools=set(tools),
         triggering_input=triggering_input,
         use_tool_prompting=True,  # the narrator's planning calls use the full tool-aware prompt

@@ -420,8 +420,6 @@ def _request(feed: Any, **kw: Any) -> Any:
         context=StructuredContext(timestamp=time.time()),
         mode=ModeInfo(name="active", goal="assist", context_prompt=""),
         autonomy_level=AutonomyLevel.SUPERVISED,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools={"respond"},
         tool_descriptions={"respond": "reply"},
         use_tool_prompting=True,
@@ -584,8 +582,6 @@ def test_the_shared_submit_arguments_and_per_call_autonomy():
 
     shared = planning_submit_shared_kwargs(
         mode_info="m",
-        internet_access=False,
-        internet_policy_summary="",
         available_tools=["respond"],
         tool_descriptions={},
         context_pool_text="",
@@ -599,8 +595,6 @@ def test_the_shared_submit_arguments_and_per_call_autonomy():
     assert "autonomy_level" not in shared, "autonomy is read per call: deliberation waits, and the level can change"
     assert set(shared) == {
         "mode",
-        "internet_access",
-        "internet_policy_summary",
         "available_tools",
         "tool_descriptions",
         "context_pool_text",
@@ -654,7 +648,7 @@ def test_deliberation_cycles_carry_the_messages_count_once_and_read_autonomy_per
     assert len(submits) >= 2, f"no deliberation cycle 2: {len(submits)} submit(s)"
     first, second = submits[0], submits[1]
     shared = (
-        "mode internet_access internet_policy_summary available_tools tool_descriptions context_pool_text "
+        "mode available_tools tool_descriptions context_pool_text "
         "agent_states recent_outcomes use_tool_prompting conversation_history_text is_sleeping protocol_context"
     ).split()
     assert {k: first[k] for k in shared} == {k: second[k] for k in shared}

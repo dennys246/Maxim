@@ -49,8 +49,6 @@ def _request(tools: set[str]) -> LLMRequest:
         context=ctx,
         mode=ModeInfo(name="live", goal="narrate", context_prompt=""),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools=set(tools),
         followup=followup_view(FOLLOWUP),
     )
@@ -100,8 +98,6 @@ def test_the_worker_retry_carries_the_correction_into_the_next_prompt() -> None:
             context=ctx,
             mode=_make_mode_info(),
             autonomy_level=AutonomyLevel.SUPERVISED,
-            internet_access=False,
-            internet_policy_summary="",
             use_tool_prompting=True,
             available_tools=set(NARRATOR_TOOLS),
             deliberation_available=False,  # the narrator's loop (#1052)

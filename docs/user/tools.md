@@ -89,7 +89,7 @@ Create a git commit with a message.
 ## Internet
 
 ### InternetSearchTool
-Search the web. Requires the `--internet-access` flag.
+Search the web. Internet is on by default; `--no-internet` turns it off for the run, and the operator's toggle and policy files (see [safety.md](safety.md) §Internet Access) decide each request.
 
 ### InternetAccessTool
 Turn internet access OFF for the rest of the agent's own session (#1345). It cannot turn internet on, not even back after its own lower, and it never writes the operator's persisted toggle (`util/internet_access.json`). `InternetSearchTool` and `HttpFetchTool` refuse from the next request. See [safety.md](safety.md) §Internet Access.

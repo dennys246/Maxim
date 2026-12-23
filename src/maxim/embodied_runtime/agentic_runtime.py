@@ -837,11 +837,8 @@ class AgenticRuntimeMixin:
         exploration_policy_dict = getattr(self, "_exploration_policy", {}) or {}
         allow_internet = exploration_policy_dict.get("allow_internet", True)
 
-        # The registry builds the live policy getter from this cap (#822, #832). Record the EFFECTIVE
-        # state at launch where the loop reads it (nothing recorded it; a launch snapshot, #965).
-        from maxim.utils.internet_access import effective_internet_enabled
-
-        state.data["internet_access"] = effective_internet_enabled(allow_internet)
+        # The registry builds the live policy getter from this cap (#822, #832); the tools read the
+        # effective on/off per request, so nothing records a launch snapshot of it (#965).
 
         gateway = self._build_runtime_comms(agent, nac)  # MAXIM_COMMS_ENABLED env
 

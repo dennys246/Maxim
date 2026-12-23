@@ -109,8 +109,6 @@ def _worker_proposal(llm: Any) -> Any:
         context=StructuredContext(timestamp=time.time()),
         mode=ModeInfo(name="active", goal="assist", context_prompt=""),
         autonomy_level=AutonomyLevel.AUTONOMOUS,
-        internet_access=False,
-        internet_policy_summary="",
         available_tools={"respond"},
         tool_descriptions={"respond": "reply"},
         use_tool_prompting=True,

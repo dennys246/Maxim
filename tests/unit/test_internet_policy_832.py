@@ -7,7 +7,8 @@ Follow-ups from the #822 review (items 1, 3, 4, 5; item 2 waits for #922):
    list and its rate limit a constructor default, so the operator's `allow_domains` / `block_domains`
    and `max_pages_per_minute` never applied to search.
 3. `cli.py` recorded the launch CAP as `state.data["internet_access"]`, not the effective state, and
-   the robot runtime recorded nothing.
+   the robot runtime recorded nothing. Superseded by #965: nothing read the record, so it is gone; the
+   tools read the effective on/off live per request.
 4. `build_tool_registry(internet_policy_getter=...)` let a caller hand in any callable. The builder
    now takes a required `internet_launch_enabled` and builds the live getter itself.
 5. The cached `InternetAccessPolicy` was one mutable instance shared by every tool. It is frozen, holds
@@ -207,35 +208,22 @@ def test_the_builders_tools_read_the_live_persisted_policy(paths, fake_search) -
     assert refused.success is False and refused.metadata.get("policy_blocked") is True
 
 
-# ── item 3: the recorded state is the effective state ──────────────────────────────────────────
-
-
-def test_the_effective_state_is_the_cap_and_the_live_policy(paths) -> None:
-    policy_path, access_path = paths
-    _write_policy(policy_path)
-    assert ia.effective_internet_enabled(True) is True
-    assert ia.effective_internet_enabled(False) is False  # the launch cap
-    ia.set_internet_access(False, source="tool", path=access_path)
-    assert ia.effective_internet_enabled(True) is False  # the persisted toggle
-    ia.set_internet_access(True, source="tool", path=access_path)
-    policy_path.write_text("{not json")
-    assert ia.effective_internet_enabled(True) is False  # an unreadable policy fails closed
+# ── item 3 (superseded by #965): no runtime keeps a copy of the on/off ─────────────────────────
 
 
 @pytest.mark.parametrize("rel", ["src/maxim/cli.py", "src/maxim/embodied_runtime/agentic_runtime.py"])
-def test_both_runtimes_record_the_effective_state(rel: str) -> None:
+def test_both_runtimes_hand_the_launch_cap_to_the_builder(rel: str) -> None:
     source = (REPO / rel).read_text()
-    assert 'state.data["internet_access"] = effective_internet_enabled(' in source
     assert "internet_launch_enabled=" in source
+    assert 'state.data["internet_access"]' not in source  # #965: a launch snapshot went stale; the tools read live
 
 
-def test_the_loop_reads_the_recorded_state_with_one_default() -> None:
-    """The reads defaulted to True in two places and False in a third."""
+def test_the_loop_reads_no_internet_snapshot() -> None:
+    """The loop's submit read a copy that went stale when the agent lowered its session (#965)."""
     from tests.unit._loop_source import loop_source
 
     source = loop_source()  # the loop's modules (1.3.2 decomposition)
-    assert 'state.data.get("internet_access", True)' not in source
-    assert source.count('state.data.get("internet_access", False)') == 3
+    assert '"internet_access"' not in source and '"internet_policy_summary"' not in source
 
 
 # ── item 5: the shared policy is frozen, operator-only and strict ─────────────────────────────

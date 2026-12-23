@@ -390,14 +390,24 @@ class InternetAccessPolicy:
         return None
 
     def summary(self) -> str:
-        """The operator's rules in one line (the on/off state is the effective view's)."""
+        """The operator's rules in one line (the on/off state is the effective view's).
+
+        Each sentence says only what a tool enforces, and where (#965): robots.txt, paywall and unsafe-content
+        checks and the byte cap are ``http_fetch``'s; the request rate and timeout are each tool's own; search results
+        are filtered by the domain lists only. Do not add a sentence the tools do not enforce."""
         parts = []
         if self.require_robots_ok:
-            parts.append("Must respect robots.txt (a robots.txt that cannot be read refuses the fetch).")
+            parts.append("Fetches must respect robots.txt (a robots.txt that cannot be read refuses the fetch).")
         if self.block_paywalled:
-            parts.append("Paywalled content blocked.")
+            parts.append("Paywalled pages are refused on fetch.")
         if self.unsafe_content_checks:
-            parts.append("Unsafe content checks active.")
+            parts.append("Fetched pages get unsafe-content checks; search snippets are not checked.")
+        if self.block_private_ips:
+            parts.append("Fetches to private or internal addresses are refused.")
+        parts.append(
+            f"Limits: {self.max_fetch_bytes} bytes per page fetch, {self.max_pages_per_minute} requests per minute "
+            f"per tool, {self.request_timeout_s:g} s timeout."
+        )
         if self.allow_domains:
             parts.append(f"Allowed domains: {', '.join(sorted(self.allow_domains))}")
         if self.block_domains:
@@ -618,17 +628,6 @@ def save_internet_policy(policy: InternetAccessPolicy, path: Path | str | None =
     except Exception as e:
         logger.error(f"Failed to save internet policy: {e}")
         return False
-
-
-def effective_internet_enabled(
-    launch_enabled: bool,
-    *,
-    policy_path: Path | str | None = None,
-    access_path: Path | str | None = None,
-) -> bool:
-    """Whether internet is actually on at this moment: the launch cap AND the live policy (the toggle,
-    and a readable policy file). What a runtime records as ``state.data["internet_access"]`` (#832)."""
-    return bool(launch_enabled) and load_internet_policy(policy_path, access_path=access_path).enabled
 
 
 def live_internet_policy_getter(
