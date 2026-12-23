@@ -10,8 +10,8 @@ on:
     # verdict after retarget. In an unlinked chain the required checks on the final PR to main are the gate; in a
     # linked stack (docs/agents/ci-testing.md §4, "Stacked PRs") there is no retarget, and the gate is each member's
     # own head run, with `strict` applied to every layer against main. Cost: a stacked PR runs at open, on each push
-    # and again on retarget or merge-update. CodeQL default setup analyses every layer of a stack (measured
-    # 2026-12-19), not only PRs to the default branch.
+    # and again on retarget or merge-update. CodeQL default setup analyses every layer of a linked stack
+    # (measured 2026-12-19); a PR on a sibling base outside a linked stack still gets none (docs/bugs/README.md D63).
     #
     # `edited` is here for ONE reason: retargeting a PR's base branch.
     #

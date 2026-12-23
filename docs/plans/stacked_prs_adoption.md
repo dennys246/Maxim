@@ -175,15 +175,21 @@ the D63 comment in `.github/workflows/test.yml`, the diff-scoped-lints row and t
   with `gh stack link 2023 2024`, creating stack #2034.
 - **Readiness.** `scripts/pr_merge_readiness.py 2024` first reported `reviewed-head-missing` on both members. The
   coordinator added a `Reviewed-head:` line to each body: d09fafdfc3d573bb2da088c3c34f01dd1f5ce306 (#2023) and
-  8337633471250a97c034b0da3a26aca48c5bc59f (#2024). These are the signed commits whose patches are identical to the
-  reviewed ones; the reviewed commits had been replayed onto a newer `main` before signing. The check then accepted
-  each member's catch-up merge as `carry-up-accepted` and reported READY for the whole stack.
+  8337633471250a97c034b0da3a26aca48c5bc59f (#2024). The reviewed commits had been replayed onto a newer `main`
+  before signing, and the coordinator named the signed replays after checking by hand that their patches were
+  identical to the reviewed ones. That was a one-off coordinator judgment, not a rule, and the owner's decision of
+  2026-12-23 now rules it out: a rewritten reviewed commit costs a delta round, the `Reviewed-head:` line then names
+  the delta-reviewed commit, and a patch-identical replay does not stand as a reviewed head (ci-testing.md §4, rule
+  5). The check then accepted each member's catch-up merge as `carry-up-accepted` and, as the coordinator reported
+  it, gave READY for the whole stack.
 - **The merge.** On 2026-12-23 (UTC) the owner clicked merge on the top PR, #2024, and one click merged both. Merge
   commits: #2023 f11883436844ec62ee342c17dcc2b1f49b6b4e53, #2024 1363dc6714f49c2981aeb2faaae17ce3277c76d5. The
-  coordinator checked that every head and reviewed commit (d09fafdfc, 833763347, b79200cf4, 0128ab003) is an
-  ancestor of `main`.
-- **Lesson.** Write the `Reviewed-head:` line BEFORE asking for readiness. When the reviewed commit was replayed
-  before signing, name the signed commit whose patch matches the reviewed one, and say so.
+  coordinator checked that every head and every `Reviewed-head:` commit (d09fafdfc, 833763347, b79200cf4,
+  0128ab003) is an ancestor of `main`.
+- **Not exercised by the trial.** The GraphQL merge-update on a linked stack (the catch-up was REST, before
+  linking), rule 4's fold carry-up, any refusal (a red or behind layer), and `merge-async` called through the API
+  (the owner clicked merge in the web UI). For those, the evidence is still the scratch measurements in §2 and §5.
+- **Lesson.** Write the `Reviewed-head:` line BEFORE asking for readiness.
 
 The rules then moved to `docs/agents/ci-testing.md` §4 and CLAUDE.md, with the comment and docstring updates listed
 above.

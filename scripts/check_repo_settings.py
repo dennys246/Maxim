@@ -59,9 +59,12 @@ Residuals (stated): a snapshot cannot see weaken → merge → restore inside a 
 audit-log API to cover it; the expected file can be weakened by a reviewed PR (this catches drift outside a PR, not
 a reviewed decision), and that includes ``acknowledged_bypasses``: the admin who bypassed can acknowledge it, one
 suite id per entry, in a reviewed PR; a bypass older than a month when the nightly has been red that long is missed;
-tag rulesets (``o19-markers``) are outside the pin, since this guards the merge gate on ``main``. For the ledger: a configured but unused deploy-key or App bypass is
-invisible to this token (only its use is); GitHub documents neither the activity log's retention nor the token
-permission it needs, so an unreadable activity read is exit 2, and an old creation aging out shows as drift.
+CodeQL default setup analyses every layer of a LINKED stack (measured 2026-12-19), while a PR on a sibling base
+outside a linked stack is D63's case (docs/bugs/README.md: no code scanning); nothing here pins either; tag rulesets
+(``o19-markers``) are outside the pin, since this guards the merge gate on ``main``. For the ledger: a configured
+but unused deploy-key or App bypass is invisible to this token (only its use is); GitHub documents neither the
+activity log's retention nor the token permission it needs, so an unreadable activity read is exit 2, and an old
+creation aging out shows as drift.
 
 Regression guard: tests/unit/test_check_repo_settings.py.
 """

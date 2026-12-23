@@ -373,7 +373,7 @@ def _accepted(repo_root: Path, repo: str, api: Callable[[str], Any]) -> dict[str
         if _SHA_RE.fullmatch(t)
     ]
     for sha in touched:
-        if _merged_pr(repo, sha, api) is None:
+        if _merged_pr(repo_root, repo, sha, api) is None:
             raise GitUnavailable(
                 f"{ACCEPTS_REL} was changed by {sha[:12]}, which did not arrive through a merged PR (a direct push "
                 "cannot write an acceptance)"
@@ -402,14 +402,80 @@ class PushUnit:
     fork_epoch: int
 
 
-def _merged_pr(repo: str, sha: str, api: Callable[[str], Any]) -> dict[str, Any] | None:
+# How ``_merged_pr`` decides which merged PR a first-parent commit of main belongs to (stacked PRs, 2026-12-23).
+# Its callers are ``push_units`` (which walks main's first-parent chain) and the acceptance record's check.
+# A linked stack's merge lands one merge commit per member on main's first-parent chain, but every member above
+# the bottom keeps its stack-branch base after merging, so a rule of "merged and based on main" alone gave those
+# units no PR (#2024's merge commit 1363dc671 lists only #2024, base ``feat/pr-overlap-stacks``). Inputs, and how
+# each could lie:
+# - The listing (``commits/{sha}/pulls``) also names PRs that merely CONTAIN the commit. Only an EXACT
+#   ``merge_commit_sha == sha`` match is taken from a non-main base; containment is accepted for a main-based PR
+#   only, exactly as before (a rebase merge lands a main-based PR as several first-parent commits).
+# - An unmerged PR: ``merged_at`` is required, as before.
+# - Several exact matches: refused (GitUnavailable); a merge commit belongs to one PR.
+# - The API fails, returns a non-list, or is paginated: gh_api raises; a non-list raises; a full default page
+#   (30) cannot be read as complete, so it raises rather than miss the right PR on page 2.
+# - A PR merged into a non-main branch whose merge commit later reaches main's first-parent chain by another
+#   route (a direct push of that branch): the exact match is kept only if the stack chain below it reaches main:
+#   the commit's first parent is the merge commit of a merged PR from this repo whose head branch is this PR's
+#   base, and so on down to a main-based PR (``_stacked_on_main``). Otherwise the unit is a direct push (None).
+_LISTING_PAGE = 30
+_MAX_STACK_DEPTH = 20
+
+
+def _pulls_listing(repo: str, sha: str, api: Callable[[str], Any]) -> list[dict[str, Any]]:
     data = api(f"repos/{repo}/commits/{sha}/pulls")
     if not isinstance(data, list):
         raise GitUnavailable(f"pulls for {sha[:12]}: unexpected response")
-    for pr in data:
-        if isinstance(pr, dict) and pr.get("merged_at") and (pr.get("base") or {}).get("ref") == "main":
-            return {"number": pr.get("number"), "title": pr.get("title") or "", "body": pr.get("body") or ""}
+    if len(data) >= _LISTING_PAGE:
+        raise GitUnavailable(f"pulls for {sha[:12]}: a full page of {len(data)} cannot be read as complete")
+    return [pr for pr in data if isinstance(pr, dict) and pr.get("merged_at")]
+
+
+def _exact_merge(merged: list[dict[str, Any]], sha: str) -> dict[str, Any] | None:
+    exact = [pr for pr in merged if pr.get("merge_commit_sha") == sha]
+    if len(exact) > 1:
+        raise GitUnavailable(f"pulls for {sha[:12]}: {len(exact)} PRs claim it as their merge commit")
+    return exact[0] if exact else None
+
+
+def _ref(pr: dict[str, Any], side: str) -> str:
+    return str((pr.get(side) or {}).get("ref") or "")
+
+
+def _stacked_on_main(repo_root: Path, repo: str, sha: str, pr: dict[str, Any], api: Callable[[str], Any]) -> bool:
+    """True when ``pr`` (merged at ``sha`` into a non-main base) sits on a linked stack whose chain of merge
+    commits, first parent by first parent, reaches a main-based PR."""
+    want, cur = _ref(pr, "base"), sha
+    for _ in range(_MAX_STACK_DEPTH):
+        parents = git(repo_root, "rev-list", "--parents", "-n", "1", cur).split()[1:]
+        if not parents:
+            return False
+        cur = parents[0]
+        below = _exact_merge(_pulls_listing(repo, cur, api), cur)
+        if below is None or _ref(below, "head") != want:
+            return False
+        if ((below.get("head") or {}).get("repo") or {}).get("full_name") != repo:
+            return False
+        if _ref(below, "base") == "main":
+            return True
+        want = _ref(below, "base")
+    return False
+
+
+def _merged_pr(repo_root: Path, repo: str, sha: str, api: Callable[[str], Any]) -> dict[str, Any] | None:
+    merged = _pulls_listing(repo, sha, api)
+    exact = _exact_merge(merged, sha)
+    if exact is not None and _ref(exact, "base") != "main" and _stacked_on_main(repo_root, repo, sha, exact, api):
+        return _summary(exact)
+    for pr in merged:  # a main-based PR: the rule before stacks, unchanged (containment counts: rebase merges)
+        if _ref(pr, "base") == "main":
+            return _summary(pr)
     return None
+
+
+def _summary(pr: dict[str, Any]) -> dict[str, Any]:
+    return {"number": pr.get("number"), "title": pr.get("title") or "", "body": pr.get("body") or ""}
 
 
 def push_units(repo_root: Path, base: str, *, api: Callable[[str], Any] | None = None) -> list[PushUnit]:
@@ -428,7 +494,7 @@ def push_units(repo_root: Path, base: str, *, api: Callable[[str], Any] | None =
         else:
             commits = (sha,)
             fork = parents[0] if parents else sha
-        pr = _merged_pr(repo, sha, api)
+        pr = _merged_pr(repo_root, repo, sha, api)
         if pr is not None and len(parents) <= 1:
             # A squash or rebase merge kept none of the branch's history; the PR's own first commit says when its
             # work began (the commits are on GitHub even after the branch is deleted).

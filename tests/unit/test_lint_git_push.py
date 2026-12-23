@@ -210,6 +210,93 @@ def test_units_split_a_range_into_merges_squashes_and_direct_pushes(main_repo, m
     del c1
 
 
+def _listed(number: int, merge: str, base: str, head: str, **extra) -> dict:
+    """One entry of a ``commits/{sha}/pulls`` listing, shaped as GitHub returns it."""
+    return {
+        "number": number,
+        "title": f"t{number}",
+        "body": "",
+        "merged_at": "2026-12-23T00:00:00Z",
+        "merge_commit_sha": merge,
+        "base": {"ref": base},
+        "head": {"ref": head, "repo": {"full_name": "owner/repo"}},
+        **extra,
+    }
+
+
+def _linked_stack_push(main_repo: Path) -> tuple[str, str, str]:
+    """A two-member linked stack merged whole: #20 (base main, head `low`) then #21 (base `low`, head `high`),
+    landing as two consecutive merge commits on main's first-parent chain, as #2023/#2024 did on 2026-12-23."""
+    c3 = _shas(main_repo)[2]
+    _git(main_repo, "checkout", "-q", "-b", "low")
+    _commit(main_repo, "low.txt", "1\n", "low")
+    _git(main_repo, "checkout", "-q", "-b", "high")
+    _commit(main_repo, "high.txt", "1\n", "high")
+    _git(main_repo, "checkout", "-q", "main")
+    _git(main_repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #20", "low")
+    low_merge = rev(main_repo, "HEAD")
+    _git(main_repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #21", "high")
+    return c3, low_merge, rev(main_repo, "HEAD")
+
+
+def test_every_member_of_a_linked_stack_push_gets_its_pr(main_repo, monkeypatch):
+    """The upper member keeps its stack-branch base after merging; it is found by its exact merge commit."""
+    c3, low_merge, high_merge = _linked_stack_push(main_repo)
+    listings = {
+        low_merge: [_listed(20, low_merge, "main", "low")],
+        high_merge: [_listed(21, high_merge, "low", "high")],
+    }
+    fake_push(monkeypatch, main_repo, before=c3, green={c3}, listings=listings)
+    units = _lint_git.push_units(main_repo, _lint_git.base_ref(main_repo))
+    assert [(u.sha, u.pr and u.pr["number"]) for u in units] == [(low_merge, 20), (high_merge, 21)]
+
+
+def test_a_pr_that_only_contains_the_commit_is_not_its_pr(main_repo, monkeypatch):
+    """A non-main-based PR listed for a commit it merely contains (another merge commit) is rejected."""
+    c3, low_merge, high_merge = _linked_stack_push(main_repo)
+    listings = {
+        low_merge: [_listed(20, low_merge, "main", "low")],
+        high_merge: [_listed(21, "f" * 40, "low", "high")],
+    }
+    fake_push(monkeypatch, main_repo, before=c3, green={c3}, listings=listings)
+    units = _lint_git.push_units(main_repo, _lint_git.base_ref(main_repo))
+    assert [u.pr and u.pr["number"] for u in units] == [20, None]
+
+
+def test_an_exact_merge_whose_chain_does_not_reach_main_is_a_direct_push(main_repo, monkeypatch):
+    """A PR merged into another branch whose merge commit reached main some other way: the commit below is not
+    the merge of the PR that owns this PR's base branch, so the unit stays a direct push."""
+    c3, low_merge, high_merge = _linked_stack_push(main_repo)
+    listings = {
+        low_merge: [_listed(20, low_merge, "main", "elsewhere")],
+        high_merge: [_listed(21, high_merge, "low", "high")],
+    }
+    fake_push(monkeypatch, main_repo, before=c3, green={c3}, listings=listings)
+    units = _lint_git.push_units(main_repo, _lint_git.base_ref(main_repo))
+    assert [u.pr and u.pr["number"] for u in units] == [20, None]
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        pytest.param("two", id="two-prs-claim-one-merge-commit"),
+        pytest.param("full", id="a-full-page-cannot-be-read-as-complete"),
+        pytest.param("not-a-list", id="unexpected-response"),
+    ],
+)
+def test_an_unreadable_or_ambiguous_listing_fails_closed(main_repo, monkeypatch, listing):
+    c3, low_merge, high_merge = _linked_stack_push(main_repo)
+    bad = {
+        "two": [_listed(21, high_merge, "low", "high"), _listed(22, high_merge, "low", "high")],
+        "full": [_listed(100 + i, "e" * 40, "main", f"b{i}") for i in range(30)],
+        "not-a-list": {"message": "Server Error"},
+    }[listing]
+    listings = {low_merge: [_listed(20, low_merge, "main", "low")], high_merge: bad}
+    fake_push(monkeypatch, main_repo, before=c3, green={c3}, listings=listings)
+    with pytest.raises(_lint_git.GitUnavailable):
+        _lint_git.push_units(main_repo, _lint_git.base_ref(main_repo))
+
+
 # ── each lint's push path ────────────────────────────────────────────────────
 
 

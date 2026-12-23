@@ -120,13 +120,16 @@ base, and ``GITHUB_ACTIONS`` only decides what happens when git cannot answer. I
 clone is exit 2, because the history rule would otherwise pass vacuously. Rule 7 reads ``origin/main`` and
 ``main`` (neither resolving is the same exit 2 / skip). A stacked PR (base a sibling branch, D63) sees that branch's
 unlanded commits as its own (subsequence). In an unlinked chain the gating run is its final PR into main; in a
-linked stack (docs/agents/ci-testing.md §4, "Stacked PRs") it is each member's own head run, never a fresh merge
-ref into main. The merge-base is the base of rule 8 and the close-out (rule 7 uses none): a stale merge ref with TWO
-merge-bases (PR A contains PR B, and B lands after A's merge ref was built) could make git pick B's side, but such a
-ref never gates a merge. main's required status checks are ``strict`` (a PR must be up to date with main), so an
-unlinked PR re-runs on a fresh merge ref with one merge-base before it can merge; in a linked stack ``strict``
-applies to every layer against main and ``scripts/pr_merge_readiness.py`` requires main's tip to be an ancestor of
-every head, so each member's merge-base is main's tip. A push to main uses ``HEAD^1``. Regression guard for that premise:
+linked stack (docs/agents/ci-testing.md §4, "Stacked PRs") it is each member's own head run: the bottom member's
+run is on a merge ref into main, and each member above it runs on a merge ref into the branch below. The merge-base
+is the base of rule 8 and the close-out (rule 7 uses none): a stale merge ref with TWO merge-bases (PR A contains
+PR B, and B lands after A's merge ref was built) could make git pick B's side, but such a ref never gates a merge.
+main's required status checks are ``strict`` (a PR must be up to date with main), so an unlinked PR re-runs on a
+fresh merge ref with one merge-base before it can merge. In a linked stack ``strict`` alone suffices: it applies to
+every layer against main, and GitHub refuses the stack merge while any layer is behind (measured under a ruleset
+and under classic protection, docs/plans/stacked_prs_adoption.md §2 and §5), so every gating head contains main's
+tip and its merge-base with main is that tip; ``scripts/pr_merge_readiness.py``'s ancestry check reads the same
+fact earlier. A push to main uses ``HEAD^1``. Regression guard for that premise: ``strict`` is pinned in
 ``scripts/repo_settings_expected.json`` (``required_status_checks.strict: true``); drift is caught by
 ``scripts/check_repo_settings.py``'s nightly live check only (CI runs ``--static``, which does not read
 ``strict``), so up to a day of lag. A merge queue (``merge_group``) has no trigger today; enabling one needs a
@@ -1008,8 +1011,9 @@ def diff_base(root: Path) -> str:
     """What this change is judged against, for rule 8 and the close-out: ``HEAD^1`` on a ``push`` ONLY (pushes reach
     only main, through a merged PR; never ``push_base``, which calls ``gh api``). The repo also allows REBASE merges:
     a rebase-merged ``[bump, x]`` lands as two first-parent commits, and the push run of ``x`` reads CLOSED, but the
-    PR's own run (merge-base, ACTIVE) is the required gate, so that is covered. Only a direct multi-commit push that
-    skips a PR is not (a residual, M56). A ``v*`` TAG push (release.yml, #1372) is also a ``push``: on the
+    PR's own run (merge-base, ACTIVE) is the required gate, so that is covered. A linked stack's merge is also a
+    multi-PR push (one merge commit per member); each member's own run is its gate. Only a direct multi-commit push
+    that skips a PR is not (a residual, M56). A ``v*`` TAG push (release.yml, #1372) is also a ``push``: on the
     bump commit it reads ACTIVE as on the PR; on a later commit it reads CLOSED (print-only), which is harmless
     because the bump PR enforced the gate (docs/plans/archive/release_pipeline.md, SF4). Every other event, local runs,
     pull requests, ``schedule`` and ``workflow_dispatch`` included, uses the merge-base with origin/main (then

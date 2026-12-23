@@ -1,7 +1,7 @@
 # Readiness verdict for a linked stack: approach note
 
 Status: design pass done 2026-12-19 (adversarial reader; 2 DO-NOT-BUILD, 8 SHOULD-FIX, 3 NIT, all folded below);
-three owner decisions taken 2026-12-19, all as recommended (end of note). Implements [stacked_prs_adoption.md](stacked_prs_adoption.md) §4 and rule 5.
+three owner decisions taken 2026-12-19, all as recommended (end of note). Implements [stacked_prs_adoption.md](stacked_prs_adoption.md) §4 and rule 5 (rule 5 now lives in [ci-testing.md](../agents/ci-testing.md) §4, "Stacked PRs").
 Builds on the `_branch_rules` endpoint fix, merged in #2015.
 
 ## The gate
