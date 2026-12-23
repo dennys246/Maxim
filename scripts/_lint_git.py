@@ -428,8 +428,12 @@ class PushUnit:
 #   lower member's merge commit, with an unreviewed PR merged into it and the result pushed straight to main
 #   through an admin bypass of protection, reads as that PR. The case is narrowed, not closed: it needs a
 #   protection bypass, and every consumer still scans the diff.
-# - Linked stacks merge with the MERGE-COMMIT method only (the owner always merges with a merge commit). A
-#   rebase- or squash-merged stack is NOT resolved: its upper members' units read as direct pushes (fail-closed).
+# - Merge method. A squash-merged stack resolves like a merge-commit stack: each squash commit is its PR's exact
+#   merge commit, on the same adjacency evidence. A rebase-merged stack's upper member that lands as several
+#   commits does NOT resolve (GitHub's merge_commit_sha is its last commit, whose first parent is its own commit):
+#   its units read as direct pushes. That is stricter for most lints, BUT lint_secrets then skips that PR's title
+#   and body (fail-open for PR text; the PR's own run scanned it). Linked stacks merge with a merge commit by
+#   PRACTICE: the owner merges every PR with a merge commit; the repo does not refuse squash or rebase.
 _LISTING_PAGE = 100
 _MAX_STACK_DEPTH = 20
 

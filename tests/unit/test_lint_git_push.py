@@ -293,6 +293,29 @@ def test_a_stack_member_from_a_fork_is_not_resolved(main_repo, monkeypatch, fork
     assert _numbers(main_repo, monkeypatch, c3, listings) == expected
 
 
+def test_a_squash_merged_stack_resolves_like_a_merge_commit_stack(main_repo, monkeypatch):
+    """Each squash commit is its PR's exact merge commit, and the upper one's first parent is the lower one's."""
+    c3 = _shas(main_repo)[2]
+    sq20 = _commit(main_repo, "s0.txt", "1\n", "low (#20)")
+    sq21 = _commit(main_repo, "s1.txt", "1\n", "high (#21)")
+    listings = {sq20: [_listed(20, sq20, "main", "s0")], sq21: [_listed(21, sq21, "s0", "s1")]}
+    assert _numbers(main_repo, monkeypatch, c3, listings) == [20, 21]
+
+
+def test_a_rebase_merged_stacks_upper_member_reads_as_a_direct_push(main_repo, monkeypatch):
+    """Each member lands as two rebased commits; GitHub's merge_commit_sha is the last of them, and the listing
+    names the PR for both. The main-based lower member keeps the rule before stacks (containment), but the upper
+    member's last commit has its own first commit, not the lower merge, below it, so none of its units resolve."""
+    c3 = _shas(main_repo)[2]
+    r20a = _commit(main_repo, "s0.txt", "1\n", "low 1")
+    r20b = _commit(main_repo, "s0.txt", "2\n", "low 2")
+    r21a = _commit(main_repo, "s1.txt", "1\n", "high 1")
+    r21b = _commit(main_repo, "s1.txt", "2\n", "high 2")
+    low, high = _listed(20, r20b, "main", "s0"), _listed(21, r21b, "s0", "s1")
+    listings = {r20a: [low], r20b: [low], r21a: [high], r21b: [high]}
+    assert _numbers(main_repo, monkeypatch, c3, listings) == [20, 20, None, None]
+
+
 def test_a_stack_deeper_than_the_limit_fails_closed(main_repo, monkeypatch):
     c3, merges = _stack_push(main_repo, 3)
     monkeypatch.setattr(_lint_git, "_MAX_STACK_DEPTH", 1)

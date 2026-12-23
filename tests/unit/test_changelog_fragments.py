@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import _lint_git
 from scripts import changelog_fragments as C
 
 CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n{unreleased}## [1.1.1] - 2026-08-30\n\n- shipped\n"
@@ -462,7 +463,9 @@ def _api(prs: dict[str, int] | None = None):
     prs = prs or {}
 
     def api(path: str):
-        if path.split("?")[0].endswith("/pulls"):
+        if "/commits/" in path and "/pulls" in path and "/pulls/" not in path:
+            # Strict: the listing is read only at the page size `_merged_pr` judges completeness by.
+            assert path.endswith(f"/pulls?per_page={_lint_git._LISTING_PAGE}"), f"unpaged listing read: {path}"
             sha = path.split("/commits/")[1].split("/")[0]
             if sha in prs:
                 return [{"number": prs[sha], "merged_at": "2026-10-28T00:00:00Z", "base": {"ref": "main"}}]

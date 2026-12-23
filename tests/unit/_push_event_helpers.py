@@ -66,8 +66,10 @@ def fake_push(
             return {"workflow_runs": real if path.endswith("&page=2") else []}
         if "/actions/runs/" in path and path.endswith("/jobs?per_page=100"):
             return {"jobs": [{"name": "lint", "conclusion": "success"}]}
-        if path.startswith(f"repos/{REPO}/commits/") and path.split("?")[0].endswith("/pulls"):
-            sha = path.split("?")[0].split("/")[-2]
+        if path.startswith(f"repos/{REPO}/commits/") and "/pulls" in path:
+            # Strict: the listing is read only at the page size `_merged_pr` judges completeness by.
+            assert path.endswith(f"/pulls?per_page={_lint_git._LISTING_PAGE}"), f"unpaged listing read: {path}"
+            sha = path.split("/")[-2]
             if listings is not None and sha in listings:
                 return listings[sha]
             pr = prs.get(sha)
