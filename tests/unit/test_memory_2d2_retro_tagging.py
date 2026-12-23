@@ -244,7 +244,9 @@ def test_only_the_loop_capture_path_stamps_a_situation():
         "_capture_episodic",
         "capture_episodic_memory",
     }
-    loop_files = loop_source_relpaths()  # agent_loop.py + runtime/loop_*.py (1.3.2 decomposition)
+    loop_files = (
+        loop_source_relpaths()
+    )  # agent_loop.py + runtime/loop_*.py (1.3.2 decomposition) + turn/*.py (B2 #1352)
     allowed = {
         "memory/hippocampus.py",  # the capture doors threading the argument through
         # the loop capture: capture_loop_action hands the proposal's clusters to capture_episodic_memory,
