@@ -398,6 +398,18 @@ class TestOpenAIBackend:
         backend = self._make_backend()
         assert backend.supports_streaming is True
 
+    def test_streamed_call_sends_the_request_id(self, monkeypatch):
+        """A streamed call carries X-Maxim-Request-Id as a plain call does, so a recording proxy can join it."""
+        from maxim.models.language.mesh_trace import REQUEST_ID_HEADER
+
+        backend = self._make_backend()
+        client = MagicMock()
+        client.chat.completions.create.return_value = iter(())
+        monkeypatch.setattr(backend, "_ensure_client", lambda: client)
+        backend.complete_with_usage(system="s", user="u", max_tokens=8, temperature=0.0, stream=True)
+        headers = client.chat.completions.create.call_args.kwargs["extra_headers"]
+        assert headers and headers.get(REQUEST_ID_HEADER)
+
     # ── Prompt caching (Phase 2) ────────────────────────────────────────
 
     def _make_backend_with_cache(self, prompt_cache=True):

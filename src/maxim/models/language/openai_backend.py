@@ -464,7 +464,9 @@ class _OpenAIBackend:
                 break
             try:
                 if stream:
-                    return self._stream_response(client, model, messages, temperature, max_tokens, stop, start)
+                    return self._stream_response(
+                        client, model, messages, temperature, max_tokens, stop, start, extra_headers=extra_headers
+                    )
 
                 # Use with_raw_response to capture server-side timing headers
                 raw_resp = client.chat.completions.with_raw_response.create(
@@ -612,8 +614,11 @@ class _OpenAIBackend:
         max_tokens: int,
         stop: tuple[str, ...],
         start: float,
+        *,
+        extra_headers: dict[str, str] | None = None,
     ) -> LLMResponse:
-        """Stream a response, collecting text incrementally."""
+        """Stream a response, collecting text incrementally. ``extra_headers`` carries the call's
+        ``X-Maxim-Request-Id``, as the non-streamed call does, so a proxy or server log can join a streamed call too."""
         text_parts: list[str] = []
         stop_reason = ""
 
@@ -625,6 +630,7 @@ class _OpenAIBackend:
             stop=list(stop) if stop else None,
             stream=True,
             stream_options={"include_usage": True},
+            extra_headers=extra_headers,
         )
 
         input_tokens = 0
