@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from maxim.agents.prompt_builder import PROMPT_SEGMENT_DELIMITER
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.cloud_dispatch import SYSTEM_TOOL_RESPONSE
@@ -147,6 +149,20 @@ def test_generate_json_threads_tool_system_to_the_tool_path_only():
     assert [c.kwargs["system"] for c in tool_path.call_args_list] == ["BARE-SYSTEM", None]
 
 
+@pytest.mark.parametrize("prompt", ["ANSWER_ONLY|what time is it", "plain prompt", "tool_prompt|lowercase"])
+def test_tool_system_on_any_other_prompt_raises(prompt):
+    """The bare-LLM arm depends on this: a caller system prompt the router would silently drop is a loud error,
+    raised before the router even checks it is enabled."""
+    router = _make_router()
+    with (
+        patch.object(router, "enabled", return_value=False),
+        patch.object(router, "_generate_tool_response") as tool_path,
+        pytest.raises(ValueError, match="TOOL_PROMPT"),
+    ):
+        router.generate_json(prompt, tool_system="BARE-SYSTEM")
+    tool_path.assert_not_called()
+
+
 def test_a_tool_call_loads_no_agents_module_and_no_bio_module(tmp_path):
     """The router's first ``TOOL_PROMPT`` call used to import ``agents.prompt_builder`` and ``agents.llm_worker`` (and
     through it the SCN) lazily; both names now live in ``models/language`` (B2 #1352). A fresh interpreter, a scratch
@@ -163,6 +179,8 @@ def test_a_tool_call_loads_no_agents_module_and_no_bio_module(tmp_path):
     code = f"""
 import dataclasses, json, sys
 from unittest.mock import MagicMock, patch
+
+import pytest
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.router import LLMRouter
 from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER

@@ -992,9 +992,6 @@ class LLMRouter:
         attempts = list(self._dispatch_attempts)
         self._dispatch_attempts.clear()
 
-        # Lazy import avoids a circular dependency via
-        # agents.llm_worker → router.
-
         ctx = _normalize_request_context(request_context)
         data: dict[str, Any] = {
             "request_id": ctx.request_id,
@@ -1026,7 +1023,6 @@ class LLMRouter:
         Plan 4 C4: fires IFF all candidates were eliminated by drain
         AND there were candidates before drain.
         """
-
         ctx = _normalize_request_context(request_context)
         log_structured(
             logger,
@@ -1075,8 +1071,6 @@ class LLMRouter:
         """Append one cloud-audit record. Its identity is the normalized one (#1227): ``agent`` is the BOUND
         agent_id (``"unattributed"`` when no boundary bound one), ``role`` the dispatch's claimed role and
         ``component`` the request dict's legacy ``"agent"`` label. Before #1227 ``agent`` was that raw label."""
-        # Lazy import avoids a circular dependency via agents.llm_worker → router.
-
         ctx = _normalize_request_context(request_context)
         entry = CloudAuditEntry(
             timestamp=time.time(),
@@ -1576,7 +1570,6 @@ class LLMRouter:
         # (``any_call_in_flight(tier=<its lane>)``). The cost-budget tier
         # ("normal"/"warning"/...) never matched it, so every nudge fired
         # during legitimate inference (#1042).
-
         lane = _normalize_request_context(request_context).lane
         # The time the caller allowed this call (LLMWorker stamps its effective timeout): a non-streaming call is
         # judged wedged by age against it.
@@ -2554,10 +2547,13 @@ Return JSON exactly like:
             tool_system: For a ``TOOL_PROMPT|`` prompt only, the system prompt in place of
                 ``SYSTEM_TOOL_RESPONSE``, with no planning-mode swap (B2 #1352: the bare-LLM floor arm sends its
                 own prompt through the same tool-call reading). ``None`` (every Maxim caller) keeps today's path.
+                Given with any other prompt it raises ``ValueError``: the caller's system prompt would be dropped.
 
         Returns:
             Parsed JSON dict or None if generation failed.
         """
+        if tool_system is not None and not prompt.startswith("TOOL_PROMPT|"):
+            raise ValueError("generate_json(tool_system=...) takes a TOOL_PROMPT| prompt only (it would be dropped)")
         if not self.enabled():
             return None
         backend = self._get_backend()

@@ -45,8 +45,9 @@ class LLMBackend(Protocol):
         provider_hint: str | None = None,
         request_context: dict[str, Any] | None = None,
         system_override: str | None = None,
+        tool_system: str | None = None,
     ) -> dict[str, Any] | None:
-        """Generate a JSON response from the LLM."""
+        """Generate a JSON response from the LLM (``tool_system``: ``LLMRouter.generate_json``'s, B2 #1352)."""
         ...
 
 

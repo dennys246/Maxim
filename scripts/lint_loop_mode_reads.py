@@ -5,8 +5,9 @@
 Network) and what dispatch enforces read ONE value, ``loop_state.operational_mode(executor, state)``, which
 delegates to ``Executor.effective_operational_mode()`` (the operator's grant, else the loop's mode source,
 normalised; owner decisions on #963, 2026-10-09). The loop state's raw RUN mode, ``loop_state.run_mode(state)``,
-serves the two lifecycle reads only (both functions are defined in ``turn/mode.py`` since B2 #1352, the turn policy
-the bare-LLM arm shares, and ``loop_state`` re-exports them) (the ``shutdown`` sentinel and the ``maxim_runtime["mode"]`` copy). Before
+serves the two lifecycle reads only: the ``shutdown`` sentinel and the ``maxim_runtime["mode"]`` copy. Both functions
+are defined in ``turn/mode.py`` since B2 #1352 (the turn policy the bare-LLM arm shares); ``loop_state`` re-exports
+them. Before
 #963 the follow-up type read ``state.data.get("mode", "live")`` and ignored a passive grant.
 
 Whole-tree, not diff-scoped: no git, no env, no suppression comments. Every run prints the scan set and the
@@ -39,7 +40,7 @@ and any ``def effective_operational_mode`` / ``def operational_override`` outsid
 **Rule C (repo-wide).** Any reference to ``run_mode`` (a Name, an attribute such as ``loop_state.run_mode``, a
 ``getattr`` string, an ``import ... as`` alias) outside ``turn/mode.py``'s ``run_mode`` and ``operational_mode``,
 ``loop_state.py``'s ``shutdown_requested`` and ``seed_runtime_run_mode`` and its plain (un-aliased) import of
-``run_mode`` (the re-export), and the loop's mode source: a ``lambda`` passed to
+``run_mode`` from ``maxim.turn.mode`` (the re-export), and the loop's mode source: a ``lambda`` passed to
 ``set_mode_source`` inside ``loop_setup.py::_prepare_executor`` (and ``loop_setup.py``'s plain import of it).
 No allowlist.
 
@@ -212,6 +213,7 @@ _B_SITES = frozenset(
 # defines them there (the lint's fixture trees).
 _C_SITES = frozenset({"run_mode", "shutdown_requested", "seed_runtime_run_mode", "operational_mode"})
 _C_TURN_FILE = "turn/mode.py"
+_C_TURN_MODULE = "maxim.turn.mode"
 _C_TURN_SITES = frozenset({"run_mode", "operational_mode"})
 # The packages whose imports the scope follows (``maxim.turn``: the turn policy moved out of the loop, B2 #1352).
 _SCOPE_PACKAGES = ("runtime", "turn")
@@ -532,8 +534,14 @@ def _c_allowed(m: Module, node: ast.AST) -> bool:
     if m.rel == _C_TURN_FILE:
         return _qual(m, node) in _C_TURN_SITES
     if m.rel == "runtime/loop_state.py":
-        if isinstance(node, ast.alias):  # the re-export of turn.mode's accessor, never renamed
-            return node.asname is None
+        if isinstance(node, ast.alias):  # the re-export of turn.mode's accessor: from turn.mode, never renamed
+            imp = m.parents.get(node)
+            return (
+                node.asname is None
+                and isinstance(imp, ast.ImportFrom)
+                and imp.level == 0
+                and imp.module == _C_TURN_MODULE
+            )
         return _qual(m, node) in _C_SITES
     if m.rel != "runtime/loop_setup.py":
         return False

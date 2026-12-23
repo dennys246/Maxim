@@ -255,6 +255,20 @@ def test_rule_c_turn_mode_holds_the_accessors_and_loop_state_may_re_export(tree,
     assert "turn/mode.py" in out and "[C] other" in out
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from maxim.runtime.helpers import run_mode",  # a plain import, but not of turn.mode's accessor
+        "from .helpers import run_mode",
+        "from ..turn.mode import run_mode",  # relative: only the absolute re-export is the allowed spelling
+    ],
+)
+def test_rule_c_loop_state_may_re_export_run_mode_only_from_turn_mode(tree, capsys, code):
+    add(tree, "src/maxim/runtime/loop_state.py", code)
+    rc, out = run(capsys)
+    assert rc == 1 and "[C]" in out and "loop_state.py" in out, out
+
+
 def test_import_module_with_a_constant_joins_the_scope(tree, monkeypatch, capsys):
     monkeypatch.setattr(L, "MIN_SCOPE", SCOPE + 1)
     add(tree, "src/maxim/runtime/helper.py", 'def read(state):\n    return state.data["mode"]')

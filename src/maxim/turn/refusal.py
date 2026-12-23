@@ -95,7 +95,8 @@ def refusal_followup(
     ends), recording each of ``blocks`` (tool name, reason, params) as a BLOCKED action through the run's executor.
     ``counters`` carries ``rejection_followups`` (read and written), ``rejection_turn`` and ``rejection_turn_origin``
     (a :class:`RejectionCounters`, or the AUT's ``LoopController``); ``executor`` and ``state`` are the run's handles
-    the follow-up's mode is read through (``turn.mode.operational_mode``)."""
+    the follow-up's mode is read through (``turn.mode.operational_mode``). ``aut_mode`` is the calling loop's own
+    stack mode (the AUT's ``substrate-primary`` gets no follow-up); the bare-LLM arm passes its own mode."""
     if aut_mode == "substrate-primary":
         return None
     if counters.rejection_followups < MAX_REJECTION_FOLLOWUPS:
