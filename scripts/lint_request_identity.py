@@ -138,6 +138,7 @@ _H = "src/maxim/utils/http.py"
 _I = "src/maxim/utils/call_identity.py"
 _W = "src/maxim/agents/llm_worker.py"
 _R = "src/maxim/models/language/router.py"
+_T = "src/maxim/models/language/types.py"
 _P = "src/maxim/models/language/maxim_peer_backend.py"
 _O = "src/maxim/simulation/orchestrator.py"
 _HEADERS = "an unbound outbound request's header context (``context or current_context() or new_request_context()``)"
@@ -162,7 +163,7 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"copy_context": 1, "Context.run": 1},
         "the abandonable helper's copy: the cancel event and the bound identity ride into its one thread",
     ),
-    # the LLMWorker: its role-scoped copy (run once on its own call thread, #1902), the pool job's re-entry, the one dict bridge
+    # the LLMWorker: its role-scoped copy (run once on its own call thread, #1902) and the pool job's re-entry
     (_W, "LLMWorker._call_llm_with_timeout"): (
         {"copy_context": 1, "Context.run": 1},
         "the worker's role_scope'd copy, run once on its own call thread (note §3.2, §3.4; #1902)",
@@ -171,7 +172,8 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"context_scope": 1},
         "the pool job re-enters the identity captured at submit_context (note §3.4)",
     ),
-    (_W, "_normalize_request_context"): (
+    # the request context's normalizer (in models/language/types.py since B2 #1352, out of agents/llm_worker.py)
+    (_T, "_normalize_request_context"): (
         {"RequestContext": 1},
         "the ONLY dict-to-RequestContext bridge; agent_id/role come from the binding, never the dict (note §3.1)",
     ),
