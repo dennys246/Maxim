@@ -50,7 +50,7 @@ from maxim.utils.logging import log_swallowed_exception
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
 # the ``maxim.runtime.agent_loop`` name.
 from maxim.utils.input_source import InputSource, as_input_source
-from maxim.runtime.state import CLI_INPUT_TYPED_BY
+from maxim.turn.observation import bind_observation_input  # moved to turn/ (B2 #1352); importable here as before
 
 logger = logging.getLogger("maxim.runtime.agent_loop")
 
@@ -329,36 +329,6 @@ def _typed_observation(observation: Any, text: Any, typed_cli: Any) -> bool:
         return False
     field = observation.get("cli_input_field") if hasattr(observation, "get") else None
     return field == "cli_input" and str(text or "").strip() == typed_cli.strip()
-
-
-def bind_observation_input(observation: Any, text: Any, *, sim_mode: bool, clean_sim: bool) -> InputSource:
-    """Who an observation's ``cli_input`` came from (#1729, the binding table; module docstring of
-    ``take_user_input``): text merged from a transcript (``cli_input_field == "transcript_chunk"``) is VOICE whether
-    or not the run is a sim (checked first, review fold Wire 4); otherwise OPERATOR outside a sim, SIM in a clean sim
-    and UNKNOWN in any other (the CLI ``--sim`` scenario, game chat). A missing ``cli_input_field`` reads as
-    ``"content"`` (not a transcript).
-
-    The text's wording binds nothing (#835, owner 2026-12-18: #1943's O7 rule, which bound a line starting
-    ``[ACTION_FOLLOWUP`` UNKNOWN, is dropped). The agent's own tool result rides the request typed, never as observation
-    text, so no wording can claim SELF, and the slot or stamp below is the whole binding.
-
-    A person's text typed into a sim (#1944: the operator's lines in a running sim, console talk's chat) is OPERATOR,
-    in a sim too: its percept was stamped OPERATOR at injection, and ``SimulationAdapter.next_observation`` carries
-    that as ``cli_input_typed_by == "operator"`` (not ``cli_input_origin``, which names the bound origin in
-    ``state.data``). Text stamped UNKNOWN at injection (piped operator text, a DM player's piped answer: owner decision
-    2026-12-15, #1944 PR B3) is carried as ``"unknown"`` and binds UNKNOWN, never the clean sim's SIM. No other value
-    is honoured."""
-    field = observation.get("cli_input_field") if hasattr(observation, "get") else None
-    if field == "transcript_chunk":
-        return InputSource.VOICE
-    typed_by = observation.get(CLI_INPUT_TYPED_BY) if hasattr(observation, "get") else None
-    if typed_by == InputSource.OPERATOR.value:
-        return InputSource.OPERATOR
-    if typed_by == InputSource.UNKNOWN.value:  # only tightens: never above what the stamp says (#1944 PR B3)
-        return InputSource.UNKNOWN
-    if not sim_mode:
-        return InputSource.OPERATOR
-    return InputSource.SIM if clean_sim is True else InputSource.UNKNOWN
 
 
 def accepts_keyword(fn: Any, name: str) -> bool:

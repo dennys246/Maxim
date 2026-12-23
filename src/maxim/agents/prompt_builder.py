@@ -32,6 +32,14 @@ from maxim.turn.followup import (  # noqa: F401
     request_body as _request_body,
     respond_prompt,
 )
+from maxim.turn.observation import (  # noqa: F401
+    HEARD_NOW_HEADER,
+    INPUT_NOW_HEADER,
+    OBSERVATION_HEADER,
+    build_observation_section,
+    heard_now_body,
+    input_now_body,
+)
 from maxim.turn.roster import (  # noqa: F401
     _SECTION_NEEDS,
     _tool_name_re,
@@ -101,11 +109,8 @@ CAUSAL_HEADER = "=== Causal Predictions (learned from experience) ==="
 VALENCE_HEADER = "=== Learned Associations (from experience) ==="
 MOTOR_PROGRAMS_HEADER = "=== Available Motor Programs ==="
 INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
-# The current percept's words: what was heard (any speech, addressed or not) and what was typed or narrated. Private
-# like the Recent Speech history. An input the loop answers reaches the model as its request (``triggering_input``, or
-# a deliberation continuation's ``carried_request``), which is not a private section.
-HEARD_NOW_HEADER = "=== What you heard just now ==="
-INPUT_NOW_HEADER = "=== The input you just received ==="
+# The current percept's words (``HEARD_NOW_HEADER``, ``INPUT_NOW_HEADER``) and ``OBSERVATION_HEADER`` live with the
+# observation text in ``maxim.turn.observation`` (B2 #1352), imported above.
 # Data sections no redaction rule matches, rendered by identity too (#1753, owner decision G5(a)): the header is always
 # the section's first line, the frame rule sits under it, and the body is neutralized, so a line break in a stored
 # field (an agent's goal, a protocol, an auto-sense reading) cannot forge a section line.
@@ -114,7 +119,6 @@ USER_REQUEST_HEADER = "=== User Request ==="
 # ``maxim.turn.followup`` (B2 #1352), imported above.
 NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
 ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
-OBSERVATION_HEADER = "=== Current Observation ==="
 AGENT_STATES_HEADER = "=== Agent States ==="
 AUTO_SENSE_HEADER = "=== What you perceive right now ==="
 BODY_STATE_HEADER = "=== Body State ==="  # the default; the producer names the pain-relevant one
@@ -855,35 +859,6 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> tuple[str, str]
             lines.append("Failure risk: " + "; ".join(risk_parts) + ".")
 
     return (header, "\n".join(lines)) if lines else ("", "")
-
-
-def build_observation_section(percept: Any) -> str:
-    """The body of ``OBSERVATION_HEADER`` (#1753: the header is passed apart): what is seen, or ''. The percept's
-    words are private sections of their own (``heard_now_body``, ``input_now_body``), never this one, which no
-    redaction rule matches."""
-    if not percept.detections:
-        return ""
-    objects = [d.get("label", "?") for d in percept.detections[:5]]
-    return f"Visible objects: {', '.join(objects)}"
-
-
-def heard_now_body(percept: Any) -> str:
-    """The body of ``HEARD_NOW_HEADER``: the current percept's transcript (capped at 200 characters) as one line
-    tagged voice (#1943, P1: a transcript is room-mic audio, VOICE in a sim too, as ``bind_observation_input`` binds
-    it), or ''."""
-    if not percept.transcript_chunk:
-        return ""
-    return sourced_line(percept.transcript_chunk[:200], InputSource.VOICE, lead="Heard:")
-
-
-def input_now_body(percept: Any) -> str:
-    """The body of ``INPUT_NOW_HEADER``: the current percept's input as one line tagged by its bound origin
-    (``Percept.origin``, #1943, P1), or ''."""
-    if not percept.cli_input:
-        return ""
-    # A duck-typed percept without ``origin`` reads UNKNOWN (tagged), never None (no tag: fail-open).
-    origin = as_input_source(getattr(percept, "origin", None))
-    return sourced_line(percept.cli_input, origin, lead="User input:")
 
 
 def build_instructions_section(request: LLMRequest) -> str:
