@@ -27,6 +27,7 @@ from maxim.runtime.loop_state import (
 from maxim.turn.caps import note_system_outcome  # moved to turn/ (B2 #1352); importable here under its old name
 from maxim.turn.planning import PlanningBudget
 from maxim.turn.refusal import RejectionCounters
+from maxim.turn.timeout import new_time_limit
 from maxim.runtime.loop_types import (
     ActionFollowup,
     PendingConfirmation,
@@ -828,16 +829,7 @@ class LoopController:
             self.clear_pending_user_input()
             return True
 
-        new_timeout_s = None
-        if answer == "yes":
-            new_timeout_s = tr.timeout_s * 2
-        else:
-            try:
-                minutes = int(response)
-                if 1 <= minutes <= 10:
-                    new_timeout_s = minutes * 60
-            except ValueError:
-                pass
+        new_timeout_s = new_time_limit(answer, response, tr.timeout_s)  # "yes" doubles; 1-10 minutes sets (turn/)
 
         if new_timeout_s is not None and self.llm_worker is not None:
             if tr.original_request is not None:

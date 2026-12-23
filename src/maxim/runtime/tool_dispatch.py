@@ -26,6 +26,7 @@ from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_g
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.turn import refusal as _turn_refusal
+from maxim.turn.timeout import MACHINE_TIMEOUT_RETRIES
 from maxim.turn.refusal import (  # the refusal cap's policy, shared with the bare-LLM arm (B2 #1352)
     AUTONOMY_REJECTION_PREFIX,
     MAX_REJECTION_FOLLOWUPS,  # noqa: F401  (re-export)
@@ -1512,9 +1513,7 @@ def _nobody_answers_a_timeout(sim: Any) -> bool:
 
 
 # How many times in a row the loop answers its own timeout-retry prompt "yes" before it answers "no" (owner decision
-# 2026-11-21). The count is ``state.data["machine_timeout_retries"]``; any LLM turn that is not a timeout resets it
-# (``loop_intake.note_llm_turn``).
-MACHINE_TIMEOUT_RETRIES = 2
+# 2026-11-21): ``MACHINE_TIMEOUT_RETRIES``, in ``maxim.turn.timeout`` since B2 #1352, imported above.
 
 
 def _machine_timeout_answer(sim: Any, state: Any) -> str:
