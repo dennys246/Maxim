@@ -5,9 +5,10 @@ Slice 6 moved it, with the rest of §2, into ``runtime/loop_intake.py``. Its OWN
 the PR right after slice 6 (owner decision 2026-11-21) neither does its import closure: ``loop_controller`` imported
 ``safe_agent_name`` and ``tool_to_run`` from ``tool_dispatch`` (whose bio imports are #1150, B2's prerequisite 2), and
 both helpers moved verbatim to the bio-free ``loop_state``. Both checks below are now green; the closure check was a
-strict red gate until that move. What this gives B2: the roadmap's prerequisite as worded. B2 itself takes no
-``runtime.*`` import (baseline_floors.md §B2), so its first PR still pulls the shared form of the fallback out of this
-runtime leaf.
+strict red gate until that move. What this gives B2: the roadmap's prerequisite as worded. B2's first PR (#1352) then
+pulled the shared form of the fallback (the stall surfacing and its ``_llm_unavailable`` record) out of this runtime
+leaf into ``maxim.turn.stall``, whose own bio-free closure is ``tests/unit/test_turn_bio_free.py``; the bare-LLM arm
+imports ``turn``, never this leaf.
 """
 
 from __future__ import annotations

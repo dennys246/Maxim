@@ -20,7 +20,8 @@ every write of True is followed by a ``break``, and the call site ORs the result
 **Arguments.** Explicit keywords, never the loop's ``LoopRun`` (rule (d)): exactly the names the block reads, each
 the loop's own local, named as the body has always named it (``_loop_name``, ``_planning_liveness_on``,
 ``_consecutive_llm_fallbacks``), so the block is byte for byte the inline one, re-indented. ``_LLM_STALL_THRESHOLD``
-was a constant local of the body read only here, so it is a module constant. The block LOGS on the
+was a constant local of the body read only here, so it became a module constant (in ``turn.stall`` since B2 #1352,
+bound here under its old name). The block LOGS on the
 ``maxim.runtime.agent_loop`` logger (``logger`` below is that same object), so its records keep the loop's name.
 
 **Bio-free.** B2's prerequisite ("the ``_llm_unavailable`` fallback leaves the body for a module with no bio
@@ -28,8 +29,12 @@ imports") is met: this module's own imports name no bio package, and its import 
 ``loop_controller`` imports ``safe_agent_name`` and ``tool_to_run`` from the bio-free ``loop_state`` instead of
 ``tool_dispatch`` (whose bio imports are #1150). Guard:
 ``tests/unit/test_loop_intake_bio_free.py::test_importing_the_intake_leaf_loads_no_bio_module`` (a fresh interpreter,
-against B2's bio denylist). That is the roadmap's prerequisite as worded; B2 itself takes no ``runtime.*`` import
-(baseline_floors.md §B2), so its first PR still pulls a shared form of the fallback out of this module.
+against B2's bio denylist). The SHARED form of the fallback the bare-LLM arm uses no longer lives here: B2's first
+PR (#1352) moved the stall surfacing (``_LLM_STALL_THRESHOLD`` and the ``ActionRecord(tool_name=sinks.LLM_UNAVAILABLE)``
+record) into ``maxim.turn.stall``, which ``_drop_skipped_fallback`` calls with the run's action sink as
+``report_unavailable``. The bare-LLM arm (``maxim.baselines``) calls ``turn`` directly; of ``runtime`` and ``agents``
+it may import only ``runtime.tool_dispatch``, ``runtime.executor`` and ``agents.autonomy`` (owner D6,
+``utils/audit.py::LAYER_RULES["baselines"]``), never this module.
 
 Characterization: ``tests/unit/test_loop_intake_characterization.py`` (written before the move, through the public
 ``run_agentic_loop``, and kept green by it).
@@ -60,6 +65,7 @@ from typing import Any
 from maxim.agents.bus import StreamEvent
 from maxim.agents.llm_types import LLMProposal
 from maxim.runtime.loop_controller import _handle_planning_failure
+from maxim.turn.stall import LLM_STALL_THRESHOLD as _LLM_STALL_THRESHOLD, surface_llm_stall  # noqa: F401
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.input_source import least_trusted
 from maxim.utils.logging import log_swallowed_exception
@@ -68,8 +74,6 @@ from maxim.utils.structured_logging import log_agentic
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
 # the ``maxim.runtime.agent_loop`` name.
 logger = logging.getLogger("maxim.runtime.agent_loop")
-
-_LLM_STALL_THRESHOLD = 1  # Surface immediately — only one fallback per LLM request
 
 
 @dataclass(frozen=True)
@@ -231,29 +235,12 @@ def _drop_skipped_fallback(
 
     # Stall detection: after N consecutive LLM failures, record a
     # synthetic action so the bridge's settle loop detects activity
-    # and exits instead of spinning for 120s.
-    if _consecutive_llm_fallbacks >= _LLM_STALL_THRESHOLD and action_sink is not None:
-        from maxim.simulation.sinks import LLM_UNAVAILABLE, ActionRecord
-
-        action_sink.record(
-            ActionRecord(
-                timestamp=time.time(),
-                tool_name=LLM_UNAVAILABLE,
-                tool_args={},
-                result_success=False,
-                result_output=None,
-                result_error=f"LLM unavailable after {_consecutive_llm_fallbacks} consecutive failures",
-            )
-        )
-        sim.log(
-            "EXEC",
-            f"LLM stall detected ({_consecutive_llm_fallbacks} failures) — surfacing to bridge",
-        )
-        logger.warning(
-            "LLM stall: %d consecutive fallbacks dropped, surfacing _llm_unavailable to bridge",
-            _consecutive_llm_fallbacks,
-        )
-        _consecutive_llm_fallbacks = 0  # Reset so we don't flood
+    # and exits instead of spinning for 120s (``turn.stall``, shared with the bare-LLM arm, B2 #1352).
+    _consecutive_llm_fallbacks = surface_llm_stall(
+        _consecutive_llm_fallbacks,
+        report_unavailable=action_sink.record if action_sink is not None else None,
+        sim=sim,
+    )
     return IntakeOutcome(exhausted=_planning_liveness_exhausted, consecutive_llm_fallbacks=_consecutive_llm_fallbacks)
 
 
