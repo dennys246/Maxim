@@ -521,9 +521,9 @@ def test_a_plan_prompt_shows_the_tool_and_params_that_will_run() -> None:
 def test_the_timeout_prompt_offers_only_the_answers_it_reads() -> None:
     import inspect
 
-    from maxim.agents import llm_worker
+    from maxim.turn import timeout  # the prompt's text moved out of agents/llm_worker.py (B2 #1352)
 
-    src = inspect.getsource(llm_worker)
+    src = inspect.getsource(timeout)
     assert "'no' to skip" not in src
     assert "or 'no'." in src
 

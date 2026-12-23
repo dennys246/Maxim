@@ -1,9 +1,22 @@
-"""The LLM call timeout and its retry, moved out of ``agents/llm_worker.py``, ``runtime/tool_dispatch.py`` and
-``runtime/loop_controller.py`` (B2 #1352) so both loops run the router call under the same timeout and retry
-(wire W2): the agent-level call timeout (``DEFAULT_LLM_CALL_TIMEOUT_S``, ``MAXIM_LLM_CALL_TIMEOUT_S`` clamped by
-``read_llm_call_timeout_env``), how many times in a row the loop answers its own timeout-retry prompt "yes"
-(``MACHINE_TIMEOUT_RETRIES``), and the new time limit an answer to that prompt sets (``new_time_limit``). The old
-names stay importable where they were.
+"""The LLM call timeout and its retry, moved out of ``agents/llm_worker.py``, ``runtime/tool_dispatch.py``,
+``runtime/loop_intake.py`` and ``runtime/loop_controller.py`` (B2 #1352) so both loops run the router call under the
+same timeout and answer a timed-out call the same way (wire W2). Shared here, as values and pure functions over the
+caller's state:
+
+- the agent-level call timeout (``DEFAULT_LLM_CALL_TIMEOUT_S``, ``MAXIM_LLM_CALL_TIMEOUT_S`` clamped by
+  ``read_llm_call_timeout_env``);
+- the timed-out turn's prompt and the action that carries it (``timeout_retry_message``, ``timeout_retry_action``,
+  reasoning ``TIMEOUT_REASONING``);
+- the machine's own answer to that prompt when nobody else can answer: "yes" ``MACHINE_TIMEOUT_RETRIES`` times in a
+  row, then "no" with the exhausted detail handed to an injected ``report_exhausted`` (``machine_answer``), and the
+  rule that resets its count (``after_llm_turn``);
+- what an answer to the prompt decides (``timeout_retry_decision``: decline, retry with ``new_time_limit``, or ask
+  again with ``TIMEOUT_RETRY_REASK``).
+
+Not shared: where the count is kept (the AUT's ``state.data["machine_timeout_retries"]``), the logging, the status
+line and the sim's unavailable marker (``tool_dispatch._machine_timeout_answer``), the yes/no classification of a
+person's reply (``runtime.approval.classify_yes_no``, which the caller passes in), and the resubmit
+(``LLMWorker.retry_with_timeout``, worker plumbing). The old names stay importable where they were.
 
 The env warnings LOG on the ``maxim.agents.llm_worker`` logger, the name their records have always had.
 """
@@ -12,6 +25,10 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
+from typing import Any
+
+from maxim.turn.fallback import LOST_REPLY_REASONING
 
 logger = logging.getLogger("maxim.agents.llm_worker")
 
@@ -104,9 +121,74 @@ def read_llm_call_timeout_env(fallback: float = DEFAULT_LLM_CALL_TIMEOUT_S) -> f
 
 
 # How many times in a row the loop answers its own timeout-retry prompt "yes" before it answers "no" (owner decision
-# 2026-11-21). The count is ``state.data["machine_timeout_retries"]``; any LLM turn that is not a timeout resets it
-# (``loop_intake.note_llm_turn``). Read by ``tool_dispatch._machine_timeout_answer``.
+# 2026-11-21). The count is the caller's (the AUT keeps it in ``state.data["machine_timeout_retries"]``); any LLM turn
+# that is not a failed one resets it (``after_llm_turn``). Read by ``machine_answer``.
 MACHINE_TIMEOUT_RETRIES = 2
+
+#: The reasoning of the proposal a timed-out call becomes (the timeout-retry prompt).
+TIMEOUT_REASONING = "llm_timeout"
+
+#: The reasonings of a failed LLM turn: a timeout, or a reply nobody could use (the fallback text's).
+FAILED_TURN_REASONINGS: tuple[str, ...] = (TIMEOUT_REASONING, LOST_REPLY_REASONING)
+
+#: The re-ask when an answer to the timeout-retry prompt is none of yes, no or 1-10 minutes.
+TIMEOUT_RETRY_REASK = (
+    "Try again with more time? Type 'yes' to double the time limit, a number of minutes (1-10), or 'no'."
+)
+
+#: ``timeout_retry_decision``'s verdicts.
+DECLINE = "decline"
+RETRY = "retry"
+REASK = "reask"
+
+
+def timeout_retry_message(triggering_input: str | None, timeout_s: float) -> str:
+    """The timeout-retry prompt (moved out of ``LLMWorker._process_request``, rule T for #1185). It offers only the
+    answers ``timeout_retry_decision`` reads (owner decision C): yes, minutes 1-10, or no."""
+    question = (triggering_input or "your request")[:50]
+    return (
+        f"I ran out of time processing '{question}' "
+        f"(took longer than {int(timeout_s)}s). "
+        f"Would you like me to try again with more time? "
+        f"Type 'yes' to double my time limit, a number of minutes "
+        f"from 1 to 10 (e.g. '2'), or 'no'."
+    )
+
+
+def timeout_retry_action(triggering_input: str | None, timeout_s: float, original_request: Any) -> dict[str, Any]:
+    """The action a timed-out call becomes: ``respond`` with the timeout-retry prompt, marked ``_timeout_retry`` and
+    carrying the request to resubmit and the limit it ran under (the proposal's reasoning is ``TIMEOUT_REASONING``)."""
+    return {
+        "tool_name": "respond",
+        "params": {"message": timeout_retry_message(triggering_input, timeout_s)},
+        "_timeout_retry": True,
+        "_original_request": original_request,
+        "_timeout_s": timeout_s,
+    }
+
+
+def machine_answer(retries: int, *, report_exhausted: Callable[[str], Any]) -> tuple[str, int]:
+    """The loop's own answer to a timeout-retry prompt nobody else can answer, and the machine-retry count after it:
+    ``("yes", retries + 1)`` while fewer than ``MACHINE_TIMEOUT_RETRIES`` machine retries have run in a row, else
+    ``("no", retries)`` after handing ``report_exhausted`` the detail (the turn fails visibly). The "no" does not reset
+    the count: the LLM is taken as still wedged, so the next request's first timeout is declined at once, until a turn
+    the LLM answers resets it (``after_llm_turn``)."""
+    if retries < MACHINE_TIMEOUT_RETRIES:
+        return "yes", retries + 1
+    report_exhausted(
+        f"the LLM timed out {retries + 1} times in a row; the loop stopped retrying (it answered its own prompt)"
+    )
+    return "no", retries
+
+
+def after_llm_turn(reasoning: str, consecutive_failures: int) -> tuple[int, bool]:
+    """One LLM turn's effect on the consecutive-LLM-failure count (the stall detector's liveness signal) and on the
+    machine's timeout-retry count (#1185, owner decision 2026-11-21): ``(failures, reset_machine_retries)``. A timeout
+    or a lost reply (``FAILED_TURN_REASONINGS``) is a failed turn: it counts, and the machine count stands. Any other
+    turn is the LLM answering: both counts reset."""
+    if reasoning in FAILED_TURN_REASONINGS:
+        return consecutive_failures + 1, False
+    return 0, True
 
 
 def new_time_limit(answer: str | None, response: str, timeout_s: float) -> float | None:
@@ -125,3 +207,15 @@ def new_time_limit(answer: str | None, response: str, timeout_s: float) -> float
         except ValueError:
             pass
     return new_timeout_s
+
+
+def timeout_retry_decision(answer: str | None, response: str, timeout_s: float) -> tuple[str, float | None]:
+    """What an answer to the timeout-retry prompt decides (#1185, owner decision C): ``(DECLINE, None)`` for "no",
+    ``(RETRY, new_limit)`` when it sets a limit (``new_time_limit``), else ``(REASK, None)``: not an answer, the
+    retry stays pending and ``TIMEOUT_RETRY_REASK`` is asked."""
+    if answer == "no":
+        return DECLINE, None
+    new_timeout_s = new_time_limit(answer, response, timeout_s)
+    if new_timeout_s is None:
+        return REASK, None
+    return RETRY, new_timeout_s

@@ -65,7 +65,9 @@ from typing import Any
 from maxim.agents.bus import StreamEvent
 from maxim.agents.llm_types import LLMProposal
 from maxim.runtime.loop_controller import _handle_planning_failure
+from maxim.turn.planning import classify_dropped
 from maxim.turn.stall import LLM_STALL_THRESHOLD as _LLM_STALL_THRESHOLD, surface_llm_stall  # noqa: F401
+from maxim.turn.timeout import after_llm_turn
 from maxim.utils.cloud_redaction import text_shape
 from maxim.utils.input_source import least_trusted
 from maxim.utils.logging import log_swallowed_exception
@@ -94,14 +96,15 @@ _STALE_PROPOSAL_AGE_S = 35.0
 
 def note_llm_turn(proposal: Any, state: Any, consecutive_failures: int) -> int:
     """One LLM turn's effect on the loop's consecutive-LLM-failure count (the stall detector's liveness signal) and
-    on the machine's timeout-retry count (#1185, owner decision 2026-11-21). A timeout proposal (``llm_timeout``) is
-    a failed turn: it counts, instead of resetting the count as an answered turn does, and so is a parse failure
-    (``llm_fallback``: no usable answer; outside a sim it reaches here, where the null adapter keeps it). Any other
-    turn is the LLM answering: both counts reset."""
-    if getattr(proposal, "reasoning", "") in ("llm_timeout", "llm_fallback"):
-        return consecutive_failures + 1
-    state.data.pop("machine_timeout_retries", None)
-    return 0
+    on the machine's timeout-retry count (#1185, owner decision 2026-11-21), by ``turn.timeout.after_llm_turn`` (the
+    rule both loops share, B2 #1352). A timeout proposal (``llm_timeout``) is a failed turn: it counts, instead of
+    resetting the count as an answered turn does, and so is a parse failure (``llm_fallback``: no usable answer;
+    outside a sim it reaches here, where the null adapter keeps it). Any other turn is the LLM answering: both counts
+    reset (the AUT keeps the machine count in ``state.data["machine_timeout_retries"]``)."""
+    failures, reset_machine_retries = after_llm_turn(getattr(proposal, "reasoning", ""), consecutive_failures)
+    if reset_machine_retries:
+        state.data.pop("machine_timeout_retries", None)
+    return failures
 
 
 def _drop_stale_proposal(proposal: Any, *, ctrl: Any, llm_worker: Any, sim: Any, liveness_on: bool) -> tuple[Any, bool]:
@@ -174,7 +177,8 @@ def _drop_skipped_fallback(
 ) -> IntakeOutcome:
     """§2, sim mode: drop a proposal the adapter skips (a parse-failure fallback or an unregistered tool).
 
-    The inline branch's body, moved verbatim except for its ``return`` (and #1185's two lines, module docstring): it counts the fallback, records an unregistered name in the executor's
+    The inline branch's body, moved verbatim except for its ``return`` (and #1185's two lines, module docstring; B2 #1352
+    took the drop's classification out to ``turn.planning.classify_dropped``): it counts the fallback, records an unregistered name in the executor's
     hallucinated-tool list, reschedules the turn under planning liveness, clears the pending user input and surfaces
     ``_llm_unavailable`` to the action sink. Returns the same ``IntakeOutcome`` as ``take_llm_proposal``; the caller
     sets its own ``new_proposal`` to None (the branch's assignment of it here rebinds only this function's local).
@@ -188,18 +192,13 @@ def _drop_skipped_fallback(
     sim.log("EXEC", f"DROPPED: fallback proposal (sim mode, #{_consecutive_llm_fallbacks})")
     _fallback_original_request = new_proposal.original_request
     # ``should_skip_fallback_proposal`` rejects for TWO different
-    # reasons and they are not the same defect (review round,
-    # executor lens F1). ``llm_fallback`` means the LLM never
-    # produced a usable answer — a lost planning turn. A proposal
-    # naming an unregistered tool is a RESPONSIVE model making a
-    # bad choice; calling that "wedged" would be a false
-    # diagnosis, and requeueing it byte-identically just
-    # reproduces the same bad name. Record the name through the
+    # reasons and they are not the same defect (``turn.planning.classify_dropped``,
+    # shared with the bare-LLM arm, B2 #1352): a lost planning turn, or a
+    # RESPONSIVE model naming an unregistered tool. Record that name through the
     # existing hallucinated-tool channel so the retry can differ.
-    _is_parse_failure = getattr(new_proposal, "reasoning", "") == "llm_fallback"
-    if not _is_parse_failure:
-        _bad_action = new_proposal.action if isinstance(new_proposal.action, dict) else {}
-        _bad_tool = str(_bad_action.get("tool_name", "") or "")
+    _verdict = classify_dropped(new_proposal)
+    if not _verdict.is_parse_failure:
+        _bad_tool = _verdict.failed_tool or ""
         if _bad_tool:
             try:
                 _hallucinated = getattr(executor, "_tools_hallucinated", None)
@@ -220,10 +219,10 @@ def _drop_skipped_fallback(
         ctrl,
         llm_worker,
         sim,
-        reason=("fallback_proposal_dropped" if _is_parse_failure else "unregistered_tool_proposed"),
+        reason=_verdict.reason,
         original_request=_fallback_original_request,
-        failed_tool=None if _is_parse_failure else _bad_tool,
-        exhausted_status="llm_wedged" if _is_parse_failure else "planning_failed",
+        failed_tool=_verdict.failed_tool,
+        exhausted_status=_verdict.exhausted_status,
     ):
         _planning_liveness_exhausted = True
     # Clear pending input so the loop doesn't block on a

@@ -72,7 +72,10 @@ from maxim.turn.timeout import (  # noqa: F401  (the call timeout, moved to turn
     _LLM_CALL_TIMEOUT_MAX_S,
     DEFAULT_LLM_CALL_TIMEOUT_S,
     read_llm_call_timeout_env as _read_llm_call_timeout_env,
+    timeout_retry_action,
+    timeout_retry_message as _timeout_retry_message,
 )
+from maxim.turn.fallback import reply_is_lost
 from maxim.agents.prompt_builder import (  # noqa: F401
     PLANNING_CORRECTIONS,
     PromptBuilder,
@@ -216,19 +219,6 @@ def _sim_log_proposal_built(proposal: LLMProposal, request: LLMRequest) -> None:
         )
     except Exception:
         pass
-
-
-def _timeout_retry_message(triggering_input: str | None, timeout_s: float) -> str:
-    """The timeout-retry prompt (moved out of ``LLMWorker._process_request``, rule T for #1185). It offers only the
-    answers ``LoopController.handle_timeout_retry`` reads (owner decision C): yes, minutes 1-10, or no."""
-    question = (triggering_input or "your request")[:50]
-    return (
-        f"I ran out of time processing '{question}' "
-        f"(took longer than {int(timeout_s)}s). "
-        f"Would you like me to try again with more time? "
-        f"Type 'yes' to double my time limit, a number of minutes "
-        f"from 1 to 10 (e.g. '2'), or 'no'."
-    )
 
 
 class LLMWorker:
@@ -1200,16 +1190,9 @@ class LLMWorker:
             # Check for timeout -- ask user if they want to wait longer
             if isinstance(response, dict) and response.get("_timeout"):
                 timeout_s = response.get("_timeout_s", self._llm_timeout)
-                timeout_msg = _timeout_retry_message(request.triggering_input, timeout_s)
                 return LLMProposal(
                     request_id=request.request_id,
-                    action={
-                        "tool_name": "respond",
-                        "params": {"message": timeout_msg},
-                        "_timeout_retry": True,
-                        "_original_request": request,
-                        "_timeout_s": timeout_s,
-                    },
+                    action=timeout_retry_action(request.triggering_input, timeout_s, request),  # turn/ (B2 #1352)
                     reasoning="llm_timeout",
                     strategy_used="fallback",
                     degraded=True,
@@ -1253,7 +1236,7 @@ class LLMWorker:
 
             _sim_log_raw_response(response)  # trace for simulation debugging
 
-            if not response or not isinstance(response, dict):
+            if reply_is_lost(response):  # the rule both loops share (turn.fallback, B2 #1352)
                 # LLM failed - generate a fallback response for the user.
                 # original_request rides along so the agent loop can requeue
                 # the planning turn instead of dropping it (bugs ledger D13).

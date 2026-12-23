@@ -27,7 +27,8 @@ from maxim.runtime.loop_state import (
 from maxim.turn.caps import note_system_outcome  # moved to turn/ (B2 #1352); importable here under its old name
 from maxim.turn.planning import PlanningBudget
 from maxim.turn.refusal import RejectionCounters
-from maxim.turn.timeout import new_time_limit
+from maxim.turn import timeout as _turn_timeout
+from maxim.turn.timeout import DEFAULT_LLM_CALL_TIMEOUT_S
 from maxim.runtime.loop_types import (
     ActionFollowup,
     PendingConfirmation,
@@ -286,9 +287,7 @@ class LoopController:
             return None
         # Plan 3.5 R2: fall back to the current agent-level LLM timeout
         # default if the persisted state is missing timeout_s. Was
-        # hardcoded 60.0 pre-plan (mesh-era value).
-        from maxim.agents.llm_worker import DEFAULT_LLM_CALL_TIMEOUT_S
-
+        # hardcoded 60.0 pre-plan (mesh-era value). The default lives in ``turn.timeout`` (B2 #1352).
         return TimeoutRetry(
             original_request=raw.get("original_request"),
             timeout_s=raw.get("timeout_s", DEFAULT_LLM_CALL_TIMEOUT_S),
@@ -815,8 +814,10 @@ class LoopController:
         response = cli_text.lower().strip()
         answer = classify_yes_no(cli_text)  # the same yes/no vocabulary as every gating prompt (#1185)
         self.set_timeout_retry(None)
+        # The policy both loops share (B2 #1352): "no" declines, "yes" doubles, 1-10 minutes sets, else ask again
+        decision, new_timeout_s = _turn_timeout.timeout_retry_decision(answer, response, tr.timeout_s)
 
-        if answer == "no":
+        if decision == _turn_timeout.DECLINE:
             from maxim.simulation.sim_logger import display_status
 
             if answer_source is InputSource.LOOP:
@@ -828,8 +829,6 @@ class LoopController:
             # after that read and is the NEXT tick's (a person's input that waited behind a loop reply; Session R)
             self.clear_pending_user_input()
             return True
-
-        new_timeout_s = new_time_limit(answer, response, tr.timeout_s)  # "yes" doubles; 1-10 minutes sets (turn/)
 
         if new_timeout_s is not None and self.llm_worker is not None:
             if tr.original_request is not None:
@@ -843,14 +842,9 @@ class LoopController:
                 self.clear_pending_user_input()
                 return True
 
-        if new_timeout_s is None:
+        if decision == _turn_timeout.REASK:
             self.set_timeout_retry(tr)  # not an answer: the retry stays pending and the question is asked again
-            self._reask(
-                "timeout_retry_reask",
-                "llm_timeout",
-                "Try again with more time? Type 'yes' to double the time limit, a number of minutes (1-10), or 'no'.",
-                sim=sim,
-            )
+            self._reask("timeout_retry_reask", "llm_timeout", _turn_timeout.TIMEOUT_RETRY_REASK, sim=sim)
             return True
         # An answer, but nothing to retry with (no worker, or no request): consumed, the retry dropped
         logger.debug("Timeout retry answered but nothing to retry: %s", response)

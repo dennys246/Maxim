@@ -3,6 +3,10 @@ both loops answer a lost reply the same way: ``generate_llm_fallback`` (a humble
 after the two safe math evaluators, ``evaluate_simple_arithmetic`` and ``evaluate_unary_math``). The templates are
 configurable through ``maxim.utils.prompts.get_fallback_responses``. No keyword answers (#1689).
 
+When a reply is lost is decided here too (``reply_is_lost``: no reply, or not a parsed dict), with the reasoning the
+fallback proposal carries (``LOST_REPLY_REASONING``) and the error a lost reply with no fallback becomes
+(``LOST_REPLY_ERROR``); building the proposal is the worker's (``LLMWorker._process_request``).
+
 ``agents.llm_fallback`` re-exports every name; its ``ReasoningCarryover`` / ``ReasoningEntry`` and
 ``FallbackBehavior`` stay there.
 """
@@ -13,6 +17,19 @@ import re
 from typing import Any
 
 from maxim.utils.prompts import get_fallback_responses
+
+#: The reasoning of a proposal built from the fallback text because the model's reply was lost.
+LOST_REPLY_REASONING = "llm_fallback"
+
+#: The error of a lost reply no fallback text applies to (the turn is an error proposal).
+LOST_REPLY_ERROR = "Invalid LLM response"
+
+
+def reply_is_lost(response: Any) -> bool:
+    """Whether the model's reply is unusable as a whole: none (or empty), or not a parsed dict. Such a turn is answered
+    with ``generate_llm_fallback``'s text (reasoning ``LOST_REPLY_REASONING``), or, when no fallback applies, is an
+    error (``LOST_REPLY_ERROR``)."""
+    return not response or not isinstance(response, dict)
 
 
 # Simple arithmetic: "number operator number" (supports negatives, decimals, 'x' for multiply)

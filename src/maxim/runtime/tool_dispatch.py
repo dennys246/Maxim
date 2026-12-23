@@ -26,7 +26,8 @@ from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_g
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.turn import refusal as _turn_refusal
-from maxim.turn.timeout import MACHINE_TIMEOUT_RETRIES
+from maxim.turn import timeout as _turn_timeout
+from maxim.turn.timeout import DEFAULT_LLM_CALL_TIMEOUT_S, MACHINE_TIMEOUT_RETRIES  # noqa: F401  (old names)
 from maxim.turn.refusal import (  # the refusal cap's policy, shared with the bare-LLM arm (B2 #1352)
     AUTONOMY_REJECTION_PREFIX,
     MAX_REJECTION_FOLLOWUPS,  # noqa: F401  (re-export)
@@ -1517,23 +1518,26 @@ def _nobody_answers_a_timeout(sim: Any) -> bool:
 
 
 def _machine_timeout_answer(sim: Any, state: Any) -> str:
-    """The loop's own answer to a timeout-retry prompt nobody else can answer: "yes" while fewer than
-    ``MACHINE_TIMEOUT_RETRIES`` consecutive machine retries have run, then "no" (the turn fails visibly: a
-    ``timeout_retry_exhausted`` event, the person told, and in a sim the LLM-unavailable marker for the bridge).
-    The count is not reset by the "no": the LLM is taken as still wedged, so the next request's first timeout is
-    declined at once, until a turn the LLM answers resets it (``loop_intake.note_llm_turn``)."""
+    """The loop's own answer to a timeout-retry prompt nobody else can answer (``turn.timeout.machine_answer``, the
+    policy both loops share, B2 #1352): "yes" while fewer than ``MACHINE_TIMEOUT_RETRIES`` consecutive machine retries
+    have run, then "no" (the turn fails visibly: a ``timeout_retry_exhausted`` event, the person told, and in a sim
+    the LLM-unavailable marker for the bridge). This wrapper keeps the AUT's count in
+    ``state.data["machine_timeout_retries"]`` and does the reporting; the "no" leaves the count as it is, until a turn
+    the LLM answers resets it (``loop_intake.note_llm_turn``)."""
     retries = int(state.data.get("machine_timeout_retries", 0) or 0)
-    if retries < MACHINE_TIMEOUT_RETRIES:
-        state.data["machine_timeout_retries"] = retries + 1
-        return "yes"
-    from maxim.simulation.sim_logger import display_status
 
-    detail = f"the LLM timed out {retries + 1} times in a row; the loop stopped retrying (it answered its own prompt)"
-    log_agentic("agent_loop", "timeout_retry_exhausted", {"retries": retries, "detail": detail}, level="WARNING")
-    logger.warning("Timeout retry exhausted: %s", detail)
-    display_status(f"Giving up on this turn: {detail}.")
-    sim.report_llm_unavailable(detail)
-    return "no"
+    def _report_exhausted(detail: str) -> None:
+        from maxim.simulation.sim_logger import display_status
+
+        log_agentic("agent_loop", "timeout_retry_exhausted", {"retries": retries, "detail": detail}, level="WARNING")
+        logger.warning("Timeout retry exhausted: %s", detail)
+        display_status(f"Giving up on this turn: {detail}.")
+        sim.report_llm_unavailable(detail)
+
+    answer, retries_after = _turn_timeout.machine_answer(retries, report_exhausted=_report_exhausted)
+    if answer == "yes":
+        state.data["machine_timeout_retries"] = retries_after
+    return answer
 
 
 def _stash_timeout_retry(action: dict[str, Any], sim: Any, state: Any) -> None:
@@ -1541,9 +1545,7 @@ def _stash_timeout_retry(action: dict[str, Any], sim: Any, state: Any) -> None:
     ``execute_and_learn``, #1315 item 3)."""
     # Plan 3.5 R2: fall back to the current agent-level LLM
     # timeout default if the action didn't include _timeout_s.
-    # Was hardcoded 60.0 pre-plan (mesh-era value).
-    from maxim.agents.llm_worker import DEFAULT_LLM_CALL_TIMEOUT_S
-
+    # Was hardcoded 60.0 pre-plan (mesh-era value). The default lives in ``turn.timeout`` (B2 #1352).
     timeout_s = action.get("_timeout_s", DEFAULT_LLM_CALL_TIMEOUT_S)
     # In sim mode, auto-resolve instead of blocking
     sim_timeout_response = sim.resolve_timeout_retry(timeout_s)
