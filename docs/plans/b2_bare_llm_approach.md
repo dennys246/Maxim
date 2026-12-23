@@ -1,8 +1,8 @@
 # B2: the bare-LLM floor loop, approach note
 
 Issue [#1352](https://github.com/dennys246/Maxim/issues/1352). Spec: [baseline_floors.md](baseline_floors.md) §Arms,
-§Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D6 decided, design pass closed
-(2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
+§Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D7 decided (D7 on
+2026-12-23), design pass closed (2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
 (2026-12-23, `plan/b2-bare-llm`; its three-lens code review folded, §PR 1 as built); PR 2 (`baselines/bare_llm`) not
 started.
 
@@ -211,6 +211,15 @@ format verbatim. D5 proceeds as recommended (the `--aut-stack` wiring stays B4 p
 
 D1 (`<think>` stripping in the AUT) is withdrawn by finding 2.
 
+**Decided 2026-12-23 (owner, after PR 1's delta review round):**
+
+- **D7. Keep `maxim.time`'s public API.** `maxim/time/__init__` re-exports `SCN`, `TemporalSignature`,
+  `circular_distance`, `OscillatorNetwork` and `OscillatorConfig` lazily (PEP 562), so `from maxim.time import SCN`
+  works as `docs/time.md` teaches. The audit closes the bypass generally: for an `ImportFrom` of a package whose
+  `__init__` holds a module-level `_LAZY` dict literal, each imported name in that table is judged by the leaf module
+  it resolves to (read statically, never imported), so `from maxim.time import SCN` in `turn/` or `baselines/` is
+  flagged as `time.scn`, and `from maxim.time import agent_time` stays allowed.
+
 ## Risks
 
 - **Under A, PR 1 touches the AUT's hottest functions.** Characterization first, verbatim moves, the golden and the
@@ -241,9 +250,10 @@ architecture, one DO-NOT-BUILD (two injected callables meant a copy in `baseline
 
 The code review round (executor, architecture, wire integrity) changed the plan above in these places:
 
-- **`maxim/time/__init__` is docstring-only, not lazy.** It re-exports nothing, so `from maxim.time import SCN` is an
-  ImportError and the bio list's dotted `time.*` entries cannot be reached through the package. The golden selection
-  harness pre-imports `maxim.time.scn` and `maxim.time.oscillator`, whose first import is now the loop building the SCN.
+- **`maxim/time/__init__` is lazy (D7).** The review round first made it docstring-only (no re-exports, so the
+  package could not reach a denied leaf); D7 restored the lazy re-exports for pymaxim users and closed the bypass in
+  the audit instead: a name in a package's `_LAZY` table is judged by the leaf it loads. The golden selection harness
+  pre-imports `maxim.time.scn` and `maxim.time.oscillator`, whose first import is the loop building the SCN.
 - **The bio list grew** (`utils/audit.py::BIO_LAYERS`): `math` whole (its `__init__` loads `math.angular_gyrus`),
   `spatial`, `attention`, `bridges`, `retrieval`, `planning`; `energy` stays out (it records spend and learns nothing).
 - **More of the turn moved into `turn/`**, as functions over the caller's state, so PR 2 copies nothing: the machine's

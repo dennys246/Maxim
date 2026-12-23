@@ -43,6 +43,7 @@ is the safe failure; none of those shapes exist in ``src/maxim/`` today.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import sys
 from dataclasses import dataclass
@@ -154,9 +155,11 @@ def baseline_key(file: str, imported_module: str, scope: str) -> str:
 # ``test_turn_bio_free.py``, the router isolation test in ``test_router_prompt_cache_split.py``). An entry is a
 # package or a dotted module under ``maxim``, matched on a module boundary. ``time`` is split because
 # ``time.agent_time`` (the clock and perceived-time ports, no state) is world plumbing the prompt's calendar line
-# needs, while the SCN, the oscillator and the temporal signatures are the bio index; ``maxim/time/__init__``
-# re-exports nothing, so the package cannot be used to reach a denied leaf. ``math`` is whole: its ``__init__``
-# loads ``math.angular_gyrus`` (a ``MemoryLayer``) eagerly, so any ``maxim.math`` import loads the memory stack.
+# needs, while the SCN, the oscillator and the temporal signatures are the bio index. ``maxim/time/__init__``
+# re-exports them lazily (owner D7, the pymaxim API), and ``_check_file`` judges a name the package's ``_LAZY`` table
+# lists by the leaf it loads, so ``from maxim.time import SCN`` is flagged as ``time.scn``. ``math`` is whole: its
+# ``__init__`` loads ``math.angular_gyrus`` (a ``MemoryLayer``) eagerly, so any ``maxim.math`` import loads the memory
+# stack.
 # ``energy`` is left out on purpose: it records resource spend (LLM tokens, compute time) and imports no bio module;
 # what is learned from it is learned in ``decisions`` (the NAc), which is listed, and the bare arm's roster drops its
 # ``energy_status`` tool anyway (D3).
@@ -389,8 +392,11 @@ def _check_file(
                 continue
             # ``from maxim import tools`` / ``from .. import tools``: the layer is
             # the imported NAME, not the module. One violation per offending name.
+            # A name the package loads lazily (its ``__init__``'s ``_LAZY`` table) is judged by the leaf module it
+            # resolves to (B2 #1352, D7): ``from maxim.time import SCN`` imports ``maxim.time.scn``.
+            lazy = _lazy_table(src_root, module) if module else {}
             for alias in node.names:
-                candidate = f"{module}.{alias.name}" if module else alias.name
+                candidate = lazy.get(alias.name) or (f"{module}.{alias.name}" if module else alias.name)
                 violation = _check_import_name(
                     candidate,
                     layer,
@@ -729,6 +735,52 @@ def _layer_path(import_name: str) -> str | None:
     elif parts[0] in sys.stdlib_module_names or (parts[0] not in LAYER_RULES and parts[0] not in _ALL_TARGETS):
         return None
     return ".".join(parts) or None
+
+
+LAZY_TABLE_NAME = "_LAZY"
+
+
+@functools.lru_cache(maxsize=256)
+def _parse_lazy_table(init_path: Path) -> dict[str, str]:
+    """The ``_LAZY`` dict literal at module level in a package ``__init__`` (name -> dotted module), read statically.
+
+    Only string-to-string entries of a literal count; anything else (no file, no table, a computed table) is empty.
+    The package is never imported: an audit of ``src/`` must not run its code."""
+    try:
+        tree = ast.parse(init_path.read_text(encoding="utf-8"), filename=str(init_path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == LAZY_TABLE_NAME for t in targets):
+            continue
+        if not isinstance(value, ast.Dict):
+            return {}
+        return {
+            k.value: v.value
+            for k, v in zip(value.keys, value.values, strict=True)
+            if isinstance(k, ast.Constant)
+            and isinstance(k.value, str)
+            and isinstance(v, ast.Constant)
+            and isinstance(v.value, str)
+        }
+    return {}
+
+
+def _lazy_table(src_root: Path, module: str) -> dict[str, str]:
+    """The lazy re-export table of the ``maxim`` package ``module`` names (``maxim.time`` -> ``time/__init__.py``'s
+    ``_LAZY``), so an ``ImportFrom`` of a lazily re-exported name is judged by the leaf it loads. Stated residual: an
+    attribute read through the package (``import maxim.time`` then ``maxim.time.SCN``) is not an import and is not
+    seen, like every attribute path except ``.devices``."""
+    path = _layer_path(module)
+    if path is None or module.split(".")[0] != "maxim":
+        return {}
+    return _parse_lazy_table(src_root.joinpath(*path.split("."), "__init__.py"))
 
 
 def _on_boundary(path: str, entry: str) -> bool:

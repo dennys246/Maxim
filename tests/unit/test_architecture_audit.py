@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
+from pathlib import Path
 
 import pytest
+
+import maxim.time
 
 from maxim.utils.audit import (
     BASELINE_PATH,
@@ -27,6 +31,7 @@ from maxim.utils.audit import (
     load_baseline,
     parse_baseline,
     _forbidden_entry,
+    _lazy_table,
     render_baseline,
 )
 
@@ -299,15 +304,65 @@ class TestBareArmLayers:
     def test_the_turn_policy_has_no_exception(self, tmp_path, body, expected):
         assert self._rules(tmp_path, "turn", body) == expected
 
-    def test_the_time_package_cannot_reach_a_denied_leaf(self):
-        """``maxim/time/__init__`` re-exports nothing, so the dotted ``time.*`` entries cannot be bypassed through
-        the package (``from maxim.time import SCN`` would be judged as ``maxim.time.SCN``, a name no entry covers)."""
-        import maxim.time
+    def _rules_with_time(self, tmp_path, layer, body):
+        """``_rules`` with the REAL ``maxim/time/__init__.py`` in the fixture tree, so its ``_LAZY`` table is read."""
+        real_init = Path(maxim.time.__file__)
+        (tmp_path / "time").mkdir()
+        (tmp_path / "time" / "__init__.py").write_text(real_init.read_text(encoding="utf-8"), encoding="utf-8")
+        return self._rules(tmp_path, layer, body)
 
-        for name in ("SCN", "TemporalSignature", "circular_distance", "OscillatorNetwork", "OscillatorConfig"):
-            with pytest.raises(ImportError):
-                exec(f"from maxim.time import {name}", {})
-        assert not hasattr(maxim.time, "__getattr__")
+    @pytest.mark.parametrize("layer", ["turn", "baselines"])
+    @pytest.mark.parametrize(
+        ("body", "leaf"),
+        [
+            ("from maxim.time import SCN\n", "time.scn"),
+            ("from maxim.time import circular_distance\n", "time.temporal_signature"),
+            ("from maxim.time import TemporalSignature\n", "time.temporal_signature"),
+            ("from maxim.time import OscillatorNetwork\n", "time.oscillator"),
+            ("from maxim.time import OscillatorConfig\n", "time.oscillator"),
+            ("from ..time import SCN\n", "time.scn"),
+        ],
+    )
+    def test_a_lazy_re_export_is_judged_by_its_leaf(self, tmp_path, layer, body, leaf):
+        """D7 (owner 2026-12-23): ``maxim.time`` keeps its lazy re-exports, and the audit reads its ``_LAZY`` table
+        statically, so ``from maxim.time import SCN`` is the import of ``maxim.time.scn`` it is at run time."""
+        assert self._rules_with_time(tmp_path, layer, body) == [(f"{layer} must_not_import {leaf}", f"maxim.{leaf}")]
+
+    @pytest.mark.parametrize("layer", ["turn", "baselines"])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "from maxim.time import agent_time\n",
+            "from maxim.time.agent_time import PerceivedTime\n",
+            "from maxim.time import calendar\n",
+        ],
+    )
+    def test_the_time_ports_stay_allowed(self, tmp_path, layer, body):
+        assert self._rules_with_time(tmp_path, layer, body) == []
+
+    def test_the_lazy_table_rule_is_general(self, tmp_path):
+        """Any package ``__init__`` with a module-level ``_LAZY`` dict literal is read, not just ``maxim.time``."""
+        (tmp_path / "spatial").mkdir()
+        (tmp_path / "pkgx").mkdir()
+        (tmp_path / "pkgx" / "__init__.py").write_text(
+            '_LAZY: dict[str, str] = {"Place": "maxim.spatial.places", "Port": "maxim.pkgx.port"}\n'
+        )
+        found = self._rules(tmp_path, "turn", "from maxim.pkgx import Place, Port, Other\n")
+        assert found == [("turn must_not_import spatial", "maxim.spatial.places")]
+
+    def test_the_time_package_re_exports_lazily_at_runtime(self):
+        """D7: the pymaxim API ``docs/time.md`` teaches still works (the leaves load on first access)."""
+        for name, leaf in maxim.time._LAZY.items():
+            namespace: dict[str, object] = {}
+            exec(f"from maxim.time import {name}", namespace)
+            assert namespace[name] is getattr(importlib.import_module(leaf), name)
+        assert set(maxim.time._LAZY) <= set(dir(maxim.time))
+
+    def test_the_audit_reads_the_real_time_table(self):
+        """The static read and the runtime table agree (a renamed or computed ``_LAZY`` would empty the static read
+        and silently reopen the bypass)."""
+        assert _lazy_table(Path(maxim.time.__file__).parents[1], "maxim.time") == maxim.time._LAZY
+        assert maxim.time._LAZY  # non-empty
 
     def test_both_layers_deny_the_whole_canonical_bio_list(self):
         for layer in ("baselines", "turn"):
