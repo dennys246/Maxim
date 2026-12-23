@@ -1103,6 +1103,27 @@
         "real-world-io": 1
       },
       "reason": "a real camera scene's raw epoch (vision only: headless returns first), shown only under a declared calendar (PR 2; omitted under NO_CALENDAR); not on the embedded roster, like FocusOnSoundTool's (§(g))"
+    },
+    {
+      "site": "turn/caps.py::note_system_outcome",
+      "reads": {
+        "process": 1
+      },
+      "reason": "the SYSTEM note's stamp in the loop's recent outcomes: no learner reads it and the prompt shows no time (moved by B2 #1352 from runtime/loop_controller.py, outside M72's scopes, where it had no entry)"
+    },
+    {
+      "site": "turn/refusal.py::refusal_followup",
+      "reads": {
+        "process": 1
+      },
+      "reason": "the refusal follow-up's creation stamp (ActionFollowup.timestamp): no learner reads it and the prompt shows no time (moved by B2 #1352 from runtime/tool_dispatch.py, outside M72's scopes, where it had no entry)"
+    },
+    {
+      "site": "turn/stall.py::llm_unavailable_record",
+      "reads": {
+        "process": 1
+      },
+      "reason": "the _llm_unavailable action record's stamp, which the sim bridge's settle loop reads to bound its wait (moved by B2 #1352 from runtime/loop_intake.py, outside M72's scopes, where it had no entry)"
     }
   ]
 }
