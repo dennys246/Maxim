@@ -59,8 +59,7 @@ Residuals (stated): a snapshot cannot see weaken → merge → restore inside a 
 audit-log API to cover it; the expected file can be weakened by a reviewed PR (this catches drift outside a PR, not
 a reviewed decision), and that includes ``acknowledged_bypasses``: the admin who bypassed can acknowledge it, one
 suite id per entry, in a reviewed PR; a bypass older than a month when the nightly has been red that long is missed;
-CodeQL default setup analyses PRs to the default branch only; tag rulesets (``o19-markers``) are outside the pin,
-since this guards the merge gate on ``main``. For the ledger: a configured but unused deploy-key or App bypass is
+tag rulesets (``o19-markers``) are outside the pin, since this guards the merge gate on ``main``. For the ledger: a configured but unused deploy-key or App bypass is
 invisible to this token (only its use is); GitHub documents neither the activity log's retention nor the token
 permission it needs, so an unreadable activity read is exit 2, and an old creation aging out shows as drift.
 

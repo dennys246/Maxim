@@ -119,11 +119,14 @@ the header, and that diff stays fully gated. Without git nothing is closed.
 base, and ``GITHUB_ACTIONS`` only decides what happens when git cannot answer. In CI, missing git or a shallow
 clone is exit 2, because the history rule would otherwise pass vacuously. Rule 7 reads ``origin/main`` and
 ``main`` (neither resolving is the same exit 2 / skip). A stacked PR (base a sibling branch, D63) sees that branch's
-unlanded commits as its own (subsequence); the gating run is its final PR into main. The merge-base is the base of
-rule 8 and the close-out (rule 7 uses none): a stale merge ref with TWO merge-bases (PR A contains PR B, and B
-lands after A's merge ref was built) could make git pick B's side, but such a ref never gates a merge. main's
-required status checks are ``strict`` (a PR must be up to date with main), so A re-runs on a fresh merge
-ref with one merge-base before it can merge; a push to main uses ``HEAD^1``. Regression guard for that premise:
+unlanded commits as its own (subsequence). In an unlinked chain the gating run is its final PR into main; in a
+linked stack (docs/agents/ci-testing.md §4, "Stacked PRs") it is each member's own head run, never a fresh merge
+ref into main. The merge-base is the base of rule 8 and the close-out (rule 7 uses none): a stale merge ref with TWO
+merge-bases (PR A contains PR B, and B lands after A's merge ref was built) could make git pick B's side, but such a
+ref never gates a merge. main's required status checks are ``strict`` (a PR must be up to date with main), so an
+unlinked PR re-runs on a fresh merge ref with one merge-base before it can merge; in a linked stack ``strict``
+applies to every layer against main and ``scripts/pr_merge_readiness.py`` requires main's tip to be an ancestor of
+every head, so each member's merge-base is main's tip. A push to main uses ``HEAD^1``. Regression guard for that premise:
 ``scripts/repo_settings_expected.json`` (``required_status_checks.strict: true``); drift is caught by
 ``scripts/check_repo_settings.py``'s nightly live check only (CI runs ``--static``, which does not read
 ``strict``), so up to a day of lag. A merge queue (``merge_group``) has no trigger today; enabling one needs a
@@ -155,6 +158,10 @@ INFO line.
   mechanically.
 - A direct multi-commit push to main that skips a PR (``[bump, x]``): the push run of ``x`` judges against ``x``'s
   parent, which already carries the bump, and reads CLOSED. A rebase-merged PR is covered by its own PR run.
+- A lower PR of a linked stack merged alone: GitHub rewrites every PR above it. A cited ``red_gate.commit`` then
+  fails rule 3b on the rewritten PR's own CI (no longer an ancestor of HEAD), but re-pointing it at the rewritten
+  commit instead of re-earning the gate passes; review stops that (docs/agents/ci-testing.md §4, "Stacked PRs",
+  rule 1; mechanization backlog M110).
 - Rule 8 is met by putting the gate-file change and the bump in separate PRs. That is the intended route: each
   change to the gate file gets its own review, before the bump.
 

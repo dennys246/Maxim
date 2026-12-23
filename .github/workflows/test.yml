@@ -7,8 +7,11 @@ on:
     # No `branches:` filter (D63, 2026-10-06): a PR against a sibling branch gets Tests at OPEN, not only after it is
     # retargeted to main. The diff-scoped lints judge it against the merge-base with origin/main, so a stacked PR's
     # verdict includes its parent's commits (e.g. the fix->tests title rule sees parent+child) and can differ from the
-    # verdict after retarget; the required checks on the final PR to main are the gate. Cost: a stacked PR runs at open,
-    # on each push and again on retarget. CodeQL default setup analyses PRs to the default branch only.
+    # verdict after retarget. In an unlinked chain the required checks on the final PR to main are the gate; in a
+    # linked stack (docs/agents/ci-testing.md §4, "Stacked PRs") there is no retarget, and the gate is each member's
+    # own head run, with `strict` applied to every layer against main. Cost: a stacked PR runs at open, on each push
+    # and again on retarget or merge-update. CodeQL default setup analyses every layer of a stack (measured
+    # 2026-12-19), not only PRs to the default branch.
     #
     # `edited` is here for ONE reason: retargeting a PR's base branch.
     #

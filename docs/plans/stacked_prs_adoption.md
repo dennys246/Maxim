@@ -1,8 +1,9 @@
 # Adopting GitHub stacked pull requests
 
-Status: **plan, owner-approved in principle (2026-12-19); not yet in force.** The §5 measurements are done,
-including the classic-protection path (2026-12-20 and 12-21); the rules below take effect when the readiness change in §4 and the trial in §6 are done. Until then, chained PRs keep today's
-flow (one PR at a time, each caught up with `main` before it merges), except the single §6 trial stack.
+Status: **in force since 2026-12-23, after the §6 trial.** Owner-approved 2026-12-19; the §5 measurements
+(including the classic-protection path, 2026-12-20 and 12-21), the §4 readiness change and the §6 trial are done.
+The canonical rules now live in [docs/agents/ci-testing.md](../agents/ci-testing.md) §4 ("Stacked PRs"); this plan
+keeps the history and the measurements, and its §3 text is the record of what was adopted.
 
 ## 1. Why
 
@@ -42,6 +43,9 @@ enforcement through classic branch protection, not a ruleset, and the tests abov
 red-upper-layer and behind-`main` cases re-run on the public scratch repository under classic protection.
 
 ## 3. The rules
+
+Canonical text since 2026-12-23: [docs/agents/ci-testing.md](../agents/ci-testing.md) §4 ("Stacked PRs"). The rules
+below are kept as adopted; if the two differ, ci-testing.md wins.
 
 0. **Chains stay unlinked unless the owner says to link one.** An unlinked chain follows today's flow. A linked
    stack takes one slot in the merge train and is named NEXT as a whole. The coordinator links a stack (with
@@ -162,11 +166,33 @@ ref: `scripts/lint_release_gates.py`'s "Git and environment" docstring (plus a s
 the D63 comment in `.github/workflows/test.yml`, the diff-scoped-lints row and the `push_base` rule in
 `docs/agents/ci-testing.md`, and the coordinator's own notes that say "update-branch for catch-ups".
 
+### §6 trial record (2026-12-22/23)
+
+- **The pair.** #2023 (`pr_overlap`: list stacked PRs under their bottom PR) at the bottom, #2024 (stack trial notes)
+  on top. The selection test (`git log <bottom base>..<top head> -- scripts/release_gates.json`) printed nothing.
+- **Catch-up, then link.** Before linking, each PR was caught up with REST update-branch, bottom first; REST still
+  worked because the PRs were not yet linked. The coordinator then linked them on the owner's word on 2026-12-22,
+  with `gh stack link 2023 2024`, creating stack #2034.
+- **Readiness.** `scripts/pr_merge_readiness.py 2024` first reported `reviewed-head-missing` on both members. The
+  coordinator added a `Reviewed-head:` line to each body: d09fafdfc3d573bb2da088c3c34f01dd1f5ce306 (#2023) and
+  8337633471250a97c034b0da3a26aca48c5bc59f (#2024). These are the signed commits whose patches are identical to the
+  reviewed ones; the reviewed commits had been replayed onto a newer `main` before signing. The check then accepted
+  each member's catch-up merge as `carry-up-accepted` and reported READY for the whole stack.
+- **The merge.** On 2026-12-23 (UTC) the owner clicked merge on the top PR, #2024, and one click merged both. Merge
+  commits: #2023 f11883436844ec62ee342c17dcc2b1f49b6b4e53, #2024 1363dc6714f49c2981aeb2faaae17ce3277c76d5. The
+  coordinator checked that every head and reviewed commit (d09fafdfc, 833763347, b79200cf4, 0128ab003) is an
+  ancestor of `main`.
+- **Lesson.** Write the `Reviewed-head:` line BEFORE asking for readiness. When the reviewed commit was replayed
+  before signing, name the signed commit whose patch matches the reviewed one, and say so.
+
+The rules then moved to `docs/agents/ci-testing.md` §4 and CLAUDE.md, with the comment and docstring updates listed
+above.
+
 ## 7. Enforcement
 
 Rule 1's red-gate case is enforced by `scripts/lint_release_gates.py` on the rewritten PR's own CI, and a red
 required check on any layer blocks the stack merge (§2; the classic-protection path is confirmed in §5). Nothing
 stops a lone merge of a lower PR of a linked stack; M110 (b) would detect the rewrite that follows, after the fact. Rule 5 is
-enforced once §4 ships. Rule 3's `prepr` half is M66. Everything else (rules 0, 2, 4 and 6, and rule 1 beyond red
+enforced by §4's readiness check (shipped). Rule 3's `prepr` half is M66. Everything else (rules 0, 2, 4 and 6, and rule 1 beyond red
 gates) is a process invariant until a check enforces it: mechanization backlog row M110
 ([outstanding.md](outstanding.md)).
