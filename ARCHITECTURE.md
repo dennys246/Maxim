@@ -177,6 +177,8 @@ A subsystem-level map only; [docs/reference.md](docs/reference.md) is the file-l
 - `src/maxim/default_network/`: Default Network — reactive behavior layer.
 - `src/maxim/imagination/`: real-time entity design from novel percept mentions.
 - `src/maxim/roy/`: Roy harness — persona-convergence crucible utilities.
+- `src/maxim/turn/`: the turn policy the agent under test and the bare-LLM floor arm share (B2 #1352, baseline_floors.md): the planning-failure budget, the same-tool and refusal caps, the stall surfacing and its `_llm_unavailable` record, the fallback text, the call timeout and retry, the tool roster and mode text, and the observation and follow-up rendering. Must **not** import the canonical bio list (`utils/audit.py::BIO_LAYERS`), `runtime` or `agents` (`LAYER_RULES["turn"]`, no exception); the AUT's loop calls it, never the reverse.
+- `src/maxim/baselines/`: the floor arms (B2: `bare_llm`). Runs no bio stack and none of Maxim's scaffolding: must **not** import `BIO_LAYERS`, `runtime` or `agents`, except exactly `runtime.tool_dispatch`, `runtime.executor` and `agents.autonomy` (owner Q5 + D6, `LAYER_RULES["baselines"]["may_import"]`); the transitive half is a subprocess `sys.modules` check.
 - `src/maxim/interactive/`: universal prompt protocol and rich terminal display.
   - `prompts.py`: PromptRequest, PromptHandler ABC, PromptType enum. Every user interaction flows through this protocol (DM choices, architect interviews, freeform chat, confirmations).
   - `display.py`: Rich-based split-panel terminal UI with scrolling agent log, status bar, and input area. Graceful degradation without `rich`.

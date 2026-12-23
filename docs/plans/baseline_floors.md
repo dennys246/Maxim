@@ -140,7 +140,7 @@ Every arm differs from its neighbour in one named thing. Everything below is hel
 | Prompt effort | A competent bare prompt, written and frozen in the prereg by a different reader from the one who wrote Maxim's prompt; or a published ReAct format verbatim. No task hints, no sandbagging. |
 | Model and serving | Same weights, quantization, KV quantization, n_ctx and backend (stamped by B0 for the run's routers; for the agent under test only after B0b). |
 | Sampling | Same temperature, top_p, and seed per paired trial. Exp 37's harness records a seed but never passes it to the sim (`run_one_sim` has no seed parameter), so B4 plumbs it. |
-| Action handling | Same tool-call parser and repair (`<think>` stripping, the `_llm_unavailable` fallback), invalid-action handling and retry policy: shared code, not a copy (B2 pulls them into bio-free modules). |
+| Action handling | Same tool-call parser and repair (`<think>` stripping, the `_llm_unavailable` fallback), invalid-action handling and retry policy: shared code, not a copy (B2 pulls them into bio-free modules). *(2026-12-23: `<think>` stripping left B2's plan; both arms share whatever the router's tool path does, pinned by a parity test. [b2_bare_llm_approach.md](b2_bare_llm_approach.md) finding 2.)* |
 | Executor wrappers | `FearGatedExecutor` costs one extra LLM review per tool call and can block. Keep it on every arm or drop it on every arm. |
 | Narrator | Non-resumed on every cross-session arm. |
 | Other memory channels | `examine`'s recall of past memories (#845) is held equal across arms, or ablated (owner decision 2026-10-06). |
@@ -158,6 +158,12 @@ The bare arm stays bare without anyone watching:
   already scopes module-level, function-local and `TYPE_CHECKING` imports (`maxim --audit-architecture`).
   `LAYER_RULES["baselines"]` denies `memory`, `decisions`, `embodiment`, `harm`, `default_network`,
   `salience`, `imagination`, `integration`, `reactions`, `proprioception`, `runtime` and `agents`; ARCHITECTURE.md §Layer Ownership gains the row.
+  *(2026-12-23, B2 PR 1, [b2_bare_llm_approach.md](b2_bare_llm_approach.md)): the bio part is one canonical list,
+  `utils/audit.py::BIO_LAYERS` (the list above plus `similarity`, `hivemind`, the SCN modules of `time` and
+  `math.angular_gyrus`; `time.agent_time`, the clock port, is not bio), which every guard derives from. Owner Q5,
+  widened by D6 (2026-12-22): `baselines` may import exactly `runtime.tool_dispatch`, `runtime.executor` and
+  `agents.autonomy` (`may_import`). The shared turn policy lives in `src/maxim/turn/`, whose rule denies the same
+  with no exception.)*
 - **Runtime check.** A subprocess test runs one mocked `bare_llm` turn and asserts no bio package is in
   `sys.modules`.
 - **The root-cause fix that makes the runtime check passable.** Importing any `maxim.runtime.*` or
@@ -212,10 +218,15 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   release_1_3_5.md D5: they remain exit items of the loop-phase-2 line, formerly "1.3.6", but may start early,
   beside the orchestrator line. The entry condition below is unchanged.)* Entry condition: the `start_simulation_mode` decomposition has
   landed (it is next after the agent loop; touching `orchestrator.py` before then collides with it).
-  - **B2 takes no `runtime.*` or `agents.*` import.** Its first PR pulls the pieces the arms must share
-    (percept intake, the `_llm_unavailable` fallback made inside `run_agentic_loop`, `<think>` stripping, a
-    public form of `models/language/json_parser.py::_extract_json_object`) into modules with no bio imports,
-    and makes the `runtime`/`agents` package `__init__`s lazy (§Guards).
+  - **B2 takes no `runtime.*` or `agents.*` import** beyond owner Q5's exception (D6, 2026-12-22):
+    `runtime.tool_dispatch`, `runtime.executor` and `agents.autonomy`. Its first PR pulls the pieces the arms must
+    share (percept intake, the `_llm_unavailable` fallback made inside `run_agentic_loop`) into modules with no bio
+    imports, and makes the `runtime`/`agents` package `__init__`s lazy (§Guards). *(2026-12-23, design pass in
+    [b2_bare_llm_approach.md](b2_bare_llm_approach.md): the shared pieces are the turn policy in the new
+    `src/maxim/turn/` package (owner D0); the tool-call reading is shared by sending the router a `TOOL_PROMPT`
+    with the arm's own system prompt (`generate_json(tool_system=...)`), not by a public parser; `<think>`
+    stripping left the plan (its premise was unverified), and a parity test pins that both arms read a
+    `<think>`-prefixed response identically.)*
   - **Dispatch.** `docs/agents/runtime-tools.md`'s invariant "One function executes an action the agent
     chose and books what it teaches" makes `tool_dispatch.execute_and_learn` the required path for any new
     dispatcher. Preferred: make `execute_and_learn` importable without bio modules (its bio imports
