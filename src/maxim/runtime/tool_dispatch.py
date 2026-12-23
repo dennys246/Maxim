@@ -27,6 +27,9 @@ from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.turn import refusal as _turn_refusal
 from maxim.turn import timeout as _turn_timeout
+
+# Re-exports (B2 #1352): the values live in ``turn/timeout.py`` and are read there; a patch must target
+# ``maxim.turn.timeout``, patching these names here changes nothing.
 from maxim.turn.timeout import DEFAULT_LLM_CALL_TIMEOUT_S, MACHINE_TIMEOUT_RETRIES  # noqa: F401  (old names)
 from maxim.turn.refusal import (  # the refusal cap's policy, shared with the bare-LLM arm (B2 #1352)
     AUTONOMY_REJECTION_PREFIX,
@@ -1318,7 +1321,7 @@ def cap_gate_refusal(
 
 
 def capped_execute_and_learn(
-    learn: Callable[..., "ExecutionOutcome"], *, ctrl: Any, aut_mode: str, **kwargs: Any
+    learn: Callable[..., "ExecutionOutcome"], *, ctrl: _turn_refusal.CapCtrl, aut_mode: str, **kwargs: Any
 ) -> "ExecutionOutcome":
     """The run's ``execute_and_learn`` (``loop_setup._bind_execute_and_learn``), with a gate refusal's follow-up
     capped (#1549): every caller (§4, a confirmed action, an approved plan, the PLANNING drain) assigns the
@@ -1326,7 +1329,10 @@ def capped_execute_and_learn(
     The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. The dispatch is booked
     toward the voice rate cap here, by the proposal's origin (#1729). A SUPERVISED
     confirmation a sim's response policy answers is the loop's own reply, so it does not reset the count
-    (``LoopController.take_tick_input``, #1845): that path is capped too."""
+    (``LoopController.take_tick_input``, #1845): that path is capped too.
+
+    ``ctrl`` is read through ``turn.refusal.CapCtrl`` only (B2 #1352): the AUT's ``LoopController``, or the bare-LLM
+    arm's own object carrying those attributes."""
     previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None
     # The voice rate cap books an action as it DISPATCHES (#1729): every caller of the run's execute_and_learn (§4,
     # a confirmed action, an approved plan, the PLANNING drain) comes through here, never a verdict that parked.

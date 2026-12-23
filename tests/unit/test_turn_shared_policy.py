@@ -336,3 +336,63 @@ class TestTimedCaller:
 
         with pytest.raises(TypeError, match="CallRole"):
             timeout.TimedCaller(role="aut", stop_event=threading.Event(), track_cancel=print, untrack_cancel=print)  # type: ignore[arg-type]
+
+
+class TestCapCtrl:
+    """``turn.refusal.CapCtrl`` names exactly what ``capped_execute_and_learn`` reads on its ``ctrl`` (delta round
+    Arch S2): a duck with ONLY those attributes (``__slots__``, so any other read raises) runs the cap to its end."""
+
+    @staticmethod
+    def _duck_type():
+        import typing
+
+        from maxim.turn.refusal import CapCtrl
+
+        names = sorted(
+            n for n in dir(CapCtrl) if not n.startswith("_") and isinstance(getattr(CapCtrl, n, None), property)
+        ) + sorted(typing.get_type_hints(CapCtrl))
+        return type("Duck", (), {"__slots__": tuple(names)}), names
+
+    def test_the_protocol_lists_the_seven_attributes(self) -> None:
+        _duck, names = self._duck_type()
+        assert sorted(names) == [
+            "autonomy_controller",
+            "executor",
+            "recent_outcomes",
+            "rejection_followups",
+            "rejection_turn",
+            "rejection_turn_origin",
+            "state",
+        ]
+
+    def test_a_duck_with_only_those_attributes_runs_the_cap_to_the_end(self) -> None:
+        from maxim.runtime.tool_dispatch import ExecutionOutcome, capped_execute_and_learn
+        from maxim.tools.base import ToolErrorKind, ToolOutput
+        from maxim.utils.input_source import InputSource
+
+        duck_type, _names = self._duck_type()
+        booked: list = []
+        blocks: list = []
+        ctrl = duck_type()
+        ctrl.recent_outcomes = [{"refused": True}]
+        ctrl.autonomy_controller = SimpleNamespace(book_voice_dispatch=booked.append)
+        ctrl.executor = SimpleNamespace(
+            effective_operational_mode=lambda: "active", record_block=lambda *a, **k: blocks.append(a)
+        )
+        ctrl.state = SimpleNamespace(data={"mode": "observe"})
+        ctrl.rejection_followups = 0
+        ctrl.rejection_turn = "hi"
+        ctrl.rejection_turn_origin = InputSource.OPERATOR
+        refusal = ToolOutput(success=False, error="no", error_kind=ToolErrorKind.MODE)
+
+        def learn(**_kw):
+            return ExecutionOutcome(
+                success=False, raised=False, result=refusal, output=None, error="no", result_str=None, followup=None
+            )
+
+        followups = []
+        for _ in range(3):
+            out = capped_execute_and_learn(learn, ctrl=ctrl, aut_mode="llm-primary", action={"tool_name": "bash"})
+            followups.append(out.followup is not None)
+        assert followups == [True, True, False] and ctrl.rejection_followups == 2
+        assert booked == [InputSource.UNKNOWN] * 3

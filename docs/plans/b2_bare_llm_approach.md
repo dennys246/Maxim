@@ -265,10 +265,22 @@ The code review round (executor, architecture, wire integrity) changed the plan 
   pre-imports `maxim.time.scn` and `maxim.time.oscillator`, whose first import is the loop building the SCN.
 - **The bio list grew** (`utils/audit.py::BIO_LAYERS`): `math` whole (its `__init__` loads `math.angular_gyrus`),
   `spatial`, `attention`, `bridges`, `retrieval`, `planning`; `energy` stays out (it records spend and learns nothing).
-- **More of the turn moved into `turn/`**, as functions over the caller's state, so PR 2 copies nothing: the machine's
-  timeout-retry answer and its reset rule, the timeout-retry decision and prompt (`turn/timeout.py`), the drop rule
-  and the drop classification (`turn/planning.py::proposal_is_dropped` / `classify_dropped`), the lost-reply rule
-  (`turn/fallback.py::reply_is_lost`), and the same-tool cap's state (`turn/caps.py::SameToolCounters`).
+- **More of the turn moved into `turn/`**, as functions over the caller's state, so PR 2 copies no policy: the
+  machine's timeout-retry answer and its reset rule, the timeout-retry decision and prompt (`turn/timeout.py`), the
+  drop rule and the drop classification (`turn/planning.py::proposal_is_dropped` / `classify_dropped`), the lost-reply
+  rule (`turn/fallback.py::reply_is_lost`), and the same-tool cap's state (`turn/caps.py::SameToolCounters`). The
+  delta round added the timed router call (`turn/timeout.py::TimedCaller`, out of `LLMWorker._call_llm_with_timeout`:
+  its own daemon thread, the cancel Event, the role-scoped copy, the `allowed_s` stamp; a class because the
+  request-identity lint pins the role-scoped copy to a literal role or `self._role`) and the planning-retry
+  corrections (`turn/corrections.py`, D8).
+- **What PR 2 writes itself is loop control, not a copy of policy:** its loop body; its glue around the timeout
+  retry (the AUT's is `LoopController.handle_timeout_retry`: stash the pending retry, call `timeout_retry_decision`,
+  re-ask with `TIMEOUT_RETRY_REASK` or resubmit with the new limit, `LLMWorker.retry_with_timeout`) and around a
+  dropped proposal; its stop gate and in-flight registry for `TimedCaller`; and the object it passes as
+  `capped_execute_and_learn`'s `ctrl`, which must carry exactly `turn.refusal.CapCtrl`'s seven attributes (a
+  Protocol, so a missing one is a type error, not a silent no-op). This supersedes v3's "PR 2 calls the refusal
+  cap through `turn/`, not through `capped_execute_and_learn`'s `ctrl`": the cap entry also books the voice
+  dispatch (#1729), so PR 2 calls `capped_execute_and_learn` itself, with that object.
 - **A stale release-gate site.** `scripts/release_gates.json`'s `863.loop.auto_sense` still names
   `src/maxim/runtime/loop_perception.py::auto_sense`; the sweep is `turn/auto_sense.py::auto_sense` now. Gate items are
   immutable, so the site text stays; its evidence test

@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 from maxim.turn.followup import ActionFollowup
 from maxim.turn.mode import operational_mode
@@ -35,6 +36,48 @@ MAX_REJECTION_FOLLOWUPS = 2
 #: refusal-chain test (:func:`is_refusal`) keys on. ``console.handle._describe_silent_turn`` and ``agent_loop``
 #: carry their own copy of the literal (a test pins that they still match it).
 AUTONOMY_REJECTION_PREFIX = "Rejected by autonomy"
+
+
+class VoiceBooker(Protocol):
+    """What ``CapCtrl.autonomy_controller`` is called for: the voice rate cap's booking (``AutonomyController``)."""
+
+    def book_voice_dispatch(self, origin: InputSource) -> None: ...
+
+
+class CapCtrl(Protocol):
+    """Exactly what ``runtime/tool_dispatch.py::capped_execute_and_learn`` reads and writes on its ``ctrl`` (traced
+    through ``cap_gate_refusal`` / ``refusal_followup`` below): the AUT passes its ``LoopController``; the bare-LLM
+    arm (PR 2) passes its own object with these attributes, and nothing else on it is touched.
+
+    - ``recent_outcomes``: read only, its last entry (the previous outcome, read BEFORE the dispatch; ``is_refusal``
+      keys on its ``refused`` / ``error``).
+    - ``autonomy_controller.book_voice_dispatch(origin)``: called once per dispatch (the voice rate cap, #1729).
+    - ``executor``: the run's executor; ``operational_mode`` calls ``effective_operational_mode()`` on it (None is
+      allowed), and at the cap ``refusal_followup`` calls its ``record_block`` when it has one.
+    - ``state``: the loop state; ``operational_mode`` reads ``state.data["mode"]`` when the executor gives no mode.
+    - ``rejection_followups`` (read and written), ``rejection_turn`` and ``rejection_turn_origin`` (read): the
+      refusal cap's counters, as on ``RejectionCounters``.
+    """
+
+    rejection_followups: int  # read and written
+
+    @property
+    def recent_outcomes(self) -> Sequence[dict[str, Any]]: ...
+
+    @property
+    def autonomy_controller(self) -> VoiceBooker: ...
+
+    @property
+    def executor(self) -> Any: ...
+
+    @property
+    def state(self) -> Any: ...
+
+    @property
+    def rejection_turn(self) -> str | None: ...
+
+    @property
+    def rejection_turn_origin(self) -> InputSource: ...
 
 
 class RejectionCounters:
