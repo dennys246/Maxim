@@ -462,7 +462,7 @@ def _api(prs: dict[str, int] | None = None):
     prs = prs or {}
 
     def api(path: str):
-        if path.endswith("/pulls"):
+        if path.split("?")[0].endswith("/pulls"):
             sha = path.split("/commits/")[1].split("/")[0]
             if sha in prs:
                 return [{"number": prs[sha], "merged_at": "2026-10-28T00:00:00Z", "base": {"ref": "main"}}]

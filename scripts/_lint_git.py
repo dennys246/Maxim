@@ -410,21 +410,32 @@ class PushUnit:
 # each could lie:
 # - The listing (``commits/{sha}/pulls``) also names PRs that merely CONTAIN the commit. Only an EXACT
 #   ``merge_commit_sha == sha`` match is taken from a non-main base; containment is accepted for a main-based PR
-#   only, exactly as before (a rebase merge lands a main-based PR as several first-parent commits).
-# - An unmerged PR: ``merged_at`` is required, as before.
-# - Several exact matches: refused (GitUnavailable); a merge commit belongs to one PR.
-# - The API fails, returns a non-list, or is paginated: gh_api raises; a non-list raises; a full default page
-#   (30) cannot be read as complete, so it raises rather than miss the right PR on page 2.
-# - A PR merged into a non-main branch whose merge commit later reaches main's first-parent chain by another
-#   route (a direct push of that branch): the exact match is kept only if the stack chain below it reaches main:
-#   the commit's first parent is the merge commit of a merged PR from this repo whose head branch is this PR's
-#   base, and so on down to a main-based PR (``_stacked_on_main``). Otherwise the unit is a direct push (None).
-_LISTING_PAGE = 30
+#   only, as before (a rebase merge lands a main-based PR as several first-parent commits).
+# - An unmerged PR: ``merged_at`` is required, for the exact match and for every main-based PR, as before.
+# - Several merged PRs claiming one merge commit: refused (GitUnavailable); a merge commit belongs to one PR.
+# - The API fails, returns a non-list, or is paginated: gh_api raises; a non-list raises; the listing is read at
+#   ``per_page=100``, and a full page cannot be read as complete, so it raises rather than miss the right PR.
+# - A PR from a fork: the exact match and every member below it must have ``head.repo.full_name == repo``.
+# - A PR merged into a non-main branch whose merge commit reached main's first-parent chain by another route:
+#   the exact match is kept only if the stack chain below it reaches main: the commit's first parent is the merge
+#   commit of a merged same-repo PR whose head branch is this PR's base, and so on down to a main-based PR
+#   (``_stacked_on_main``). A broken chain leaves the unit a direct push (None); a chain deeper than
+#   ``_MAX_STACK_DEPTH`` raises rather than guess.
+# Base=main behaviour is unchanged except two fail-closed refusals (a full page, two merged PRs claiming one merge
+# commit), which now apply to every push unit.
+# Residuals, stated plainly:
+# - Adjacency on main's first-parent chain is the evidence. A same-repo branch recreated, or fast-forwarded, at a
+#   lower member's merge commit, with an unreviewed PR merged into it and the result pushed straight to main
+#   through an admin bypass of protection, reads as that PR. The case is narrowed, not closed: it needs a
+#   protection bypass, and every consumer still scans the diff.
+# - Linked stacks merge with the MERGE-COMMIT method only (the owner always merges with a merge commit). A
+#   rebase- or squash-merged stack is NOT resolved: its upper members' units read as direct pushes (fail-closed).
+_LISTING_PAGE = 100
 _MAX_STACK_DEPTH = 20
 
 
 def _pulls_listing(repo: str, sha: str, api: Callable[[str], Any]) -> list[dict[str, Any]]:
-    data = api(f"repos/{repo}/commits/{sha}/pulls")
+    data = api(f"repos/{repo}/commits/{sha}/pulls?per_page={_LISTING_PAGE}")
     if not isinstance(data, list):
         raise GitUnavailable(f"pulls for {sha[:12]}: unexpected response")
     if len(data) >= _LISTING_PAGE:
@@ -443,6 +454,10 @@ def _ref(pr: dict[str, Any], side: str) -> str:
     return str((pr.get(side) or {}).get("ref") or "")
 
 
+def _same_repo(pr: dict[str, Any], repo: str) -> bool:
+    return ((pr.get("head") or {}).get("repo") or {}).get("full_name") == repo
+
+
 def _stacked_on_main(repo_root: Path, repo: str, sha: str, pr: dict[str, Any], api: Callable[[str], Any]) -> bool:
     """True when ``pr`` (merged at ``sha`` into a non-main base) sits on a linked stack whose chain of merge
     commits, first parent by first parent, reaches a main-based PR."""
@@ -453,21 +468,20 @@ def _stacked_on_main(repo_root: Path, repo: str, sha: str, pr: dict[str, Any], a
             return False
         cur = parents[0]
         below = _exact_merge(_pulls_listing(repo, cur, api), cur)
-        if below is None or _ref(below, "head") != want:
-            return False
-        if ((below.get("head") or {}).get("repo") or {}).get("full_name") != repo:
+        if below is None or _ref(below, "head") != want or not _same_repo(below, repo):
             return False
         if _ref(below, "base") == "main":
             return True
         want = _ref(below, "base")
-    return False
+    raise GitUnavailable(f"stack below {sha[:12]} is deeper than _MAX_STACK_DEPTH ({_MAX_STACK_DEPTH}); not guessing")
 
 
 def _merged_pr(repo_root: Path, repo: str, sha: str, api: Callable[[str], Any]) -> dict[str, Any] | None:
     merged = _pulls_listing(repo, sha, api)
     exact = _exact_merge(merged, sha)
-    if exact is not None and _ref(exact, "base") != "main" and _stacked_on_main(repo_root, repo, sha, exact, api):
-        return _summary(exact)
+    if exact is not None and _ref(exact, "base") != "main" and _same_repo(exact, repo):
+        if _stacked_on_main(repo_root, repo, sha, exact, api):
+            return _summary(exact)
     for pr in merged:  # a main-based PR: the rule before stacks, unchanged (containment counts: rebase merges)
         if _ref(pr, "base") == "main":
             return _summary(pr)

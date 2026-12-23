@@ -66,8 +66,8 @@ def fake_push(
             return {"workflow_runs": real if path.endswith("&page=2") else []}
         if "/actions/runs/" in path and path.endswith("/jobs?per_page=100"):
             return {"jobs": [{"name": "lint", "conclusion": "success"}]}
-        if path.startswith(f"repos/{REPO}/commits/") and path.endswith("/pulls"):
-            sha = path.split("/")[-2]
+        if path.startswith(f"repos/{REPO}/commits/") and path.split("?")[0].endswith("/pulls"):
+            sha = path.split("?")[0].split("/")[-2]
             if listings is not None and sha in listings:
                 return listings[sha]
             pr = prs.get(sha)

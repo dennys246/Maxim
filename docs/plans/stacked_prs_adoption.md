@@ -189,6 +189,9 @@ the D63 comment in `.github/workflows/test.yml`, the diff-scoped-lints row and t
 - **Not exercised by the trial.** The GraphQL merge-update on a linked stack (the catch-up was REST, before
   linking), rule 4's fold carry-up, any refusal (a red or behind layer), and `merge-async` called through the API
   (the owner clicked merge in the web UI). For those, the evidence is still the scratch measurements in §2 and §5.
+- **A defect found.** The trial's push to `main` (1363dc671) is how the defect in `scripts/_lint_git.py::_merged_pr`
+  was found: the upper member keeps its stack-branch base after merging, so its unit read as a direct push. The PR
+  that moved these rules fixes it.
 - **Lesson.** Write the `Reviewed-head:` line BEFORE asking for readiness.
 
 The rules then moved to `docs/agents/ci-testing.md` §4 and CLAUDE.md, with the comment and docstring updates listed
@@ -198,7 +201,8 @@ above.
 
 Rule 1's red-gate case is enforced by `scripts/lint_release_gates.py` on the rewritten PR's own CI, and a red
 required check on any layer blocks the stack merge (§2; the classic-protection path is confirmed in §5). Nothing
-stops a lone merge of a lower PR of a linked stack; M110 (b) would detect the rewrite that follows, after the fact. Rule 5 is
-enforced by §4's readiness check (shipped). Rule 3's `prepr` half is M66. Everything else (rules 0, 2, 4 and 6, and rule 1 beyond red
+stops a lone merge of a lower PR of a linked stack; M110 (b) would detect the rewrite that follows, after the fact. Rule 5's stack
+verdict is enforced by §4's readiness check (shipped); whether a `Reviewed-head:` is the commit a round actually read
+is self-attested, mechanization backlog M4. Rule 3's `prepr` half is M66. Everything else (rules 0, 2, 4 and 6, and rule 1 beyond red
 gates) is a process invariant until a check enforces it: mechanization backlog row M110
 ([outstanding.md](outstanding.md)).
