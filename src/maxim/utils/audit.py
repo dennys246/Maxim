@@ -146,6 +146,38 @@ def baseline_key(file: str, imported_module: str, scope: str) -> str:
     return f"{file}::{imported_module}::{scope}"
 
 
+# The canonical bio list (B2 #1352): the packages and modules that carry Maxim's bio stack (learned state, the
+# memory systems and the circadian index). The bare-LLM floor arm (``baselines``) and the shared turn policy (``turn``)
+# deny it statically below, and every import-closure test derives its list from it, so the guards cannot drift
+# (``test_loop_intake_bio_free.py``, the ``baselines`` subprocess check). An entry is a package or a dotted module
+# under ``maxim``: ``time`` is split because ``time.agent_time`` (the clock and perceived-time ports, no state) is
+# world plumbing the prompt's calendar line needs, while the SCN and its signatures are the bio index;
+# ``math.angular_gyrus`` is a ``MemoryLayer``, the rest of ``math`` is computation.
+BIO_LAYERS: tuple[str, ...] = (
+    "memory",
+    "decisions",
+    "embodiment",
+    "harm",
+    "default_network",
+    "salience",
+    "imagination",
+    "integration",
+    "reactions",
+    "proprioception",
+    "similarity",
+    "hivemind",
+    "time.scn",
+    "time.oscillator",
+    "time.temporal_signature",
+    "time.temporal_event",
+    "time.circadian",
+    "math.angular_gyrus",
+)
+
+# ``must_not_import`` entries are a package (``tools``) or a dotted module under it (``time.scn``), matched on a module
+# boundary. ``may_import`` (B2 #1352, owner D2/D6) names the dotted modules a layer may import although their package
+# is denied; an ``ImportFrom`` of the denied package itself is then judged per imported name, so
+# ``from maxim.runtime import tool_dispatch`` passes and ``from maxim.runtime import loop_state`` does not.
 LAYER_RULES: dict[str, dict[str, list[str]]] = {
     "agents": {
         "must_not_import": ["tools", "environment", "hardware", "conscience", "runtime", "devices"],
@@ -205,6 +237,18 @@ LAYER_RULES: dict[str, dict[str, list[str]]] = {
     "advisor": {
         "must_not_import": ["agents", "memory", "default_network", "comms", "hivemind", "peer", "mesh", "tunnel"],
     },
+    # B2 #1352 (baseline_floors.md §Guards, owner Q5 widened by D6): the bare-LLM floor arm runs no bio stack and no
+    # Maxim scaffolding. Its three exceptions are the execution seam it shares with the AUT (#1150) and the
+    # autonomy gate that seam calls unguarded. The transitive half is the subprocess ``sys.modules`` check.
+    "baselines": {
+        "must_not_import": [*BIO_LAYERS, "runtime", "agents"],
+        "may_import": ["runtime.tool_dispatch", "runtime.executor", "agents.autonomy"],
+    },
+    # B2 #1352: the turn policy both loops share. No exception: it may not reach back into the AUT's scaffolding
+    # (``runtime.loop_state`` and friends), which the bio-only ``sys.modules`` check would miss.
+    "turn": {
+        "must_not_import": [*BIO_LAYERS, "runtime", "agents"],
+    },
 }
 
 
@@ -228,9 +272,10 @@ def audit_architecture(src_root: str | Path | None = None) -> list[AuditViolatio
         forbidden = rules.get("must_not_import", [])
         if not forbidden:
             continue
+        may_import = tuple(rules.get("may_import", []))
 
         for py_file in sorted(layer_dir.rglob("*.py")):
-            file_violations = _check_file(py_file, layer, forbidden, src_root)
+            file_violations = _check_file(py_file, layer, forbidden, src_root, may_import=may_import)
             violations.extend(file_violations)
 
     return violations
@@ -284,8 +329,10 @@ def _check_file(
     layer: str,
     forbidden_layers: list[str],
     src_root: Path,
+    *,
+    may_import: tuple[str, ...] = (),
 ) -> list[AuditViolation]:
-    """Check a single Python file for forbidden imports."""
+    """Check a single Python file for forbidden imports (``may_import``: see ``LAYER_RULES``)."""
     violations = []
     try:
         source = file_path.read_text(encoding="utf-8")
@@ -303,7 +350,14 @@ def _check_file(
         if isinstance(node, ast.Import):
             for alias in node.names:
                 violation = _check_import_name(
-                    alias.name, layer, forbidden_layers, rel_path, node.lineno, scope, names=(alias.name,)
+                    alias.name,
+                    layer,
+                    forbidden_layers,
+                    rel_path,
+                    node.lineno,
+                    scope,
+                    names=(alias.name,),
+                    may_import=may_import,
                 )
                 if violation:
                     violations.append(violation)
@@ -312,11 +366,13 @@ def _check_file(
             module = _resolve_from_module(node, package_parts)
             names = tuple(alias.name for alias in node.names)
             violation = (
-                _check_import_name(module, layer, forbidden_layers, rel_path, node.lineno, scope, names=names)
+                _check_import_name(
+                    module, layer, forbidden_layers, rel_path, node.lineno, scope, names=names, may_import=may_import
+                )
                 if module
                 else None
             )
-            if violation:
+            if violation and not _opens_allowed(module, may_import):
                 violations.append(violation)
                 continue
             # ``from maxim import tools`` / ``from .. import tools``: the layer is
@@ -324,7 +380,14 @@ def _check_file(
             for alias in node.names:
                 candidate = f"{module}.{alias.name}" if module else alias.name
                 violation = _check_import_name(
-                    candidate, layer, forbidden_layers, rel_path, node.lineno, scope, names=(alias.name,)
+                    candidate,
+                    layer,
+                    forbidden_layers,
+                    rel_path,
+                    node.lineno,
+                    scope,
+                    names=(alias.name,),
+                    may_import=may_import,
                 )
                 if violation:
                     violations.append(violation)
@@ -649,7 +712,37 @@ def target_layer(import_name: str) -> str | None:
     return parts[0] if parts[0] in LAYER_RULES or parts[0] in _ALL_TARGETS else None
 
 
-_ALL_TARGETS: frozenset[str] = frozenset(t for rules in LAYER_RULES.values() for t in rules["must_not_import"])
+_ALL_TARGETS: frozenset[str] = frozenset(
+    t.split(".")[0] for rules in LAYER_RULES.values() for t in rules["must_not_import"]
+)
+
+
+def _layer_path(import_name: str) -> str | None:
+    """``maxim.time.scn.SCN`` / ``time.scn`` → ``"time.scn.SCN"`` / ``"time.scn"``: the dotted path under ``maxim``."""
+    parts = import_name.split(".")
+    if parts[0] == "maxim":
+        parts = parts[1:]
+    elif parts[0] not in LAYER_RULES and parts[0] not in _ALL_TARGETS:
+        return None
+    return ".".join(parts) or None
+
+
+def _on_boundary(path: str, entry: str) -> bool:
+    return path == entry or path.startswith(entry + ".")
+
+
+def _forbidden_entry(import_name: str, forbidden_layers: list[str]) -> str | None:
+    """The ``must_not_import`` entry ``import_name`` falls under, matched on a module boundary."""
+    path = _layer_path(import_name)
+    if path is None:
+        return None
+    return next((entry for entry in forbidden_layers if _on_boundary(path, entry)), None)
+
+
+def _opens_allowed(module: str | None, may_import: tuple[str, ...]) -> bool:
+    """True when ``from <module> import ...`` could name a ``may_import`` module, so its names decide, not the package."""
+    path = _layer_path(module) if module else None
+    return path is not None and any(entry.startswith(path + ".") for entry in may_import)
 
 
 def _check_import_name(
@@ -660,10 +753,14 @@ def _check_import_name(
     line: int,
     scope: str = SCOPE_MODULE,
     names: tuple[str, ...] = (),
+    may_import: tuple[str, ...] = (),
 ) -> AuditViolation | None:
-    """Check if an import name violates layer rules."""
-    target = target_layer(import_name)
-    if target is not None and target in forbidden_layers:
+    """Check if an import name violates layer rules (``may_import`` modules, on a module boundary, are exempt)."""
+    target = _forbidden_entry(import_name, forbidden_layers)
+    path = _layer_path(import_name)
+    if target is not None and path is not None and any(_on_boundary(path, entry) for entry in may_import):
+        return None
+    if target is not None:
         return AuditViolation(
             file=file_path,
             line=line,

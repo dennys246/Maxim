@@ -12,6 +12,7 @@ from maxim.utils.audit import (
     DISPOSITION_ACCEPTED,
     DISPOSITION_TYPING_ONLY,
     DISPOSITION_UNREVIEWED,
+    BIO_LAYERS,
     LAYER_RULES,
     SCOPE_FUNCTION_LOCAL,
     SCOPE_MODULE,
@@ -171,6 +172,106 @@ class TestEdgeCases:
         assert violations == []
 
 
+class TestBareArmLayers:
+    """B2 #1352: ``baselines`` denies the bio list, ``runtime`` and ``agents`` except its three ``may_import`` modules
+    (owner D2/D6); ``turn`` denies the same with no exception. A fixture tree, because the audit skips a missing
+    layer directory (neither exists on main before the loop lands)."""
+
+    def _rules(self, tmp_path, layer, body):
+        d = tmp_path / layer
+        d.mkdir()
+        (d / "__init__.py").write_text("")
+        (d / "mod.py").write_text(body)
+        return sorted((v.rule, v.imported_module) for v in audit_architecture(src_root=tmp_path))
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "from maxim.runtime import tool_dispatch\n",
+            "from maxim.runtime.tool_dispatch import capped_execute_and_learn\n",
+            "import maxim.runtime.tool_dispatch\n",
+            "from maxim.runtime import executor, tool_dispatch\n",
+            "from maxim.runtime.executor import Executor\n",
+            "from maxim.agents.autonomy import AutonomyController\n",
+            "from maxim.agents import autonomy\n",
+            "from ..runtime import tool_dispatch\n",
+            "from ..agents.autonomy import AutonomyController\n",
+            "from maxim.time.agent_time import PerceivedTime\n",  # the clock port is not bio
+            "from maxim.math.linalg import solve\n",
+            "from maxim.models.language.router import LLMRouter\n",
+        ],
+    )
+    def test_the_bare_arm_may_import_its_three_modules(self, tmp_path, body):
+        assert self._rules(tmp_path, "baselines", body) == []
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            (
+                "from maxim.runtime import loop_state\n",
+                [("baselines must_not_import runtime", "maxim.runtime.loop_state")],
+            ),
+            (
+                "from maxim.runtime import tool_dispatch, loop_state\n",
+                [("baselines must_not_import runtime", "maxim.runtime.loop_state")],
+            ),
+            ("import maxim.runtime\n", [("baselines must_not_import runtime", "maxim.runtime")]),
+            ("from maxim import runtime\n", [("baselines must_not_import runtime", "maxim.runtime")]),
+            # near misses: a module boundary, not a string prefix
+            (
+                "from maxim.runtime.tool_dispatch_extra import x\n",
+                [("baselines must_not_import runtime", "maxim.runtime.tool_dispatch_extra")],
+            ),
+            (
+                "import maxim.agents.autonomy_policy\n",
+                [("baselines must_not_import agents", "maxim.agents.autonomy_policy")],
+            ),
+            (
+                "from maxim.agents.llm_worker import LLMWorker\n",
+                [("baselines must_not_import agents", "maxim.agents.llm_worker")],
+            ),
+            ("from ..runtime import loop_state\n", [("baselines must_not_import runtime", "maxim.runtime.loop_state")]),
+            (
+                "from maxim.memory.hippocampus import Hippocampus\n",
+                [("baselines must_not_import memory", "maxim.memory.hippocampus")],
+            ),
+            ("from maxim.time.scn import SCN\n", [("baselines must_not_import time.scn", "maxim.time.scn")]),
+            ("from maxim.time import scn\n", [("baselines must_not_import time.scn", "maxim.time.scn")]),
+            (
+                "from maxim.math.angular_gyrus import AngularGyrus\n",
+                [("baselines must_not_import math.angular_gyrus", "maxim.math.angular_gyrus")],
+            ),
+            ("from maxim.similarity import lsh\n", [("baselines must_not_import similarity", "maxim.similarity")]),
+        ],
+    )
+    def test_the_bare_arm_is_denied_everything_else(self, tmp_path, body, expected):
+        assert self._rules(tmp_path, "baselines", body) == expected
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("from maxim.runtime import tool_dispatch\n", [("turn must_not_import runtime", "maxim.runtime")]),
+            (
+                "from maxim.runtime.loop_state import run_mode\n",
+                [("turn must_not_import runtime", "maxim.runtime.loop_state")],
+            ),
+            (
+                "from maxim.agents.autonomy import AutonomyController\n",
+                [("turn must_not_import agents", "maxim.agents.autonomy")],
+            ),
+            ("from maxim.decisions.nac import NAc\n", [("turn must_not_import decisions", "maxim.decisions.nac")]),
+            ("from maxim.time.agent_time import PerceivedTime\n", []),
+            ("from maxim.utils.input_source import InputSource\n", []),
+        ],
+    )
+    def test_the_turn_policy_has_no_exception(self, tmp_path, body, expected):
+        assert self._rules(tmp_path, "turn", body) == expected
+
+    def test_both_layers_deny_the_whole_canonical_bio_list(self):
+        for layer in ("baselines", "turn"):
+            assert set(BIO_LAYERS) <= set(LAYER_RULES[layer]["must_not_import"])
+
+
 class TestLayerRulesCoverage:
     EXPECTED_LAYERS = {
         "agents",
@@ -185,6 +286,8 @@ class TestLayerRulesCoverage:
         "advisor",  # #1315 §1A.3
         "embodied_runtime",  # #1806 §3b (b)
         "devices",  # #1806 §3b (c)
+        "baselines",  # B2 #1352
+        "turn",  # B2 #1352
     }
 
     def test_all_layers_present(self):
