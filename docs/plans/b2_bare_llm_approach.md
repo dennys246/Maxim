@@ -2,8 +2,9 @@
 
 Issue [#1352](https://github.com/dennys246/Maxim/issues/1352). Spec: [baseline_floors.md](baseline_floors.md) §Arms,
 §Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D6 decided, design pass closed
-(2026-12-22), after the design pass (architecture + wire integrity; their findings are folded below and listed in
-§Design pass). No code yet.
+(2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
+(2026-12-23, `plan/b2-bare-llm`; its three-lens code review folded, §PR 1 as built); PR 2 (`baselines/bare_llm`) not
+started.
 
 ## What B2 is
 
@@ -235,3 +236,22 @@ Final delta round on v3: wire integrity, no further findings (it checked the laz
 import-time side effects and no package-level importers, and `agents.autonomy`'s closure, in a scratch home);
 architecture, one DO-NOT-BUILD (two injected callables meant a copy in `baselines/`), folded as it prescribed by moving
 `_advertisable_tools`, `operational_mode` and `run_mode` into `turn/`. The design pass is closed.
+
+## PR 1 as built (2026-12-23)
+
+The code review round (executor, architecture, wire integrity) changed the plan above in these places:
+
+- **`maxim/time/__init__` is docstring-only, not lazy.** It re-exports nothing, so `from maxim.time import SCN` is an
+  ImportError and the bio list's dotted `time.*` entries cannot be reached through the package. The golden selection
+  harness pre-imports `maxim.time.scn` and `maxim.time.oscillator`, whose first import is now the loop building the SCN.
+- **The bio list grew** (`utils/audit.py::BIO_LAYERS`): `math` whole (its `__init__` loads `math.angular_gyrus`),
+  `spatial`, `attention`, `bridges`, `retrieval`, `planning`; `energy` stays out (it records spend and learns nothing).
+- **More of the turn moved into `turn/`**, as functions over the caller's state, so PR 2 copies nothing: the machine's
+  timeout-retry answer and its reset rule, the timeout-retry decision and prompt (`turn/timeout.py`), the drop rule
+  and the drop classification (`turn/planning.py::proposal_is_dropped` / `classify_dropped`), the lost-reply rule
+  (`turn/fallback.py::reply_is_lost`), and the same-tool cap's state (`turn/caps.py::SameToolCounters`).
+- **A stale release-gate site.** `scripts/release_gates.json`'s `863.loop.auto_sense` still names
+  `src/maxim/runtime/loop_perception.py::auto_sense`; the sweep is `turn/auto_sense.py::auto_sense` now. Gate items are
+  immutable, so the site text stays; its evidence test
+  (`test_loop_perception_characterization.py::test_a_fault_at_the_auto_sense_trace_ends_the_run_863`) was re-pointed
+  to the moved module, so the gate still checks the moved code.
