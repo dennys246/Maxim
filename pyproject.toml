@@ -161,7 +161,9 @@ llm-torch = [
     "huggingface-hub>=0.24.0",
 ]
 llm-anthropic = [
-    "anthropic>=0.40.0",
+    # <1: anthropic 1.0 moved to httpx2 and rejects the httpx client utils/http.py hands it (address check +
+    # deadline transport, #1902), so no Claude client could be built. Lifted by the httpx2 port (#2040)
+    "anthropic>=0.40.0,<1",
 ]
 llm-openai = [
     "openai>=1.0.0",
