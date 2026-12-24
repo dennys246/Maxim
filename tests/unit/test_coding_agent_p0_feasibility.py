@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from tests._child_env import isolation_env
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "coding_agent_p0_feasibility.py"
 _spec = importlib.util.spec_from_file_location("coding_agent_p0_feasibility", _SCRIPT)
 assert _spec is not None and _spec.loader is not None
@@ -415,7 +417,7 @@ def test_loading_the_script_does_not_import_maxim(tmp_path: Path) -> None:
         text=True,
         check=True,
         cwd=tmp_path,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), **isolation_env()},
     )
     assert proc.stdout.strip() == "[]"
 
