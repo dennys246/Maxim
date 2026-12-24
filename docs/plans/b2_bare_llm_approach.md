@@ -1,8 +1,8 @@
 # B2: the bare-LLM floor loop, approach note
 
 Issue [#1352](https://github.com/dennys246/Maxim/issues/1352). Spec: [baseline_floors.md](baseline_floors.md) §Arms,
-§Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D7 decided (D7 on
-2026-12-23), design pass closed (2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
+§Matching controls, §Guards, §Stages B2. Owner for the line: fc (release_1_3_7.md Q6). Status: v3, D0–D9 decided (D7–D9 on
+2026-12-23; D8 superseded by D8'), design pass closed (2026-12-22; architecture + wire integrity, their findings folded below and listed in §Design pass). PR 1 built
 (2026-12-23, `plan/b2-bare-llm`; its three-lens code review folded, §PR 1 as built); PR 2 (`baselines/bare_llm`) not
 started.
 
@@ -219,6 +219,18 @@ D1 (`<think>` stripping in the AUT) is withdrawn by finding 2.
   `__init__` holds a module-level `_LAZY` dict literal, each imported name in that table is judged by the leaf module
   it resolves to (read statically, never imported), so `from maxim.time import SCN` in `turn/` or `baselines/` is
   flagged as `time.scn`, and `from maxim.time import agent_time` stays allowed.
+- **D8 (2026-12-23), superseded the same day by D8'.** D8 moved `PLANNING_CORRECTIONS` into `turn/` with arm-neutral
+  wording, on the premise that the AUT's retry prompt carries it. It does not: only a planning-liveness loop records a
+  correction, and only the sim narrator opts in (`test_narrator_agent_tools_1592.py::test_only_the_sim_narrator_opts_into_planning_liveness`),
+  so neither arm ever sees the corrections; they are the world's text, tuned against mistral-7b in #1592. **D8': the
+  table and its builders stay in `agents/prompt_builder.py`, wording unchanged** (the move was reverted); `turn/`
+  holds only what the two arms share.
+- **D9 (2026-12-23). Pinned defects go to one follow-up PR, after PR 1 and before PR 2.** PR 1 holds the AUT byte for
+  byte, so the defects its characterization pinned are fixed in one behaviour-fix PR, one commit each: the "respond"
+  follow-up that always says "You completed an internet search" (first: the model is told something false); the
+  timeout retry that reports and doubles the BASE timeout, so a second retry still says 300 s and never passes 2x;
+  `operational_mode` returning `""`; fallback question words matched by prefix; a `nan` timeout becoming 300; a blank
+  or unparseable timeout skipping the clamp. Landing before PR 2 means both arms get the fixed behaviour.
 
 ## Risks
 
