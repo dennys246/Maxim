@@ -20,6 +20,7 @@ from typing import Any
 
 from maxim.simulation.sinks import ActionRecord, ActionSink
 from maxim.tools.base import ToolOutput
+from maxim.tools.narrative import RECALL_LINES_METADATA_KEY
 from maxim.utils.http import current_context
 from maxim.utils.call_identity import bound_agent_id
 
@@ -153,6 +154,7 @@ class InstrumentedExecutor:
         params = action.get("params", {}) if isinstance(action.get("params"), dict) else {}
         # Asked BEFORE dispatch, which may deregister the tool (an entity released mid-call).
         speech_params = self._speech_params(tool_name)
+        ran_as = self._executor.resolve_tool_name(tool_name) if isinstance(tool_name, str) else None
 
         result = self._executor.execute(action)
 
@@ -174,6 +176,8 @@ class InstrumentedExecutor:
                 pain=result.pain,
                 nac_failure_booked=result.nac_failure_booked,
                 utterance=_utterance(speech_params, params, bool(result.success)),
+                ran_as=ran_as,
+                recall_lines=metadata.get(RECALL_LINES_METADATA_KEY) if ran_as == "examine" else None,
                 **self._telemetry_fields(tool_name, params),
             )
         )

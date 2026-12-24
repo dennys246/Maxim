@@ -76,6 +76,10 @@ class SimulationReport:
     tool_usage: dict[str, int] = field(default_factory=dict)
     tool_success_rates: dict[str, float] = field(default_factory=dict)
     response_texts: list[str] = field(default_factory=list)
+    # The recall lines the ``examine`` tool showed this session (#845), summed from each successful call's
+    # ``ActionRecord.recall_lines`` (aliases included); None when such a call carries no valid count, never a guessed
+    # 0. Read by the B4 harness (B4 prerequisite 7b-2). Additive key: ``_format_version`` stays "1.0".
+    examine_recall_line_count: int | None = None
 
     # AUT cognitive state (from InspectAUTTool / direct access)
     aut_memories_formed: int = 0
@@ -602,6 +606,21 @@ def _lane_breakdown(session_id: str | None) -> tuple[dict[str, dict[str, Any]], 
         return {}, 0.0, 0.0, "unavailable", None
 
 
+def _examine_recall_lines(actions: Any) -> int | None:
+    """The recall lines every successful call that RAN as ``examine`` showed (#845): the sum of each record's
+    ``recall_lines``, an aliased call (``look``) included through ``ran_as``. None when one such record carries no valid
+    count (a recorder that did not fill it), so a lost count is never read as 0."""
+    total = 0
+    for action in actions:
+        if (action.ran_as or action.tool_name) != "examine" or not action.result_success:
+            continue
+        lines = action.recall_lines
+        if not isinstance(lines, int) or isinstance(lines, bool) or lines < 0:
+            return None
+        total += lines
+    return total
+
+
 def build_report(
     *,
     goal: str,
@@ -647,6 +666,7 @@ def build_report(
     blocked = [a for a in all_actions if a.blocked]
 
     tool_counts, tool_rates, response_texts = _tool_usage(all_actions)  # Tool usage breakdown
+    examine_recall_lines = _examine_recall_lines(all_actions)
 
     # AUT cognitive state
     aut_memories = 0
@@ -741,6 +761,7 @@ def build_report(
         tool_usage=tool_counts,
         tool_success_rates=tool_rates,
         response_texts=response_texts[:10],  # Cap at 10
+        examine_recall_line_count=examine_recall_lines,
         aut_memories_formed=aut_memories,
         aut_causal_links=aut_links,
         aut_nac_summary=nac_summary,

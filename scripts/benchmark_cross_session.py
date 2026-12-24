@@ -58,6 +58,7 @@ import _provenance  # noqa: E402  (scripts/_provenance.py, loaded from THIS tree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/: _child_env (#1593)
 from _child_env import child_env  # noqa: E402
+import _b4_analysis  # noqa: E402
 import _b4_attempts  # noqa: E402
 import _b4_block  # noqa: E402
 import _b4_fence  # noqa: E402
@@ -567,9 +568,17 @@ def _real_sim_b4(
     )
     report = _newest_own_report(data_home, run_id, before)
     pids = _b4_launch.server_pids_from_report(report)
-    _halt_if_server(interpreter, kwargs, b4.server_port, pids=pids or [], expect_pids=True, when="after the row")
+    try:
+        _halt_if_server(interpreter, kwargs, b4.server_port, pids=pids or [], expect_pids=True, when="after the row")
+    except _b4_launch.BlockHalt as halt:
+        # A killed child usually wrote no report, so the server check halts the block: the halt still stops it, and
+        # the row's cause stays the timeout that started it (``_b4_launch.failure_cause``).
+        halt.timed_out = outcome.timed_out
+        raise
     if outcome.timed_out:
-        raise RuntimeError(f"maxim --sim timed out after {timeout_s}s (resume={resume_session!r}). Log: {log_path}")
+        raise _b4_launch.SubsimTimeout(
+            f"maxim --sim timed out after {timeout_s}s (resume={resume_session!r}). Log: {log_path}"
+        )
     result = _own_session(data_home, run_id, before, returncode=outcome.returncode or 0, resume_session=resume_session)
     report_path = data_home / "sim_reports" / result.session_id / "report.json"
     result.b4.update(
@@ -1185,7 +1194,8 @@ def build_record(
         "version_info": versions,
         "turns": sim.report.get("turns", 0),
         "finish_reason": sim.report.get("finish_reason", ""),
-        "duration_s": sim.report.get("duration_s", 0.0),
+        # No default (prereg Amendment 1 item 16): a report without a time leaves it None, never a measured 0.0.
+        "duration_s": sim.report.get("duration_s"),
         "cost_usd": float(sim.report.get("cost_usd", 0.0)),
         "total_input_tokens": sim.report.get("total_input_tokens", 0),
         "total_output_tokens": sim.report.get("total_output_tokens", 0),
@@ -1196,6 +1206,24 @@ def build_record(
         "wall_clock_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **({"b4": dict(sim.b4)} if sim.b4 else {}),
         **metrics,
+    }
+
+
+def b4_session_fields(sim: SimResult) -> dict[str, Any]:
+    """The counts a B4 row carries for the analysis, written at the source because the logs are cleaned up (prereg
+    Amendment 1 item 16, approach note §14.6): the agent actions in the session's own ``actions.jsonl`` (its parsed
+    records, the header and ``SYNTHETIC_TOOL_NAMES`` left out), the report's ``total_actions``, and the recall lines
+    ``examine`` showed (#845). A value the report lacks is written as None, which the analysis refuses or counts."""
+    from maxim.simulation.sinks import SYNTHETIC_TOOL_NAMES
+
+    # ``_own_session`` reads no file as no actions: a session without its log has no count, never a counted 0.
+    logged = (sim.data_home / "sim_reports" / sim.session_id / "actions.jsonl").is_file()
+    return {
+        _b4_analysis.NON_CONTACT_KEYS[0]: (
+            sum(1 for a in sim.actions if a.get("tool") not in SYNTHETIC_TOOL_NAMES) if logged else None
+        ),
+        _b4_analysis.NON_CONTACT_KEYS[1]: sim.report.get("total_actions"),
+        _b4_analysis.RECALL_LINES_KEY: sim.report.get("examine_recall_line_count"),
     }
 
 
@@ -1814,6 +1842,9 @@ def run_benchmark(
                 rec["b4"] = {**(rec.get("b4") or {}), "chain_position": position}
             if b4_block is not None:
                 rec["ts"] = launched  # prereq 7 §6: a failed B4 row has no child start, so its own launch time
+                # Amendment 1 item 16: the cause from a closed set, and the time the session took until it failed.
+                rec[_b4_analysis.FAILURE_CAUSE_KEY] = _b4_launch.failure_cause(exc)
+                rec[_b4_analysis.DURATION_KEY] = round(time.time() - launched, 1)
             _b4_stamp(rec)
             out_f.write(json.dumps(rec) + "\n")
             out_f.flush()
@@ -2121,6 +2152,7 @@ def _run_b4_attempt(
             experiment=_b4_fence.B4_EXPERIMENT_ID,
         )
         rec["b4"] = {**(rec.get("b4") or {}), "chain_position": position}
+        rec.update(b4_session_fields(sim))
         _set_b4_row_ts(rec)
         emit(rec)
         done[arm] = sim
@@ -2377,6 +2409,13 @@ def _b4_block_from_args(
         raise _b4_launch.LaunchRefused("--allow-dirty is refused in the B4 launch mode (OB14)")
     _b4_block.check_code(repo_root, pins)
     _b4_block.check_arms(arms, pins)
+    _b4_block.check_phase(
+        repo_root,
+        pins,
+        trials=args.trials,
+        subsim_timeout_s=args.subsim_timeout_s,
+        supervisor_kill_s=args.supervisor_kill_s,
+    )
     if args.seed_base is not None and args.seed_base != pins.data["seed_base"]:
         raise _b4_launch.LaunchRefused(f"--seed-base {args.seed_base} is not the pinned seed_base (OB19)")
     if args.out.name != f"{pins.fire_id}.jsonl":

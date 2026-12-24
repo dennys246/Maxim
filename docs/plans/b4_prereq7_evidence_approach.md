@@ -1210,3 +1210,69 @@ tab), and prereg item 13 says an amendment header is found even inside a code fe
 heading the parser does not see (indented 1–3 spaces, setext, or after a fence inside a list item) leaves text below it
 inside the body, where the freeze still covers it, so nothing unfrozen can count. Prereg item 13 now states the rule
 the gate reads (a heading is a `#` line at column 0) instead of extending the parser further.
+
+## 15. 7b-2: the harness side (2026-12-23)
+
+**Owner decisions (2026-12-23, the recommended options).**
+- **31. The #845 recall count is a structured count.** Counting "You recall" text in `actions.jsonl` was rejected:
+  that file cuts each output at 1,000 characters, so scene text plus three framed recall lines could be cut and the
+  count would come out low without an error.
+- **32. 7b-2 ships as two PRs**, each with its own review round, unlinked on top of 7b-1.
+
+**7b-2a (this PR): the row fields at the source and the pilot's launch preflights.**
+- **The recall count (decision 31).** `examine` returns the recall lines it showed (after the five-line cap) as an int
+  in its result's `metadata`, never in `output`, which the model reads in its follow-up: the measurement does not
+  change the prompt of the system under test. `InstrumentedExecutor` records `ran_as`, the tool the call ran through
+  the executor's alias resolution (`look`, `inspect`, `observe`, `look_at`, `investigate` run `examine`), and for an
+  `examine` call `recall_lines`; both survive the sink's compression. `report.json` sums `recall_lines` over every
+  successful call that ran as `examine` into `examine_recall_line_count`, None when one carries no valid count.
+- Every B4 ok row: `agent_action_count` (the session's parsed `actions.jsonl` records, header and
+  `SYNTHETIC_TOOL_NAMES` left out; None when the session has no `actions.jsonl`), the report's `total_actions` and
+  `examine_recall_line_count`. A value the report lacks is written as None, which the analysis refuses (non-contact,
+  recall) or counts (`duration_s`). A line `_own_session` cannot parse lowers `agent_action_count`; the analysis's
+  equality with `total_actions` then reads the row as not non-contact, as §14.6 intends.
+- `duration_s` has no default: a report without it leaves the row's None (item 16), on June rows too. The attempt
+  check (`_b4_attempts._chain_problems`) used to pass a 0.0 silently; it now refuses an ok row with no time.
+- Every failed B4 row: `failure_cause` from the closed set `_b4_launch.FAILURE_CAUSES` (the class name; any other
+  class is `Unclassified`), and `duration_s`, the seconds from the row's launch to its failure. A timed-out child
+  raises `_b4_launch.SubsimTimeout`. A killed child usually wrote no report, so the server check after it halts the
+  block first: the `BlockHalt` still stops the block, and carries `timed_out`, so the row's cause is `SubsimTimeout`;
+  so does `run_child`'s own halt when a grandchild holds the pipes after the kill (reached only after a timeout).
+- `_b4_block.check_phase`, called by the launch between the arm check and the plan:
+  - the pinned commit holds `scripts/_b4_analysis.py` (`_b4_fence.ANALYSIS_PATH`, the gate's path);
+  - the phase's scenarios and trials are the pass table's frozen `complete` spec on origin/main, read by the gate's
+    own reader (`_b4_verdict._spec`), and `--trials` must be that n with trials `1..n`: every block of a fire then
+    plans in the same ids, and the launch and the gate count the same fire (an addition of this build);
+  - the pilot's session, `--subsim-timeout-s` plus the kill grace (`grace_for`) plus the drain after the kill
+    (`KILL_DRAIN_S`), is at most 7,200 s;
+  - the estimate at that bound × the fire's sessions × 2 + 2 days is at most 28 days. At the pilot's size (24
+    sessions) it is 6 days, so this check cannot fire in 7b-2a; it is 7b-2b's check with measured times.
+  - The engagement and confirmatory launches are refused until 7b-2b.
+- Not changed, stated: an exception after a sim returns (building or writing its row) or while copying a prior's home
+  writes no failed row (as before 7b-2a). The exception ends the fire with no close marker, so that attempt can never
+  pass (`test_b4_block.py::test_an_untyped_stop_writes_no_close`); the session is simply absent from the failure
+  counts. Owner, 2026-12-23: kept as stated here; 7b-2b writes the failed row from the outer handler.
+
+**Code review round 1 (executor, architecture, wire integrity), folded.** Cross-confirmed BLOCKER: the count missed
+aliased calls (`look` runs `examine`), so it came out low with no error; now counted by `ran_as`, with a test through
+the real executor. BLOCKER (wire): the orchestrator characterization golden pins every `report.json` key; it is
+regenerated in its own commit by its rule (clean `src/`, the new key the only change). SHOULD-FIX, all folded: the
+count rode in `output`, so the model saw it (moved to `metadata`); the per-phase n was a second literal beside the
+pass table's (read from the spec, `PHASE_TRIALS` dropped); the estimate counted the block's scenarios (the spec's
+now); the bound ignored the kill grace; a halt after a timeout recorded `BlockHalt`. NITs folded: `ANALYSIS_PATH` moved
+to `_b4_fence`; the 28-day constants cross-referenced; the cause names tested as real classes; a pilot launch through
+the real preflight; a missing `actions.jsonl` gives None.
+
+**Delta round 2 (one reader, executor + wire, 2026-12-23).** No BLOCKER. SHOULD-FIX, folded: `run_child`'s halt after
+the kill drain left `timed_out` False, so that timeout was recorded as `BlockHalt` (a report field, never a verdict
+input; now set, with a test). NITs, all fail-closed, folded: a pass table that is not a JSON object is a typed refusal,
+not a traceback; a failed `git show` names itself; the spec's trials must be exact ints (`True` and `1.0` compare equal
+to 1); the session bound counts the drain after the kill. A failed row's `duration_s` also counts the server check before
+the row, so the measured times the next phase reads run high, never low. The folds are all in `scripts/`, small, and
+each has a deletion probe; by the stop rule no further round is owed.
+
+**7b-2b (next PR).** The engagement row allow-list (§14.4) with its gate refusal and the test tying it to the fence
+and judge; a failed row for an exception after a sim returns (above); the per-trial cleanup and the outside-log
+refusal; the engagement and confirmatory launches: the earlier
+fire's measured times (refusing `sessions_without_duration > 0`), the unvoided `MODEL_CHOSEN` pilot, the committed
+`ENGAGEMENT_REPORTED` verdict and §14.3's cross-fire rule as it would stand.

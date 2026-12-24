@@ -21,6 +21,10 @@ from maxim.utils.logging import log_swallowed_exception
 # ExamineTool recall: search this many matches, show at most this many past ones (#845).
 _RECALL_SEARCH_LIMIT = 10
 _RECALL_SHOWN_LIMIT = 3
+# The recall lines a successful examine showed, an int in its result's ``metadata`` (#845, B4 prerequisite 7b-2):
+# never in ``output``, which the model reads in its follow-up and ``actions.jsonl`` cuts at 1,000 characters. The sim's
+# recorder copies it onto ``ActionRecord.recall_lines`` and the report sums it into ``examine_recall_line_count``.
+RECALL_LINES_METADATA_KEY = "recall_lines"
 
 if TYPE_CHECKING:
     from maxim.simulation.bridge import SimulationBridge
@@ -375,6 +379,7 @@ class ExamineTool(Tool):
                     "target": target,
                     "observation": f"You don't see anything notable about {target}.",
                 },
+                metadata={RECALL_LINES_METADATA_KEY: 0},
             )
 
         # Deduplicate while preserving order
@@ -386,12 +391,14 @@ class ExamineTool(Tool):
                 unique.append(obs)
 
         shown = unique[:5]
+        shown_recalled = [recalled[line] for line in shown if line in recalled]
         # What reaches the LLM is a use (memory-strength Phase 1); the search itself is not.
-        activate_after_use(self._hippocampus, (recalled[line] for line in shown if line in recalled), source="tool")
+        activate_after_use(self._hippocampus, shown_recalled, source="tool")
         return ToolResult(
             success=True,
             output={
                 "target": target,
                 "observation": " ".join(shown),
             },
+            metadata={RECALL_LINES_METADATA_KEY: len(shown_recalled)},
         )
