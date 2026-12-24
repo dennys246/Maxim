@@ -69,13 +69,13 @@ PERMISSIVE_HELPER_CALLERS: dict[tuple[str, str, str], str] = {
 
 DIRECT_TOOL_CALLS: dict[tuple[str, str, str], str] = {
     ("runtime/executor.py", "Executor._run_started", "tool.run"): "THE dispatch: runs the object the gates judged",
-    ("runtime/loop_perception.py", "_checked_call", "tool.execute"): "auto_sense, after executor.check (V6)",
+    ("turn/auto_sense.py", "_checked_call", "tool.execute"): "auto_sense, after executor.check (V6)",
     ("integration/bio_enrichment.py", "BioEnrichmentPipeline._dispatch_reflex_tool", "tool.execute"): "the sim "
     "world's body reflexes (damage_component, set_entity_sensor): the world acting on its own body, no agent "
     "executor in the pipeline",
     ("simulation/tools.py", "OrchestratorActorTool.execute", "eph_tool.execute"): "the narrator's actor composite: "
     "runs inside the narrator's own dispatch (its tools are ALL, V12)",
-    ("runtime/loop_perception.py", "auto_sense", "_sense.execute"): "auto_sense's interoception call, after "
+    ("turn/auto_sense.py", "auto_sense", "_sense.execute"): "auto_sense's interoception call, after "
     "executor.check (V6)",
 }
 

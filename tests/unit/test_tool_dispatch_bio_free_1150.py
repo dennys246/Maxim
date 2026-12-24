@@ -22,23 +22,14 @@ from pathlib import Path
 
 from tests._child_env import isolation_env, without_maxim_overrides
 
+from maxim.utils.audit import BIO_LAYERS
+
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 
-# baseline_floors.md §Guards: the packages LAYER_RULES["baselines"] denies that are bio, plus ``time`` (the SCN).
-BIO_PACKAGES = (
-    "memory",
-    "decisions",
-    "embodiment",
-    "harm",
-    "default_network",
-    "salience",
-    "imagination",
-    "integration",
-    "reactions",
-    "proprioception",
-    "time",
-)
+# The ONE bio list (``utils/audit.py::BIO_LAYERS``, B2 #1352): whole packages and dotted leaves (``time.scn``, the SCN;
+# ``time.agent_time`` is a port, not bio), so this check and the static layer rule cannot drift.
+BIO_PACKAGES = tuple(BIO_LAYERS)
 
 _PRELUDE = textwrap.dedent(
     """
@@ -50,7 +41,7 @@ _PRELUDE = textwrap.dedent(
     assert Path(maxim.__file__).resolve().is_relative_to(Path(sys.argv[2]).resolve()), maxim.__file__
 
     def bio_loaded():
-        return sorted(m for m in sys.modules if m.startswith("maxim.") and m.split(".")[1] in BIO)
+        return sorted(m for m in sys.modules if any(m == "maxim." + b or m.startswith("maxim." + b + ".") for b in BIO))
     """
 )
 

@@ -1000,11 +1000,12 @@ def test_a_voice_question_from_the_mailbox_is_enriched_recall_only(monkeypatch, 
 # the raise must come FROM that site's statement.
 
 
-def _raised_at(excinfo: Any, marker: str) -> bool:
-    """Whether a frame IN ``loop_perception.py`` is the statement carrying ``marker`` (the site's own emit). The
-    test's own ``_run(..., sim_log_raises_once_on=marker)`` line carries the marker too, so only source frames count
-    (#1843 review)."""
-    return any(Path(str(e.path)).name == "loop_perception.py" and marker in str(e.statement) for e in excinfo.traceback)
+def _raised_at(excinfo: Any, marker: str, source: str = "loop_perception.py") -> bool:
+    """Whether a frame IN ``source`` (the site's module: ``loop_perception.py``, or ``auto_sense.py`` since the
+    auto-sense sweep moved into ``maxim.turn``, B2 #1352) is the statement carrying ``marker`` (the site's own emit).
+    The test's own ``_run(..., sim_log_raises_once_on=marker)`` line carries the marker too, so only source frames
+    count (#1843 review)."""
+    return any(Path(str(e.path)).name == source and marker in str(e.statement) for e in excinfo.traceback)
 
 
 def test_a_fault_at_the_imagination_skipped_trace_ends_the_run_863(monkeypatch, tmp_path):
@@ -1028,7 +1029,7 @@ def test_a_fault_at_the_auto_sense_trace_ends_the_run_863(monkeypatch, tmp_path)
             executor=_executor(_AutoFire([], "scan", out="[SCENE] a hall")),
             sim_log_raises_once_on="auto-sense:",
         )
-    assert _raised_at(excinfo, "auto-sense:"), excinfo.traceback
+    assert _raised_at(excinfo, "auto-sense:", source="auto_sense.py"), excinfo.traceback
 
 
 def test_a_fault_at_the_audio_orient_trace_ends_the_run_863(monkeypatch, tmp_path):

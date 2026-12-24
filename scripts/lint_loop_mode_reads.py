@@ -5,7 +5,9 @@
 Network) and what dispatch enforces read ONE value, ``loop_state.operational_mode(executor, state)``, which
 delegates to ``Executor.effective_operational_mode()`` (the operator's grant, else the loop's mode source,
 normalised; owner decisions on #963, 2026-10-09). The loop state's raw RUN mode, ``loop_state.run_mode(state)``,
-serves the two lifecycle reads only (the ``shutdown`` sentinel and the ``maxim_runtime["mode"]`` copy). Before
+serves the two lifecycle reads only: the ``shutdown`` sentinel and the ``maxim_runtime["mode"]`` copy. Both functions
+are defined in ``turn/mode.py`` since B2 #1352 (the turn policy the bare-LLM arm shares); ``loop_state`` re-exports
+them. Before
 #963 the follow-up type read ``state.data.get("mode", "live")`` and ignored a passive grant.
 
 Whole-tree, not diff-scoped: no git, no env, no suppression comments. Every run prints the scan set and the
@@ -13,7 +15,8 @@ allowlist with each entry's measured count. Exit 1 on a finding, 2 on a broken s
 
 **Scope (rules A and E).** The seeds ``runtime/agent_loop.py``, ``runtime/tool_dispatch.py`` and
 ``runtime/loop_*.py``, plus ``runtime/executor.py`` and the executor wrapper modules (``WRAPPERS``), plus the
-transitive closure of their ``maxim.runtime.*`` imports: ``import``/``from`` (absolute, relative, ``from
+transitive closure of their ``maxim.runtime.*`` and ``maxim.turn.*`` imports (the turn policy moved out of the loop's
+modules, B2 #1352): ``import``/``from`` (absolute, relative, ``from
 maxim.runtime import <submodule> [as x]``), lazy imports inside functions, and ``import_module("maxim.runtime.x")``
 with a constant string. A later slice's new helper module is in scope as soon as the loop imports it. A missing
 required seed, or a closure smaller than ``MIN_SCOPE``, exits 2: a scope that silently shrank is not a pass.
@@ -35,8 +38,9 @@ and any ``def effective_operational_mode`` / ``def operational_override`` outsid
 ``hasattr`` string naming a rule-E function sink (``getattr(ctrl, "configure_dn_for_mode")(...)``). No allowlist.
 
 **Rule C (repo-wide).** Any reference to ``run_mode`` (a Name, an attribute such as ``loop_state.run_mode``, a
-``getattr`` string, an ``import ... as`` alias) outside ``loop_state.py``'s ``run_mode``, ``shutdown_requested``,
-``seed_runtime_run_mode`` and ``operational_mode``, and the loop's mode source: a ``lambda`` passed to
+``getattr`` string, an ``import ... as`` alias) outside ``turn/mode.py``'s ``run_mode`` and ``operational_mode``,
+``loop_state.py``'s ``shutdown_requested`` and ``seed_runtime_run_mode`` and its plain (un-aliased) import of
+``run_mode`` from ``maxim.turn.mode`` (the re-export), and the loop's mode source: a ``lambda`` passed to
 ``set_mode_source`` inside ``loop_setup.py::_prepare_executor`` (and ``loop_setup.py``'s plain import of it).
 No allowlist.
 
@@ -111,12 +115,13 @@ _REF_RE = re.compile(r"#\d+")
 
 ALLOWLIST: list[dict[str, object]] = [
     {
-        "file": "runtime/loop_state.py",
+        "file": "turn/mode.py",
         "qualname": "run_mode",
         "count": 1,
         "axis": "lifecycle",
         "ref": "#963",
-        "reason": "THE raw read of the loop state's run mode; rule C confines its callers to the lifecycle helpers",
+        "reason": "THE raw read of the loop state's run mode (moved from loop_state, B2 #1352); rule C confines its "
+        "callers to the lifecycle helpers",
     },
     {
         "file": "runtime/loop_state.py",
@@ -203,8 +208,15 @@ _B_SITES = frozenset(
         "Executor.effective_operational_mode",
     }
 )
-# Rule C: loop_state's accessor functions (the loop_setup lambda is checked structurally).
+# Rule C: loop_state's accessor functions (the loop_setup lambda is checked structurally), and the two accessors'
+# home since B2 #1352. ``loop_state``'s own ``run_mode``/``operational_mode`` stay allowed for a tree that still
+# defines them there (the lint's fixture trees).
 _C_SITES = frozenset({"run_mode", "shutdown_requested", "seed_runtime_run_mode", "operational_mode"})
+_C_TURN_FILE = "turn/mode.py"
+_C_TURN_MODULE = "maxim.turn.mode"
+_C_TURN_SITES = frozenset({"run_mode", "operational_mode"})
+# The packages whose imports the scope follows (``maxim.turn``: the turn policy moved out of the loop, B2 #1352).
+_SCOPE_PACKAGES = ("runtime", "turn")
 
 _E_ACCEPTED_CALLS = frozenset({"operational_mode", "effective_operational_mode"})
 _E_FALLBACK = "passive"
@@ -356,9 +368,10 @@ def _aliases(func: ast.AST | None, tree: ast.Module) -> set[str]:
 
 
 def _module_file(pkg_root: Path, dotted: str) -> str | None:
-    """``maxim.runtime.x`` -> ``runtime/x.py`` (or the package ``__init__.py``), relative to src/maxim."""
+    """``maxim.runtime.x`` -> ``runtime/x.py`` (or the package ``__init__.py``), relative to src/maxim; the same for
+    ``maxim.turn.x``."""
     parts = dotted.split(".")
-    if parts[:2] != ["maxim", "runtime"]:
+    if len(parts) < 2 or parts[0] != "maxim" or parts[1] not in _SCOPE_PACKAGES:
         return None
     base = pkg_root.joinpath(*parts[1:])
     if (base / "__init__.py").is_file():
@@ -374,7 +387,8 @@ def _package_of(rel: str) -> list[str]:
 
 
 def runtime_imports(m: Module) -> set[str]:
-    """Every ``maxim.runtime...`` dotted name the module imports, anywhere in it (lazy imports included)."""
+    """Every ``maxim.runtime...`` / ``maxim.turn...`` dotted name the module imports, anywhere in it (lazy imports
+    included)."""
     out: set[str] = set()
     for node in ast.walk(m.tree):
         if isinstance(node, ast.Import):
@@ -391,7 +405,9 @@ def runtime_imports(m: Module) -> set[str]:
         elif isinstance(node, ast.Call) and _call_name(node) in ("import_module", "__import__"):
             if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 out.add(node.args[0].value)
-    return {name for name in out if name == "maxim.runtime" or name.startswith("maxim.runtime.")}
+    return {
+        name for name in out if any(name == f"maxim.{p}" or name.startswith(f"maxim.{p}.") for p in _SCOPE_PACKAGES)
+    }
 
 
 def scan_set(root: Path) -> dict[str, Module]:
@@ -515,7 +531,17 @@ def rule_b(m: Module) -> list[Finding]:
 
 
 def _c_allowed(m: Module, node: ast.AST) -> bool:
+    if m.rel == _C_TURN_FILE:
+        return _qual(m, node) in _C_TURN_SITES
     if m.rel == "runtime/loop_state.py":
+        if isinstance(node, ast.alias):  # the re-export of turn.mode's accessor: from turn.mode, never renamed
+            imp = m.parents.get(node)
+            return (
+                node.asname is None
+                and isinstance(imp, ast.ImportFrom)
+                and imp.level == 0
+                and imp.module == _C_TURN_MODULE
+            )
         return _qual(m, node) in _C_SITES
     if m.rel != "runtime/loop_setup.py":
         return False

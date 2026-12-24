@@ -13,25 +13,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
 from maxim.agents.autonomy import AutonomyLevel
+from maxim.turn.followup import FollowupView  # noqa: F401  (moved to turn/, B2 #1352)
 from maxim.utils.input_source import InputSource
-
-# The agent-level LLM call timeout (moved from ``agents/llm_worker.py`` by #1150, which re-exports it; the
-# shared dispatch path reads it without loading the worker).
-#
-# The pre-Plan-3.5 default was 60s, a mesh-era value that was smaller
-# than the HTTP layer's read timeout. That inverted ordering meant the
-# agent-level timeout fired routinely on normal 14B inference (63-64s
-# observed with Qwen-14B through Cloudflare), abandoning the in-flight
-# call via ``future.cancel()`` which only sets a flag and does NOT stop
-# the running thread. The orphan kept ``_inference_lock`` held until
-# the underlying HTTP call eventually errored, blocking every
-# subsequent request and stacking 60s timeouts back-to-back.
-#
-# The new default (300s) is strictly larger than the HTTP layer's
-# timeout so the HTTP layer always errors first. Override via
-# ``MAXIM_LLM_CALL_TIMEOUT_S`` for edge cases (clamped 10s-1800s).
-
-DEFAULT_LLM_CALL_TIMEOUT_S: float = 300.0
 
 # The lane every planning call (the narrator's and the agent-under-test's) is dispatched on, and the lane the
 # simulation's stall detector asks the in-flight call registry about: ONE constant, so the two can never drift apart
@@ -62,8 +45,9 @@ class LLMBackend(Protocol):
         provider_hint: str | None = None,
         request_context: dict[str, Any] | None = None,
         system_override: str | None = None,
+        tool_system: str | None = None,
     ) -> dict[str, Any] | None:
-        """Generate a JSON response from the LLM."""
+        """Generate a JSON response from the LLM (``tool_system``: ``LLMRouter.generate_json``'s, B2 #1352)."""
         ...
 
 
@@ -149,24 +133,7 @@ class InboundFeed(Protocol):
     def ack(self, ids: list[int]) -> None: ...
 
 
-@dataclass(frozen=True)
-class FollowupView:
-    """A tool follow-up as a prompt renders it (#1943, P3): built ONCE by ``runtime.loop_submit.followup_view``, the
-    only producer, through the one framing step (``_framed_followup``; #835 deleted the synthetic ``[ACTION_FOLLOWUP``
-    input line, so the result never travels as an input). It carries the
-    ALREADY-FRAMED result and the SAFE tool name (``content_safety.safe_tool_name``), never the raw result or the raw
-    tool name, plus the query the follow-up answers and that query's bound origin, so the follow-up prompt's
-    ``=== Original Request ===`` section is labelled by who said it.
-
-    Runtime-ephemeral: built and consumed within one submit (and its deliberation continuations), never persisted
-    and never sent on a wire, so the CC3 forward-compat rule for frozen dataclasses does not apply."""
-
-    followup_type: str  # "process" | "respond" | "engage" | "refused"
-    tool: str  # safe_tool_name(...) of the tool that ran
-    mode: str
-    framed_result: str  # frame_tool_output(...) of the result
-    query: str
-    query_origin: InputSource
+# ``FollowupView`` lives in ``maxim.turn.followup`` (B2 #1352), re-exported above.
 
 
 @dataclass(order=True)

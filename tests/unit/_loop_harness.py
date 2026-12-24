@@ -120,6 +120,10 @@ _PREIMPORT: tuple[str, ...] = (
     "maxim.runtime.worker_pool",
     "maxim.simulation.sim_logger",
     "maxim.time.temporal_event",
+    # B2 #1352: maxim.time's init re-exports the SCN and the oscillator lazily, so they are first imported when the
+    # loop builds the SCN
+    "maxim.time.oscillator",
+    "maxim.time.scn",
     "maxim.tools.introspection",
     "maxim.utils.agent_output",
     "maxim.utils.paths",

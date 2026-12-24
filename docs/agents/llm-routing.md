@@ -102,7 +102,7 @@ Regression guard: [tests/unit/test_http_public_only.py](../../tests/unit/test_ht
   - required-if-it-has-an-LLM on `FearAgent`, `EntityDesigner` and `ToolPainBridge`;
   - for function-shaped callers, the role is bound at the call itself.
   `utils/call_identity.py::role_scope` wraps exactly ONE router-call expression (the primitives are dependency-free, so the router's import closure stays `httpx`-free for the atonia gate). Its token is shared by reference and claimed by test-and-set at `LLMRouter._complete_text`, before any context copy, so a second dispatch under one scope (a helper or wrapper calling the router twice) is `unattributed` rather than inheriting the role.
-- **The request dict's `"agent"` / `"agent_id"` keys** feed only `component` (the code path). `agents/llm_worker.py::_normalize_request_context` is the one bridge, and the cloud audit, the peer events, `dispatch_exhausted*`, `X-Maxim-Agent-Id`, `InstrumentedExecutor` and `sim_logger.current_agent_id` all read the normalized or bound identity.
+- **The request dict's `"agent"` / `"agent_id"` keys** feed only `component` (the code path). `models/language/types.py::_normalize_request_context` (moved out of `agents/llm_worker.py` by B2 #1352, which re-exports it) is the one bridge, and the cloud audit, the peer events, `dispatch_exhausted*`, `X-Maxim-Agent-Id`, `InstrumentedExecutor` and `sim_logger.current_agent_id` all read the normalized or bound identity.
 - **Counts:** `call_accounting` counts each router's dispatches per (role, agent_id) (`identities`, distinct ids capped, reserved ids exact). That is the record B0b's claim reads; B0b's verdict itself is not built here.
 
 Regression guard:

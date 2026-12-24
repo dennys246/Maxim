@@ -26,7 +26,7 @@ from maxim.models.language.token_counter import (
     TokenCounter,
     _LazyTokenCounter,
 )
-from maxim.models.language.prompt_formats import _build_prompt
+from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER, _build_prompt
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.config import LLMConfig, load_llm_config
@@ -43,6 +43,7 @@ from maxim.models.language.types import (
     BackendModelMissing,
     BackendInferenceBroken,
     BackendContextOverflow,
+    _normalize_request_context,
 )
 from maxim.models.language.cloud_dispatch import (
     ANTHROPIC_TYPES,
@@ -74,7 +75,7 @@ def normalize_provider_type(raw: object) -> str:
 def _session_and_lane(request_context: Any) -> tuple[str | None, str | None]:
     """The simulation session a dispatch is bound to and its lane (#1265): the request dict's value when it has one,
     else the bound request context's (``utils.http.current_context``, which every sim path binds with
-    ``context_scope``), the same layering as ``llm_worker._normalize_request_context`` without minting a request id.
+    ``context_scope``), the same layering as ``models.language.types._normalize_request_context`` without minting a request id.
     ``None`` for either when neither holds a string. Never raises: it runs before the dispatch's ``try``."""
     d = request_context if isinstance(request_context, dict) else {}
     session_id, lane = d.get("session_id"), d.get("lane")
@@ -209,7 +210,6 @@ def _split_prompt_segments(tool_prompt: str) -> tuple[str, str, bool]:
     True, and the router counts it in its session record (``prompt_guard_counts``, #1749), since such a prompt is never
     cached."""
     global _segment_split_refused
-    from maxim.agents.prompt_builder import PROMPT_SEGMENT_DELIMITER
     from maxim.utils.cloud_redaction import has_private_section
 
     count = tool_prompt.count(PROMPT_SEGMENT_DELIMITER)
@@ -982,7 +982,7 @@ class LLMRouter:
         state. They are NOT in ``_dispatch_attempts`` (never tried).
 
         **R3 review fix:** delegates to
-        :func:`maxim.agents.llm_worker._normalize_request_context` (the
+        :func:`maxim.models.language.types._normalize_request_context` (the
         canonical Plan 2 R2b shim) instead of reading ``ctx.get("agent")``
         inline. The shim is the only sanctioned bridge between the
         legacy dict-shape ``request_context`` and typed
@@ -991,10 +991,6 @@ class LLMRouter:
         """
         attempts = list(self._dispatch_attempts)
         self._dispatch_attempts.clear()
-
-        # Lazy import avoids a circular dependency via
-        # agents.llm_worker → router.
-        from maxim.agents.llm_worker import _normalize_request_context
 
         ctx = _normalize_request_context(request_context)
         data: dict[str, Any] = {
@@ -1027,8 +1023,6 @@ class LLMRouter:
         Plan 4 C4: fires IFF all candidates were eliminated by drain
         AND there were candidates before drain.
         """
-        from maxim.agents.llm_worker import _normalize_request_context
-
         ctx = _normalize_request_context(request_context)
         log_structured(
             logger,
@@ -1077,9 +1071,6 @@ class LLMRouter:
         """Append one cloud-audit record. Its identity is the normalized one (#1227): ``agent`` is the BOUND
         agent_id (``"unattributed"`` when no boundary bound one), ``role`` the dispatch's claimed role and
         ``component`` the request dict's legacy ``"agent"`` label. Before #1227 ``agent`` was that raw label."""
-        # Lazy import avoids a circular dependency via agents.llm_worker → router.
-        from maxim.agents.llm_worker import _normalize_request_context
-
         ctx = _normalize_request_context(request_context)
         entry = CloudAuditEntry(
             timestamp=time.time(),
@@ -1579,8 +1570,6 @@ class LLMRouter:
         # (``any_call_in_flight(tier=<its lane>)``). The cost-budget tier
         # ("normal"/"warning"/...) never matched it, so every nudge fired
         # during legitimate inference (#1042).
-        from maxim.agents.llm_worker import _normalize_request_context
-
         lane = _normalize_request_context(request_context).lane
         # The time the caller allowed this call (LLMWorker stamps its effective timeout): a non-streaming call is
         # judged wedged by age against it.
@@ -2539,6 +2528,7 @@ Return JSON exactly like:
         tools: list[dict[str, Any]] | None = None,
         thinking: dict[str, Any] | None = None,
         stream: bool = False,
+        tool_system: str | None = None,
     ) -> dict[str, Any] | None:
         """Generate a JSON response from a prompt.
 
@@ -2554,10 +2544,16 @@ Return JSON exactly like:
             tools: Optional tool definitions for native tool use (Claude/OpenAI).
             thinking: Optional extended thinking config (e.g. {"budget_tokens": 5000}).
             stream: Whether to stream the response.
+            tool_system: For a ``TOOL_PROMPT|`` prompt only, the system prompt in place of
+                ``SYSTEM_TOOL_RESPONSE``, with no planning-mode swap (B2 #1352: the bare-LLM floor arm sends its
+                own prompt through the same tool-call reading). ``None`` (every Maxim caller) keeps today's path.
+                Given with any other prompt it raises ``ValueError``: the caller's system prompt would be dropped.
 
         Returns:
             Parsed JSON dict or None if generation failed.
         """
+        if tool_system is not None and not prompt.startswith("TOOL_PROMPT|"):
+            raise ValueError("generate_json(tool_system=...) takes a TOOL_PROMPT| prompt only (it would be dropped)")
         if not self.enabled():
             return None
         backend = self._get_backend()
@@ -2590,6 +2586,7 @@ Return JSON exactly like:
                 max_tokens,
                 provider_hint=provider_hint,
                 request_context=request_context,
+                system=tool_system,
             )
 
         # Standard JSON generation path
@@ -2710,6 +2707,7 @@ Return JSON exactly like:
         *,
         provider_hint: str | None = None,
         request_context: dict[str, Any] | None = None,
+        system: str | None = None,
     ) -> dict[str, Any] | None:
         """Generate a tool-aware response with full context.
 
@@ -2720,6 +2718,10 @@ Return JSON exactly like:
         - Agent states
 
         Returns a structured response with action, reasoning, and optional next_actions.
+
+        ``system`` (B2 #1352) replaces ``SYSTEM_TOOL_RESPONSE`` and turns the planning-mode detection off: a caller
+        that brings its own system prompt (the bare-LLM floor arm) gets the JSON-only path whatever the prompt says.
+        ``None`` keeps today's behaviour byte for byte.
         """
         # Detect PLANNING mode from the prompt banner. Match against key phrase
         # that appears in both old and new banner formats. Detect on the FULL
@@ -2730,7 +2732,7 @@ Return JSON exactly like:
 
         # Decided on the prompt's own text only: a framed page must not flip the system prompt (#823).
         _prompt_own_text = outside_tool_output(tool_prompt)
-        is_planning_mode = "PLANNING MODE" in _prompt_own_text and "APPROVAL" in _prompt_own_text
+        is_planning_mode = system is None and "PLANNING MODE" in _prompt_own_text and "APPROVAL" in _prompt_own_text
 
         # Prompt-caching split (prompt_caching_for_cloud_backends.md Phase 1):
         # PromptBuilder emits ``<stable_prefix>\x1e<dynamic_remainder>``. Route
@@ -2755,7 +2757,7 @@ IMPORTANT: Follow the PLANNING MODE format exactly as shown above.
 First write your proposal in plain text, then <|action_json|>, then the JSON."""
         else:
             # NORMAL MODE: JSON-only response
-            system = _SYSTEM_TOOL_RESPONSE
+            system = _SYSTEM_TOOL_RESPONSE if system is None else system
             user = f"""{tool_prompt}
 
 Respond with ONLY a valid JSON object. No text before or after the JSON."""
