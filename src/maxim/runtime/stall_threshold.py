@@ -192,9 +192,9 @@ def non_streaming_age_bound_s(lane_timeout_s: float | None = None, allowed_s: fl
     the time it was allowed — its own ``allowed_s`` (the worker's effective timeout, a timeout-retry's doubled
     allowance included) or, when the caller did not say, the worker's call timeout (``MAXIM_LLM_CALL_TIMEOUT_S``,
     default 300 s) — or a longer configured lane timeout, plus the stall margin."""
-    from maxim.agents.llm_worker import _read_llm_call_timeout_env
+    from maxim.turn.timeout import read_llm_call_timeout_env  # the call timeout's one reader (B2 #1352)
 
-    own = allowed_s if allowed_s is not None and allowed_s > 0 else _read_llm_call_timeout_env()
+    own = allowed_s if allowed_s is not None and allowed_s > 0 else read_llm_call_timeout_env()
     allowed = max(own, float(lane_timeout_s or 0.0))
     return allowed + _read_clamped_env("MAXIM_STALL_MARGIN_S", DEFAULT_STALL_MARGIN_S, lo=0.0, hi=120.0)
 

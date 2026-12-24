@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
+from pathlib import Path
 
 import pytest
+
+import maxim.time
 
 from maxim.utils.audit import (
     BASELINE_PATH,
     DISPOSITION_ACCEPTED,
     DISPOSITION_TYPING_ONLY,
     DISPOSITION_UNREVIEWED,
+    BIO_LAYERS,
     LAYER_RULES,
     SCOPE_FUNCTION_LOCAL,
     SCOPE_MODULE,
@@ -25,8 +30,9 @@ from maxim.utils.audit import (
     format_diff,
     load_baseline,
     parse_baseline,
+    _forbidden_entry,
+    _lazy_table,
     render_baseline,
-    target_layer,
 )
 
 
@@ -149,11 +155,19 @@ class TestImportShapes:
         (v,) = self._run(tmp_path, "import maxim.agents.bus\n")
         assert v.names == ("maxim.agents.bus",)
 
-    def test_target_layer(self):
-        assert target_layer("maxim.tools.base") == "tools"
-        assert target_layer("tools.base") == "tools"
-        assert target_layer("maxim") is None
-        assert target_layer("numpy") is None
+    def test_forbidden_entry(self):
+        assert _forbidden_entry("maxim.tools.base", ["tools"]) == "tools"
+        assert _forbidden_entry("tools.base", ["tools"]) == "tools"
+        assert _forbidden_entry("maxim.time.scn.SCN", ["time.scn"]) == "time.scn"  # the matched rule entry, dotted
+        assert _forbidden_entry("maxim", ["tools"]) is None
+        assert _forbidden_entry("numpy", ["tools"]) is None
+
+    def test_a_bare_stdlib_name_is_never_a_layer(self):
+        """``import math`` / ``import time`` are the stdlib: a bare name is read as a layer (``test_detect_bare_import``)
+        only when it is not a standard-library module, or the bio list's whole ``math`` entry would deny the stdlib."""
+        assert _forbidden_entry("math", ["math"]) is None
+        assert _forbidden_entry("time.monotonic", ["time.scn", "time"]) is None
+        assert _forbidden_entry("maxim.math", ["math"]) == "math"
 
 
 class TestEdgeCases:
@@ -171,6 +185,202 @@ class TestEdgeCases:
         assert violations == []
 
 
+class TestBareArmLayers:
+    """B2 #1352: ``baselines`` denies the bio list, ``runtime`` and ``agents`` except its three ``may_import`` modules
+    (owner D2/D6); ``turn`` denies the same with no exception. A fixture tree, because the audit skips a missing
+    layer directory (neither exists on main before the loop lands)."""
+
+    def _rules(self, tmp_path, layer, body):
+        d = tmp_path / layer
+        d.mkdir()
+        (d / "__init__.py").write_text("")
+        (d / "mod.py").write_text(body)
+        return sorted((v.rule, v.imported_module) for v in audit_architecture(src_root=tmp_path))
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "from maxim.runtime import tool_dispatch\n",
+            "from maxim.runtime.tool_dispatch import capped_execute_and_learn\n",
+            "import maxim.runtime.tool_dispatch\n",
+            "from maxim.runtime import executor, tool_dispatch\n",
+            "from maxim.runtime.executor import Executor\n",
+            "from maxim.agents.autonomy import AutonomyController\n",
+            "from maxim.agents import autonomy\n",
+            "from ..runtime import tool_dispatch\n",
+            "from ..agents.autonomy import AutonomyController\n",
+            "from maxim.time.agent_time import PerceivedTime\n",  # the clock port is not bio
+            "from maxim.models.language.router import LLMRouter\n",
+            "import math\nimport time\nfrom time import monotonic\n",  # the stdlib, not maxim.math / maxim.time
+        ],
+    )
+    def test_the_bare_arm_may_import_its_three_modules(self, tmp_path, body):
+        assert self._rules(tmp_path, "baselines", body) == []
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            (
+                "from maxim.runtime import loop_state\n",
+                [("baselines must_not_import runtime", "maxim.runtime.loop_state")],
+            ),
+            (
+                "from maxim.runtime import tool_dispatch, loop_state\n",
+                [("baselines must_not_import runtime", "maxim.runtime.loop_state")],
+            ),
+            ("import maxim.runtime\n", [("baselines must_not_import runtime", "maxim.runtime")]),
+            ("from maxim import runtime\n", [("baselines must_not_import runtime", "maxim.runtime")]),
+            # near misses: a module boundary, not a string prefix
+            (
+                "from maxim.runtime.tool_dispatch_extra import x\n",
+                [("baselines must_not_import runtime", "maxim.runtime.tool_dispatch_extra")],
+            ),
+            (
+                "import maxim.agents.autonomy_policy\n",
+                [("baselines must_not_import agents", "maxim.agents.autonomy_policy")],
+            ),
+            (
+                "from maxim.agents.llm_worker import LLMWorker\n",
+                [("baselines must_not_import agents", "maxim.agents.llm_worker")],
+            ),
+            ("from ..runtime import loop_state\n", [("baselines must_not_import runtime", "maxim.runtime.loop_state")]),
+            (
+                "from maxim.memory.hippocampus import Hippocampus\n",
+                [("baselines must_not_import memory", "maxim.memory.hippocampus")],
+            ),
+            ("from maxim.time.scn import SCN\n", [("baselines must_not_import time.scn", "maxim.time.scn")]),
+            ("from maxim.time import scn\n", [("baselines must_not_import time.scn", "maxim.time.scn")]),
+            (
+                "from maxim.math.angular_gyrus import AngularGyrus\n",
+                [("baselines must_not_import math", "maxim.math.angular_gyrus")],
+            ),
+            # ``math`` is whole: its __init__ loads angular_gyrus, so every maxim.math import loads the memory stack
+            ("from maxim.math.ips import IPS\n", [("baselines must_not_import math", "maxim.math.ips")]),
+            ("from maxim.math.linalg import solve\n", [("baselines must_not_import math", "maxim.math.linalg")]),
+            ("from maxim.math import AngularGyrus\n", [("baselines must_not_import math", "maxim.math")]),
+            (
+                "from maxim.planning import AdaptivePlanner\n",
+                [("baselines must_not_import planning", "maxim.planning")],
+            ),
+            (
+                "from maxim.retrieval.base import RetrievalSignal\n",
+                [("baselines must_not_import retrieval", "maxim.retrieval.base")],
+            ),
+            ("from maxim.similarity import lsh\n", [("baselines must_not_import similarity", "maxim.similarity")]),
+        ],
+    )
+    def test_the_bare_arm_is_denied_everything_else(self, tmp_path, body, expected):
+        assert self._rules(tmp_path, "baselines", body) == expected
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("from maxim.runtime import tool_dispatch\n", [("turn must_not_import runtime", "maxim.runtime")]),
+            (
+                "from maxim.runtime.loop_state import run_mode\n",
+                [("turn must_not_import runtime", "maxim.runtime.loop_state")],
+            ),
+            (
+                "from maxim.agents.autonomy import AutonomyController\n",
+                [("turn must_not_import agents", "maxim.agents.autonomy")],
+            ),
+            ("from maxim.decisions.nac import NAc\n", [("turn must_not_import decisions", "maxim.decisions.nac")]),
+            ("from maxim.time.agent_time import PerceivedTime\n", []),
+            ("from maxim.utils.input_source import InputSource\n", []),
+            ("import math\nimport time\n", []),  # the stdlib
+            ("from maxim.math.ips import IPS\n", [("turn must_not_import math", "maxim.math.ips")]),
+            ("from maxim.math import AngularGyrus\n", [("turn must_not_import math", "maxim.math")]),
+            (
+                "from maxim.bridges.nac_bridge import X\n",
+                [("turn must_not_import bridges", "maxim.bridges.nac_bridge")],
+            ),
+            ("from maxim.spatial import SpatialMap\n", [("turn must_not_import spatial", "maxim.spatial")]),
+            (
+                "from maxim.attention.network import AttentionNetwork\n",
+                [("turn must_not_import attention", "maxim.attention.network")],
+            ),
+        ],
+    )
+    def test_the_turn_policy_has_no_exception(self, tmp_path, body, expected):
+        assert self._rules(tmp_path, "turn", body) == expected
+
+    def _rules_with_time(self, tmp_path, layer, body):
+        """``_rules`` with the REAL ``maxim/time/__init__.py`` in the fixture tree, so its ``_LAZY`` table is read."""
+        real_init = Path(maxim.time.__file__)
+        (tmp_path / "time").mkdir()
+        (tmp_path / "time" / "__init__.py").write_text(real_init.read_text(encoding="utf-8"), encoding="utf-8")
+        return self._rules(tmp_path, layer, body)
+
+    @pytest.mark.parametrize("layer", ["turn", "baselines"])
+    @pytest.mark.parametrize(
+        ("body", "leaf"),
+        [
+            ("from maxim.time import SCN\n", "time.scn"),
+            ("from maxim.time import circular_distance\n", "time.temporal_signature"),
+            ("from maxim.time import TemporalSignature\n", "time.temporal_signature"),
+            ("from maxim.time import OscillatorNetwork\n", "time.oscillator"),
+            ("from maxim.time import OscillatorConfig\n", "time.oscillator"),
+            ("from ..time import SCN\n", "time.scn"),
+        ],
+    )
+    def test_a_lazy_re_export_is_judged_by_its_leaf(self, tmp_path, layer, body, leaf):
+        """D7 (owner 2026-12-23): ``maxim.time`` keeps its lazy re-exports, and the audit reads its ``_LAZY`` table
+        statically, so ``from maxim.time import SCN`` is the import of ``maxim.time.scn`` it is at run time."""
+        assert self._rules_with_time(tmp_path, layer, body) == [(f"{layer} must_not_import {leaf}", f"maxim.{leaf}")]
+
+    @pytest.mark.parametrize("layer", ["turn", "baselines"])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "from maxim.time import agent_time\n",
+            "from maxim.time.agent_time import PerceivedTime\n",
+            "from maxim.time import calendar\n",
+        ],
+    )
+    def test_the_time_ports_stay_allowed(self, tmp_path, layer, body):
+        assert self._rules_with_time(tmp_path, layer, body) == []
+
+    @pytest.mark.parametrize("layer", ["turn", "baselines"])
+    @pytest.mark.parametrize("body", ["from maxim.time import *\n", "from ..time import *\n"])
+    def test_a_star_import_is_judged_by_every_leaf(self, tmp_path, layer, body):
+        """Delta round 2: ``maxim.time.__all__`` names the bio re-exports, so a star import loads them all; it is judged
+        by every leaf the ``_LAZY`` table maps to, not as the non-layer ``time.*``."""
+        found = self._rules_with_time(tmp_path, layer, body)
+        assert sorted({rule for rule, _module in found}) == [
+            f"{layer} must_not_import time.oscillator",
+            f"{layer} must_not_import time.scn",
+            f"{layer} must_not_import time.temporal_signature",
+        ]
+
+    def test_the_lazy_table_rule_is_general(self, tmp_path):
+        """Any package ``__init__`` with a module-level ``_LAZY`` dict literal is read, not just ``maxim.time``."""
+        (tmp_path / "spatial").mkdir()
+        (tmp_path / "pkgx").mkdir()
+        (tmp_path / "pkgx" / "__init__.py").write_text(
+            '_LAZY: dict[str, str] = {"Place": "maxim.spatial.places", "Port": "maxim.pkgx.port"}\n'
+        )
+        found = self._rules(tmp_path, "turn", "from maxim.pkgx import Place, Port, Other\n")
+        assert found == [("turn must_not_import spatial", "maxim.spatial.places")]
+
+    def test_the_time_package_re_exports_lazily_at_runtime(self):
+        """D7: the pymaxim API ``docs/time.md`` teaches still works (the leaves load on first access)."""
+        for name, leaf in maxim.time._LAZY.items():
+            namespace: dict[str, object] = {}
+            exec(f"from maxim.time import {name}", namespace)
+            assert namespace[name] is getattr(importlib.import_module(leaf), name)
+        assert set(maxim.time._LAZY) <= set(dir(maxim.time))
+
+    def test_the_audit_reads_the_real_time_table(self):
+        """The static read and the runtime table agree (a renamed or computed ``_LAZY`` would empty the static read
+        and silently reopen the bypass)."""
+        assert _lazy_table(Path(maxim.time.__file__).parents[1], "maxim.time") == maxim.time._LAZY
+        assert maxim.time._LAZY  # non-empty
+
+    def test_both_layers_deny_the_whole_canonical_bio_list(self):
+        for layer in ("baselines", "turn"):
+            assert set(BIO_LAYERS) <= set(LAYER_RULES[layer]["must_not_import"])
+
+
 class TestLayerRulesCoverage:
     EXPECTED_LAYERS = {
         "agents",
@@ -185,6 +395,8 @@ class TestLayerRulesCoverage:
         "advisor",  # #1315 §1A.3
         "embodied_runtime",  # #1806 §3b (b)
         "devices",  # #1806 §3b (c)
+        "baselines",  # B2 #1352
+        "turn",  # B2 #1352
     }
 
     def test_all_layers_present(self):
@@ -490,7 +702,7 @@ class TestRealCodebase:
         # silently stop matching nothing (keys ignore rule) — pin it here.
         for entry in load_baseline().values():
             layer, _, target = entry.rule.partition(" must_not_import ")
-            assert target_layer(entry.imported_module) == target, entry.key
+            assert _forbidden_entry(entry.imported_module, LAYER_RULES[layer]["must_not_import"]) == target, entry.key
             assert target in LAYER_RULES[layer]["must_not_import"], entry.key
             assert entry.file.startswith(f"maxim/{layer}/"), entry.key
             assert entry.symbols, entry.key

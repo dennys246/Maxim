@@ -38,7 +38,7 @@ context):
   client closes on process shutdown.
 - **Multi-agent context propagation.** The ``request_context`` kwarg is
   normalised via the canonical
-  :func:`maxim.agents.llm_worker._normalize_request_context` shim
+  :func:`maxim.models.language.types._normalize_request_context` shim
   (Plan 2 R2b). The resulting typed :class:`RequestContext` flows to
   ``utils/http.py``, which sets the ``X-Maxim-*`` headers on the
   outbound call. Since #1227 its ``agent_id`` is the BOUND one (never a
@@ -722,7 +722,7 @@ class _MaximPeerBackend:
 
         # Plan 2 R2b canonical shim — the ONLY path from legacy dict to
         # typed RequestContext. Do not duplicate.
-        from maxim.agents.llm_worker import _normalize_request_context
+        from maxim.models.language.types import _normalize_request_context
 
         context = _normalize_request_context(request_context)
 

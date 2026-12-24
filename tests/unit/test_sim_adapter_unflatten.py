@@ -139,3 +139,41 @@ def test_audio_percept_does_not_bleed_into_cli_input():
 def test_null_adapter_current_percept_is_none():
     adapter = NullSimulationAdapter()
     assert adapter.current_percept is None
+
+
+# ── should_skip_fallback_proposal's roster read (B2 #1352 delta round, Exec NIT) ──
+
+
+def _adapter_with_registry(registry: object | None) -> SimulationAdapter:
+    adapter = SimulationAdapter(_OneShotSource(None), response_policy=None)
+    adapter._tool_registry = registry
+    return adapter
+
+
+def _proposal(tool_name: str) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(reasoning="chose a tool", action={"tool_name": tool_name, "params": {}})
+
+
+def test_an_unreadable_registry_is_no_roster_so_the_proposal_is_kept() -> None:
+    """``list_all()`` raising is read as no roster: today's result is that nothing is dropped for its name."""
+
+    class _Broken:
+        def list_all(self) -> list[str]:
+            raise RuntimeError("registry torn down")
+
+    assert _adapter_with_registry(_Broken()).should_skip_fallback_proposal(_proposal("ghost_tool")) is False
+
+
+def test_no_registry_is_no_roster_so_the_proposal_is_kept() -> None:
+    assert _adapter_with_registry(None).should_skip_fallback_proposal(_proposal("ghost_tool")) is False
+
+
+def test_a_readable_registry_drops_an_unregistered_tool_and_keeps_a_registered_one() -> None:
+    """The contrast the two tests above need: with a roster, the same unregistered name IS dropped."""
+    from types import SimpleNamespace
+
+    adapter = _adapter_with_registry(SimpleNamespace(list_all=lambda: ["say"]))
+    assert adapter.should_skip_fallback_proposal(_proposal("ghost_tool")) is True
+    assert adapter.should_skip_fallback_proposal(_proposal("say")) is False

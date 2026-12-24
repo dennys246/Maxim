@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json as _json
 import logging
-import functools
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +17,38 @@ from maxim.agents.llm_context import _load_foundational_context
 from maxim.agents.llm_fallback import ReasoningCarryover
 from maxim.agents.llm_types import FollowupView, LLMRequest, ModeInfo
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
+
+# The follow-up rendering and the roster gate live in ``maxim.turn`` (B2 #1352: both loops render the same text);
+# re-exported here under their old names.
+from maxim.turn.auto_sense import AUTO_SENSE_HEADER, add_auto_sense_section  # noqa: F401
+from maxim.turn.followup import (  # noqa: F401
+    ORIGINAL_REQUEST_HEADER,
+    build_followup_prompt,
+    calendar_strings,
+    defanged as _defanged,
+    engage_prompt,
+    original_request_section,
+    process_prompt,
+    refused_prompt,
+    request_body as _request_body,
+    respond_prompt,
+)
+from maxim.turn.observation import (  # noqa: F401
+    HEARD_NOW_HEADER,
+    INPUT_NOW_HEADER,
+    OBSERVATION_HEADER,
+    build_observation_section,
+    heard_now_body,
+    input_now_body,
+)
+from maxim.turn.roster import (  # noqa: F401
+    _SECTION_NEEDS,
+    _tool_name_re,
+    _tool_name_res,
+    build_own_tools_section,
+    gate_on_roster,
+    names_tool_outside,
+)
 from maxim.agents.prompt_budgeter import (
     PromptBudgeter,
     SectionPriority,
@@ -49,14 +80,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Separator between the byte-stable cacheable prefix and the dynamic remainder
-# inside a ``TOOL_PROMPT|`` payload. ASCII Record Separator (0x1e) — never
-# appears in human-readable prompt text, so it is an unambiguous split point.
-# The router (``LLMRouter._generate_tool_response``) splits on this to route the
-# stable segment into the ``system`` message (where ``cache_control`` lives) and
-# the dynamic segment into the ``user`` message. See
-# docs/plans/archive/prompt_caching_for_cloud_backends.md Phase 1.
-PROMPT_SEGMENT_DELIMITER = "\x1e"
+# The ``TOOL_PROMPT|`` segment delimiter lives with the router's prompt formats (B2, #1352); re-exported here.
+from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER  # noqa: E402
 
 
 def _no_segment_delimiter(text: str) -> str:
@@ -85,23 +110,18 @@ CAUSAL_HEADER = "=== Causal Predictions (learned from experience) ==="
 VALENCE_HEADER = "=== Learned Associations (from experience) ==="
 MOTOR_PROGRAMS_HEADER = "=== Available Motor Programs ==="
 INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
-# The current percept's words: what was heard (any speech, addressed or not) and what was typed or narrated. Private
-# like the Recent Speech history. An input the loop answers reaches the model as its request (``triggering_input``, or
-# a deliberation continuation's ``carried_request``), which is not a private section.
-HEARD_NOW_HEADER = "=== What you heard just now ==="
-INPUT_NOW_HEADER = "=== The input you just received ==="
+# The current percept's words (``HEARD_NOW_HEADER``, ``INPUT_NOW_HEADER``) and ``OBSERVATION_HEADER`` live with the
+# observation text in ``maxim.turn.observation`` (B2 #1352), imported above.
 # Data sections no redaction rule matches, rendered by identity too (#1753, owner decision G5(a)): the header is always
 # the section's first line, the frame rule sits under it, and the body is neutralized, so a line break in a stored
 # field (an agent's goal, a protocol, an auto-sense reading) cannot forge a section line.
 USER_REQUEST_HEADER = "=== User Request ==="
-# The request a tool follow-up answers (#1943, owner decision 2026-12-10): its own headed section, so a multi-line
-# request keeps its lines and quotes (neutralized like every data section) with its label on the line above.
-ORIGINAL_REQUEST_HEADER = "=== Original Request ==="
+# ``ORIGINAL_REQUEST_HEADER``, the request a tool follow-up answers, lives with the follow-up rendering in
+# ``maxim.turn.followup`` (B2 #1352), imported above.
 NEW_INSTRUCTIONS_HEADER = "=== New Instructions ==="
 ACTIVE_PROTOCOLS_HEADER = "=== Active Protocols ==="
-OBSERVATION_HEADER = "=== Current Observation ==="
+# ``AUTO_SENSE_HEADER`` lives with the auto-sense sweep in ``maxim.turn.auto_sense`` (B2 #1352), imported above.
 AGENT_STATES_HEADER = "=== Agent States ==="
-AUTO_SENSE_HEADER = "=== What you perceive right now ==="
 BODY_STATE_HEADER = "=== Body State ==="  # the default; the producer names the pain-relevant one
 
 
@@ -291,14 +311,6 @@ def build_identity_section(mode: ModeInfo, request: LLMRequest) -> str:
 NO_CALENDAR_ANSWER_CONTEXT = "No calendar date or time is available."
 
 
-def calendar_strings(port: PerceivedTime) -> tuple[str, str] | None:
-    """Today's date and time as every prompt renders them, read from *port*; None when it declares no calendar (I1)."""
-    now = port.now()
-    if now is None:
-        return None
-    return now.strftime("%A, %B %d, %Y"), now.strftime("%I:%M %p")
-
-
 def build_datetime_section(date_str: str, time_str: str) -> str:
     """Build the date/time section."""
     lines = [
@@ -441,15 +453,6 @@ def _sense_tools_hint(request: LLMRequest) -> str:
     if "sense_tools" not in request.available_tools:
         return ""
     return " If you need a capability not listed, call 'sense_tools' to discover what's actually available."
-
-
-def build_own_tools_section(tools: set[str] | frozenset[str]) -> str:
-    """The agent's own tools, on every "choose your next tool" follow-up (#1042, owner decision 2026-10-01; it
-    replaced #1029's retry-only choice): a follow-up reports another tool's result, so without its own list a weak
-    model echoes a name from the result (the narrator's first follow-ups were 0/3 valid without it, 2/2 with it).
-    Not on the respond/engage templates, which name the one tool to reply with."""
-    own = ", ".join(repr(n) for n in sorted(tools))
-    return f"=== Your Tools ===\nYour tools are: {own}. Choose one of these." if own else ""
 
 
 def build_followup_retry_correction(request: LLMRequest) -> str:
@@ -645,84 +648,6 @@ def build_workspace_manifest_sections(
 def _listing(entries: list[str]) -> str:
     """A directory listing's file names, framed external (#1519): a name is whatever whoever made the file chose."""
     return frame_external("cwd_listing", "\n".join(entries))
-
-
-def _tool_name_re(name: str) -> re.Pattern[str]:
-    """How the builder's own text MENTIONS a tool. A name with an underscore is unambiguous as a bare word; a plain
-    word ('respond', 'say', 'move', 'math') is a mention only when quoted, called (``think(...)``) or in a
-    ``- name:`` parameter line, so "respond in JSON" is not gated."""
-    escaped = re.escape(name)
-    if "_" in name:
-        return re.compile(rf"(?<![\w]){escaped}(?![\w])")
-    return re.compile(rf"['\"`]{escaped}['\"`]|(?<![\w]){escaped}\(|^\s*- {escaped}:", re.MULTILINE)
-
-
-@functools.lru_cache(maxsize=1)
-def _tool_name_res() -> dict[str, re.Pattern[str]]:
-    """Every known tool name (#1042: the real universe, not a hand list) -> its mention pattern."""
-    from maxim.modes.definitions import PROMPT_TOOL_NAMES  # noqa: PLC0415 -- lazy, as llm_types imports modes
-
-    return {name: _tool_name_re(name) for name in PROMPT_TOOL_NAMES}
-
-
-def names_tool_outside(text: str, tools: set[str] | frozenset[str]) -> list[str]:
-    """The known tools ``text`` mentions that are not in ``tools``."""
-    return sorted(name for name, rx in _tool_name_res().items() if name not in tools and rx.search(text))
-
-
-# A section that is only ABOUT tools the agent lacks is dropped whole, even its lines that name no tool.
-_SECTION_NEEDS = {
-    "=== File Operation Rules ===": {"read_file", "write_file"},
-    "=== Planning Rule ===": {"respond"},
-    "=== FILE WORKSPACE ===": {"read_file", "write_file"},
-}
-
-
-def gate_on_roster(text: str, tools: set[str] | frozenset[str] | None) -> str:
-    """The builder's own guidance ``text`` with every line that mentions a known tool the agent lacks removed (an
-    indented continuation line goes with its parent, and is checked itself), every section that is only about tools
-    it lacks removed, and headers left empty dropped (#1042: a prompt names only tools the agent has). Nothing
-    removed, or ``tools`` ``None`` (no roster known): ``text`` byte for byte. Only for the builder's own text, never
-    for data (a tool result or a memory may name another agent's tool)."""
-    if tools is None:
-        return text
-    sections: list[list[str]] = [[]]
-    for line in text.split("\n"):
-        if line.startswith("===") and sections[-1]:
-            sections.append([])
-        sections[-1].append(line)
-    out: list[str] = []
-    dropped = False
-    for section in sections:
-        header = section[0] if section and section[0].startswith("===") else None
-        needs = _SECTION_NEEDS.get(header or "")
-        if needs is not None and not needs & set(tools):
-            dropped = True
-            continue
-        kept: list[str] = []
-        keep_parent = True
-        for line in section[1:] if header else section:
-            ok = not names_tool_outside(line, tools)
-            if line.startswith("  ") and line.strip():
-                if keep_parent and ok:
-                    kept.append(line)
-                else:
-                    dropped = True
-                continue
-            keep_parent = ok
-            if ok:
-                kept.append(line)
-            else:
-                dropped = True
-        if header and not any(line.strip() for line in kept):
-            dropped = True
-            continue
-        out.extend(([header] if header else []) + kept)
-    if not dropped:
-        return text
-    while out and not out[-1].strip():
-        out.pop()
-    return "\n".join(out)
 
 
 def build_pfc_preamble(tools: set[str] | frozenset[str] | None = None) -> str:
@@ -937,35 +862,6 @@ def build_entity_context_section(entity_spec: dict[str, Any]) -> tuple[str, str]
     return (header, "\n".join(lines)) if lines else ("", "")
 
 
-def build_observation_section(percept: Any) -> str:
-    """The body of ``OBSERVATION_HEADER`` (#1753: the header is passed apart): what is seen, or ''. The percept's
-    words are private sections of their own (``heard_now_body``, ``input_now_body``), never this one, which no
-    redaction rule matches."""
-    if not percept.detections:
-        return ""
-    objects = [d.get("label", "?") for d in percept.detections[:5]]
-    return f"Visible objects: {', '.join(objects)}"
-
-
-def heard_now_body(percept: Any) -> str:
-    """The body of ``HEARD_NOW_HEADER``: the current percept's transcript (capped at 200 characters) as one line
-    tagged voice (#1943, P1: a transcript is room-mic audio, VOICE in a sim too, as ``bind_observation_input`` binds
-    it), or ''."""
-    if not percept.transcript_chunk:
-        return ""
-    return sourced_line(percept.transcript_chunk[:200], InputSource.VOICE, lead="Heard:")
-
-
-def input_now_body(percept: Any) -> str:
-    """The body of ``INPUT_NOW_HEADER``: the current percept's input as one line tagged by its bound origin
-    (``Percept.origin``, #1943, P1), or ''."""
-    if not percept.cli_input:
-        return ""
-    # A duck-typed percept without ``origin`` reads UNKNOWN (tagged), never None (no tag: fail-open).
-    origin = as_input_source(getattr(percept, "origin", None))
-    return sourced_line(percept.cli_input, origin, lead="User input:")
-
-
 def build_instructions_section(request: LLMRequest) -> str:
     """Build the response format instructions section."""
     lines = ["=== Instructions ==="]
@@ -1143,20 +1039,6 @@ def _whole_frames(text: str) -> str:
 # ``utils/prompt_text.py::source_label`` (import ``VOICE_REQUEST_LABEL`` from there).
 
 
-def _request_body(text: str, origin: Any) -> str:
-    """A request's body as the User Request and Original Request sections show it (#1943, owner decision 2026-12-10):
-    the long label for its origin (``source_label(long=True)``: voice or unverified; none for the operator or a clean
-    sim) on its own line, then the words quoted with line breaks and quotes KEPT and frame markers defanged as on main
-    (``_defanged``). The words are neutralized BEFORE they are quoted (delta round, Executor 1): a quote glued to a
-    first or last line ``=== X ===`` would hide it from the boundary test, so a header there stayed live. With it, no
-    line in the words can end or forge the section; the section renderer's own pass is idempotent. (A blank first or
-    last line now carries the blank mark ``|`` too, as an inner one always did.) Both sections are
-    never truncated, so the label above the words always ships with them. An empty request carries no label."""
-    if not text:
-        return '""'
-    return f'{source_label(origin, long=True)}"{neutralize_section_body(_defanged(text))}"'
-
-
 def _warn_dropped_accompanying_result(request: Any, dropped: list[str]) -> None:
     """A same-tick tool result the budget dropped (#835): its follow-up is already consumed, so its loss is said aloud,
     by shape only (#1775: the tool and the result's length, never its text)."""
@@ -1167,12 +1049,6 @@ def _warn_dropped_accompanying_result(request: Any, dropped: list[str]) -> None:
             followup.tool,
             len(followup.framed_result),
         )
-
-
-def original_request_section(query: str, origin: Any) -> str:
-    """A follow-up's ``=== Original Request ===`` section (#1943, owner decision 2026-12-10): the query it answers,
-    rendered as the User Request is (``_request_body``), under its own header. Every follow-up template takes it."""
-    return render_headed_section(ORIGINAL_REQUEST_HEADER, _request_body(query, origin))
 
 
 def _shown_request(request: Any) -> tuple[str, InputSource]:
@@ -1207,16 +1083,6 @@ def _deferred_section(request: Any) -> str:
     held = getattr(request, "deferred_inputs", None) or []
     paired = with_origins(held, getattr(request, "deferred_input_origins", None))
     return "\n".join(sourced_line(text, origin) for text, origin in paired)
-
-
-def _defanged(text: str) -> str:
-    """A user's raw words with any frame-shaped marker neutralized in place (Session R, N3): text the agent did not
-    frame can never open or close a frame, so a pasted ``<</TOOL_OUTPUT id=…>>`` cannot cut a section."""
-    if "<<" not in text:
-        return text
-    from maxim.utils.content_safety import defang_frame_markers
-
-    return defang_frame_markers(text)[0]
 
 
 def _prefetch_priority(prefetch: str) -> SectionPriority:
@@ -2176,20 +2042,8 @@ class PromptBuilder:
                 header=BIO_ENRICHMENT_HEADER,
             )
 
-        # Auto-sense: passive perception of surroundings + body state.
-        # Injected by the agent loop's auto-sense sweep (section 1.15).
-        _auto_sense = getattr(context, "auto_sense_context", "") or ""
-        if _auto_sense:
-            budgeter.add(
-                "auto_sense",
-                _auto_sense,
-                SectionPriority.IMPORTANT,
-                truncatable=True,
-                min_tokens=30,
-                truncate_fn=lambda c, m: "\n".join(c.split("\n")[: max(1, m // 15 - 1)]),
-                source="data",
-                header=AUTO_SENSE_HEADER,
-            )
+        # Auto-sense: passive perception of surroundings + body state (``turn.auto_sense``, B2 #1352).
+        add_auto_sense_section(budgeter, context, priority=SectionPriority.IMPORTANT)
 
     def _add_deliberation_transcript_section(
         self,
@@ -2408,183 +2262,29 @@ class PromptBuilder:
             )
 
     def _build_followup_prompt(self, followup: FollowupView, *, tools: set[str] | None = None) -> str:
-        """Build a prompt to handle a tool follow-up from its structured view (#1943, P3: never parsed back out of
-        text). With ``tools`` (the agent's roster, #1042): the "choose your next tool" template lists them, and a
-        template that would tell the agent to use 'respond' is not used for an agent without 'respond'.
-
-        The view's result is already framed and its tool name already safe (``runtime.loop_submit.followup_view``).
-        The query the follow-up answers is its own headed section (``ORIGINAL_REQUEST_HEADER``, ``_request_body``),
-        labelled by who said it, so a voice request's words reach the follow-up labelled and cannot forge a line."""
-        respond_ok = tools is None or "respond" in tools
-        followup_type, tool_name, mode_name = followup.followup_type, followup.tool, followup.mode
-        query_section = original_request_section(followup.query, followup.query_origin)
-
-        # State the frame rule ABOVE the (framed) tool output, in every follow-up template (#823).
-        from maxim.utils.content_safety import TOOL_OUTPUT_RULE
-
-        result = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
-        # Every template shows the result as a section of its own, headed by its tool's sensitivity
-        # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool is private).
-        section = render_headed_section(tool_result_header(tool_name), result)
-
-        if followup_type == "refused":
-            return self._build_refused_prompt(tool_name, query_section, section, tools=tools)
-        if followup_type == "process" or not respond_ok:
-            return self._build_process_prompt(tool_name, query_section, section, tools=tools)
-        elif followup_type == "engage":
-            return self._build_engage_prompt(tool_name, query_section, section, mode_name)
-        else:
-            return self._build_respond_prompt(tool_name, query_section, section)
+        """A tool follow-up's prompt: ``turn.followup.build_followup_prompt`` (B2 #1352, shared with the bare-LLM arm;
+        its docstring has the contract), on this builder's calendar port (I1)."""
+        return build_followup_prompt(followup, tools=tools, port=self._port)
 
     def _build_process_prompt(
         self, tool_name: str, query_section: str, section: str, *, tools: set[str] | frozenset[str] | None = None
     ) -> str:
-        """The "choose your next tool" follow-up, around the result's rendered ``section``. With ``tools`` (#1042): its
-        instructions name only those tools and it ends with the agent's own tool list; ``tool_name`` "" is a
-        follow-up that names no tool ("your last tool")."""
-        respond_ok = tools is None or "respond" in tools
-        done = "use 'respond' to inform the user" if respond_ok else "say so with one of your tools (listed below)"
-        done_batched = "Use 'respond'" if respond_ok else "Say so with one of your tools (listed below)"
-        ran = f"'{tool_name}'" if tool_name else "your last tool"
-        source = tool_name or "your last tool"
-        is_batched = tool_name == "batched_exploration"  # never keyed on result text (#823: a page could forge it)
-
-        if is_batched:
-            batched_instructions = gate_on_roster(
-                f"""=== Instructions ===
-You now have complete context from the batched exploration. Based on ALL the results above:
-
-1. If modifying a file: Use 'write_file' with the COMPLETE updated content
-   - Include overwrite=True for existing files
-   - Incorporate patterns/conventions from related files you read
-
-2. If creating a new file: Use 'write_file' with appropriate content
-
-3. If task is already complete or you need to inform the user: {done_batched}
-
-4. If you need more information: Request additional tools (but batching should have provided enough)""",
-                tools,
-            )
-            prompt = f"""You completed batched exploration. Now analyze ALL results and make your final action.
-
-{query_section}
-
-{section}
-
-{batched_instructions}
-
-Respond with JSON:
-{{"action": {{"tool_name": "<tool>", "params": {{...}}}}, "confidence": 0.9, "reasoning": "your_reasoning"}}"""
-        else:
-            prompt = f"""You just executed {ran}. Analyze the results and decide your next action.
-
-{query_section}
-
-Results from {source}:
-{section}
-
-=== Instructions ===
-Based on these results, determine your next action:
-- If the task is complete, {done}
-- If more steps are needed, choose the appropriate tool
-- Extract relevant information to inform your decision
-
-Respond with JSON:
-{{"action": {{"tool_name": "<next_tool>", "params": {{...}}}}, "confidence": 0.9, "reasoning": "your_reasoning"}}"""
-
-        own = build_own_tools_section(tools) if tools is not None else ""
-        return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
+        """``turn.followup.process_prompt`` (B2 #1352)."""
+        return process_prompt(tool_name, query_section, section, tools=tools)
 
     def _build_refused_prompt(
         self, tool_name: str, query_section: str, section: str, *, tools: set[str] | frozenset[str] | None = None
     ) -> str:
-        """The follow-up after a hard rejection (#1413): the tool did NOT run, and the instruction to choose another
-        way is stated here, outside the tool-output frame (a framed instruction is data the model is told to ignore).
-        Like the process prompt, it names only the agent's tools and ends with its own tool list (#1042)."""
-        respond_ok = tools is None or "respond" in tools
-        reply = (
-            "use 'respond' to tell the user what you can do instead"
-            if respond_ok
-            else "say so with one of your tools (listed below)"
-        )
-        refused = f"'{tool_name}'" if tool_name else "your last tool"
-        prompt = f"""Your last action, {refused}, was REFUSED by the safety policy. It did not run, and it is not available here.
-
-{query_section}
-
-The refusal:
-{section}
-
-=== Instructions ===
-Do not propose {refused} again. Either choose one of your allowed tools that can answer the request, or {reply}.
-
-Respond with JSON:
-{{"action": {{"tool_name": "<tool>", "params": {{...}}}}, "confidence": 0.9, "reasoning": "your_reasoning"}}"""
-        own = build_own_tools_section(tools) if tools is not None else ""
-        return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
+        """``turn.followup.refused_prompt`` (B2 #1352)."""
+        return refused_prompt(tool_name, query_section, section, tools=tools)
 
     def _build_respond_prompt(self, tool_name: str, query_section: str, section: str) -> str:
-        prompt = f"""You completed an internet search. Synthesize the results into a helpful response.
-
-{query_section}
-
-Search Results:
-{section}
-
-=== Instructions ===
-Extract the most relevant information from the search results and answer the user's question clearly.
-
-IMPORTANT: You MUST use the "respond" tool. Do NOT use any other tool name.
-
-Example JSON format:
-{{"action": {{"tool_name": "respond", "params": {{"message": "YOUR ANSWER HERE"}}}}, "confidence": 0.9, "reasoning": "synthesized_search_results"}}
-
-Your response (use tool_name "respond"):"""
-
-        return f"TOOL_PROMPT|{prompt}"
+        """``turn.followup.respond_prompt`` (B2 #1352)."""
+        return respond_prompt(tool_name, query_section, section)
 
     def _build_engage_prompt(self, tool_name: str, query_section: str, section: str, mode_name: str) -> str:
-        clock = calendar_strings(self._port)
-        # Under a port that declares no calendar the date block is left out whole (I1).
-        date_block = (
-            f'CURRENT DATE: {clock[0]} at {clock[1]}\n(Use this date context when interpreting results about "today" or'
-            " recent events)\n\n"
-            if clock
-            else ""
-        )
-
-        if mode_name == "active-assistance":
-            engagement_instruction = (
-                "Be proactive and suggest 2-3 relevant follow-up options the user might find helpful."
-            )
-        elif mode_name == "observe":
-            engagement_instruction = (
-                "Keep your response informative but concise. Only offer one follow-up if highly relevant."
-            )
-        else:
-            engagement_instruction = "Optionally offer 1-2 relevant follow-up questions or related information."
-
-        prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
-
-{date_block}{query_section}
-
-Search Results:
-{section}
-
-=== Instructions ===
-1. Extract the relevant information from the search results above
-2. Provide a clear, direct answer to the user's question
-3. {engagement_instruction}
-4. If results seem outdated or incomplete, acknowledge this
-
-IMPORTANT: You MUST use the "respond" tool to reply to the user. Do NOT use any other tool name.
-
-Example JSON format (COPY THIS STRUCTURE EXACTLY):
-{{"action": {{"tool_name": "respond", "params": {{"message": "The Broncos beat the Bills 31-7 in the AFC Divisional playoff. Would you like details on the top performers?"}}}}, "confidence": 0.9, "reasoning": "synthesized_search_results"}}
-
-Your response (use tool_name "respond"):"""
-
-        return f"TOOL_PROMPT|{prompt}"
+        """``turn.followup.engage_prompt`` on this builder's calendar port (B2 #1352)."""
+        return engage_prompt(tool_name, query_section, section, mode_name, port=self._port)
 
 
 # ── PromptBuilder._add_memory_sections' renderers (Dormant since 2026-10-06, #845) ──────────────────────────────────

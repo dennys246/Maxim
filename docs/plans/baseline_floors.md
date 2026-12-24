@@ -67,7 +67,7 @@ bare by construction, not the full stack with switches turned off. Subtraction c
 | Step 1: a new shared run record extracted from `_provenance.py` and `simulation/report.py`, plus a ledger-lint extension | M1 shipped much of it, in two producers: `report.py::run_provenance` (sim reports) and `scripts/_provenance.py::in_process_code_provenance` (harness-process rows), projected into rows by `_provenance.py::sim_evidence` via `_EVIDENCE_PROVENANCE`. The evidence gate (`scripts/_evidence_records.py`) checks commit, tree digest, dirty flag, profile, n_ctx and typed abort. `report.json` also carries endpoint, tokens and cost as `SimulationReport` fields, unchecked by the gate. | Add only the missing fields, to both producers and the projection (Stage B0). No new schema. |
 | Slots into 1.4 Phase 0 item 2 | Item 2's acceptance checks forbid a public name the three harnesses lack and require net-negative `scripts/` LOC, and §What is NOT in 1.4 excludes "a benchmark framework". | A parallel line, BF1. |
 | Ladder: all-off → +memory → +valence → full | `runtime/bio_stack.py::build_bio_stack` has no switches; NAc is wired into the pain bus, the credit distributor and the salience scorer. Only bare / all-off / full are buildable without new wiring. | Three rungs now; +memory and +valence wait for typed builder flags (§Arms). |
-| AST import guard on the bare loop | Importing ANY `maxim.runtime.*` or `maxim.agents.*` submodule ran the eager package `__init__`s and loaded about 200 modules, including memory, decisions, embodiment, harm and integration (measured 2026-10-10). *Measured again 2026-11-21, fresh interpreter, after the lazy package `__init__`s (#1315 step 0a, V9) and B2 prerequisite 1: `maxim.runtime` and `maxim.agents` load 3 `maxim` modules each, `runtime.loop_state` 16, `runtime.loop_intake` 54 and `agents.llm_worker` 40, none from a bio package; bio now enters only through specific seams: `runtime.tool_dispatch` (#1150), `runtime.loop_setup` and `runtime.agent_loop` (101 modules: memory, decisions, integration, embodiment).* The decomposed seams also import bio modules themselves (`loop_setup` → `bio_integration`, `tool_dispatch` → `decisions.causal_link`). The router reaches `runtime`/`agents` lazily at call time. An AST check on the loop's own files passes while the process loads the bio stack. *Measured again 2026-12-18 on #1150 PR A (fresh interpreter): `runtime.tool_dispatch` loads 37 `maxim` modules, `runtime.loop_setup` 38 and `runtime.bio_integration` 8, none from a bio package; a call to `execute_and_learn` with every learner handle `None` loads none either. Bio still enters at import through `runtime.agent_loop` (119 modules: embodiment, integration, memory, time) and `runtime.loop_controller` (61; `time`, through `agents.llm_worker`).* | The bare loop takes no `runtime.*`/`agents.*` import; the guard is a layer rule **and** a subprocess `sys.modules` check; the root-cause fix is lazy package `__init__`s (§Guards, B2). |
+| AST import guard on the bare loop | Importing ANY `maxim.runtime.*` or `maxim.agents.*` submodule ran the eager package `__init__`s and loaded about 200 modules, including memory, decisions, embodiment, harm and integration (measured 2026-10-10). *Measured again 2026-11-21, fresh interpreter, after the lazy package `__init__`s (#1315 step 0a, V9) and B2 prerequisite 1: `maxim.runtime` and `maxim.agents` load 3 `maxim` modules each, `runtime.loop_state` 16, `runtime.loop_intake` 54 and `agents.llm_worker` 40, none from a bio package; bio now enters only through specific seams: `runtime.tool_dispatch` (#1150), `runtime.loop_setup` and `runtime.agent_loop` (101 modules: memory, decisions, integration, embodiment).* The decomposed seams also import bio modules themselves (`loop_setup` → `bio_integration`, `tool_dispatch` → `decisions.causal_link`). The router reaches `runtime`/`agents` lazily at call time. An AST check on the loop's own files passes while the process loads the bio stack. *Measured again 2026-12-18 on #1150 PR A (fresh interpreter): `runtime.tool_dispatch` loads 37 `maxim` modules, `runtime.loop_setup` 38 and `runtime.bio_integration` 8, none from a bio package; a call to `execute_and_learn` with every learner handle `None` loads none either. Bio still enters at import through `runtime.agent_loop` (119 modules: embodiment, integration, memory, time) and `runtime.loop_controller` (61; `time`, through `agents.llm_worker`).* *Measured again 2026-12-23 after B2 PR 1 merged #1150 PR A (fresh interpreter, against `utils/audit.py::BIO_LAYERS`): `runtime.tool_dispatch` loads 50 `maxim` modules and `runtime.loop_controller` 72, none bio (`maxim.time.agent_time`, a port, is not); bio enters at import only through `runtime.agent_loop` (131: embodiment, integration, memory).* | The bare loop takes no `runtime.*`/`agents.*` import; the guard is a layer rule **and** a subprocess `sys.modules` check; the root-cause fix is lazy package `__init__`s (§Guards, B2). |
 
 ## Owner decisions (2026-10-10)
 
@@ -140,7 +140,7 @@ Every arm differs from its neighbour in one named thing. Everything below is hel
 | Prompt effort | A competent bare prompt, written and frozen in the prereg by a different reader from the one who wrote Maxim's prompt; or a published ReAct format verbatim. No task hints, no sandbagging. |
 | Model and serving | Same weights, quantization, KV quantization, n_ctx and backend (stamped by B0 for the run's routers; for the agent under test only after B0b). |
 | Sampling | Same temperature, top_p, and seed per paired trial. Exp 37's harness records a seed but never passes it to the sim (`run_one_sim` has no seed parameter), so B4 plumbs it. |
-| Action handling | Same tool-call parser and repair (`<think>` stripping, the `_llm_unavailable` fallback), invalid-action handling and retry policy: shared code, not a copy (B2 pulls them into bio-free modules). |
+| Action handling | Same tool-call parser and repair (`<think>` stripping, the `_llm_unavailable` fallback), invalid-action handling and retry policy: shared code, not a copy (B2 pulls them into bio-free modules). *(2026-12-23: `<think>` stripping left B2's plan; both arms share whatever the router's tool path does, pinned by a parity test. [b2_bare_llm_approach.md](b2_bare_llm_approach.md) finding 2.)* |
 | Executor wrappers | `FearGatedExecutor` costs one extra LLM review per tool call and can block. Keep it on every arm or drop it on every arm. |
 | Narrator | Non-resumed on every cross-session arm. |
 | Other memory channels | `examine`'s recall of past memories (#845) is held equal across arms, or ablated (owner decision 2026-10-06). |
@@ -158,6 +158,14 @@ The bare arm stays bare without anyone watching:
   already scopes module-level, function-local and `TYPE_CHECKING` imports (`maxim --audit-architecture`).
   `LAYER_RULES["baselines"]` denies `memory`, `decisions`, `embodiment`, `harm`, `default_network`,
   `salience`, `imagination`, `integration`, `reactions`, `proprioception`, `runtime` and `agents`; ARCHITECTURE.md §Layer Ownership gains the row.
+  *(2026-12-23, B2 PR 1, [b2_bare_llm_approach.md](b2_bare_llm_approach.md)): the bio part is one canonical list,
+  `utils/audit.py::BIO_LAYERS` (the list above plus `similarity`, `hivemind`, `spatial`, `attention`, `bridges`,
+  `retrieval`, `planning`, the whole of `math` (its `__init__` loads `math.angular_gyrus`) and the SCN modules of
+  `time`; `time.agent_time`, the clock port, is not bio, and `energy`, which records resource spend, is left out),
+  which every guard derives from. Owner Q5,
+  widened by D6 (2026-12-22): `baselines` may import exactly `runtime.tool_dispatch`, `runtime.executor` and
+  `agents.autonomy` (`may_import`). The shared turn policy lives in `src/maxim/turn/`, whose rule denies the same
+  with no exception.)*
 - **Runtime check.** A subprocess test runs one mocked `bare_llm` turn and asserts no bio package is in
   `sys.modules`.
 - **The root-cause fix that makes the runtime check passable.** Importing any `maxim.runtime.*` or
@@ -212,10 +220,15 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   release_1_3_5.md D5: they remain exit items of the loop-phase-2 line, formerly "1.3.6", but may start early,
   beside the orchestrator line. The entry condition below is unchanged.)* Entry condition: the `start_simulation_mode` decomposition has
   landed (it is next after the agent loop; touching `orchestrator.py` before then collides with it).
-  - **B2 takes no `runtime.*` or `agents.*` import.** Its first PR pulls the pieces the arms must share
-    (percept intake, the `_llm_unavailable` fallback made inside `run_agentic_loop`, `<think>` stripping, a
-    public form of `models/language/json_parser.py::_extract_json_object`) into modules with no bio imports,
-    and makes the `runtime`/`agents` package `__init__`s lazy (§Guards).
+  - **B2 takes no `runtime.*` or `agents.*` import** beyond owner Q5's exception (D6, 2026-12-22):
+    `runtime.tool_dispatch`, `runtime.executor` and `agents.autonomy`. Its first PR pulls the pieces the arms must
+    share (percept intake, the `_llm_unavailable` fallback made inside `run_agentic_loop`) into modules with no bio
+    imports, and makes the `runtime`/`agents` package `__init__`s lazy (§Guards). *(2026-12-23, design pass in
+    [b2_bare_llm_approach.md](b2_bare_llm_approach.md): the shared pieces are the turn policy in the new
+    `src/maxim/turn/` package (owner D0); the tool-call reading is shared by sending the router a `TOOL_PROMPT`
+    with the arm's own system prompt (`generate_json(tool_system=...)`), not by a public parser; `<think>`
+    stripping left the plan (its premise was unverified), and a parity test pins that both arms read a
+    `<think>`-prefixed response identically.)*
   - **Dispatch.** `docs/agents/runtime-tools.md`'s invariant "One function executes an action the agent
     chose and books what it teaches" makes `tool_dispatch.execute_and_learn` the required path for any new
     dispatcher. Preferred: make `execute_and_learn` importable without bio modules (its bio imports

@@ -104,12 +104,13 @@ def test_every_producer_kind_is_framed_at_the_consumer() -> None:
 
 def test_no_follow_up_input_line_is_built_and_one_place_builds_the_view() -> None:
     """#835: no ``src/`` module builds an ``[ACTION_FOLLOWUP`` input line any more (the follow-up rides the request
-    typed), and ``loop_submit.followup_view`` is the only producer of a ``FollowupView``."""
+    typed), and ``followup_view`` is the only producer of a ``FollowupView``: in ``maxim.turn.followup`` since B2
+    #1352 (the follow-up both loops render), ``loop_submit`` re-exporting it."""
     sources = {str(p.relative_to(REPO)): p.read_text() for p in (REPO / "src" / "maxim").rglob("*.py")}
     assert [path for path, text in sources.items() if "[ACTION_FOLLOWUP type={" in text] == []
     builders = [path for path, text in sources.items() if "FollowupView(" in text]
-    assert builders == ["src/maxim/runtime/loop_submit.py"], builders
-    assert sources["src/maxim/runtime/loop_submit.py"].count("FollowupView(") == 1
+    assert builders == ["src/maxim/turn/followup.py"], builders
+    assert sources["src/maxim/turn/followup.py"].count("FollowupView(") == 1
 
 
 # -- end to end through the real follow-up prompt --------------------------------------------
@@ -181,11 +182,14 @@ def test_the_loop_carries_its_follow_up_only_as_the_view() -> None:
     assert not re.search(r"\bcontext\.cli_inputs\s*=", gate) and "append_cli_input" not in source
     assert gate.count("followup_view(pending)") == 1  # the one conversion of ctrl.pending_action_followup
     # One "is this output external" predicate (#1519) in ONE framing step (#1943): never an inline tool list, never a
-    # second framing.
+    # second framing. Both moved into ``maxim.turn.followup`` (B2 #1352); ``loop_submit`` re-exports them.
+    from maxim.turn import followup as turn_followup
+
+    assert loop_submit.followup_view is turn_followup.followup_view
     assert "output_is_external(tool, untrusted_output=followup.untrusted_output)" in inspect.getsource(
-        loop_submit._framed_followup
+        turn_followup.framed_followup
     )
-    assert "_framed_followup(followup)" in inspect.getsource(loop_submit.followup_view)
+    assert "tool, framed = framed_followup(followup)" in inspect.getsource(turn_followup.followup_view)
 
 
 def test_every_control_character_except_tab_and_newline_is_stripped() -> None:
