@@ -687,6 +687,9 @@ def stub_main(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(harness._provenance, "assert_repo_interpreter", lambda *a, **k: None)
     monkeypatch.setattr(harness._provenance, "executed_code_provenance", lambda *a, **k: {})
     monkeypatch.setattr(harness, "_resolve_maxim_binary", lambda: "maxim")
+    # The pins here are a confirmatory fire's, which 7b-2a's phase preflight refuses; its own tests are in
+    # test_b4_prereq7b2_harness.py, and these tests read the checks after it.
+    monkeypatch.setattr(harness._b4_block, "check_phase", lambda *a, **k: None)
     monkeypatch.setattr(
         harness,
         "_b4_launch_from_args",
@@ -934,7 +937,10 @@ def test_a_seed_base_other_than_the_pins_is_refused(harness: Any, monkeypatch: p
 
     monkeypatch.setattr(harness._b4_block, "check_code", lambda root, pins: None)
     monkeypatch.setattr(harness._b4_block, "check_arms", lambda arms, pins: None)
-    args = argparse.Namespace(allow_dirty=False, seed_base=PIN.data["seed_base"] + 1)
+    monkeypatch.setattr(harness._b4_block, "check_phase", lambda *a, **k: None)  # 7b-2a: tested in its own file
+    args = argparse.Namespace(
+        allow_dirty=False, seed_base=PIN.data["seed_base"] + 1, trials=6, subsim_timeout_s=900, supervisor_kill_s=60
+    )
     with pytest.raises(L.LaunchRefused, match="not the pinned seed_base"):
         harness._b4_block_from_args(args, PIN, ("A", "B"), ("fire_pit",), Path("."))
 
@@ -1077,6 +1083,7 @@ def test_the_block_start_runs_the_scenario_and_seed_checks(
 
     monkeypatch.setattr(harness._b4_block, "check_code", lambda root, pins: None)
     monkeypatch.setattr(harness._b4_block, "check_arms", lambda arms, pins: None)
+    monkeypatch.setattr(harness._b4_block, "check_phase", lambda *a, **k: None)  # 7b-2a: tested in its own file
     monkeypatch.setattr(harness._b4_block, "origin_repo", lambda checkout: "o/r")
     monkeypatch.setattr(harness._b4_block, "emission_problems", lambda projected, *, smoke_lane: [])
     monkeypatch.setattr(harness._b4_attempts, "read_ledger", lambda *a, **k: ([], "tip"))
@@ -1091,6 +1098,8 @@ def test_the_block_start_runs_the_scenario_and_seed_checks(
         b4_ledger=tmp_path,
         b4_trials=None,
         trials=1,
+        subsim_timeout_s=900,
+        supervisor_kill_s=60,
     )
     with pytest.raises(L.LaunchRefused) as refused:
         harness._b4_block_from_args(args, PIN, ("A", "B"), ("fire_pit",), tmp_path)

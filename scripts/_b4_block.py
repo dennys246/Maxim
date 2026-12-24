@@ -76,6 +76,55 @@ def check_code(repo_root: Path, pins: F.Pins) -> None:
         )
 
 
+def check_phase(repo_root: Path, pins: F.Pins, *, trials: int, subsim_timeout_s: int, supervisor_kill_s: int) -> None:
+    """The phase's launch preflights (approach note §14.8, prereg Amendment 1 item 10), before the plan: the pinned
+    commit holds the analysis the gate will run, the fire runs its phase's trials, and the fire fits in 28 days. The
+    phase's scenarios and trials are the pass table's frozen ``complete`` spec on origin/main, read as the gate reads it
+    (``_b4_verdict._spec``), so the launch and the gate count the same fire. ``--trials`` must be that n: every block
+    of a fire then plans in the same ids ``1..n``, and the estimate counts the whole fire, never one block.
+    Only the pilot launches here: the engagement and confirmatory launches read the earlier fire's measured times and
+    its committed verdict, which B4 prerequisite 7b-2b builds, so until then they are refused."""
+    import _b4_verdict
+
+    if pins.phase != "pilot":
+        raise _b4_launch.LaunchRefused(
+            f"the {pins.phase} launch needs B4 prerequisite 7b-2b (the earlier fire's measured times and its verdict)"
+        )
+    if _git(repo_root, "cat-file", "-e", f"{pins.commit}:{F.ANALYSIS_PATH}").returncode != 0:
+        raise _b4_launch.LaunchRefused(f"the pinned commit has no {F.ANALYSIS_PATH} for the gate to run")
+    shown = _git(repo_root, "show", f"origin/main:{_b4_verdict.PASS_TABLE}")
+    if shown.returncode != 0:
+        raise _b4_launch.LaunchRefused(
+            f"cannot read origin/main:{_b4_verdict.PASS_TABLE}: {(shown.stderr or '').strip()[-300:]}"
+        )
+    try:
+        table = json.loads(shown.stdout)
+        if not isinstance(table, dict):
+            raise ValueError(f"the pass table is a {type(table).__name__}, not an object")
+        spec = _b4_verdict._spec(table, pins.phase)
+    except (ValueError, _b4_verdict.Refusal) as exc:
+        raise _b4_launch.LaunchRefused(f"no {pins.phase} spec to launch from: {exc}") from exc
+    want = list(range(1, len(spec["trials"]) + 1))
+    exact_ints = all(type(t) is int for t in spec["trials"])  # ``True == 1`` and ``1.0 == 1`` would pass ``!=``
+    if not exact_ints or spec["trials"] != want or trials != len(want):
+        raise _b4_launch.LaunchRefused(
+            f"--trials {trials} is not the {pins.phase} fire's trials {spec['trials']} (1..n, the pass table's)"
+        )
+    # The longest a child can run: its timeout, the SIGINT grace, then the drain after SIGKILL (``run_child``).
+    session_cap = subsim_timeout_s + _b4_launch.grace_for(supervisor_kill_s) + _b4_launch.KILL_DRAIN_S
+    if session_cap > _b4_launch.PILOT_SESSION_BOUND_S:
+        raise _b4_launch.LaunchRefused(
+            f"a session may run {session_cap} s (--subsim-timeout-s {subsim_timeout_s} + the kill grace and drain), above the "
+            f"pilot's per-session bound {_b4_launch.PILOT_SESSION_BOUND_S} s (prereg Amendment 1 item 10)"
+        )
+    sessions = len(spec["scenarios"]) * len(want) * len(pins.arms)
+    estimate = _b4_launch.fire_estimate_s(_b4_launch.PILOT_SESSION_BOUND_S, sessions)
+    if estimate > _b4_launch.FIRE_LIMIT_S:
+        raise _b4_launch.LaunchRefused(
+            f"the fire's estimate {estimate / 86_400:.1f} days ({sessions} sessions) exceeds the 28-day limit"
+        )
+
+
 def check_arms(arms: Sequence[str], pins: F.Pins) -> None:
     """S2: the block runs exactly the pinned arm set, and only arms the harness can run today."""
     if sorted(arms) != sorted(pins.arms):

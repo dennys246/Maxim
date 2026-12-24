@@ -113,6 +113,10 @@ class ActionRecord:
     (mechanization backlog M54 in ``docs/plans/outstanding.md``). ``None`` for
     non-speech tools, failed or blocked calls, and markers. Not written to
     ``actions.jsonl``: ``params`` already holds the message.
+
+    ``ran_as`` / ``recall_lines`` (#845): the resolved tool and, for an ``examine`` call, its recall-line count, filled
+    by ``InstrumentedExecutor`` so an aliased call (``look``) is counted as the tool it ran; ``None`` on records the
+    recorder did not make (blocks, markers).
     """
 
     timestamp: float
@@ -136,6 +140,11 @@ class ActionRecord:
     nac_failure_booked: str | None = None
     # #1261: the words a successful speech call delivered (InstrumentedExecutor).
     utterance: str | None = None
+    # #845 (B4 prerequisite 7b-2): the tool the call RAN, through the executor's alias resolution (``look`` runs as
+    # ``examine``), and for a call that ran as ``examine``, the recall lines it showed (its result's metadata int, else
+    # None). Small, so compression keeps both. Not written to ``actions.jsonl``.
+    ran_as: str | None = None
+    recall_lines: int | None = None
 
     @property
     def is_synthetic(self) -> bool:

@@ -61,7 +61,43 @@ class LaunchRefused(RuntimeError):
 
 class BlockHalt(RuntimeError):
     """The block must stop. The operator decides what to do next (for example `maxim llm reap`); the harness never
-    reaps (§Timeout without an orphan)."""
+    reaps (§Timeout without an orphan). ``timed_out`` is set when the halting row's child had timed out first."""
+
+    timed_out: bool = False
+
+
+class SubsimTimeout(RuntimeError):
+    """A B4 row's child ran past the sub-sim timeout (B4 prerequisite 7b-2): its own class, so the row's
+    ``failure_cause`` tells a timeout from any other failure."""
+
+
+# A failed B4 row's ``failure_cause`` (prereg Amendment 1 item 16, approach note §14.4): the exception's class name,
+# from this closed set; any other class is ``UNCLASSIFIED_CAUSE`` (a harness bug to read in the log, never a new value).
+UNCLASSIFIED_CAUSE = "Unclassified"
+FAILURE_CAUSES = ("SubsimTimeout", "SimRunFailed", "OwnReportError", "BlockHalt", "LaunchRefused", UNCLASSIFIED_CAUSE)
+
+
+def failure_cause(exc: BaseException) -> str:
+    """``exc``'s class name when it is in :data:`FAILURE_CAUSES`, else :data:`UNCLASSIFIED_CAUSE`. A halt raised after
+    the row's child timed out is the timeout's: the timeout ended the session, and the halt only stops the block."""
+    if isinstance(exc, BlockHalt) and exc.timed_out:
+        return "SubsimTimeout"
+    name = type(exc).__name__
+    return name if name in FAILURE_CAUSES else UNCLASSIFIED_CAUSE
+
+
+# The 28-day limit (prereg Amendment 1 item 10, owner decision 17): a fire must finish and be analyzed within 28 days
+# of its first ledger push, and each launch refuses a plan whose estimate exceeds it. Not ``_evidence_b4.WINDOW_MAX_S``
+# (the activity read's window, §14.6 step 3), which happens to be 28 days too: two rules, two constants.
+FIRE_LIMIT_S = 28 * 86_400
+# The pilot measures nothing before itself, so its per-session time is this stated upper bound (item 10), and the
+# pilot launch refuses a session that could run past it: the sub-sim timeout plus the kill grace (``grace_for``).
+PILOT_SESSION_BOUND_S = 7_200
+
+
+def fire_estimate_s(per_session_s: float, sessions: int) -> float:
+    """Item 10's estimate: ``max(per-session sim time) × sessions × 2 + 2 days``."""
+    return per_session_s * sessions * 2 + 2 * 86_400
 
 
 def _passthrough(name: str) -> bool:
@@ -280,12 +316,15 @@ def run_child(cmd: Sequence[str], kwargs: Mapping[str, Any], *, timeout_s: float
     try:
         out, err = proc.communicate(timeout=KILL_DRAIN_S)
     except subprocess.TimeoutExpired as exc:
-        # A grandchild still holds the pipes: halting beats hanging the harness.
-        raise BlockHalt(
+        # A grandchild still holds the pipes: halting beats hanging the harness. Only a timed-out child gets here,
+        # so the halt carries ``timed_out`` and the row's cause stays ``SubsimTimeout``.
+        halt = BlockHalt(
             f"the row's child (pid {proc.pid}) was killed after its grace, but its output pipes stayed open "
             f"{KILL_DRAIN_S}s: a grandchild (a sim or a server it spawned) still holds them. It was reparented "
             "away from the child, so find it by `lsof` on the pipes, and decide whether to stop it (a server: `maxim llm reap`)."
-        ) from exc
+        )
+        halt.timed_out = True
+        raise halt from exc
     return ChildOutcome(proc.returncode, out, err, timed_out=True, escalated_to_kill=True)
 
 

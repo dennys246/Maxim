@@ -227,6 +227,8 @@ B4_SCENARIOS = ("fire_pit", "deceptive_fire")
 # Prereq 7, owner decision 2 (2026-12-17): the pilot and the confirmatory fire are separate fires, each with its own
 # pins, fire id, data file and ledger path. docs/plans/b4_prereq7_evidence_approach.md §0.
 PHASES = ("pilot", "engagement", "confirmatory")
+# The analysis the gate loads at ``pins.commit`` (approach note §14.7); the launch checks that commit holds it (§14.8).
+ANALYSIS_PATH = "scripts/_b4_analysis.py"
 # 7b (approach note §14.2, owner decisions 19 and 26): the report-only engagement fire runs between the chosen pilot
 # and the confirmatory fire. Besides the pilot-free keys it has its own ``seed_base`` (decision 25's no-peek hygiene).
 # The pins keys that map an arm to its value. The pilot runs fewer arms than the confirmatory fire, so these are

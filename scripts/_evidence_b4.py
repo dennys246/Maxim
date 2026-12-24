@@ -72,7 +72,7 @@ ENGAGEMENT_KIND = "b4_engagement_report"
 ENGAGEMENT_REPORTED = "ENGAGEMENT_REPORTED"
 # 7b (approach note §14.7): the analysis the gate recomputes, loaded as the blob at pins.commit, and the only imports
 # it may make there.
-ANALYSIS_PATH = "scripts/_b4_analysis.py"
+ANALYSIS_PATH = F.ANALYSIS_PATH
 ANALYSIS_IMPORTS = frozenset({"__future__", "hashlib", "collections", "collections.abc", "fractions", "math", "typing"})
 PREREG_PATH = "docs/experiments/b4_exp37_floors_prereg.md"
 RULE = "b4_fire"
