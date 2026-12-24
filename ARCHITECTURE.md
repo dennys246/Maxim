@@ -192,7 +192,7 @@ A subsystem-level map only; [docs/reference.md](docs/reference.md) is the file-l
   - `prompts/`: System prompt templates.
   - `templates/`: Report/output templates.
 - `src/maxim/data/`: camera/audio utilities and file outputs.
-- `src/maxim/utils/`: config, logging, plotting, filesystem helpers (and reusable small helpers).
+- `src/maxim/utils/`: config, logging, plotting, filesystem helpers (and reusable small helpers), plus bio-free leaf vocabularies that runtime and bio code share without importing each other (`input_source.InputSource`, `valence.Valence`, the `modality` tags; #1150).
   - `paths.py`: Data path resolution — bundled `_data/` for read-only seed data, `~/.maxim/` for user-generated data (memory, sessions, benchmarks, config).
 
 ## Output Layout (Default)
