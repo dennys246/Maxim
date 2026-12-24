@@ -30,6 +30,7 @@ from maxim.utils.optional_deps import OptionalDependencyError
 # ─────────────────────────────────────────────────────────────────────────────
 
 from maxim.agents.llm_types import (  # noqa: F401
+    DEFAULT_LLM_CALL_TIMEOUT_S,
     FollowupView,
     LLMAttemptState,
     LLMBackend,
@@ -147,20 +148,8 @@ def _start_call_thread(fn: Any, *args: Any, **kwargs: Any) -> concurrent.futures
 # agent-level timeout only fires if the HTTP layer is wedged (deadlock,
 # stuck thread, genuine bug) — when it fires, it's a LOUD bug signal.
 #
-# The pre-Plan-3.5 default was 60s, a mesh-era value that was smaller
-# than the HTTP layer's read timeout. That inverted ordering meant the
-# agent-level timeout fired routinely on normal 14B inference (63-64s
-# observed with Qwen-14B through Cloudflare), abandoning the in-flight
-# call via ``future.cancel()`` which only sets a flag and does NOT stop
-# the running thread. The orphan kept ``_inference_lock`` held until
-# the underlying HTTP call eventually errored, blocking every
-# subsequent request and stacking 60s timeouts back-to-back.
-#
-# The new default (300s) is strictly larger than the HTTP layer's
-# timeout so the HTTP layer always errors first. Override via
-# ``MAXIM_LLM_CALL_TIMEOUT_S`` for edge cases (clamped 10s-1800s).
-
-DEFAULT_LLM_CALL_TIMEOUT_S: float = 300.0
+# DEFAULT_LLM_CALL_TIMEOUT_S (300s, and why it must exceed the HTTP layer's timeout) lives in
+# ``agents/llm_types.py`` so the shared dispatch path reads it without importing this module (#1150).
 
 # Plan 3.5 R6 review (architecture lens 2a): the agent-level safety net
 # is meaningful ONLY if it is strictly larger than the HTTP layer's

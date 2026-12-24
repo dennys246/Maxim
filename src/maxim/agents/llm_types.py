@@ -15,6 +15,24 @@ from typing import TYPE_CHECKING, Any, Protocol
 from maxim.agents.autonomy import AutonomyLevel
 from maxim.utils.input_source import InputSource
 
+# The agent-level LLM call timeout (moved from ``agents/llm_worker.py`` by #1150, which re-exports it; the
+# shared dispatch path reads it without loading the worker).
+#
+# The pre-Plan-3.5 default was 60s, a mesh-era value that was smaller
+# than the HTTP layer's read timeout. That inverted ordering meant the
+# agent-level timeout fired routinely on normal 14B inference (63-64s
+# observed with Qwen-14B through Cloudflare), abandoning the in-flight
+# call via ``future.cancel()`` which only sets a flag and does NOT stop
+# the running thread. The orphan kept ``_inference_lock`` held until
+# the underlying HTTP call eventually errored, blocking every
+# subsequent request and stacking 60s timeouts back-to-back.
+#
+# The new default (300s) is strictly larger than the HTTP layer's
+# timeout so the HTTP layer always errors first. Override via
+# ``MAXIM_LLM_CALL_TIMEOUT_S`` for edge cases (clamped 10s-1800s).
+
+DEFAULT_LLM_CALL_TIMEOUT_S: float = 300.0
+
 # The lane every planning call (the narrator's and the agent-under-test's) is dispatched on, and the lane the
 # simulation's stall detector asks the in-flight call registry about: ONE constant, so the two can never drift apart
 # again (#1042). Lives in the agents layer because agents may not import runtime; runtime and simulation import it.
