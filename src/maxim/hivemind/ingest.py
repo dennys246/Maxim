@@ -29,6 +29,7 @@ contributors (``inherent_trusted_sources``), refused loudly from anyone else.
 from __future__ import annotations
 
 from maxim.decisions.causal_link import bound_predicted_value
+from maxim.utils.valence import Valence
 import copy
 import hashlib
 import io
@@ -121,14 +122,10 @@ MAX_FOREIGN_EMBEDDING_NORM: float = 1000.0
 #: contributor at admission (receiver-stamping, V1/V5).
 _SELF_SOURCE: str = "local"
 
-#: The Valence enum's serialized vocabulary. Duplicated from
-#: ``decisions.causal_link.Valence`` rather than imported to keep the
-#: hivemind layer free of internal-module imports (the ``_cosine`` /
-#: ``DEFAULT_FROZEN_CENTROID_MODALITIES`` convention); an invalid value
-#: would otherwise traceback inside ``CausalLink.from_dict`` at the
-#: receiver's NEXT BOOT — long after admission, on the receiver's own
-#: load path.
-_VALID_VALENCES: frozenset[str] = frozenset({"positive", "negative", "neutral", "unknown"})
+#: The Valence enum's serialized vocabulary, read off the enum itself (its leaf home, ``utils/valence.py``,
+#: imports nothing; #1150). An invalid value would otherwise traceback inside ``CausalLink.from_dict`` at the
+#: receiver's NEXT BOOT — long after admission, on the receiver's own load path.
+_VALID_VALENCES: frozenset[str] = frozenset(v.value for v in Valence)
 
 #: Per-link fields that must be present as non-empty strings for the merge
 #: and the eventual ``CausalLink.from_dict`` load to be well-defined.

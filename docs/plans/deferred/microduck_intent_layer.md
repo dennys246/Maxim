@@ -739,7 +739,7 @@ moves the bias by 0.003 per trial against a `causal_pos` term topping out near 1
 drowning failure mode §5.1 diagnoses for the sign collapse, one layer down. **This is why "graded"
 is not the same as "influential" here.**
 
-**The causal-link surface** (`decisions/nac.py::CausalLink.update_prediction_rw`) *is* RW:
+**The causal-link surface** (`decisions/causal_link.py::CausalLink.update_prediction_rw`) *is* RW:
 `ΔV = α(R − V)`, with α derived from `NACConfig.base_learning_rate` (0.2) and a default novelty of
 0.5 that no call site overrides, giving **α ≈ 0.14**; 90% of asymptote needs `0.86ⁿ ≤ 0.1`, i.e.
 **n ≈ 16**. **Re-derive both figures if `reward_bias_alpha`, `base_learning_rate` or the novelty

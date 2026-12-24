@@ -205,9 +205,10 @@ class TestSimAgentsUntouched:
         ``policy=`` — the console allowlist must not leak into them."""
         import inspect
 
-        from maxim.simulation import orchestrator
+        from maxim.simulation import orchestrator, sim_aut_build
 
-        src = inspect.getsource(orchestrator)
+        # the AUT's AgentConfig (_aut_agent_config) lives in sim_aut_build since the build_aut slice
+        src = inspect.getsource(orchestrator) + inspect.getsource(sim_aut_build)
         assert "policy_from_tools_settings" not in src
         assert "MAXIM_TOOLS_ALLOW" not in src
 

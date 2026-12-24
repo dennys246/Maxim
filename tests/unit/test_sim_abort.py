@@ -938,18 +938,24 @@ def _setup_functions() -> list[tuple[str, ast.FunctionDef]]:
 
 
 def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
-    """Each ``setup_abort=setup_abort`` keyword the run passes names a builder the census reads."""
-    (_, run), *builders = _setup_functions()
+    """Each ``setup_abort=setup_abort`` keyword the run, or a builder it handed the ledger to, passes names a builder
+    the census reads (the build_aut slice: ``build_aut`` hands it on to its sub-builders)."""
+    setup = _setup_functions()
     handed = {
         ast.unparse(n.func)
-        for n in ast.walk(run)
+        for _, fn in setup
+        for n in ast.walk(fn)
         if isinstance(n, ast.Call) and any(k.arg == "setup_abort" for k in n.keywords)
     }
-    assert (
-        handed
-        == {name for name, _ in builders}
-        == {"start_operator_input", "_build_aut_default_network", "_begin_session"}
-    )
+    assert handed == {name for name, _ in setup[1:]}
+    assert handed == {
+        "start_operator_input",
+        "_build_aut_default_network",
+        "build_aut",
+        "_build_aut_agent",
+        "_build_aut_llm",
+        "_begin_session",
+    }
 
 
 def _is_ledger_call(node: ast.AST, method: str) -> bool:
@@ -1163,9 +1169,9 @@ def test_every_step_is_armed_and_each_resource_under_its_own_key() -> None:
 
 
 def test_the_aut_instance_is_armed_only_on_the_throwaway_branch() -> None:
-    """Never for an adopted agent (D2-E1): its owner shuts it down."""
-    (_, run), *_ = _setup_functions()
-    for n in ast.walk(run):
+    """Never for an adopted agent (D2-E1): its owner shuts it down. The branch lives wherever the run's setup does (the
+    build_aut slice moved it to ``_build_aut_agent``), so every function in the census is searched."""
+    for n in (m for _, fn in _setup_functions() for m in ast.walk(fn)):
         if isinstance(n, ast.If) and ast.unparse(n.test) == "_adopted is not None":
             in_adopted = [m for s in n.body for m in ast.walk(s) if _is_ledger_call(m, "arm")]
             in_throwaway = [m for s in n.orelse for m in ast.walk(s) if _is_ledger_call(m, "arm")]

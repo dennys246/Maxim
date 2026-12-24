@@ -359,14 +359,14 @@ _COUNTS: list[Any] = []
 
 
 def _prompting(monkeypatch: pytest.MonkeyPatch, record: Any, prompt_handler: Any) -> tuple[Any, Any]:
-    from maxim.simulation import orchestrator as orch
+    from maxim.simulation import sim_aut_build as aut_build  # the build_aut slice (S2) moved _aut_prompting here
     from maxim.simulation import sim_logger as SL
     from maxim.simulation.report import RUN_EVIDENCE_TOKEN_KEY
 
     token = next(t for t, r in rev._RECORDS.items() if r is record)
     monkeypatch.setattr(SL, "get_interactive_mode", lambda: SL.InteractiveMode.OFF)
     bridge = SimpleNamespace(percept_source=SimpleNamespace(approval_exempt=True))
-    registry, _sim, count = orch._aut_prompting(
+    registry, _sim, count = aut_build._aut_prompting(
         prompt_handler=prompt_handler,
         stop_event=threading.Event(),
         start_provenance={RUN_EVIDENCE_TOKEN_KEY: token},

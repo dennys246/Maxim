@@ -2872,7 +2872,7 @@ def chain_leaked_gate_problems(key: str, data_root: Path) -> list[str]:
 # (_evidence_records.SUBJECT_PATHS / SUBJECT_EXCLUDED: a test pins the two equal) and is the authority. Installed
 # library versions, llama.cpp, the model and encoder weights and ``.python-version`` are outside it: a disclosed gap
 # (mechanization backlog M28). Not subject: ``scripts/exp44/capture_paired_prompts.py``, which
-# ``simulation/orchestrator.py`` loads only when ``MAXIM_EXP44_CAPTURE_LOG`` is set; an O19 sim never has it (the
+# ``simulation/sim_aut_build.py`` loads only when ``MAXIM_EXP44_CAPTURE_LOG`` is set; an O19 sim never has it (the
 # harness drops every MAXIM_* key but HARNESS_ENV and the protocol's, and C4 pins the recorded env to exactly those).
 SUBJECT_PATHS = (
     "src/maxim",

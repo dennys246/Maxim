@@ -16,6 +16,13 @@ This folder documents how to write them:
   what's missing and why, so the audio reflex (the Exp 45 learned orient policy) can be implemented
   without re-discovering the seams.
 
+### Other behavior records
+
+- **[language_model_behaviors.md](language_model_behaviors.md)** — how served **language models** behave on
+  Maxim's prompts (tool-call format, JSON validity, context behaviour, refusals, reward-hacking signals), per model
+  and adapter version. It records LLM behavior, not Default Network reflexes, and follows none of the `Behavior`
+  contract below.
+
 See also: [../default_network.md](../default_network.md) (DN architecture overview),
 [../plans/hybrid_substrate_reflex_runtime.md](../plans/deferred/hybrid_substrate_reflex_runtime.md) (the audio
 reflex plan), and [../plans/reviews/hybrid_runtime_two_lens_review.md](../plans/reviews/hybrid_runtime_two_lens_review.md)

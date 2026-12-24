@@ -1606,7 +1606,7 @@ def _plain(value):
 # object id, path) at every executed commit of the campaign chain; literal pathspecs, so no rename, textconv or
 # attribute magic applies. Installed library versions, llama.cpp, the model and encoder weights and `.python-version`
 # lie outside it: a disclosed gap (mechanization backlog M28). scripts/exp44/capture_paired_prompts.py is not subject:
-# the orchestrator loads it only under MAXIM_EXP44_CAPTURE_LOG, which no O19 sim gets (C4 pins its env).
+# simulation/sim_aut_build.py loads it only under MAXIM_EXP44_CAPTURE_LOG, which no O19 sim gets (C4 pins its env).
 SUBJECT_PATHS = (
     "src/maxim",
     "pyproject.toml",
