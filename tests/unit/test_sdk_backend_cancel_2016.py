@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextvars
 import datetime
 import ipaddress
+import logging
 import socket
 import ssl
 import threading
@@ -29,7 +30,9 @@ import pytest
 from maxim.models.language.config import LLMConfig
 from maxim.utils.cancellation import reset_cancel_event, set_cancel_event
 
-_LIMIT_S = 0.6  # two read slices plus scheduling slack; before the fix the fastest route took 1.2 s
+# One 0.25 s read slice plus slack. Measured on the fix: 0.20 s on every route. Without the cancel-aware backoff the
+# Anthropic route takes 0.70 s (its first 0.5 s backoff), and before the fix the fastest route took 1.2 s.
+_LIMIT_S = 0.45
 _HOLD_S = 6.0  # the server's hold: longer than any pre-fix route, so a late return is measured, not a reply
 
 
@@ -147,13 +150,23 @@ def _backend(provider: str, base_url: str, monkeypatch: pytest.MonkeyPatch) -> A
     return _AnthropicBackend(cfg, provider_key="p")
 
 
-@pytest.mark.xfail(strict=True, reason="#2016: red until the SDK backends honour a cancel")
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
 def test_a_cancelled_backend_call_ends_within_a_slice_and_sends_once(
-    provider: str, holding_server: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    provider: str,
+    holding_server: str,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Also: an abandoned call is not a failure. It logs no WARNING and emits no error trace (review round 1: the
+    cancel the transport raised was classified as a generic error, logged as a failed call or a rate-limit abort)."""
+    from maxim.models.language import mesh_trace
+
+    traces: list[str] = []
+    monkeypatch.setattr(mesh_trace, "emit_trace", lambda record: traces.append(record.status))
     server: _HoldingServer = request.node.server
     backend = _backend(provider, holding_server, monkeypatch)
+    caplog.set_level(logging.INFO)
     event, outcome = threading.Event(), []
     token = set_cancel_event(event)
     try:
@@ -178,12 +191,14 @@ def test_a_cancelled_backend_call_ends_within_a_slice_and_sends_once(
         assert outcome and outcome[0].content == ""
         time.sleep(0.3)
         assert server.requests == 1, f"{provider}: the cancelled call reached the server {server.requests} times"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not warnings, f"{provider}: an abandoned call logged {warnings}"
+        assert "error" not in traces, f"{provider}: an abandoned call emitted an error trace"
     finally:
         event.set()
         backend.unload()
 
 
-@pytest.mark.xfail(strict=True, reason="#2016: red until the SDK backends honour a cancel")
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
 def test_both_sdk_clients_are_built_with_no_retries_of_their_own(provider: str, monkeypatch) -> None:
     """The retry policy is the backend loop's (gateway, capacity, the cancel check); the SDK's hidden budget is 0, so a
@@ -213,3 +228,180 @@ def test_both_sdk_clients_are_built_with_no_retries_of_their_own(provider: str, 
         assert seen[0].get("max_retries") == 0
     finally:
         backend.unload()
+
+
+def _fake_backend(provider: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("TEST_2016_KEY", "k")
+    entry = {"type": provider, "api_key_env": "TEST_2016_KEY", "model": "m"}
+    if provider == "openai":
+        from maxim.models.language.openai_backend import _OpenAIBackend as cls
+    else:
+        from maxim.models.language.anthropic_backend import _AnthropicBackend as cls
+    backend = cls(LLMConfig(providers={"p": entry}), provider_key="p")
+    fake = MagicMock()
+    backend._client = fake
+    return backend, fake
+
+
+def _create(provider: str, fake: Any) -> Any:
+    return fake.messages.create if provider == "anthropic" else fake.chat.completions.with_raw_response.create
+
+
+@pytest.mark.parametrize(
+    ("provider", "point"),
+    [
+        ("openai", "before an attempt"),
+        ("anthropic", "before an attempt"),
+        ("openai", "during a retry backoff"),
+        ("anthropic", "during a backoff"),
+        ("openai", "during a gateway backoff"),
+    ],
+)
+def test_an_abandon_at_every_cancel_point_is_not_a_failure(
+    provider: str, point: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every point a backend sees its call's own cancel returns at once and logs the abandon at INFO: no SDK call
+    after it, no failure WARNING, no error trace (review rounds 1 and 2). A real provider error before it is logged at
+    WARNING when it happens (round 3). Before an attempt: the call was abandoned while it waited (the router's lock, a
+    prior backoff). In a backoff: a real error came first, then the caller gave up."""
+    from maxim.models.language import mesh_trace
+
+    traces: list[str] = []
+    monkeypatch.setattr(mesh_trace, "emit_trace", lambda record: traces.append(record.status))
+    backend, fake = _fake_backend(provider, monkeypatch)
+    create = _create(provider, fake)
+    create.side_effect = Exception("Error code: 502 - bad gateway" if "gateway" in point else "Error code: 500 - boom")
+    caplog.set_level(logging.INFO)
+    event = threading.Event()
+    if point == "before an attempt":
+        event.set()
+    else:
+        threading.Timer(0.2, event.set).start()  # inside the first backoff: 0.5 s generic, 5 s gateway
+    token = set_cancel_event(event)
+    started = time.monotonic()
+    try:
+        resp = backend.complete_with_usage(system="s", user="u", max_tokens=8, temperature=0.0)
+    finally:
+        reset_cancel_event(token)
+        event.set()
+    assert resp.content == ""
+    assert time.monotonic() - started < 0.2 + _LIMIT_S
+    assert create.call_count == (0 if point == "before an attempt" else 1)
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    # the provider's error is recorded at WARNING when it happens (review round 3), and nothing else is: the abandon
+    # itself is not a failure
+    provider_error = [m for m in warned if "call error" in m or "Upstream unavailable" in m]
+    assert bool(provider_error) == (point != "before an attempt"), f"{provider} {point}: {warned}"
+    failures = [m for m in warned if m not in provider_error]
+    assert not failures, f"{provider} {point}: an abandoned call logged {failures}"
+    assert "error" not in traces, f"{provider} {point}: an abandoned call emitted an error trace"
+    assert any(
+        f"abandoned by its caller {point}" in r.getMessage() for r in caplog.records if r.levelno == logging.INFO
+    )
+
+
+def test_retry_after_seconds_reads_the_ms_header_first_then_seconds() -> None:
+    from unittest.mock import MagicMock
+
+    from maxim.models.language.cancellation import retry_after_seconds
+
+    def err(headers: dict[str, str]) -> Exception:
+        e = Exception("429")
+        e.response = MagicMock(headers=headers)  # type: ignore[attr-defined]
+        return e
+
+    assert retry_after_seconds(err({"retry-after-ms": "3500", "retry-after": "9"})) == 3.5
+    assert retry_after_seconds(err({"retry-after": "12"})) == 12.0
+    assert retry_after_seconds(err({"retry-after-ms": "soon", "retry-after": "2"})) == 2.0
+    assert retry_after_seconds(err({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"})) is None
+    assert retry_after_seconds(err({})) is None
+    assert retry_after_seconds(Exception("no response")) is None
+    for bad in ("-5", "nan", "inf", "1e400"):  # never a negative or non-finite wait (a nan wait never ends)
+        assert retry_after_seconds(err({"retry-after": bad})) is None, bad
+    assert retry_after_seconds(err({"retry-after-ms": "-1", "retry-after": "2"})) == 2.0
+    e = Exception("429")
+    e.response = MagicMock(headers=["not", "a", "mapping"])  # type: ignore[attr-defined]
+    assert retry_after_seconds(e) is None
+
+
+@pytest.mark.parametrize(
+    ("headers", "waits"),
+    [({"retry-after-ms": "3500"}, [3.5, 4.0]), ({"retry-after": "90"}, [60.0, 60.0]), ({}, [2.0, 4.0])],
+)
+def test_an_openai_rate_limit_backoff_honours_the_servers_retry_after(headers, waits, monkeypatch) -> None:
+    """With the SDK retrying nothing, the backend's own 429 backoff reads Retry-After (the SDK did, up to 60 s)."""
+    from unittest.mock import MagicMock
+
+    from maxim.models.language import openai_backend as mod
+
+    monkeypatch.setenv("TEST_2016_KEY", "k")
+    backend = mod._OpenAIBackend(
+        LLMConfig(providers={"p": {"type": "openai", "api_key_env": "TEST_2016_KEY", "model": "m"}}), provider_key="p"
+    )
+    err = Exception("Error code: 429 - rate limit exceeded")
+    err.response = MagicMock(headers=headers)  # type: ignore[attr-defined]
+    fake = MagicMock()
+    fake.chat.completions.with_raw_response.create.side_effect = err
+    backend._client = fake
+    seen: list[float] = []
+    monkeypatch.setattr(mod, "wait_unless_abandoned", lambda s: seen.append(s) or False)
+    assert backend.complete_with_usage(system="s", user="u", max_tokens=8, temperature=0.0).content == ""
+    assert seen == waits
+
+
+def test_a_shutdown_wakes_a_backoff_wait() -> None:
+    from maxim.models.language.cancellation import request_shutdown, reset_shutdown, wait_unless_abandoned
+
+    threading.Timer(0.2, request_shutdown).start()
+    started = time.monotonic()
+    try:
+        assert wait_unless_abandoned(20.0) is True
+        assert time.monotonic() - started < 1.0
+    finally:
+        reset_shutdown()
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_401_that_coincides_with_the_cancel_still_retires_the_client(provider: str, monkeypatch) -> None:
+    """The auth reset runs before the cancel check: a revoked key seen as the caller gives up is not kept for the
+    next call (review round 2)."""
+    backend, fake = _fake_backend(provider, monkeypatch)
+    event = threading.Event()
+
+    def _unauthorized(**_k: Any) -> Any:
+        event.set()
+        raise Exception("Error code: 401 - invalid x-api-key")
+
+    _create(provider, fake).side_effect = _unauthorized
+    token = set_cancel_event(event)
+    try:
+        assert backend.complete_with_usage(system="s", user="u", max_tokens=8, temperature=0.0).content == ""
+    finally:
+        reset_cancel_event(token)
+    assert backend._client is None
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_call_abandoned_during_a_process_stop_logs_as_an_abandon(
+    provider: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A process stop sets the shutdown event and every in-flight call's cancel: the loop top checks the cancel first,
+    as the backoffs do, so the call logs as an abandon, not as a failed call."""
+    from maxim.models.language.cancellation import request_shutdown, reset_shutdown
+
+    backend, fake = _fake_backend(provider, monkeypatch)
+    caplog.set_level(logging.INFO)
+    event = threading.Event()
+    event.set()
+    token = set_cancel_event(event)
+    request_shutdown()
+    try:
+        assert backend.complete_with_usage(system="s", user="u", max_tokens=8, temperature=0.0).content == ""
+    finally:
+        reset_shutdown()
+        reset_cancel_event(token)
+    assert not _create(provider, fake).called
+    assert not [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("abandoned by its caller before an attempt" in r.getMessage() for r in caplog.records)

@@ -1021,7 +1021,9 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   cancel-aware wait. The fix is about 30–50 `src/` lines in one PR, with a loopback guard test through
   `complete_with_usage` for both backends. **Target 1.3.7, 1.3.8 at the latest.** It adds no gate item. Whether a
   cancelled call should stop returning the empty dispatch-failure shape is a separate owner decision (Overdrive
-  OD-I9), outside this fix.
+  OD-I9), outside this fix. **Fix built 2026-12-23** (branch `fix/2016-sdk-backend-cancel`, five review rounds): both
+  SDK clients retry nothing (`max_retries=0`), both loops return on the cancel within a read slice (0.20 s measured),
+  OpenAI 429s honour Retry-After, and CI's unit-tests now install and require both SDKs so the guards run.
 
 - **Typed failures from the cloud backends** (#2017, Overdrive OD-I9; owner direction 2026-12-19). The
   OpenAI and Anthropic backends raise the `BackendError` hierarchy, including one type for an abandoned call, instead of

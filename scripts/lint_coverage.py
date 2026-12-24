@@ -445,7 +445,7 @@ CI_CLEAN = (
 # drives the runner with CI_PYTEST_ARGS from this file, so what each shard receives is pinned against it too.
 CI_PYTEST_ARGS = (
     'tests/ -x -q -m "not slow" --tb=short --ignore=tests/integration/test_memory_hub.py '
-    f"--require-extras=console,sign --junitxml={JUNIT_XML} {CI_COV_ARGS}"
+    f"--require-extras=console,sign,llm-openai,llm-anthropic --junitxml={JUNIT_XML} {CI_COV_ARGS}"
 )
 CI_STEP_EXPECTED = (
     f"{CI_CLEAN}\n"

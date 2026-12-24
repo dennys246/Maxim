@@ -129,7 +129,7 @@ def test_the_pinned_step_arguments_carry_the_suites_selection_and_measurement():
     constant must equal token for token (the gate checks the flattened text; this checks what the shell splits)."""
     assert shlex.split(R.CI_PYTEST_ARGS) == CI_ARGS
     for must in ("tests/", "-x", "not slow", "--ignore=tests/integration/test_memory_hub.py",
-                 "--require-extras=console,sign", "--junitxml=fast-suite.xml", "--cov=src/maxim", "--cov-branch",
+                 "--require-extras=console,sign,llm-openai,llm-anthropic", "--junitxml=fast-suite.xml", "--cov=src/maxim", "--cov-branch",
                  R.JSON_REPORT):  # fmt: skip
         assert must in CI_ARGS, must
     assert f"-- {R.CI_PYTEST_ARGS}'" in R.CI_STEP_RUN and R.CI_STEP_RUN.startswith(R.CI_CLEAN + "\n")
