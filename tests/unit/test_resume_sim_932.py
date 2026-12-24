@@ -307,3 +307,87 @@ def test_an_unknown_session_is_refused_before_any_model_is_built(tmp_path: Path)
             spec_overrides={"kwargs": {"resume_session": "no_such_session_932"}},
             extra_patches=((orch, "_build_run_llms", built),),
         )
+
+
+class _StubReport:
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+    def summary_table(self) -> str:
+        return "stub table"
+
+    def exit_code(self) -> int:
+        return self.code
+
+
+def _stub_runner(seen: dict[str, Any], code: int) -> type:
+    class _Runner:
+        def __init__(self, **kwargs: Any) -> None:
+            seen.update(kwargs)
+
+        def run(self) -> _StubReport:
+            return _StubReport(code)
+
+        def save_report(self, report: _StubReport) -> str:
+            seen["saved"] = report
+            return "stub_dir"
+
+    return _Runner
+
+
+def _exit_code(argv: list[str]) -> object:
+    from maxim import cli
+
+    try:
+        return cli._main_guarded(argv)
+    except SystemExit as exc:
+        return exc.code
+
+
+@pytest.mark.parametrize(
+    ("tier", "suite"),
+    [
+        ("tier2", "scenarios/benchmarks/biosystem_suite.yaml"),
+        ("no_such_tier", "scenarios/benchmarks/cognitive_suite.yaml"),
+    ],
+)
+def test_the_moved_benchmark_run_still_runs(
+    tier: str, suite: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``cli._run_top_level_benchmark`` (the ``--benchmark`` block moved verbatim out of ``_main_impl``) still splits
+    ``--models``, picks the tier's default suite, saves the report, writes the paper on ``--write-paper`` and exits
+    with the report's own code. Through the real ``_main_guarded``, the runner stubbed."""
+    seen: dict[str, Any] = {}
+    papers: list[str] = []
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("maxim.simulation.benchmark.BenchmarkRunner", _stub_runner(seen, 2))
+    monkeypatch.setattr("maxim.cli._write_benchmark_paper", lambda _r, _rep, d: papers.append(d))
+    code = _exit_code(["--benchmark", tier, "--models", "m1, ,m2", "--write-paper"])
+    assert code == 2, f"--benchmark exited {code!r}, not the report's own code"
+    assert seen["models"] == ["m1", "m2"]
+    assert seen["suite_path"] == suite
+    assert papers == ["stub_dir"]
+    assert "Report saved: stub_dir" in capsys.readouterr().out
+
+
+def test_the_moved_benchmark_run_needs_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without ``--models`` the moved ``--benchmark`` run refuses with exit 1 before any runner is built."""
+
+    def built(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a runner was built without --models")
+
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("maxim.simulation.benchmark.BenchmarkRunner", built)
+    assert _exit_code(["--benchmark", "tier1"]) == 1
+    assert "--models is required for --benchmark" in capsys.readouterr().out
+
+
+def test_a_session_with_no_report_gives_no_resume_report(tmp_path: Path) -> None:
+    """``read_resume_report_at`` reads only the directory it is handed: one with no ``report.json`` gives ``None``."""
+    from maxim.simulation.sim_types import read_resume_report_at
+
+    assert read_resume_report_at(tmp_path) is None
