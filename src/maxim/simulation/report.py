@@ -369,8 +369,9 @@ _STORE_OK = ("loaded", "absent")
 
 
 def resume_stamp(resume: dict[str, Any]) -> dict[str, Any]:
-    """What a resume actually restored (#1003). The restore and the resume prompt resolve ``--resume-sim``
-    separately (the prompt also accepts a prefix, #1009), so ``resume_loaded`` holds only when the prompt's
+    """What a resume actually restored (#1003). Since #932 the resume prompt reads its report from the restore's
+    ``state_dir`` (they used to resolve ``--resume-sim`` separately, and the prompt also accepted a prefix, #1009); the
+    equality below stays as a guard against a split. ``resume_loaded`` holds only when the prompt's
     context loaded from the SAME directory the stores were read from, that directory exists, and every store
     either loaded or was never written by the prior session (``absent``). A store written but not loaded
     (``failed:<Exc>``, ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that

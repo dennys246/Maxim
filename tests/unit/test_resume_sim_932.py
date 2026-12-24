@@ -23,10 +23,6 @@ import pytest
 if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-_GATE = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="#932: --resume-sim resolves its session on its own, per reader"
-)
-
 
 class _Store:
     def __init__(self) -> None:
@@ -58,7 +54,6 @@ def _restore(session: str) -> dict[str, Any] | None:
     )
 
 
-@_GATE
 def test_the_restore_and_the_prompt_read_one_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A unique prefix names one session for both readers: the stores and the prompt come from the same directory,
     so the resume stamp can load (before, the restore looked for the exact name and found nothing)."""
@@ -77,7 +72,6 @@ def test_the_restore_and_the_prompt_read_one_directory(tmp_path: Path, monkeypat
     assert resume_stamp(record)["resume_loaded"] is True
 
 
-@_GATE
 def test_a_prefix_of_several_sessions_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Several sessions share the prefix: the lookup refuses and lists them (before, the newest won silently)."""
     from maxim.exceptions import RunDirAmbiguous
@@ -94,7 +88,6 @@ def test_a_prefix_of_several_sessions_is_an_error(tmp_path: Path, monkeypatch: p
     assert "20260929_120000" in str(raised) and "20260929_120001" in str(raised)
 
 
-@_GATE
 def test_the_lookup_creates_no_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Resolving a session that is not there leaves the data home as it was: no ``sim_reports/``."""
     from maxim.exceptions import RunDirNotFound
@@ -108,7 +101,6 @@ def test_the_lookup_creates_no_directory(tmp_path: Path, monkeypatch: pytest.Mon
     assert not (tmp_path / "sim_reports").exists(), "looking a session up created sim_reports/"
 
 
-@_GATE
 def test_load_session_creates_no_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``maxim.load.session`` shares the lookup, so an unknown ID leaves the data home as it was too (before, its prefix
     search went through the creating accessor ``sim_reports()``)."""
@@ -123,7 +115,6 @@ def test_load_session_creates_no_directory(tmp_path: Path, monkeypatch: pytest.M
     assert not (tmp_path / "sim_reports").exists(), "maxim.load.session created sim_reports/"
 
 
-@_GATE
 def test_a_folder_that_is_not_a_session_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A same-named folder in the working directory (``--resume-sim src`` from a checkout) holds no session: refused,
     never resumed as an empty session that starts fresh in silence."""
@@ -141,7 +132,6 @@ def test_a_folder_that_is_not_a_session_is_refused(tmp_path: Path, monkeypatch: 
     assert raised is not None, "a folder that is not a session was resumed"
 
 
-@_GATE
 def test_the_lookup_creates_no_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Before anything made the data home, looking a session up leaves it unmade."""
     from maxim.exceptions import RunDirNotFound
@@ -160,7 +150,17 @@ def test_the_lookup_creates_no_data_home(tmp_path: Path, monkeypatch: pytest.Mon
     assert not home.exists(), "looking a session up created the data home"
 
 
-@_GATE
+def test_a_prefix_skips_a_folder_that_is_not_a_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prefix matches only sessions: an empty folder under ``sim_reports/`` sharing it neither wins nor makes the
+    prefix ambiguous."""
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sim_reports" / "20260929_000000_empty").mkdir(parents=True)
+    real = _session(tmp_path, "20260929_120000", "hippocampus")
+    record = _restore("20260929")
+    assert record is not None and record["state_dir"] == str(real.resolve())
+
+
 def test_the_restore_refuses_an_unknown_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A direct caller of the restore gets the error too, naming what was searched (before: every store ``absent``,
     which a resume stamp reads as never written)."""
@@ -177,7 +177,6 @@ def test_the_restore_refuses_an_unknown_session(tmp_path: Path, monkeypatch: pyt
     assert "no_such_session_932" in str(raised)
 
 
-@_GATE
 def test_the_cli_refuses_an_unknown_resume_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -197,7 +196,6 @@ def test_the_cli_refuses_an_unknown_resume_session(
     assert "--resume-sim" in out and "no_such_session_932" in out
 
 
-@_GATE
 @pytest.mark.parametrize("sim", ["heist_v1.yaml", "benchmark", "interactive"])
 def test_the_cli_refuses_resume_sim_on_a_sim_that_drops_it(
     sim: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -218,7 +216,6 @@ def test_the_cli_refuses_resume_sim_on_a_sim_that_drops_it(
     assert "--resume-sim is not used by" in capsys.readouterr().out
 
 
-@_GATE
 @pytest.mark.parametrize(
     ("argv", "handler"),
     [
@@ -252,7 +249,6 @@ def test_an_early_dispatch_refuses_resume_sim(
     assert "--resume-sim requires --sim" in capsys.readouterr().out
 
 
-@_GATE
 def test_an_early_dispatch_refuses_goal_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -274,7 +270,25 @@ def test_an_early_dispatch_refuses_goal_too(
     assert "--goal / --sim-goal requires" in capsys.readouterr().out
 
 
-@_GATE
+@pytest.mark.parametrize("sim", ["continue the task", "agent"])
+def test_the_goal_paths_still_take_resume_sim(
+    sim: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The two paths that pass ``--resume-sim`` to the orchestrator accept a session that resolves."""
+    from maxim.cli import _validate_sim_only_flags
+
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    _session(tmp_path, "S_real")
+    code: object = None
+    try:
+        _validate_sim_only_flags(SimpleNamespace(sim=sim, resume_sim="S_real"))
+    except SystemExit as exc:
+        code = exc.code
+    assert code is None, f"--sim {sim} refused a session that resolves (exit {code!r})"
+    assert "Error" not in capsys.readouterr().out
+
+
 @pytest.mark.timeout(300)
 def test_an_unknown_session_is_refused_before_any_model_is_built(tmp_path: Path) -> None:
     """The run's entry refuses an unknown session for every caller (the API, curriculum stages, Roy's
