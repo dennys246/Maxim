@@ -340,6 +340,18 @@ class TestBareArmLayers:
     def test_the_time_ports_stay_allowed(self, tmp_path, layer, body):
         assert self._rules_with_time(tmp_path, layer, body) == []
 
+    @pytest.mark.parametrize("layer", ["turn", "baselines"])
+    @pytest.mark.parametrize("body", ["from maxim.time import *\n", "from ..time import *\n"])
+    def test_a_star_import_is_judged_by_every_leaf(self, tmp_path, layer, body):
+        """Delta round 2: ``maxim.time.__all__`` names the bio re-exports, so a star import loads them all; it is judged
+        by every leaf the ``_LAZY`` table maps to, not as the non-layer ``time.*``."""
+        found = self._rules_with_time(tmp_path, layer, body)
+        assert sorted({rule for rule, _module in found}) == [
+            f"{layer} must_not_import time.oscillator",
+            f"{layer} must_not_import time.scn",
+            f"{layer} must_not_import time.temporal_signature",
+        ]
+
     def test_the_lazy_table_rule_is_general(self, tmp_path):
         """Any package ``__init__`` with a module-level ``_LAZY`` dict literal is read, not just ``maxim.time``."""
         (tmp_path / "spatial").mkdir()

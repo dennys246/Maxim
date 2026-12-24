@@ -283,6 +283,40 @@ class TestTimedCaller:
         finally:
             release.set()
 
+    def test_a_process_stop_abandons_a_call_whose_event_the_caller_never_registered(self) -> None:
+        """Delta round 2: the call is marked as abandoning on the process stop itself (the router runs it inline), so
+        ``call_with_timeout`` registers the caller's stop event for the call; an unregistered event would leave the
+        stop waiting out ``timeout_s``. Afterwards the registration is dropped again."""
+        import threading
+        import time as _time
+
+        from maxim.utils.cancellation import clear_stop_request, request_stop
+        from maxim.utils.deadline import Deadline
+
+        stop = threading.Event()
+        release = threading.Event()
+
+        def fn(*, request_context=None):
+            request_stop("test", Deadline.after(5))
+            release.wait(10.0)
+
+        caller, _tracked, _untracked = self._caller(stop_event=stop)
+        started = _time.monotonic()
+        try:
+            assert caller.call_with_timeout(fn, timeout_s=30.0) is None
+            assert _time.monotonic() - started < 5.0 and stop.is_set()
+        finally:
+            release.set()
+            clear_stop_request()
+        later = threading.Event()
+        caller, _tracked, _untracked = self._caller(stop_event=later)
+        assert caller.call_with_timeout(lambda *, request_context=None: "ok", timeout_s=5.0) == "ok"
+        request_stop("test", Deadline.after(5))
+        try:
+            assert not later.is_set(), "the event stays registered only for the call"
+        finally:
+            clear_stop_request()
+
     def test_an_error_reaches_the_caller_after_the_cleanup(self) -> None:
         def fn(*, request_context=None):
             raise RuntimeError("backend down")

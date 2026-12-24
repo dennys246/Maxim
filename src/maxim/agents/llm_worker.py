@@ -75,7 +75,6 @@ from maxim.turn.timeout import (  # noqa: F401
     DEFAULT_LLM_CALL_TIMEOUT_S,
     TimedCaller,
     read_llm_call_timeout_env as _read_llm_call_timeout_env,
-    start_call_thread as _start_call_thread,
     timeout_retry_action,
     timeout_retry_message as _timeout_retry_message,
 )
@@ -232,7 +231,7 @@ class LLMWorker:
         if not isinstance(role, CallRole):
             raise TypeError(f"LLMWorker: role= must be a CallRole, got {role!r} (#1227)")
         # Whose cognition this worker's calls are (#1227, owner decision I6/I10): bound around each dispatch's
-        # context copy in ``_call_llm_with_timeout``. The worker holds a router; it is the component that thinks
+        # context copy in its ``TimedCaller`` (``turn/timeout.py``, B2 #1352). The worker holds a router; it is the component that thinks
         # only on behalf of its owner, so B0b cross-checks this role against the boundary-bound agent_id.
         self._role = role
         self._llm = llm

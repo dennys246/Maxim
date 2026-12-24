@@ -394,21 +394,27 @@ def _check_file(
             # the imported NAME, not the module. One violation per offending name.
             # A name the package loads lazily (its ``__init__``'s ``_LAZY`` table) is judged by the leaf module it
             # resolves to (B2 #1352, D7): ``from maxim.time import SCN`` imports ``maxim.time.scn``.
+            # A star import of such a package loads every name its ``__all__`` names, so it is judged by every leaf
+            # the table maps to (delta round 2).
             lazy = _lazy_table(src_root, module) if module else {}
             for alias in node.names:
-                candidate = lazy.get(alias.name) or (f"{module}.{alias.name}" if module else alias.name)
-                violation = _check_import_name(
-                    candidate,
-                    layer,
-                    forbidden_layers,
-                    rel_path,
-                    node.lineno,
-                    scope,
-                    names=(alias.name,),
-                    may_import=may_import,
-                )
-                if violation:
-                    violations.append(violation)
+                if alias.name == "*" and lazy:
+                    candidates = sorted(set(lazy.values()))
+                else:
+                    candidates = [lazy.get(alias.name) or (f"{module}.{alias.name}" if module else alias.name)]
+                for candidate in candidates:
+                    violation = _check_import_name(
+                        candidate,
+                        layer,
+                        forbidden_layers,
+                        rel_path,
+                        node.lineno,
+                        scope,
+                        names=(alias.name,),
+                        may_import=may_import,
+                    )
+                    if violation:
+                        violations.append(violation)
 
     if DEVICES_LAYER in forbidden_layers:
         violations.extend(_devices_access_violations(tree, layer, rel_path, package_parts))

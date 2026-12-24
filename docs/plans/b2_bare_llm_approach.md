@@ -274,8 +274,8 @@ The code review round (executor, architecture, wire integrity) changed the plan 
   rule (`turn/fallback.py::reply_is_lost`), and the same-tool cap's state (`turn/caps.py::SameToolCounters`). The
   delta round added the timed router call (`turn/timeout.py::TimedCaller`, out of `LLMWorker._call_llm_with_timeout`:
   its own daemon thread, the cancel Event, the role-scoped copy, the `allowed_s` stamp; a class because the
-  request-identity lint pins the role-scoped copy to a literal role or `self._role`) and the planning-retry
-  corrections (`turn/corrections.py`, D8).
+  request-identity lint pins the role-scoped copy to a literal role or `self._role`). It also moved the planning-retry
+  corrections into `turn/` (D8); that move was reverted per D8', and they stay in `agents/prompt_builder.py`.
 - **What PR 2 writes itself is loop control, not a copy of policy:** its loop body; its glue around the timeout
   retry (the AUT's is `LoopController.handle_timeout_retry`: stash the pending retry, call `timeout_retry_decision`,
   re-ask with `TIMEOUT_RETRY_REASK` or resubmit with the new limit, `LLMWorker.retry_with_timeout`) and around a

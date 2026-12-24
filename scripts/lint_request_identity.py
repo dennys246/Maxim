@@ -165,7 +165,7 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
     ),
     # the LLMWorker's timed call (in turn/timeout.py since B2 #1352): its role-scoped copy, run once on its own call
     # thread (#1902), and the pool job's re-entry
-    ("src/maxim/turn/timeout.py", "TimedCaller.call_with_timeout"): (
+    ("src/maxim/turn/timeout.py", "TimedCaller._timed_call"): (
         {"copy_context": 1, "Context.run": 1},
         "the timed call's role_scope'd copy (the caller's constructor-checked role), run once on its own call thread "
         "(note §3.2, §3.4; #1902)",

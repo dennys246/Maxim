@@ -48,6 +48,7 @@ from maxim.utils.cancellation import (
     reset_abandons_on_stop,
     reset_cancel_event,
     set_cancel_event,
+    stop_event_registered,
 )
 
 logger = logging.getLogger("maxim.agents.llm_worker")
@@ -294,7 +295,11 @@ class TimedCaller:
     ``role_scope(self._role)`` and ``.run`` once in the same def (``scripts/lint_request_identity.py``, #1227): the
     role is fixed and type-checked at construction, never passed per call.
 
-    ``stop_event``: the caller's stop; a set event abandons the call at the next 0.5 s poll. ``track_cancel`` /
+    ``stop_event``: the caller's stop; a set event abandons the call at the next 0.5 s poll. The Event OBJECT is bound
+    at construction: replacing the caller's attribute later is not seen. Each call registers it with the process stop
+    for its lifetime (``utils/cancellation.py::stop_event_registered``; ref-counted, so a caller that registered it
+    already, as ``LLMWorker.start`` does, is unaffected), because the call is marked as abandoning on that stop itself:
+    an unregistered event would leave a process stop waiting out ``timeout_s``. ``track_cancel`` /
     ``untrack_cancel`` register each call's cancel Event with the caller for the call's lifetime, so the caller's own
     stop can abandon every call in flight at once (``LLMWorker.stop``, #1902).
 
@@ -319,6 +324,19 @@ class TimedCaller:
         self._untrack_cancel = untrack_cancel
 
     def call_with_timeout(
+        self,
+        fn: Callable[..., Any],
+        *args: Any,
+        timeout_s: float,
+        request_context: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Run ``fn`` as :meth:`_timed_call` does, with the stop event registered with the process stop for the call
+        (an already-requested stop sets it now, so the call is abandoned at its first poll)."""
+        with stop_event_registered(self._stop_event):
+            return self._timed_call(fn, *args, timeout_s=timeout_s, request_context=request_context, **kwargs)
+
+    def _timed_call(
         self,
         fn: Callable[..., Any],
         *args: Any,
@@ -352,8 +370,8 @@ class TimedCaller:
         cancel_token = set_cancel_event(cancel_event)
         self._track_cancel(cancel_event)
         try:
-            # This worker abandons its own call when the process stop is requested (its stop event is registered
-            # with it, #1438 PR 1b), so the router runs the call inline rather than abandoning it a second time. Set
+            # This caller abandons its own call when the process stop is requested (its stop event is registered
+            # with it for the call, ``call_with_timeout``; #1438 PR 1b), so the router runs the call inline rather than abandoning it a second time. Set
             # inside the try, so the finally always resets it: a leaked marker would exempt this thread's later
             # direct router calls from the stop's abandon.
             abandons_token = mark_abandons_on_stop()

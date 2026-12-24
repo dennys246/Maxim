@@ -1288,7 +1288,13 @@ def book_hard_rejection(
 
 
 def _refusal_followup(
-    ctrl: Any, aut_mode: str, proposal: Any, tool_name: str, message: str, *, blocks: list[tuple[str, str, Any]]
+    ctrl: _turn_refusal.CapCtrl,
+    aut_mode: str,
+    proposal: Any,
+    tool_name: str,
+    message: str,
+    *,
+    blocks: list[tuple[str, str, Any]],
 ) -> ActionFollowup | None:
     """The refusal follow-up cap (``turn.refusal.refusal_followup``, B2 #1352) on the loop's ``ctrl``: its rejection
     counters and its run's executor and state."""
@@ -1298,7 +1304,7 @@ def _refusal_followup(
 
 
 def cap_gate_refusal(
-    ctrl: Any,
+    ctrl: _turn_refusal.CapCtrl,
     *,
     aut_mode: str,
     proposal: Any,

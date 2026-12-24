@@ -44,7 +44,20 @@ class VoiceBooker(Protocol):
     def book_voice_dispatch(self, origin: InputSource) -> None: ...
 
 
-class CapCtrl(Protocol):
+class RejectionCounts(Protocol):
+    """The refusal cap's counters, as the cap functions below read and write them: ``RejectionCounters``, or any
+    object carrying the same three attributes (``LoopController``, a ``CapCtrl``)."""
+
+    rejection_followups: int  # read and written
+
+    @property
+    def rejection_turn(self) -> str | None: ...
+
+    @property
+    def rejection_turn_origin(self) -> InputSource: ...
+
+
+class CapCtrl(RejectionCounts, Protocol):
     """Exactly what ``runtime/tool_dispatch.py::capped_execute_and_learn`` reads and writes on its ``ctrl`` (traced
     through ``cap_gate_refusal`` / ``refusal_followup`` below): the AUT passes its ``LoopController``; the bare-LLM
     arm (PR 2) passes its own object with these attributes, and nothing else on it is touched.
@@ -59,8 +72,6 @@ class CapCtrl(Protocol):
       refusal cap's counters, as on ``RejectionCounters``.
     """
 
-    rejection_followups: int  # read and written
-
     @property
     def recent_outcomes(self) -> Sequence[dict[str, Any]]: ...
 
@@ -72,12 +83,6 @@ class CapCtrl(Protocol):
 
     @property
     def state(self) -> Any: ...
-
-    @property
-    def rejection_turn(self) -> str | None: ...
-
-    @property
-    def rejection_turn_origin(self) -> InputSource: ...
 
 
 class RejectionCounters:
@@ -123,7 +128,7 @@ def is_refusal(outcome: dict[str, Any] | None) -> bool:
 
 
 def refusal_followup(
-    counters: Any,
+    counters: RejectionCounts,
     executor: Any,
     state: Any,
     aut_mode: str,
@@ -166,7 +171,7 @@ def refusal_followup(
 
 
 def cap_gate_refusal(
-    counters: Any,
+    counters: RejectionCounts,
     executor: Any,
     state: Any,
     *,
