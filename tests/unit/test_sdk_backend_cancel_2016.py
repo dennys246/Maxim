@@ -405,3 +405,25 @@ def test_a_call_abandoned_during_a_process_stop_logs_as_an_abandon(
     assert not _create(provider, fake).called
     assert not [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("abandoned by its caller before an attempt" in r.getMessage() for r in caplog.records)
+
+
+def test_the_anthropic_extra_stays_below_the_httpx2_sdk() -> None:
+    """anthropic>=1 depends on httpx2 and refuses the httpx client utils/http.py hands it (the address check and the
+    deadline transport this file guards), so no Claude client is built at all: 1.3.6's uncapped extra resolved 2.25.0.
+    Bisected: 0.125.0 works, 1.0.0 does not. Lift the cap only with the httpx2 port (#2040), and this test with it."""
+    import importlib.metadata
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    extras = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    (spec,) = [Requirement(r).specifier for r in extras["llm-anthropic"] if Requirement(r).name == "anthropic"]
+    assert spec.contains("0.125.0") and not spec.contains("1.0.0"), spec
+    try:
+        installed = importlib.metadata.version("anthropic")
+    except importlib.metadata.PackageNotFoundError:
+        return  # nothing installed: the declared range is the whole guard
+    assert spec.contains(installed), (
+        f"anthropic {installed} is outside the declared {spec}: CI tests a range users never get"
+    )
