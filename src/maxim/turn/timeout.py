@@ -332,8 +332,11 @@ class TimedCaller:
         **kwargs: Any,
     ) -> Any:
         """Run ``fn`` as :meth:`_timed_call` does, with the stop event registered with the process stop for the call
-        (an already-requested stop sets it now, so the call is abandoned at its first poll)."""
+        (an already-requested stop sets it now, and no request is sent). A cleared process stop leaves the event set
+        (``clear_stop_request`` never clears events): a caller with no ``start()`` of its own clears it itself."""
         with stop_event_registered(self._stop_event):
+            if self._stop_event.is_set():  # a stop already requested: no request is sent (delta round 3)
+                return None
             return self._timed_call(fn, *args, timeout_s=timeout_s, request_context=request_context, **kwargs)
 
     def _timed_call(

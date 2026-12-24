@@ -317,6 +317,24 @@ class TestTimedCaller:
         finally:
             clear_stop_request()
 
+    def test_a_call_made_under_a_requested_stop_sends_nothing(self) -> None:
+        """Delta round 3: an already-requested process stop sets the event at registration, and the call returns None
+        without starting the router call (the AUT's worker gates the same way before calling)."""
+        import threading
+
+        from maxim.utils.cancellation import clear_stop_request, request_stop
+        from maxim.utils.deadline import Deadline
+
+        calls: list = []
+        stop = threading.Event()
+        caller, tracked, _untracked = self._caller(stop_event=stop)
+        request_stop("test", Deadline.after(5))
+        try:
+            assert caller.call_with_timeout(lambda **kw: calls.append(kw), timeout_s=5.0) is None
+        finally:
+            clear_stop_request()
+        assert calls == [] and tracked == [] and stop.is_set()
+
     def test_an_error_reaches_the_caller_after_the_cleanup(self) -> None:
         def fn(*, request_context=None):
             raise RuntimeError("backend down")

@@ -1158,7 +1158,9 @@ class LLMWorker:
 
             _sim_log_raw_response(response)  # trace for simulation debugging
 
-            if reply_is_lost(response):  # the rule both loops share (turn.fallback, B2 #1352)
+            # the rule both loops share (turn.fallback, B2 #1352); the isinstance repeats its dict test so mypy narrows
+            # ``response`` below (a bool-returning helper does not)
+            if reply_is_lost(response) or not isinstance(response, dict):
                 # LLM failed - generate a fallback response for the user.
                 # original_request rides along so the agent loop can requeue
                 # the planning turn instead of dropping it (bugs ledger D13).
