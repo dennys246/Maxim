@@ -411,6 +411,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
@@ -1459,6 +1460,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
@@ -2501,6 +2503,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
@@ -3509,6 +3512,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check what the agent says next",
@@ -4658,6 +4662,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
@@ -5626,6 +5631,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
@@ -6909,6 +6915,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
@@ -8071,6 +8078,7 @@
     "bio_telemetry_path": "<WORK>/data/sim_reports/<STAMP>/bio_telemetry.jsonl",
     "blocked_actions": 0,
     "cost_usd": 0.0,
+    "examine_recall_line_count": 0,
     "fear_blocks_count": 0,
     "finish_reason": "cancel",
     "goal": "check how the agent answers two short questions",
@@ -8751,5 +8759,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "e1fca5b62d0e"
+ "generated_at_commit": "6d53648a326d"
 }
