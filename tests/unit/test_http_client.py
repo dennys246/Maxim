@@ -421,3 +421,17 @@ class TestTimeoutPolicyNames:
         with pytest.raises(TypeError):
             http.TimeoutPolicy(connect_s=1.0, read_s=2.0, total_s=3.0)  # type: ignore[call-arg]
         assert not hasattr(http.TimeoutPolicy(), "total_s")
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda **k: http.request("POST", "unregistered", **k),
+        lambda **k: http.stream_post("unregistered", **k),
+        lambda **k: http.fetch_url("http://127.0.0.1:1/", method="POST", **k),
+    ],
+)
+def test_json_and_content_together_are_refused(fn) -> None:
+    """httpx would send ``content`` and silently drop ``json``: both at once is a caller bug, refused before any dial."""
+    with pytest.raises(TypeError, match="not both"):
+        fn(json={"a": 1}, content=b"x")

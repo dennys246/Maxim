@@ -31,21 +31,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-# The interoceptive channel tag. Interoception is special-cased by consumers
-# by NAME: it feeds ``current_drives`` (the drive-affinity heuristic), it is
-# the legacy single-cluster alias (``current_cluster_id`` /
-# ``LLMProposal.cluster_id``), and it is the ONLY channel generic
-# tool-success credit may write to (the write-side complement of
-# de-dilution — see tool_dispatch.record_outcome).
-INTEROCEPTION_TAG = "interoception"
+# The interoceptive and the shipped exteroceptive (audio) channel tags live in a leaf module, so the shared
+# dispatch path can route credit by them without importing embodiment (#1150); re-exported here unchanged.
+from maxim.utils.modality import AUDIO_TAG, INTEROCEPTION_TAG  # noqa: F401 (re-exported: their old home)
 
-# The shipped exteroceptive channel tag (sound localization / azimuth).
-# Consumers special-case it by NAME: the credit router prefers it as the
-# operant pending-action key (``tool_dispatch.record_outcome``), and EC
-# gives it frozen-centroid semantics. A rename must go through this
-# constant — a bare string literal would silently de-preference operant
-# routing (pre-merge review finding, cross-confirmed by both lenses).
-AUDIO_TAG = "audio"
 
 # The world channel tag (1.1.4 — the Minecraft/world seam). External-world
 # state a body senses that is neither a drive (interoception) nor sound

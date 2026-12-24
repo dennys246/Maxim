@@ -583,7 +583,7 @@ def test_every_line_the_reader_takes_counts_on_the_runs_evidence(plain: Any) -> 
 @pytest.mark.timeout(180)
 def test_the_runs_sim_prompt_handler_counts_on_the_runs_evidence(interactive_run: dict[str, Any]) -> None:
     """#1944 PR B3: the SimPromptHandler the run built counts each delivered answer on the run's own record (the one
-    the operator's reader counts on), through the orchestrator's ``_aut_prompting``."""
+    the operator's reader counts on), through ``sim_aut_build._aut_prompting``."""
     cells = interactive_run["cells"]
     on_answer = cells["_sim_prompt_handler"]._on_answer
     assert on_answer is not None and on_answer.__self__ is cells["count_operator_injection"].__self__

@@ -6,7 +6,7 @@ personal-account repository. So every merge makes each other open PR BEHIND, its
 a PR that shares a hot file with the one that landed (``CHANGELOG.md``, which only a release bump edits since M83 step 3's
 ``changelog.d/`` fragments, ``scripts/coverage_floors.json``,
 ``src/maxim/utils/function_length_baseline.json``) also conflicts or must re-pin. This script makes that visible
-before anyone clicks merge. For every open PR against ``main`` it prints:
+before anyone clicks merge. For every open PR against ``main`` (stacked PRs: below) it prints:
 
 - whether the PR conflicts with ``main`` NOW, and in which files (``git merge-tree`` of ``origin/main`` and the head):
   a PR that already conflicts owes a resolution whatever lands next, and that is never blamed on another PR;
@@ -25,13 +25,29 @@ returns at most 100 files per PR. PR heads are fetched to ``refs/pr-overlap/<pid
 two sessions never collide) and deleted when the run ends. Nothing else is written: no branch, index or checkout
 changes, only loose objects for the simulated merges, and ``origin/main`` is fetched (as any ``git fetch`` would).
 
+A PR stacked on another PR's branch (its base is that PR's head branch) is listed under the bottom PR of its chain,
+"stacked on #N", with the chain bottom-up when it is longer than two, its draft flag and unit-tests state (not its
+merge state, which GitHub reports unreliably for an upper layer; read ``compare`` for behind). Stacked PRs are NOT put
+through the overlap simulation or the merge order: their diff against ``main`` includes the layers below, so a
+simulated landing would mislead. A PR whose base chain reaches no open PR based on ``main`` (a base branch with no open
+PR, a cycle, a fork or an ambiguous head) is listed as "based on <branch>, no open PR chain to main", with the branch
+where the chain broke and the PRs walked before it; none is dropped.
+
+A bottom PR with PRs stacked on it is marked by how it may merge, read from the open-stacks listing
+(``GET /repos/{owner}/{repo}/stacks?state=open``, the one ``pr_merge_readiness.py`` reads). In a LINKED stack it is
+never merged alone (a lone merge rewrites every PR above it): the stack merges whole through its top PR, so the line
+and the merge order name the top PR and say to run ``pr_merge_readiness.py`` on it. An UNLINKED chain merges one PR at
+a time, and the next PR is retargeted to ``main`` before the merged branch is deleted.
+
 It is advisory: it gates nothing and exits 0 whatever it finds (2 when ``gh`` or ``git`` cannot answer). Running it
 before asking the owner to merge is a rule followed by attention, not enforced; the merge train (M83 step 2) retires
 it. Residual: predictions are pairwise. A three-way interaction, or one that appears only after ``main`` moves again,
-is not seen.
+is not seen. Nor is an overlap between a main-based PR and an UPPER layer of a stack: only bottom PRs are simulated, so
+a file that only an upper layer touches is never compared (a later option: simulate a linked stack's top head as its
+bottom PR's landing).
 
 Usage:
-    python scripts/pr_overlap.py            # every open PR against main
+    python scripts/pr_overlap.py            # every open PR against main, stacked PRs under their bottom PR
     python scripts/pr_overlap.py --json     # the same, machine-readable
 """
 
@@ -47,6 +63,9 @@ from itertools import permutations
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/: _child_env (#1593)
+from _child_env import child_env  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOT_FILES: tuple[str, ...] = (
     "CHANGELOG.md",
@@ -55,7 +74,10 @@ HOT_FILES: tuple[str, ...] = (
 )
 FLOORS = "scripts/coverage_floors.json"
 BASE_REF = "refs/remotes/origin/main"
-_PR_FIELDS = "number,title,headRefOid,baseRefName,isDraft,mergeStateStatus,statusCheckRollup,createdAt"
+_PR_FIELDS = (
+    "number,title,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeStateStatus,statusCheckRollup,"
+    "createdAt"
+)
 _IDENT = ["-c", "user.name=pr-overlap", "-c", "user.email=pr-overlap@localhost", "-c", "commit.gpgsign=false"]
 
 
@@ -77,6 +99,25 @@ class PR:
 
 
 @dataclass
+class Stacked:
+    """An open PR whose base is not ``main``. ``below`` is the chain under it, bottom-up: ``below[0]`` is the bottom PR
+    (based on ``main``) and ``below[-1]`` the PR it is stacked on directly. Unrooted (``reason`` set): the partial
+    chain walked before it broke."""
+
+    pr: PR
+    base: str
+    below: list[int] = field(default_factory=list)
+    reason: str = ""
+
+
+@dataclass
+class Stacks:
+    under: dict[int, list[Stacked]] = field(default_factory=dict)  # bottom PR number: its stacked PRs
+    unrooted: list[Stacked] = field(default_factory=list)
+    linked: dict[int, tuple[int, int]] = field(default_factory=dict)  # PR number: (open stack number, its top PR)
+
+
+@dataclass
 class Pair:
     a: int
     b: int
@@ -87,7 +128,7 @@ class Pair:
 
 def _run(cmd: list[str], *, cwd: Path = REPO_ROOT, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300, env=child_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ToolError(f"{' '.join(cmd[:3])}: {exc}") from exc
     if check and r.returncode != 0:
@@ -110,29 +151,99 @@ def _unit_tests(rollup: list[dict[str, Any]] | None) -> str:
     return str(newest.get("conclusion") or "pending").lower()
 
 
+def _to_pr(p: dict[str, Any]) -> PR:
+    return PR(
+        number=int(p["number"]),
+        title=str(p.get("title", "")),
+        head=str(p["headRefOid"]),
+        files=set(),
+        merge_state=str(p.get("mergeStateStatus") or "UNKNOWN"),
+        unit_tests=_unit_tests(p.get("statusCheckRollup")),
+        created=str(p.get("createdAt", "")),
+        draft=bool(p.get("isDraft")),
+    )
+
+
 def parse_prs(raw: list[dict[str, Any]], base: str = "main") -> list[PR]:
-    return [
-        PR(
-            number=int(p["number"]),
-            title=str(p.get("title", "")),
-            head=str(p["headRefOid"]),
-            files=set(),
-            merge_state=str(p.get("mergeStateStatus") or "UNKNOWN"),
-            unit_tests=_unit_tests(p.get("statusCheckRollup")),
-            created=str(p.get("createdAt", "")),
-            draft=bool(p.get("isDraft")),
-        )
-        for p in raw
-        if p.get("baseRefName") == base
-    ]
+    """The PRs based on ``base``: the ones the overlap simulation and the merge order cover."""
+    return [_to_pr(p) for p in raw if p.get("baseRefName") == base]
 
 
-def list_prs() -> list[PR]:
+def _walk(p: dict[str, Any], by_head: dict[str, list[dict[str, Any]]], base: str) -> tuple[list[int], str]:
+    """Follow ``p``'s base through the open PRs' head branches to a PR based on ``base``: ``(chain bottom-up, "")``,
+    or ``(the partial chain, why it broke)``. Each PR is visited once, so a cycle ends the walk."""
+    below: list[int] = []
+    seen, cur = {int(p["number"])}, p
+    while cur.get("baseRefName") != base:
+        branch = str(cur.get("baseRefName") or "")
+        owners = by_head.get(branch, [])
+        if len(owners) != 1:
+            why = (
+                f"no open PR has head branch {branch}" if not owners else f"{len(owners)} open PRs share head {branch}"
+            )
+            return below[::-1], why
+        cur = owners[0]
+        if int(cur["number"]) in seen:
+            return below[::-1], f"cycle through #{cur['number']}"
+        seen.add(int(cur["number"]))
+        below.append(int(cur["number"]))
+    return below[::-1], ""
+
+
+def parse_stacks(raw: list[dict[str, Any]], base: str = "main") -> Stacks:
+    """Every open PR not based on ``base``, under the bottom PR its chain reaches, or unrooted. A fork PR's head
+    branch lives in the fork, so a branch here never resolves to it."""
+    by_head: dict[str, list[dict[str, Any]]] = {}
+    for p in raw:
+        if p.get("headRefName") and not p.get("isCrossRepository"):
+            by_head.setdefault(str(p["headRefName"]), []).append(p)
+    out = Stacks()
+    for p in raw:
+        if p.get("baseRefName") == base:
+            continue
+        below, why = _walk(p, by_head, base)
+        s = Stacked(_to_pr(p), str(p.get("baseRefName") or ""), below, why)
+        (out.unrooted if why else out.under.setdefault(below[0], [])).append(s)
+    for kids in out.under.values():
+        kids.sort(key=lambda s: (len(s.below), s.pr.number))
+    out.unrooted.sort(key=lambda s: s.pr.number)
+    return out
+
+
+def parse_linked(lines: str) -> dict[int, tuple[int, int]]:
+    """``{open pr: (stack, top pr)}`` from the open-stacks listing, one ``{"n": stack, "prs": [{"number", "state"},
+    bottom-up]}`` JSON object per line (the ``--jq`` in ``open_stacks``). The listing keeps closed and merged members
+    (state "closed") in an open stack, so only open members count, and the top is the last OPEN member, as in
+    ``pr_merge_readiness.py::_stack_member_findings``; a stack with no open member is skipped."""
+    out: dict[int, tuple[int, int]] = {}
+    for line in lines.splitlines():
+        if line.strip():
+            st = json.loads(line)
+            members = [int(m["number"]) for m in st["prs"] if m.get("state") == "open"]
+            if members:
+                out.update({n: (int(st["n"]), members[-1]) for n in members})
+    return out
+
+
+def open_stacks() -> dict[int, tuple[int, int]]:
+    jq = ".[] | select(.open != false) | {n: .number, prs: [.pull_requests[] | {number, state}]} | tojson"
+    r = _run(["gh", "api", "--paginate", "repos/{owner}/{repo}/stacks?state=open", "--jq", jq])
+    try:
+        return parse_linked(r.stdout)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ToolError(f"gh api stacks: unreadable listing ({exc})") from exc
+
+
+def list_prs() -> tuple[list[PR], Stacks]:
     r = _run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", _PR_FIELDS])
     try:
-        return parse_prs(json.loads(r.stdout))
+        raw = json.loads(r.stdout)
+        prs, stacks = parse_prs(raw), parse_stacks(raw)
     except (ValueError, KeyError, TypeError) as exc:
         raise ToolError(f"gh pr list: unreadable JSON ({exc})") from exc
+    if stacks.under:
+        stacks.linked = open_stacks()
+    return prs, stacks
 
 
 def fetch_heads(prs: list[PR], root: Path = REPO_ROOT, ns: str | None = None) -> str:
@@ -226,12 +337,51 @@ def owed_text(first: int, other: int, pair: Pair) -> str:
     return f"if #{first} lands first, #{other} needs: " + "; ".join(owed)
 
 
-def report(prs: list[PR], ps: list[Pair]) -> str:
+def _state(p: PR) -> str:
+    return f"{' [draft]' if p.draft else ''} — {p.merge_state}, unit-tests {p.unit_tests}"
+
+
+def stacked_text(s: Stacked) -> str:
+    p = s.pr
+    state = f"{' [draft]' if p.draft else ''} — unit-tests {p.unit_tests}"
+    if s.reason:
+        via = f" via {' → '.join(f'#{n}' for n in s.below)}" if s.below else ""
+        return f"  #{p.number} {p.title[:70]}{state}; based on {s.base}{via}, no open PR chain to main ({s.reason})"
+    chain = f" (bottom-up: {' → '.join(f'#{n}' for n in [*s.below, p.number])})" if len(s.below) > 1 else ""
+    return f"    ↳ #{p.number} {p.title[:70]}{state}; stacked on #{s.below[-1]}{chain}"
+
+
+def bottom_text(n: int, stacks: Stacks) -> str:
+    """How a bottom PR with PRs stacked on it may merge; "" for a PR nothing is stacked on."""
+    if n not in stacks.under:
+        return ""
+    if n in stacks.linked:
+        stack, top = stacks.linked[n]
+        return (
+            f"; LINKED stack #{stack}: never merge #{n} alone, the stack merges whole via #{top} (readiness on #{top})"
+        )
+    return "; unlinked chain: merge one PR at a time, retarget the next to main before deleting this branch"
+
+
+def _order_label(n: int, stacks: Stacks) -> str:
+    if n in stacks.under and n in stacks.linked:
+        return f"#{n} (whole stack #{stacks.linked[n][0]} via #{stacks.linked[n][1]})"
+    return f"#{n}"
+
+
+def report(prs: list[PR], ps: list[Pair], stacks: Stacks | None = None) -> str:
+    stacks = stacks or Stacks()
     lines = [f"{len(prs)} open PR(s) against main; {len(ps)} pair(s) share files."]
+    if stacks.under:
+        n = sum(len(k) for k in stacks.under.values())
+        lines.append(f"{n} stacked PR(s) (↳) are not simulated: their diff against main includes the layers below.")
     for p in prs:
-        flags = " [draft]" if p.draft else ""
         main = f"; CONFLICTS WITH MAIN NOW in {', '.join(p.main_conflicts)}" if p.main_conflicts else ""
-        lines.append(f"  #{p.number} {p.title[:70]}{flags} — {p.merge_state}, unit-tests {p.unit_tests}{main}")
+        lines.append(f"  #{p.number} {p.title[:70]}{_state(p)}{main}{bottom_text(p.number, stacks)}")
+        lines.extend(stacked_text(s) for s in stacks.under.get(p.number, []))
+    if stacks.unrooted:
+        lines.append("Not based on main, no open PR chain to main (not simulated):")
+        lines.extend(stacked_text(s) for s in stacks.unrooted)
     if ps:
         lines.append("Overlaps:")
     for x in ps:
@@ -241,11 +391,28 @@ def report(prs: list[PR], ps: list[Pair]) -> str:
         lines.append(f"  #{x.a} × #{x.b}: share {what}")
         lines.append(f"    {owed_text(x.a, x.b, x)}")
         lines.append(f"    {owed_text(x.b, x.a, x)}")
-    lines.append("Suggested merge order: " + " → ".join(f"#{p.number}" for p in merge_order(prs, ps)))
+    lines.append("Suggested merge order: " + " → ".join(_order_label(p.number, stacks) for p in merge_order(prs, ps)))
     return "\n".join(lines)
 
 
-def as_json(prs: list[PR], ps: list[Pair]) -> dict[str, Any]:
+def _stacked_json(s: Stacked) -> dict[str, Any]:
+    p = s.pr
+    out = {"number": p.number, "base": s.base, "below": s.below, "draft": p.draft, "merge_state": p.merge_state}
+    out["unit_tests"] = p.unit_tests
+    return out | ({"reason": s.reason} if s.reason else {"stacked_on": s.below[-1]})
+
+
+def _linked_json(n: int, stacks: Stacks) -> dict[str, int] | None:
+    if n in stacks.under and n in stacks.linked:
+        return {"stack": stacks.linked[n][0], "top": stacks.linked[n][1]}
+    return None
+
+
+def as_json(prs: list[PR], ps: list[Pair], stacks: Stacks | None = None) -> dict[str, Any]:
+    """``stacked`` (per main-based PR, bottom-up by depth), ``linked_stack`` (``{"stack", "top"}`` when the PR is the
+    bottom of a linked stack, which merges whole via ``top``, else null) and ``unrooted`` were added for stacked PRs;
+    every older key is unchanged. Stacked PRs are in neither ``pairs`` nor ``order``: they are not simulated."""
+    stacks = stacks or Stacks()
     return {
         "prs": [
             {
@@ -253,9 +420,12 @@ def as_json(prs: list[PR], ps: list[Pair]) -> dict[str, Any]:
                 "merge_state": p.merge_state,
                 "unit_tests": p.unit_tests,
                 "main_conflicts": p.main_conflicts,
+                "stacked": [_stacked_json(s) for s in stacks.under.get(p.number, [])],
+                "linked_stack": _linked_json(p.number, stacks),
             }
             for p in prs
         ],
+        "unrooted": [_stacked_json(s) for s in stacks.unrooted],
         "pairs": [
             {"a": x.a, "b": x.b, "shared": sorted(x.shared), "owed": {str(k): v for k, v in x.owed.items()}} for x in ps
         ],
@@ -269,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     ns = f"refs/pr-overlap/{os.getpid()}"  # chosen before the fetch, so a fetch that fails part-way is cleaned up too
     try:
-        prs = list_prs()
+        prs, stacks = list_prs()
         fetch_heads(prs, ns=ns)
         ps = analyse(prs)
     except ToolError as exc:
@@ -277,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     finally:
         drop_refs(ns)
-    print(json.dumps(as_json(prs, ps), indent=2) if args.json else report(prs, ps))
+    print(json.dumps(as_json(prs, ps, stacks), indent=2) if args.json else report(prs, ps, stacks))
     return 0
 
 

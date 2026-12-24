@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from maxim.decisions.causal_link import Valence as _V
+from maxim.utils.valence import Valence as _V
 from maxim.modes.definitions import get_tool_followup_type
 from maxim.runtime.bio_integration import capture_loop_action, record_plan_outcome as _record_plan_outcome
 from maxim.runtime.loop_perception import followup_without_input
@@ -28,6 +28,7 @@ from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
 from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.modality import AUDIO_TAG, INTEROCEPTION_MODALITY, fold_legacy_cluster_id
 from maxim.utils.net import redact_urls
 from maxim.utils.cloud_redaction import loggable_tool_text, text_shape, tool_text_is_loggable
 from maxim.utils.structured_logging import log_agentic
@@ -390,8 +391,6 @@ def record_outcome(
     # vanishing into logger.debug (pre-merge review: Executor lens flagged
     # the raise-before-sinks ordering; Architecture lens confirmed the
     # loud-guard placement).
-    from maxim.decisions.nac import INTEROCEPTION_MODALITY, fold_legacy_cluster_id
-
     active_clusters = fold_legacy_cluster_id(clusters, cluster_id)
     intero_cluster = active_clusters.get(INTEROCEPTION_MODALITY)
     # Operant credit target: the direction-bearing exteroceptive cluster.
@@ -402,8 +401,6 @@ def record_outcome(
     # back to interoception (single-cluster bodies — pre-seam behavior; the
     # fallback ALSO captures a transient extero-encode failure upstream,
     # which the encode loop surfaces with its own WARNING).
-    from maxim.embodiment.sensory_streams import AUDIO_TAG
-
     _extero_tags = sorted(t for t in active_clusters if t != INTEROCEPTION_MODALITY)
     operant_cluster = active_clusters.get(AUDIO_TAG) or (
         active_clusters[_extero_tags[0]] if _extero_tags else intero_cluster
@@ -1591,7 +1588,7 @@ def _stash_timeout_retry(action: dict[str, Any], sim: Any, state: Any) -> None:
     # Plan 3.5 R2: fall back to the current agent-level LLM
     # timeout default if the action didn't include _timeout_s.
     # Was hardcoded 60.0 pre-plan (mesh-era value).
-    from maxim.agents.llm_worker import DEFAULT_LLM_CALL_TIMEOUT_S
+    from maxim.agents.llm_types import DEFAULT_LLM_CALL_TIMEOUT_S
 
     timeout_s = action.get("_timeout_s", DEFAULT_LLM_CALL_TIMEOUT_S)
     # In sim mode, auto-resolve instead of blocking
@@ -1660,6 +1657,37 @@ def _invalidate_cache_after_write(result_cache: Any, action: dict, success: bool
             _loop_logger.debug("Invalidated %d cache entries for: %s", invalidated, written_path)
 
 
+def _mark_tool_failure(action: dict[str, Any], result: Any, state: Any) -> None:
+    """A dispatched tool reported failure: log it and mark the loop state (moved verbatim out of
+    ``execute_and_learn`` by #1150, paying for the docstring lines that state its null-handle contract)."""
+    log_tool_failure(action.get("tool_name"), getattr(result, "error", None))
+    try:
+        state.mark_failure(getattr(result, "error", None))
+    except Exception as e:
+        log_swallowed_exception(e, operation="state.mark_failure")
+
+
+def _store_action(memory: Any | None, action: dict[str, Any], proposal: Any, result: Any) -> None:
+    """Store the executed action in the agent's raw memory (moved out of ``execute_and_learn`` by #1150). With no
+    memory (``None``) it stores nothing. No shipped caller passes ``None`` yet: this is the null-handle contract B4's
+    ``maxim_all_off`` arm needs (B2 prerequisite 2). Before #1150 a ``None`` raised an ``AttributeError`` here, which
+    the handler swallowed."""
+    if memory is None:
+        return
+    try:
+        memory.store_raw(
+            content={
+                "action": action,
+                "reasoning": proposal.reasoning,
+                "result": getattr(result, "output", None),
+                "success": getattr(result, "success", True),
+            },
+            metadata={"type": "action_execution"},
+        )
+    except Exception as e:
+        log_swallowed_exception(e, operation="memory.store_raw")
+
+
 def execute_and_learn(
     *,
     agent: Any,
@@ -1669,9 +1697,9 @@ def execute_and_learn(
     sim: Any,
     state: Any,
     environment: Any,
-    memory: Any,
-    hippocampus: Any,
-    memory_hub: Any,
+    memory: Any | None,
+    hippocampus: Any | None,
+    memory_hub: Any | None,
     result_cache: Any,
     autonomy_controller: Any,
     rec_outcome: Callable[..., Any],
@@ -1679,7 +1707,7 @@ def execute_and_learn(
     max_recent: int,
     llm_worker: Any,
     context_pool: Any,
-    nac: Any,
+    nac: Any | None,
     run_id: str,
     overlay: Mapping[str, Mapping[str, Any]],
     action: dict[str, Any],
@@ -1701,7 +1729,9 @@ def execute_and_learn(
     credit (``rec_outcome``), the plan outcome, the follow-up, the conversation turn, ``environment.step``,
     ``memory.store_raw``, the Hippocampus capture and ``mark_failure``; an exception books a failed outcome.
 
-    Every parameter is keyword-only with no default, so a caller that forgets one gets a ``TypeError``.
+    Every parameter is keyword-only with no default, so a caller that forgets one gets a ``TypeError``. Each learner
+    handle (``nac``, ``hippocampus``, ``memory_hub``, ``memory``) may be ``None``, as B4's ``maxim_all_off`` arm is to
+    pass them: nothing is booked to an absent one, nothing is swallowed and no bio module loads (#1150).
     The first block is per run and is bound ONCE by ``loop_setup.build_loop_run`` as
     ``LoopRun.execute_and_learn`` (a ``functools.partial``): ``rec_outcome`` is the run's recorder (with
     ``drive_relief_only`` bound), ``agent_id`` the hub's, ``memory_hub`` ``None`` when the hub's session
@@ -1886,20 +1916,7 @@ def execute_and_learn(
         except Exception as e:
             log_swallowed_exception(e, operation="environment.step_followup")
 
-        # Store in memory
-        try:
-            memory.store_raw(
-                content={
-                    "action": action,
-                    "reasoning": proposal.reasoning,
-                    "result": getattr(result, "output", None),
-                    "success": getattr(result, "success", True),
-                },
-                metadata={"type": "action_execution"},
-            )
-        except Exception as e:
-            log_swallowed_exception(e, operation="memory.store_raw")
-
+        _store_action(memory, action, proposal, result)
         capture_loop_action(
             hippocampus,
             executor,
@@ -1914,13 +1931,8 @@ def execute_and_learn(
             proposal=proposal,
         )
 
-        # Handle failure
         if success is False:
-            log_tool_failure(action.get("tool_name"), getattr(result, "error", None))
-            try:
-                state.mark_failure(getattr(result, "error", None))
-            except Exception as e:
-                log_swallowed_exception(e, operation="state.mark_failure")
+            _mark_tool_failure(action, result, state)
 
     except Exception as e:
         raised = str(e)

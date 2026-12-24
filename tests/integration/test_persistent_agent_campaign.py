@@ -302,7 +302,7 @@ class TestNonePathUnchanged:
         # Branch 2: resume-session file-load gated. The restore moved to a module-level helper (#1003), so
         # pin BOTH the call site handing it the adopted agent and the helper's skip.
         assert "_restore_aut_from_session(\n        resume_session,\n        persistent_agent=persistent_agent," in src
-        from maxim.simulation.orchestrator import _restore_aut_from_session
+        from maxim.simulation.sim_aut_build import _restore_aut_from_session
 
         restore_src = inspect.getsource(_restore_aut_from_session)
         assert "if persistent_agent is not None:" in restore_src and "skipped_persistent_agent" in restore_src
@@ -313,7 +313,7 @@ class TestNonePathUnchanged:
         # module-level helper, so pin BOTH the guarded call site and what the
         # helper arms — reverting either half re-arms the persistent agent.
         assert "if _adopted is None:\n        _arm_sandboxed_aut_subprocess_tools()" in src
-        from maxim.simulation.orchestrator import _arm_sandboxed_aut_subprocess_tools
+        from maxim.simulation.sim_aut_build import _arm_sandboxed_aut_subprocess_tools
 
         helper_src = inspect.getsource(_arm_sandboxed_aut_subprocess_tools)
         assert 'os.environ.setdefault("MAXIM_ALLOW_BASH", "1")' in helper_src

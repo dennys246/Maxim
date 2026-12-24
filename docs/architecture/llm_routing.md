@@ -620,7 +620,7 @@ There are **two** timeout layers governing every LLM call. The contract is that 
 | Layer | Where | Default | Purpose |
 |---|---|---|---|
 | HTTP | [`runtime/leader_proxy.py::_INFERENCE_PROXY_TIMEOUT_S`](../../src/maxim/runtime/leader_proxy.py) + `_MaximPeerBackend` post timeout | 300s | Authoritative read timeout on the inference HTTP call. Fires first under normal conditions. Raises `HTTPTimeout` → `BackendTimeout`, propagated cleanly through the router's typed-exception dispatch and `_inference_lock` is released via the `with` block. |
-| Agent | [`agents/llm_worker.py::DEFAULT_LLM_CALL_TIMEOUT_S`](../../src/maxim/agents/llm_worker.py) | 300s | Safety net wrapping the executor future. Fires ONLY if the HTTP layer is wedged (deadlock, runaway streaming, genuine bug). When it fires, it's a LOUD bug signal — see warning text in `_call_llm_with_timeout`. |
+| Agent | [`agents/llm_types.py::DEFAULT_LLM_CALL_TIMEOUT_S`](../../src/maxim/agents/llm_types.py) (re-exported by `agents/llm_worker.py`) | 300s | Safety net wrapping the executor future. Fires ONLY if the HTTP layer is wedged (deadlock, runaway streaming, genuine bug). When it fires, it's a LOUD bug signal — see warning text in `_call_llm_with_timeout`. |
 
 **The contract:** the agent-level timeout is **strictly larger than the HTTP layer** so HTTP always errors first. The clamp floor on `MAXIM_LLM_CALL_TIMEOUT_S` is `_INFERENCE_PROXY_TIMEOUT_S` (300s) — values below this are clamped UP with a loud warning that mentions the contract by name. To use a tighter timeout, lower `_INFERENCE_PROXY_TIMEOUT_S` first, not the agent-level value.
 
@@ -763,5 +763,6 @@ Each of these has a deferred plan documenting when to revive it.
 - **Deferred plans:** [../plans/deferred/llm_path_multi_peer_dispatch.md](../plans/deferred/llm_path_multi_peer_dispatch.md), [../plans/deferred/llm_path_async_router.md](../plans/deferred/llm_path_async_router.md), [../plans/deferred/llm_path_fair_scheduling.md](../plans/deferred/llm_path_fair_scheduling.md), [../plans/deferred/llm_mesh_capability_aware.md](../plans/deferred/llm_mesh_capability_aware.md)
 - **Operator runbook** — deferred to Plan 4 Stage C (`mesh_operations.md` does not exist yet; will be created when `mesh.yml` + admin API ship)
 - **Troubleshooting:** [../troubleshooting/http_debugging.md](../troubleshooting/http_debugging.md), [../troubleshooting/peer_diagnosis_runbook.md](../troubleshooting/peer_diagnosis_runbook.md), [../troubleshooting/mesh_debug.md](../troubleshooting/mesh_debug.md)
+- **Language learning line:** [language_learning.md](language_learning.md) — where the coding-agent line's recording proxy sits relative to these layers (between an `openai_compatible` backend and the model server) and how recorded calls feed fine-tuning
 - **Codebase reference:** [../reference.md](../reference.md)
 - **Project guide:** [../../CLAUDE.md](../../CLAUDE.md)
