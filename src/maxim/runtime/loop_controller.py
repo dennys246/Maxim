@@ -286,7 +286,7 @@ class LoopController:
         # Plan 3.5 R2: fall back to the current agent-level LLM timeout
         # default if the persisted state is missing timeout_s. Was
         # hardcoded 60.0 pre-plan (mesh-era value).
-        from maxim.agents.llm_worker import DEFAULT_LLM_CALL_TIMEOUT_S
+        from maxim.agents.llm_types import DEFAULT_LLM_CALL_TIMEOUT_S
 
         return TimeoutRetry(
             original_request=raw.get("original_request"),
