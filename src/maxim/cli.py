@@ -1589,9 +1589,11 @@ def _run_research_from_cli(args: Any, goal: str, *, debug_raw: Any) -> NoReturn:
 
 
 def _validate_sim_only_flags(args: Any) -> None:
-    """Refuse simulation-only flags without a sim to take them, before any sim path runs: the research protocol's
+    """Refuse simulation-only flags without a sim to take them, before any dispatch runs (the management commands,
+    ``--foundry``, ``--generate-simulation`` and ``--benchmark`` included, #932): the research protocol's
     dropped options first (``CliOptionsRefused``, exit 2; before curation and the ``--sim-mode`` guard, #1680), then
-    ``--goal``, ``--sim-mode`` and ``--resume-sim`` without ``--sim agent``/``--sim research`` (exit 1). Moved out of
+    ``--goal``, ``--sim-mode`` and ``--resume-sim`` without ``--sim agent``/``--sim research`` (exit 1), then
+    ``--resume-sim`` on a sim that does not use it and a session that does not resolve (exit 1, #932). Moved out of
     ``_main_impl`` (rule T)."""
     _refuse_dropped_research_options(args)
     sim_path = getattr(args, "sim", None)
@@ -1612,6 +1614,39 @@ def _validate_sim_only_flags(args: Any) -> None:
             print('  Usage: maxim --sim "test goal" --resume-sim SESSION_ID')
             print('         maxim --sim agent --goal "continue" --resume-sim SESSION_ID')
             sys.exit(1)
+    _refuse_dropped_resume_sim(args)
+    _refuse_unknown_resume_session(getattr(args, "resume_sim", None))
+
+
+def _refuse_dropped_resume_sim(args: Any) -> None:
+    """``--resume-sim`` reaches a run only on the orchestrator's goal paths (``--sim "<goal>"`` and ``--sim agent``);
+    every other ``--sim`` (a scenario, campaign or curriculum YAML, ``benchmark``, ``interactive``) dropped it in
+    silence and started fresh, so the CLI prints the error and exits 1 (#932). ``--sim research`` and a
+    goal with ``--research`` refuse it earlier, with the protocol's other dropped options."""
+    sim_path = getattr(args, "sim", None)
+    if getattr(args, "resume_sim", None) is None or sim_path is None:
+        return
+    kind = _sim_value_kind(str(sim_path))
+    if kind in ("goal", "agent"):
+        return
+    print(f"Error: --resume-sim is not used by --sim {sim_path}: only a goal string or --sim agent resumes a session.")
+    print('  Usage: maxim --sim "continue the task" --resume-sim SESSION_ID')
+    sys.exit(1)
+
+
+def _refuse_unknown_resume_session(resume_sim: str | None) -> None:
+    """``--resume-sim`` names a session that resolves (``utils/paths.py::resolve_sim_session``: an ID, a path, or a
+    prefix of exactly one session), or the CLI prints the error and exits 1 before any sim path runs (#932). The run's
+    entry refuses the same session for the API's callers (``orchestrator._refuse_unknown_resume``)."""
+    if not resume_sim:
+        return
+    from maxim.utils.paths import RunDirAmbiguous, RunDirNotFound, resolve_sim_session
+
+    try:
+        resolve_sim_session(resume_sim)
+    except (RunDirNotFound, RunDirAmbiguous) as exc:
+        print(f"Error: --resume-sim {resume_sim}: {exc}")
+        sys.exit(1)
 
 
 def _sim_value_kind(value: str) -> str:
@@ -2422,6 +2457,53 @@ def _handle_generate_simulation(args: Any, gen_description: str) -> NoReturn:
     sys.exit(0)
 
 
+def _run_top_level_benchmark(args: Any, _benchmark_arg: str) -> NoReturn:
+    """``maxim --benchmark <tier>``: the multi-model benchmark run (moved verbatim out of ``_main_impl``, #932, the
+    touch rule, carrying the move of ``_validate_sim_only_flags`` ahead of the early dispatches)."""
+    from maxim.simulation.benchmark import BenchmarkRunner
+
+    models_raw = getattr(args, "models", None)
+    if not models_raw:
+        print("  Error: --models is required for --benchmark")
+        print("  Example: maxim --benchmark tier1 --models mistral-7b,qwen2.5-14b")
+        sys.exit(1)
+
+    models = [m.strip() for m in models_raw.split(",") if m.strip()]
+    campaign = getattr(args, "campaign", None)
+    if not campaign:
+        # Default campaign suite based on tier
+        _tier_campaigns = {
+            "tier1": "scenarios/benchmarks/cognitive_suite.yaml",
+            "tier2": "scenarios/benchmarks/biosystem_suite.yaml",
+            "tier3": "scenarios/benchmarks/embodiment_suite.yaml",
+            "all": "scenarios/benchmarks/cognitive_suite.yaml",
+        }
+        campaign = _tier_campaigns.get(_benchmark_arg, _tier_campaigns["all"])
+
+    runner = BenchmarkRunner(
+        models=models,
+        suite_path=campaign,
+        runs=getattr(args, "runs", 1) or 1,
+        output_dir=getattr(args, "benchmark_output", None),
+        baseline_path=getattr(args, "baseline", None),
+        mode="benchmark",  # literal, like dm/research — the _resolve_mode default is dead post-normalize
+        max_turns=50,
+        response_timeout=60.0,
+        debug=bool(getattr(args, "debug", "")),
+    )
+
+    report = runner.run()
+    print(report.summary_table())
+
+    report_dir = runner.save_report(report)
+    print(f"\n  Report saved: {report_dir}\n")
+
+    if getattr(args, "write_paper", False):
+        _write_benchmark_paper(runner, report, report_dir)
+
+    sys.exit(report.exit_code())  # 2 refused (V26), 0 all passed, 1 otherwise
+
+
 def _main_impl(argv: Sequence[str] | None = None) -> int:
     """Original ``main`` body.  Wrapped by :func:`main` for typed-error surfacing."""
     # Detect Blackwell GPU and apply GStreamer guards BEFORE any CUDA-touching
@@ -2580,6 +2662,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     # ── Normalize args (after proxy boot — can trigger heavy CUDA imports) ──
     _normalize_args(args)
     _script_turns = _sim_script_turns(args)  # --sim-script: refused (exit 1) before anything starts
+    _validate_sim_only_flags(args)  # before every dispatch, so no early one drops a sim-only flag (#932)
 
     # Save this invocation if it's meaningful
     if should_save(raw_argv):
@@ -2622,50 +2705,8 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     # ── Top-level --benchmark command ─────────────────────────────────
     _benchmark_arg = getattr(args, "benchmark", None)
     if _benchmark_arg is not None:
-        from maxim.simulation.benchmark import BenchmarkRunner
+        _run_top_level_benchmark(args, _benchmark_arg)
 
-        models_raw = getattr(args, "models", None)
-        if not models_raw:
-            print("  Error: --models is required for --benchmark")
-            print("  Example: maxim --benchmark tier1 --models mistral-7b,qwen2.5-14b")
-            sys.exit(1)
-
-        models = [m.strip() for m in models_raw.split(",") if m.strip()]
-        campaign = getattr(args, "campaign", None)
-        if not campaign:
-            # Default campaign suite based on tier
-            _tier_campaigns = {
-                "tier1": "scenarios/benchmarks/cognitive_suite.yaml",
-                "tier2": "scenarios/benchmarks/biosystem_suite.yaml",
-                "tier3": "scenarios/benchmarks/embodiment_suite.yaml",
-                "all": "scenarios/benchmarks/cognitive_suite.yaml",
-            }
-            campaign = _tier_campaigns.get(_benchmark_arg, _tier_campaigns["all"])
-
-        runner = BenchmarkRunner(
-            models=models,
-            suite_path=campaign,
-            runs=getattr(args, "runs", 1) or 1,
-            output_dir=getattr(args, "benchmark_output", None),
-            baseline_path=getattr(args, "baseline", None),
-            mode="benchmark",  # literal, like dm/research — the _resolve_mode default is dead post-normalize
-            max_turns=50,
-            response_timeout=60.0,
-            debug=bool(getattr(args, "debug", "")),
-        )
-
-        report = runner.run()
-        print(report.summary_table())
-
-        report_dir = runner.save_report(report)
-        print(f"\n  Report saved: {report_dir}\n")
-
-        if getattr(args, "write_paper", False):
-            _write_benchmark_paper(runner, report, report_dir)
-
-        sys.exit(report.exit_code())  # 2 refused (V26), 0 all passed, 1 otherwise
-
-    _validate_sim_only_flags(args)
     sim_path = getattr(args, "sim", None)
 
     # Simulation mode if requested — runs full agentic pipeline with fake percepts

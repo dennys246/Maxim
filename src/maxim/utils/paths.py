@@ -285,8 +285,10 @@ def data_home() -> Path:
 
 def data_home_path() -> Path:
     """Where :func:`data_home` is (or would be), WITHOUT creating it, caching it or exiting: the resolved home when
-    there is one, else ``$MAXIM_DATA_HOME`` or ``~/.maxim``. For a reader that must never stop the process on an
-    unwritable home (a run's start reading the advisory cache, #1295)."""
+    there is one, else ``$MAXIM_DATA_HOME`` or ``~/.maxim``. For a reader that must leave the disk as it found it and
+    never stop the process on an unwritable home: a run's start reading the advisory cache (#1295), a session lookup
+    before anything made the data home (#932). Uncached, it reads ``MAXIM_DATA_HOME`` at each call until
+    :func:`data_home` has run, so a process that changes the variable in between sees both homes."""
     if _data_home_cache is not None:
         return _data_home_cache
     raw = os.environ.get("MAXIM_DATA_HOME", "")
@@ -496,7 +498,8 @@ def resolve_run_dir(id_or_path: str, *, kinds: tuple[str, ...] = ("sim", "agent"
     ``maxim.console.run_store.open_console_run`` instead.
 
     The ONE answer to "which directory is run X" for the CLI (several places used to answer it on their
-    own, and the substrate CLI looked in a directory nothing writes). Creates no run directory.
+    own, and the substrate CLI looked in a directory nothing writes). Creates no run directory. A simulation
+    session named by a user goes through :func:`resolve_sim_session`, which adds a unique-prefix match.
 
     - Anything that looks like a path (a separator, absolute, ``~`` or ``.``-prefixed) is a path, only --
       so an ID that starts with a dot is never searched by ID; pass its path.
@@ -519,7 +522,7 @@ def resolve_run_dir(id_or_path: str, *, kinds: tuple[str, ...] = ("sim", "agent"
         if as_path.is_dir():
             return as_path.resolve()
         raise RunDirNotFound(f"directory not found: {as_path}")
-    home = data_home()
+    home = data_home_path()  # a lookup creates nothing, not even the data home (#932)
     places = [Path.cwd() / raw] + [home / RUN_DIR_KINDS[k] / raw for k in kinds]
     # De-duplicated: run from inside sim_reports/ (or agents/), the working directory IS the data-home hit.
     found = list(dict.fromkeys(place.resolve() for place in places if place.is_dir()))
@@ -530,3 +533,44 @@ def resolve_run_dir(id_or_path: str, *, kinds: tuple[str, ...] = ("sim", "agent"
         raise RunDirAmbiguous(f"{raw!r} names more than one directory ({listed}); pass the path instead")
     listed = ", ".join(str(place) for place in places)
     raise RunDirNotFound(f"no directory named {raw!r}: looked in {listed}")
+
+
+def _is_sim_session(directory: Path) -> bool:
+    """Whether ``directory`` holds a simulation session's files: its ``report.json`` or an ``aut_*.json`` store."""
+    return (directory / "report.json").is_file() or any(directory.glob("aut_*.json"))
+
+
+def resolve_sim_session(id_or_path: str) -> Path:
+    """The simulation session a user means by ``id_or_path``: :func:`resolve_run_dir` (``kinds=("sim",)``), then, for
+    a bare ID that names no directory, the ONE session under ``<data home>/sim_reports/`` whose ID starts with it
+    (``"20260408"`` matches ``"20260408_143022"``). ``maxim.load.session`` and ``--resume-sim`` share it, so both
+    answer alike (#932, owner 2026-12-23). Creates no directory, the data home included.
+
+    The answer must hold a session's files (``report.json`` or an ``aut_*.json`` store): any other directory, such as
+    a same-named folder in the working directory, is not a session, and resuming it would start fresh in silence.
+
+    Raises ``RunDirAmbiguous`` when the ID names more than one directory or is a prefix of more than one session (the
+    message lists them; the newest used to win silently), and ``RunDirNotFound`` naming every place searched when
+    nothing matches, or when the directory found holds no session.
+    """
+    try:
+        found = resolve_run_dir(id_or_path, kinds=("sim",))
+    except RunDirNotFound:
+        raw = str(id_or_path).strip()
+        reports = data_home_path() / _SIM_REPORTS
+        if not raw or looks_like_run_path(raw) or not reports.is_dir():
+            raise  # a path is only a path, and an empty or absent sim_reports/ has no prefix to match
+        candidates = sorted(
+            p for p in reports.iterdir() if p.is_dir() and p.name.startswith(raw) and _is_sim_session(p)
+        )
+        if len(candidates) > 1:
+            listed = ", ".join(p.name for p in candidates)
+            raise RunDirAmbiguous(
+                f"{raw!r} is a prefix of more than one session ({listed}); pass the full ID"
+            ) from None
+        if not candidates:
+            raise
+        return candidates[0].resolve()
+    if not _is_sim_session(found):
+        raise RunDirNotFound(f"{found} is not a simulation session: it holds no report.json and no aut_*.json store")
+    return found

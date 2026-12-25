@@ -47,6 +47,12 @@ DENIED_NOT_YET_BUILT: dict[str, str] = {}  # robots.yaml.bak's writer landed in 
 
 # Not control plane. Keyed by pattern, or by "<file>::<function>::<pattern>" when the pattern is computed.
 NOT_CONTROL_PLANE: dict[str, str] = {
+    "maxim/simulation/sim_aut_build.py::_restore_aut_from_session::<computed>/<computed>": (
+        "a /new carry's prior session directory under sim_reports/ (read; #932)"
+    ),
+    "maxim/simulation/sim_aut_build.py::_restore_aut_from_session::<computed>/<computed>/aut_{}.json": (
+        "a /new carry's AUT store files in its prior session (read; #932)"
+    ),
     # directories: their control-plane files (if any) are denied by name above
     "config": "directory; config/llm.json inside it is denied by name",
     "util": "directory; its control-plane files are denied by name",

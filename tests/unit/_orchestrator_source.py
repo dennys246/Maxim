@@ -215,6 +215,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_aut_build.py", "_build_aut_agent"),
     ("sim_aut_build.py", "_wire_aut_tools"),
     ("sim_aut_build.py", "_build_aut_llm"),
+    ("orchestrator.py", "_refuse_unknown_resume"),  # #932: --resume-sim must resolve, at the run's entry
+    ("orchestrator.py", "_adopt_early"),  # #932 (rule T): the early persistent-agent adoption, moved verbatim
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one

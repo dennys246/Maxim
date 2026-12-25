@@ -248,25 +248,22 @@ class Session:
         """Load a Session from a persisted session directory.
 
         ``session_id`` is a session's ID or a path to its directory, resolved by
-        ``utils/paths.py::resolve_run_dir`` (the one answer to "which directory is
-        run X"; #932). A bare ID that names no directory is then tried as a prefix
-        of the IDs in ``<data home>/sim_reports/`` (e.g. ``"20260408"`` matches
-        ``"20260408_143022"``) -- when exactly one matches.
+        ``utils/paths.py::resolve_sim_session`` (``resolve_run_dir``, the one answer to
+        "which directory is run X", then a bare ID as a prefix of the IDs in
+        ``<data home>/sim_reports/``, e.g. ``"20260408"`` matches ``"20260408_143022"``,
+        when exactly one matches; ``--resume-sim`` resolves the same way, #932).
 
         Raises:
             FileNotFoundError: If no matching session is found.
             RunDirAmbiguous: If the ID names more than one directory, or the
                 prefix matches more than one session (the message lists them).
         """
-        from maxim.utils.paths import RunDirNotFound, resolve_run_dir, sim_reports
+        from maxim.utils.paths import RunDirNotFound, resolve_sim_session
 
         try:
-            session_dir = resolve_run_dir(session_id, kinds=("sim",))
+            session_dir = resolve_sim_session(session_id)
         except RunDirNotFound as exc:
-            by_prefix = _find_session_by_prefix(sim_reports(), session_id)
-            if by_prefix is None:
-                raise FileNotFoundError(f"{exc}. Run maxim.list_sessions() to see available sessions.") from exc
-            session_dir = by_prefix
+            raise FileNotFoundError(f"{exc}. Run maxim.list_sessions() to see available sessions.") from exc
         match = session_dir.name
 
         # Load report.json for metadata
@@ -341,25 +338,6 @@ def query_observer(
 
 
 # ── Module-level helpers ───────────────────────────────────────────────
-
-
-def _find_session_by_prefix(reports_dir: Path, prefix: str) -> Path | None:
-    """The one session directory in ``reports_dir`` whose ID starts with ``prefix``, or None.
-
-    Never a guess: several matches raise ``RunDirAmbiguous`` listing them (#932 -- the newest match
-    used to win silently). A path-shaped ``prefix`` is not a prefix: ``resolve_run_dir`` already
-    answered it.
-    """
-    from maxim.utils.paths import RunDirAmbiguous, looks_like_run_path
-
-    raw = str(prefix).strip()
-    if not raw or looks_like_run_path(raw) or not reports_dir.is_dir():
-        return None
-    candidates = sorted(p for p in reports_dir.iterdir() if p.is_dir() and p.name.startswith(raw))
-    if len(candidates) > 1:
-        listed = ", ".join(p.name for p in candidates)
-        raise RunDirAmbiguous(f"{raw!r} is a prefix of more than one session ({listed}); pass the full ID")
-    return candidates[0].resolve() if candidates else None
 
 
 def _build_session_observer(session_dir: Path) -> Any:

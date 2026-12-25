@@ -24,6 +24,7 @@ import maxim
 from maxim.simulation import report as report_mod
 from maxim.simulation.sim_aut_build import _restore_aut_from_session
 from maxim.simulation.report import SimulationReport, resume_stamp, run_provenance
+from maxim.exceptions import RunDirNotFound
 from maxim.simulation.sim_types import read_resume_report_at
 from maxim.utils import code_tree
 
@@ -277,27 +278,34 @@ def test_a_resume_that_did_not_load_says_so(tmp_path: Path, case: str) -> None:
     assert stamp["resume_loaded"] is False and "resumed_from_session" not in stamp
 
 
-def test_the_resume_context_names_the_directory_it_resolved(tmp_path: Path, monkeypatch) -> None:
+def test_the_resume_context_names_the_directory_it_read(tmp_path: Path, monkeypatch) -> None:
+    """The reader reads the directory it is given (the restore's ``state_dir``) and names it; the lookup, a prefix
+    included, is ``resolve_sim_session``'s, and an unknown session is an error there (#932), not a fresh start."""
+    from maxim.utils.paths import resolve_sim_session
+
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     d = _prior(tmp_path, "20260929_120000_full")
-    report = read_resume_report_at("20260929_120000")  # a prefix
+    report = read_resume_report_at(resolve_sim_session("20260929_120000"))  # a prefix
     assert report is not None and report.data == {"goal": "g"} and report.directory == d.resolve()
-    assert read_resume_report_at("nope") is None
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RunDirNotFound, match="nope"):
+        resolve_sim_session("nope")
 
 
-def test_a_prefix_resume_is_stamped_as_not_loaded(tmp_path: Path, monkeypatch) -> None:
-    """The #1009 composition end to end: the restore reads the exact name (no such dir), the prompt resolves
-    the prefix, and the stamp says the resume did not load."""
+def test_a_prefix_resume_loads_from_one_directory(tmp_path: Path, monkeypatch) -> None:
+    """The #1009 composition end to end, fixed by #932: the restore and the prompt both resolve the prefix to the one
+    session it names, so the stamp says the resume loaded (before, the restore read the exact name, found nothing,
+    and the stamp said not loaded)."""
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     _prior(tmp_path, "20260929_120000_full", "hippocampus")
     record = _restore_aut_from_session(
         "20260929_120000", persistent_agent=None, aut_hippocampus=_Store(), aut_nac=_Store(), aut_memory_hub=None
     )
-    report = read_resume_report_at("20260929_120000")
+    report = read_resume_report_at(record["state_dir"])
     assert report is not None
     record.update(context_dir=str(report.directory), context_loaded=bool(report.data))
     stamp = resume_stamp(record)
-    assert stamp["context_loaded"] is True and stamp["resume_loaded"] is False
+    assert stamp["context_loaded"] is True and stamp["resume_loaded"] is True
 
 
 def test_the_report_carries_the_resume_only_for_a_resume() -> None:
