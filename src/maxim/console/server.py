@@ -1289,7 +1289,7 @@ def post_setup_cloud(body: CloudSetupRequest) -> SetupResult:
 
     try:
         secret_path, written = apply_cloud_setup(
-            body.provider, body.profile, body.api_key, monthly_budget_usd=body.monthly_budget_usd
+            body.provider, body.profile, body.api_key, session_budget_usd=body.monthly_budget_usd
         )
     except ConfigurationError as e:
         raise HTTPException(status_code=400, detail=_error_detail(e, typed=False)) from e

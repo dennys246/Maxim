@@ -57,7 +57,7 @@ def _router():
 
 
 def test_the_wizards_cloud_setup_builds_a_router_that_can_dispatch() -> None:
-    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test", monthly_budget_usd=2.0)
+    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test", session_budget_usd=2.0)
     router = _router()
     assert router.cfg.enabled is True
     assert router.cfg.backend == "anthropic"
@@ -162,7 +162,7 @@ def test_a_budget_that_caps_nothing_is_refused_and_saves_nothing(tmp_path, budge
 
     with pytest.raises(ConfigurationError, match="above 0"):
         apply_cloud_setup(
-            "anthropic", "claude-sonnet", "sk-ant-test", monthly_budget_usd=budget, path=tmp_path / "c" / "config.json"
+            "anthropic", "claude-sonnet", "sk-ant-test", session_budget_usd=budget, path=tmp_path / "c" / "config.json"
         )
     assert not (tmp_path / "c").exists()
 

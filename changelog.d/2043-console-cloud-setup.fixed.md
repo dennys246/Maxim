@@ -12,4 +12,4 @@
     longer exports its own $5, which could raise a lower cap set in llm.json.
   - the console's cloud connection test fails, with the install command, when the provider's SDK is missing, and a
     Talk turn whose model calls all failed says so instead of reporting only that it completed.
-  - known limit: a cloud model still runs with the default `llm.n_ctx` of 8192 tokens; raise it with `--llm-n-ctx`.
+  - known limit: a cloud model still runs with the default `llm.n_ctx` of 8192 tokens (#2045); raise it with `--llm-n-ctx`.

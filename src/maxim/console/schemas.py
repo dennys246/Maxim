@@ -196,6 +196,7 @@ class CloudSetupRequest(BaseModel):
     provider: str
     profile: str
     api_key: str
+    # A cap per SESSION, stored as cloud.session_budget_usd. The wire name changes with contract 0.7.0 (#2044).
     monthly_budget_usd: float | None = None
 
 
