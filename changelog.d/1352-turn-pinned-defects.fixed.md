@@ -2,3 +2,4 @@
 - A second LLM timeout retry now doubles the time limit the previous retry ran under. It used to report and double the base timeout again, so it never offered more than twice the base (B2 #1352, D9).
 - The loop's operational-mode reader refuses an empty mode from its executor (a `ValueError`) instead of passing `""` on to the prompt and dispatch. `Executor` never returns one, so only a broken stand-in could (B2 #1352, D9).
 - The offline fallback reply matches question words as whole words: "whatever you like" no longer gets the "what" question reply, while "what's up" still does (B2 #1352, D9).
+- `MAXIM_LLM_CALL_TIMEOUT_S=nan` is now reported as invalid and uses the fallback. It used to come out of the clamp as 300 s under a misleading "clamped" warning. A blank or unparseable value's fallback is now clamped to the 300–1800 s range like any parsed value (B2 #1352, D9).

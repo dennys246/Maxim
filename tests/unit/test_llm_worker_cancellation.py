@@ -326,10 +326,12 @@ def test_default_llm_call_timeout_is_300s():
 
 
 def test_env_var_unset_returns_default(monkeypatch):
-    """Unset env var → fallback to the default."""
+    """Unset env var → fallback to the default, clamped like any value (D9, B2 #1352: a fallback below the floor
+    used to come back as is)."""
     monkeypatch.delenv("MAXIM_LLM_CALL_TIMEOUT_S", raising=False)
     assert _read_llm_call_timeout_env() == DEFAULT_LLM_CALL_TIMEOUT_S
-    assert _read_llm_call_timeout_env(fallback=42.0) == 42.0
+    assert _read_llm_call_timeout_env(fallback=420.0) == 420.0
+    assert _read_llm_call_timeout_env(fallback=42.0) == 300.0
 
 
 def test_env_var_parseable_value_wins(monkeypatch):

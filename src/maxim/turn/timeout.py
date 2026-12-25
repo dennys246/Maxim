@@ -36,6 +36,7 @@ import concurrent.futures
 import contextvars
 import itertools
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable
@@ -95,25 +96,31 @@ _LLM_CALL_TIMEOUT_MAX_S: float = 1800.0
 def read_llm_call_timeout_env(fallback: float = DEFAULT_LLM_CALL_TIMEOUT_S) -> float:
     """Read ``MAXIM_LLM_CALL_TIMEOUT_S`` with clamping to a sane range.
 
-    Returns ``fallback`` if the env var is unset or unparseable.
-    Clamps the parsed value to ``[300.0, 1800.0]`` — the floor matches
+    Uses ``fallback`` if the env var is unset, blank or unparseable (``nan`` included). Clamps the result, the
+    fallback too, to ``[300.0, 1800.0]`` — the floor matches
     the HTTP layer's ``_INFERENCE_PROXY_TIMEOUT_S`` so the agent-level
     safety net cannot be configured below the HTTP layer (which would
     re-introduce the Plan 3.5 stacked-timeout cascade). Operators who
     want a tighter cap should adjust the HTTP layer instead.
+
+    D9 (B2 #1352): ``nan`` used to pass the parse and come out of the clamp as 300 under a "clamped" warning, and a
+    blank or bad value returned the caller's fallback unclamped, so a fallback below the floor broke the contract.
     """
     raw = os.environ.get("MAXIM_LLM_CALL_TIMEOUT_S", "").strip()
-    if not raw:
-        return fallback
-    try:
-        value = float(raw)
-    except ValueError:
-        logger.warning(
-            "MAXIM_LLM_CALL_TIMEOUT_S=%r is not a valid float; using fallback %.1fs",
-            raw,
-            fallback,
-        )
-        return fallback
+    value, source = fallback, "fallback"
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = math.nan
+        if math.isnan(parsed):
+            logger.warning(
+                "MAXIM_LLM_CALL_TIMEOUT_S=%r is not a valid float; using fallback %.1fs",
+                raw,
+                fallback,
+            )
+        else:
+            value, source = parsed, "MAXIM_LLM_CALL_TIMEOUT_S"
     clamped = max(_HTTP_LAYER_TIMEOUT_FLOOR_S, min(value, _LLM_CALL_TIMEOUT_MAX_S))
     if clamped != value:
         if value < _HTTP_LAYER_TIMEOUT_FLOOR_S:
@@ -121,18 +128,20 @@ def read_llm_call_timeout_env(fallback: float = DEFAULT_LLM_CALL_TIMEOUT_S) -> f
             # below the HTTP layer, which would violate the Plan 3.5
             # 'HTTP fires first' contract. Tell them why we ignored it.
             logger.warning(
-                "MAXIM_LLM_CALL_TIMEOUT_S=%.1f is below the HTTP layer floor "
+                "%s=%.1f is below the HTTP layer floor "
                 "(%.1fs = _INFERENCE_PROXY_TIMEOUT_S). Clamped to %.1fs to "
                 "preserve the 'HTTP fires first' contract from Plan 3.5. To "
                 "use a tighter timeout, lower _INFERENCE_PROXY_TIMEOUT_S in "
                 "runtime/leader_proxy.py first.",
+                source,
                 value,
                 _HTTP_LAYER_TIMEOUT_FLOOR_S,
                 clamped,
             )
         else:
             logger.warning(
-                "MAXIM_LLM_CALL_TIMEOUT_S=%.1f clamped to %.1f (range %.1f-%.1f)",
+                "%s=%.1f clamped to %.1f (range %.1f-%.1f)",
+                source,
                 value,
                 clamped,
                 _HTTP_LAYER_TIMEOUT_FLOOR_S,

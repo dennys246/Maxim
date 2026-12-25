@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import time
 from datetime import datetime
@@ -830,15 +831,31 @@ class TestTimeoutRetry:
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", raw)
         assert _read_llm_call_timeout_env() == expected
 
-    def test_a_blank_or_bad_value_returns_the_given_fallback_unclamped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_blank_or_bad_value_returns_the_given_fallback_clamped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """D9 (B2 #1352): the fallback is clamped like a parsed value, and ``nan`` is unparseable (the fallback),
+        not a value the clamp turns into the floor."""
         from maxim.agents.llm_worker import _read_llm_call_timeout_env
 
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "")
-        assert _read_llm_call_timeout_env(fallback=7.0) == 7.0
+        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "ten")
-        assert _read_llm_call_timeout_env(fallback=7.0) == 7.0
+        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0
+        assert _read_llm_call_timeout_env(fallback=600.0) == 600.0
+        monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "nan")
+        assert _read_llm_call_timeout_env(fallback=600.0) == 600.0
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "5")
-        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0  # a parsed value is clamped, not the fallback
+        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0  # a parsed value is clamped
+
+    def test_nan_is_reported_as_invalid_not_clamped(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from maxim.agents.llm_worker import _read_llm_call_timeout_env
+
+        monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "nan")
+        with caplog.at_level(logging.WARNING):
+            _read_llm_call_timeout_env()
+        assert "is not a valid float" in caplog.text
+        assert "clamped" not in caplog.text.lower()
 
     def test_the_machine_answers_yes_twice_then_no(self) -> None:
         from maxim.runtime.tool_dispatch import MACHINE_TIMEOUT_RETRIES, _machine_timeout_answer
