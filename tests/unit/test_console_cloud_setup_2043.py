@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from maxim.runtime.config_writer import apply_cloud_setup, placement_resolvable, set_field
+from maxim.runtime.config_writer import apply_cloud_setup, placement_resolvable
 
 _ENV = (
     "MAXIM_LLM_ENABLED",
@@ -48,6 +48,13 @@ def _llm_json(monkeypatch, tmp_path: Path, **content) -> None:
     monkeypatch.setenv("MAXIM_LLM_CONFIG", str(path))
 
 
+def _config_set(field: str, value: str) -> None:
+    """``maxim config set``, the operator's own way to change config.json."""
+    from maxim.runtime.config_cli import run_config_subcommand
+
+    assert run_config_subcommand(["set", field, value]) == 0
+
+
 def _router():
     from maxim.runtime.lane_backends import build_primary_router
 
@@ -69,7 +76,7 @@ def test_the_wizards_cloud_setup_builds_a_router_that_can_dispatch() -> None:
 
 def test_an_explicitly_disabled_llm_stays_disabled() -> None:
     apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
-    set_field("llm.enabled", "false")
+    _config_set("llm.enabled", "false")
     from maxim.runtime.lane_backends import build_primary_router
 
     router, _manager = build_primary_router()
@@ -139,9 +146,9 @@ def test_a_cloud_profile_in_config_json_needs_no_cli(monkeypatch) -> None:
     """``maxim serve`` runs no auto-detect: config.json alone must open the cloud gate."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     for field, value in (("llm.enabled", "true"), ("cloud.enabled", "true"), ("cloud.max_lanes", "1")):
-        set_field(field, value)
-    set_field("llm.profile", "claude-sonnet")
-    set_field("cloud.redaction_policy", "strict")
+        _config_set(field, value)
+    _config_set("llm.profile", "claude-sonnet")
+    _config_set("cloud.redaction_policy", "strict")
     router = _router()
     assert router._cloud_allowed is True
     assert router.cfg.redaction["policy"] == "strict"
@@ -186,7 +193,7 @@ def test_cloud_switched_off_after_the_setup_stops_dispatch(monkeypatch) -> None:
     from maxim.runtime.lane_backends import LaneBackendManager, LaneConfig, Origin, ProviderPlacement
 
     apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
-    set_field("cloud.enabled", "false")
+    _config_set("cloud.enabled", "false")
     from maxim.runtime.lane_backends import build_primary_router
 
     router, _manager = build_primary_router()
@@ -212,7 +219,7 @@ def test_the_cloud_switch_reaches_a_router_built_outside_a_lane(monkeypatch, tmp
     router, _cause = consented_router(load_llm_config("claude-sonnet"))
     assert router._cloud_allowed is True
     if off == "false":
-        set_field("cloud.enabled", "false")
+        _config_set("cloud.enabled", "false")
     else:
         monkeypatch.setenv("MAXIM_LLM_CLOUD_ENABLED", "maybe")
     router, _cause = consented_router(load_llm_config("claude-sonnet"))
@@ -233,7 +240,7 @@ def test_a_config_json_that_does_not_load_opens_no_cloud_and_loses_no_cap(monkey
     from maxim.models.language.config import load_llm_config
     from maxim.runtime.config_loader import config_path
 
-    set_field("cloud.session_budget_usd", "2")
+    _config_set("cloud.session_budget_usd", "2")
     config_path().write_text('{"cloud": {"enabled": "flase", "session_budget_usd": 2.0}}')
     _llm_json(monkeypatch, tmp_path, enabled=True, cloud_enabled=True)
     router, _cause = consented_router(load_llm_config("claude-sonnet"))
@@ -259,7 +266,7 @@ def test_a_cloud_fallback_behind_a_local_model_enables_the_llm() -> None:
 
 def test_the_setup_enables_an_llm_the_llm_json_template_left_off(monkeypatch, tmp_path) -> None:
     _llm_json(monkeypatch, tmp_path, enabled=False, cloud_enabled=False)
-    set_field("llm.enabled", "false")  # and an earlier off in config.json: the setup is the later choice
+    _config_set("llm.enabled", "false")  # and an earlier off in config.json: the setup is the later choice
     apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
     router = _router()
     assert router.cfg.enabled is True and router._cloud_allowed is True
@@ -357,7 +364,7 @@ def test_a_local_profile_still_takes_the_engine_choice(monkeypatch) -> None:
 def test_a_chosen_backend_is_still_projected() -> None:
     from maxim.runtime.lane_backends import _apply_lane_config_to_env
 
-    set_field("llm.backend", "pytorch")
+    _config_set("llm.backend", "pytorch")
     _apply_lane_config_to_env(None)
     assert os.environ["MAXIM_LLM_BACKEND"] == "pytorch"
 
