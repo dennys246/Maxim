@@ -713,10 +713,15 @@ class TestFallbackText:
             ("who are you", "I don't have enough information to answer 'who are you' right now."),
             ("where am i", "I'm not certain about 'where am i'. Can I help with something else?"),
             ("when is lunch", "I don't have that information about 'when is lunch'."),
-            # A prefix match, not a word match: "whatever" is a "what" question.
+            # D9: a word match, not a prefix match: "whatever" is no "what" question, "what's" is.
             (
                 "whatever you like",
-                "I'm not sure how to answer 'whatever you like'. Could you rephrase that or ask something else?",
+                "I heard your question about 'whatever you like', but I'm having trouble processing it right now. "
+                "Could you try rephrasing?",
+            ),
+            (
+                "what's up",
+                "I'm not sure how to answer 'what's up'. Could you rephrase that or ask something else?",
             ),
             ("maxim 2 + 3", "2 + 3 = 5"),
             (
@@ -725,7 +730,18 @@ class TestFallbackText:
                 "trouble processing it right now. Could you try rephrasing?",
             ),
         ],
-        ids=["what", "how-wake", "why", "who", "where", "when", "prefix", "arithmetic", "generic-cut-50"],
+        ids=[
+            "what",
+            "how-wake",
+            "why",
+            "who",
+            "where",
+            "when",
+            "not-a-prefix",
+            "contraction",
+            "arithmetic",
+            "generic-cut-50",
+        ],
     )
     def test_each_branch_with_the_default_templates(self, _prompts_dir: Any, text: str, message: str) -> None:
         from maxim.agents.llm_fallback import generate_llm_fallback

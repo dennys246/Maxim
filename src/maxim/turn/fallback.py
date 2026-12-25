@@ -251,9 +251,10 @@ def generate_llm_fallback(
             "params": {"message": unary_result},
         }
 
-    # Find matching question type
+    # Find matching question type: the question's first word(s), at a word boundary (D9, B2 #1352: a bare prefix
+    # match made "whatever you like" a "what" question); "what's" still matches "what"
     for q_type, response in fallback_responses.items():
-        if question.startswith(q_type):
+        if re.match(rf"{re.escape(q_type)}(?![a-z0-9_])", question):
             try:
                 response_text = response.format(question=question)
             except Exception:
