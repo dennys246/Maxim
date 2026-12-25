@@ -1030,6 +1030,14 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   DECISIONS.md entry, and it covers OD-I9's retry budgets and complete usage counts too. **A design pass after #2016,
   `src/` in 1.3.8, or 1.3.9 if the wire map is large.** It adds no gate item.
 
+- **An `httpx2` client for the SDK backends** (#2040; approach note v5 [httpx2_port_2040.md](httpx2_port_2040.md),
+  design pass, three-lens review and two delta rounds folded, owner decisions D1–D6 on 2026-12-24). `anthropic` 1.0 moved to `httpx2` and refuses
+  Maxim's `httpx` client, so #2042 capped the extra at `anthropic<1` (merged 2026-12-24; it ships in the early 1.3.7
+  cut from `main`, `release_1_3_7.md`).
+  The port builds the address-checked, cancel-aware SDK transport a second time over `httpx2`, with the SDK choosing
+  the flavour from its own `DefaultHttpxClient`. It lifts the cap and raises the `openai` floor to 1.17 (in `llm-server` and `llm-openai`). **One PR after
+  #2016; `src/` targeted for 1.3.8 (cut 2027-01-15).** It adds no gate item.
+
 ## What is NOT in 1.4
 
 - **Shared perception** — deferred on a physical trigger (a second body); Stage A unchanged on
