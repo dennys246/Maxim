@@ -107,9 +107,11 @@ def _inference_lock_timeout_s() -> float:
     if not raw:
         return 600.0
     try:
-        return max(60.0, min(3600.0, float(raw)))
+        value = float(raw)
     except ValueError:
         return 600.0
+    # "nan" parses, and min/max would turn it into the 3600 ceiling (the D9 defect, B2 #1352): it is invalid input
+    return 600.0 if value != value else max(60.0, min(3600.0, value))
 
 
 def _record_unclassified_backend_error(provider_key: str) -> None:

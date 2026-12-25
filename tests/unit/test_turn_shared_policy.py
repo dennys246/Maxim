@@ -436,15 +436,15 @@ class TestFollowupNamesTheToolThatRan:
     def test_a_non_search_tool_is_never_called_an_internet_search(self, kind: str) -> None:
         prompt = self._prompt(kind, "read_file")
         assert "internet search" not in prompt
-        assert "search results" not in prompt.lower()
-        assert "ran 'read_file'." in prompt
+        assert "search" not in prompt.lower()
+        assert "You just executed 'read_file'." in prompt  # process_prompt's phrasing, which the roster guard reads
         assert "Results from read_file:" in prompt
 
     @pytest.mark.parametrize("kind", ["respond", "engage"])
     def test_a_follow_up_naming_no_tool_says_your_last_tool(self, kind: str) -> None:
         prompt = self._prompt(kind, "")
         assert "internet search" not in prompt
-        assert "ran your last tool." in prompt
+        assert "You just executed your last tool." in prompt
         assert "Results from your last tool:" in prompt
 
     @pytest.mark.parametrize("tool", ["internet_search", "web_search"])
@@ -453,3 +453,37 @@ class TestFollowupNamesTheToolThatRan:
         prompt = self._prompt(kind, tool)
         assert "completed an internet search." in prompt
         assert "\nSearch Results:\n" in prompt
+
+
+class TestRetryLimitCap:
+    """D9 (owner decision 2026-12-24): a "yes" doubles the limit the timed-out call ran under, capped at the
+    LLM-call timeout's maximum, so repeated retries cannot grow it without bound."""
+
+    def test_yes_doubles_up_to_the_maximum(self) -> None:
+        assert timeout.new_time_limit("yes", "yes", 300.0) == 600.0
+        assert timeout.new_time_limit("yes", "yes", 1200.0) == 1800.0
+        assert timeout.new_time_limit("yes", "yes", 1800.0) == 1800.0
+
+    def test_a_minutes_answer_is_unchanged(self) -> None:
+        assert timeout.new_time_limit(None, "10", 1800.0) == 600.0
+
+
+class TestFallbackQuestionTypeMatch:
+    """D9: question words match at a word boundary; a configured type ending in a non-word character keeps its
+    prefix match (its own end is the boundary)."""
+
+    @pytest.mark.parametrize(
+        "q_types, text, expected",
+        [
+            ({"can you ": "CAN {question}"}, "can you help", "CAN can you help"),
+            ({"what": "WHAT {question}"}, "whatever you like", None),
+            ({"what": "WHAT {question}"}, "what's up", "WHAT what's up"),
+        ],
+        ids=["trailing-space-key", "not-a-prefix", "contraction"],
+    )
+    def test_configured_types(self, monkeypatch: pytest.MonkeyPatch, q_types: dict, text: str, expected: str) -> None:
+        monkeypatch.setattr(fallback, "get_fallback_responses", lambda: {"question_types": q_types, "generic": "GEN"})
+        out = fallback.generate_llm_fallback(
+            SimpleNamespace(triggering_input=text, context=SimpleNamespace(cli_inputs=[]))
+        )
+        assert out["params"]["message"] == (expected if expected is not None else "GEN")

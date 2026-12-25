@@ -453,7 +453,7 @@ class LLMWorker:
 
         Returns True if queued, False if queue full.
         """
-        old_timeout = self._llm_timeout
+        old_timeout = request.timeout_override or self._llm_timeout  # what the timed-out call ran under (D9)
         request.timeout_override = timeout_s
         logger.info("Retrying LLM request with timeout=%.0fs (was %.0fs)", timeout_s, old_timeout)
         return self._resubmit(request, job_suffix="retry")

@@ -224,11 +224,12 @@ def after_llm_turn(reasoning: str, consecutive_failures: int) -> tuple[int, bool
 def new_time_limit(answer: str | None, response: str, timeout_s: float) -> float | None:
     """The time limit an answer to the timeout-retry prompt sets (#1185, owner decision C): ``answer`` is the
     yes/no classification of the reply (``approval.classify_yes_no``), ``response`` the reply lowered and stripped.
-    "yes" doubles ``timeout_s``; a whole number of minutes 1-10 sets it; anything else (a "no" included; the caller
-    handles "no" before this) is no limit, None."""
+    "yes" doubles ``timeout_s``, capped at ``_LLM_CALL_TIMEOUT_MAX_S`` (owner decision 2026-12-24, D9: once a retry
+    reports the limit it ran under, repeated "yes" would otherwise grow it without bound); a whole number of
+    minutes 1-10 sets it; anything else (a "no" included; the caller handles "no" before this) is no limit, None."""
     new_timeout_s = None
     if answer == "yes":
-        new_timeout_s = timeout_s * 2
+        new_timeout_s = min(timeout_s * 2, _LLM_CALL_TIMEOUT_MAX_S)
     else:
         try:
             minutes = int(response)

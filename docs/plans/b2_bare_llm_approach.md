@@ -231,6 +231,10 @@ D1 (`<think>` stripping in the AUT) is withdrawn by finding 2.
   timeout retry that reports and doubles the BASE timeout, so a second retry still says 300 s and never passes 2x;
   `operational_mode` returning `""`; fallback question words matched by prefix; a `nan` timeout becoming 300; a blank
   or unparseable timeout skipping the clamp. Landing before PR 2 means both arms get the fixed behaviour.
+  Built 2026-12-24 (`fix/b2-d9-pinned-defects`). Owner decision in its review: once a retry reports the limit it ran
+  under, "yes" doubles it capped at 1800 s (`turn/timeout.py::new_time_limit`). The review also folded the same
+  `nan` defect at three more bounded float readers (`router._inference_lock_timeout_s`,
+  `lane_backends._safe_float_env`, `leader_proxy._resolve_keepalive_interval_s`).
 
 ## Risks
 

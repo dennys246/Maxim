@@ -252,9 +252,11 @@ def generate_llm_fallback(
         }
 
     # Find matching question type: the question's first word(s), at a word boundary (D9, B2 #1352: a bare prefix
-    # match made "whatever you like" a "what" question); "what's" still matches "what"
+    # match made "whatever you like" a "what" question); "what's" still matches "what". A configured type that
+    # ends in a non-word character ("how do ") keeps its plain prefix match: its own end is the boundary.
     for q_type, response in fallback_responses.items():
-        if re.match(rf"{re.escape(q_type)}(?![a-z0-9_])", question):
+        boundary = r"(?!\w)" if q_type[-1:].isalnum() or q_type.endswith("_") else ""
+        if q_type and re.match(re.escape(q_type) + boundary, question):
             try:
                 response_text = response.format(question=question)
             except Exception:
