@@ -409,3 +409,47 @@ class TestCapCtrl:
             followups.append(out.followup is not None)
         assert followups == [True, True, False] and ctrl.rejection_followups == 2
         assert booked == [InputSource.UNKNOWN] * 3
+
+
+class TestFollowupNamesTheToolThatRan:
+    """D9 (B2 #1352): the respond and engage follow-ups said "You completed an internet search" for every tool.
+    A search tool keeps that text byte for byte (its goldens: test_turn_policy_characterization.py); any other
+    tool, and a follow-up naming no tool, is described as itself."""
+
+    @staticmethod
+    def _prompt(kind: str, tool: str) -> str:
+        from maxim.time.agent_time import NO_CALENDAR
+        from maxim.turn.followup import FollowupView, build_followup_prompt
+        from maxim.utils.input_source import InputSource
+
+        view = FollowupView(
+            followup_type=kind,
+            tool=tool,
+            mode="active",
+            framed_result="<<FRAMED>>",
+            query="find the file",
+            query_origin=InputSource.OPERATOR,
+        )
+        return build_followup_prompt(view, port=NO_CALENDAR)
+
+    @pytest.mark.parametrize("kind", ["respond", "engage", "mystery"])
+    def test_a_non_search_tool_is_never_called_an_internet_search(self, kind: str) -> None:
+        prompt = self._prompt(kind, "read_file")
+        assert "internet search" not in prompt
+        assert "search results" not in prompt.lower()
+        assert "ran 'read_file'." in prompt
+        assert "Results from read_file:" in prompt
+
+    @pytest.mark.parametrize("kind", ["respond", "engage"])
+    def test_a_follow_up_naming_no_tool_says_your_last_tool(self, kind: str) -> None:
+        prompt = self._prompt(kind, "")
+        assert "internet search" not in prompt
+        assert "ran your last tool." in prompt
+        assert "Results from your last tool:" in prompt
+
+    @pytest.mark.parametrize("tool", ["internet_search", "web_search"])
+    @pytest.mark.parametrize("kind", ["respond", "engage"])
+    def test_a_search_tool_keeps_its_search_wording(self, kind: str, tool: str) -> None:
+        prompt = self._prompt(kind, tool)
+        assert "completed an internet search." in prompt
+        assert "\nSearch Results:\n" in prompt

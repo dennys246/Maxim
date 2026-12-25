@@ -1,0 +1,1 @@
+- The "respond" and "engage" tool follow-ups no longer tell the model it completed an internet search after a tool that was not one. `internet_search` and `web_search` keep their wording, and any other tool is named as itself (B2 #1352, D9).

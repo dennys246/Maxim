@@ -27,6 +27,11 @@ from maxim.utils.prompt_text import source_label
 # request keeps its lines and quotes (neutralized like every data section) with its label on the line above.
 ORIGINAL_REQUEST_HEADER = "=== Original Request ==="
 
+# The tools whose result the respond and engage templates may call "search results" (D9, B2 #1352): every other
+# tool that reaches them (an agent's own overlay entry declaring ``respond``/``engage``, or an unknown follow-up
+# type) is named as itself, so the model is never told it searched the internet when it did not.
+SEARCH_TOOLS = frozenset({"internet_search", "web_search"})
+
 
 @dataclass
 class ActionFollowup:
@@ -262,15 +267,22 @@ Respond with JSON:
 
 
 def respond_prompt(tool_name: str, query_section: str, section: str) -> str:
-    prompt = f"""You completed an internet search. Synthesize the results into a helpful response.
+    """The "answer the user from this result" follow-up. A search tool (``SEARCH_TOOLS``) is described as the
+    search it was; any other tool is named as itself (D9: the template used to say "internet search" for all)."""
+    if tool_name in SEARCH_TOOLS:
+        opening, label, results = "You completed an internet search.", "Search Results:", "search results"
+    else:
+        ran = f"'{tool_name}'" if tool_name else "your last tool"
+        opening, label, results = f"You ran {ran}.", f"Results from {tool_name or 'your last tool'}:", "results"
+    prompt = f"""{opening} Synthesize the results into a helpful response.
 
 {query_section}
 
-Search Results:
+{label}
 {section}
 
 === Instructions ===
-Extract the most relevant information from the search results and answer the user's question clearly.
+Extract the most relevant information from the {results} and answer the user's question clearly.
 
 IMPORTANT: You MUST use the "respond" tool. Do NOT use any other tool name.
 
@@ -304,15 +316,21 @@ def engage_prompt(
     else:
         engagement_instruction = "Optionally offer 1-2 relevant follow-up questions or related information."
 
-    prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
+    if tool_name in SEARCH_TOOLS:
+        opening, label, results = "You just completed an internet search.", "Search Results:", "search results"
+    else:  # D9: an overlay tool declaring "engage" is named as itself, never called an internet search
+        ran = f"'{tool_name}'" if tool_name else "your last tool"
+        opening, label, results = f"You just ran {ran}.", f"Results from {tool_name or 'your last tool'}:", "results"
+
+    prompt = f"""{opening} Synthesize the results into a helpful response for the user.
 
 {date_block}{query_section}
 
-Search Results:
+{label}
 {section}
 
 === Instructions ===
-1. Extract the relevant information from the search results above
+1. Extract the relevant information from the {results} above
 2. Provide a clear, direct answer to the user's question
 3. {engagement_instruction}
 4. If results seem outdated or incomplete, acknowledge this
