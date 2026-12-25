@@ -64,7 +64,8 @@ class TestAutoDetectHappyPath:
         assert os.environ["MAXIM_LLM_CLOUD_ENABLED"] == "1"
         assert os.environ["MAXIM_LLM_PROFILE"] == "claude-sonnet"
         assert os.environ["MAXIM_LLM_REDACTION_POLICY"] == "standard"
-        assert os.environ["MAXIM_CLOUD_SESSION_BUDGET"] == "5.0"
+        # No default cap is exported: it would read as a choice and raise a lower one in llm.json (#2043).
+        assert "MAXIM_CLOUD_SESSION_BUDGET" not in os.environ
         assert os.environ["MAXIM_MAX_CLOUD_LANES"] == "1"
         # Every implicit-set logged INFO
         infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]

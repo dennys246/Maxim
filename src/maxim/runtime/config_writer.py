@@ -798,7 +798,7 @@ def apply_cloud_setup(
     Writes a resolvable large-tier **CLOUD placement** (``lanes.large.placement``
     = one ``cloud`` entry carrying ``model=<profile>`` + ``api_key_ref``) plus
     ``cloud.enabled=true``, a non-zero ``cloud.max_lanes`` (so the cloud gate
-    admits the lane), and the session budget. The key lands as a **ref** (0600
+    admits the lane), ``llm.enabled=true``, and the session budget. The key lands as a **ref** (0600
     file), never inline — the placement's ``api_key_ref`` is resolved into the
     provider env var at lane-build time (the two-site injection fix in
     ``lane_backends`` makes a cloud-profile placement actually reach the backend).
@@ -811,7 +811,7 @@ def apply_cloud_setup(
             secret file so multiple providers don't collide.
         profile: the cloud model profile to run (e.g. ``claude-sonnet``).
         api_key: the raw provider key to store as a ref.
-        monthly_budget_usd: optional cap → ``cloud.session_budget_usd``.
+        monthly_budget_usd: optional cap, above 0 → ``cloud.session_budget_usd``.
         path: config.json path override (tests). Secrets land next to it.
 
     Returns ``(secret_path, config_path_written)``.
@@ -824,6 +824,9 @@ def apply_cloud_setup(
         raise ConfigurationError("apply_cloud_setup: profile is required")
     if not api_key:
         raise ConfigurationError("apply_cloud_setup: api_key is required")
+    if monthly_budget_usd is not None and not 0 < monthly_budget_usd < float("inf"):
+        # A cap of 0 means "no cap" to the router; a cleared or zero form field must not remove it (#2043).
+        raise ConfigurationError("The cloud budget must be above 0 USD (5 is the default); 0 would mean no cap")
 
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -839,9 +842,10 @@ def apply_cloud_setup(
         if monthly_budget_usd is not None:
             cloud_kwargs["session_budget_usd"] = float(monthly_budget_usd)
         cloud = replace(current.cloud, **cloud_kwargs)
-        return replace(current, lanes=lanes, cloud=cloud)
+        # Setting up a model is the choice to run one: the llm.json template's ``enabled: false`` must not undo it.
+        return replace(current, lanes=lanes, cloud=cloud, llm=replace(current.llm, enabled=True))
 
-    assigned = {"lanes.large.placement", "cloud.enabled", "cloud.max_lanes"}
+    assigned = {"lanes.large.placement", "cloud.enabled", "cloud.max_lanes", "llm.enabled"}
     if monthly_budget_usd is not None:
         assigned.add("cloud.session_budget_usd")
     _, written = mutate_config(mutator, path=path, assigned=frozenset(assigned))
@@ -890,6 +894,10 @@ def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
         if origin == "peer":
             return (bool(url), "mesh", f"peer placement → {url}" if url else "peer placement missing a url")
         if origin == "cloud":
+            from maxim.models.language.config import cloud_switch
+
+            if cloud_switch() is False:
+                return False, "cloud", "cloud placement saved, but cloud.enabled is off"
             ok = bool(model or url)
             return ok, "cloud", f"cloud placement → {model or url}" if ok else "cloud placement missing model/url"
         if origin == "local":

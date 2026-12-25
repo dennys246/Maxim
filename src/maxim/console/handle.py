@@ -75,6 +75,17 @@ def nothing_done_text(actions: Any) -> str:
     return "the model chose not to act on this one"
 
 
+# A turn whose LLM calls all failed (#2043). It names no cause: the record carries only a count, the log has the error.
+LLM_UNREACHABLE_TEXT = "the language model gave no answer; check the model setup and the server's log"
+
+
+def llm_was_unavailable(actions: Any) -> bool:
+    """Whether the turn carries the loop's ``_llm_unavailable`` stall marker."""
+    from maxim.simulation.sinks import LLM_UNAVAILABLE
+
+    return any(getattr(a, "tool_name", None) == LLM_UNAVAILABLE for a in actions or [])
+
+
 def _describe_silent_turn(turn: dict[str, Any]) -> str:
     """Explain a turn that produced no words, in the user's terms.
 
@@ -87,6 +98,8 @@ def _describe_silent_turn(turn: dict[str, Any]) -> str:
         return f"(no reply — {nothing_done_text(turn.get('actions'))})"
     if turn.get("timed_out"):
         return "(no reply — the turn timed out before finishing)"
+    if llm_was_unavailable(turn.get("actions")):
+        return f"(no reply — {LLM_UNREACHABLE_TEXT})"
     refused_records = [
         a
         for a in turn.get("actions") or []
