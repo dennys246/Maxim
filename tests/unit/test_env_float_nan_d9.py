@@ -1,5 +1,5 @@
 """D9 (B2 #1352): "nan" parses as a float and passes every bound check, so a clamp built from comparisons either
-returns it or turns it into a bound. Every bounded float env reader treats it as invalid input, like a typo."""
+returns it or turns it into a bound. Each bounded float env reader below treats it as invalid input, like a typo."""
 
 from __future__ import annotations
 
@@ -27,3 +27,28 @@ def test_the_keepalive_interval_treats_nan_as_invalid(monkeypatch: pytest.Monkey
 
     monkeypatch.setenv("MAXIM_PROXY_KEEPALIVE_INTERVAL_S", "nan")
     assert _resolve_keepalive_interval_s() == _PROXY_KEEPALIVE_DEFAULT_INTERVAL_S
+
+
+def test_the_cloud_cost_cap_override_treats_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.models.language.cloud_dispatch import _routing_cost_cap
+
+    monkeypatch.setenv("MAXIM_TEST_COST_CAP", "nan")
+    assert _routing_cost_cap("MAXIM_TEST_COST_CAP", 5.0) == 5.0  # the config value, not a 0 that disables cloud
+
+
+def test_the_sim_audio_salience_treats_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.simulation import audio_orient_wiring
+
+    baseline = audio_orient_wiring.sim_audio_salience_novelty()
+    for var in ("MAXIM_SIM_AUDIO_SALIENCE", "MAXIM_SIM_AUDIO_NOVELTY"):
+        monkeypatch.setenv(var, "nan")
+    assert audio_orient_wiring.sim_audio_salience_novelty() == baseline  # the defaults, not 1.0
+
+
+def test_the_nac_temporal_credit_weight_treats_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.decisions.nac import NACConfig, _with_temporal_credit_weight_env
+
+    monkeypatch.setenv("MAXIM_NAC_TEMPORAL_CREDIT_WEIGHT", "nan")
+    assert _with_temporal_credit_weight_env(NACConfig()).temporal_credit_weight == 0.3  # unchanged, not 1.0
+    monkeypatch.setenv("MAXIM_NAC_TEMPORAL_CREDIT_WEIGHT", "0.5")
+    assert _with_temporal_credit_weight_env(NACConfig()).temporal_credit_weight == 0.5

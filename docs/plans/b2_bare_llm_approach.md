@@ -234,7 +234,9 @@ D1 (`<think>` stripping in the AUT) is withdrawn by finding 2.
   Built 2026-12-24 (`fix/b2-d9-pinned-defects`). Owner decision in its review: once a retry reports the limit it ran
   under, "yes" doubles it capped at 1800 s (`turn/timeout.py::new_time_limit`). The review also folded the same
   `nan` defect at three more bounded float readers (`router._inference_lock_timeout_s`,
-  `lane_backends._safe_float_env`, `leader_proxy._resolve_keepalive_interval_s`).
+  `lane_backends._safe_float_env`, `leader_proxy._resolve_keepalive_interval_s`), and its delta round three more
+  (`cloud_dispatch._routing_cost_cap`, `audio_orient_wiring.sim_audio_salience_novelty`, the NAc temporal-credit
+  weight, now `nac._with_temporal_credit_weight_env`).
 
 ## Risks
 

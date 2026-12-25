@@ -32,7 +32,10 @@ def _routing_cost_cap(env_name: str, config_value: float) -> float:
     if not raw:
         return config_value
     try:
-        return max(0.0, float(raw))
+        value = float(raw)
+        if value != value:  # "nan" parses, and max(0.0, nan) is 0.0: a zero limit (D9, B2 #1352)
+            raise ValueError(raw)
+        return max(0.0, value)
     except ValueError:
         return config_value
 
