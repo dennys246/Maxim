@@ -23,7 +23,7 @@ person's reply (``runtime.approval.classify_yes_no``, which the caller passes in
 (``LLMWorker.retry_with_timeout``, worker plumbing). Of the timed call, the caller keeps its stop gate (the AUT's
 ``_calls_open``), its in-flight registry (``track_cancel`` / ``untrack_cancel``; ``LLMWorker.stop`` sets every
 registered Event), the logging of a failed or timed-out call, and the reply it makes of ``TIMED_OUT`` (the AUT's
-``{"_timeout": True, "_timeout_s": <its base timeout>}``). The loop glue around the timeout retry (the AUT's
+``{"_timeout": True, "_timeout_s": <the timeout the call ran under>}``, a retry's override included, D9). The loop glue around the timeout retry (the AUT's
 ``LoopController.handle_timeout_retry``: stash the pending retry, decide, re-ask or resubmit) is loop control each
 loop writes; it calls the functions here. The old names stay importable where they were.
 

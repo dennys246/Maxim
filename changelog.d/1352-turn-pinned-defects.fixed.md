@@ -1,1 +1,2 @@
 - The "respond" and "engage" tool follow-ups no longer tell the model it completed an internet search after a tool that was not one. `internet_search` and `web_search` keep their wording, and any other tool is named as itself (B2 #1352, D9).
+- A second LLM timeout retry now doubles the time limit the previous retry ran under. It used to report and double the base timeout again, so it never offered more than twice the base (B2 #1352, D9).
