@@ -1052,7 +1052,8 @@ def imagine(
         sandbox: Sandbox backend (``"tmpdir"`` or ``"docker"``).
         max_turns: Maximum simulation turns before auto-finish.
         verbosity: Logging verbosity (0-3).
-        resume: Session ID to resume (loads prior memories).
+        resume: Session to resume (loads prior memories): an ID, a path, or a prefix of exactly one session ID,
+            resolved by ``utils/paths.py::resolve_sim_session`` (#932).
         auto_curate: If True, run auto-curation before the sim to fill
             genre/category coverage gaps via the Asset Foundry.
         curate_genre: Genre for auto-curation (default ``"fantasy"``).
@@ -1060,6 +1061,10 @@ def imagine(
     Returns:
         Session wrapping the SimulationResult with session identity,
         ``observe()``, and ``research()`` methods.
+
+    Raises:
+        RunDirNotFound: ``resume`` names no session (before any model is built; it used to start fresh, #932).
+        RunDirAmbiguous: ``resume`` names more than one directory, or is a prefix of more than one session.
     """
     _engage_offline()  # first, before any subprocess or socket (#1315 item 10)
     from maxim.session import Session

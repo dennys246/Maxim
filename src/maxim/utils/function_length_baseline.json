@@ -6,12 +6,12 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 970
+      "lines": 929
     },
     {
       "file": "src/maxim/cli_parser.py",
       "qualname": "_build_parser",
-      "lines": 535
+      "lines": 528
     },
     {
       "file": "src/maxim/console/server.py",
@@ -156,7 +156,7 @@
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 924
+      "lines": 914
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -425,7 +425,8 @@
     "#1806 PR 2b (2026-12-11, rule T, no exemption): _main_impl 1011 -> 1005 (2b-i: the launch refusals and seeding moved to cli._preflight_args, paying for the --require-media check) -> 1004 (2b-ii: the parse and preflight moved to cli._parsed_launch, carrying the maxim embody seam that adopts a checked LaunchPlan onto args); MediaLoopMixin.live 296 -> 292 (2b-ii review: the agent-loop start moved to MediaLoopMixin._start_agentic_unless_head_still, carrying its switch from a sleep literal to HEAD_STILL_RUN_MODES).",
     "_main_impl 986 -> 983 at the merge of main daed9f58d (#1958 merged) into #1962 (2026-12-17, rule T, no exemption, measured on the merge 1edd18b5d with this fold): against main the 2b-ii seam edits 2 lines (the _parsed_launch call returning the exit), so the run-mode declaration moved verbatim into cli._parsed_launch, which now declares it on a launch that goes on.",
     "#1150 PR A (2026-12-18, rule T, no exemption): execute_and_learn 302 -> 286: its raw-memory store moved to tool_dispatch._store_action, which carries the new memory=None skip (the maxim_all_off null-handle contract), and its failure marking moved verbatim to tool_dispatch._mark_tool_failure, paying for the four learner-handle annotations (Any -> Any | None) and the two docstring lines that state the contract; record_outcome 363 -> 359: its two call-time bio imports (decisions.nac, embodiment.sensory_streams) became one module-level import of the bio-free maxim/utils/modality.py.",
-    "The build_aut slice (re-cut against main 5565b71e2 on 2026-12-21 and caught up to a951f6d5c after #1996, docs/plans/orchestrator_simrun_approach.md P1): start_simulation_mode 1304 -> 924. The AUT build (P1, 432 lines, including #1944 PR B3's _aut_prompting call) moved verbatim to simulation/sim_aut_build.py in four pieces of 200 lines or fewer (build_aut 166, _build_aut_agent 110, _wire_aut_tools 156, _build_aut_llm 168; owner decision 3, no accepted_new_debt), with the twelve module-level helpers it called (rule (a): ten only it called; _warm_aut_router and _sem_trace, which orchestrator.py imports back); the call site passes 19 keywords and unpacks 25 SimAut fields."
+    "The build_aut slice (re-cut against main 5565b71e2 on 2026-12-21 and caught up to a951f6d5c after #1996, docs/plans/orchestrator_simrun_approach.md P1): start_simulation_mode 1304 -> 924. The AUT build (P1, 432 lines, including #1944 PR B3's _aut_prompting call) moved verbatim to simulation/sim_aut_build.py in four pieces of 200 lines or fewer (build_aut 166, _build_aut_agent 110, _wire_aut_tools 156, _build_aut_llm 168; owner decision 3, no accepted_new_debt), with the twelve module-level helpers it called (rule (a): ten only it called; _warm_aut_router and _sem_trace, which orchestrator.py imports back); the call site passes 19 keywords and unpacks 25 SimAut fields.",
+    "#932 (2026-12-23, rule T, no exemption): start_simulation_mode 924 -> 914: its early persistent-agent adoption moved verbatim to orchestrator._adopt_early, paying for the one-line orchestrator._refuse_unknown_resume call that refuses an unknown --resume-sim session before any model is built. cli_parser.py::_build_parser 535 -> 528: --resume-sim moved to cli_parser._add_resume_sim_argument, carrying its help text's edit. cli.py::_main_impl 970 -> 929: the top-level --benchmark run moved verbatim to cli._run_top_level_benchmark, paying for _validate_sim_only_flags moving ahead of every dispatch (the management commands, --foundry, --generate-simulation and --benchmark dropped --resume-sim, --goal and --sim-mode in silence)."
   ],
   "touch_exemptions": [
     {

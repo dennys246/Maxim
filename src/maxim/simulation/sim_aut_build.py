@@ -746,20 +746,25 @@ def _restore_aut_from_session(
     ``None`` when the run is not a resume. Otherwise ``{"requested", "state_dir", "stores"}``, one outcome per
     store: ``loaded``; ``owed`` (the session's owed marker names it: deferred to its AUT's exit and never written, or
     a failed save, #1867; not loaded); ``absent`` (the prior session never wrote it); ``failed:<Exc>``; ``no_store_in_run``
-    (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. The directory is
-    the EXACT name given; the resume prompt resolves the name separately and also accepts a prefix (#1009),
-    which :func:`maxim.simulation.report.resume_stamp` checks. Restores exactly as before: stamping only. A carry adds
-    ``missing``. :func:`_inject_opening` reads the run's resume and carry from this stamp (``requested`` and ``via``),
-    so a carry must keep its ``via`` and both must keep ``requested`` (#1944 PR B5).
+    (written, but this run has no such store); ``skipped_persistent_agent``; ``not_restored``. A resume's directory is
+    ``utils/paths.py::resolve_sim_session``'s answer, the one the resume prompt reads too (#932; the restore used to
+    take the exact name while the prompt also accepted a prefix, #1009): an unknown session raises ``RunDirNotFound``
+    and a prefix of several ``RunDirAmbiguous``. A carry's is the exact session this process just saved, under the
+    data home. Neither lookup creates a directory. A carry adds ``missing``. :func:`_inject_opening` reads the run's
+    resume and carry from this stamp (``requested`` and ``via``, and a resume's report from ``state_dir``), so a carry
+    must keep its ``via`` and both must keep ``requested`` (#1944 PR B5).
     """
     if resume_session and carry_from:
         raise ValueError("resume_session and carry_aut_from cannot be combined: /new sets carry_aut_from itself")
     resume_session = resume_session or carry_from
     if not resume_session:
         return None
-    from maxim.utils.paths import sim_reports as _sim_reports_dir
+    from maxim.utils.paths import RUN_DIR_KINDS, data_home, resolve_sim_session
 
-    prev_dir = _sim_reports_dir() / resume_session
+    # A carry names the session this process just saved (its own id, never a prefix); a resume resolves (#932).
+    prev_dir = (
+        data_home() / RUN_DIR_KINDS["sim"] / resume_session if carry_from else resolve_sim_session(resume_session)
+    )
     paths = {name: prev_dir / f"aut_{name}.json" for name in ("hippocampus", "nac", "ec", "atl")}
     record: dict[str, Any] = {"requested": resume_session, "state_dir": str(prev_dir.resolve()), "stores": {}}
     if carry_from:

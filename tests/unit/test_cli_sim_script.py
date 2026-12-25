@@ -167,6 +167,8 @@ def test_the_turns_reach_start_simulation_mode_through_the_cli(monkeypatch, tmp_
     # suite's shared HOME (test_last_run asserts that HOME holds no last_runs.json).
     data_home = tmp_path / "data"
     monkeypatch.setenv("MAXIM_DATA_HOME", str(data_home))
+    (data_home / "sim_reports" / "S1").mkdir(parents=True)  # --resume-sim refuses an unknown session (#932)
+    (data_home / "sim_reports" / "S1" / "report.json").write_text("{}")
     seen: dict = {}
 
     class _Started(Exception):
