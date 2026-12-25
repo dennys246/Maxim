@@ -704,7 +704,10 @@ def test_config_off_is_an_info_row(monkeypatch) -> None:
     monkeypatch.setattr(cl, "get_config", lambda: cl.MaximConfig(doctor=cl.DoctorConfigSection(advisory_check=False)))
     monkeypatch.setattr(adv, "judge", lambda **k: pytest.fail("a disabled check judged"))
     row = checks.check_advisories(allow_fetch=True)
-    assert row.status == "info" and "advisory check off" in row.message and "api.github.com" in row.message
+    # the exact text, so the host it names is asserted by equality, never by a substring test on a string
+    assert row.status == "info" and row.message == (
+        f"advisory check off (it contacts {adv.FEED_HOST}; `maxim config set doctor.advisory_check true` turns it on)"
+    )
 
 
 def test_an_unreadable_config_leaves_the_check_on_and_says_so(monkeypatch, installed) -> None:
