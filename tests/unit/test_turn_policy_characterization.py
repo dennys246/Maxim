@@ -1437,6 +1437,7 @@ class TestRosterAndMode:
         assert operational_mode(_executor(None), live) == "live"
         assert operational_mode(None, live) == "live"
         assert operational_mode(None, SimpleNamespace(data={})) == "observe"  # DEFAULT_RUN_MODE
-        assert operational_mode(_executor(""), live) == ""  # an empty string is a string: returned as is
+        with pytest.raises(ValueError, match="empty mode"):  # D9: an empty mode is a broken stand-in, not a mode
+            operational_mode(_executor(""), live)
         with pytest.raises(TypeError, match="returned int, not str or None"):
             operational_mode(_executor(7), live)  # type: ignore[arg-type]
