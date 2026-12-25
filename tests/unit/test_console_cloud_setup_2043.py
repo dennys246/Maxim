@@ -30,9 +30,14 @@ _ENV = (
 )
 
 
-@pytest.fixture(autouse=True)
-def _clean(monkeypatch, tmp_path):
+@pytest.fixture(autouse=True, params=[(True, "cuda", 24.0, 64.0), (False, None, 0.0, 16.0)], ids=["gpu", "no-gpu"])
+def _clean(request, monkeypatch, tmp_path):
+    """No cloud setting of the host's, on a machine that has a large tier and on one that has none: without one,
+    ``build_primary_router`` gives no router for a bare profile and the run builds its own."""
     from maxim.models.language import config
+    from maxim.runtime import capabilities
+
+    monkeypatch.setattr(capabilities, "detect_compute_resources", lambda *a, **k: request.param)
 
     for name in _ENV:
         monkeypatch.delenv(name, raising=False)
@@ -56,9 +61,10 @@ def _config_set(field: str, value: str) -> None:
 
 
 def _router():
-    from maxim.runtime.lane_backends import build_primary_router
+    """The router a run uses (the console's, a sim's)."""
+    from maxim.runtime.lane_backends import build_run_router
 
-    router, _manager = build_primary_router()
+    router, _manager = build_run_router(interactive=False)
     assert router is not None
     return router
 
@@ -251,6 +257,29 @@ def test_a_config_json_that_does_not_load_opens_no_cloud_and_loses_no_cap(monkey
     monkeypatch.setenv("MAXIM_CLOUD_SESSION_BUDGET", "2")  # both by env: config.json is not needed
     router, _cause = consented_router(load_llm_config("claude-sonnet"))
     assert router._cloud_allowed is True and router._routing_policy.max_session_cost == 2.0
+
+
+def test_an_agent_that_builds_its_own_router_keeps_the_budget_refusal_typed(owned, monkeypatch, tmp_path) -> None:
+    """A lazy build runs inside the turn: its refusal must not become a "language model error" and no goal."""
+    from maxim.agents.exec_agent import BUILD_OWN
+    from maxim.agents.maxim_agent import MaximAgent
+    from maxim.exceptions import CloudBudgetInvalid
+    from maxim.utils.call_identity import CallRole
+
+    _llm_json(monkeypatch, tmp_path, enabled=True, cloud_enabled=True, profile="claude-sonnet")
+    monkeypatch.setenv("MAXIM_CLOUD_SESSION_BUDGET", "lots")
+    agent = owned(MaximAgent(shared_router=BUILD_OWN, role=CallRole.AGENT)).exec_agent
+    try:
+        with pytest.raises(CloudBudgetInvalid):
+            agent._propose_goal(agent._memory.build_context())
+    finally:
+        agent.on_stop()
+
+
+def test_a_nan_cap_in_the_environment_does_not_lift_the_cap(monkeypatch) -> None:
+    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test", session_budget_usd=2.0)
+    monkeypatch.setenv("MAXIM_LLM_MAX_SESSION_COST", "nan")
+    assert _router()._routing_policy.max_session_cost == 2.0
 
 
 def test_a_cloud_fallback_behind_a_local_model_enables_the_llm() -> None:

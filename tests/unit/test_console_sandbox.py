@@ -114,8 +114,9 @@ class TestClosedSurfaces:
         assert r.status_code == 403
         assert r.json()["detail"] == srv._SANDBOX_REFUSAL
 
-    def test_probe_by_provider_stays_open(self, sandbox_app):
-        # The cloud wizard's pre-save key check is local and must keep working.
+    def test_probe_by_provider_stays_open(self, sandbox_app, monkeypatch):
+        # The cloud wizard's pre-save key check is local and must keep working. CI installs no provider SDK (#2043).
+        monkeypatch.setattr("maxim.models.language.config.missing_backend_dependency", lambda backend: None)
         r = TestClient(sandbox_app).post("/api/probe", json={"provider": "anthropic", "api_key": "sk-x"})
         assert r.status_code == 200
         assert r.json()["status"] == "warn"

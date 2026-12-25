@@ -10,6 +10,7 @@
     own. A cloud primary ignored them and ran under the default $5. A malformed `MAXIM_CLOUD_SESSION_BUDGET` refuses
     the run, the console's cloud setup refuses a budget of 0 (which means no cap), and the API-key auto-detect no
     longer exports its own $5, which could raise a lower cap set in llm.json.
+    `MAXIM_LLM_MAX_SESSION_COST=nan` no longer lifts the cap.
   - the console's cloud connection test fails, with the install command, when the provider's SDK is missing, and a
     Talk turn whose model calls all failed says so instead of reporting only that it completed.
   - known limit: a cloud model still runs with the default `llm.n_ctx` of 8192 tokens (#2045); raise it with `--llm-n-ctx`.
