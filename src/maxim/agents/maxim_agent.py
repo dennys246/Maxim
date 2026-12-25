@@ -435,8 +435,10 @@ class MaximAgent(Agent):
         result: Any = None,
         error: str | None = None,
         params: dict[str, Any] | None = None,
+        *,
+        rpe: float | None = None,
     ) -> None:
-        """Publish tool result for feedback."""
+        """Publish tool result for feedback (``rpe``: the call's stamped surprise, ``ToolOutput.rpe``, #850)."""
         tr = ToolResult(
             tool_call_id=tool_call_id,
             tool_name=tool_name,
@@ -444,13 +446,22 @@ class MaximAgent(Agent):
             result=result,
             error=error,
             params=params or {},
+            rpe=rpe,
         )
         self._bus.publish(tr)
 
-    def close_tool_call(self, tool_call_id: str, success: bool, result: Any = None, error: str | None = None) -> bool:
-        """The loop ran (or failed to run) the goal agent's pending tool call (#1414); see
-        ``AgenticGoalAgent.close_tool_call``."""
-        return self.goal.close_tool_call(tool_call_id, success, result, error)
+    def close_tool_call(
+        self,
+        tool_call_id: str,
+        success: bool,
+        result: Any = None,
+        error: str | None = None,
+        *,
+        rpe: float | None = None,
+    ) -> bool:
+        """The loop ran (or failed to run) the goal agent's pending tool call (#1414), with the call's stamped surprise
+        (#850); see ``AgenticGoalAgent.close_tool_call``."""
+        return self.goal.close_tool_call(tool_call_id, success, result, error, rpe=rpe)
 
     def refuse_tool_call(self, tool_call_id: str, reason: str) -> bool:
         """The loop refused the goal agent's pending tool call (#1414); see ``AgenticGoalAgent.refuse_tool_call``."""
@@ -464,9 +475,11 @@ class MaximAgent(Agent):
         result: Any = None,
         error: str | None = None,
         params: dict[str, Any] | None = None,
+        *,
+        rpe: float | None = None,
     ) -> None:
         """Alias for publish_tool_result for compatibility."""
-        self.publish_tool_result(tool_call_id, tool_name, success, result, error, params)
+        self.publish_tool_result(tool_call_id, tool_name, success, result, error, params, rpe=rpe)
 
     def update_interests(self, add: list[int] | None = None, remove: list[int] | None = None) -> None:
         """Update object class interests for salience boosting.

@@ -18,16 +18,30 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from maxim.decisions.causal_link import Valence as _V
+from maxim.utils.valence import Valence as _V
 from maxim.modes.definitions import get_tool_followup_type
 from maxim.runtime.bio_integration import capture_loop_action, record_plan_outcome as _record_plan_outcome
 from maxim.runtime.loop_perception import followup_without_input
 from maxim.runtime.loop_state import no_person_to_ask, operational_mode, speak_gate_message, tool_to_run
 from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
+from maxim.turn import refusal as _turn_refusal
+from maxim.turn import timeout as _turn_timeout
+
+# Re-exports (B2 #1352): the values live in ``turn/timeout.py`` and are read there; a patch must target
+# ``maxim.turn.timeout``, patching these names here changes nothing.
+from maxim.turn.timeout import DEFAULT_LLM_CALL_TIMEOUT_S, MACHINE_TIMEOUT_RETRIES  # noqa: F401  (old names)
+from maxim.turn.refusal import (  # the refusal cap's policy, shared with the bare-LLM arm (B2 #1352)
+    AUTONOMY_REJECTION_PREFIX,
+    MAX_REJECTION_FOLLOWUPS,  # noqa: F401  (re-export)
+    is_refusal as _is_refusal,
+    origin_of as _origin_of,
+    parent_of as _parent_of,
+)
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
-from maxim.utils.input_source import InputSource, as_input_source
+from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.modality import AUDIO_TAG, INTEROCEPTION_MODALITY, fold_legacy_cluster_id
 from maxim.utils.net import redact_urls
 from maxim.utils.cloud_redaction import loggable_tool_text, text_shape, tool_text_is_loggable
 from maxim.utils.structured_logging import log_agentic
@@ -390,8 +404,6 @@ def record_outcome(
     # vanishing into logger.debug (pre-merge review: Executor lens flagged
     # the raise-before-sinks ordering; Architecture lens confirmed the
     # loud-guard placement).
-    from maxim.decisions.nac import INTEROCEPTION_MODALITY, fold_legacy_cluster_id
-
     active_clusters = fold_legacy_cluster_id(clusters, cluster_id)
     intero_cluster = active_clusters.get(INTEROCEPTION_MODALITY)
     # Operant credit target: the direction-bearing exteroceptive cluster.
@@ -402,8 +414,6 @@ def record_outcome(
     # back to interoception (single-cluster bodies — pre-seam behavior; the
     # fallback ALSO captures a transient extero-encode failure upstream,
     # which the encode loop surfaces with its own WARNING).
-    from maxim.embodiment.sensory_streams import AUDIO_TAG
-
     _extero_tags = sorted(t for t in active_clusters if t != INTEROCEPTION_MODALITY)
     operant_cluster = active_clusters.get(AUDIO_TAG) or (
         active_clusters[_extero_tags[0]] if _extero_tags else intero_cluster
@@ -1189,14 +1199,9 @@ def book_machine_refusal(
     )
 
 
-#: How many rejection follow-ups one user turn gets before the turn ends with the refusal (#1413; owner decision
-#: 2026-10-22): the model may re-plan twice; a third refusal in the same turn ends it.
-MAX_REJECTION_FOLLOWUPS = 2
-
-#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550), which the
-#: refusal-chain test (:func:`_is_refusal`) keys on. ``console.handle._describe_silent_turn`` and ``agent_loop``
-#: carry their own copy of the literal (a test pins that they still match it).
-AUTONOMY_REJECTION_PREFIX = "Rejected by autonomy"
+# ``MAX_REJECTION_FOLLOWUPS`` (how many rejection follow-ups one user turn gets, #1413) and
+# ``AUTONOMY_REJECTION_PREFIX`` (the label every autonomy rejection's outcome error starts with, #1550) live in
+# ``maxim.turn.refusal`` with the cap (B2 #1352), imported above under these names.
 
 
 def book_hard_rejection(
@@ -1279,65 +1284,24 @@ def book_hard_rejection(
     )
 
 
-def _origin_of(proposal: Any) -> InputSource:
-    """The origin a follow-up inherits from the proposal it follows (#1729, O4); UNKNOWN when it carries none."""
-    return as_input_source(getattr(proposal, "origin", InputSource.UNKNOWN))
-
-
-def _parent_of(proposal: Any) -> tuple[str, InputSource]:
-    """The query a follow-up of ``proposal`` shows and who said it (#1943, P3), from ONE read of the request the
-    proposal answered: its triggering input with ``triggering_input_origin``, else a deliberation continuation's
-    carried request with ``carried_request_origin``. A proposal with no request falls back to its own
-    ``triggering_input``, UNKNOWN (labelled unverified)."""
-    request = getattr(proposal, "original_request", None)
-    if request is not None:
-        if getattr(request, "triggering_input", ""):
-            return str(request.triggering_input), as_input_source(getattr(request, "triggering_input_origin", None))
-        if getattr(request, "carried_request", ""):
-            return str(request.carried_request), as_input_source(getattr(request, "carried_request_origin", None))
-    return str(getattr(proposal, "triggering_input", "") or ""), InputSource.UNKNOWN
-
-
-def _is_refusal(outcome: dict[str, Any] | None) -> bool:
-    """Whether a recent outcome is a refusal that continues a refusal chain: §4's hard rejection (or a batched one,
-    #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain."""
-    outcome = outcome or {}
-    return bool(outcome.get("refused")) or str(outcome.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX)
-
-
 def _refusal_followup(
-    ctrl: Any, aut_mode: str, proposal: Any, tool_name: str, message: str, *, blocks: list[tuple[str, str, Any]]
+    ctrl: _turn_refusal.CapCtrl,
+    aut_mode: str,
+    proposal: Any,
+    tool_name: str,
+    message: str,
+    *,
+    blocks: list[tuple[str, str, Any]],
 ) -> ActionFollowup | None:
-    """The refusal follow-up cap :func:`book_hard_rejection` documents, shared with :func:`cap_gate_refusal` (#1549):
-    a ``refused`` follow-up while the chain is under :data:`MAX_REJECTION_FOLLOWUPS`, else ``None`` (the turn ends),
-    recording each of ``blocks`` (tool name, reason, params) as a BLOCKED action through the run's executor."""
-    if aut_mode == "substrate-primary":
-        return None
-    if ctrl.rejection_followups < MAX_REJECTION_FOLLOWUPS:
-        ctrl.rejection_followups += 1
-        query, query_origin = _parent_of(proposal)
-        if not query:  # the turn's input, with the origin ``note_user_input`` recorded beside it (#1943)
-            query, query_origin = str(ctrl.rejection_turn or ""), as_input_source(ctrl.rejection_turn_origin)
-        return ActionFollowup(
-            tool=tool_name,
-            result=message,
-            original_query=query,
-            followup_type="refused",
-            mode=operational_mode(ctrl.executor, ctrl.state),
-            timestamp=time.time(),
-            origin=_origin_of(proposal),  # the parent's (#1729, O4)
-            query_origin=query_origin,
-        )
-    record_block = getattr(ctrl.executor, "record_block", None)  # the run's InstrumentedExecutor, given a sink
-    if callable(record_block):
-        for blocked_tool, reason, params in blocks:
-            record_block(blocked_tool, reason, dict(params))
-    logger.info("Rejection cap reached (%d) for this turn: ending it on %s", MAX_REJECTION_FOLLOWUPS, tool_name)
-    return None
+    """The refusal follow-up cap (``turn.refusal.refusal_followup``, B2 #1352) on the loop's ``ctrl``: its rejection
+    counters and its run's executor and state."""
+    return _turn_refusal.refusal_followup(
+        ctrl, ctrl.executor, ctrl.state, aut_mode, proposal, tool_name, message, blocks=blocks
+    )
 
 
 def cap_gate_refusal(
-    ctrl: Any,
+    ctrl: _turn_refusal.CapCtrl,
     *,
     aut_mode: str,
     proposal: Any,
@@ -1345,26 +1309,22 @@ def cap_gate_refusal(
     error: str | None,
     previous: dict[str, Any] | None,
 ) -> ActionFollowup | None:
-    """The follow-up for an action a dispatch gate refused (``gate_refusal_of``), already booked by
-    :func:`execute_and_learn` (#1549; owner decision 2026-11-27): §4's refusal cap, not a new mechanism. The model is
-    told the tool was refused and re-plans, at most :data:`MAX_REJECTION_FOLLOWUPS` times in a chain of refusals of
-    either kind; then the turn ends. Before, a ``process`` tool's follow-up fired on every refusal, so a model that
-    kept naming a refused tool looped without end, and the ``max_consecutive_failures`` violation it raised
-    (severity ``error``) stopped nothing. No blocked record at the cap: the executor already recorded the refused
-    call, so a second record would count the one action twice.
-
-    ``previous``: the newest recent outcome BEFORE the refused action was dispatched (the caller's snapshot), the
-    one the chain test reads, as :func:`book_hard_rejection` reads its own before booking. Not ``[-2]``:
-    ``execute_and_learn`` books a second entry when a step after its booking raises."""
-    tool_name = action.get("tool_name", "unknown")
-    if not _is_refusal(previous):
-        ctrl.rejection_followups = 0
-    message = f"Refused (the tool did not run): {redact_urls(str(error or 'refused by a dispatch gate'))}"
-    return _refusal_followup(ctrl, aut_mode, proposal, tool_name, message, blocks=[])
+    """The follow-up for an action a dispatch gate refused (#1549): ``turn.refusal.cap_gate_refusal`` (B2 #1352; its
+    docstring has the contract) on the loop's ``ctrl``, its rejection counters and its run's executor and state."""
+    return _turn_refusal.cap_gate_refusal(
+        ctrl,
+        ctrl.executor,
+        ctrl.state,
+        aut_mode=aut_mode,
+        proposal=proposal,
+        action=action,
+        error=error,
+        previous=previous,
+    )
 
 
 def capped_execute_and_learn(
-    learn: Callable[..., "ExecutionOutcome"], *, ctrl: Any, aut_mode: str, **kwargs: Any
+    learn: Callable[..., "ExecutionOutcome"], *, ctrl: _turn_refusal.CapCtrl, aut_mode: str, **kwargs: Any
 ) -> "ExecutionOutcome":
     """The run's ``execute_and_learn`` (``loop_setup._bind_execute_and_learn``), with a gate refusal's follow-up
     capped (#1549): every caller (§4, a confirmed action, an approved plan, the PLANNING drain) assigns the
@@ -1372,7 +1332,10 @@ def capped_execute_and_learn(
     The previous outcome is read BEFORE the dispatch, as :func:`cap_gate_refusal` requires. The dispatch is booked
     toward the voice rate cap here, by the proposal's origin (#1729). A SUPERVISED
     confirmation a sim's response policy answers is the loop's own reply, so it does not reset the count
-    (``LoopController.take_tick_input``, #1845): that path is capped too."""
+    (``LoopController.take_tick_input``, #1845): that path is capped too.
+
+    ``ctrl`` is read through ``turn.refusal.CapCtrl`` only (B2 #1352): the AUT's ``LoopController``, or the bare-LLM
+    arm's own object carrying those attributes."""
     previous = ctrl.recent_outcomes[-1] if ctrl.recent_outcomes else None
     # The voice rate cap books an action as it DISPATCHES (#1729): every caller of the run's execute_and_learn (§4,
     # a confirmed action, an approved plan, the PLANNING drain) comes through here, never a verdict that parked.
@@ -1560,29 +1523,30 @@ def _nobody_answers_a_timeout(sim: Any) -> bool:
 
 
 # How many times in a row the loop answers its own timeout-retry prompt "yes" before it answers "no" (owner decision
-# 2026-11-21). The count is ``state.data["machine_timeout_retries"]``; any LLM turn that is not a timeout resets it
-# (``loop_intake.note_llm_turn``).
-MACHINE_TIMEOUT_RETRIES = 2
+# 2026-11-21): ``MACHINE_TIMEOUT_RETRIES``, in ``maxim.turn.timeout`` since B2 #1352, imported above.
 
 
 def _machine_timeout_answer(sim: Any, state: Any) -> str:
-    """The loop's own answer to a timeout-retry prompt nobody else can answer: "yes" while fewer than
-    ``MACHINE_TIMEOUT_RETRIES`` consecutive machine retries have run, then "no" (the turn fails visibly: a
-    ``timeout_retry_exhausted`` event, the person told, and in a sim the LLM-unavailable marker for the bridge).
-    The count is not reset by the "no": the LLM is taken as still wedged, so the next request's first timeout is
-    declined at once, until a turn the LLM answers resets it (``loop_intake.note_llm_turn``)."""
+    """The loop's own answer to a timeout-retry prompt nobody else can answer (``turn.timeout.machine_answer``, the
+    policy both loops share, B2 #1352): "yes" while fewer than ``MACHINE_TIMEOUT_RETRIES`` consecutive machine retries
+    have run, then "no" (the turn fails visibly: a ``timeout_retry_exhausted`` event, the person told, and in a sim
+    the LLM-unavailable marker for the bridge). This wrapper keeps the AUT's count in
+    ``state.data["machine_timeout_retries"]`` and does the reporting; the "no" leaves the count as it is, until a turn
+    the LLM answers resets it (``loop_intake.note_llm_turn``)."""
     retries = int(state.data.get("machine_timeout_retries", 0) or 0)
-    if retries < MACHINE_TIMEOUT_RETRIES:
-        state.data["machine_timeout_retries"] = retries + 1
-        return "yes"
-    from maxim.simulation.sim_logger import display_status
 
-    detail = f"the LLM timed out {retries + 1} times in a row; the loop stopped retrying (it answered its own prompt)"
-    log_agentic("agent_loop", "timeout_retry_exhausted", {"retries": retries, "detail": detail}, level="WARNING")
-    logger.warning("Timeout retry exhausted: %s", detail)
-    display_status(f"Giving up on this turn: {detail}.")
-    sim.report_llm_unavailable(detail)
-    return "no"
+    def _report_exhausted(detail: str) -> None:
+        from maxim.simulation.sim_logger import display_status
+
+        log_agentic("agent_loop", "timeout_retry_exhausted", {"retries": retries, "detail": detail}, level="WARNING")
+        logger.warning("Timeout retry exhausted: %s", detail)
+        display_status(f"Giving up on this turn: {detail}.")
+        sim.report_llm_unavailable(detail)
+
+    answer, retries_after = _turn_timeout.machine_answer(retries, report_exhausted=_report_exhausted)
+    if answer == "yes":
+        state.data["machine_timeout_retries"] = retries_after
+    return answer
 
 
 def _stash_timeout_retry(action: dict[str, Any], sim: Any, state: Any) -> None:
@@ -1590,9 +1554,7 @@ def _stash_timeout_retry(action: dict[str, Any], sim: Any, state: Any) -> None:
     ``execute_and_learn``, #1315 item 3)."""
     # Plan 3.5 R2: fall back to the current agent-level LLM
     # timeout default if the action didn't include _timeout_s.
-    # Was hardcoded 60.0 pre-plan (mesh-era value).
-    from maxim.agents.llm_worker import DEFAULT_LLM_CALL_TIMEOUT_S
-
+    # Was hardcoded 60.0 pre-plan (mesh-era value). The default lives in ``turn.timeout`` (B2 #1352).
     timeout_s = action.get("_timeout_s", DEFAULT_LLM_CALL_TIMEOUT_S)
     # In sim mode, auto-resolve instead of blocking
     sim_timeout_response = sim.resolve_timeout_retry(timeout_s)
@@ -1660,6 +1622,37 @@ def _invalidate_cache_after_write(result_cache: Any, action: dict, success: bool
             _loop_logger.debug("Invalidated %d cache entries for: %s", invalidated, written_path)
 
 
+def _mark_tool_failure(action: dict[str, Any], result: Any, state: Any) -> None:
+    """A dispatched tool reported failure: log it and mark the loop state (moved verbatim out of
+    ``execute_and_learn`` by #1150, paying for the docstring lines that state its null-handle contract)."""
+    log_tool_failure(action.get("tool_name"), getattr(result, "error", None))
+    try:
+        state.mark_failure(getattr(result, "error", None))
+    except Exception as e:
+        log_swallowed_exception(e, operation="state.mark_failure")
+
+
+def _store_action(memory: Any | None, action: dict[str, Any], proposal: Any, result: Any) -> None:
+    """Store the executed action in the agent's raw memory (moved out of ``execute_and_learn`` by #1150). With no
+    memory (``None``) it stores nothing. No shipped caller passes ``None`` yet: this is the null-handle contract B4's
+    ``maxim_all_off`` arm needs (B2 prerequisite 2). Before #1150 a ``None`` raised an ``AttributeError`` here, which
+    the handler swallowed."""
+    if memory is None:
+        return
+    try:
+        memory.store_raw(
+            content={
+                "action": action,
+                "reasoning": proposal.reasoning,
+                "result": getattr(result, "output", None),
+                "success": getattr(result, "success", True),
+            },
+            metadata={"type": "action_execution"},
+        )
+    except Exception as e:
+        log_swallowed_exception(e, operation="memory.store_raw")
+
+
 def execute_and_learn(
     *,
     agent: Any,
@@ -1669,9 +1662,9 @@ def execute_and_learn(
     sim: Any,
     state: Any,
     environment: Any,
-    memory: Any,
-    hippocampus: Any,
-    memory_hub: Any,
+    memory: Any | None,
+    hippocampus: Any | None,
+    memory_hub: Any | None,
     result_cache: Any,
     autonomy_controller: Any,
     rec_outcome: Callable[..., Any],
@@ -1679,7 +1672,7 @@ def execute_and_learn(
     max_recent: int,
     llm_worker: Any,
     context_pool: Any,
-    nac: Any,
+    nac: Any | None,
     run_id: str,
     overlay: Mapping[str, Mapping[str, Any]],
     action: dict[str, Any],
@@ -1701,7 +1694,9 @@ def execute_and_learn(
     credit (``rec_outcome``), the plan outcome, the follow-up, the conversation turn, ``environment.step``,
     ``memory.store_raw``, the Hippocampus capture and ``mark_failure``; an exception books a failed outcome.
 
-    Every parameter is keyword-only with no default, so a caller that forgets one gets a ``TypeError``.
+    Every parameter is keyword-only with no default, so a caller that forgets one gets a ``TypeError``. Each learner
+    handle (``nac``, ``hippocampus``, ``memory_hub``, ``memory``) may be ``None``, as B4's ``maxim_all_off`` arm is to
+    pass them: nothing is booked to an absent one, nothing is swallowed and no bio module loads (#1150).
     The first block is per run and is bound ONCE by ``loop_setup.build_loop_run`` as
     ``LoopRun.execute_and_learn`` (a ``functools.partial``): ``rec_outcome`` is the run's recorder (with
     ``drive_relief_only`` bound), ``agent_id`` the hub's, ``memory_hub`` ``None`` when the hub's session
@@ -1886,20 +1881,7 @@ def execute_and_learn(
         except Exception as e:
             log_swallowed_exception(e, operation="environment.step_followup")
 
-        # Store in memory
-        try:
-            memory.store_raw(
-                content={
-                    "action": action,
-                    "reasoning": proposal.reasoning,
-                    "result": getattr(result, "output", None),
-                    "success": getattr(result, "success", True),
-                },
-                metadata={"type": "action_execution"},
-            )
-        except Exception as e:
-            log_swallowed_exception(e, operation="memory.store_raw")
-
+        _store_action(memory, action, proposal, result)
         capture_loop_action(
             hippocampus,
             executor,
@@ -1914,13 +1896,8 @@ def execute_and_learn(
             proposal=proposal,
         )
 
-        # Handle failure
         if success is False:
-            log_tool_failure(action.get("tool_name"), getattr(result, "error", None))
-            try:
-                state.mark_failure(getattr(result, "error", None))
-            except Exception as e:
-                log_swallowed_exception(e, operation="state.mark_failure")
+            _mark_tool_failure(action, result, state)
 
     except Exception as e:
         raised = str(e)

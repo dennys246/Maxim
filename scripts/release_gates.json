@@ -401,8 +401,16 @@
           "id": "1265",
           "ref": "#1265",
           "scope": "A sim report's lane_breakdown and latency percentiles count only that session's LLM calls, never an earlier sim's in the same process.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_session_lane_metrics_1265.py::test_the_report_holds_the_sessions_own_router_dispatches",
+            "tests/unit/test_session_lane_metrics_1265.py::test_leader_proxy_traffic_is_not_the_sessions",
+            "tests/unit/test_session_lane_metrics_1265.py::test_a_second_sim_in_the_process_reports_only_its_own_dispatches",
+            "tests/unit/test_session_lane_metrics_1265.py::test_every_sim_dispatch_is_bound_to_its_session"
+          ],
+          "red_gate": {
+            "commit": "2110e02097a7bb2853cd63084ed4f652bae7e6d0",
+            "nodeid": "tests/unit/test_session_lane_metrics_1265.py::test_every_sim_dispatch_is_bound_to_its_session"
+          }
         },
         {
           "id": "1267",
@@ -526,8 +534,24 @@
           "id": "850",
           "ref": "#850",
           "scope": "The RPE a goal's staging significance reads belongs to that goal: a goal with no NAc update of its own does not read an earlier, unrelated surprise, and a first-time link's surprise is the one recorded. The binding is decided in its PR.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_staging_surprise_850.py::test_a_finished_goal_stages_its_own_calls_surprise",
+            "tests/unit/test_staging_surprise_850.py::test_a_goals_staging_reads_its_own_calls_surprise",
+            "tests/unit/test_staging_surprise_850.py::test_a_goal_with_no_update_of_its_own_reads_no_surprise",
+            "tests/unit/test_staging_surprise_850.py::test_a_goal_reads_the_peak_surprise_of_its_calls",
+            "tests/unit/test_staging_surprise_850.py::test_a_preempted_goals_surprise_never_reaches_the_next_goal",
+            "tests/unit/test_staging_surprise_850.py::test_a_first_time_links_surprise_is_the_one_staged",
+            "tests/unit/test_staging_surprise_850.py::test_a_refused_goal_keeps_the_surprise_of_the_calls_that_ran",
+            "tests/unit/test_staging_surprise_850.py::test_a_surprise_kept_under_another_goals_id_is_never_read",
+            "tests/unit/test_staging_surprise_850.py::test_an_unreadable_stamp_adds_no_surprise_and_still_closes_the_call",
+            "tests/unit/test_staging_surprise_850.py::test_a_close_without_rpe_is_warned_once_per_type",
+            "tests/unit/test_staging_surprise_850.py::test_a_tool_result_on_the_bus_carries_its_surprise",
+            "tests/unit/test_staging_surprise_850.py::test_rpe_stats_saved_under_the_old_meaning_are_not_loaded"
+          ],
+          "red_gate": {
+            "commit": "dc279c7545d7219c75e17f779662f2c537b3252a",
+            "nodeid": "tests/unit/test_staging_surprise_850.py::test_a_finished_goal_stages_its_own_calls_surprise"
+          }
         },
         {
           "id": "845.item1",
@@ -707,8 +731,13 @@
           "id": "1323.functions-1000",
           "ref": "#1323",
           "scope": "Each of src/maxim/simulation/orchestrator.py::start_simulation_mode, src/maxim/runtime/agent_loop.py::run_agentic_loop and src/maxim/runtime/tool_dispatch.py::execute_and_learn, everything split or moved out of them (the function-length baseline's split_from/moved_from closure), and every def in those three files spans at most 1,000 lines, measured with lint_function_length.span.",
-          "evidence": [],
-          "red_gate": null,
+          "evidence": [
+            "tests/unit/test_release_gate_function_ceiling.py::test_gated_functions_their_split_outs_and_their_files_are_within_the_bound"
+          ],
+          "red_gate": {
+            "commit": "6043c62b268620e780069ab0a97a14206af7ba08",
+            "nodeid": "tests/unit/test_release_gate_function_ceiling.py::test_gated_functions_their_split_outs_and_their_files_are_within_the_bound"
+          },
           "source": "Owner decision 2026-10-16 (#1323), replacing the three 200-line function entries, which are retired."
         }
       ],

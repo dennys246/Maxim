@@ -171,8 +171,7 @@ GLOBAL STATE. A run mutates process-global state, all of which ``run_arm`` snaps
     the box running ``--regen``;
   - the global seed (``utils.seeding``), which the provenance stamps;
   - the sim display/interactive globals, the JSON parse counters, the LLM cancellation flag and the
-    lane ``MetricsRegistry`` the report reads (a fresh one for the run: an earlier test's lane metrics
-    leaked into ``report.lane_breakdown`` in the full suite);
+    process lane ``MetricsRegistry`` (a fresh one for the run; the report reads the session's own sink since #1265);
   - ``sys.stdin``, the CWD and the path caches.
 
 ``MAXIM_SIM_HARD_ABORT=0`` is mandatory: the hard-abort path calls ``os._exit(4)``, which would kill
@@ -963,9 +962,9 @@ class _GlobalState:
         from maxim.utils import seeding
 
         self.global_seed = seeding._global_seed
-        # The report reads the process-global lane MetricsRegistry (``report.lane_breakdown`` and the
-        # latency percentiles), which nothing resets per sim: in the full suite an earlier test left a
-        # ``large`` lane in it and the golden went red. The run gets a fresh registry; the old one is put back.
+        # The process-global lane MetricsRegistry (the LeaderProxy's forwards): the report no longer reads it (#1265:
+        # it reads the session's own sink), but an earlier test's lanes once leaked into the report through it, so the
+        # run still gets a fresh one and the old one is put back.
         from maxim.models.language import lane_metrics
 
         with lane_metrics._registry_lock:

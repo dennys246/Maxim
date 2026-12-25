@@ -1159,6 +1159,7 @@ def test_the_real_role_constructors_are_the_issues_list(real_report):
             "GenerateScenarioTool",  # B0b G7: the scenario tool's router calls carry its caller's role (dormant: no src construction)
             "_ScenarioLLM",  # B0b G7: generate_scenario's one router seam (simulation_generator.py)
             "generate_scenario",  # B0b G7: watched via ROLE_KEYWORDS (role=)
+            "TimedCaller",  # B2 #1352: the timed router call (turn/timeout.py), built by LLMWorker with its own role
         }
     )
 
@@ -1175,7 +1176,7 @@ def test_the_constructor_tables_name_real_members_files_and_reasons():
 
 def test_a_dropped_constructor_pin_in_the_real_tree_fails(real_report):
     """Deletion probe on the real ROLE_CTOR_SITES: drop the AUT's MaximAgent pin, and the real tree fails on it."""
-    key = ("src/maxim/simulation/orchestrator.py", "_aut_maxim_agent", "MaximAgent")
+    key = ("src/maxim/simulation/sim_aut_build.py", "_aut_maxim_agent", "MaximAgent")  # P1, moved (build_aut slice)
     ctors = dict(L.ROLE_CTOR_SITES)
     del ctors[key]
     findings = _real_judge(real_report, ctors=ctors)

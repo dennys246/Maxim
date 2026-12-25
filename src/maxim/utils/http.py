@@ -272,7 +272,7 @@ class RequestContext:
     filled only by the router's per-dispatch claim (``utils/call_identity.py::claim_call_role``, from a
     component's ``role_scope``), never by a boundary. ``component`` is which code path; a request dict's legacy
     ``"agent"`` / ``"agent_id"`` keys feed it and can never set ``agent_id`` or ``role``
-    (``llm_worker._normalize_request_context``).
+    (``models.language.types._normalize_request_context``).
 
     SHAPE-FROZEN at 1.0 (CC3): no ``extra`` escape hatch, because a dict a request could write into would be a new
     channel for identity, which is the defect #1227 closes. A new field comes by PR.
@@ -586,6 +586,13 @@ class _EndpointRegistry:
         with self._lock:
             return sorted(self._endpoints.keys())
 
+    def unregister(self, name: str) -> None:
+        with self._lock:
+            self._endpoints.pop(name, None)
+            client = self._clients.pop(name, None)
+        if client is not None:
+            client.close()
+
 
 _registry = _EndpointRegistry()
 
@@ -597,6 +604,12 @@ def register_endpoint(endpoint: HTTPEndpoint) -> None:
 
 def get_endpoint(name: str) -> HTTPEndpoint:
     return _registry.get(name)
+
+
+def unregister_endpoint(name: str) -> None:
+    """Remove an endpoint and close its pooled client, for a short-lived owner (a script or a test) that registered
+    a uniquely named endpoint. Unknown names are ignored."""
+    _registry.unregister(name)
 
 
 def is_registered(name: str) -> bool:
@@ -1529,6 +1542,12 @@ def _resolve_timeout(
     return endpoint.timeouts.to_httpx()
 
 
+def _refuse_two_bodies(json: Any, content: bytes | None) -> None:
+    """httpx sends ``content`` and silently drops ``json`` when both are given: refuse the ambiguity instead."""
+    if json is not None and content is not None:
+        raise TypeError("pass json= or content=, not both")
+
+
 def request(
     method: str,
     endpoint_name: str,
@@ -1547,6 +1566,7 @@ def request(
 
     ``max_bytes`` (#1295): as on :func:`fetch_url`, the body is streamed and reading stops at the cap;
     ``Response.truncated`` says so. ``None`` (every earlier caller) reads the whole body."""
+    _refuse_two_bodies(json, content)
     headers = _capped_read_headers(max_bytes, headers)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
@@ -1771,6 +1791,7 @@ def fetch_url(
     body or headers is refused (``HTTPTimeout``) at about ``deadline_s``. The DNS lookup is not timed, and an
     ``https://`` proxy's TLS-in-TLS stream is a documented residual (docs/plans/http_deadline_1715.md).
     """
+    _refuse_two_bodies(json, content)
     headers = _capped_read_headers(max_bytes, headers)
     if deadline_s is not None and not (
         isinstance(deadline_s, (int, float)) and math.isfinite(deadline_s) and deadline_s > 0
@@ -1927,6 +1948,7 @@ def stream_post(
     context: RequestContext | None = None,
     headers: Mapping[str, str] | None = None,
     json: Any = None,
+    content: bytes | None = None,
     timeout: TimeoutPolicy | float | None = None,
 ) -> StreamingResponse:
     """Issue a streaming POST against a registered endpoint.
@@ -1943,6 +1965,7 @@ def stream_post(
     failures mid-iteration surface as the typed :class:`HTTPError` (the
     iterators classify them), which the caller maps to a ``BackendError``.
     """
+    _refuse_two_bodies(json, content)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
     final_headers = _build_headers(ep, context, headers)
@@ -1956,6 +1979,7 @@ def stream_post(
             path,
             headers=final_headers,
             json=json,
+            content=content,
             timeout=timeout_obj,
         )
         raw = stream_ctx.__enter__()

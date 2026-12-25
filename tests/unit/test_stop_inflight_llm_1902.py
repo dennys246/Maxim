@@ -3,7 +3,7 @@
 Two halves, each pinned on its own, then the composition:
 
 - ``LLMWorker`` ran calls on a ``ThreadPoolExecutor``, whose workers interpreter exit joins (``_python_exit``), daemon
-  or not. Calls now run on daemon threads (``llm_worker._start_call_thread``), and ``stop()`` sets each in-flight
+  or not. Calls now run on daemon threads (``turn.timeout.start_call_thread``), and ``stop()`` sets each in-flight
   call's cancel event at once.
 - The abandoned call sat in ONE socket read of the leader's reply, which checks no cancel event. Under a bound cancel
   event, ``utils/http.py``'s ``_DeadlineStream`` now reads in slices and ends on the event; every endpoint client gets

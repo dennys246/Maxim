@@ -199,7 +199,11 @@ class TestSectionRulesPinnedToPromptBuilder:
             assert _rules_match(header), f"no _SECTION_RULES pattern matches live header {header!r}"
 
     def test_pinned_literals_exist_in_prompt_builder_source(self) -> None:
-        source = Path(prompt_builder_mod.__file__).read_text(encoding="utf-8")
+        # The percept's-words headers live with the observation text in ``turn/observation.py`` since B2 #1352
+        # (prompt_builder imports them); the pin reads both files.
+        source = Path(prompt_builder_mod.__file__).read_text(encoding="utf-8") + (
+            _SRC / "turn" / "observation.py"
+        ).read_text(encoding="utf-8")
         for literal in _PINNED_SOURCE_LITERALS:
             assert literal in source, (
                 f"pinned header literal {literal} no longer in prompt_builder.py — "

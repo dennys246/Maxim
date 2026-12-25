@@ -377,3 +377,40 @@ class ProviderState:
     consecutive_errors: int = 0
     last_error: str = ""
     last_success: float = 0.0
+
+
+# ─────────────────────────── Plan 2 R2b request context ───────────────────────────
+# Moved verbatim from ``agents/llm_worker.py`` (B2, #1352): the router reads it on every call, and from here it
+# loads no ``agents`` module (``agents.llm_worker`` re-exports the name).
+
+
+def _normalize_request_context(ctx: dict[str, Any] | None) -> Any:
+    """The call's typed ``RequestContext``: the BOUND identity, with only the request dict's routing fields layered
+    on (#1227, owner decision I1).
+
+    ``agent_id`` comes only from the boundary-bound contextvar (``http.context_scope``), ``UNATTRIBUTED_AGENT_ID``
+    when none is bound; ``role`` only from the router's per-dispatch claim (``call_identity.dispatch_role``). A request
+    dict can never set either: its legacy ``"agent"`` / ``"agent_id"`` keys (and ``"component"``) name the CODE
+    PATH, ``component``. Before #1227 any non-None dict won outright, so an AUT planning call inside a correctly
+    bound scope reported ``llm_worker``, and a dict with no agent key blanked a bound scope.
+
+    Only the dict's non-None ``request_id`` / ``session_id`` / ``lane`` layer over the bound ones, so a sub-call's
+    ``session_id=None`` cannot blank the bound session; the bound ``parent_request_id`` is kept. This is the ONLY
+    bridge from the dict shape; the peer backend and the router delegate to it. Lazy-imports ``utils.http`` to
+    avoid a bootstrap circular dependency.
+    """
+    from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, dispatch_role
+    from maxim.utils.http import RequestContext, current_context, generate_request_id
+
+    bound = current_context()
+    d = ctx or {}
+    component = d.get("component") or d.get("agent") or d.get("agent_id") or (bound.component if bound else None)
+    return RequestContext(
+        request_id=d.get("request_id") or (bound.request_id if bound else None) or generate_request_id(),
+        agent_id=(bound.agent_id if bound and bound.agent_id else UNATTRIBUTED_AGENT_ID),
+        session_id=d.get("session_id") or (bound.session_id if bound else None),
+        lane=d.get("lane") or (bound.lane if bound else None),
+        parent_request_id=bound.parent_request_id if bound else None,
+        role=dispatch_role().value,
+        component=str(component) if component else None,
+    )

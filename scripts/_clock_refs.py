@@ -87,6 +87,8 @@ PROMPT_SCOPE = (
     "tools/http_fetch.py",
     "tools/introspection.py",
     "simulation/introspection.py",
+    # B2 #1352: the turn policy both loops share (the follow-up rendering, the observation text, the fallback text)
+    "turn/",
 )
 
 

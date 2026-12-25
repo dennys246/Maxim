@@ -138,6 +138,7 @@ _H = "src/maxim/utils/http.py"
 _I = "src/maxim/utils/call_identity.py"
 _W = "src/maxim/agents/llm_worker.py"
 _R = "src/maxim/models/language/router.py"
+_T = "src/maxim/models/language/types.py"
 _P = "src/maxim/models/language/maxim_peer_backend.py"
 _O = "src/maxim/simulation/orchestrator.py"
 _HEADERS = "an unbound outbound request's header context (``context or current_context() or new_request_context()``)"
@@ -162,16 +163,19 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
         {"copy_context": 1, "Context.run": 1},
         "the abandonable helper's copy: the cancel event and the bound identity ride into its one thread",
     ),
-    # the LLMWorker: its role-scoped copy (run once on its own call thread, #1902), the pool job's re-entry, the one dict bridge
-    (_W, "LLMWorker._call_llm_with_timeout"): (
+    # the LLMWorker's timed call (in turn/timeout.py since B2 #1352): its role-scoped copy, run once on its own call
+    # thread (#1902), and the pool job's re-entry
+    ("src/maxim/turn/timeout.py", "TimedCaller._timed_call"): (
         {"copy_context": 1, "Context.run": 1},
-        "the worker's role_scope'd copy, run once on its own call thread (note §3.2, §3.4; #1902)",
+        "the timed call's role_scope'd copy (the caller's constructor-checked role), run once on its own call thread "
+        "(note §3.2, §3.4; #1902)",
     ),
     (_W, "LLMWorker._run_request"): (
         {"context_scope": 1},
         "the pool job re-enters the identity captured at submit_context (note §3.4)",
     ),
-    (_W, "_normalize_request_context"): (
+    # the request context's normalizer (in models/language/types.py since B2 #1352, out of agents/llm_worker.py)
+    (_T, "_normalize_request_context"): (
         {"RequestContext": 1},
         "the ONLY dict-to-RequestContext bridge; agent_id/role come from the binding, never the dict (note §3.1)",
     ),
@@ -226,6 +230,11 @@ ALLOWLIST: dict[tuple[str, str], tuple[dict[str, int], str]] = {
     ("src/maxim/simulation/tools.py", "SpawnSubSimulationTool._run_sub_simulation.<locals>._sub_aut"): (
         {"context_scope": 1},
         "the sub-AUT thread binds its own agent_id (a Thread copies no contextvars)",
+    ),  # the coding-agent line's recording proxy (P0): a request boundary in a separate process
+    ("scripts/recording_proxy.py", "_make_handler.<locals>.Handler._caller_scope"): (
+        {"context_scope": 1, "new_request_context": 1},
+        "binds only the forwarding caller's X-Maxim-Request-Id (validated), so the proxy's http log line joins its "
+        "record; the proxy's endpoint is not internal, so no X-Maxim-* header is added from it",
     ),
 }
 
@@ -255,8 +264,9 @@ ROLE_KEYWORDS: dict[str, str] = {
 
 # (file, qualname, callee) -> {the CallRole member a ``role=CallRole.<MEMBER>`` passes: how many such calls} (#1879).
 # The callee is the class for a constructor (``LLMWorker``), the def name otherwise (``create_full_agent``). A dict,
-# not one member: pinned ``start_simulation_mode`` builds both the AUT's and the orchestrator's LLMWorker.
+# not one member: a qualname may build workers for two roles.
 _ORCH = "src/maxim/simulation/orchestrator.py"
+_AUT_BUILD = "src/maxim/simulation/sim_aut_build.py"  # start_simulation_mode's P1, moved (the build_aut slice)
 _AGENTIC = "src/maxim/embodied_runtime/agentic_runtime.py"
 ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
     # the operator's own agent, outside any simulation: the API run, the CLI, the console talk loop, the robot
@@ -276,12 +286,13 @@ ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
     ("src/maxim/simulation/generative_runner.py", "_build_campaign_narrator", "Narrator"): {"NARRATOR": 1},
     (_ORCH, "start_simulation_mode", "MaximAgent"): {"NARRATOR": 1},
     # the agent under test: its cognition, its fear gate, its imagination, its worker, its sub-sim tool;
-    # start_simulation_mode's LLMWorker pair is the AUT's worker and the orchestrator's
+    # start_simulation_mode builds the orchestrator's LLMWorker, sim_aut_build's _build_aut_llm the AUT's
     ("src/maxim/simulation/minecraft_harness.py", "run_minecraft_aut", "MaximAgent"): {"AUT": 1},
-    (_ORCH, "_aut_maxim_agent", "MaximAgent"): {"AUT": 1},
+    (_AUT_BUILD, "_aut_maxim_agent", "MaximAgent"): {"AUT": 1},
+    (_AUT_BUILD, "_build_aut_llm", "LLMWorker"): {"AUT": 1},
     (_ORCH, "_fear_gate_aut_executor", "FearAgent"): {"AUT": 1},
     (_ORCH, "start_simulation_mode", "EntityDesigner"): {"AUT": 1},
-    (_ORCH, "start_simulation_mode", "LLMWorker"): {"AUT": 1, "NARRATOR": 1},
+    (_ORCH, "start_simulation_mode", "LLMWorker"): {"NARRATOR": 1},
     (_ORCH, "start_simulation_mode", "SpawnSubSimulationTool"): {"AUT": 1},
 }
 
@@ -289,6 +300,10 @@ ROLE_CTOR_SITES: dict[tuple[str, str, str], dict[str, int]] = {
 # role forwarded from the caller. Fail-closed (#1879 decision): any other non-literal role is a finding.
 _SUB = "the sub-AUT's component takes the spawning tool's role (SpawnSubSimulationTool's own role= is pinned above)"
 ROLE_CTOR_PASSTHROUGH: dict[tuple[str, str, str], tuple[int, str]] = {
+    (_W, "LLMWorker.__init__", "TimedCaller"): (
+        1,
+        "the worker's timed call (turn/timeout.py, B2 #1352) runs under the worker's own constructor-checked role",
+    ),
     ("src/maxim/agents/exec_agent.py", "ExecAgent._ensure_llm_worker", "LLMWorker"): (
         1,
         "ExecAgent's own worker thinks under ExecAgent's constructor-checked role",

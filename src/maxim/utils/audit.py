@@ -43,7 +43,9 @@ is the safe failure; none of those shapes exist in ``src/maxim/`` today.
 from __future__ import annotations
 
 import ast
+import functools
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -146,6 +148,51 @@ def baseline_key(file: str, imported_module: str, scope: str) -> str:
     return f"{file}::{imported_module}::{scope}"
 
 
+# The canonical bio list (B2 #1352): the packages and modules that carry Maxim's bio stack (the memory systems and
+# their retrieval, learned state, the bio bridges, attention and spatial memory, the adaptive planner, the circadian
+# index). The bare-LLM floor arm (``baselines``) and the shared turn policy (``turn``) deny it statically below, and
+# the import-closure tests derive their lists from it, so the guards cannot drift (``test_loop_intake_bio_free.py``,
+# ``test_turn_bio_free.py``, the router isolation test in ``test_router_prompt_cache_split.py``). An entry is a
+# package or a dotted module under ``maxim``, matched on a module boundary. ``time`` is split because
+# ``time.agent_time`` (the clock and perceived-time ports, no state) is world plumbing the prompt's calendar line
+# needs, while the SCN, the oscillator and the temporal signatures are the bio index. ``maxim/time/__init__``
+# re-exports them lazily (owner D7, the pymaxim API), and ``_check_file`` judges a name the package's ``_LAZY`` table
+# lists by the leaf it loads, so ``from maxim.time import SCN`` is flagged as ``time.scn``. ``math`` is whole: its
+# ``__init__`` loads ``math.angular_gyrus`` (a ``MemoryLayer``) eagerly, so any ``maxim.math`` import loads the memory
+# stack.
+# ``energy`` is left out on purpose: it records resource spend (LLM tokens, compute time) and imports no bio module;
+# what is learned from it is learned in ``decisions`` (the NAc), which is listed, and the bare arm's roster drops its
+# ``energy_status`` tool anyway (D3).
+BIO_LAYERS: tuple[str, ...] = (
+    "memory",
+    "decisions",
+    "embodiment",
+    "harm",
+    "default_network",
+    "salience",
+    "imagination",
+    "integration",
+    "reactions",
+    "proprioception",
+    "similarity",
+    "hivemind",
+    "spatial",
+    "attention",
+    "bridges",
+    "retrieval",
+    "planning",
+    "math",
+    "time.scn",
+    "time.oscillator",
+    "time.temporal_signature",
+    "time.temporal_event",
+    "time.circadian",
+)
+
+# ``must_not_import`` entries are a package (``tools``) or a dotted module under it (``time.scn``), matched on a module
+# boundary. ``may_import`` (B2 #1352, owner D2/D6) names the dotted modules a layer may import although their package
+# is denied; an ``ImportFrom`` of the denied package itself is then judged per imported name, so
+# ``from maxim.runtime import tool_dispatch`` passes and ``from maxim.runtime import loop_state`` does not.
 LAYER_RULES: dict[str, dict[str, list[str]]] = {
     "agents": {
         "must_not_import": ["tools", "environment", "hardware", "conscience", "runtime", "devices"],
@@ -205,6 +252,18 @@ LAYER_RULES: dict[str, dict[str, list[str]]] = {
     "advisor": {
         "must_not_import": ["agents", "memory", "default_network", "comms", "hivemind", "peer", "mesh", "tunnel"],
     },
+    # B2 #1352 (baseline_floors.md §Guards, owner Q5 widened by D6): the bare-LLM floor arm runs no bio stack and no
+    # Maxim scaffolding. Its three exceptions are the execution seam it shares with the AUT (#1150) and the
+    # autonomy gate that seam calls unguarded. The transitive half is the subprocess ``sys.modules`` check.
+    "baselines": {
+        "must_not_import": [*BIO_LAYERS, "runtime", "agents"],
+        "may_import": ["runtime.tool_dispatch", "runtime.executor", "agents.autonomy"],
+    },
+    # B2 #1352: the turn policy both loops share. No exception: it may not reach back into the AUT's scaffolding
+    # (``runtime.loop_state`` and friends), which the bio-only ``sys.modules`` check would miss.
+    "turn": {
+        "must_not_import": [*BIO_LAYERS, "runtime", "agents"],
+    },
 }
 
 
@@ -228,9 +287,10 @@ def audit_architecture(src_root: str | Path | None = None) -> list[AuditViolatio
         forbidden = rules.get("must_not_import", [])
         if not forbidden:
             continue
+        may_import = tuple(rules.get("may_import", []))
 
         for py_file in sorted(layer_dir.rglob("*.py")):
-            file_violations = _check_file(py_file, layer, forbidden, src_root)
+            file_violations = _check_file(py_file, layer, forbidden, src_root, may_import=may_import)
             violations.extend(file_violations)
 
     return violations
@@ -284,8 +344,10 @@ def _check_file(
     layer: str,
     forbidden_layers: list[str],
     src_root: Path,
+    *,
+    may_import: tuple[str, ...] = (),
 ) -> list[AuditViolation]:
-    """Check a single Python file for forbidden imports."""
+    """Check a single Python file for forbidden imports (``may_import``: see ``LAYER_RULES``)."""
     violations = []
     try:
         source = file_path.read_text(encoding="utf-8")
@@ -303,7 +365,14 @@ def _check_file(
         if isinstance(node, ast.Import):
             for alias in node.names:
                 violation = _check_import_name(
-                    alias.name, layer, forbidden_layers, rel_path, node.lineno, scope, names=(alias.name,)
+                    alias.name,
+                    layer,
+                    forbidden_layers,
+                    rel_path,
+                    node.lineno,
+                    scope,
+                    names=(alias.name,),
+                    may_import=may_import,
                 )
                 if violation:
                     violations.append(violation)
@@ -312,22 +381,40 @@ def _check_file(
             module = _resolve_from_module(node, package_parts)
             names = tuple(alias.name for alias in node.names)
             violation = (
-                _check_import_name(module, layer, forbidden_layers, rel_path, node.lineno, scope, names=names)
+                _check_import_name(
+                    module, layer, forbidden_layers, rel_path, node.lineno, scope, names=names, may_import=may_import
+                )
                 if module
                 else None
             )
-            if violation:
+            if violation and not _opens_allowed(module, may_import):
                 violations.append(violation)
                 continue
             # ``from maxim import tools`` / ``from .. import tools``: the layer is
             # the imported NAME, not the module. One violation per offending name.
+            # A name the package loads lazily (its ``__init__``'s ``_LAZY`` table) is judged by the leaf module it
+            # resolves to (B2 #1352, D7): ``from maxim.time import SCN`` imports ``maxim.time.scn``.
+            # A star import of such a package loads every name its ``__all__`` names, so it is judged by every leaf
+            # the table maps to (delta round 2).
+            lazy = _lazy_table(src_root, module) if module else {}
             for alias in node.names:
-                candidate = f"{module}.{alias.name}" if module else alias.name
-                violation = _check_import_name(
-                    candidate, layer, forbidden_layers, rel_path, node.lineno, scope, names=(alias.name,)
-                )
-                if violation:
-                    violations.append(violation)
+                if alias.name == "*" and lazy:
+                    candidates = sorted(set(lazy.values()))
+                else:
+                    candidates = [lazy.get(alias.name) or (f"{module}.{alias.name}" if module else alias.name)]
+                for candidate in candidates:
+                    violation = _check_import_name(
+                        candidate,
+                        layer,
+                        forbidden_layers,
+                        rel_path,
+                        node.lineno,
+                        scope,
+                        names=(alias.name,),
+                        may_import=may_import,
+                    )
+                    if violation:
+                        violations.append(violation)
 
     if DEVICES_LAYER in forbidden_layers:
         violations.extend(_devices_access_violations(tree, layer, rel_path, package_parts))
@@ -639,17 +726,85 @@ def _resolve_from_module(node: ast.ImportFrom, package_parts: list[str]) -> str:
     return ".".join(["maxim", *base]) if base else "maxim"
 
 
-def target_layer(import_name: str) -> str | None:
-    """The layer an import name points at: ``maxim.tools.base`` / ``tools.base`` → ``"tools"``."""
-    parts = import_name.split(".")
-    if not parts:
-        return None
-    if parts[0] == "maxim":
-        return parts[1] if len(parts) > 1 else None
-    return parts[0] if parts[0] in LAYER_RULES or parts[0] in _ALL_TARGETS else None
-
-
 _ALL_TARGETS: frozenset[str] = frozenset(t for rules in LAYER_RULES.values() for t in rules["must_not_import"])
+
+
+def _layer_path(import_name: str) -> str | None:
+    """``maxim.time.scn.SCN`` / ``tools.base`` → ``"time.scn.SCN"`` / ``"tools.base"``: the dotted path under ``maxim``.
+
+    A bare absolute name (no ``maxim.`` prefix) is read as a layer when its first segment names one, but never when it
+    is a standard-library module: ``import math`` and ``import time`` are the stdlib, not ``maxim.math`` or
+    ``maxim.time`` (relative imports are already resolved to ``maxim.*`` by ``_resolve_from_module``)."""
+    parts = import_name.split(".")
+    if parts[0] == "maxim":
+        parts = parts[1:]
+    elif parts[0] in sys.stdlib_module_names or (parts[0] not in LAYER_RULES and parts[0] not in _ALL_TARGETS):
+        return None
+    return ".".join(parts) or None
+
+
+LAZY_TABLE_NAME = "_LAZY"
+
+
+@functools.lru_cache(maxsize=256)
+def _parse_lazy_table(init_path: Path) -> dict[str, str]:
+    """The ``_LAZY`` dict literal at module level in a package ``__init__`` (name -> dotted module), read statically.
+
+    Only string-to-string entries of a literal count; anything else (no file, no table, a computed table) is empty.
+    The package is never imported: an audit of ``src/`` must not run its code."""
+    try:
+        tree = ast.parse(init_path.read_text(encoding="utf-8"), filename=str(init_path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == LAZY_TABLE_NAME for t in targets):
+            continue
+        if not isinstance(value, ast.Dict):
+            return {}
+        return {
+            k.value: v.value
+            for k, v in zip(value.keys, value.values, strict=True)
+            if isinstance(k, ast.Constant)
+            and isinstance(k.value, str)
+            and isinstance(v, ast.Constant)
+            and isinstance(v.value, str)
+        }
+    return {}
+
+
+def _lazy_table(src_root: Path, module: str) -> dict[str, str]:
+    """The lazy re-export table of the ``maxim`` package ``module`` names (``maxim.time`` -> ``time/__init__.py``'s
+    ``_LAZY``), so an ``ImportFrom`` of a lazily re-exported name is judged by the leaf it loads. Stated residual: an
+    attribute read through the package (``import maxim.time`` then ``maxim.time.SCN``) is not an import and is not
+    seen, like every attribute path except ``.devices``."""
+    path = _layer_path(module)
+    if path is None or module.split(".")[0] != "maxim":
+        return {}
+    return _parse_lazy_table(src_root.joinpath(*path.split("."), "__init__.py"))
+
+
+def _on_boundary(path: str, entry: str) -> bool:
+    return path == entry or path.startswith(entry + ".")
+
+
+def _forbidden_entry(import_name: str, forbidden_layers: list[str]) -> str | None:
+    """The ``must_not_import`` entry ``import_name`` falls under, matched on a module boundary."""
+    path = _layer_path(import_name)
+    if path is None:
+        return None
+    return next((entry for entry in forbidden_layers if _on_boundary(path, entry)), None)
+
+
+def _opens_allowed(module: str | None, may_import: tuple[str, ...]) -> bool:
+    """True when ``from <module> import ...`` could name a ``may_import`` module, so its names decide, not the package."""
+    path = _layer_path(module) if module else None
+    return path is not None and any(entry.startswith(path + ".") for entry in may_import)
 
 
 def _check_import_name(
@@ -660,10 +815,14 @@ def _check_import_name(
     line: int,
     scope: str = SCOPE_MODULE,
     names: tuple[str, ...] = (),
+    may_import: tuple[str, ...] = (),
 ) -> AuditViolation | None:
-    """Check if an import name violates layer rules."""
-    target = target_layer(import_name)
-    if target is not None and target in forbidden_layers:
+    """Check if an import name violates layer rules (``may_import`` modules, on a module boundary, are exempt)."""
+    target = _forbidden_entry(import_name, forbidden_layers)
+    path = _layer_path(import_name)
+    if target is not None and path is not None and any(_on_boundary(path, entry) for entry in may_import):
+        return None
+    if target is not None:
         return AuditViolation(
             file=file_path,
             line=line,

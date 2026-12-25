@@ -62,20 +62,20 @@ PERMISSIVE_HELPERS = frozenset(
 
 PERMISSIVE_HELPER_CALLERS: dict[tuple[str, str, str], str] = {
     ("cli.py", "_cli_agent_config", "cli_tool_policy"): "the CLI agent's AgentConfig",
-    ("simulation/orchestrator.py", "_aut_agent_config", "aut_tool_policy"): "the sim AUT's AgentConfig",
+    ("simulation/sim_aut_build.py", "_aut_agent_config", "aut_tool_policy"): "the sim AUT's AgentConfig",
     ("simulation/orchestrator.py", "_orchestrator_agent_config", "orchestrator_tool_policy"): "the narrator's",
     ("console/handle.py", "MaximHandle.__init__", "policy_from_tools_settings"): "the console's tools settings",
 }
 
 DIRECT_TOOL_CALLS: dict[tuple[str, str, str], str] = {
     ("runtime/executor.py", "Executor._run_started", "tool.run"): "THE dispatch: runs the object the gates judged",
-    ("runtime/loop_perception.py", "_checked_call", "tool.execute"): "auto_sense, after executor.check (V6)",
+    ("turn/auto_sense.py", "_checked_call", "tool.execute"): "auto_sense, after executor.check (V6)",
     ("integration/bio_enrichment.py", "BioEnrichmentPipeline._dispatch_reflex_tool", "tool.execute"): "the sim "
     "world's body reflexes (damage_component, set_entity_sensor): the world acting on its own body, no agent "
     "executor in the pipeline",
     ("simulation/tools.py", "OrchestratorActorTool.execute", "eph_tool.execute"): "the narrator's actor composite: "
     "runs inside the narrator's own dispatch (its tools are ALL, V12)",
-    ("runtime/loop_perception.py", "auto_sense", "_sense.execute"): "auto_sense's interoception call, after "
+    ("turn/auto_sense.py", "auto_sense", "_sense.execute"): "auto_sense's interoception call, after "
     "executor.check (V6)",
 }
 
