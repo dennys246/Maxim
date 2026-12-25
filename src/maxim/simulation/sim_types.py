@@ -122,31 +122,18 @@ class ResumeReport:
     sha256: str
 
 
-def read_resume_report_at(session_id: str) -> ResumeReport | None:
-    """Load a previous session's report for resumption (``--resume-sim``), or ``None`` when nothing loaded. The name
-    is tried exactly, then as a prefix (newest match), which the store restore does not do (#1009): the caller stamps
-    both directories so a report can tell whether the two agreed (#1003). The result carries the resolved directory
-    and the SHA-256 of the exact bytes parsed (#1944 PR B5; it replaced ``load_resume_context_at``, which returned
-    only the report and the directory)."""
+def read_resume_report_at(directory: Path | str) -> ResumeReport | None:
+    """Load a previous session's report for resumption (``--resume-sim``) from ``directory``, or ``None`` when it holds
+    no readable report. ``directory`` is the one the AUT's store restore resolved (its stamp's ``state_dir``,
+    ``utils/paths.py::resolve_sim_session``): this reader does no lookup of its own, so the prompt and the stores read
+    one session (#932; the prompt used to resolve the name again and also accept the newest prefix match, #1009). The
+    result carries the directory and the SHA-256 of the exact bytes parsed (#1944 PR B5; it replaced
+    ``load_resume_context_at``, which returned only the report and the directory)."""
     import hashlib
 
-    from maxim.utils.paths import sim_reports as _sim_reports_dir
-
-    _reports_base = _sim_reports_dir()
-    report_path = _reports_base / session_id / "report.json"
+    report_path = Path(directory) / "report.json"
     if not report_path.exists():
-        # Try fuzzy match — session_id might be a prefix
-        reports_dir = _reports_base
-        if reports_dir.exists():
-            matches = sorted(
-                [d for d in reports_dir.iterdir() if d.is_dir() and d.name.startswith(session_id)],
-                reverse=True,
-            )
-            if matches:
-                report_path = matches[0] / "report.json"
-
-    if not report_path.exists():
-        logger.warning("Resume session not found: %s", session_id)
+        logger.warning("Resume session %s has no report.json", report_path.parent)
         return None
 
     try:

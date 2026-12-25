@@ -314,16 +314,17 @@ def test_any_other_resume_prompt_binds_unknown(
         rev.release(token)
 
 
-def test_a_resume_reads_the_session_its_record_requested(
+def test_a_resume_reads_the_directory_its_stores_came_from(
     monkeypatch: pytest.MonkeyPatch, data_home: Path, tmp_path: Path
 ) -> None:
-    """The opening takes the session from the restore's stamp (``requested``), the name the stores came from."""
+    """The opening reads the prior report from the restore's stamp (``state_dir``), the directory the stores came
+    from, never by resolving the name again (#932; ``requested`` once fed a second lookup, #1009)."""
     token = rev.begin(harness_run=True)
     try:
         state = tmp_path / "S_named"
         read: list[str] = []
         _inject_opening(monkeypatch, token, prior=_prior(state), resume=_loaded_resume(state), read=read)
-        assert read == ["S_named"]
+        assert read == [str(state)]
     finally:
         rev.release(token)
 
@@ -379,7 +380,7 @@ def test_the_resume_read_hashes_the_exact_bytes_it_parsed(data_home: Path) -> No
     session.mkdir(parents=True)
     raw = b'{"_format_version": "1.0", "session_id": "S_prior",   "llm_summary": "x"}'
     (session / "report.json").write_bytes(raw)
-    report = read_resume_report_at("S_prior")
+    report = read_resume_report_at(session)
     assert report is not None
     assert report.sha256 == hashlib.sha256(raw).hexdigest() and report.data["session_id"] == "S_prior"
     assert report.directory == session.resolve()
@@ -389,9 +390,9 @@ def test_a_one_byte_change_to_the_summary_changes_the_hash(data_home: Path) -> N
     session = data_home / "sim_reports" / "S_prior"
     session.mkdir(parents=True)
     (session / "report.json").write_text('{"session_id": "S_prior", "llm_summary": "calm"}')
-    before = read_resume_report_at("S_prior")
+    before = read_resume_report_at(session)
     (session / "report.json").write_text('{"session_id": "S_prior", "llm_summary": "Calm"}')
-    after = read_resume_report_at("S_prior")
+    after = read_resume_report_at(session)
     assert before is not None and after is not None and before.sha256 != after.sha256
 
 
@@ -399,7 +400,7 @@ def test_a_report_that_is_not_an_object_loads_nothing(data_home: Path) -> None:
     session = data_home / "sim_reports" / "S_prior"
     session.mkdir(parents=True)
     (session / "report.json").write_text("[1, 2]")
-    assert read_resume_report_at("S_prior") is None
+    assert read_resume_report_at(session) is None
 
 
 # ── the end digest ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -600,11 +601,11 @@ def test_a_change_to_the_copied_report_changes_the_resume_hash_not_the_digest(
     _load_copy_home_for_resume()(home, c_home, digest=True)
     (report,) = list((c_home / "sim_reports").glob("*/report.json"))
     monkeypatch.setenv("MAXIM_DATA_HOME", str(c_home))
-    before = read_resume_report_at(report.parent.name)
+    before = read_resume_report_at(report.parent)
     body = json.loads(report.read_text())
     body["llm_summary"] = (body.get("llm_summary") or "") + "!"
     report.write_text(json.dumps(body))
-    after = read_resume_report_at(report.parent.name)
+    after = read_resume_report_at(report.parent)
     assert before is not None and after is not None and before.sha256 != after.sha256
     assert stores_digest(c_home) == stamp["end_stores_sha256"]  # report.json is bound by its hash, not the digest
 
@@ -710,8 +711,14 @@ def test_the_dry_boot_finds_only_the_clis_own_writes_and_reads_fresh(tmp_path: P
     # exclusion's reason is that the launch spec's pinned argv slot binds it).
     assert first["model"].strip() == _B4_ARGV[_B4_ARGV.index("--language-model") + 1]
     # A resumed row (C) rewrites both from its own argv before its boot digest: still nothing outside the exclusions.
+    # Its prior session exists, as a real row C's home holds it: --resume-sim refuses an unknown session (#932).
+    prior = data / "sim_reports" / "S_prior"
+    prior.mkdir(parents=True)
+    (prior / "report.json").write_text('{"_format_version": "1.0", "session_id": "S_prior"}')
     resumed = _dry_boot(tmp_path, data, "--resume-sim", "S_prior")
-    assert resumed["files"] == CLI_PRE_BOOT_WRITES and resumed["entries"] == []
+    # The prior's report is in the home, digest-excluded (store_digest: read into a prompt, bound by its own hash).
+    assert resumed["files"] == sorted([*CLI_PRE_BOOT_WRITES, "sim_reports/S_prior/report.json"])
+    assert resumed["entries"] == []
 
 
 def test_no_aut_file_tool_reaches_the_data_homes_root(data_home: Path, tmp_path: Path) -> None:

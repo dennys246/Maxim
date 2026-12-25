@@ -955,6 +955,7 @@ def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
         "_build_aut_agent",
         "_build_aut_llm",
         "_begin_session",
+        "_adopt_early",  # #932: the early persistent-agent adoption, moved out of the run, takes the ledger's writers
     }
 
 

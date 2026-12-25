@@ -230,7 +230,7 @@ These tools are also available without `--interactive` but behave differently â€
 maxim --sim "continue testing" --resume-sim 20260403_142315
 ```
 
-This restores the AUT's memory and causal links from the previous run, and tells the orchestrator what was already found. Use a date prefix for fuzzy matching (`--resume-sim 20260403`).
+This restores the AUT's memory and causal links from the previous run, and tells the orchestrator what was already found. A prefix works when it matches exactly one session (`--resume-sim 20260403`); a prefix of several sessions, or a session that does not exist, is an error before the run starts. Only a goal string and `--sim agent` resume; `--resume-sim` with a scenario YAML, `benchmark` or `interactive` is refused (exit 1).
 
 ### Session Reports
 

@@ -162,8 +162,9 @@ def test_a_carry_loads_only_when_a_store_loaded_1454() -> None:
 def test_a_store_this_run_has_and_the_session_lacks_is_missing_and_warns_1454(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr("maxim.utils.paths.sim_reports", lambda: tmp_path)
-    (tmp_path / "s1").mkdir()
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))  # the carry reads its own session under the data home
+    session = tmp_path / "sim_reports" / "s1"
+    session.mkdir(parents=True)
     with caplog.at_level(logging.WARNING, logger="maxim.simulation.orchestrator"):
         record = sim_aut_build._restore_aut_from_session(
             None,
@@ -173,6 +174,7 @@ def test_a_store_this_run_has_and_the_session_lacks_is_missing_and_warns_1454(
             aut_memory_hub=None,
             carry_from="s1",
         )
+    assert record["state_dir"] == str(session.resolve())
     assert record["stores"]["hippocampus"] == "missing" and record["stores"]["nac"] == "absent"
     assert resume_stamp(record)["resume_loaded"] is False
     assert "did not carry" in caplog.text
