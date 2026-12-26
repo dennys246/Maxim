@@ -96,6 +96,30 @@ class TestDataHome:
             assert result == Path.home() / ".maxim"
 
 
+class TestDataHomePath:
+    """``data_home_path`` (#1295): where the data home is, without creating, caching or exiting."""
+
+    def test_it_follows_the_home_data_home_already_resolved(self, tmp_path):
+        """Delta round 2 Y2: once ``data_home()`` has resolved, a later change to ``MAXIM_DATA_HOME`` must not split
+        the run-start read and doctor onto different cache files."""
+        from maxim.utils.paths import data_home, data_home_path
+
+        first, second = tmp_path / "first", tmp_path / "second"
+        with mock.patch.dict(os.environ, {"MAXIM_DATA_HOME": str(first)}):
+            resolved = data_home()
+        with mock.patch.dict(os.environ, {"MAXIM_DATA_HOME": str(second)}):
+            assert data_home_path() == resolved
+        assert not second.exists()
+
+    def test_before_resolution_it_reads_the_env_and_creates_nothing(self, tmp_path):
+        from maxim.utils.paths import data_home_path
+
+        target = tmp_path / "unresolved"
+        with mock.patch.dict(os.environ, {"MAXIM_DATA_HOME": str(target)}):
+            assert data_home_path() == target
+        assert not target.exists()
+
+
 class TestSubdirectories:
     """Tests for specific subdirectory helpers."""
 

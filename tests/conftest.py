@@ -616,6 +616,36 @@ def _fresh_device_state_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _advisory_check_stubbed() -> Iterator[None]:
+    """The advisory check (#1295) in tests: no run-start read, no fetch, and a fresh cache in the test HOME.
+
+    ``cli.main`` reads ``util/advisory_cache.json`` at a run's start and logs a WARNING (D3); every test that calls
+    ``cli.main`` would otherwise log it, and the once-per-process flag would make the second such test silent. Doctor
+    tests would otherwise try api.github.com (the network guard blocks it, but counts it). So the read is a no-op, its
+    flag is reset, and ``fetch_feed`` refuses; tests/unit/test_doctor_advisories.py takes the real ones (captured at
+    its import). Saved and restored by hand, as the env scrubs here are (no ``monkeypatch``: see
+    ``_isolate_maxim_supervisor_kill_env``)."""
+    from maxim.doctor import advisories
+
+    cache = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / advisories.CACHE_FILE
+    cache.unlink(missing_ok=True)
+    saved = (advisories.warn_at_run_start, advisories.fetch_feed)
+
+    def _no_fetch(now: float) -> list:
+        raise advisories.FeedUnavailable("tests never fetch")
+
+    advisories.warn_at_run_start = lambda log=None: None
+    advisories.fetch_feed = _no_fetch
+    advisories._reset_run_start_for_tests()
+    try:
+        yield
+    finally:
+        advisories.warn_at_run_start, advisories.fetch_feed = saved
+        advisories._reset_run_start_for_tests()
+        cache.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_maxim_llm_profile_env():
     """Save and restore ``MAXIM_LLM_PROFILE`` across every test.
 

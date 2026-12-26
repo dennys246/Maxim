@@ -39,6 +39,7 @@ DENIED: dict[str, str] = {
     "util/key_responses.json": "#1825: which Maxim call each keypress makes",
     "util/phrase_responses.json": "#1825: which Maxim call each heard phrase makes",
     "util/whisper.json": "#1825: what the microphone transcribes, and how",
+    "util/advisory_cache.json": "#1295: the advisory list doctor and a run's start judge this install against",
 }
 
 # Deny-list entries no scanned site builds today, and why that is not drift.

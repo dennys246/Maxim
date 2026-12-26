@@ -1303,7 +1303,8 @@ class Response:
     elapsed_ms: float
     endpoint: str
     request_id: str
-    # True when ``fetch_url(max_bytes=...)`` stopped reading at the cap: ``content`` is a prefix.
+    # True when ``fetch_url(max_bytes=...)`` or ``request(max_bytes=...)`` stopped reading at the cap: ``content``
+    # is a prefix.
     truncated: bool = False
 
     def json(self) -> Any:
@@ -1558,10 +1559,15 @@ def request(
     content: bytes | None = None,
     params: Mapping[str, Any] | None = None,
     timeout: TimeoutPolicy | float | None = None,
+    max_bytes: int | None = None,
 ) -> Response:
     """Low-level request primitive. Consumers typically call
-    :func:`get` / :func:`post`."""
+    :func:`get` / :func:`post`.
+
+    ``max_bytes`` (#1295): as on :func:`fetch_url`, the body is streamed and reading stops at the cap;
+    ``Response.truncated`` says so. ``None`` (every earlier caller) reads the whole body."""
     _refuse_two_bodies(json, content)
+    headers = _capped_read_headers(max_bytes, headers)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
     final_headers = _build_headers(ep, context, headers)
@@ -1570,7 +1576,8 @@ def request(
 
     t0 = time.monotonic()
     try:
-        resp = client.request(
+        resp, body, truncated = _send_and_read(
+            client,
             method.upper(),
             path,
             headers=final_headers,
@@ -1578,6 +1585,8 @@ def request(
             content=content,
             params=params,
             timeout=timeout_obj,
+            max_bytes=max_bytes,
+            deadline_s=None,
         )
     except httpx.HTTPError as e:
         elapsed_ms = (time.monotonic() - t0) * 1000
@@ -1619,10 +1628,11 @@ def request(
     response = Response(
         status=resp.status_code,
         headers=dict(resp.headers),
-        content=resp.content,
+        content=body,
         elapsed_ms=elapsed_ms,
         endpoint=endpoint_name,
         request_id=used_ctx.request_id,
+        truncated=truncated,
     )
     err = _classify_status(endpoint_name, resp.status_code, resp.headers)
     if err is not None:
@@ -1683,6 +1693,16 @@ def _read_capped(resp: httpx.Response, max_bytes: int, chunk_size: int = 1 << 16
     return b"".join(chunks), False
 
 
+def _capped_read_headers(max_bytes: int | None, headers: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """Validate a ``max_bytes`` cap and, when set, ask only for encodings ``_read_capped`` can inflate with a bounded
+    output (a caller may override). Shared by :func:`request` and :func:`fetch_url` (#825, #1295)."""
+    if max_bytes is None:
+        return headers
+    if not isinstance(max_bytes, int) or max_bytes < 0:
+        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
+    return {"Accept-Encoding": "gzip, deflate", **(headers or {})}
+
+
 def _send_and_read(
     client: httpx.Client,
     method: str,
@@ -1694,8 +1714,10 @@ def _send_and_read(
     timeout: httpx.Timeout,
     max_bytes: int | None,
     deadline_s: float | None,
+    params: Mapping[str, Any] | None = None,
 ) -> tuple[httpx.Response, bytes, bool]:
-    """``fetch_url``'s request and body read: ``(response, body, truncated)``.
+    """:func:`request`'s and :func:`fetch_url`'s request and body read: ``(response, body, truncated)``; with
+    ``max_bytes`` the body is streamed and reading stops at the cap.
 
     Under ``deadline_s`` the request runs with the whole-request deadline set (``_REQUEST_DEADLINE``, read by every
     stream ``_DeadlineBackend`` opens) and the pool wait clamped to it, because the pool wait is not stream I/O.
@@ -1708,10 +1730,14 @@ def _send_and_read(
         token = _REQUEST_DEADLINE.set(time.monotonic() + deadline_s)
     try:
         if max_bytes is None:
-            resp = client.request(method, url, headers=headers, json=json, content=content, timeout=timeout)
+            resp = client.request(
+                method, url, headers=headers, json=json, content=content, params=params, timeout=timeout
+            )
             return resp, resp.content, False
         # Read inside the stream context: the body is only valid while it is open.
-        with client.stream(method, url, headers=headers, json=json, content=content, timeout=timeout) as resp:
+        with client.stream(
+            method, url, headers=headers, json=json, content=content, params=params, timeout=timeout
+        ) as resp:
             body, truncated = _read_capped(resp, max_bytes)
         return resp, body, truncated
     except httpx.PoolTimeout as e:
@@ -1766,8 +1792,7 @@ def fetch_url(
     ``https://`` proxy's TLS-in-TLS stream is a documented residual (docs/plans/http_deadline_1715.md).
     """
     _refuse_two_bodies(json, content)
-    if max_bytes is not None and (not isinstance(max_bytes, int) or max_bytes < 0):
-        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
+    headers = _capped_read_headers(max_bytes, headers)
     if deadline_s is not None and not (
         isinstance(deadline_s, (int, float)) and math.isfinite(deadline_s) and deadline_s > 0
     ):
@@ -1787,9 +1812,6 @@ def fetch_url(
         endpoint_name = _EXTERNAL_POLICY_ENDPOINTS[address_policy]
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
-    if max_bytes is not None:
-        # Only encodings _read_capped can inflate with a bounded output (a caller may override).
-        headers = {"Accept-Encoding": "gzip, deflate", **(headers or {})}
     final_headers = _build_headers(ep, context, headers)
     used_ctx = context or current_context() or new_request_context()
     timeout_obj = _resolve_timeout(ep, timeout)

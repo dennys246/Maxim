@@ -269,8 +269,7 @@ def data_home() -> Path:
     global _data_home_cache
     if _data_home_cache is not None:
         return _data_home_cache
-    raw = os.environ.get("MAXIM_DATA_HOME", "")
-    base = Path(raw) if raw else Path.home() / ".maxim"
+    base = data_home_path()
     try:
         base.mkdir(parents=True, exist_ok=True)
     except PermissionError:
@@ -284,10 +283,12 @@ def data_home() -> Path:
     return base
 
 
-def _data_home_path() -> Path:
-    """The path :func:`data_home` returns, without creating it (or caching it): for a lookup, which must leave the
-    disk as it found it, even before anything made the data home (#932). Uncached, it reads ``MAXIM_DATA_HOME`` at
-    each call until :func:`data_home` has run, so a process that changes the variable in between sees both homes."""
+def data_home_path() -> Path:
+    """Where :func:`data_home` is (or would be), WITHOUT creating it, caching it or exiting: the resolved home when
+    there is one, else ``$MAXIM_DATA_HOME`` or ``~/.maxim``. For a reader that must leave the disk as it found it and
+    never stop the process on an unwritable home: a run's start reading the advisory cache (#1295), a session lookup
+    before anything made the data home (#932). Uncached, it reads ``MAXIM_DATA_HOME`` at each call until
+    :func:`data_home` has run, so a process that changes the variable in between sees both homes."""
     if _data_home_cache is not None:
         return _data_home_cache
     raw = os.environ.get("MAXIM_DATA_HOME", "")
@@ -521,7 +522,7 @@ def resolve_run_dir(id_or_path: str, *, kinds: tuple[str, ...] = ("sim", "agent"
         if as_path.is_dir():
             return as_path.resolve()
         raise RunDirNotFound(f"directory not found: {as_path}")
-    home = _data_home_path()  # a lookup creates nothing, not even the data home (#932)
+    home = data_home_path()  # a lookup creates nothing, not even the data home (#932)
     places = [Path.cwd() / raw] + [home / RUN_DIR_KINDS[k] / raw for k in kinds]
     # De-duplicated: run from inside sim_reports/ (or agents/), the working directory IS the data-home hit.
     found = list(dict.fromkeys(place.resolve() for place in places if place.is_dir()))
@@ -556,7 +557,7 @@ def resolve_sim_session(id_or_path: str) -> Path:
         found = resolve_run_dir(id_or_path, kinds=("sim",))
     except RunDirNotFound:
         raw = str(id_or_path).strip()
-        reports = _data_home_path() / _SIM_REPORTS
+        reports = data_home_path() / _SIM_REPORTS
         if not raw or looks_like_run_path(raw) or not reports.is_dir():
             raise  # a path is only a path, and an empty or absent sim_reports/ has no prefix to match
         candidates = sorted(

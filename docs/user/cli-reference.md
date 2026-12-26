@@ -23,8 +23,6 @@ Running `maxim` with no arguments launches a Rich interactive menu with campaign
 | `--auto-download` | flag | off | Skip the interactive download prompt and auto-download any missing GGUF for the active LLM profile. Equivalent to `MAXIM_AUTO_DOWNLOAD_MODELS=1`. Use in headless deployments and CI. |
 | `--embodiment` | str | None | SEM component reference to load as the agent's body (e.g., `weapons/rusty_sword`, `bodies/reachy_mini`, `creatures/dragon`). Instantiates the entity with body-part sensors, affordance tools, and the full pain cascade. **Component-level damage (0.8+):** modulators act as body parts with individual integrity sensors. Damage targets specific components (head, wing, torso) and cascades upward to derived entity health. Affordances gate on component integrity — a broken wing can't fly. Works with `--sim` (since 0.6). Defaults to `bodies/base_humanoid` in sim mode. Pre-validate with `maxim doctor --embodiment <REF>`. See [embodiment_guide.md](../embodiment_guide.md) for the full flow. |
 | `--deep-embodiment` | flag | off | Enable level-3 deep embodiment: sub-sensors individually exposed to the agent (e.g., `wing.membrane_integrity`, `wing.bone_integrity`), damage types route via `damage_affinities`. Default level 2 collapses sub-sensors to a single `integrity` per body part. Level 3 requires a capable LLM (30B+) that can reason about 30+ sensors. Env var: `MAXIM_DEEP_EMBODIMENT=1`. |
-
-`maxim doctor --last-decision` (P9) prints the most recent routing decision — caps, env, tier choices, probe outcomes — read from `~/.maxim/util/lane_decisions.jsonl`. Use it for "why did the last sim pick this model?" post-mortems.
 | `--display` | str | `bio` | Output detail: `bio` (DEFAULT, narrative + memory/learning annotations), `clean` (narrative only), `debug` (+ full system traces). |
 | `--log-level` | int | `1` | Logging level: 0 (quiet), 1 (info), 2 (debug). Alias `--verbosity` is deprecated. |
 | `--home-dir` | str | `data` | Directory for outputs and state |
@@ -450,6 +448,22 @@ directly rather than running a full scenario.
 | `--last` | int | None | Re-run a recent invocation: `--last` (most recent), `--last 2` (second most recent) |
 | `--show-last` | flag | | Show all saved invocations and exit |
 | `--clear-last` | flag | | Clear saved invocations and exit |
+
+### `maxim doctor`
+
+`maxim doctor --last-decision` (P9) prints the most recent routing decision — caps, env, tier choices, probe outcomes — read from `~/.maxim/util/lane_decisions.jsonl`. Use it for "why did the last sim pick this model?" post-mortems.
+
+**Security advisories row.** `maxim doctor` checks this repository's published security advisories against the
+`pymaxim` this interpreter runs, and FAILs (exit 1) when the install is affected, naming each advisory, its fixed
+version and the upgrade command for your install type. **It contacts `api.github.com`**: one unauthenticated request
+(no token, no version or host detail; the comparison is done locally) at most once per 24 h, cached in
+`util/advisory_cache.json` in the data home (default `~/.maxim`). A check is good only when every published advisory
+was read and judged and none affects the install. When it cannot check (no network, rate limited, offline mode, an
+advisory it cannot read) it judges that cache: WARN while the last good check is under 7 days old, FAIL after that or
+when there never was one. An affected cache stays FAIL offline. On Windows the cache's owner cannot be verified, so a
+clean cache is WARN there, never ok. A run's start (`maxim --sim ...`, the menu, `embody`, `serve`, `roy run`) reads
+the cache only, never fetches, and logs one WARNING when the install is affected or there has been no good check for
+7 days. Turn it off with `maxim config set doctor.advisory_check false` (the row then reads INFO).
 
 ### `maxim llm reap [--port N]`
 
