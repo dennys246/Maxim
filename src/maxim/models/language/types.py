@@ -33,7 +33,7 @@ class LLMResponse:
 
     Token telemetry contract (CC12, frozen at 1.0):
 
-    - ``input_tokens`` — total prompt tokens (cached + uncached)
+    - ``input_tokens`` — total prompt tokens (cached + uncached + cache-write)
     - ``output_tokens`` — generated tokens
     - ``cached_tokens`` (property) — alias for ``cached_input_tokens``;
       exposed under the de-facto-standard name used by Anthropic and
@@ -42,6 +42,11 @@ class LLMResponse:
       kept for ``CostTracker`` / router internals)
     - ``uncached_input_tokens`` — non-cached portion of input
       (cost-calculation detail; not part of the public contract)
+    - ``cache_write_input_tokens`` — the portion of input written to the
+      provider's prompt cache on this call (Anthropic's
+      ``cache_creation_input_tokens``), billed at the model's cache-write
+      price. ``input_tokens`` = cached + uncached + cache-write (cost-calculation
+      detail; not part of the public contract)
 
     External callers should prefer ``cached_tokens`` over
     ``cached_input_tokens``.
@@ -57,6 +62,7 @@ class LLMResponse:
     tool_calls: list[dict[str, Any]] | None = None
     cached_input_tokens: int = 0
     uncached_input_tokens: int = 0
+    cache_write_input_tokens: int = 0
 
     @property
     def cached_tokens(self) -> int:

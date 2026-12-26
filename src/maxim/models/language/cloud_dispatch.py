@@ -39,9 +39,12 @@ def _routing_cost_cap(env_name: str, config_value: float) -> float:
 
 # ─── Default pricing table ──────────────────────────────────────────────
 DEFAULT_PRICING: dict[str, ModelPricing] = {
-    "claude-sonnet-4-6": ModelPricing(3.00, 15.00, 0.30),
-    "claude-haiku-4-5-20251001": ModelPricing(0.80, 4.00, 0.08),
-    "claude-opus-4-6": ModelPricing(15.00, 75.00, 1.50),
+    # Anthropic list prices (per 1M tokens): cache reads 0.1x input, cache writes (5-minute cache) 1.25x input.
+    # Haiku 4.5 is $1/$5 and Opus 4.6 $5/$25; the table had $0.80/$4 (under-billing every Haiku call by 20%) and
+    # $15/$75 (Opus 4.1's price, over-billing 3x so the caps tripped early).
+    "claude-sonnet-4-6": ModelPricing(3.00, 15.00, 0.30, 3.75),
+    "claude-haiku-4-5-20251001": ModelPricing(1.00, 5.00, 0.10, 1.25),
+    "claude-opus-4-6": ModelPricing(5.00, 25.00, 0.50, 6.25),
     "gpt-4o": ModelPricing(2.50, 10.00, 1.25),
     "gpt-4o-mini": ModelPricing(0.15, 0.60, 0.075),
     # DeepSeek (per 1M tokens, USD; approximate standard-tier list prices —
@@ -242,6 +245,7 @@ def load_pricing_table(cfg: Any) -> dict[str, ModelPricing]:
                 input_price=float(entry.get("input_price", entry.get("input", 0.0)) or 0.0),
                 output_price=float(entry.get("output_price", entry.get("output", 0.0)) or 0.0),
                 cached_input_price=float(entry.get("cached_input_price", entry.get("cached_input", 0.0)) or 0.0),
+                cache_write_price=float(entry.get("cache_write_price", entry.get("cache_write", 0.0)) or 0.0),
             )
         except Exception:
             continue
