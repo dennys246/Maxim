@@ -1230,6 +1230,17 @@ def post_probe(body: ProbeRequest, request: Request) -> ProbeResult:
                 message=f"No API key supplied for cloud provider {body.provider!r}.",
                 fix_hint="Paste the provider key to test before saving.",
             )
+        from maxim.models.language.config import get_profile, missing_backend_dependency
+
+        # A provider named by its profile (deepseek, groq) runs on that profile's backend.
+        missing = missing_backend_dependency((get_profile(body.provider) or {}).get("backend") or body.provider)
+        if missing is not None:  # saved anyway, every turn would fail (#2043)
+            return ProbeResult(
+                status="fail",
+                outcome="missing_sdk",
+                message=f"{body.provider!r} needs the {missing[0]!r} package, which is not installed here.",
+                fix_hint=f"pip install 'pymaxim[{missing[1]}]', then restart.",
+            )
         return ProbeResult(
             status="warn",
             outcome="cloud_key_not_live_tested",
@@ -1278,7 +1289,7 @@ def post_setup_cloud(body: CloudSetupRequest) -> SetupResult:
 
     try:
         secret_path, written = apply_cloud_setup(
-            body.provider, body.profile, body.api_key, monthly_budget_usd=body.monthly_budget_usd
+            body.provider, body.profile, body.api_key, session_budget_usd=body.monthly_budget_usd
         )
     except ConfigurationError as e:
         raise HTTPException(status_code=400, detail=_error_detail(e, typed=False)) from e
@@ -1600,7 +1611,11 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
         # no "stopped" flag, so a turn that ended empty for its own reason just as the stop landed also reads as 503.
         raise HTTPException(status_code=503, detail=_SHUTDOWN_DETAIL)
     timed_out = bool(result.get("timed_out"))
-    from maxim.console.handle import nothing_done_text  # the wording's one home (#1743)
+    from maxim.console.handle import (  # the wording's one home (#1743)
+        LLM_UNREACHABLE_TEXT,
+        llm_was_unavailable,
+        nothing_done_text,
+    )
 
     return RunAccepted(
         # Per-turn id so a client can correlate a turn with its event burst;
@@ -1615,6 +1630,8 @@ def _post_run_talk(body: RunRequest) -> RunAccepted:
             if timed_out and result.get("noop_count")
             else "Turn timed out before a reply — the response may still arrive on /ws."
             if timed_out
+            else f"No reply: {LLM_UNREACHABLE_TEXT}."
+            if not result.get("response") and llm_was_unavailable(result.get("actions"))
             else f"Turn complete ({len(result.get('actions') or [])} action(s)); also on /ws as kind='response'."
         ),
     )

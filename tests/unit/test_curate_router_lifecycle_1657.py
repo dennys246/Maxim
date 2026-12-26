@@ -44,6 +44,7 @@ def _router():
     cfg = dataclasses.replace(
         LLMConfig(),
         enabled=True,
+        cloud_enabled=False,
         providers={"local": {"type": "llama_cpp", "model": "missing.gguf", "pricing_required": False}},
     )
     return LLMRouter(cfg)

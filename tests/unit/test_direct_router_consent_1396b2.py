@@ -53,7 +53,9 @@ def _cfg(tmp_path: Path, profile: str = P, *, backend: str = "llama_cpp", presen
     path = tmp_path / f"{profile}.gguf"
     if present:
         path.write_text("")
-    return SimpleNamespace(enabled=True, backend=backend, model_path=str(path), profile=profile, model_base="")
+    return SimpleNamespace(
+        enabled=True, cloud_enabled=False, backend=backend, model_path=str(path), profile=profile, model_base=""
+    )
 
 
 class _Manager:
@@ -245,7 +247,9 @@ def test_the_library_check_never_prints_a_refusal(gate, tmp_path, capsys, monkey
 
     monkeypatch.setattr("maxim.models.language.router.LLMRouter", _Router)
     consented_router(_cfg(tmp_path))
-    consented_router(SimpleNamespace(enabled=True, backend="llama_cpp", model_path=str(tmp_path / "x.gguf")))
+    consented_router(
+        SimpleNamespace(enabled=True, cloud_enabled=False, backend="llama_cpp", model_path=str(tmp_path / "x.gguf"))
+    )
     assert capsys.readouterr().out == ""
 
 

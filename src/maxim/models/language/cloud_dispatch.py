@@ -6,6 +6,7 @@ These are module-level constants and static config loaders used by LLMRouter.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 from typing import Any
@@ -32,9 +33,11 @@ def _routing_cost_cap(env_name: str, config_value: float) -> float:
     if not raw:
         return config_value
     try:
-        return max(0.0, float(raw))
+        value = float(raw)
     except ValueError:
         return config_value
+    # ``max(0.0, nan)`` is 0.0, and a session cap of 0 means no cap: NaN is not an amount (#2043).
+    return config_value if math.isnan(value) else max(0.0, value)
 
 
 # ─── Default pricing table ──────────────────────────────────────────────

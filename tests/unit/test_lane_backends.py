@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from maxim.models.language.maxim_peer_backend import _MaximPeerBackend
+from maxim.models.language.config import LLMConfig
 from maxim.runtime.lane_backends import (
     BackendGateError,
     LaneBackendManager,
@@ -81,7 +82,7 @@ class TestLocalBackendBuild:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter") as mock_router,
         ):
-            mock_load.return_value = object()  # placeholder LLMConfig
+            mock_load.return_value = LLMConfig()  # placeholder LLMConfig
             mock_router.return_value = "backend-instance"
             backend = mgr.get_backend("large")
             assert backend == "backend-instance"
@@ -95,7 +96,7 @@ class TestLocalBackendBuild:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter"),
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
             mgr.get_backend("large")
             mock_load.assert_called_once_with(profile_override="llama-3-8b-instruct")
 
@@ -108,7 +109,7 @@ class TestLocalBackendBuild:
             patch("maxim.models.language.router.LLMRouter") as mock_router,
             patch("dataclasses.replace") as mock_replace,
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
             mgr.get_backend("large")
             # When the env var is set we should NOT call dataclasses.replace
             mock_replace.assert_not_called()
@@ -122,7 +123,7 @@ class TestLazyLoading:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter") as mock_router,
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
             mock_router.return_value = "backend-instance"
             a = mgr.get_backend("large")
             b = mgr.get_backend("large")
@@ -137,7 +138,7 @@ class TestLazyLoading:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter"),
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
             assert mgr.describe()["large"]["loaded"] is False
             mgr.get_backend("large")
             assert mgr.describe()["large"]["loaded"] is True
@@ -150,7 +151,7 @@ class TestUnload:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter") as mock_router,
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
 
             # Give the fake backend an unload() so the manager calls it
             class FakeBackend:
@@ -174,7 +175,7 @@ class TestUnload:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter") as mock_router,
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
 
             class BrokenBackend:
                 def unload(self):
@@ -238,7 +239,7 @@ class TestBackendCap:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter") as mock_router,
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
             mock_router.return_value = "backend-a"
             assert mgr.get_backend("large") == "backend-a"
             # Second lane should refuse
@@ -252,7 +253,7 @@ class TestBackendCap:
             patch("maxim.models.language.config.load_llm_config") as mock_load,
             patch("maxim.models.language.router.LLMRouter") as mock_router,
         ):
-            mock_load.return_value = object()
+            mock_load.return_value = LLMConfig()
             mock_router.return_value = "backend"
             mgr.get_backend("large")
             # Same lane, returns cached — no new backend created

@@ -56,7 +56,7 @@ def _patch_shared_router_deps(monkeypatch: pytest.MonkeyPatch, *, enabled: bool)
 
     def fake_load(*, profile_override: str | None = None) -> SimpleNamespace:
         seen["profile_override"] = profile_override
-        return SimpleNamespace(enabled=enabled)
+        return SimpleNamespace(enabled=enabled, cloud_enabled=False)
 
     monkeypatch.setattr("maxim.models.language.router.load_llm_config", fake_load)
     monkeypatch.setattr("maxim.models.language.router.LLMRouter", _FakeRouter)
