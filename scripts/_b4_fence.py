@@ -226,7 +226,9 @@ _SHA64 = _re.compile(r"[0-9a-f]{64}")
 B4_SCENARIOS = ("fire_pit", "deceptive_fire")
 # Prereq 7, owner decision 2 (2026-12-17): the pilot and the confirmatory fire are separate fires, each with its own
 # pins, fire id, data file and ledger path. docs/plans/b4_prereq7_evidence_approach.md §0.
-PHASES = ("pilot", "confirmatory")
+PHASES = ("pilot", "engagement", "confirmatory")
+# 7b (approach note §14.2, owner decisions 19 and 26): the report-only engagement fire runs between the chosen pilot
+# and the confirmatory fire. Besides the pilot-free keys it has its own ``seed_base`` (decision 25's no-peek hygiene).
 # The pins keys that map an arm to its value. The pilot runs fewer arms than the confirmatory fire, so these are
 # compared on the pilot's arms only (design round 2, N-7); every other key must be equal.
 PER_ARM_PIN_KEYS = (
@@ -238,6 +240,14 @@ PER_ARM_PIN_KEYS = (
 )
 # The keys a pilot's pins and its confirmatory pins may differ on, besides the per-arm maps' other arms.
 PILOT_FREE_KEYS = ("fire_id", "phase", "arms")
+ENGAGEMENT_FREE_KEYS = (*PILOT_FREE_KEYS, "seed_base")
+# Each phase's verdict values (approach note §14.2): a kind's ``values`` must sit inside its phase's set, and the gate
+# refuses a verdict whose value is not its pins' phase's.
+PHASE_VALUES = {
+    "pilot": frozenset({"INCOMPLETE (pilot)", "NO_HEADROOM (pilot)", "MODEL_CHOSEN"}),
+    "engagement": frozenset({"INCOMPLETE (engagement)", "ENGAGEMENT_REPORTED"}),
+    "confirmatory": frozenset({"INCOMPLETE", "NO_HEADROOM", "NOT_ISOLATED", "ISOLATED_FLOOR_MATCHED", "FLOORS_BEATEN"}),
+}
 # The prereg's prereq 7 names the data file with a ``b4_`` prefix, and the fire's file is ``<fire_id>.jsonl``.
 _FIRE_ID = _re.compile(r"b4_[A-Za-z0-9._-]{1,60}")
 
@@ -561,25 +571,52 @@ def load_pins(path: Path, *, expected_sha256: str | None) -> tuple[Pins | None, 
     return Pins(data=MappingProxyType(data), sha256=actual), []
 
 
+def engagement_equality_problems(engagement: Mapping[str, Any], confirmatory: Mapping[str, Any]) -> list[str]:
+    """Why ``confirmatory`` is not the pins its bound ``engagement`` fire ran under (approach note §14.3): the phases,
+    distinct fire ids, the engagement arms a subset of the confirmatory arms, every key equal but
+    :data:`ENGAGEMENT_FREE_KEYS`, and the per-arm maps compared on the engagement fire's arms. Its seeds are checked by
+    :func:`seed_overlap_problems`."""
+    return _paired_pins_problems(engagement, confirmatory, "engagement", ENGAGEMENT_FREE_KEYS)
+
+
+def seed_overlap_problems(
+    engagement: Mapping[str, Any], confirmatory: Mapping[str, Any], trials: Sequence[int], wide: Sequence[int]
+) -> list[str]:
+    """The engagement fire's seeds ``{seed_base + t}`` over its trials share none with the confirmatory fire's
+    (decision 25, NIT 4 of the §14 pass: the actual seed sets, not a range)."""
+    a, b = engagement.get("seed_base"), confirmatory.get("seed_base")
+    if not _is_int(a) or not _is_int(b):
+        return ["a seed_base is not an int"]
+    shared = sorted({a + t for t in trials} & {b + t for t in wide})
+    return [f"the engagement and confirmatory fires share trial seeds {shared[:5]}"] if shared else []
+
+
 def pilot_equality_problems(pilot: Mapping[str, Any], confirmatory: Mapping[str, Any]) -> list[str]:
     """Why ``confirmatory`` is not the pins of the fire its ``pilot`` chose (prereq 7, owner decision 2; design round
     2, N-7). Every key is equal except :data:`PILOT_FREE_KEYS`; a per-arm map (:data:`PER_ARM_PIN_KEYS`) is compared
     on the pilot's arms only, so the pilot does not wait on the bare arms' launch spec. Fail-closed: a key present on
     one side only differs, and so does a per-arm map that is not an object or names a pilot arm on one side only."""
+    return _paired_pins_problems(pilot, confirmatory, "pilot", PILOT_FREE_KEYS)
+
+
+def _paired_pins_problems(
+    pilot: Mapping[str, Any], confirmatory: Mapping[str, Any], phase: str, free: Sequence[str]
+) -> list[str]:
+    """The shared body of the pilot and engagement equality checks: ``pilot`` is the earlier fire of ``phase``."""
     out = []
-    if pilot.get("phase") != "pilot":
-        out.append(f"the pilot pins' phase is {pilot.get('phase')!r}, not 'pilot'")
+    if pilot.get("phase") != phase:
+        out.append(f"the {phase} pins' phase is {pilot.get('phase')!r}, not {phase!r}")
     if confirmatory.get("phase") != "confirmatory":
         out.append(f"the confirmatory pins' phase is {confirmatory.get('phase')!r}, not 'confirmatory'")
     if pilot.get("fire_id") == confirmatory.get("fire_id"):
-        out.append("the pilot and the confirmatory fire share a fire_id (each fire has its own)")
+        out.append(f"the {phase} and the confirmatory fire share a fire_id (each fire has its own)")
     arms = pilot.get("arms")
     if not isinstance(arms, list) or not arms or not all(isinstance(a, str) for a in arms):
-        return [*out, f"the pilot pins' arms {arms!r} are not a list of arm names"]
+        return [*out, f"the {phase} pins' arms {arms!r} are not a list of arm names"]
     wide = confirmatory.get("arms")
     if not isinstance(wide, list) or not set(arms) <= set(wide):
-        out.append(f"the confirmatory arms {wide!r} do not include every pilot arm {arms}")
-    for key in sorted((set(pilot) | set(confirmatory)) - set(PILOT_FREE_KEYS)):
+        out.append(f"the confirmatory arms {wide!r} do not include every {phase} arm {arms}")
+    for key in sorted((set(pilot) | set(confirmatory)) - set(free)):
         if key not in pilot or key not in confirmatory:
             out.append(f"pins key {key!r} is in one of the two pins only")
         elif key in PER_ARM_PIN_KEYS:
@@ -592,9 +629,9 @@ def pilot_equality_problems(pilot: Mapping[str, Any], confirmatory: Mapping[str,
                     continue
                 if arm not in a and arm not in b:
                     continue  # a map that names only some arms (a prior's goal); load_pins checks which it must name
-                out.append(f"pins {key}[{arm!r}] differs between the pilot and the confirmatory pins")
+                out.append(f"pins {key}[{arm!r}] differs between the {phase} and the confirmatory pins")
         elif pilot[key] != confirmatory[key]:
-            out.append(f"pins key {key!r} differs between the pilot and the confirmatory pins")
+            out.append(f"pins key {key!r} differs between the {phase} and the confirmatory pins")
     return out
 
 

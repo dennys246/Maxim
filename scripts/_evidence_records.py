@@ -252,6 +252,10 @@ class Ctx:
     # campaign's verdict as established (a TypeError instead). The gate's ctx reads base U HEAD records; the
     # Evidence-removal ratchet's base ctx reads the merge-base's only.
     retired: dict[str, str]
+    # B4 7b (§14.5): True while the candidate order judges OTHER B4 verdicts for one verdict's order, so those
+    # judgements do not each re-read the order (two verdicts would judge each other in a loop). Set only through
+    # dataclasses.replace on a copy, never on the gate's own ctx.
+    reading_order: bool = False
 
     def prereg_status(self, path: str) -> str | None:
         best = None
@@ -984,6 +988,8 @@ COMPLETE_RULES = {
     "b4_verdict": "b4_fire",
     "b4_narrow_verdict": "b4_fire",
     "b4_pilot_verdict": "b4_fire",
+    # 7b (approach note §14.2): the report-only engagement fire. No targets, no obligations (decision 26).
+    "b4_engagement_report": "b4_fire",
 }
 B4_KINDS = frozenset(k for k, rule in COMPLETE_RULES.items() if rule == "b4_fire")
 

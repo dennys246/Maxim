@@ -194,8 +194,8 @@ def pass_table_problems(table, where: str, *, at_base: bool = False) -> list[str
             out.append(f"{PASS_TABLE} at {where}: entry {kind!r} targets REPRODUCED, which only an O19 kind may")
         elif scopes_problem(kind, entry, at_base=at_base):
             out.append(f"{PASS_TABLE} at {where}: entry {kind!r}: {scopes_problem(kind, entry, at_base=at_base)}")
-        elif complete_problem(kind, entry.get("complete"), at_base=at_base):
-            problem = complete_problem(kind, entry.get("complete"), at_base=at_base)
+        elif complete_problem(kind, entry.get("complete"), at_base=at_base, values=entry.get("values")):
+            problem = complete_problem(kind, entry.get("complete"), at_base=at_base, values=entry.get("values"))
             out.append(f"{PASS_TABLE} at {where}: entry {kind!r}: {problem}")
     return out
 
@@ -422,7 +422,7 @@ def ruled_scope_problems(base_table, head_table) -> list[str]:
     return out
 
 
-def complete_problem(kind: str, complete, *, at_base: bool = False) -> str | None:
+def complete_problem(kind: str, complete, *, at_base: bool = False, values=None) -> str | None:
     """A kind with a code-owned complete-run rule MUST carry its `complete` block at HEAD (and no other kind may): a
     missing block would read as "no completeness check". At the MERGE-BASE a ruled kind may still lack its block (the
     PR adding the rule cannot also have added the block on main); the record judges refuse its verdicts meanwhile.
@@ -435,7 +435,7 @@ def complete_problem(kind: str, complete, *, at_base: bool = False) -> str | Non
     if not isinstance(complete, dict) or complete.get("rule") != rule:
         return f"needs a `complete` block with rule {rule!r}"
     if rule == "b4_fire":
-        return b4_complete_problem(complete)
+        return b4_complete_problem(complete, values, at_base=at_base)
     if rule == "exp53_runs":
         manifest = complete.get("manifest")
         if set(complete) != {"rule", "start", "manifest"} or not isinstance(complete.get("start"), dict):
@@ -752,12 +752,31 @@ def judged_class(row: L.Row) -> bool:
     return row.token in L.POSITIVE or row.token in ("PARTIAL", L.BY_TESTS)
 
 
-def b4_complete_problem(complete: dict) -> str | None:
+def b4_complete_problem(complete: dict, values=None, *, at_base: bool = False) -> str | None:
     """The ``b4_fire`` spec (B4 prerequisite 7, §3): the frozen phase, arm set, scenarios and trial numbers a fire of
-    this kind must run whole. The pins' phase and arms must equal it (``_evidence_b4``)."""
+    this kind must run whole. The pins' phase and arms must equal it (``_evidence_b4``). The kind's ``values`` sit
+    inside its phase's set (7b, approach note §14.2), and only the pilot kind carries the prereg's ordered
+    ``candidates`` (§14.5; pinned served identities, empty until #1632 fixes their form). A merge-base table from
+    before 7b may lack ``candidates`` (``at_base``), as ``values_problem`` lets it lack ``values``."""
     arms, scenarios, trials = complete.get("arms"), complete.get("scenarios"), complete.get("trials")
-    if set(complete) != {"rule", "phase", "arms", "scenarios", "trials"} or complete.get("phase") not in F.PHASES:
-        return f"`complete` must be exactly {{rule, phase, arms, scenarios, trials}} with phase one of {F.PHASES}"
+    phase = complete.get("phase")
+    keys = {"rule", "phase", "arms", "scenarios", "trials"} | ({"candidates"} if phase == "pilot" else set())
+    if at_base and phase == "pilot" and "candidates" not in complete:
+        keys -= {"candidates"}
+    if set(complete) != keys or phase not in F.PHASES:
+        return (
+            f"`complete` must be exactly {{rule, phase, arms, scenarios, trials}} (plus `candidates` for the pilot) "
+            f"with phase one of {F.PHASES}"
+        )
+    if values is not None and (not isinstance(values, list) or not set(values) <= F.PHASE_VALUES[phase]):
+        return f"`values` {values!r} must sit inside the {phase} phase's {sorted(F.PHASE_VALUES[phase])}"
+    candidates = complete.get("candidates", [])
+    if (
+        not isinstance(candidates, list)
+        or not all(isinstance(c, str) and c for c in candidates)
+        or len(set(candidates)) != len(candidates)
+    ):
+        return "`complete.candidates` must be a list of distinct non-empty strings (pinned served identities)"
     if (
         not isinstance(arms, list)
         or not arms

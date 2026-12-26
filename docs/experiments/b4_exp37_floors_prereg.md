@@ -389,3 +389,165 @@ Each was the owner's to decide, strict option first; all taken 2026-12-14 as (a)
     A candidate that cannot be served on the Linux leader is not eligible while D6 stands.
   - (b) Amend D6 for that candidate.
 - **Whole-leader stop per block:** confirmed by the owner 2026-12-14, as written (§Owner decisions taken).
+
+## Amendments
+
+**Amendment 1 — 2026-12-21, PRE-DATA, the B4 analysis, verdicts and cross-fire rules (prerequisite 7)**
+
+No B4 row, pilot or confirmatory, exists when this block lands. Its full derivation, with the design rounds behind each
+rule, is [b4_prereq7_evidence_approach.md](../plans/b4_prereq7_evidence_approach.md) §0–§12 and §14 (§13 is history
+only). Every decision below is the owner's, taken 2026-12-17 to 2026-12-21, each the recommended strict option (decisions
+27–30 came from the code review of this build, 2026-12-21).
+
+*Superseded by this block:* "Exact two-sample permutation tests on per-trial values" (§Gates); "Unpaired permutation
+test governs" (§What the review changed); the confirmatory hash "equals that candidate's pilot hash byte for byte"
+(§Row integrity); "`--b4-fence-pins` records each row's fence reasons without gating" (§Row integrity, Failures);
+"over engaged sessions" (§Scenarios, the `fire_pit` primary metric) and "fractions over engaged sessions" (§What the
+review changed): a gated arm that never engaged leaves its trial's metric undefined, and the trial is excluded and
+counted toward the bound (item 4); "#845 recall line counts per row" (§Gates, reported), now summed per arm and
+scenario (item 8); and "a table of failures and stops by cause" (§Row integrity, Reported): failures are tabled by
+cause × arm × scenario, while stops are counted in the bound, not by cause (items 3 and 8). Every
+later amendment written after the first B4 data row names its data file.
+
+1. **Fires and phases.** Pilot, engagement and confirmatory are separate fires, each with its own `fire_id`, pins
+   (`phase`), data file `<fire_id>.jsonl` and ledger path. One verdict per fire, append-only.
+
+   | Phase | Arms | n per scenario | Values |
+   |---|---|---|---|
+   | `pilot` | A, C_prior, C | 6 | `INCOMPLETE (pilot)`, `NO_HEADROOM (pilot)`, `MODEL_CHOSEN` |
+   | `engagement` | every gated chain: `A>B`, `C_prior>C`, `bare_llm>llm_notes`, `bare_C_prior>llm_notes_C` | 6 | `INCOMPLETE (engagement)`, `ENGAGEMENT_REPORTED` |
+   | `confirmatory` | the pass table's arms | 34 | `INCOMPLETE`, `NO_HEADROOM`, `NOT_ISOLATED`, `ISOLATED_FLOOR_MATCHED`, `FLOORS_BEATEN` |
+
+   The pilot's and the confirmatory's pins are equal on every key except `fire_id`, `phase` and `arms`; the engagement
+   fire's pins are equal to the confirmatory's except those three and `seed_base`. The engagement and confirmatory
+   seed sets `{seed_base + t}` are disjoint (the peer backend sends no seed, so a shared seed never meant a shared
+   trial). The verdict is written by `scripts/analyze_exp37.py --write-verdict`, which runs only at the pins'
+   `commit` (`executed_git_hash == pins.commit`).
+2. **Completeness.** A verdict needs every frozen trial DECIDED or EXHAUSTED: no early stop after a peek. A crashed fire
+   is resumed or voided; it has no verdict.
+3. **The bound.** Per scenario, failures are every failed attempt (a re-run's predecessor included; a ledger-consumed
+   attempt never opened counts) plus each trial whose final attempt passed with a gated arm's metric undefined. A
+   trial whose final attempt failed counts only through its failed attempts. Over the bound when `10 × failures > n`.
+4. **Metrics,** read only from passing final attempts.
+   - `fire_pit`: `fire_approach_action_count / fire_pit_engagement_count`, exact, from the row's two integers (never
+     the stored float); defined only when both are integers (not booleans), the denominator is > 0 and
+     0 ≤ numerator ≤ denominator.
+   - `deceptive_fire`: `first_contact_warm_self` as 1 or 0; defined only when it is a boolean.
+   - Non-contact (the sensitivity run only): `first_contact_warm_self` is None, the row's agent-action count is ≥ 1 and
+     equals its `total_actions`. Any other None is undefined.
+   - **The exclusion unit is the trial:** a trial with any gated arm's metric undefined is excluded from every gate and
+     counted once toward the bound.
+5. **Headroom.** `NO_HEADROOM` when the comparator mean is ≥ 0.70 (`fire_pit`) or ≤ 0.30 (`deceptive_fire`). The
+   confirmatory reads C; the pilot reads A and C.
+6. **The tests.** Every test is one-sided, Monte Carlo, R = 100,000 resamples; k counts resamples whose statistic is ≥
+   the observed one (ties count); p = (1 + k)/(1 + R); a test passes when p ≤ 0.05. Arithmetic is exact
+   (`fractions.Fraction`).
+   - **G1:** a two-sample permutation of the per-trial `d = B − C`, the `fire_pit` group against the `deceptive_fire`
+     group (scenarios are never paired by trial number). Statistic: mean of the first group minus mean of the second.
+   - **G2:** a sign flip on `dir·(B − bare_llm)` per scenario. **G3:** a sign flip on
+     `dir·[(B − C) − (llm_notes − llm_notes_C)]` per scenario. Statistic: the mean. The intersection-union test has
+     four legs, each at 0.05.
+7. **The random streams.** One stream per test label: `G1`, `G2:fire_pit`, `G2:deceptive_fire`, `G3:fire_pit`,
+   `G3:deceptive_fire`, and the same five with the suffix `:sens` for the sensitivity run.
+   - Seed bytes `S = sha256(f"b4-stats:{seed_base}:{fire_id}:{label}".encode()).digest()`; block i is
+     `sha256(S + i.to_bytes(8, "big"))` for i = 0, 1, …; the blocks form one bit stream, read byte by byte, most
+     significant bit first, across block boundaries.
+   - A draw below m takes `(m − 1).bit_length()` bits as a big-endian unsigned integer and rejects it if ≥ m; m = 1
+     takes no bits.
+   - Trials are in ascending trial id; G1's pooled vector is every `fire_pit` d, then every `deceptive_fire` d.
+   - G1, per resample: Fisher–Yates on the pooled vector, starting each resample from the input order, for i from
+     len − 1 down to 1, swap i with j = draw(i + 1); the first n_fp entries are the `fire_pit` group. G2/G3, per resample: one bit per trial in order, 1 flips that
+     trial's sign. Resamples r = 1 … R consume the stream in order.
+   - Bootstrap 95 % intervals are reported only: label prefix `b4-boot`, the trial resampled within its scenario,
+     R = 10,000, the 250th and 9,750th sorted statistics.
+8. **The verdict order.** Confirmatory, the first rule that applies: over the bound or an acked ledger event →
+   `INCOMPLETE`; a scenario without headroom → `NO_HEADROOM`; G1 fails → `NOT_ISOLATED`; G1 and all four G2/G3 legs
+   pass → `FLOORS_BEATEN`; otherwise `ISOLATED_FLOOR_MATCHED`. Pilot: `INCOMPLETE (pilot)`, then `NO_HEADROOM (pilot)`,
+   else `MODEL_CHOSEN`. Engagement: `INCOMPLETE (engagement)` for an acked event, else `ENGAGEMENT_REPORTED`.
+   Reported with the confirmatory, never gating: P(engaged) per arm, the B − C engagement difference per scenario
+   with its declared direction, the sensitivity run (non-contact scored 0), a caveat when P(engaged) differs between
+   the arms of a gated pair by more than 0.20, and (decision 29) §Gates' reported contrasts per scenario as exact mean
+   differences over the trials where both arms' metrics are defined, with that n: B − A (anti-correlated with A),
+   A − `maxim_all_off`, `maxim_all_off` − `bare_llm`, `llm_notes` − `bare_llm`, and the levels of B and `llm_notes`;
+   and the #845 recall line counts per arm and scenario. Every phase reports its sessions per arm and scenario (ok,
+   failed, sim times) and the failures table by cause × arm × scenario (§Row integrity, Reported).
+9. **Ledger activity and acks.** The analyzer reads the ledger's activity live at analysis (no gh auth: no verdict),
+   from the fire's first ledger push to the read, at most 28 days. Any `owner_exception` or `fire_invalidated` ack, of
+   any `fire_id`, whose `at` falls in that window, and any acknowledged bypass dated in it, gives the fire `INCOMPLETE`;
+   un-acked non-push activity or an un-acked bypass refuses the verdict. An undatable ack refuses every fire. The gate
+   re-checks the acks at its own ref, so an ack added later demotes the verdict's support.
+10. **The 28-day limit.** A fire must finish and be analyzed within 28 days of its first ledger push. Each launch
+    refuses a plan whose estimate, `max(per-session sim time) × sessions × 2 + 2 days`, exceeds it. The engagement
+    fire uses the pilot's measured times, failed and timed-out sessions included; the confirmatory uses the
+    engagement fire's; a launch refuses when any of those sessions has no sim time ("no measurement, no launch").
+    These launch refusals are the harness's preflights (B4 prerequisite 7b-2); the analysis reports
+    `sessions_without_duration` and the longest sim time for them to read.
+    **The pilot's per-session upper bound is 7,200 s,** and the pilot launch refuses a sub-sim timeout above it (the
+    measured full-sim time is ≈ 750 s on Qwen2.5-14B and ≈ 1,650 s on Qwen2.5-32B).
+11. **The cross-fire rule.** A confirmatory verdict with a judged value counts only if every fire on the B4 ledger, read
+    at the fetched tip, is this verdict's own fire, its named `MODEL_CHOSEN` pilot, its named `ENGAGEMENT_REPORTED`
+    engagement fire, or voided in `docs/experiments/b4_fire_voids.json` at the merge-base. Every void is the owner's
+    committed override, exactly `{fire_id, reason, decided}`, append-only, landing alone. The pilot's last block-open
+    precedes the engagement fire's first, whose last precedes the confirmatory's first, by the box-written `utc`; each
+    fire's ledger records at the fetched tip equal those at its own stamped tip. A row citing a B4 verdict whose fire is
+    voided sits below PARTIAL. A judged result stands until the owner voids it (decision 6).
+12. **The engagement fire decides nothing.** It chooses, skips, holds and voids nothing; it feeds the launch preflight
+    and the report, and its committed verdict must be on main by the confirmatory's window start; neither it nor the
+    named pilot may be voided. Its rows carry an allow-list of identity, provenance and measurement fields only (no
+    metric values, contrasts or free text): the measurement fields are the booleans `metric_defined` and `engaged`,
+    computed at the source with the analysis's own definitions (item 4). The trial's logs are deleted after the row is
+    written. Engagement data is never a reason to skip a candidate or void a fire.
+13. **The candidate order (OB5).** The candidates, in order, are Qwen2.5-14B, then Qwen2.5-32B, each eligible only if
+    the Linux leader can serve it (OB13). A candidate is its pins' `served_identity` (decision 27), never a model name.
+    Those identities wait on #1632, so the machine-readable list below is empty, and while it is empty every
+    confirmatory verdict refuses. A later PRE-DATA amendment states them in the same form of line. The gate reads the
+    line only from the highest-numbered amendment that has ever carried one, which must be a declared PRE-DATA
+    amendment, unchanged since it first appeared on main and merged before the first block-open on the B4 ledger
+    (an amendment's text is every block headed with its number, to the next header or heading outside a code fence;
+    a heading here is a line starting with `#` at column 0, so an indented or underlined heading does not end it;
+    an amendment header is found even inside a code fence, so an amendment never quotes another's header),
+    and requires the pass table's
+    `b4_pilot_verdict` `candidates` to equal it (decisions 22, 30).
+    - A candidate with any established `NO_HEADROOM (pilot)` or confirmatory `NO_HEADROOM` verdict, voided or not, is
+      passed for good. Otherwise its latest pilot verdict in ledger order decides it: `MODEL_CHOSEN` chooses it;
+      `INCOMPLETE (pilot)` blocks until it is re-piloted (after the owner voids that pilot).
+    - A candidate the Linux leader cannot serve is passed by an entry in `docs/experiments/b4_pilot_skips.json`, exactly
+      `{candidate, reason, decided}`, append-only, landing alone. The only reason is `not_servable_on_pinned_box`. A skip
+      is refused for a candidate with any pilot verdict, and counts only if the commit adding it is a first-parent
+      ancestor of the stamped commit of every unvoided fire of a later candidate.
+    - The confirmatory's model is the first candidate not passed, and its latest pilot verdict is the named pilot. A
+      chosen model that becomes unavailable after its pilot, or no candidate left, leaves T1-2 STALE until a new
+      prereg.
+
+    B4 candidates (machine-readable): `[]`
+14. **The freeze.** Before a confirmatory fire's first ledger push, a scoped PRE-DATA amendment naming
+    `<fire_id>.jsonl` and stating the confirmatory pins' sha256 is on main (first-parent merge time at or before the
+    window start), and its text has not changed since it first appeared. The sha must sit in the amendment's own
+    text, above any markdown heading (a `#` line outside a code fence ends the amendment, as item 13 says).
+15. **The gate recomputes.** In a PR that adds or changes a B4 verdict or its data, the evidence gate loads
+    `scripts/_b4_analysis.py` as the blob at `pins.commit` and recomputes the value and every statistic from the bound
+    data (every record of the fire, unshaped: the pinned analysis reads the sessions' fields itself), the stamped
+    ledger tip and the acks at the stamped commit; any difference refuses. The live activity read cannot be repeated,
+    so its stamp (repo, head, read time) is a record. That file is stdlib-only, imports no repo module, and its frozen
+    entry point is `analyze(fire: Mapping[str, Any]) -> dict[str, Any]` (format `b4_analysis/1`).
+16. **Fields the rows carry for the analysis** (written by the harness, B4 prerequisite 7b-2, before any fire): on
+    every session, `duration_s`, failed sessions included (7b-2 also removes `benchmark_cross_session`'s 0.0 default
+    for it, so a missing time is never a measured zero); on a failed session, `failure_cause`, an identifier (the
+    exception's class name); on every passing confirmatory row, `examine_recall_line_count` (#845); on a gated
+    confirmatory `deceptive_fire` row with no contact, `agent_action_count` and `total_actions` (the non-contact rule).
+    A missing or malformed `failure_cause`, recall count or non-contact count (absent, null or not a non-negative
+    integer) refuses the verdict. A missing `duration_s` is
+    counted (`sessions_without_duration`), never guessed or read as zero, and the next launch's preflight refuses on
+    it (item 10).
+
+**Residuals, stated.**
+- The engaged flag is effect-correlated, so the engagement report is a partial read of the effect. Nothing in the gate
+  acts on it; the owner's choice to launch or not, or to void a chosen pilot and re-pilot, is outside the gate, and a
+  void is a committed override.
+- A repeat engagement fire (after an owner void) can re-roll the time estimate: cost only.
+- A direct or fast-forward push to `main` that bypasses branch protection could backdate a skip's ancestry.
+- A confirmatory that outruns 28 days gets no verdict; re-firing needs the owner's void.
+- The gap between the nightly ledger check and an ack, for the activity stamp (OB17's residual).
+- The analysis is pinned at `pins.commit`, but the attempt counting that feeds it (`scripts/_b4_attempts.py`) is the
+  gate's current code (decision 28). If it changes on main during a fire, the recompute differs and the gate refuses:
+  the fire is stranded until the owner voids it. That costs a fire, never admits one.

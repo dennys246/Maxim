@@ -21,7 +21,8 @@ Rules, judged at HEAD against the merge-base:
   obligation of every obliging verdict whose fire is not voided in the owner's registry on the merge-base decides
   (DROPPED over narrow; narrow's due date from the latest such data time), so this lint is never looser than the
   verdict the gate lets stand. B4 verdicts are append-only by (fire_id, value); the registry is append-only and
-  changes only in a PR of its own.
+  changes only in a PR of its own. The pilot skips registry (§14.5) takes the same three rules: well formed,
+  append-only, and changed only in a PR of its own.
 
     python scripts/lint_bf2_obligation.py          # CI lint job
     python scripts/lint_bf2_obligation.py --base <sha>
@@ -38,7 +39,7 @@ import json
 import math
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import MappingProxyType
 
@@ -46,6 +47,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import _b4_order  # noqa: E402
 import _evidence_b4  # noqa: E402
 import _ledger as L  # noqa: E402
 import _lint_git  # noqa: E402
@@ -151,7 +153,11 @@ def obligation_problems(repo: Repo, base: str, *, ctx=None) -> list[str]:
     """Every BF2 obligation violation at HEAD against ``base``, and the B4 verdicts' append-only rule."""
     if ctx is None:
         ctx, _ = build_ctx(repo, base)
-    failures: list[str] = [*b4_append_only_problems(repo, base), *b4_voids_problems(repo, base)]
+    failures: list[str] = [
+        *b4_append_only_problems(repo, base),
+        *b4_voids_problems(repo, base),
+        *b4_skips_problems(repo, base),
+    ]
     rows = {r.id: r for r in L.parse((repo.blob("HEAD", L.LEDGER_PATH) or b"").decode("utf-8"))[0]}
     for owner, ob in obligations(ctx.table).items():
         failures += _one_obligation(owner, ob, repo, base, ctx, rows)
@@ -179,33 +185,52 @@ def b4_voids_problems(repo: Repo, base: str) -> list[str]:
     """The owner's B4 voids registry (prereq 7 approach note §12, §12.1): well formed at HEAD, append-only (every entry
     on main unchanged at HEAD), and changed only in a PR that changes nothing else, so each void is its own reviewed
     PR."""
+    return registry_problems(
+        repo, base, label="B4 voids", path=_evidence_b4.VOIDS_PATH, read=_evidence_b4.voids, entry="the void of",
+        alone="a void lands in a PR of its own (§12.1)",
+    )  # fmt: skip
+
+
+def b4_skips_problems(repo: Repo, base: str) -> list[str]:
+    """The owner's B4 pilot skips registry (approach note §14.5): the same three rules as the voids registry, so each
+    skip is its own reviewed PR and no skip is edited or dropped once on main."""
+    return registry_problems(
+        repo, base, label="B4 skips", path=_b4_order.SKIPS_PATH, read=_b4_order.skips, entry="the skip of",
+        alone="a skip lands in a PR of its own (§14.5)",
+    )  # fmt: skip
+
+
+def registry_problems(
+    repo: Repo, base: str, *, label: str, path: str, read: Callable[[Repo, str], Mapping], entry: str, alone: str
+) -> list[str]:
+    """An owner registry at ``path`` (``read(repo, ref)`` -> key -> entry, raising on any malformed byte): well formed
+    at HEAD and on the merge-base, append-only (every merge-base entry unchanged at HEAD), and landing alone (each PR or
+    push unit that changes it changes nothing else)."""
     try:
-        head = _evidence_b4.voids(repo, "HEAD")
-        on_main = _evidence_b4.voids(repo, base)
-    except GateError as exc:
-        return [f"B4 voids: {exc}"]
+        head = read(repo, "HEAD")
+        on_main = read(repo, base)
+    except (GateError, _b4_order.OrderError) as exc:
+        return [f"{label}: {exc}"]
     out = [
-        f"B4 voids: the void of {fire} on main is gone or changed at HEAD (the registry is append-only)"
-        for fire, entry in sorted(on_main.items())
-        if head.get(fire) != entry
+        f"{label}: {entry} {key} on main is gone or changed at HEAD (the registry is append-only)"
+        for key, value in sorted(on_main.items())
+        if head.get(key) != value
     ]
-    for where, files in landed(repo, base):
-        others = sorted(files - {_evidence_b4.VOIDS_PATH})
-        if _evidence_b4.VOIDS_PATH in files and others:
-            out.append(
-                f"B4 voids: {_evidence_b4.VOIDS_PATH} changes in {where}, which also changes {others[:5]}: a void "
-                "lands in a PR of its own (§12.1)"
-            )
+    for where, files in landed(repo, base, path):
+        others = sorted(files - {path})
+        if path in files and others:
+            out.append(f"{label}: {path} changes in {where}, which also changes {others[:5]}: {alone}")
     return out
 
 
-def landed(repo: Repo, base: str) -> list[tuple[str, set[str]]]:
+def landed(repo: Repo, base: str, path: str) -> list[tuple[str, set[str]]]:
     """(what landed, the files it changed): on a pull request the PR's net diff against its merge-base; on a push to
     main, each merged unit on its own (``_lint_git.push_units``, #1089), since the range from the last green push can
-    hold several PRs and judging it whole would leave main red after an innocent neighbour merged (round-4 review)."""
+    hold several PRs and judging it whole would leave main red after an innocent neighbour merged (round-4 review).
+    ``path`` is the registry asking: a push range that never touches it is not split (round-5 NIT)."""
     if os.environ.get("GITHUB_EVENT_NAME") != "push":
         return [("this PR", repo.changed(base))]
-    if not repo.git("log", "--full-history", "--format=%H", f"{base}..HEAD", "--", _evidence_b4.VOIDS_PATH).strip():
+    if not repo.git("log", "--full-history", "--format=%H", f"{base}..HEAD", "--", path).strip():
         return []  # the registry did not change in the range: no per-PR split, no API calls (round-5 NIT)
     groups: list[tuple[object, list[str]]] = []
     for unit in _lint_git.push_units(repo.root, base):
