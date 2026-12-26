@@ -33,12 +33,14 @@ def fake_push(
     prs: dict[str, dict[str, Any]] | None = None,
     pr_commit_dates: dict[int, list[str]] | None = None,
     paginate: bool = False,
+    listings: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[str]:
     """Make ``root``'s HEAD a push to main. ``before`` defaults to ``HEAD^``; ``green`` (default: ``{before}``)
     are the commits whose push run's lint job succeeded; ``prs`` maps a landed commit to its merged PR
     ({number, title, body}); ``pr_commit_dates`` lists a PR's commits' committer dates, oldest first, as the real
-    API orders them; ``paginate`` serves a full first page of unrelated runs so the green ones are on page 2.
-    Returns the API paths requested, in order."""
+    API orders them; ``paginate`` serves a full first page of unrelated runs so the green ones are on page 2;
+    ``listings`` serves a commit's ``commits/{sha}/pulls`` listing verbatim (it wins over ``prs``), for a test that
+    states the merge commit, base and head itself. Returns the API paths requested, in order."""
     before = before or rev(root, "HEAD^")
     after = after or rev(root, "HEAD")
     green = {before} if green is None else green
@@ -64,8 +66,12 @@ def fake_push(
             return {"workflow_runs": real if path.endswith("&page=2") else []}
         if "/actions/runs/" in path and path.endswith("/jobs?per_page=100"):
             return {"jobs": [{"name": "lint", "conclusion": "success"}]}
-        if path.startswith(f"repos/{REPO}/commits/") and path.endswith("/pulls"):
+        if path.startswith(f"repos/{REPO}/commits/") and "/pulls" in path:
+            # Strict: the listing is read only at the page size `_merged_pr` judges completeness by.
+            assert path.endswith(f"/pulls?per_page={_lint_git._LISTING_PAGE}"), f"unpaged listing read: {path}"
             sha = path.split("/")[-2]
+            if listings is not None and sha in listings:
+                return listings[sha]
             pr = prs.get(sha)
             return [] if pr is None else [{**pr, "merged_at": "2026-10-04T00:00:00Z", "base": {"ref": "main"}}]
         if "/pulls/" in path and "/commits" in path:
