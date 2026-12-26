@@ -51,7 +51,10 @@ def sim_audio_salience_novelty() -> "tuple[float, float]":
         if not raw:
             return default
         try:
-            return max(0.0, min(1.0, float(raw)))
+            value = float(raw)
+            if value != value:  # "nan" parses and min/max turns it into 1.0 (D9, B2 #1352)
+                raise ValueError(raw)
+            return max(0.0, min(1.0, value))
         except (TypeError, ValueError):
             logger.warning("%s=%r is not a float — using default %.2f", var, raw, default)
             return default

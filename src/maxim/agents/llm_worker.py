@@ -453,7 +453,7 @@ class LLMWorker:
 
         Returns True if queued, False if queue full.
         """
-        old_timeout = self._llm_timeout
+        old_timeout = request.timeout_override or self._llm_timeout  # what the timed-out call ran under (D9)
         request.timeout_override = timeout_s
         logger.info("Retrying LLM request with timeout=%.0fs (was %.0fs)", timeout_s, old_timeout)
         return self._resubmit(request, job_suffix="retry")
@@ -666,13 +666,16 @@ class LLMWorker:
         # #1227: the call's identity is the BOUND one (the boundary's context_scope, re-entered by the pool job from
         # the request's capture, ``_process_request``). Before #1227 this re-bound the contextvar from the request
         # dict, so every AUT planning call reported ``llm_worker``; the dict now names only the code path.
+        # The timeout THIS call runs under: a timeout retry's override, else the worker's own. The marker below
+        # reports it, so a second retry doubles what the call was allowed, not the base again (D9, B2 #1352).
+        allowed_s = timeout_override or self._llm_timeout
         try:
             result = self._timed_caller.call_with_timeout(
                 self._llm.generate_json,
                 prompt,
                 temperature,
                 max_tokens,
-                timeout_s=timeout_override or self._llm_timeout,
+                timeout_s=allowed_s,
                 provider_hint=provider_hint,
                 request_context=request_context,
                 system_override=system_override,
@@ -701,8 +704,8 @@ class LLMWorker:
             return None
         if result is TIMED_OUT:
             # Final timeout exceeded
-            logger.warning("LLM call timed out after %.1fs", self._llm_timeout)
-            return {"_timeout": True, "_timeout_s": self._llm_timeout}
+            logger.warning("LLM call timed out after %.1fs", allowed_s)
+            return {"_timeout": True, "_timeout_s": allowed_s}
         return result
 
     def _track_inflight_cancel(self, cancel_event: threading.Event) -> None:

@@ -137,6 +137,9 @@ def _safe_float_env(
     except (ValueError, TypeError):
         logger.warning("Invalid %s=%r, using default %s", name, raw, default)
         return default
+    if value != value:  # "nan" parses but passes every bound check: invalid input (D9, B2 #1352)
+        logger.warning("Invalid %s=%r, using default %s", name, raw, default)
+        return default
     if min_value is not None and value < min_value:
         return min_value
     if max_value is not None and value > max_value:
