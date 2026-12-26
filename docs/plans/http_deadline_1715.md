@@ -42,7 +42,12 @@ thread, client or endpoint.
   passes through unless a cancel event is bound. Under a bound cancel event (`utils/cancellation.py`) a read waits in
   0.25 s slices and raises a typed cancel once the event is set; writes are never sliced (httpcore's sync write loses
   the bytes it sent when a timeout lands mid-buffer). The TLS-in-TLS residual below also bounds that cancel's latency:
-  its read may flush pending TLS output under a slice's timeout. The paragraph below is the original #1715 scope.
+  its read may flush pending TLS output under a slice's timeout. Both SDK backends' clients carry the deadline backend
+  too (`address_checked_client`, #1902). A backend's retry loop must not retry a cancel: the cancel is typed as an
+  httpcore timeout, so each SDK retried it after its own backoff and the call ran on 1–6 s past the cancel. Both SDK
+  clients are built with `max_retries=0`, and both loops check `is_cancelled()` before each attempt and back off
+  through `cancellation.wait_unless_abandoned` (#2016). The paragraph below is the original #1715 scope; its "not
+  changed" no longer holds for the SDK clients.
 - **Every backend the `_external*` clients use returns `_DeadlineStream`s** (the registry knows them by name,
   `_DEADLINE_ENDPOINTS`). Other clients, the LLM and peer endpoints and the OpenAI SDK's, are not changed, except
   that their address-checking backend subclasses the deadline backend, which passes through when no deadline is set:

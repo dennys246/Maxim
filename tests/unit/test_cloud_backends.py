@@ -158,7 +158,7 @@ class TestAnthropicBackend:
         assert _is_capacity_error(other) is False
 
     def test_retry_after_seconds_parsing(self):
-        from maxim.models.language.anthropic_backend import _retry_after_seconds
+        from maxim.models.language.cancellation import retry_after_seconds as _retry_after_seconds
 
         err = Exception("429")
         err.response = MagicMock()
@@ -215,7 +215,7 @@ class TestAnthropicBackend:
         backend._client = fake_client
 
         # Patch backoff sleep so the test is instant.
-        with patch("maxim.models.language.anthropic_backend.shutdown_wait", return_value=False):
+        with patch("maxim.models.language.anthropic_backend.wait_unless_abandoned", return_value=False):
             resp = backend.complete_with_usage(system="s", user="u", max_tokens=16, temperature=0.0)
         assert calls["n"] == 2  # retried once
         assert resp.input_tokens == 10  # succeeded on retry
@@ -235,7 +235,7 @@ class TestAnthropicBackend:
         fake_client = MagicMock()
         fake_client.messages.create.side_effect = _create
         backend._client = fake_client
-        with patch("maxim.models.language.anthropic_backend.shutdown_wait", return_value=False):
+        with patch("maxim.models.language.anthropic_backend.wait_unless_abandoned", return_value=False):
             resp = backend.complete_with_usage(system="s", user="u", max_tokens=16, temperature=0.0)
         assert resp.content == ""  # failed
         assert calls["n"] == 3  # 1 initial + 2 generic retries (NOT 7)
