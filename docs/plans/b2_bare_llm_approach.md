@@ -236,7 +236,9 @@ D1 (`<think>` stripping in the AUT) is withdrawn by finding 2.
   `nan` defect at three more bounded float readers (`router._inference_lock_timeout_s`,
   `lane_backends._safe_float_env`, `leader_proxy._resolve_keepalive_interval_s`), and its delta round three more
   (`cloud_dispatch._routing_cost_cap`, `audio_orient_wiring.sim_audio_salience_novelty`, the NAc temporal-credit
-  weight, now `nac._with_temporal_credit_weight_env`).
+  weight, now `nac._with_temporal_credit_weight_env`), and on the owner's word (2026-12-26) the last five bounded ones
+  (`drain_routing._cache_ttl` / `_probe_interval`, `stall_threshold._read_clamped_env`, `capabilities._mps_effective_vram_gb`,
+  `StallDetector._configure`); the shared reader and the unclamped readers are filed separately.
 
 ## Risks
 

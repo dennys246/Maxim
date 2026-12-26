@@ -251,6 +251,10 @@ class StallDetector:
 
         try:
             check_interval_s = float(_os.environ.get("MAXIM_SIM_STALL_CHECK_INTERVAL_S", "3.0"))
+            if (
+                check_interval_s != check_interval_s
+            ):  # "nan" parses and min/max turns it into a bound: invalid (D9, B2 #1352)
+                raise ValueError("nan")
         except ValueError:
             check_interval_s = 3.0
         # Interactive mode: orchestrator legitimately does more actions between

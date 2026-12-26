@@ -126,6 +126,10 @@ def _mps_effective_vram_gb(
 
             raw = os.environ.get("MAXIM_MPS_VRAM_HEADROOM", "0.75")
             headroom_factor = float(raw)
+            if (
+                headroom_factor != headroom_factor
+            ):  # "nan" parses and min/max turns it into a bound: invalid (D9, B2 #1352)
+                raise ValueError(raw)
         except (ValueError, TypeError):
             headroom_factor = 0.75
     # Clamp to sane range. Below 0.25 risks starving the OS; above 0.85

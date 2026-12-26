@@ -33,7 +33,7 @@ def test_the_cloud_cost_cap_override_treats_nan_as_invalid(monkeypatch: pytest.M
     from maxim.models.language.cloud_dispatch import _routing_cost_cap
 
     monkeypatch.setenv("MAXIM_TEST_COST_CAP", "nan")
-    assert _routing_cost_cap("MAXIM_TEST_COST_CAP", 5.0) == 5.0  # the config value, not a 0 that disables cloud
+    assert _routing_cost_cap("MAXIM_TEST_COST_CAP", 5.0) == 5.0  # the config value, not a 0 (no limit) cap
 
 
 def test_the_sim_audio_salience_treats_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,3 +52,26 @@ def test_the_nac_temporal_credit_weight_treats_nan_as_invalid(monkeypatch: pytes
     assert _with_temporal_credit_weight_env(NACConfig()).temporal_credit_weight == 0.3  # unchanged, not 1.0
     monkeypatch.setenv("MAXIM_NAC_TEMPORAL_CREDIT_WEIGHT", "0.5")
     assert _with_temporal_credit_weight_env(NACConfig()).temporal_credit_weight == 0.5
+
+
+def test_the_drain_readers_treat_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.peer import drain_routing
+
+    monkeypatch.setenv("MAXIM_DRAIN_CACHE_TTL_S", "nan")
+    assert drain_routing._cache_ttl() == drain_routing._DEFAULT_CACHE_TTL_S  # not the 60 s ceiling
+    monkeypatch.setenv("MAXIM_AUTO_UNDRAIN_PROBE_INTERVAL_S", "nan")
+    assert drain_routing._probe_interval() == drain_routing._DEFAULT_PROBE_INTERVAL_S  # not the 600 s ceiling
+
+
+def test_the_stall_threshold_reader_treats_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.runtime.stall_threshold import _read_clamped_env
+
+    monkeypatch.setenv("MAXIM_STALL_FLOOR_S", "nan")
+    assert _read_clamped_env("MAXIM_STALL_FLOOR_S", 45.0, lo=5.0, hi=3600.0) == 45.0  # not the 3600 s ceiling
+
+
+def test_the_mps_headroom_treats_nan_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.runtime.capabilities import _mps_effective_vram_gb
+
+    monkeypatch.setenv("MAXIM_MPS_VRAM_HEADROOM", "nan")
+    assert _mps_effective_vram_gb(32.0) == pytest.approx(32.0 * 0.75)  # the default, not the 0.25 floor
