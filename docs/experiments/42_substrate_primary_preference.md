@@ -1,5 +1,9 @@
 # Exp 42 — Substrate-Primary Preference: does the unmasked substrate learn to prefer the safe source over the harmful one? (GRADUATE — frozen result folded; gating-OFF ablation graduates identically → B7 redundant, B8 load-bearing)
 
+> **Correction 2026-12-26:** Exp 38 and Exp 40, cited below as "dominance", are withdrawn: the hearth's harm never
+> reached the agent ([account](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)).
+> This experiment's own result does not rest on them: it ran substrate-primary, where the effect is connected.
+
 **Status:** FIRED 2026-06-23 — **GRADUATE #6**; MAINTAINED by the
 [Exp 42b](42b_drive_pain_fold_revalidation.md) re-validation on 2026-07-29.
 The pre-fire draft and frozen decision rules remain below as the historical record.

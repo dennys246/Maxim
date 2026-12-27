@@ -239,6 +239,10 @@ the coupling follows the LLM's prior: the prior dominates it, or the substrate a
 substrate act, and escalating only when it is unsure, replaces that coupling without a new bus or bio-system. The
 arbiter is proposed as the deferred ExecutiveFunction Stage 3.
 
+*Correction 2026-12-26:* Exp 38 and 40 are withdrawn, because the harm never reached the agent
+([account](docs/experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)), so
+they no longer support "the prior dominates it". Exp 49 and Exp 37 are unaffected by the withdrawal.
+
 ### Tradeoffs
 
 - A per-tick arbiter adds a third control path to a loop still being decomposed. That is why no `src/` lands

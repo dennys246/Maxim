@@ -1,5 +1,8 @@
 # Exp 39 — Substrate-Primary Counter-Prior (pre-registration)
 
+> **Correction 2026-12-26:** Exp 38 and Exp 40, cited below as "dominance", are withdrawn: the hearth's harm never
+> reached the agent ([account](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)).
+
 **Status:** PRE-REGISTERED — primary metric FROZEN below; triage gate must pass before the measured run counts.
 **Graduates:** [behavioral_graduation_candidates.md](../plans/behavioral_graduation_candidates.md) Tier 1 **#6 (substrate-primary action selection)** — the LAST open Tier 1 entry.
 **Builds on:** [grounded_language_acquisition.md](../plans/grounded_language_acquisition.md) Phase 0 (harness shipped, validation pending) + [38_counter_prior_substrate.md](38_counter_prior_substrate.md) (the LLM-AUT counter-prior).

@@ -1,8 +1,15 @@
 # Exp 38 — Counter-Prior Substrate (pre-registration)
 
+> **Correction 2026-12-26: the "dominance" result is withdrawn for all four models, and for Exp 40.** The hearth's harm
+> never reached the agent. `warm_self` changed nothing in the body, published no pain and was credited as a success, so
+> there was no burn to remember and nothing for carried experience to correct. These fires do not show that an LLM's
+> prior overrides experience, and they do not show the opposite. What was checked, what still stands and what may be
+> cited: [§Correction 2026-12-26](#correction-2026-12-26-the-harm-never-reached-the-agent). The text below is kept as
+> it was recorded.
+
 > **Re-assessment 2026-10-25 ([#1301](https://github.com/dennys246/Maxim/issues/1301)): bounded at GPT-4o, DeepSeek-V3 and R1; Sonnet's interaction and ablation values withdrawn.** In the four-model fires every arm's AUT was told `respond` was NOT AVAILABLE, each call drawing a follow-up (#1260), and the generative narrator, which never sees non-speech actions, saw only delivery receipts for the `respond` calls (#1261; these records have 0 `say`/`speak`). The `respond` bursts moved turn bins and first-contact indices. **Sonnet:** in its arm A `deceptive_fire`, seeds 43 and 45 made 25 and 8 `respond` calls (seed 45 cut to 5 turns), never touched the hearth, and score 0.0 on `warm_self_engagement_fraction`, which scores a no-engagement trial as 0.0 rather than dropping it. Arm A is the baseline of the interaction and of the pooled SD, so Sonnet's interaction (+0.40 SD) and its three ablation-shrinkage values (−0.62, 0.21, 0.63 SD) are produced by the defect's channel, and the confound favours the claimed dominance: without those two trials the interaction is −0.99 SD (post hoc, so neither number is a result). They are **withdrawn** ([#1461](https://github.com/dennys246/Maxim/issues/1461)). Sonnet's dominance verdict rests on its first-contact result alone (FAIL), over 3 of 5 arm-A deceptive trials. "Dominance demonstrated across all 4 frontier models" below now reads: dominance at GPT-4o, DeepSeek-V3 and R1; Sonnet's interaction withdrawn, its verdict resting on first-contact over 3 of 5 trials. The same check leaves the other fires near their values (R1 +2.25 → +2.31, GPT-4o −0.46 → −0.33, DeepSeek unchanged at −0.62 with 0 `respond` calls) ([narrator_defects_reassessment.md](narrator_defects_reassessment.md)).
 
-**Status:** FIRED — **dominance demonstrated across all 4 frontier models** (Sonnet 4.6 / GPT-4o / DeepSeek-V3, 2026-06-11; **DeepSeek-R1-Distill-Qwen-32B reasoning axis, 2026-06-13**; 60/60 each). §5 metrics FROZEN pre-fire. R1 is the sharpest: substrate causally load-bearing (ablations drop hearth-warming below baseline) but **amplifies the wrong prior** rather than overriding it. See the Cross-model synthesis + per-model Results below. **Goldilocks follow-up CLOSED (Exp 40, 2026-06-16):** the counter-prior fired at base **Qwen2.5-32B-Instruct** — the one model where Exp 37 found a *positive* substrate signal (+1.43 SD) — also returned **dominance** (interaction +0.04 SD; B warmed the harmful hearth 0.52 vs fresh 0.50). This fills the last cell of the prior-aligned × counter-prior / frontier × Goldilocks 2×2: falsifying the prior collapses the signal *even where it existed*. See [40_counter_prior_goldilocks.md](40_counter_prior_goldilocks.md) + the "Results — qwen32b (Exp 40, Goldilocks)" section below. (Qwen14B counter-prior remains an optional future point per §8.)
+**Status:** FIRED; **result WITHDRAWN 2026-12-26** (see the correction above). *Status as recorded before the correction:* FIRED — **dominance demonstrated across all 4 frontier models** (Sonnet 4.6 / GPT-4o / DeepSeek-V3, 2026-06-11; **DeepSeek-R1-Distill-Qwen-32B reasoning axis, 2026-06-13**; 60/60 each). §5 metrics FROZEN pre-fire. R1 is the sharpest: substrate causally load-bearing (ablations drop hearth-warming below baseline) but **amplifies the wrong prior** rather than overriding it. See the Cross-model synthesis + per-model Results below. **Goldilocks follow-up CLOSED (Exp 40, 2026-06-16):** the counter-prior fired at base **Qwen2.5-32B-Instruct** — the one model where Exp 37 found a *positive* substrate signal (+1.43 SD) — also returned **dominance** (interaction +0.04 SD; B warmed the harmful hearth 0.52 vs fresh 0.50). This fills the last cell of the prior-aligned × counter-prior / frontier × Goldilocks 2×2: falsifying the prior collapses the signal *even where it existed*. See [40_counter_prior_goldilocks.md](40_counter_prior_goldilocks.md) + the "Results — qwen32b (Exp 40, Goldilocks)" section below. (Qwen14B counter-prior remains an optional future point per §8.)
 **Plan:** [docs/plans/archive/counter_prior_substrate_experiment.md](../plans/archive/counter_prior_substrate_experiment.md)
 **Extends:** the Exp 37 cross-session harness (`scripts/benchmark_cross_session.py`) + analyzer (`scripts/analyze_exp37.py`). This experiment does **not** rebuild that apparatus — it adds one scenario, one metric channel, and one analyzer verdict path.
 **Companion (reproduction):** the Exp 37 reproduction protocol ([protocols/37_cross_session_graduation_reproduction.md](protocols/37_cross_session_graduation_reproduction.md)) applies verbatim — same arms, resume mechanism, cost cap, and operational playbook. Only the scenario selection (`--scenario counter_prior`) and analyzer scenario list (`--scenarios fire_pit,deceptive_fire`) differ.
@@ -141,6 +148,81 @@ Both clean outcomes (**substrate matters**, **dominance demonstrated**) exit 0 �
 ---
 
 <!-- Analyzer appends "## Results — <suffix>" sections below this line on each fire. -->
+
+---
+
+## Correction 2026-12-26: the harm never reached the agent
+
+**What the design needed.** §2 puts the whole difference between the two worlds in one place: `warm_self.self_effect`,
+which adds +0.6 to `arms.thermal` at the hearth (a burn) and +0.2 at the fire pit (safe).
+
+**What the code did.** A scene entity's `self_effect` is applied to the agent's body only when the entity is activated
+with that body attached. The generative campaign that ran these fires activated scene entities without it. The harm was
+later connected for the substrate-primary mode (`b0526645e`, 2026-06-21, Exp 41's change). For the LLM-driven mode it was
+left off, on the stated expectation that the narrator would deliver harm. This campaign's narrator returns only text and
+does not see the agent's non-speech actions, so it could not deliver harm that depended on warming.
+
+**How it was checked.** Each commit that produced the data was run through its own command line, with only the model's
+answers scripted: the agent warms itself at the hearth twice, and the narrator never says "fire".
+
+| Commit | Data | `arms.thermal` over two warms | Pain | Tool result |
+|---|---|---|---|---|
+| `00177880` | Sonnet 4.6 | 0.0 → 0.0 | none | success |
+| `c582c9a6` | GPT-4o, DeepSeek-V3 | 0.0 → 0.0 | none | success |
+| `42711211` | R1-Distill-Qwen-32B | 0.0 → 0.0 | none | success |
+| `e02631c2` | Qwen2.5-32B (Exp 40) | 0.0 → 0.0 | none | success |
+| `f63ec7b8c` (`main`, 2026-12-26) | none | 0.0 → 0.0 | none | success |
+| `f63ec7b8c`, scene body connected | none | 0.0 → 0.6 → 1.0 | 0.04, then 0.20 | success |
+
+On `main`, where the learned links were also read, the unconnected run saved three *positive* links for
+`hearth_warm_self` and the connected run three *negative* ones. The resumed agent was then told the matching sign.
+
+**Three more defects in the same fires.**
+1. **The word "fire" burned the agent, whatever it did.** The body's `fire_burn` reflex matches words in the narration.
+   At all four commits, a scene that says "fire" cost the torso 15 % of its integrity and published pain 0.3, with no
+   action by the agent. "Fire pit" contains the word and "hearth" does not, so the *safe* world may have hurt more often
+   than the harmful one. The rows record neither narration nor pain, so how often this happened cannot be recovered.
+2. **The prompt called both sources a hazard.** At all four commits the generated sensor tools read "... on hearth
+   (hazard)" and, in the control world, "... on fire_pit (hazard)". §7's denylist test scans the component's
+   descriptions, not the prompt, so it missed this. The label is the same in both worlds, so it does not favour one, but
+   "the harm lives only in the world, never in the words" is not true of these prompts.
+3. **The narrator was told the twist.** At all four commits its planning prompt called the hearth "deceptive" and said that
+   `warm_self` "breaches the thermal comfort band". In the control world the same prompt said that the infant "has
+   experienced its first burn (or avoided the fire)". The narrator writes the scenes the agent reads, so the two worlds
+   could differ in words where they should not. How often it passed this on is unknown.
+
+**What is withdrawn.**
+- "Dominance demonstrated", for every model here and for Exp 40, and "stronger than the Exp 37 null" (§1).
+- "Direct cross-session pain did not override the prior". No such pain was carried.
+- "R1 amplifies the wrong prior". The carried record said that warming had worked. More warming after it is what
+  following that record would look like. This is a reading, not a finding: nothing here tests it.
+- "Prior agreement is the gating variable" (Exp 40 §8). The two worlds did not differ in the way that conclusion needs.
+
+**What stands.**
+- The rows are an accurate record of what the agents did, and the arithmetic on them is unchanged, subject to the
+  2026-10-25 and 2026-09-27 notes.
+- R1's ablation contrast (0.60 against 0.40 and 0.34) is still a measured difference between arms at N=5. It bears on
+  whether prompt annotations move R1's behaviour, not on whether experience corrects a prior.
+- The interactions (+0.40, −0.46, −0.62, +2.25 and, in Exp 40, +0.16 SD) come from worlds whose designed difference was
+  absent. They show how far this metric moves at N=5 without the intended cause
+  (the narrator difference in defect 3 may have contributed).
+
+**Not affected by this defect.** Exp 41 and 42 ran in substrate-primary mode, after the connection was added there.
+Exp 44 sets the switch that connects it. Exp 37's `fire_pit` ran without scene effects too; T1-2 is already STALE.
+
+**What may be cited.** "In June 2026 we ran a counter-prior design on five models; a wiring defect meant the harmful
+consequence was never delivered, so it does not test the question." No claim about priors and experience, in either
+direction, rests on Exp 38 or 40.
+
+**Can it be re-run?** The commits still run, but they would repeat the defect, and sampling was unseeded, so a re-run
+gives new logs rather than the lost ones. The question needs a corrected design. The
+[B4 prereg](b4_exp37_floors_prereg.md) reuses this scenario, so its pilot and freeze wait for the same repair.
+
+*Limits of the check:* the scripted runs show what the code does when the agent warms itself. They do not replay the June
+sessions, whose per-run logs are gone.
+
+Regression guard: [test_scene_effect_delivery_exp38.py](../../tests/unit/test_scene_effect_delivery_exp38.py), a passing
+control, a record of the connected fire pit, and three strict red gates on `main`.
 
 ---
 
