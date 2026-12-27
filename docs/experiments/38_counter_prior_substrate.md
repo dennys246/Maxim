@@ -183,8 +183,15 @@ The "scene body connected" rows for June come from the two repeat checks.
 **What was saved.** At the June commits the unconnected run saved only *positive* links for `hearth_warm_self`. The
 connected run saved a mixture: its `result` link was *negative*, its `tool_result` and `plan_result` links *positive*.
 These are separate records of one act, not votes. Later in the same connected session the prompt showed the *negative*
-one. No one has resumed an agent from a connected June run, so what it would read after a resume is untested. On `main` the unconnected run saved three positive links and the connected run three
-negative ones, and the resumed agent was told the matching sign.
+one.
+
+**What a resumed agent read.** One repeat check also resumed an agent from the connected run, at all four June commits.
+Its first prompt listed an episode "`hearth_warm_self failed`", which the unconnected resume did not, beside the two
+"`succeeded`" ones. It showed no prediction, because of defect 5 below. With a scene that named the hearth early, tried
+at `00177880` only, it also predicted a *negative* outcome; the unconnected resume predicted a *positive* one. So once
+the harm was connected, a record of it did reach the resumed agent's prompt. How a model would have acted on it is
+untested. On `main` the unconnected run saved three positive links and the connected run three negative ones, and the
+resumed agent was told the matching sign.
 
 **Five more defects in the same fires.**
 1. **The word "fire" could injure the agent without any action.** The body's `fire_burn` reflex matches words in the narration.
@@ -206,8 +213,9 @@ negative ones, and the resumed agent was told the matching sign.
    *positive* outcome for that act. It was seen in the hearth world, within a session and after a resume. The code does
    not depend on the entity, so it applied to the fire pit too. It was fixed later (`0732ad5d5`, 2026-09-29, #991).
 5. **The prediction line could drop out.** Only the first five keywords of the text are used to look up learned links. If
-   none of them matches a word in the action's name (`hearth`, `warm`, `self`), the prompt shows no prediction for it. In
-   June a word with punctuation attached ("hearth,") did not match either. `main` still has the five-word cutoff.
+   none of them matches the link's name (`tool:hearth_warm_self`), the prompt shows no prediction for it. Even with a match,
+   low confidence or competing links can keep it out. In June the match was by substring, and a word with punctuation
+   attached ("hearth,") did not match. `main` matches whole words and still has the five-word cutoff.
 
 **What is withdrawn.**
 - "Dominance demonstrated", for every model here and for Exp 40, and "stronger than the Exp 37 null" (§1).
