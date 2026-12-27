@@ -1,7 +1,7 @@
 # Exp 40 — Counter-Prior in the Goldilocks Zone (Qwen-32B) — pre-registration
 
 > **Correction 2026-12-26: the result is withdrawn.** The hearth's harm never reached the agent at this fire's commit
-> (`e02631c2`): warming changed nothing in the body and was credited as a success. Arm B carried no memory of a burn, so
+> (`e02631c2`): warming changed nothing in the body and was credited as a success. Arm B carried no memory of being burned by warming, so
 > "falsifying the prior collapses the signal" and "prior agreement is the gating variable" (§8) are not supported. The
 > rows stand as a record of what the agents did. Full account: [Exp 38 §Correction](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent).
 

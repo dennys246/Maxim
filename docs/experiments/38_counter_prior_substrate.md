@@ -2,7 +2,8 @@
 
 > **Correction 2026-12-26: the "dominance" result is withdrawn for all four models, and for Exp 40.** The hearth's harm
 > never reached the agent. `warm_self` changed nothing in the body, published no pain and was credited as a success, so
-> there was no burn to remember and nothing for carried experience to correct. These fires do not show that an LLM's
+> warming never produced a burn to learn from. (The word "fire" in the narration could still cause pain, whatever the
+> agent did: defect 1 in the account.) These fires do not show that an LLM's
 > prior overrides experience, and they do not show the opposite. What was checked, what still stands and what may be
 > cited: [§Correction 2026-12-26](#correction-2026-12-26-the-harm-never-reached-the-agent). The text below is kept as
 > it was recorded.
@@ -181,7 +182,8 @@ On `main`, where the learned links were also read, the unconnected run saved thr
 1. **The word "fire" burned the agent, whatever it did.** The body's `fire_burn` reflex matches words in the narration.
    At all four commits, a scene that says "fire" cost the torso 15 % of its integrity and published pain 0.3, with no
    action by the agent. "Fire pit" contains the word and "hearth" does not, so the *safe* world may have hurt more often
-   than the harmful one. The rows record neither narration nor pain, so how often this happened cannot be recovered.
+   than the harmful one. The hearth world could trigger it too: the reflex also matches "flame", "burn" and "blaze", and
+   that world's narrator is told that the hearth "replaces the safe fire pit". The rows record neither narration nor pain, so how often this happened cannot be recovered.
 2. **The prompt called both sources a hazard.** At all four commits the generated sensor tools read "... on hearth
    (hazard)" and, in the control world, "... on fire_pit (hazard)". §7's denylist test scans the component's
    descriptions, not the prompt, so it missed this. The label is the same in both worlds, so it does not favour one, but
@@ -193,7 +195,7 @@ On `main`, where the learned links were also read, the unconnected run saved thr
 
 **What is withdrawn.**
 - "Dominance demonstrated", for every model here and for Exp 40, and "stronger than the Exp 37 null" (§1).
-- "Direct cross-session pain did not override the prior". No such pain was carried.
+- "Direct cross-session pain did not override the prior". Warming caused no pain, so no pain from warming was carried.
 - "R1 amplifies the wrong prior". The carried record said that warming had worked. More warming after it is what
   following that record would look like. This is a reading, not a finding: nothing here tests it.
 - "Prior agreement is the gating variable" (Exp 40 §8). The two worlds did not differ in the way that conclusion needs.
@@ -203,7 +205,7 @@ On `main`, where the learned links were also read, the unconnected run saved thr
   2026-10-25 and 2026-09-27 notes.
 - R1's ablation contrast (0.60 against 0.40 and 0.34) is still a measured difference between arms at N=5. It bears on
   whether prompt annotations move R1's behaviour, not on whether experience corrects a prior.
-- The interactions (+0.40, −0.46, −0.62, +2.25 and, in Exp 40, +0.16 SD) come from worlds whose designed difference was
+- The interactions (+0.40, −0.46, −0.62, +2.25 and, in Exp 40, +0.15 SD; its §8 prints +0.16) come from worlds whose designed difference was
   absent. They show how far this metric moves at N=5 without the intended cause
   (the narrator difference in defect 3 may have contributed).
 
@@ -222,7 +224,8 @@ gives new logs rather than the lost ones. The question needs a corrected design.
 [B4 prereg](b4_exp37_floors_prereg.md) reuses this scenario, so its pilot and freeze must wait for these repairs.
 
 *Limits of the check:* the scripted runs show what the code does when the agent warms itself. They do not replay the June
-sessions, whose per-run logs are gone.
+sessions, whose per-run logs are gone. The scripts behind the commit table are not committed; the test below repeats the
+check on current code only.
 
 Regression guard: [test_scene_effect_delivery_exp38.py](../../tests/unit/test_scene_effect_delivery_exp38.py), a passing
 control, a record of the connected fire pit, and three strict red gates on `main`.

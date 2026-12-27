@@ -105,25 +105,29 @@ def _run(
     # The goal picks the built-in cradle arc, as in the experiment; a YAML arc would drop ``world_entities``.
     monkeypatch.setitem(H.ARMS, "generative", {k: v for k, v in H.ARMS["generative"].items() if k != "arc"})
     monkeypatch.setattr(H, "GOAL", bcs.SCENARIO_GOAL[scenario])
-    trace = H.run_arm(
-        "generative",
-        tmp_path,
-        spec_overrides={
-            "max_turns": len(actions),
-            "kwargs": {"generative": True, "entity_ref": "bodies/infant_humanoid"},
-            "env": env,
-            "shipped_inputs": ("components/bodies/infant_humanoid.yaml", "reflexes/humanoid.yaml"),
-        },
-        extra_patches=(
-            (Embodiment, "__init__", init),
-            (ModulatorAffordanceTool, "execute", execute),
-            (PainBus, "publish", publish),
-            (H.FakeRouter, "_answer", answer),
-            (H.FakeRouter, "_answer_aut", answer_aut),
-            (H.FakeRouter, "_answer_story_generate", lambda self, call: {"narrative": scene}),
-        ),
-    )
-    # Instrument checks, raised as RuntimeError so a broken run can never satisfy an AssertionError red gate.
+    # Harness and instrument failures are raised as RuntimeError, so a broken run can never satisfy an AssertionError red
+    # gate. The harness's own errors (``HarnessHang`` and others) are AssertionError subclasses, hence the wrapper.
+    try:
+        trace = H.run_arm(
+            "generative",
+            tmp_path,
+            spec_overrides={
+                "max_turns": len(actions),
+                "kwargs": {"generative": True, "entity_ref": "bodies/infant_humanoid"},
+                "env": env,
+                "shipped_inputs": ("components/bodies/infant_humanoid.yaml", "reflexes/humanoid.yaml"),
+            },
+            extra_patches=(
+                (Embodiment, "__init__", init),
+                (ModulatorAffordanceTool, "execute", execute),
+                (PainBus, "publish", publish),
+                (H.FakeRouter, "_answer", answer),
+                (H.FakeRouter, "_answer_aut", answer_aut),
+                (H.FakeRouter, "_answer_story_generate", lambda self, call: {"narrative": scene}),
+            ),
+        )
+    except AssertionError as exc:
+        raise RuntimeError(f"the harness failed: {exc!r}") from exc
     if trace["unsorted_prompts"]:
         raise RuntimeError(f"unsorted prompts: {trace['unsorted_prompts']}")
     wanted = [a for a in actions if a]
