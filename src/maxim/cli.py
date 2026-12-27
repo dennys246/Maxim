@@ -818,6 +818,7 @@ def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
     if raw_argv and raw_argv[0] == "serve":
         from maxim.console import run_serve_subcommand
 
+        _read_advisories_at_run_start()
         return run_serve_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "tunnel":
         from maxim.tunnel import run_tunnel_subcommand
@@ -852,6 +853,8 @@ def _dispatch_tool_cli(raw_argv: list[str]) -> int | None:
         # delegates to maxim.analysis.substrate_diff.
         from maxim.roy import run_roy_subcommand
 
+        if raw_argv[1:2] == ["run"]:  # `roy run` runs sims in-process; `roy diff` and the rest build no run
+            _read_advisories_at_run_start()
         return run_roy_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "model":
         # `maxim model add/remove/list` — user-profile management
@@ -1081,7 +1084,19 @@ def _parsed_launch(raw_argv: list[str]) -> tuple[Any, int | None]:
     launch_exit = _preflight_args(args, raw_argv)
     if launch_exit is None:
         _declare_run_mode(args)  # the signal handling's exit codes (#1344); the handler itself is cli.main's
+        if not any(getattr(args, flag, None) for flag in _NO_AGENT_ACTIONS):
+            _read_advisories_at_run_start()
     return args, launch_exit
+
+
+def _read_advisories_at_run_start() -> None:
+    """A run's start reads the advisory cache (#1295 D3): cache only, never a fetch, never creating the data home,
+    never stopping the run. Called at the parsed seams that build a run (:func:`_parsed_launch` for every flag run and
+    ``embody``, and the ``serve`` and ``roy run`` dispatch), all after ``configure_logging`` so the WARNING reaches
+    ``MAXIM_LOG_FILE``. Never from ``build_primary_router``."""
+    from maxim.doctor import advisories
+
+    advisories.warn_at_run_start()
 
 
 def _adopt_launch_plan(args: Any, plan: Any) -> None:

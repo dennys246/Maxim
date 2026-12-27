@@ -1,4 +1,6 @@
-"""`maxim.diagnose()` and `maxim doctor --json` run ONE probe set (roadmap 1.3.1).
+"""`maxim.diagnose()` and `maxim doctor --json` run the same checks (roadmap 1.3.1), with one sanctioned difference:
+the "Security advisories" row (#1295 D10) fetches in doctor and reads only the cache in diagnose(), so its status may
+legitimately differ between the two and is asserted on its own.
 
 The CLI exports MAXIM_ROLE at startup (runtime.role.detect_and_apply_role) before any subcommand, and
 the doctor read only that env var -- so in a Python session (nothing exported) `diagnose()` fell back
@@ -46,7 +48,13 @@ def test_both_entry_points_run_the_same_checks(peer_machine, monkeypatch, capsys
     cli_checks = sorted((r["name"], r["status"]) for section in cli["sections"] for r in section["checks"])
 
     assert "Remote leader probe" in {name for name, _ in api_checks}, "diagnose() skipped the peer probe"
-    assert api_checks == cli_checks  # same checks AND the same status for each
+    advisories = "Security advisories"
+    api_adv = [status for name, status in api_checks if name == advisories]
+    cli_adv = [status for name, status in cli_checks if name == advisories]
+    # One row each; the suite has no network and no cache, so both say "could not check" (never ok, never INFO).
+    assert len(api_adv) == len(cli_adv) == 1 and api_adv[0] in ("warn", "fail") and cli_adv[0] in ("warn", "fail")
+    # Every other check: the same checks AND the same status for each.
+    assert [c for c in api_checks if c[0] != advisories] == [c for c in cli_checks if c[0] != advisories]
     # ...and they agree on the verdict (the probe cannot reach leader.test: the suite has no network)
     assert report.all_passed is (code == 0)
 
