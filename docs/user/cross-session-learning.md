@@ -171,7 +171,7 @@ Restored AUT NAc from .../aut_nac.json (6 links)
 
 With the learned aversion in place, the resumed agent recalls that gripping the blade hurt — the restored substrate gives the LLM that context. **If the LLM acts on it**, you'll see it hesitate, examine instead of grip, or choose a safer affordance, and the `Pain:` count in the resumed report drops below the original learning run. That delta — same scenario, fewer self-inflicted pain events — is the carried experience made visible.
 
-Whether the delta appears is not established for any model: the 1.0 experiment meant to measure it was [withdrawn](../experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent). The reliable, earned signal is the *recall* itself — the restored memories and causal links, and what `maxim roy diff` shows carried over — not a guaranteed behavioral change. Treat the `Pain:`-count delta as a measurement, not a promise.
+Whether the delta appears is not established for any model: the 1.0 counter-prior experiment meant to test it was [withdrawn](../experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent). The reliable, earned signal is the *recall* itself — the restored memories and causal links, and what `maxim roy diff` shows carried over — not a guaranteed behavioral change. Treat the `Pain:`-count delta as a measurement, not a promise.
 
 ## Troubleshooting
 

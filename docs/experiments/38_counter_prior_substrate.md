@@ -228,7 +228,8 @@ sessions, whose per-run logs are gone. The scripts behind the commit table are n
 check on current code only.
 
 Regression guard: [test_scene_effect_delivery_exp38.py](../../tests/unit/test_scene_effect_delivery_exp38.py), a passing
-control, a record of the connected fire pit, and three strict red gates on `main`.
+control, a record of the connected fire pit, and three strict red gates on `main` (the missing
+harm and defects 1 and 2; defect 3, the narrator being told the twist, has no gate).
 
 ---
 

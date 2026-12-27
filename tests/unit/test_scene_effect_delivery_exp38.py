@@ -7,8 +7,8 @@ effect is computed for nobody: the agent warms itself, nothing changes, and the 
 path left is the narrator's text, where the word "fire" fires the ``fire_burn`` reflex whatever the agent did.
 
 These tests drive the real ``start_simulation_mode`` with only the model scripted (``_orch_harness``). The control and
-the record pass today and prove the instrument sees a delivered effect. The three red gates are the defects the
-correction lists. They run under the env the B4 harness gives its sims, because B4 reuses these scenarios. A changed
+the record pass today and prove the instrument sees a delivered effect. The three red gates cover the missing harm
+and the correction's defects 1 and 2; its defect 3 (the narrator is told the twist) has no gate. They run under the env the B4 harness gives its sims, because B4 reuses these scenarios. A changed
 default, or a harness that sets the switch, flips only the first; the label and the reflex need their own fixes. They are
 a tripwire, not B4's acceptance test. When one flips, read "Correction 2026-12-26" in ``docs/experiments/38_counter_prior_substrate.md`` before removing its marker.
 """
