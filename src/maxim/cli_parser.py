@@ -90,6 +90,21 @@ def _add_cloud_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_dm_argument(sim: argparse._ActionsContainer) -> None:
+    """``--dm`` (moved out of ``_build_parser``, rule T, carrying the help text's edit: where ``--dm`` runs and where
+    it is refused)."""
+    sim.add_argument(
+        "--dm",
+        action="store_true",
+        default=False,
+        help="Dungeon Master mode. With --sim <path.yaml>: run as a DM campaign "
+        "(redundant — campaign YAML is auto-detected). With --sim <goal>: run the "
+        "generative narrative campaign runner labelled 'dm' on the goal's builtin arc "
+        "(a goal that selects no arc is refused); it does NOT author campaign YAML "
+        "(the architect path is not implemented). Refused anywhere else.",
+    )
+
+
 def _add_resume_sim_argument(sim: argparse._ActionsContainer) -> None:
     """``--resume-sim`` (moved out of ``_build_parser``, rule T, carrying #932's help text: how a session is named and
     that an unknown one is an error)."""
@@ -316,15 +331,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="GOAL",
         help="Simulation goal (alternative to passing goal as --sim value). Alias: --goal",
     )
-    sim.add_argument(
-        "--dm",
-        action="store_true",
-        default=False,
-        help="Dungeon Master mode. With --sim <path.yaml>: run as a DM campaign "
-        "(redundant — campaign YAML is auto-detected). With --sim <goal>: run the "
-        "generative narrative campaign runner labelled 'dm'; it does NOT author "
-        "campaign YAML (the architect path is not implemented).",
-    )
+    _add_dm_argument(sim)
     sim.add_argument(
         "--reap-orphans",
         action="store_true",

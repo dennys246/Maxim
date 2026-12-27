@@ -12,8 +12,8 @@ with ``auto_load=True`` over a ``~/.maxim`` home. Modes are methods:
 * ``stop(consolidation="full")`` — clean shutdown: full sleep/replay
   consolidation + hippocampus/NAc/cerebellum saves (#427's explicit flavor).
 
-* ``play_premise(text)`` — the same, from a free-text premise the narrator
-  improvises (generative flavor) instead of an authored YAML.
+* ``play_premise(text)`` — the same, from a premise that selects a builtin
+  arc the narrator plays (generative flavor) instead of an authored YAML.
 * ``talk(text)`` — one conversational turn against a LIVE ``run_agentic_loop``
   over this agent's bio-stack, fed by a ``SimulationBridge``'s
   ``ConversationalSource``. The loop persists between turns; the reply
@@ -380,12 +380,15 @@ class MaximHandle:
         )
 
     def play_premise(self, premise: str, *, max_turns: int = 20) -> Any:
-        """Run a GENERATIVE campaign from a free-text premise, as the agent.
+        """Run a GENERATIVE campaign from a premise, as the agent.
 
-        The "describe an adventure and let Maxim imagine it" path: the
-        narrator improvises the arc from ``premise`` (no authored YAML), with
-        the same persistent-agent injection as :meth:`play_campaign` — so an
-        imagined adventure teaches Talk exactly like an authored one.
+        The narrator plays the turns of the builtin arc ``premise`` selects
+        (no authored YAML), with the same persistent-agent injection as
+        :meth:`play_campaign` — so an imagined adventure teaches Talk exactly
+        like an authored one. A premise that selects no builtin arc raises
+        :class:`~maxim.exceptions.NoArcForGoal` before the run starts: no
+        planner builds an arc from free text, and the runner used to fall back
+        to the ``memory_recall`` arc in silence (owner decision).
 
         ``max_turns`` defaults lower than the campaign path: a generative arc
         has no authored end condition, so it runs until the turn cap.
@@ -395,6 +398,9 @@ class MaximHandle:
         premise = (premise or "").strip()
         if not premise:
             raise ValueError("premise must be non-empty")
+        from maxim.simulation.arcs import require_arc_for_goal
+
+        require_arc_for_goal(premise)  # NoArcForGoal before _run_sim stops the live talk loop
         return self._run_sim(goal=premise, mode="generative", generative=True, max_turns=max_turns)
 
     # ── talk (live loop) ────────────────────────────────────────────────

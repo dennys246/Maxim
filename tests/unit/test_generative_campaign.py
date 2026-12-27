@@ -370,7 +370,7 @@ class TestGenerativeRunner:
         bridge.send_and_wait = MagicMock(return_value={"response": "ok"})
 
         result = run_generative_campaign(
-            goal="test something",
+            goal="test something to remember",
             bridge=bridge,
             llm=llm,
             max_turns=5,

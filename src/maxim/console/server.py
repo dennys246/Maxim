@@ -1477,6 +1477,22 @@ def _select_discovered_campaign(requested: str) -> Path | None:
     return None
 
 
+def _refuse_premise_without_arc(premise: str) -> None:
+    """A premise that selects no builtin arc is refused with 422 before a run thread exists, so the run is never
+    "started", then "failed" (``MaximHandle.play_premise`` raises the same ``NoArcForGoal``; owner decision)."""
+    from maxim.exceptions import NoArcForGoal
+    from maxim.simulation.arcs import require_arc_for_goal
+
+    try:
+        require_arc_for_goal(premise)
+    except NoArcForGoal as e:
+        # The premise is echoed shortened: ``input`` has no length cap.
+        shown = premise if len(premise) <= 80 else premise[:77] + "..."
+        raise HTTPException(
+            status_code=422, detail=f"the premise {shown!r} selects no builtin narrative arc. {e.fix_hint}"
+        ) from e
+
+
 def _run_campaign_thread(handle: Any, campaign_path: str, run_id: str, premise: str | None = None) -> None:
     import logging
 
@@ -1666,8 +1682,8 @@ def post_run(body: RunRequest, request: Request) -> RunAccepted:
         )
     # HANDLE seam (a): mode="adventure" runs an adventure AS the persistent
     # agent (campaign injection — the "Adventure teaches Talk" surface), in
-    # two flavors: an authored campaign YAML (`campaign`) or a free-text
-    # premise the narrator improvises (`input`). mode="talk" is the live-loop
+    # two flavors: an authored campaign YAML (`campaign`) or a premise that
+    # selects a builtin arc the narrator plays (`input`). mode="talk" is the live-loop
     # conversational mode; mode="rest" consolidates without teardown.
     # mode="sim" stays 501 — see the note at RunRequest.
     if body.mode == "talk":
@@ -1699,9 +1715,12 @@ def post_run(body: RunRequest, request: Request) -> RunAccepted:
             status_code=422,
             detail=(
                 "mode='adventure' requires EXACTLY ONE of 'campaign' (a campaign YAML path) "
-                "or 'input' (a free-text premise to imagine)."
+                "or 'input' (a premise that selects a builtin arc)."
             ),
         )
+
+    if premise:
+        _refuse_premise_without_arc(premise)
 
     campaign_path: Path | None = None
     if body.campaign:
@@ -1761,7 +1780,7 @@ def post_run(body: RunRequest, request: Request) -> RunAccepted:
         _active_run["thread"] = thread
         thread.start()
     detail = (
-        f"Imagining an adventure from your premise as persistent agent {handle.agent_id!r}."
+        f"Playing the arc your premise selects as persistent agent {handle.agent_id!r}."
         if premise
         else f"Campaign {campaign_path.name} running as persistent agent {handle.agent_id!r}."  # type: ignore[union-attr]
     )

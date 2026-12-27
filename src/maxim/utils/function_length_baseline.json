@@ -6,12 +6,12 @@
     {
       "file": "src/maxim/cli.py",
       "qualname": "_main_impl",
-      "lines": 929
+      "lines": 875
     },
     {
       "file": "src/maxim/cli_parser.py",
       "qualname": "_build_parser",
-      "lines": 528
+      "lines": 520
     },
     {
       "file": "src/maxim/console/server.py",
@@ -151,12 +151,12 @@
     {
       "file": "src/maxim/simulation/generative_runner.py",
       "qualname": "run_generative_campaign",
-      "lines": 265
+      "lines": 263
     },
     {
       "file": "src/maxim/simulation/orchestrator.py",
       "qualname": "start_simulation_mode",
-      "lines": 914
+      "lines": 906
     },
     {
       "file": "src/maxim/simulation/research_orchestrator.py",
@@ -426,7 +426,8 @@
     "_main_impl 986 -> 983 at the merge of main daed9f58d (#1958 merged) into #1962 (2026-12-17, rule T, no exemption, measured on the merge 1edd18b5d with this fold): against main the 2b-ii seam edits 2 lines (the _parsed_launch call returning the exit), so the run-mode declaration moved verbatim into cli._parsed_launch, which now declares it on a launch that goes on.",
     "#1150 PR A (2026-12-18, rule T, no exemption): execute_and_learn 302 -> 286: its raw-memory store moved to tool_dispatch._store_action, which carries the new memory=None skip (the maxim_all_off null-handle contract), and its failure marking moved verbatim to tool_dispatch._mark_tool_failure, paying for the four learner-handle annotations (Any -> Any | None) and the two docstring lines that state the contract; record_outcome 363 -> 359: its two call-time bio imports (decisions.nac, embodiment.sensory_streams) became one module-level import of the bio-free maxim/utils/modality.py.",
     "The build_aut slice (re-cut against main 5565b71e2 on 2026-12-21 and caught up to a951f6d5c after #1996, docs/plans/orchestrator_simrun_approach.md P1): start_simulation_mode 1304 -> 924. The AUT build (P1, 432 lines, including #1944 PR B3's _aut_prompting call) moved verbatim to simulation/sim_aut_build.py in four pieces of 200 lines or fewer (build_aut 166, _build_aut_agent 110, _wire_aut_tools 156, _build_aut_llm 168; owner decision 3, no accepted_new_debt), with the twelve module-level helpers it called (rule (a): ten only it called; _warm_aut_router and _sem_trace, which orchestrator.py imports back); the call site passes 19 keywords and unpacks 25 SimAut fields.",
-    "#932 (2026-12-23, rule T, no exemption): start_simulation_mode 924 -> 914: its early persistent-agent adoption moved verbatim to orchestrator._adopt_early, paying for the one-line orchestrator._refuse_unknown_resume call that refuses an unknown --resume-sim session before any model is built. cli_parser.py::_build_parser 535 -> 528: --resume-sim moved to cli_parser._add_resume_sim_argument, carrying its help text's edit. cli.py::_main_impl 970 -> 929: the top-level --benchmark run moved verbatim to cli._run_top_level_benchmark, paying for _validate_sim_only_flags moving ahead of every dispatch (the management commands, --foundry, --generate-simulation and --benchmark dropped --resume-sim, --goal and --sim-mode in silence)."
+    "#932 (2026-12-23, rule T, no exemption): start_simulation_mode 924 -> 914: its early persistent-agent adoption moved verbatim to orchestrator._adopt_early, paying for the one-line orchestrator._refuse_unknown_resume call that refuses an unknown --resume-sim session before any model is built. cli_parser.py::_build_parser 535 -> 528: --resume-sim moved to cli_parser._add_resume_sim_argument, carrying its help text's edit. cli.py::_main_impl 970 -> 929: the top-level --benchmark run moved verbatim to cli._run_top_level_benchmark, paying for _validate_sim_only_flags moving ahead of every dispatch (the management commands, --foundry, --generate-simulation and --benchmark dropped --resume-sim, --goal and --sim-mode in silence).",
+    "cli --dm / early --sim (2026-12-24, rule T, no exemption): cli.py::_main_impl 929 -> 875: the unreachable --dm goal-string branch was deleted (--dm now runs in _run_goal_sim) and the early dispatch (management commands through --benchmark) moved to cli._dispatch_early_commands, which tests each command with cli._early_command_given, the test the new --sim refusal reads; paying for the --audit-architecture test and the saved-run refusal call edited in _main_impl. cli_parser.py::_build_parser 528 -> 520: --dm moved to cli_parser._add_dm_argument, carrying its help text's edit. simulation/orchestrator.py::start_simulation_mode 914 -> 906: the /new re-entry moved to orchestrator._run_new_goal, carrying the /new arc check (sim_teardown.new_goal_refused: a generative /new goal that selects no builtin arc is refused), and paying for the entry call's edit (the entry call to orchestrator._refuse_unknown_resume became a call to orchestrator._refuse_at_entry, which calls it and then sim_teardown.refuse_goal_without_arc). simulation/generative_runner.py::run_generative_campaign 265 -> 263: the silent memory_recall fallback became the arcs.require_arc_for_goal refusal (owner decision)."
   ],
   "touch_exemptions": [
     {

@@ -202,6 +202,8 @@ def _parse_spec(spec_path: Path) -> _CurriculumSpec:
             source_value = str(fixture_path)
         else:
             source_value = source_value_raw.strip()
+        if source_kind == "arc":
+            _require_builtin_arc_name(sname, source_value)
 
         turns_raw = stage_raw.get("turns")
         if not isinstance(turns_raw, int) or turns_raw <= 0:
@@ -239,6 +241,19 @@ def _parse_spec(spec_path: Path) -> _CurriculumSpec:
 # ---------------------------------------------------------------------------
 
 
+def _require_builtin_arc_name(stage_name: str, arc_name: str) -> None:
+    """An ``arc:`` stage names a builtin arc exactly (case-insensitive), checked when the spec loads: a misspelled
+    name used to run the ``memory_recall`` arc in silence, or keyword-match a different arc (``cradle_prelingustic``
+    selects ``cradle``); now it fails here, before any stage builds a model (owner decision 2026-12-24: a generative
+    goal that selects no arc is refused)."""
+    from maxim.simulation.arcs import BUILTIN_ARCS
+
+    if arc_name.lower() not in BUILTIN_ARCS:
+        raise ValueError(
+            f"Stage {stage_name!r} arc {arc_name!r} is not a builtin arc (one of: {', '.join(sorted(BUILTIN_ARCS))})"
+        )
+
+
 def _build_stage_kwargs(stage: _StageSpec, prev_session_id: str | None) -> dict[str, Any]:
     """Translate one stage spec into kwargs for ``start_simulation_mode``.
 
@@ -262,9 +277,8 @@ def _build_stage_kwargs(stage: _StageSpec, prev_session_id: str | None) -> dict[
         kwargs["goal"] = f"curriculum:{stage.name}"
         kwargs["fixture_path"] = stage.source_value
     elif stage.source_kind == "arc":
-        # generative=True so the campaign runner picks up arc_yaml /
-        # builtin arc lookup. select_arc_for_goal in orchestrator.py
-        # already maps a builtin arc name to the right arc.
+        # generative=True: the generative runner selects the builtin arc by its exact name
+        # (simulation/arcs.py::select_arc_for_goal); _parse_spec already checked the name.
         kwargs["goal"] = stage.source_value
         kwargs["generative"] = True
     else:  # goal

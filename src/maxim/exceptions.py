@@ -51,7 +51,7 @@ def _rebuild_with_state(cls: type[BaseException], args: tuple[Any, ...], state: 
     """Rebuild an exception whose ``__init__`` takes keyword-only fields, for pickle and copy: ``cls.__new__`` plus
     its ``args`` and attribute ``state``, without calling ``__init__`` (a subclass may narrow its signature, as
     ``tunnel.keys.LeaderKeyMissing`` does). Used by the ``__reduce__`` of :class:`KeyFileUnusable`,
-    :class:`CampaignUnloadable` and :class:`CliOptionsRefused`."""
+    :class:`CampaignUnloadable`, :class:`CliOptionsRefused` and :class:`NoArcForGoal`."""
     obj = cls.__new__(cls, *args)
     obj.args = args
     obj.__dict__.update(state)
@@ -897,6 +897,31 @@ class CliOptionsRefused(ConfigurationError):
         return (_rebuild_with_state, (type(self), self.args, dict(self.__dict__)))
 
 
+class NoArcForGoal(MaximError, ValueError):
+    """A generative campaign run whose goal selects no builtin narrative arc (and that names no arc YAML).
+
+    The generative runner used to fall back to the ``memory_recall`` arc in silence, so ``--sim "<goal>" --dm``, a
+    goal typed at ``/new`` after a ``--dm`` run and ``MaximHandle.play_premise`` ran the memory-recall story whatever
+    was asked (owner decision: refuse). Raised by ``simulation/arcs.py::require_arc_for_goal``, the one check, read at
+    ``start_simulation_mode``'s entry and by the runner, and earlier by the CLI, the ``/new`` re-entry,
+    ``play_premise`` and the console's 422. ``arcs`` names the builtin arcs and
+    ``keywords`` the words that select one inside a longer goal. An arc name inside a sentence is NOT matched as that
+    arc (only a whole-goal name is), so the hint says both ways and never "name an arc in the goal".
+    """
+
+    def __init__(self, *, goal: str, arcs: tuple[str, ...], keywords: tuple[str, ...] = ()) -> None:
+        super().__init__(f"the goal {goal!r} selects no builtin narrative arc, so no generative campaign can run")
+        self.goal = goal
+        self.arcs = arcs
+        self.keywords = keywords
+        hint = f"Use an arc name as the whole goal ({', '.join(arcs)})"
+        self.fix_hint = hint + (f", or a goal containing one of: {', '.join(keywords)}" if keywords else "")
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Keyword-only fields: rebuilt from state, so pickle and copy round-trip.
+        return (_rebuild_with_state, (type(self), self.args, dict(self.__dict__)))
+
+
 class ComponentNotFoundError(ConfigurationError):
     """Requested SEM component template does not exist.
 
@@ -1146,7 +1171,8 @@ EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillP
 """Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
 act), :class:`StopStillPending` (a process stop is in progress) and :class:`AdventureStillEnding`. Two consumers: ``cli._run_menu_sim``'s campaign
 branch, which re-raises it instead of printing "Failed to load campaign", and ``simulation/sim_abort.py``'s setup-refusal
-set (``setup_refusals()``: this plus the two model-build refusals), which the setup-abort ledger summarises at WARNING
+set (``setup_refusals()``: this plus the two model-build refusals and the run's entry refusals,
+``orchestrator._refuse_at_entry``), which the setup-abort ledger summarises at WARNING
 and ``orchestrator._build_run_llms`` releases on (#1839 PR B). ``RUN_REFUSALS`` itself is unchanged. :class:`AdventureStillEnding` (an adopted agent's
 deferred AUT-live walk still pending, #1866 PR 3) is the third member."""
 
@@ -1231,6 +1257,7 @@ __all__ = [
     "UserProfilesInvalid",
     "RobotsConfigError",
     "CliOptionsRefused",
+    "NoArcForGoal",
     "ComponentNotFoundError",
     "MissingConfigError",
     "InvalidConfigError",

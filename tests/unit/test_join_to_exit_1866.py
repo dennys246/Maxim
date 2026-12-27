@@ -469,7 +469,8 @@ _ATTENDED = {
     "scope reads it as attended; cli_signals gives the human's Ctrl+C",
     ("console/handle.py", "MaximHandle._run_sim"): "a console stop; it enters attended_run(), so no inherited scope "
     "reaches it",
-    ("simulation/orchestrator.py", "start_simulation_mode"): "the /new recursion runs inside its parent's scope",
+    ("simulation/orchestrator.py", "_run_new_goal"): "the /new recursion (moved out of start_simulation_mode) runs "
+    "inside its parent's scope",
 }
 # The CLI's other sim sites: attended with interactive ON, unattended with it OFF (a harness's
 # `maxim --sim --interactive false` under a subprocess timeout), through _main_guarded's whole-process scope

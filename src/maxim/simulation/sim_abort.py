@@ -52,14 +52,24 @@ F = TypeVar("F", bound=Callable[..., Any])
 def setup_refusals() -> tuple[type[BaseException], ...]:
     """The typed refusals a run's setup raises, summarised at WARNING (round-1 SHOULD-FIX 2): the run stops a caller
     expects (``EXPECTED_RUN_STOPS``: the security and config refusals, a pending stop) and the two model-build refusals
-    ``_build_run_llms`` raises. The ONE setup-refusal set: ``orchestrator._build_run_llms`` releases on exactly these.
+    ``_build_run_llms`` raises, and the run's entry refusals (``orchestrator._refuse_at_entry``: an unknown or
+    ambiguous ``--resume-sim`` session, #932, and a generative goal that selects no builtin arc), raised after
+    ``_begin_session`` armed the ledger. The ONE setup-refusal set: ``orchestrator._build_run_llms`` releases on
+    exactly these.
     Not ``EXPECTED_RUN_STOPS`` widened: the CLI's campaign branch reads that one. Built on first use (delta round 1,
     D1): importing ``maxim.models.language.types`` runs that package's ``__init__``, which loads the LLM router, and
     ``import maxim.simulation.orchestrator`` must not."""
-    from maxim.exceptions import EXPECTED_RUN_STOPS
+    from maxim.exceptions import EXPECTED_RUN_STOPS, NoArcForGoal, RunDirAmbiguous, RunDirNotFound
     from maxim.models.language.types import AutRouterUnavailable, LocalModelUnavailable
 
-    return (*EXPECTED_RUN_STOPS, LocalModelUnavailable, AutRouterUnavailable)
+    return (
+        *EXPECTED_RUN_STOPS,
+        LocalModelUnavailable,
+        AutRouterUnavailable,
+        RunDirNotFound,
+        RunDirAmbiguous,
+        NoArcForGoal,
+    )
 
 
 # The steps only an abort walks, each as (step, the step it runs after (None: first), its normal-path counterpart: what

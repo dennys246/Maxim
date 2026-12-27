@@ -47,8 +47,18 @@ def test_the_re_entry_takes_its_settings_from_the_classification_1453() -> None:
     ]
     assert len(calls) == 1
     kept = {kw.arg: ast.unparse(kw.value) for kw in calls[0].keywords}
-    assert kept.pop(None) == "_new_run_settings"
+    assert kept.pop(None) == "settings"  # orchestrator._run_new_goal's parameter, handed _new_run_settings below
     assert set(kept) == {"goal", "generative", "carry_aut_from"}
+    handed = [
+        node
+        for node in ast.walk(ast.parse(orchestrator_source()))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_run_new_goal"
+    ]
+    assert len(handed) == 1
+    bound = inspect.signature(orchestrator._run_new_goal).bind(
+        *map(ast.unparse, handed[0].args), **{kw.arg: ast.unparse(kw.value) for kw in handed[0].keywords}
+    )
+    assert bound.arguments["settings"] == "_new_run_settings"
     every = dict.fromkeys(inspect.signature(orchestrator.start_simulation_mode).parameters, "value")
     assert set(orchestrator._carried_settings(every)) == orchestrator.NEW_RUN_CARRIES
 

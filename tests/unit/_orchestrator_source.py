@@ -82,6 +82,7 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("orchestrator.py", "_save_for_new"),
     ("sim_teardown.py", "save_session_aut_state"),
     ("sim_teardown.py", "generative_for_new_goal"),
+    ("sim_teardown.py", "_detach_live_display"),  # print_run_report's display detach, shared with new_goal_refused
     ("sim_teardown.py", "finish_run"),
     # #1538 (rule T): the dual-LLM AUT router build, handed its profile (build_primary_router(profile=))
     ("orchestrator.py", "_build_aut_router"),
@@ -216,7 +217,9 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_aut_build.py", "_wire_aut_tools"),
     ("sim_aut_build.py", "_build_aut_llm"),
     ("orchestrator.py", "_refuse_unknown_resume"),  # #932: --resume-sim must resolve, at the run's entry
+    ("orchestrator.py", "_refuse_at_entry"),  # the entry refusals: resume, then a generative goal with no arc
     ("orchestrator.py", "_adopt_early"),  # #932 (rule T): the early persistent-agent adoption, moved verbatim
+    ("orchestrator.py", "_run_new_goal"),  # the /new re-entry, moved out with its arc check (rule T)
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -274,6 +277,9 @@ MOVED_MODULE_HELPERS: dict[tuple[str, str], str] = {
 # helper, with the reason. Like MOVED_MODULE_HELPERS they stay out of ``PARTS`` (so out of ``orchestrator_source()``):
 # a string pin on the run must not be satisfied by their text (round-1 review of #1839 PR B, architecture N1).
 NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
+    ("sim_teardown.py", "refuse_goal_without_arc"): "cli --dm (owner 2026-12-24): the run's entry check, a "
+    "generative goal that selects no builtin arc (called by orchestrator._refuse_at_entry)",
+    ("sim_teardown.py", "new_goal_refused"): "cli --dm (owner 2026-12-24): the /new arc refusal, printed",
     ("sim_abort.py", "_merge"): "#1839 PR B: builds ABORT_ORDER from the tail's table and the abort-only steps",
     ("sim_abort.py", "setup_refusals"): "#1839 PR B: the one setup-refusal set, built on first use",
     ("sim_teardown.py", "run_wait_for_abort"): "#1839 PR B delta 1: the public factory of a SimTail-less walker's "
@@ -498,6 +504,11 @@ def _part_source(node: ast.FunctionDef, text: str) -> str:
 def start_simulation_mode_def() -> ast.FunctionDef:
     """THE function's AST: for pins about an ordering inside it (module docstring)."""
     file, name = PARTS[0]
+    return _function(SIMULATION / file, name)[0]
+
+
+def part_def(file: str, name: str) -> ast.FunctionDef:
+    """One part's AST (``file`` under ``simulation/``), for a pin about a function moved out of the run."""
     return _function(SIMULATION / file, name)[0]
 
 

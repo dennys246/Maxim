@@ -285,7 +285,7 @@ def test_g3_the_generative_runner_stops_after_the_call_a_stop_lands_in_and_repor
         return {"response": "ok", "turn": sends[0], "timed_out": False}
 
     bridge.send_and_wait = MagicMock(side_effect=_send)
-    result = run_generative_campaign(goal="test", bridge=bridge, llm=llm, max_turns=4)
+    result = run_generative_campaign(goal="memory recall", bridge=bridge, llm=llm, max_turns=4)
     assert result.finish_reason == "yielded", f"a stopped campaign reported {result.finish_reason!r}"
     assert sends[0] == 1, f"{sends[0] - 1} turn(s) were delivered after the stop, from fallback narrative"
 
@@ -638,7 +638,7 @@ def test_a_generative_campaign_under_a_stop_makes_no_narrator_call() -> None:
     llm = MagicMock()
     bridge = MagicMock()
     request_stop("test", Deadline.after(5.0))
-    result = run_generative_campaign(goal="test", bridge=bridge, llm=llm, max_turns=3)
+    result = run_generative_campaign(goal="memory recall", bridge=bridge, llm=llm, max_turns=3)
     assert result.finish_reason == "yielded"
     assert not llm.generate_json.called and not llm.generate_text.called, "the narrator was called under a stop"
 

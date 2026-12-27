@@ -95,6 +95,11 @@ logger = logging.getLogger(__name__)
 #           in 0.6.0. Per-action credit landed with actions.jsonl 1.2 and stall
 #           detection (a stuck planning turn) is live while an agent loop runs
 #           (neither changed the schema).
+#           Still 0.6.0, by owner decision (2026-12-27): an adventure `input`
+#           premise that selects no builtin arc is refused 422 (naming the arcs
+#           and keywords) instead of starting a `memory_recall` adventure. The
+#           schema and the 422 response were already in 0.6.0, and the bundle
+#           renders a 422's detail, so a 0.6.0 bundle needs no change.
 CONSOLE_CONTRACT_VERSION = "0.6.0"
 
 #: Manifest filename the pulse build writes into every bundle.

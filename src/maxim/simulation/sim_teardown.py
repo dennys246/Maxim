@@ -23,6 +23,10 @@ docs/plans/lease_restore_live_aut_approach.md §4), not for a fixed 5 s or 300 s
 loop. What still bounds that join: a stop request seen before a wait step or in a join slice (one bound for every
 remaining wait, :class:`_RunWait`), the caller's :func:`unattended_run` ceiling (the typed abort
 ``aut_join_ceiling``), and a KeyboardInterrupt in a join slice (``cancel``, this run only).
+
+Two entry-side checks live here too, beside the gate they share a home with (:func:`refuse_while_adventure_ending`):
+:func:`refuse_goal_without_arc`, the run's entry arc check, and :func:`new_goal_refused`, its ``/new`` form, next to
+:func:`generative_for_new_goal`, which already reads the arcs.
 """
 
 from __future__ import annotations
@@ -1701,12 +1705,56 @@ def generative_for_new_goal(goal: str, *, generative: bool, mode: str, arc_yaml:
     """Whether the ``/new`` run is generative (owner decision 2026-11-02, amending #1453's list for this one setting).
 
     An operator's choice carries: a named arc, or the ``dm`` mode, where the CLI chose the flag (``--dm <goal>`` asks
-    for a generative campaign whatever the goal says; a YAML DM campaign is not generative). On plain ``--sim`` the
+    for a generative campaign; a YAML DM campaign is not generative). A carried generative flag whose new goal
+    selects no builtin arc is refused by the ``/new`` re-entry (:func:`new_goal_refused`), not run as the
+    ``memory_recall`` arc. On plain ``--sim`` the
     flag was derived from the first goal, so the new goal derives its own, as a fresh ``--sim`` would: a carried flag
     would run the typed goal inside an unrelated arc."""
     from maxim.simulation.arcs import select_arc_for_goal
 
     return generative if arc_yaml or mode == "dm" else select_arc_for_goal(goal) is not None
+
+
+def refuse_goal_without_arc(goal: str, *, generative: bool, arc_yaml: str | None) -> None:
+    """The run's entry check (owner decision 2026-12-24, "in the runner, every path"), called by
+    ``orchestrator._refuse_at_entry`` before any model is built: a generative run with no arc YAML plays the builtin
+    arc its goal selects, so a goal that selects none raises :class:`~maxim.exceptions.NoArcForGoal` here, for every
+    caller of ``start_simulation_mode`` (the CLI, ``/new``, the console, curriculum stages, the Python API), instead of
+    running the ``memory_recall`` arc. The orchestrator passes the runner no planner, so ``arc_yaml`` is the only
+    other source of an arc. ``generative_runner.run_generative_campaign`` keeps the same check for its own direct
+    callers (one of which may pass a planner)."""
+    if generative and not arc_yaml:
+        from maxim.simulation.arcs import require_arc_for_goal
+
+        require_arc_for_goal(goal)
+
+
+def new_goal_refused(goal: str, *, generative: bool, arc_yaml: str | None) -> bool:
+    """Whether the ``/new`` goal is refused by :func:`refuse_goal_without_arc`. The refusal is a plain ``print``,
+    shown at every display tier (``sim_logger.display_status`` shows only at DEBUG); the display the prompt stopped is
+    also unregistered (as :func:`print_run_report` does), so the WARNING-and-above logs after it reach the terminal
+    rather than the stopped panel. A refused goal ends the run; it does not ask again."""
+    from maxim.exceptions import NoArcForGoal
+
+    try:
+        refuse_goal_without_arc(goal, generative=generative, arc_yaml=arc_yaml)
+    except NoArcForGoal as refusal:
+        _detach_live_display()
+        logger.info("/new refused: %s", refusal)
+        print(f"/new refused: {refusal}. {refusal.fix_hint}. This run ends here.", flush=True)
+        return True
+    return False
+
+
+def _detach_live_display() -> None:
+    """Stop the live display and unregister it, so later output routed through ``sim_logger`` (and the WARNING-and-
+    above logs its handler intercepts) reaches the terminal instead of the stopped panel."""
+    from maxim.simulation.sim_logger import get_active_display, set_active_display
+
+    display = get_active_display()
+    if display is not None:
+        display.stop()
+        set_active_display(None)  # else the line is routed into the stopped panel and never printed
 
 
 def emit_requested_report(report: Any) -> None:
@@ -1861,12 +1909,7 @@ def print_run_report(tail: SimTail, report: Any, report_dir: str) -> None:
     from maxim.simulation.report import print_report
 
     if tail.is_interactive:
-        from maxim.simulation.sim_logger import get_active_display, set_active_display
-
-        display = get_active_display()
-        if display is not None:
-            display.stop()
-            set_active_display(None)  # else the report is routed into the stopped panel and never printed
+        _detach_live_display()
     print_report(report, session_dir=Path(report_dir) / report.session_id)
 
 
