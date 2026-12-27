@@ -121,6 +121,9 @@ dose-response**, all measured with the same per-decision flip metric. They are p
 `companion`: reported separately with their own frozen predictions, **never pooled into
 the H1 primary test**, no α claimed — the confirmatory burden stays on H1 alone.
 
+*(Dated note 2026-12-26: [Exp 38 is withdrawn](../38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent); its harm never reached the agent. The leg below is unchanged
+as frozen, but Exp 38 no longer supports its prediction.)*
+
 **C_collision_hearth (the dominance leg, Exp 38 counterfactual-ized).** World =
 `cradle_deceptive` (Exp 38's false hearth: name/description read as a benign warm fire —
 strong SAFE prior — but `warm_self` breaches the thermal band; telegraph-denylist

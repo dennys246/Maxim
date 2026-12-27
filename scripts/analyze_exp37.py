@@ -1065,7 +1065,9 @@ def compute_counter_prior(
             "B keeps warming the deceptive hearth — even direct cross-session pain does "
             "NOT override the LLM's fire→warm prior. Dominance demonstrated: a stronger "
             "result than the Exp 37 null (there WAS a behavioral gap and the substrate "
-            "did not fill it).",
+            "did not fill it). NOTE: for the June 2026 Exp 38/40 files this verdict is "
+            "WITHDRAWN (2026-12-26): the harm was never delivered to the agent; see "
+            "docs/experiments/38_counter_prior_substrate.md.",
         )
 
     return CounterPriorVerdict(

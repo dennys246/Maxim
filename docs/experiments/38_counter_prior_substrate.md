@@ -208,7 +208,10 @@ On `main`, where the learned links were also read, the unconnected run saved thr
   (the narrator difference in defect 3 may have contributed).
 
 **Not affected by this defect.** Exp 41 and 42 ran in substrate-primary mode, after the connection was added there.
-Exp 44 sets the switch that connects it. Exp 37's `fire_pit` ran without scene effects too; T1-2 is already STALE.
+Exp 44 sets the switch that connects it.
+
+**Same defect, not withdrawn here.** Exp 37's `fire_pit` ran without scene effects too. Its counts stand, but its
+"fire-failure prior" had no deterministic harm behind it. T1-2 is already STALE.
 
 **What may be cited.** "In June 2026 we ran a counter-prior design on five models; a wiring defect meant the harmful
 consequence was never delivered, so it does not test the question." No claim about priors and experience, in either
@@ -216,7 +219,7 @@ direction, rests on Exp 38 or 40.
 
 **Can it be re-run?** The commits still run, but they would repeat the defect, and sampling was unseeded, so a re-run
 gives new logs rather than the lost ones. The question needs a corrected design. The
-[B4 prereg](b4_exp37_floors_prereg.md) reuses this scenario, so its pilot and freeze wait for the same repair.
+[B4 prereg](b4_exp37_floors_prereg.md) reuses this scenario, so its pilot and freeze must wait for these repairs.
 
 *Limits of the check:* the scripted runs show what the code does when the agent warms itself. They do not replay the June
 sessions, whose per-run logs are gone.

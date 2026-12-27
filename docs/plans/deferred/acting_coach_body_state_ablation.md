@@ -71,7 +71,7 @@ beyond the prompt-content manipulation this experiment isolates.
 substrate-primary bypasses prompts entirely and already reads post-tick
 drives directly (`_read_drive_states` after the per-proposal tick).
 
-**Model:** Qwen2.5-32B (base). Per the Exp 37/40 Goldilocks result it is the
+**Model:** Qwen2.5-32B (base). Per the Exp 37 Goldilocks result it is the
 one local model with demonstrated headroom for substrate-side prompt signals;
 a ceiling model (Mistral24B) would mask the delta and a below-zone model
 (Qwen14B) can't express it.

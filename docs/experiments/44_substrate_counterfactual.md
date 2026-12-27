@@ -19,7 +19,7 @@ directional+commitment analyzer). **Arc:** `cradle_pref_neutral` (leak-free flam
 The LLM-AUT thesis is "it remembers you" — a learned substrate should influence the
 agent's decisions. Exp 37/38 showed this is **only visible where the LLM's prior
 leaves headroom** (the Goldilocks zone), and could not cleanly separate substrate
-from prior. This experiment isolates the substrate's causal contribution to an
+from prior. *(2026-12-26: Exp 38 is withdrawn; this rests on Exp 37 alone.)* This experiment isolates the substrate's causal contribution to an
 LLM-primary decision by a **trajectory-matched counterfactual**: at each captured
 world-state, re-query the LLM at temp 0 on the prompt **with** vs **without** the
 substrate annotation (everything else byte-identical). A change in the chosen action

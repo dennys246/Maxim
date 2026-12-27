@@ -305,6 +305,8 @@ and an unknown `run_evidence` or channel key fails too.
 
 ## Build prerequisites (1.3.6, after B2/B3; each `src/` item through its own three-lens review)
 
+*2026-12-26:* `deceptive_fire` delivers no harm, and `fire_pit` no warmth, in an LLM-driven sim ([Exp 38 correction](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)). No pilot row and no freeze before harm delivery, the "(hazard)" label, the narrator's wording and the `fire_burn` word reflex are settled. How is a separate owner decision.
+
 1. `--aut-stack {full, all_off, bare_llm, llm_notes}` at the AUT seam of `start_simulation_mode` (after the 1.3.5
    decomposition), with the keeps/drops table and the `arm_effective` stamp.
 2. A fire-free cradle arc selectable by name for the C priors.

@@ -337,7 +337,7 @@ build list. Original R3 scope, retained for when it revives:
 baseline** across isolated / taught / shared, reporting whatever it finds.
 **DV candidates:** drive-integrity over horizon, or time-to-death; chosen at calibration.
 **The load-bearing constraint — Phase 0 is a difficulty/horizon CALIBRATION.** The baseline
-must land in the **unsaturated middle**. This is the Goldilocks finding (Exp 37/38/40:
+must land in the **unsaturated middle**. This is the Goldilocks finding (Exp 37; 38/40 withdrawn 2026-12-26:
 substrate signal appears only where priors leave headroom) applied to survival:
 - agents surviving the full horizon → ceiling → 1.3 can show nothing
 - agents all dying immediately → floor → 1.3 can show nothing
@@ -581,7 +581,7 @@ measured on. Three caveats before anyone does it:
   never persists. (1.1.1 made the un-opened case loud; this case is a *correctly* opened
   session closed on the wrong path.)
 - **The LLM already knows what lava is.** Any "learned aversion" in Minecraft is confounded
-  by model priors unless the arm runs **substrate-primary** — the Exp 37/38/40 Goldilocks
+  by model priors unless the arm runs **substrate-primary** — the Exp 37 (38/40 withdrawn 2026-12-26) Goldilocks
   finding applies directly, and substrate-primary has an EARNED row.
 
 ## The 1.2 benchmark — four arms

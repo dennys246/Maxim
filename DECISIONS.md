@@ -241,7 +241,8 @@ arbiter is proposed as the deferred ExecutiveFunction Stage 3.
 
 *Correction 2026-12-26:* Exp 38 and 40 are withdrawn, because the harm never reached the agent
 ([account](docs/experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)), so
-they no longer support "the prior dominates it". Exp 49 and Exp 37 are unaffected by the withdrawal.
+they support neither "the prior dominates it" nor "the substrate amplifies the prior". Exp 37 is not withdrawn, but had
+the same missing scene effects. The decision stands on Exp 49.
 
 ### Tradeoffs
 
