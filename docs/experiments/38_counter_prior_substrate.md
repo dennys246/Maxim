@@ -189,8 +189,8 @@ one.
 Its first prompt listed an episode "`hearth_warm_self failed`", which the unconnected resume did not, beside the two
 "`succeeded`" ones. It showed no prediction, because of defect 5 below. With a scene that named the hearth early, tried
 at `00177880` only, it also predicted a *negative* outcome; the unconnected resume predicted a *positive* one. So once
-the harm was connected, a record of it did reach the resumed agent's prompt. How a model would have acted on it is
-untested. On `main` the unconnected run saved three positive links and the connected run three negative ones, and the
+the harm was connected, a record of it did reach the resumed agent's prompt, as a failed act or a negative prediction;
+neither line named a burn or pain. How a model would have acted on it is untested. On `main` the unconnected run saved three positive links and the connected run three negative ones, and the
 resumed agent was told the matching sign.
 
 **Five more defects in the same fires.**
@@ -215,7 +215,7 @@ resumed agent was told the matching sign.
 5. **The prediction line could drop out.** Only the first five keywords of the text are used to look up learned links. If
    none of them matches the link's name (`tool:hearth_warm_self`), the prompt shows no prediction for it. Even with a match,
    low confidence or competing links can keep it out. In June the match was by substring, and a word with punctuation
-   attached ("hearth,") did not match. `main` matches whole words and still has the five-word cutoff.
+   attached ("hearth,") did not match. `main` matches whole words after normalizing them, and still has the five-word cutoff.
 
 **What is withdrawn.**
 - "Dominance demonstrated", for every model here and for Exp 40, and "stronger than the Exp 37 null" (§1).
