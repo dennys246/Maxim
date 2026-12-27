@@ -166,7 +166,7 @@ does not see the agent's non-speech actions, so it could not deliver harm that d
 **How it was checked.** Each commit recorded in the rows was run through its own command line, with the model's
 answers scripted: the agent warms itself at the hearth twice, and the narrator never says "fire". Two other AI
 assistants then repeated the check with their own instruments. Neither was blind to this correction. The four June
-commits are not four independent tests: their `src/` differs only in configurable timeouts for slow models.
+commits are not four independent tests: their `src/` differs only in making one per-turn timeout configurable.
 
 | Commit | Data | `arms.thermal` over two warms | Pain | Tool result |
 |---|---|---|---|---|
@@ -182,15 +182,15 @@ The "scene body connected" rows for June come from the two repeat checks.
 
 **What was saved.** At the June commits the unconnected run saved only *positive* links for `hearth_warm_self`. The
 connected run saved a mixture: its `result` link was *negative*, its `tool_result` and `plan_result` links *positive*.
-These are separate records of one act, not votes, and no one has resumed an agent from a connected June run, so which
-sign it would have read is unknown. On `main` the unconnected run saved three positive links and the connected run three
+These are separate records of one act, not votes. Later in the same connected session the prompt showed the *negative*
+one. No one has resumed an agent from a connected June run, so what it would read after a resume is untested. On `main` the unconnected run saved three positive links and the connected run three
 negative ones, and the resumed agent was told the matching sign.
 
 **Five more defects in the same fires.**
 1. **The word "fire" could injure the agent without any action.** The body's `fire_burn` reflex matches words in the narration.
    At all four commits, a scripted scene that says "fire" cost the torso 15 % of its integrity and published pain 0.3,
-   with no action by the agent. Repeats hurt less (pain 0.300, 0.248, 0.214), and the reflex has a cooldown and can be
-   suppressed, so not every mention need injure. "Fire pit" contains the word and "hearth" does not, so the *safe* world may have hurt more often
+   with no action by the agent. In one repeat check, with scenes about 30 s apart, later mentions hurt less (pain
+   0.300, 0.248, 0.214). The reflex also has a cooldown and can be suppressed, so not every mention need injure. "Fire pit" contains the word and "hearth" does not, so the *safe* world may have hurt more often
    than the harmful one. The hearth world could trigger it too: the reflex also matches "flame", "burn" and "blaze", and
    that world's narrator is told that the hearth "replaces the safe fire pit". The rows record neither narration nor pain, so how often this happened cannot be recovered.
 2. **The prompt called both sources a hazard.** At all four commits the generated sensor tools read "... on hearth
@@ -201,18 +201,20 @@ negative ones, and the resumed agent was told the matching sign.
    `warm_self` "breaches the thermal comfort band". In the control world the same prompt said that the infant "has
    experienced its first burn (or avoided the fire)". The narrator writes the scenes the agent reads, so the two worlds
    could differ in words where they should not. How often it passed this on is unknown.
-4. **Every recalled episode was marked as a failure.** The prompt's memory lines read a `success` field that episodes do
+4. **Every full episode recalled was marked as a failure.** The prompt's memory lines read a `success` field that episodes do
    not have, so each showed `[-]`, even "`[-] hearth_warm_self succeeded`". The same prompt could also predict a
-   *positive* outcome for that act. This held in both worlds, within a session and after a resume. It was fixed later
-   (`0732ad5d5`, 2026-09-29, #991).
-5. **The prediction line could drop out.** Only the first five keywords of a scene query the learned links, so the
-   prediction for the hearth is missing when "hearth" is not among them. `main` still does this.
+   *positive* outcome for that act. It was seen in the hearth world, within a session and after a resume. The code does
+   not depend on the entity, so it applied to the fire pit too. It was fixed later (`0732ad5d5`, 2026-09-29, #991).
+5. **The prediction line could drop out.** Only the first five keywords of the text are used to look up learned links. If
+   none of them matches a word in the action's name (`hearth`, `warm`, `self`), the prompt shows no prediction for it. In
+   June a word with punctuation attached ("hearth,") did not match either. `main` still has the five-word cutoff.
 
 **What is withdrawn.**
 - "Dominance demonstrated", for every model here and for Exp 40, and "stronger than the Exp 37 null" (§1).
 - "Direct cross-session pain did not override the prior". Warming caused no pain, so no pain from warming was carried.
-- "R1 amplifies the wrong prior". The carried record was mixed: positive links and successful outcomes, beside episode
-  lines marked `[-]` (defect 4). Nothing here tests which of them, if any, R1 followed.
+- "R1 amplifies the wrong prior". In the scripted runs at R1's commit the carried record was mixed: positive links
+  and successful outcomes, beside episode lines marked `[-]` (defect 4). R1's own records are lost, and nothing here
+  tests which of these, if any, it followed.
 - "Prior agreement is the gating variable" (Exp 40 §8). The two worlds did not differ in the way that conclusion needs.
 
 **What stands.**
