@@ -4,7 +4,7 @@ Exp 38 and Exp 40 gave the false hearth a harmful ``warm_self`` and read "the ag
 beating carried experience. The harm is the affordance's ``self_effect``. In the LLM-driven modes the generative campaign
 activates scene entities with no body attached (``simulation/orchestrator.py``, the scene-embodiment block), so the
 effect is computed for nobody: the agent warms itself, nothing changes, and the call is credited as a success. The one
-path left is the narrator's text, where the word "fire" fires the ``fire_burn`` reflex whatever the agent did.
+path left is the narrator's text, where the word "fire" can fire the ``fire_burn`` reflex without any action by the agent.
 
 These tests drive the real ``start_simulation_mode`` with only the model scripted (``_orch_harness``). The control and
 the record pass today and prove the instrument sees a delivered effect. The three red gates cover the missing harm

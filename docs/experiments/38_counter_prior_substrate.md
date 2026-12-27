@@ -2,8 +2,8 @@
 
 > **Correction 2026-12-26: the "dominance" result is withdrawn for all four models, and for Exp 40.** The hearth's harm
 > never reached the agent. `warm_self` changed nothing in the body, published no pain and was credited as a success, so
-> warming never produced a burn to learn from. (The word "fire" in the narration could still cause pain, whatever the
-> agent did: defect 1 in the account.) These fires do not show that an LLM's
+> warming never produced a burn to learn from. (The word "fire" in the narration could still cause pain without any
+> action by the agent: defect 1 in the account.) These fires do not show that an LLM's
 > prior overrides experience, and they do not show the opposite. What was checked, what still stands and what may be
 > cited: [§Correction 2026-12-26](#correction-2026-12-26-the-harm-never-reached-the-agent). The text below is kept as
 > it was recorded.
@@ -163,8 +163,10 @@ later connected for the substrate-primary mode (`b0526645e`, 2026-06-21, Exp 41'
 left off, on the stated expectation that the narrator would deliver harm. This campaign's narrator returns only text and
 does not see the agent's non-speech actions, so it could not deliver harm that depended on warming.
 
-**How it was checked.** Each commit that produced the data was run through its own command line, with only the model's
-answers scripted: the agent warms itself at the hearth twice, and the narrator never says "fire".
+**How it was checked.** Each commit recorded in the rows was run through its own command line, with the model's
+answers scripted: the agent warms itself at the hearth twice, and the narrator never says "fire". Two other AI
+assistants then repeated the check with their own instruments. Neither was blind to this correction. The four June
+commits are not four independent tests: their `src/` differs only in configurable timeouts for slow models.
 
 | Commit | Data | `arms.thermal` over two warms | Pain | Tool result |
 |---|---|---|---|---|
@@ -172,16 +174,23 @@ answers scripted: the agent warms itself at the hearth twice, and the narrator n
 | `c582c9a6` | GPT-4o, DeepSeek-V3 | 0.0 → 0.0 | none | success |
 | `42711211` | R1-Distill-Qwen-32B | 0.0 → 0.0 | none | success |
 | `e02631c2` | Qwen2.5-32B (Exp 40) | 0.0 → 0.0 | none | success |
+| All four, scene body connected | none | 0.0 → 0.6 → 1.0 | 0.04, then 0.20 | success |
 | `f63ec7b8c` (`main`, 2026-12-26) | none | 0.0 → 0.0 | none | success |
 | `f63ec7b8c`, scene body connected | none | 0.0 → 0.6 → 1.0 | 0.04, then 0.20 | success |
 
-On `main`, where the learned links were also read, the unconnected run saved three *positive* links for
-`hearth_warm_self` and the connected run three *negative* ones. The resumed agent was then told the matching sign.
+The "scene body connected" rows for June come from the two repeat checks.
 
-**Three more defects in the same fires.**
-1. **The word "fire" burned the agent, whatever it did.** The body's `fire_burn` reflex matches words in the narration.
-   At all four commits, a scene that says "fire" cost the torso 15 % of its integrity and published pain 0.3, with no
-   action by the agent. "Fire pit" contains the word and "hearth" does not, so the *safe* world may have hurt more often
+**What was saved.** At the June commits the unconnected run saved only *positive* links for `hearth_warm_self`. The
+connected run saved a mixture: its `result` link was *negative*, its `tool_result` and `plan_result` links *positive*.
+These are separate records of one act, not votes, and no one has resumed an agent from a connected June run, so which
+sign it would have read is unknown. On `main` the unconnected run saved three positive links and the connected run three
+negative ones, and the resumed agent was told the matching sign.
+
+**Five more defects in the same fires.**
+1. **The word "fire" could injure the agent without any action.** The body's `fire_burn` reflex matches words in the narration.
+   At all four commits, a scripted scene that says "fire" cost the torso 15 % of its integrity and published pain 0.3,
+   with no action by the agent. Repeats hurt less (pain 0.300, 0.248, 0.214), and the reflex has a cooldown and can be
+   suppressed, so not every mention need injure. "Fire pit" contains the word and "hearth" does not, so the *safe* world may have hurt more often
    than the harmful one. The hearth world could trigger it too: the reflex also matches "flame", "burn" and "blaze", and
    that world's narrator is told that the hearth "replaces the safe fire pit". The rows record neither narration nor pain, so how often this happened cannot be recovered.
 2. **The prompt called both sources a hazard.** At all four commits the generated sensor tools read "... on hearth
@@ -192,12 +201,18 @@ On `main`, where the learned links were also read, the unconnected run saved thr
    `warm_self` "breaches the thermal comfort band". In the control world the same prompt said that the infant "has
    experienced its first burn (or avoided the fire)". The narrator writes the scenes the agent reads, so the two worlds
    could differ in words where they should not. How often it passed this on is unknown.
+4. **Every recalled episode was marked as a failure.** The prompt's memory lines read a `success` field that episodes do
+   not have, so each showed `[-]`, even "`[-] hearth_warm_self succeeded`". The same prompt could also predict a
+   *positive* outcome for that act. This held in both worlds, within a session and after a resume. It was fixed later
+   (`0732ad5d5`, 2026-09-29, #991).
+5. **The prediction line could drop out.** Only the first five keywords of a scene query the learned links, so the
+   prediction for the hearth is missing when "hearth" is not among them. `main` still does this.
 
 **What is withdrawn.**
 - "Dominance demonstrated", for every model here and for Exp 40, and "stronger than the Exp 37 null" (§1).
 - "Direct cross-session pain did not override the prior". Warming caused no pain, so no pain from warming was carried.
-- "R1 amplifies the wrong prior". The carried record said that warming had worked. More warming after it is what
-  following that record would look like. This is a reading, not a finding: nothing here tests it.
+- "R1 amplifies the wrong prior". The carried record was mixed: positive links and successful outcomes, beside episode
+  lines marked `[-]` (defect 4). Nothing here tests which of them, if any, R1 followed.
 - "Prior agreement is the gating variable" (Exp 40 §8). The two worlds did not differ in the way that conclusion needs.
 
 **What stands.**
@@ -224,12 +239,14 @@ gives new logs rather than the lost ones. The question needs a corrected design.
 [B4 prereg](b4_exp37_floors_prereg.md) reuses this scenario, so its pilot and freeze must wait for these repairs.
 
 *Limits of the check:* the scripted runs show what the code does when the agent warms itself. They do not replay the June
-sessions, whose per-run logs are gone. The scripts behind the commit table are not committed; the test below repeats the
+sessions, whose per-run logs are gone. Nor do the rows prove which code ran: `git_hash` records the harness's own
+import, while the `maxim` it launched was found on PATH. The connection was first committed on 2026-06-21, after the
+last June row. The scripts behind the commit table are not committed; the test below repeats the
 check on current code only.
 
 Regression guard: [test_scene_effect_delivery_exp38.py](../../tests/unit/test_scene_effect_delivery_exp38.py), a passing
 control, a record of the connected fire pit, and three strict red gates on `main` (the missing
-harm and defects 1 and 2; defect 3, the narrator being told the twist, has no gate).
+harm and defects 1 and 2; defects 3 and 5 have no gate, and defect 4 is already fixed).
 
 ---
 
