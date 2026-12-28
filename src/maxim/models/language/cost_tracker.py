@@ -40,6 +40,11 @@ class ModelPricing:
     input_price: float
     output_price: float
     cached_input_price: float = 0.0
+    # Per 1M tokens WRITTEN to the provider's prompt cache (Anthropic: 1.25x input for the 5-minute cache).
+    # 0.0 = not given: writes bill at ``input_price``, never at zero, so an entry without it cannot under-charge
+    # by more than the write premium. Note the two defaults differ: ``cached_input_price`` 0.0 bills cache READS
+    # at $0, so a pricing entry for a caching provider must set it.
+    cache_write_price: float = 0.0
 
 
 def _ignore_caller_clock(method: str, keyword: str) -> None:
@@ -368,6 +373,7 @@ class CostTracker:
         output_tokens: int,
         cached_input_tokens: int = 0,
         uncached_input_tokens: int = 0,
+        cache_write_input_tokens: int = 0,
     ) -> float | None:
         pricing = self.get_pricing(model)
         if pricing is None:
@@ -378,6 +384,7 @@ class CostTracker:
             output_tokens,
             cached_input_tokens,
             uncached_input_tokens,
+            cache_write_input_tokens,
         )
 
     def record(
@@ -389,6 +396,7 @@ class CostTracker:
         output_tokens: int,
         cached_input_tokens: int = 0,
         uncached_input_tokens: int = 0,
+        cache_write_input_tokens: int = 0,
         timestamp: float | None = None,
         pricing_required: bool = True,
     ) -> float:
@@ -419,6 +427,7 @@ class CostTracker:
             output_tokens,
             cached_input_tokens,
             uncached_input_tokens,
+            cache_write_input_tokens,
         )
 
         if cost_usd <= 0:
@@ -477,12 +486,17 @@ class CostTracker:
         output_tokens: int,
         cached_input_tokens: int,
         uncached_input_tokens: int,
+        cache_write_input_tokens: int = 0,
     ) -> float:
         cached = max(0, cached_input_tokens)
         uncached = max(0, uncached_input_tokens)
-        if cached == 0 and uncached == 0:
+        written = max(0, cache_write_input_tokens)
+        if cached == 0 and uncached == 0 and written == 0:
             uncached = max(0, input_tokens)
-        input_cost = (uncached * pricing.input_price + cached * pricing.cached_input_price) / 1_000_000
+        write_price = pricing.cache_write_price or pricing.input_price
+        input_cost = (
+            uncached * pricing.input_price + cached * pricing.cached_input_price + written * write_price
+        ) / 1_000_000
         output_cost = (max(0, output_tokens) * pricing.output_price) / 1_000_000
         return round(input_cost + output_cost, 6)
 

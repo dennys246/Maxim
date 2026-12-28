@@ -286,9 +286,11 @@ class TestAnthropicBackend:
         backend = self._make_backend()
 
         mock_resp = MagicMock()
-        mock_resp.usage.input_tokens = 100
+        # Anthropic's input_tokens is the uncached part only; the cache counts sit beside it (#2053)
+        mock_resp.usage.input_tokens = 70
         mock_resp.usage.output_tokens = 50
         mock_resp.usage.cache_read_input_tokens = 30
+        mock_resp.usage.cache_creation_input_tokens = 0
         mock_resp.stop_reason = "end_turn"
 
         text_block = MagicMock()

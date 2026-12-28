@@ -341,7 +341,8 @@ class TestRecordMeteringDecision:
 
         import maxim.models.language.router as router_mod
 
-        src = inspect.getsource(router_mod.LLMRouter._invoke_backend)
+        # the record() call moved into _bill_reply, which every billed structured reply goes through
+        src = inspect.getsource(router_mod.LLMRouter._bill_reply)
         assert "pricing_required=treat_as_cloud" in src
         assert "pricing_required=self._provider_pricing_required(" not in src
 
