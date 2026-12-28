@@ -220,6 +220,30 @@ _lane_env_written: dict[str, tuple[str | None, str]] = {}
 # One projection at a time (#1411 review): a long-lived process (maxim serve) builds routers on several threads, and
 # an undo-then-reproject must never be observed half done. Re-entrant: the projection's helpers call _project_env.
 _lane_env_lock = threading.RLock()
+# The env vars the solo cloud auto-detect exported at startup (``cli_utils.configure_cloud_solo_auto_detect``). It does
+# not fire on a box with a leader, so a leader chosen later in the same process withdraws them.
+_auto_detect_env: dict[str, str] = {}
+
+
+def record_auto_detect_env(name: str, value: str) -> None:
+    """Remember that the cloud auto-detect, not the operator, set ``name``."""
+    with _lane_env_lock:
+        _auto_detect_env[name] = value
+
+
+def _withdraw_cloud_auto_detect(cfg: Any, logger_obj: Any | None) -> None:
+    """Unset what the cloud auto-detect exported once a leader is configured, as a restart would: its cloud profile
+    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays."""
+    from maxim.runtime.config_loader import resolve_setting
+
+    if not _auto_detect_env or not resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+        return
+    for name, value in _auto_detect_env.items():
+        if os.environ.get(name) == value:
+            del os.environ[name]
+    if logger_obj is not None:
+        logger_obj.info("A leader is configured: withdrew the cloud auto-detect (%s)", ", ".join(_auto_detect_env))
+    _auto_detect_env.clear()
 
 
 def _reset_lane_env_applied() -> None:
@@ -238,6 +262,7 @@ def _reset_lane_env_applied() -> None:
     for name in _lane_env_written:  # only this module's marks: it is their one writer
         forget_derived_env(name)
     _lane_env_written.clear()
+    _auto_detect_env.clear()
 
 
 def _project_env(
@@ -494,6 +519,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
+    _withdraw_cloud_auto_detect(cfg, logger_obj)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -1593,6 +1619,31 @@ def _config_placement_to_runtime(entry: Any, *, where: str) -> ProviderPlacement
     )
     validate_placement_coherence(p, where=where)
     return p
+
+
+def _warn_cloud_over_leader(lane_configs: dict[str, Any], log: Any | None, *, profile: str | None) -> None:
+    """Say that a saved cloud model can be used instead of the configured leader, unless this build runs another model
+    (``--llm <local>`` replaces it). The rule is ``config_writer.cloud_model_over_leader``."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import get_config
+    from maxim.runtime.config_writer import cloud_model_over_leader
+    from maxim.models.language.config import profile_cloud_flag
+
+    placement = getattr(lane_configs.get("large"), "placement", ())
+    if placement and placement[0].origin is not Origin.CLOUD:
+        return
+    if not placement and profile_cloud_flag(_build_profile(profile)) is not True:
+        return
+    try:
+        model = cloud_model_over_leader(get_config())
+    except (ConfigurationError, OSError):
+        return  # the config reader reports it
+    if model is not None:
+        (log or logging.getLogger(__name__)).warning(
+            "Lane 'large' can send text to a cloud provider (%s) instead of the configured leader: config.json still "
+            "names that cloud model. If you meant to use the leader, set it up again.",
+            model,
+        )
 
 
 def _apply_config_placements(
@@ -2798,6 +2849,7 @@ def _primary_router_and_manager(
     # llama-cpp-server. For a derived lane this yields [<spawned/derived primary>,
     # CLOUD]; the tail-injection then builds the fallback once.
     lane_configs = _apply_cloud_fallback_override(lane_configs, logger, _has_peer_config)
+    _warn_cloud_over_leader(lane_configs, logger, profile=profile)
 
     fn_router = _function_router_for(lane_configs, _llm_json_func_config)
 

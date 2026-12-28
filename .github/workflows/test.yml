@@ -1115,7 +1115,7 @@ jobs:
           # write_mesh_config / mesh_setup.py pattern: operator-
           # explicit one-shot setup verbs only — automatic runtime /
           # admin-API writes to declarative config files are forbidden.
-          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|mutate_config|set_field|unset_field|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
+          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|mutate_config|set_field|unset_field|save_leader|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
             | grep -vE "^src/maxim/runtime/config_writer\.py:" \
             | grep -vE "^src/maxim/runtime/config_cli\.py:" \
             | grep -vE "^src/maxim/runtime/config_loader\.py:.*written = write_config" \
@@ -1131,6 +1131,7 @@ jobs:
             | grep -vE "^tests/unit/test_config_downgrade_974\.py:" \
             | grep -vE "^tests/unit/test_config_sparse_1_2\.py:" \
             | grep -vE "^tests/unit/test_1806_pr2b_ii_embody\.py:" \
+            | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
             echo "ERROR: new caller of config_writer.write_config / mutate_config / set_field / downgrade_config / restore_preserved detected (config_unification.md IM2)"
@@ -1152,6 +1153,7 @@ jobs:
             | grep -vE "^tests/unit/test_config_sparse_1_2\.py:" \
             | grep -vE "^tests/unit/test_lane_env_reprojection_1411\.py:" \
             | grep -vE "^tests/unit/test_console_cloud_setup_2043\.py:" \
+            | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
             || true)
           if [ -n "$SETUP_VERB_MATCHES" ]; then
             echo "ERROR: new caller of apply_mesh_setup / apply_cloud_setup detected (single-writer boundary, post-merge round 2026-07-26)"

@@ -597,7 +597,26 @@ def check_resolved_config() -> list["CheckResult"]:
 
 def _lane_placement_rows(cfg) -> list["CheckResult"]:
     """``check_resolved_config``'s per-tier placement rows (moved verbatim for rule T, #1781)."""
+    from maxim.runtime.config_writer import cloud_model_over_leader
+    from maxim.utils.net import redact_urls
+
     results: list[CheckResult] = []
+    cloud_model = cloud_model_over_leader(cfg)
+    if cloud_model is not None:
+        results.append(
+            CheckResult(
+                name="lanes.large",
+                status="warn",
+                message=(
+                    f"lanes.large can send text to a cloud provider ({cloud_model}) instead of the configured leader: "
+                    f"config.json still names that cloud model"
+                ),
+                fix=(
+                    "If you meant to use the leader, set it up again in the console, or run:\n"
+                    "  maxim peer connect <url>"
+                ),
+            )
+        )
     # lane_capability_placement_split.md Phase 3c: surface the per-tier
     # capability × placement axis. For each tier with an explicit config.json
     # placement, show the ordered origins; WARN on legacy remote_* + placement
@@ -608,7 +627,7 @@ def _lane_placement_rows(cfg) -> list["CheckResult"]:
         placement = getattr(tier_cfg, "placement", ()) if tier_cfg is not None else ()
         if not placement:
             continue
-        chain = " → ".join(f"{p.origin}:{p.model or p.url or '?'}" for p in placement)
+        chain = " → ".join(f"{p.origin}:{p.model or redact_urls(p.url or '?')}" for p in placement)
         results.append(
             CheckResult(
                 name=f"lanes.{tier}.placement",
@@ -617,7 +636,7 @@ def _lane_placement_rows(cfg) -> list["CheckResult"]:
             )
         )
         legacy_set = any(getattr(tier_cfg, f, None) for f in ("remote_url", "remote_model", "remote_api_key_ref"))
-        if legacy_set:
+        if legacy_set and not (tier == "large" and cloud_model is not None):
             results.append(
                 CheckResult(
                     name=f"lanes.{tier}.placement",

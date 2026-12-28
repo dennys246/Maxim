@@ -296,6 +296,7 @@ def _cmd_connect(argv: list[str]) -> int:
     print("leader (the medium and small lanes serve no model calls). If the leader is")
     print("unreachable when maxim starts, the large lane runs locally instead.")
     print("You can now run `maxim` — it will auto-route to this leader.")
+    print("A Maxim that is already running (`maxim serve` too) keeps its old model until you restart it.")
     return 0
 
 
@@ -310,7 +311,7 @@ def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: 
     Returns the path to ``config.json``.
     """
     from maxim.runtime.config_loader import config_path
-    from maxim.runtime.config_writer import set_field
+    from maxim.runtime.config_writer import save_leader
     from maxim.utils.atomic_io import atomic_write_secret
 
     # Write the API key to a mode-0600 file alongside config.json
@@ -318,12 +319,8 @@ def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: 
     api_key_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_secret(str(api_key_path), key.strip() + "\n")
 
-    # Write the lane fields via the canonical writer module
-    set_field("role", "peer")
-    set_field("lanes.large.remote_url", url)
-    set_field("lanes.large.remote_api_key_ref", str(api_key_path))
-    if model:
-        set_field("lanes.large.remote_model", model)
+    # Write the lane fields via the canonical writer module, which also clears an earlier cloud choice
+    written = save_leader(url, str(api_key_path), model)
     # Post-implementation Executor I5 fold: do NOT flip cloud.enabled
     # based on the peer-connect ``--cloud`` flag.
     #
@@ -343,7 +340,7 @@ def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: 
     # back-compat with pre-C4 callers that branch on it.
     _ = is_cloud  # field intentionally not propagated to config.json
 
-    return config_path()
+    return written
 
 
 def _cmd_show() -> int:
@@ -380,6 +377,12 @@ def _cmd_show() -> int:
                 print(f"  api_key:  ✗ {ref_kind} reference unresolvable — `maxim doctor` for details")
         if cfg.lanes.large.remote_model:
             print(f"  model:    {cfg.lanes.large.remote_model}")
+        from maxim.runtime.config_writer import cloud_model_over_leader
+
+        cloud_model = cloud_model_over_leader(cfg)
+        if cloud_model is not None:
+            print(f"  ⚠ the large lane can send text to a cloud provider ({cloud_model}) instead.")
+            print("    To use this leader, run `maxim peer connect <url>` again.")
         if cfg.cloud.enabled:
             print("  is_cloud: true (cloud.enabled in config.json)")
         # Also show peer.yml if present — operator wants to see drift
