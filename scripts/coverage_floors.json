@@ -234,8 +234,8 @@
       "missing": 37
     },
     "src/maxim/simulation/stall_detector.py": {
-      "percent": 84.2,
-      "missing": 40
+      "percent": 85.6,
+      "missing": 37
     },
     "src/maxim/simulation/stdin_lines.py": {
       "percent": 100.0,

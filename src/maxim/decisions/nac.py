@@ -595,6 +595,24 @@ class NACConfig:
     temporal_credit_weight: float = 0.3
 
 
+def _with_temporal_credit_weight_env(config: NACConfig) -> NACConfig:
+    """``config`` with ``MAXIM_NAC_TEMPORAL_CREDIT_WEIGHT`` applied when set, clamped to 0.05-1.0 (moved out of
+    ``NAc.__init__``, D9 B2 #1352). An unparseable value is ignored, as before; so is ``nan``, which parses and which
+    min/max used to turn into 1.0."""
+    tcw_env = os.environ.get("MAXIM_NAC_TEMPORAL_CREDIT_WEIGHT")
+    if tcw_env is not None:
+        try:
+            from dataclasses import replace
+
+            tcw = float(tcw_env)
+            if tcw != tcw:
+                raise ValueError(tcw_env)
+            return replace(config, temporal_credit_weight=max(0.05, min(1.0, tcw)))
+        except (ValueError, TypeError):
+            pass
+    return config
+
+
 # Phase -1 prototype — drive→tool affinity table for cold-start action
 # proposal. Stand-in for proper EC embedding similarity (Phase 0+ replaces).
 # See NAc.recommend_action(). Keys are lowercase drive names; values are
@@ -691,17 +709,7 @@ class NAc(StoreFileOwnership):
     _event_seq: ClassVar[itertools.count[int]] = itertools.count()
 
     def __init__(self, config: NACConfig | None = None, ec: Any = None):
-        config = config or NACConfig()
-        # Apply env-var override for temporal_credit_weight if set
-        tcw_env = os.environ.get("MAXIM_NAC_TEMPORAL_CREDIT_WEIGHT")
-        if tcw_env is not None:
-            try:
-                from dataclasses import replace
-
-                tcw = max(0.05, min(1.0, float(tcw_env)))
-                config = replace(config, temporal_credit_weight=tcw)
-            except (ValueError, TypeError):
-                pass
+        config = _with_temporal_credit_weight_env(config or NACConfig())
         # Apply env-var override for cluster_reward_bias_decay_tau if set.
         # Stricter than the temporal_credit_weight clamp pattern: invalid or
         # out-of-range values fall back to the default + emit a WARNING,

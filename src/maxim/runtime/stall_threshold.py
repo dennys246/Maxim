@@ -182,6 +182,8 @@ def _read_clamped_env(name: str, default: float, *, lo: float, hi: float) -> flo
         return default
     try:
         val = float(raw)
+        if val != val:  # "nan" parses and min/max turns it into a bound: invalid (D9, B2 #1352)
+            raise ValueError(raw)
     except (ValueError, TypeError):
         return default
     return max(lo, min(hi, val))
