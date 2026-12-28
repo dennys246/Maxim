@@ -5,10 +5,9 @@ doctor finds it (``doctor/checks.py::_accepted_server_key``: each key this host 
 """
 
 import functools
-import json
 import time
-import urllib.error
-import urllib.request
+
+from maxim.utils import http
 
 PORT = 8100
 URL = f"http://127.0.0.1:{PORT}/v1/chat/completions"
@@ -28,23 +27,15 @@ def _headers():
 
 
 def call(messages, max_tokens=10, temperature=0.0):
-    req = urllib.request.Request(
-        URL,
-        data=json.dumps(
-            {
-                "model": "m",
-                "messages": messages,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-            }
-        ).encode(),
-        headers=_headers(),
-    )
+    payload = {"model": "m", "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+    # through maxim.utils.http, which never sends a loopback request (and its key) through a proxy
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        return {"error": {"status": e.code, "body": e.read().decode()[:200]}}
+        return http.fetch_url(URL, method="POST", headers=_headers(), json=payload, timeout=60).json()
+    except http.HTTPError as e:
+        if e.status is None:  # unreachable or timed out: not an answer from the server
+            raise
+        body = e.response.text[:200] if e.response is not None else str(e)[:200]
+        return {"error": {"status": e.status, "body": body}}
 
 
 def main():

@@ -832,6 +832,23 @@ def _scrub_sdk_base_url_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _forget_built_client_proxies():
+    """``utils/http.py::env_proxy_carries`` remembers the proxy settings every SDK client of the process was built with:
+    a test that builds one behind a proxy must not change what a later test reads.
+
+    Restores by hand, never through ``monkeypatch``: asking for it here sets it up before the leak guards, so a test's
+    own patches would be undone only after the guards had already read them as leaks."""
+    http = sys.modules.get("maxim.utils.http")
+    if http is None:
+        yield
+        return
+    before = http._sdk_client_proxy_maps
+    http._sdk_client_proxy_maps = set()
+    yield
+    http._sdk_client_proxy_maps = before
+
+
+@pytest.fixture(autouse=True)
 def _scrub_robot_selection_env(monkeypatch):
     """A test never inherits the operator's robot-selection env (#1806 PR 0, PR 1c).
 

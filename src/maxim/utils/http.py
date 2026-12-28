@@ -54,6 +54,7 @@ from maxim import _offline
 from maxim.utils.call_identity import UNATTRIBUTED_AGENT_ID, CallRole  # noqa: F401  (re-exported for readers)
 from maxim.utils.cancellation import current_cancel_event
 from maxim.utils.net import AddressPolicy
+from maxim.utils.net import is_loopback_host
 from maxim.utils.net import is_public_address as _is_public_address
 from maxim.utils.net import redact_urls, url_origin, url_scrubbed
 from maxim.utils.structured_logging import log_structured
@@ -548,7 +549,7 @@ class _EndpointRegistry:
                         limits=limits, timeout=ep.timeouts.to_httpx(), base_url=ep.base_url or ""
                     )
                 elif backend is None:
-                    self._clients[name] = httpx.Client(
+                    self._clients[name] = _Client(
                         base_url=ep.base_url or "",
                         timeout=ep.timeouts.to_httpx(),
                         limits=limits,
@@ -572,6 +573,20 @@ class _EndpointRegistry:
                 # backend is swapped.
                 _install_deadline_backend(self._clients[name])
             return self._clients[name]
+
+    def a_client_proxies(self, url: httpx.URL) -> bool:
+        """Whether a client already built for an endpoint on ``url``'s origin sends ``url`` through a proxy. It asks
+        the client's own routing: a client keeps the proxies it was built with, whatever the settings say now."""
+
+        def origin(u: httpx.URL) -> tuple[str, str, int | None]:
+            return u.scheme, u.host, u.port
+
+        with self._lock:
+            return any(
+                client._transport_for_url(url) is not client._transport  # noqa: SLF001
+                for name, client in self._clients.items()
+                if origin(httpx.URL(self._endpoints[name].base_url or "")) == origin(url)
+            )
 
     def close_all(self) -> None:
         with self._lock:
@@ -655,6 +670,23 @@ class NonPublicAddressRefused(AddressRefused):
 
 class PublicAddressRefused(AddressRefused):
     """A private-only (cleartext LAN) connection whose host resolved to a public address (#921)."""
+
+
+class OffOriginRefused(AddressRefused):
+    """A request, a redirect hop included, that would leave the server an SDK client was built for."""
+
+
+def address_refusal(exc: BaseException) -> str | None:
+    """The :class:`AddressRefused` message inside an SDK error's cause chain, if any: the SDKs report a refused
+    request as a bare "Connection error."."""
+    cur: BaseException | None = exc
+    for _ in range(8):
+        if cur is None:
+            return None
+        if isinstance(cur, AddressRefused):
+            return str(cur)
+        cur = cur.__cause__ or cur.__context__
+    return None
 
 
 # ─────────────────────────── Whole-request deadline (#1715) ─────────────
@@ -1058,6 +1090,27 @@ def sdk_client_proxies(ws_url: str, http_url: str) -> ClientProxies:
     return ClientProxies(proxied=tuple(proxied), unanswered=tuple(unanswered))
 
 
+class _Client(httpx.Client):
+    """The only ``httpx.Client`` this module builds: a request to this machine never goes through a proxy.
+
+    Clients here send keys to loopback servers (a local llama-cpp-server, the leader proxy's backend), and httpx
+    routes even ``127.0.0.1`` through a configured env or system proxy: it adds no loopback exclusion, and it honours
+    ``NO_PROXY`` but not the macOS bypass list. So a proxy would receive the request, its ``Authorization`` header
+    included. This overrides #921 ("the proxy wins for operator paths") for loopback destinations only: every other
+    host keeps httpx's own proxy and ``NO_PROXY`` rules, unchanged.
+
+    httpx asks ``_transport_for_url`` for every request it sends, each redirect hop included. A loopback host
+    (:func:`maxim.utils.net.is_loopback_host`) gets the client's default transport: the direct one, address-checked
+    when the client is. The transports themselves are unchanged, so the deadline backend and the address check stay
+    where ``_install_deadline_backend`` and ``_checked_transport`` put them. ``tests/unit/test_http_loopback_no_proxy.py``
+    fails if httpx stops routing through this method."""
+
+    def _transport_for_url(self, url: httpx.URL) -> httpx.BaseTransport:
+        if is_loopback_host(url.host):
+            return self._transport
+        return super()._transport_for_url(url)
+
+
 def _proxy_mounts(*, limits: httpx.Limits) -> dict[str, httpx.BaseTransport | None]:
     """httpx's OWN proxy configuration (env vars, and the macOS/Windows system proxy it reads through
     ``urllib.request.getproxies``), as ``mounts`` for a client whose default transport is address-
@@ -1088,10 +1141,46 @@ def _proxy_mounts(*, limits: httpx.Limits) -> dict[str, httpx.BaseTransport | No
             logger.warning(
                 "A proxy is configured (HTTP(S)_PROXY / ALL_PROXY or the system proxy): downloads and "
                 "backend requests it carries bypass the connect-time address check (#921), because the "
-                "proxy dials on Maxim's behalf. Direct connections stay checked. Unset the proxy, or add "
-                "hosts to NO_PROXY, to restore the check for them."
+                "proxy dials on Maxim's behalf. Direct connections stay checked, and a request to this machine "
+                "(loopback) never goes through the proxy. Unset the proxy, or add hosts to NO_PROXY, to restore "
+                "the check for them."
             )
     return mounts
+
+
+# The proxy settings SDK clients were built with in this process, as ``get_environment_proxies`` items: a client keeps
+# the ones it was built with, whatever the settings say later.
+_sdk_client_proxy_maps: set[tuple[tuple[str, str | None], ...]] = set()
+
+
+def _env_proxy_map() -> tuple[tuple[str, str | None], ...]:
+    """In httpx's own order, never sorted here: it decides between patterns of equal priority."""
+    from httpx._utils import get_environment_proxies
+
+    return tuple(get_environment_proxies().items())
+
+
+def env_proxy_carries(url: str) -> bool:
+    """Whether a client that is not ``strict`` may send ``url`` through a proxy: by the settings now, or by any an SDK
+    client of this process was built with (``address_checked_client``), or by a client already built for a registered
+    endpoint at that address (a Maxim peer's; one not built yet will read the settings now). It is httpx's own configuration and its own
+    per-URL match, in its order (``_proxy_mounts`` hands httpx the same patterns). ``urllib``'s bypass rules differ (the
+    macOS exception list, a leading dot in NO_PROXY). A loopback host is never carried, whatever the settings: every
+    client here sends it direct (``_Client._transport_for_url``, the same check). True when it cannot be told."""
+    try:
+        from httpx._utils import URLPattern
+
+        target = httpx.URL(url)
+        if is_loopback_host(target.host):
+            return False
+        for settings in (_env_proxy_map(), *_sdk_client_proxy_maps.copy()):
+            proxies = {URLPattern(pattern): proxy for pattern, proxy in settings}
+            if next((proxies[p] for p in sorted(proxies) if p.matches(target)), None):
+                return True
+        return _registry.a_client_proxies(target)
+    except Exception as e:
+        logger.warning("could not tell whether a proxy carries a backend's URL: %s", type(e).__name__)
+        return True
 
 
 def _checked_client(
@@ -1107,7 +1196,7 @@ def _checked_client(
     ``strict``, httpx's own proxy mounts carry proxied URLs (see ``_proxy_mounts``). Under the offline latch every
     client is built strict (#1315 §6 layer 2): online proxy behaviour (#921) is unchanged."""
     strict = strict or _offline.is_offline()
-    client = httpx.Client(
+    client = _Client(
         base_url=base_url,
         timeout=timeout,
         follow_redirects=follow_redirects,
@@ -1138,7 +1227,7 @@ def _proxyless_client(
     ``trust_env=False`` on the client alone would also drop ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``: httpx builds the
     default transport's TLS context from the client's ``trust_env``. So the transport is built here with its own
     ``trust_env`` (True: the env CA is honoured), as ``_checked_client``'s is, and the client mounts nothing."""
-    client = httpx.Client(
+    client = _Client(
         base_url=base_url,
         timeout=timeout,
         follow_redirects=follow_redirects,
@@ -1171,7 +1260,7 @@ def _sdk_default_client(*, timeout: float) -> httpx.Client:
     """What an SDK would build for itself (env proxies and CA honoured, redirects followed, its connection limits),
     with the deadline backend on its default transport and every proxy mount (#1902)."""
     return _install_deadline_backend(
-        httpx.Client(
+        _Client(
             timeout=timeout,
             follow_redirects=True,
             limits=_SDK_CONNECTION_LIMITS,
@@ -1213,30 +1302,57 @@ def _install_sdk_keepalive(client: httpx.Client) -> httpx.Client:
     return client
 
 
+def _keep_to_origin(client: httpx.Client, base_url: str) -> None:
+    """Refuse, before anything is sent, every request of ``client`` whose scheme, host or port is not ``base_url``'s.
+
+    What the operator set up to go to one server goes to that server only. The whole origin counts, not the host:
+    another scheme or port can match another proxy or NO_PROXY rule. A redirect within the origin (a trailing slash)
+    is followed. A ``request`` event hook runs for every hop."""
+    home = httpx.URL(base_url)
+
+    def refuse(request: httpx.Request) -> None:
+        url = request.url
+        if (url.scheme, url.host, url.port) != (home.scheme, home.host, home.port):
+            asked = url_origin(str(url)) or "an address that cannot be shown"
+            configured = url_origin(base_url)
+            raise OffOriginRefused(
+                f"refused: a request to the configured server {configured} was redirected to {asked}; "
+                "set base_url to the server's final URL"
+            )
+
+    client.event_hooks["request"].append(refuse)
+
+
 def address_checked_client(
     policy: AddressPolicy, *, timeout: float, base_url: str | None, strict: bool = False
 ) -> httpx.Client:
     """An ``httpx.Client`` enforcing ``policy`` on every address it dials directly, for a third-party SDK
     that owns its transport (the OpenAI and Anthropic backends, #921). It matches the SDK's defaults (redirects
-    followed -- every hop is a checked connection -- its connection limits, and the Anthropic SDK's TCP keepalive), and a configured proxy carries the
-    URLs it covers (``_proxy_mounts``), NO_PROXY honoured. ``strict`` (``HTTPEndpoint.strict_address_check``'s
+    followed -- every hop is a checked connection -- its connection limits, and the Anthropic SDK's TCP keepalive), and
+    a configured proxy carries the URLs it covers, loopback excepted (``_proxy_mounts``, ``_Client``), NO_PROXY
+    honoured. A client for a ``base_url`` that may be on the operator's own network (any policy but "public") never
+    sends a request to another origin, redirects included (``_keep_to_origin``). ``strict`` (``HTTPEndpoint.strict_address_check``'s
     meaning, #1782) mounts no proxy at all, and for "any" returns a client that reads no env proxy
     (``_proxyless_client``). For "any" without ``strict``, a client that reads the env as the SDK's own would
     (``trust_env``: proxies, NO_PROXY, the env CA). Every client carries the deadline backend, so an abandoned call
     drops its blocked read within a slice on every SDK transport (#1902): the SDKs are never left to build their own.
     The caller closes it."""
     backend = _policy_backend(policy)
-    if backend is None:
-        if not strict:
-            return _install_sdk_keepalive(_sdk_default_client(timeout=timeout))
-        return _install_sdk_keepalive(
-            _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
-        )
-    return _install_sdk_keepalive(
-        _checked_client(
+    if not strict:
+        _sdk_client_proxy_maps.add(_env_proxy_map())  # for ``env_proxy_carries``: the client keeps these
+    if backend is not None:
+        client = _checked_client(
             backend, limits=_SDK_CONNECTION_LIMITS, timeout=timeout, base_url="", follow_redirects=True, strict=strict
         )
-    )
+    elif strict:
+        client = _proxyless_client(limits=_SDK_CONNECTION_LIMITS, timeout=timeout, follow_redirects=True)
+    else:
+        client = _sdk_default_client(timeout=timeout)
+    if base_url and policy != "public":
+        _keep_to_origin(client, base_url)
+    if not strict:
+        _sdk_client_proxy_maps.add(_env_proxy_map())  # again: the settings may have changed before the build read them
+    return _install_sdk_keepalive(client)
 
 
 # ─────────────────────────── External endpoint bootstrap ────────────────
@@ -1327,7 +1443,8 @@ class Response:
     elapsed_ms: float
     endpoint: str
     request_id: str
-    # True when ``fetch_url(max_bytes=...)`` stopped reading at the cap: ``content`` is a prefix.
+    # True when ``fetch_url(max_bytes=...)`` or ``request(max_bytes=...)`` stopped reading at the cap: ``content``
+    # is a prefix.
     truncated: bool = False
 
     def json(self) -> Any:
@@ -1582,10 +1699,15 @@ def request(
     content: bytes | None = None,
     params: Mapping[str, Any] | None = None,
     timeout: TimeoutPolicy | float | None = None,
+    max_bytes: int | None = None,
 ) -> Response:
     """Low-level request primitive. Consumers typically call
-    :func:`get` / :func:`post`."""
+    :func:`get` / :func:`post`.
+
+    ``max_bytes`` (#1295): as on :func:`fetch_url`, the body is streamed and reading stops at the cap;
+    ``Response.truncated`` says so. ``None`` (every earlier caller) reads the whole body."""
     _refuse_two_bodies(json, content)
+    headers = _capped_read_headers(max_bytes, headers)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
     final_headers = _build_headers(ep, context, headers)
@@ -1594,7 +1716,8 @@ def request(
 
     t0 = time.monotonic()
     try:
-        resp = client.request(
+        resp, body, truncated = _send_and_read(
+            client,
             method.upper(),
             path,
             headers=final_headers,
@@ -1602,6 +1725,8 @@ def request(
             content=content,
             params=params,
             timeout=timeout_obj,
+            max_bytes=max_bytes,
+            deadline_s=None,
         )
     except httpx.HTTPError as e:
         elapsed_ms = (time.monotonic() - t0) * 1000
@@ -1643,10 +1768,11 @@ def request(
     response = Response(
         status=resp.status_code,
         headers=dict(resp.headers),
-        content=resp.content,
+        content=body,
         elapsed_ms=elapsed_ms,
         endpoint=endpoint_name,
         request_id=used_ctx.request_id,
+        truncated=truncated,
     )
     err = _classify_status(endpoint_name, resp.status_code, resp.headers)
     if err is not None:
@@ -1707,6 +1833,16 @@ def _read_capped(resp: httpx.Response, max_bytes: int, chunk_size: int = 1 << 16
     return b"".join(chunks), False
 
 
+def _capped_read_headers(max_bytes: int | None, headers: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """Validate a ``max_bytes`` cap and, when set, ask only for encodings ``_read_capped`` can inflate with a bounded
+    output (a caller may override). Shared by :func:`request` and :func:`fetch_url` (#825, #1295)."""
+    if max_bytes is None:
+        return headers
+    if not isinstance(max_bytes, int) or max_bytes < 0:
+        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
+    return {"Accept-Encoding": "gzip, deflate", **(headers or {})}
+
+
 def _send_and_read(
     client: httpx.Client,
     method: str,
@@ -1718,8 +1854,10 @@ def _send_and_read(
     timeout: httpx.Timeout,
     max_bytes: int | None,
     deadline_s: float | None,
+    params: Mapping[str, Any] | None = None,
 ) -> tuple[httpx.Response, bytes, bool]:
-    """``fetch_url``'s request and body read: ``(response, body, truncated)``.
+    """:func:`request`'s and :func:`fetch_url`'s request and body read: ``(response, body, truncated)``; with
+    ``max_bytes`` the body is streamed and reading stops at the cap.
 
     Under ``deadline_s`` the request runs with the whole-request deadline set (``_REQUEST_DEADLINE``, read by every
     stream ``_DeadlineBackend`` opens) and the pool wait clamped to it, because the pool wait is not stream I/O.
@@ -1732,10 +1870,14 @@ def _send_and_read(
         token = _REQUEST_DEADLINE.set(time.monotonic() + deadline_s)
     try:
         if max_bytes is None:
-            resp = client.request(method, url, headers=headers, json=json, content=content, timeout=timeout)
+            resp = client.request(
+                method, url, headers=headers, json=json, content=content, params=params, timeout=timeout
+            )
             return resp, resp.content, False
         # Read inside the stream context: the body is only valid while it is open.
-        with client.stream(method, url, headers=headers, json=json, content=content, timeout=timeout) as resp:
+        with client.stream(
+            method, url, headers=headers, json=json, content=content, params=params, timeout=timeout
+        ) as resp:
             body, truncated = _read_capped(resp, max_bytes)
         return resp, body, truncated
     except httpx.PoolTimeout as e:
@@ -1790,8 +1932,7 @@ def fetch_url(
     ``https://`` proxy's TLS-in-TLS stream is a documented residual (docs/plans/http_deadline_1715.md).
     """
     _refuse_two_bodies(json, content)
-    if max_bytes is not None and (not isinstance(max_bytes, int) or max_bytes < 0):
-        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
+    headers = _capped_read_headers(max_bytes, headers)
     if deadline_s is not None and not (
         isinstance(deadline_s, (int, float)) and math.isfinite(deadline_s) and deadline_s > 0
     ):
@@ -1811,9 +1952,6 @@ def fetch_url(
         endpoint_name = _EXTERNAL_POLICY_ENDPOINTS[address_policy]
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
-    if max_bytes is not None:
-        # Only encodings _read_capped can inflate with a bounded output (a caller may override).
-        headers = {"Accept-Encoding": "gzip, deflate", **(headers or {})}
     final_headers = _build_headers(ep, context, headers)
     used_ctx = context or current_context() or new_request_context()
     timeout_obj = _resolve_timeout(ep, timeout)
