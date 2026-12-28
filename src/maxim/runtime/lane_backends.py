@@ -513,10 +513,11 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     )
     for field_path, env_name in _llm_env_map:
         try:
-            value, _ = resolve_setting(field_path, config=cfg)
+            value, source = resolve_setting(field_path, config=cfg)
         except Exception:
             continue
-        if value is None or value == "":
+        # A default backend is nobody's choice: exported, it overrode llm.json's and the profile's own (#2043).
+        if value is None or value == "" or (field_path == "llm.backend" and source == "default"):
             continue
         _project_env(env_name, str(value))
 
@@ -1275,7 +1276,7 @@ class LaneBackendManager:
         who get a fresh derivation.
         """
         try:
-            from maxim.models.language.config import load_llm_config
+            from maxim.models.language.config import load_llm_config, open_for_cloud, with_cloud_settings
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("Language model modules not available: %s", e)
@@ -1303,10 +1304,9 @@ class LaneBackendManager:
             # Exec #3; also removes that fold's silent except-pass, Arch #2).
             # An operator-exported env key still wins at the backend (env >
             # config precedence).
-            replace_kwargs: dict[str, Any] = {"cloud_enabled": True}
+            llm_config = open_for_cloud(llm_config)
             if primary.api_key:
-                replace_kwargs["api_key"] = primary.api_key
-            llm_config = dataclasses.replace(llm_config, **replace_kwargs)
+                llm_config = dataclasses.replace(llm_config, api_key=primary.api_key)
 
         if "MAXIM_LLM_N_GPU_LAYERS" not in os.environ:
             try:
@@ -1324,6 +1324,7 @@ class LaneBackendManager:
             llm_config = _inject_placement_tail(llm_config, cfg.placement[1:], lane_name=cfg.name, logger=logger)
         else:
             llm_config = self._maybe_inject_cloud_fallback(cfg, llm_config)
+        llm_config = with_cloud_settings(llm_config)
 
         # Plan 4 C4: inject drain constraint so drained mesh nodes are
         # skipped during dispatch. Returns None (no-op) for non-mesh
@@ -1383,7 +1384,7 @@ class LaneBackendManager:
             return llm_config
 
         try:
-            from maxim.models.language.config import get_profile
+            from maxim.models.language.config import get_profile, open_for_cloud
         except Exception:
             return llm_config
 
@@ -1418,20 +1419,7 @@ class LaneBackendManager:
             priority.append("cloud-fallback")
         routing["provider_priority"] = priority
 
-        # Apply session budget override if set
-        budget = os.environ.get("MAXIM_CLOUD_SESSION_BUDGET", "").strip()
-        if budget:
-            try:
-                routing["max_session_cost"] = float(budget)
-            except ValueError:
-                pass
-
-        return dataclasses.replace(
-            llm_config,
-            cloud_enabled=True,
-            providers=providers,
-            routing=routing,
-        )
+        return open_for_cloud(dataclasses.replace(llm_config, providers=providers, routing=routing))
 
     def _build_remote_backend(
         self, cfg: LaneConfig, primary: ProviderPlacement | None = None, kind: str | None = None
@@ -1453,7 +1441,7 @@ class LaneBackendManager:
         standalone/test callers, who get fresh derivations.
         """
         try:
-            from maxim.models.language.config import load_llm_config
+            from maxim.models.language.config import load_llm_config, open_for_cloud, with_cloud_settings
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("LLM modules not available for remote lane %s: %s", cfg.name, e)
@@ -1558,8 +1546,10 @@ class LaneBackendManager:
                 # long-context window is unreachable by construction).
                 n_ctx=(_served if _served > 0 else base.n_ctx),
                 # Self-hosted is not cloud; cloud lanes still require cloud_enabled.
-                cloud_enabled=(True if kind == "cloud" else base.cloud_enabled),
             )
+            if kind == "cloud":
+                # A peer lane is always on; a cloud one obeys the operator's off-switches (#2043).
+                remote_cfg = open_for_cloud(dataclasses.replace(remote_cfg, enabled=base.enabled))
         except Exception as e:
             logger.warning("Failed to build remote lane config for %s: %s", cfg.name, e)
             return None
@@ -1570,6 +1560,7 @@ class LaneBackendManager:
         # no-op.
         if cfg.placement:
             remote_cfg = _inject_placement_tail(remote_cfg, cfg.placement[1:], lane_name=cfg.name, logger=logger)
+        remote_cfg = with_cloud_settings(remote_cfg)
 
         try:
             return LLMRouter(remote_cfg)
@@ -1890,18 +1881,10 @@ def _inject_placement_tail(
             priority.append(key)
         any_cloud = any_cloud or is_cloud
     routing["provider_priority"] = priority
-    budget = os.environ.get("MAXIM_CLOUD_SESSION_BUDGET", "").strip()
-    if budget:
-        try:
-            routing["max_session_cost"] = float(budget)
-        except ValueError:
-            pass
-    return dataclasses.replace(
-        llm_config,
-        providers=providers,
-        routing=routing,
-        cloud_enabled=(llm_config.cloud_enabled or any_cloud),
-    )
+    from maxim.models.language.config import open_for_cloud
+
+    compiled = dataclasses.replace(llm_config, providers=providers, routing=routing)
+    return open_for_cloud(compiled) if any_cloud else compiled
 
 
 def _refuse_unserved_cloud_lane_env() -> None:

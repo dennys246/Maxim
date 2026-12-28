@@ -31,8 +31,9 @@ import os
 import site
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 
-__all__ = ["child_env", "own_site_dirs", "strip_own_site_dirs"]
+__all__ = ["child_env", "claimed_by_a_distribution", "own_site_dirs", "strip_own_site_dirs"]
 
 
 def own_site_dirs() -> tuple[str, ...]:
@@ -45,6 +46,24 @@ def own_site_dirs() -> tuple[str, ...]:
     purelib = os.path.join(sys.prefix, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}")
     dirs.append(os.path.realpath(os.path.join(purelib, "site-packages")))
     return tuple(dict.fromkeys(dirs))
+
+
+def claimed_by_a_distribution(pkg_dir: Path) -> bool:
+    """True when an installed distribution's RECORD lists ``<pkg_dir>/__init__.py`` (a real, non-editable install).
+
+    Moved here from ``doctor/checks.py`` (#1295) so ``check_maxim_install`` and the advisory check share it."""
+    from importlib import metadata
+
+    target = (pkg_dir / "__init__.py").resolve()
+    for dist in metadata.distributions():
+        for file in dist.files or ():
+            if file.name == "__init__.py" and file.parent.name == pkg_dir.name:
+                try:
+                    if Path(str(dist.locate_file(file))).resolve() == target:
+                        return True
+                except (OSError, RuntimeError, NotImplementedError):
+                    continue  # a distribution whose files cannot be located claims nothing
+    return False
 
 
 def _inside(path: str, roots: tuple[str, ...]) -> bool:

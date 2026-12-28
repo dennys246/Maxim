@@ -62,6 +62,7 @@ def run_doctor_subcommand(argv: Sequence[str]) -> int:
         role=role,
         peer_url=peer_url,
         embodiment_ref=embodiment_ref,
+        allow_fetch=True,  # doctor may refresh the advisory cache (#1295); diagnose() never does
     )
 
     if as_json:
@@ -212,6 +213,7 @@ def _retry_loop(
 ) -> int:
     """Walk through failing checks that have retry_id, wait for user fix, re-run."""
     from maxim.doctor.checks import (
+        check_advisories,
         check_api_key,
         check_cloudflared,
         check_key_age,
@@ -253,6 +255,7 @@ def _retry_loop(
         "key-permissions": check_key_permissions,
         "api-key": check_api_key,
         "key-auth": check_key_auth_smoke,
+        "advisories": lambda: check_advisories(allow_fetch=True),
         # Robot checks (docs/plans/archive/doctor_robot_reachable.md) — one shared
         # retry id re-runs the whole per-robot list (≤2 robots today) and
         # surfaces the worst remaining result (the loop wants ONE CheckResult).

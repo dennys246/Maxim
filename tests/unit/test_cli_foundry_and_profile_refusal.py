@@ -101,7 +101,7 @@ def test_foundry_uses_its_llm_once_it_is_ready(fake_runner: type[_FakeRunner], m
     monkeypatch.setattr(
         config,
         "load_llm_config",
-        lambda profile_override: SimpleNamespace(enabled=True, name=f"cfg:{profile_override}"),
+        lambda profile_override: SimpleNamespace(enabled=True, cloud_enabled=False, name=f"cfg:{profile_override}"),
     )
     monkeypatch.setattr(router, "LLMRouter", _Router)
     assert cli._handle_foundry(SimpleNamespace(language_model="p1"), "desert") == 0

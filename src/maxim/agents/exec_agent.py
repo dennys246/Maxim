@@ -50,7 +50,7 @@ from maxim.agents.exec_prompts import (
 )
 from maxim.agents.llm_agent import ChatLLMAgent, LLMAgentConfig
 from maxim.agents.llm_worker import LLMWorker
-from maxim.exceptions import SECURITY_REFUSALS
+from maxim.exceptions import RUN_REFUSALS
 from maxim.models.download import LLM_DISABLED, consent_interactive, consented_router
 from maxim.models.language.cloud_dispatch import ANTHROPIC_TYPES
 from maxim.models.language.router import LLMRouter, load_llm_config
@@ -1444,8 +1444,10 @@ Based on this context, what goal should be proposed?"""
             )
             return goal
 
-        except SECURITY_REFUSALS:
-            raise  # a refusal is not a "language model error" (#1315 item 10b); the worker loop ends on it
+        except RUN_REFUSALS:
+            # A refusal is not a "language model error" (#1315 item 10b); the worker loop ends on it. The router may be
+            # built in this very call (``BUILD_OWN``), so a config refusal reaches here too (#2043).
+            raise
         except Exception as e:
             warn("Language model error during plan generation: %s", e)
             return None
@@ -1872,7 +1874,7 @@ Based on this context, what goal should be proposed?"""
             ctx = self._memory.build_context()
             try:
                 proposal = self._propose_goal_as_owner(ctx)
-            except SECURITY_REFUSALS as refusal:
+            except RUN_REFUSALS as refusal:
                 # The run's router was refused (#1315 item 10b): said once, by name, and the worker ends, rather than
                 # a dead thread or a "language model error" every turn. No caller starts this worker today
                 # (MaximAgent.on_start is never called); this keeps the refusal typed for when one does.

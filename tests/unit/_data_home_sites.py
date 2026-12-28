@@ -43,7 +43,7 @@ class Site:
 
 
 _CONSTANTS: dict[str, str] = {}
-_ROOT_CALLS: set[str] = {"data_home", "data_home_if_resolved", "_data_home_path"}
+_ROOT_CALLS: set[str] = {"data_home", "data_home_if_resolved", "data_home_path"}
 _HOME_NAMES = frozenset({"home_dir"})
 
 

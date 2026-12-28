@@ -58,5 +58,29 @@
     "filed": "2026-12-13",
     "exception_from": "2026-12-20",
     "date": "2026-12-17"
+  },
+  {
+    "id": "silent-wrong-2057",
+    "kind": "silent-wrong",
+    "issue": 2057,
+    "owner": "Denny Schaedig (owner decision 2026-12-27)",
+    "reason": "The result text of search_code, bash, run_tests and read_file reaches the prompt cut or incomplete without saying so. The fix, with end-to-end delivery tests, lands by the 1.3.7 cut.",
+    "fixed_by": "the PR for #2057, by the 1.3.7 cut",
+    "ref": "https://github.com/dennys246/Maxim/issues/2057",
+    "filed": "2026-12-27",
+    "exception_from": "2027-01-03",
+    "date": "2026-12-27"
+  },
+  {
+    "id": "silent-wrong-2058",
+    "kind": "silent-wrong",
+    "issue": 2058,
+    "owner": "Denny Schaedig (owner decision 2026-12-27)",
+    "reason": "A tool called by some of its alternative names runs, but the agent is not prompted with its result. The fix gives simulated agents follow-ups they do not get today, so it waits until the B4 baseline runs are settled.",
+    "fixed_by": "the PR for #2058, once the B4 baseline runs are settled",
+    "ref": "https://github.com/dennys246/Maxim/issues/2058",
+    "filed": "2026-12-27",
+    "exception_from": "2027-01-03",
+    "date": "2026-12-27"
   }
 ]
