@@ -15,37 +15,37 @@
     "id": "silent-wrong-1811",
     "kind": "silent-wrong",
     "issue": 1811,
-    "owner": "Denny Schaedig (owner decisions 2026-12-01 and 2026-12-03; renewed to 1.3.7 on 2026-12-09)",
+    "owner": "Denny Schaedig (owner decisions 2026-12-01 and 2026-12-03; renewed to 1.3.7 on 2026-12-09; renewed to 1.3.8 on 2026-12-28)",
     "reason": "The mode filesystem policy is never wired: check_write_permission has no production caller, so the per-mode write limits are not enforced by the file tools. The agent-side approval in agents/autonomy.py covers both write_file and edit_file since #1806 PR 0, so only the mode policy is still open. Wiring the policy changes every mode's write behaviour, so it needs its approach note first (Deferred because: design-pass). The owner decided to wire it (2026-12-01) in 1.3.6, after that note, not inside the 1.3.5 merge freeze.",
-    "fixed_by": "the policy wiring (#1811), after its approach note, by the 1.3.7 cut (renewed 2026-12-09: line 7 had no session before the 1.3.6 cut)",
+    "fixed_by": "the policy wiring (#1811), after its approach note, by the 1.3.8 cut (2027-01-15) (second renewal, 2026-12-28: main has since moved the code that builds a sim's agent into its own module, and the policy wiring has to be built there; that does not fit an early cut)",
     "ref": "https://github.com/dennys246/Maxim/issues/1811",
     "filed": "2026-11-25",
     "exception_from": "2026-12-02",
-    "date": "2026-12-09"
+    "date": "2026-12-28"
   },
   {
     "id": "security-1342",
     "kind": "security",
     "issue": 1342,
-    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-09)",
+    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-09; renewed to 1.3.8 on 2026-12-21)",
     "reason": "maxim.run() runs at AutonomyLevel.AUTONOMOUS in passive mode, whose allowed_dirs include the CWD, so its file tools can write and read anywhere under the working directory (item 1, still open). Item 2, runtime/prefetch.py reading the CWD outside the tool registry on every input, is fixed by #1944 PR A (owner decision 2026-12-11): prefetch now runs only for a line a person typed at the local terminal. It is in release_1_3_5.md line 5 (unsafe loads and stray writes), which does not gate the 1.3.5 cut. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
-    "fixed_by": "item 1 (maxim.run()'s CWD write): release_1_3_5.md line 5's stray-writes group, by the 1.3.7 cut (renewed 2026-12-09: line 7 had no session before the 1.3.6 cut); item 2 (prefetch): #1944 PR A",
+    "fixed_by": "item 1 (maxim.run()'s CWD write): with #1811's write-policy wiring, by the 1.3.8 cut (2027-01-15) (second renewal, 2026-12-21, release_1_3_7.md's amendment: item 1 lands on that wiring, which is still being built); item 2 (prefetch): #1944 PR A",
     "ref": "https://github.com/dennys246/Maxim/issues/1342",
     "filed": "2026-10-17",
     "exception_from": "2026-10-24",
-    "date": "2026-12-09"
+    "date": "2026-12-21"
   },
   {
     "id": "security-1632",
     "kind": "security",
     "issue": 1632,
-    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-07)",
+    "owner": "Denny Schaedig (owner decision 2026-12-03; renewed to 1.3.7 on 2026-12-07; renewed to 1.3.8 on 2026-12-28)",
     "reason": "A leader's llama-cpp-server holds its own local key instead of the mesh key. The fix is release_1_3_5.md line 6 item 4 (the server holds the mesh key, then show and rotate, then the creation lock: #1632, #1633, #1478), which needs a design pass first. Found overdue at the 1.3.5 cut check (2026-12-03): no exception had been committed past the seven-day limit.",
-    "fixed_by": "#1632 PR 1 then PR 2, after #1932 and a prerequisite fix, by the 1.3.7 cut (renewed 2026-12-07: the design pass converged that day, and the build order cannot land by the 1.3.6 cut)",
+    "fixed_by": "#1632 PR 1 then PR 2, by the 1.3.8 cut (2027-01-15) (second renewal, 2026-12-28: the build order does not fit an early cut)",
     "ref": "https://github.com/dennys246/Maxim/issues/1632",
     "filed": "2026-11-10",
     "exception_from": "2026-11-17",
-    "date": "2026-12-07"
+    "date": "2026-12-28"
   },
   {
     "id": "silent-wrong-1969",
@@ -82,5 +82,17 @@
     "filed": "2026-12-27",
     "exception_from": "2027-01-03",
     "date": "2026-12-27"
+  },
+  {
+    "id": "silent-wrong-2055",
+    "kind": "silent-wrong",
+    "issue": 2055,
+    "owner": "Denny Schaedig (owner decision 2026-12-28)",
+    "reason": "In an LLM-driven simulation, using an object in the scene does not affect the agent's body, yet the run records a success. Three related defects let the scene's wording cause harm or reveal which source is harmful. The Exp 38 and Exp 40 result that rested on this is being withdrawn (#2056). The fixes change what every LLM-driven simulation measures, so they land together, in the order the B4 plan sets.",
+    "fixed_by": "the PRs for #2055, before the B4 pilot and by the 1.4.0 cut",
+    "ref": "https://github.com/dennys246/Maxim/issues/2055",
+    "filed": "2026-12-27",
+    "exception_from": "2027-01-03",
+    "date": "2026-12-28"
   }
 ]
