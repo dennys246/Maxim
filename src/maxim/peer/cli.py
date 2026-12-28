@@ -669,13 +669,10 @@ def _is_public_url(url: str) -> bool:
 
 
 def _run_peer_test(url: str, key: str) -> int:
-    """Delegate to the existing `maxim peer test` implementation."""
-    import os
-
-    os.environ["MAXIM_LANE_LARGE_REMOTE_API_KEY"] = key
+    """Delegate to the existing `maxim peer test` implementation, with the key being connected with."""
     from maxim.doctor.cli import run_peer_subcommand
 
-    return run_peer_subcommand(["test", url])
+    return run_peer_subcommand(["test", url, "--key", key])
 
 
 def _cmd_update(argv: list[str]) -> int:

@@ -1,0 +1,1 @@
+- A lane key file (`lanes.*.remote_api_key_ref`) that is not UTF-8 text, such as one saved as UTF-16 by PowerShell, no longer stops Maxim from starting: no key is used, a warning says so, and `maxim doctor` names the file and how to re-save it. A UTF-8 key file that starts with a byte-order mark now resolves to the key.

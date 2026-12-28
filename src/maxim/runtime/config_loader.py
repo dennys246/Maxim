@@ -1427,7 +1427,15 @@ def resolve_api_key_ref(ref: str | None) -> str | None:
             expanded = Path(os.path.expanduser(ref))  # never raises: Path.expanduser does for an unknown ~user
             if not expanded.is_file():
                 return None
-            return expanded.read_text(encoding="utf-8").strip() or None
+            return expanded.read_text(encoding="utf-8-sig").strip() or None  # -sig: a BOM is not key
+        except UnicodeDecodeError:
+            # Unreadable as the docstring means it: no key, said out loud (a UTF-16 file from PowerShell, say).
+            # `maxim doctor` names the file; the log names neither the path nor any of its bytes.
+            logger.warning(
+                "config: a lanes.*.remote_api_key_ref key file is not UTF-8 text, so no key is used; "
+                "re-save it as plain UTF-8 (`maxim doctor` names the file)."
+            )
+            return None
         except OSError as e:
             # Log the failure category, not the path — paths can encode
             # operator filesystem layout that's not for the log file.
