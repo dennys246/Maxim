@@ -24,6 +24,7 @@ from maxim.agents.bus import (
     PlanRestored,
 )
 from maxim.planning.plan_events import join_writer, subscribe_plan_events, unsubscribe_plan_events
+from maxim.utils.filesystem_policy import open_no_follow, remove_no_follow
 
 logger = logging.getLogger(__name__)
 
@@ -197,13 +198,12 @@ class PlanDashboard:
 
                 if content is not None:
                     tmp = path + ".tmp"
-                    with open(tmp, "w") as f:
+                    with open_no_follow(tmp, "w", base=self._workspace_path) as f:  # never through a link (#1811)
                         f.write(content)
                     os.replace(tmp, path)
                 elif should_clear:
-                    # Clear dashboard on plan completion
-                    if os.path.exists(path):
-                        os.remove(path)
+                    # Clear dashboard on plan completion, never through a linked folder (#1811)
+                    remove_no_follow(path, base=self._workspace_path)
             except OSError as e:
                 logger.warning("Dashboard write failed: %s", e)
 

@@ -291,6 +291,16 @@ class CandidateFile:
     size_bytes: int
 
 
+def _resolves_inside(path: str, root: str) -> bool:
+    """Whether ``path``, with every link resolved, stays under ``root`` (#1811). A link that stays inside the tree is
+    the project's own file."""
+    real_root = os.path.normcase(os.path.realpath(root))
+    real = os.path.normcase(os.path.realpath(path))
+    if os.path.splitdrive(real)[0] != os.path.splitdrive(real_root)[0]:
+        return False  # another Windows drive, where commonpath raises
+    return os.path.commonpath([real_root, real]) == real_root
+
+
 def discover_files_by_topic(
     topics: TopicExtraction,
     cwd: str | None = None,
@@ -301,10 +311,16 @@ def discover_files_by_topic(
     Uses scan_cwd_tree() as the file listing source, then scores
     each entry by relevance to the extracted topics.
     """
-    from maxim.utils.filesystem_policy import get_effective_cwd, scan_cwd_tree
+    from maxim.utils.filesystem_policy import (
+        _SCAN_SKIP_DIRS,
+        get_effective_cwd,
+        link_leads_to_hidden,
+        scan_cwd_tree,
+    )
 
     if cwd is None:
         cwd = get_effective_cwd()
+    real_cwd = os.path.realpath(cwd)
 
     # Get a wider tree scan for discovery (depth 3, up to 100 entries)
     entries = scan_cwd_tree(cwd, max_depth=3, max_entries=100)
@@ -336,6 +352,11 @@ def discover_files_by_topic(
             size_bytes = 0
 
         abs_path = os.path.join(cwd, rel_path)
+        if not _resolves_inside(abs_path, cwd):
+            continue  # a link out of the project: its target is not the project's to read (#1811)
+        found = os.path.join(real_cwd, rel_path)
+        if link_leads_to_hidden(found, os.path.realpath(abs_path), [real_cwd], skip=_SCAN_SKIP_DIRS):
+            continue  # a link to a hidden file or folder, or into a noise directory
         filename = os.path.basename(rel_path).lower()
         dirparts = rel_path.lower().split("/")
 

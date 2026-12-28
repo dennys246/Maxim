@@ -918,7 +918,22 @@ class RequestDirectoryChangeTool(Tool):
                 )
 
             # Import here to avoid circular dependency
-            from maxim.utils.filesystem_policy import set_effective_cwd, ensure_workspace_exists
+            from maxim.exceptions import ContainmentRootRefused
+            from maxim.utils.filesystem_policy import (
+                ensure_workspace_exists,
+                refuse_linked_workspace,
+                set_effective_cwd,
+            )
+
+            # Refuse a linked workspace in the new directory, creating nothing, then create the scaffold, and only
+            # then move: a refusal or a scaffold that cannot be made leaves the effective CWD where it was (#1811).
+            # The move itself fails only if the directory vanished or was replaced after the isdir check above,
+            # which can leave an empty scaffold behind there.
+            try:
+                refuse_linked_workspace(abs_path)
+            except ContainmentRootRefused as e:
+                return ToolResult(success=False, error=str(e), error_kind=ToolErrorKind.PERMISSION_DENIED)
+            sandbox_path = ensure_workspace_exists(abs_path)
 
             # Update effective CWD
             if not set_effective_cwd(abs_path):
@@ -926,9 +941,6 @@ class RequestDirectoryChangeTool(Tool):
                     success=False,
                     error=f"Failed to change to directory: {abs_path}",
                 )
-
-            # Ensure sandbox exists in new directory
-            sandbox_path = ensure_workspace_exists(abs_path)
 
             return ToolResult(
                 success=True,

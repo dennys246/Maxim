@@ -155,6 +155,18 @@ class LeaderRefusal(MaximError, RuntimeError):
     """
 
 
+class ContainmentRootRefused(MaximError, RuntimeError):
+    """A file-tool containment root (the ``.maxim_workspace`` folder, or an override root) is a symbolic link.
+
+    Maxim would otherwise take the link's target as an allowed root, so the agent's file tools could read and write
+    outside the working directory (#1811). Raised before any directory is created through the link. A broad
+    ``except Exception`` around STARTING a run must re-raise it: a refused root is not a startup failure to degrade
+    around. A tool that meets it mid-run (``request_directory_change``) reports it as that tool's failure instead.
+    """
+
+    fix_hint = "Replace the link with a real directory, or remove it."
+
+
 class SandboxUnavailable(MaximError, RuntimeError):
     """A simulation's sandbox could not be built, so the run refuses to start (#1596).
 
@@ -174,14 +186,15 @@ class SandboxUnavailable(MaximError, RuntimeError):
 def _security_refusals() -> tuple[type[BaseException], ...]:
     from maxim._offline import OfflineRefusal  # a stdlib-only leaf: no cycle
 
-    return (LeaderRefusal, OfflineRefusal, SandboxUnavailable)
+    return (LeaderRefusal, OfflineRefusal, ContainmentRootRefused, SandboxUnavailable)
 
 
 SECURITY_REFUSALS: tuple[type[BaseException], ...] = _security_refusals()
 """What a broad ``except Exception`` around starting a run or building the LLM must re-raise before it degrades:
-:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a) and
-:class:`SandboxUnavailable` (a sim whose sandbox could not be built, #1596). None is an outage, so none may fall back
-to "run without the LLM", to another router, or to a run without its sandbox."""
+:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a),
+:class:`ContainmentRootRefused` (a file-tool root is a symbolic link, #1811) and :class:`SandboxUnavailable` (a sim
+whose sandbox could not be built, #1596). None is an outage, so none may fall back to "run without the LLM", to
+another router, or to a run without its containment or its sandbox."""
 
 
 class AdvisorError(MaximError):

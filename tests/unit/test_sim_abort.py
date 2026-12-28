@@ -483,6 +483,7 @@ def _refusals() -> list[BaseException]:
         AdventureStillEnding,
         CloudBudgetInvalid,
         CloudLaneUnserved,
+        ContainmentRootRefused,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
         SandboxUnavailable,
@@ -495,6 +496,7 @@ def _refusals() -> list[BaseException]:
         AdventureStillEnding("console_agent"),  # #1866 PR 3
         LeaderRefusal("refused"),
         OfflineRefusal("refused"),
+        ContainmentRootRefused("refused"),  # #1811
         SandboxUnavailable("no sandbox"),  # #1596
         UserProfilesInvalid("invalid"),
         LLMRoutingConfigInvalid("invalid"),

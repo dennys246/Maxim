@@ -20,7 +20,9 @@ injection but does not own it.
 
 from __future__ import annotations
 
+import errno
 import itertools
+import logging
 import os
 import threading
 import time
@@ -1087,9 +1089,13 @@ class MemoryAgent(Agent, AgentOutputMixin):
             return ""
 
         try:
-            with open(notes_path, "r") as f:
+            from maxim.utils.filesystem_policy import open_no_follow
+
+            with open_no_follow(notes_path, "r", base=self._workspace_path) as f:  # never a linked file (#1811)
                 content = f.read()
-        except OSError:
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                logging.getLogger(__name__).warning("Working notes not read: %s", e)
             return ""
 
         if len(content) > self.WORKING_NOTES_MAX_CHARS:
