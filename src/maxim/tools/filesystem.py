@@ -103,6 +103,7 @@ from maxim.utils.gpu_compat import env_flag as _env_flag
 from maxim.utils.content_safety import prepare_written_content
 
 from .base import (
+    NOT_RUN,
     Effect,
     Tool,
     ToolErrorKind,
@@ -133,6 +134,7 @@ def _rebase_relative(path: str, allowed_dirs: list[str] | None) -> str:
 class ReadFileTool(Tool):
     name = "read_file"
     effect = Effect.READ
+    untrusted_output = True  # a file's text: framed external (#2057)
     description = "Read a file from disk"
     input_schema = {
         "path": str,
@@ -396,6 +398,7 @@ class ExecuteFileTool(Tool):
                 return ToolResult(
                     success=False,
                     error="ExecuteFileTool disabled. Set MAXIM_ALLOW_EXECUTE_FILE=1 to enable.",
+                    prompt_evidence=NOT_RUN,
                 )
 
             raw_path = kwargs["path"]
@@ -970,6 +973,7 @@ class BashTool(Tool):
 
     name = "bash"
     effect = Effect.ALL  # runs a model-chosen shell command
+    untrusted_output = True  # a command's text: framed external (#2057)
     description = "Execute shell commands"
     input_schema = {
         "command": str,  # Required: command to execute
@@ -1057,6 +1061,7 @@ class BashTool(Tool):
                 return ToolResult(
                     success=False,
                     error="BashTool disabled. Set MAXIM_ALLOW_BASH=1 to enable.",
+                    prompt_evidence=NOT_RUN,
                 )
 
             command = kwargs.get("command")

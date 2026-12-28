@@ -35,6 +35,67 @@ the thesis means no earned result is reread, and a Q1 win can later be argued as
   completion-to-outcome join), so Q1 waits for a critic-readiness design (P4a) that may show it has nothing to add.
 - RL on consumer hardware limits Q1 to 4–8B models; a 27B model is out of reach for RL locally.
 
+## 2026-12-28 — The safety review of code goes to a self-hosted model only
+
+### Decision
+
+1. **No cloud model is ever sent the review prompt**, under any redaction policy. `FearAgent` calls the router inside
+   `utils/cloud_redaction.py::self_hosted_only`, and the router drops every provider that does not qualify.
+2. **What qualifies:** an in-process model, a Maxim peer, or an OpenAI-compatible server flagged
+   `allow_local_endpoints` whose URL can only reach a private network and that no proxy carries. An `http://` Maxim
+   peer that a proxy carries does not qualify (owner, 2026-12-28): the proxy would read the prompt. `NO_PROXY`
+   restores it. Its other calls still take the proxy (#921).
+3. **With none, the built-in patterns decide alone**, and the log says so once per agent. The review is not
+   refused.
+4. **A server marked local is held to its own origin.** The SDK clients refuse a redirect to another scheme, host or
+   port, so it cannot pass on what it was sent (`utils/http.py::_keep_to_origin`).
+
+### Reason
+
+The prompt holds the code whole and has no section a redaction policy could withhold, so it went to whichever model
+the run used.
+
+### Tradeoffs
+
+- A run with cloud models only loses the model's review and keeps the patterns.
+- A peer's address is the operator's word: a vendor's URL configured as a lane's remote URL passes, and so does a
+  leader that itself forwards to a cloud model.
+- A local server that redirects `http://` to `https://` must be configured with its final URL.
+
+## 2026-12-07 — A request to this machine never goes through a proxy (overrides #921 for loopback only)
+
+### Decision (owner, 2026-12-07)
+
+1. **No client `utils/http.py` builds sends a loopback destination through a proxy**, whatever the env or system
+   proxy settings and whatever `NO_PROXY` says. One seam: `utils/http.py::_Client`, the only `httpx.Client` the
+   module builds, sends a loopback host to the client's own default transport (direct, address-checked when the
+   client is). There are no per-site strict flags.
+2. **Loopback means literals plus localhost names, with no DNS** (`utils/net.py::is_loopback_host`): 127.0.0.0/8
+   (shorthand forms included), `::1`, IPv4-mapped `::ffff:127.x`, the unspecified `0.0.0.0` / `::` (which reach
+   this machine when dialled), and `localhost` / `*.localhost`. A name that
+   merely resolves to loopback, and this box's own LAN or Tailscale address, still use a configured proxy: that is
+   #921 as intended.
+3. **Every other host keeps #921 unchanged**: httpx's own per-URL proxy mounts and `NO_PROXY` rules, decided per
+   redirect hop.
+
+### Reason
+
+Maxim clients send keys to loopback servers: the leader proxy forwards each peer's `Authorization` to its
+llama-cpp-server, and the lanes, the spawner's readiness check and doctor send the server key. httpx adds no
+loopback exclusion and honours `NO_PROXY` but not the macOS bypass list, so with a proxy configured and loopback
+not excluded, the proxy received those requests, keys and prompts included. A proxy has no business carrying a
+request whose destination is the same machine.
+
+### Tradeoffs
+
+- An operator who deliberately routed loopback traffic through a proxy (a debugging MITM) no longer can through
+  Maxim's clients.
+- The override rests on httpx's private `Client._transport_for_url`, which httpx calls for every request it sends;
+  `tests/unit/test_http_loopback_no_proxy.py` fails if that stops being true.
+- `websockets` and `requests` connections (the Reachy SDK path) have their own resolvers and are out of scope: they
+  carry no Maxim key, though their content can still reach a proxy. A pinned Reachy connect refuses when either
+  would proxy (`hardware/reachy/identity.py::proxy_refusal`), so the robot path stays fail-closed.
+
 ## 2026-12-06 — A voice-origin action above the voice ceiling needs a typed operator (#1729 PR 1, #1519 part b)
 
 ### Decision (owner, 2026-11-21 O1-O5 and 2026-12-06; docs/plans/voice_turn_gate_1519_approach.md)
@@ -1208,6 +1269,8 @@ the prompt, and silently ignored on sim paths. Both are the silent-no-op shape t
 
 
 ## 2026-09-28 — Downloads stay in the class of their first dial; operator paths let a proxy win (#921)
+
+> Amended 2026-12-07: a loopback destination never goes through a proxy (the 2026-12-07 entry above).
 
 ### Decision
 

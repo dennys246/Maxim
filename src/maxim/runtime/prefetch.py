@@ -40,6 +40,7 @@ from maxim.runtime.fetch_cache import (  # noqa: F401
     ResultCache,
     get_result_cache,
 )
+from maxim.utils.prefetch_text import NOT_FOUND_LEAD
 
 logger = logging.getLogger(__name__)
 
@@ -1060,7 +1061,7 @@ class SpeculativePrefetcher:
             if result.not_found_refs:
                 not_found = _one_line(", ".join(result.not_found_refs))
                 plan_text = (
-                    f"⚠ REQUESTED FILE(S) NOT FOUND: {not_found}\n"
+                    f"{NOT_FOUND_LEAD}{not_found}\n"
                     "The user asked about specific file(s) that could not be located.\n"
                     "Use glob or read_file to search for the file before taking action.\n"
                     "Do NOT create unrelated files.\n\n" + plan_text
@@ -1071,7 +1072,7 @@ class SpeculativePrefetcher:
         if result.not_found_refs:
             not_found = _one_line(", ".join(result.not_found_refs))
             return (
-                f"⚠ REQUESTED FILE(S) NOT FOUND: {not_found}\n"
+                f"{NOT_FOUND_LEAD}{not_found}\n"
                 f"The user asked about {not_found} but it was not found in the project.\n"
                 "REQUIRED: Use glob to search for the file before taking any action.\n"
                 "Do NOT write a new file or create unrelated files.\n"
@@ -1181,7 +1182,7 @@ class SpeculativePrefetcher:
 
         if topics.complexity in ("multi_file", "system_wide"):
             # Structured discovery plan — LLM should plan before acting
-            parts.append(f"=== DISCOVERY PLAN (topics: {topic_str}) ===")
+            parts.append(f">>> DISCOVERY PLAN (topics: {topic_str}) <<<")
             parts.append(f"Found {total_files} files related to your request.")
             parts.append("")
 
@@ -1229,7 +1230,7 @@ class SpeculativePrefetcher:
             )
         else:
             # Single-file or simple — direct context
-            parts.append(f"=== FILE DISCOVERY (topic: {topic_str}) ===")
+            parts.append(f">>> FILE DISCOVERY (topic: {topic_str}) <<<")
             parts.append(f"Found {total_files} related files.")
 
             chars_used = sum(len(p) for p in parts)

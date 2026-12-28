@@ -72,7 +72,7 @@ Execute arbitrary bash commands. High-risk -- always reviewed by FearAgent.
 Search code with regex patterns across the codebase.
 
 ### RunTestsTool
-Run a test command (default `python -m pytest`). The model sees the last 2,000 characters of stdout, where pytest prints its pass/fail summary; counts are not parsed. The return code is kept in the result's metadata and the stderr tail (1,000 characters, on failure) in its error field, but the follow-up prompt shows neither.
+Run a test command (default `python -m pytest`). The model sees the exit code first, then stdout and stderr; the middle of a long stream is left out, and the text says so. Counts are not parsed. The result's `output` field still holds only the last 2,000 characters of stdout, with the return code in its metadata and the stderr tail (1,000 characters, on failure) in its error field.
 
 ---
 
@@ -310,7 +310,7 @@ Used primarily by the `refinement` persona for systematic measurement across all
 All tool calls pass through FearAgent before execution. FearAgent uses:
 
 1. **Deterministic pattern matching** -- regex for known dangerous patterns.
-2. **LLM review** (if available) -- nuanced safety assessment for ambiguous cases.
+2. **LLM review of code** (only with a self-hosted model) -- catches risks the patterns miss. Code under review is not sent to a cloud model; [safety.md](safety.md) says what counts as self-hosted.
 3. **NAc prediction** -- AdaptivePolicy blocks actions with very high-confidence negative predictions (confidence > 0.85, value < 0.1).
 4. **Configurable strictness levels** -- tunable per deployment.
 

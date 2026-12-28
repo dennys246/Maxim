@@ -32,8 +32,9 @@ logger = logging.getLogger("maxim.runtime.tool_dispatch")
 #: 2026-10-22): the model may re-plan twice; a third refusal in the same turn ends it.
 MAX_REJECTION_FOLLOWUPS = 2
 
-#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550), which the
-#: refusal-chain test (:func:`is_refusal`) keys on. ``console.handle._describe_silent_turn`` and ``agent_loop``
+#: The label every autonomy rejection's outcome error starts with (§4's and a batched one, #1550). For people and the
+#: model to read: the refusal chain never tests an outcome's error for it, because a command can print it (#2057).
+#: ``console.handle._describe_silent_turn`` (on a blocked record's reason, which no command writes) and ``agent_loop``
 #: carry their own copy of the literal (a test pins that they still match it).
 AUTONOMY_REJECTION_PREFIX = "Rejected by autonomy"
 
@@ -63,7 +64,7 @@ class CapCtrl(RejectionCounts, Protocol):
     arm (PR 2) passes its own object with these attributes, and nothing else on it is touched.
 
     - ``recent_outcomes``: read only, its last entry (the previous outcome, read BEFORE the dispatch; ``is_refusal``
-      keys on its ``refused`` / ``error``).
+      keys on its ``refused`` / ``autonomy_rejected``).
     - ``autonomy_controller.book_voice_dispatch(origin)``: called once per dispatch (the voice rate cap, #1729).
     - ``executor``: the run's executor; ``operational_mode`` calls ``effective_operational_mode()`` on it (None is
       allowed), and at the cap ``refusal_followup`` calls its ``record_block`` when it has one.
@@ -122,9 +123,10 @@ def parent_of(proposal: Any) -> tuple[str, InputSource]:
 
 def is_refusal(outcome: dict[str, Any] | None) -> bool:
     """Whether a recent outcome is a refusal that continues a refusal chain: §4's hard rejection (or a batched one,
-    #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain."""
+    #1550) or a dispatch gate's refusal (#1549). Anything else, an action that ran, breaks the chain. Both are marks
+    Maxim's own code sets, never the error's text: a command's stderr is its ``error`` (#2057)."""
     outcome = outcome or {}
-    return bool(outcome.get("refused")) or str(outcome.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX)
+    return bool(outcome.get("refused")) or outcome.get("autonomy_rejected") is True
 
 
 def refusal_followup(

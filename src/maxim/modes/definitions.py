@@ -303,7 +303,8 @@ NETWORK_TOOLS = {"web_search", "http_fetch", "internet_search"}
 def output_is_external(tool: str, *, untrusted_output: bool) -> bool:
     """THE test of whether a tool's output is framed as external, shared by a follow-up and a recent outcome
     (#1519): a network tool, ``batched_exploration`` (it may hold fetched pages), or a tool that declares
-    ``untrusted_output`` (it replays recalled or stored text: memory_recall, concept_query, think, examine)."""
+    ``untrusted_output`` (it replays recalled or stored text: memory_recall, concept_query, think, examine; or it
+    returns a repository's or a command's text, #2057)."""
     return tool in NETWORK_TOOLS or tool == "batched_exploration" or bool(untrusted_output)
 
 
@@ -727,7 +728,7 @@ TOOL_DESCRIPTIONS: dict[str, dict[str, Any]] = {
         "followup_type": None,  # Terminal action
     },
     "read_file": {
-        "description": "Read the contents of a file. For workspace files, use '.maxim_workspace/' prefix.",
+        "description": "Read the contents of a file. The middle of a long file is left out, and the result says so. For workspace files, use '.maxim_workspace/' prefix.",
         "params": {"path": "Path to the file to read (workspace files: '.maxim_workspace/filename')"},
         "example": {"tool_name": "read_file", "params": {"path": ".maxim_workspace/script.py"}},
         "followup_type": "process",  # LLM should process file contents
@@ -902,7 +903,7 @@ EXAMPLES:
         "followup_type": "process",  # LLM should process results for analysis or next action
     },
     "search_code": {
-        "description": "Search file contents with regex support. Returns matching lines with surrounding context.",
+        "description": "Search file contents with regex support. Returns each match's file, line and surrounding context, as many as fit.",
         "params": {
             "pattern": "Regex pattern to search for",
             "path": "(Optional, default '.') Directory to search",
@@ -914,7 +915,7 @@ EXAMPLES:
         "followup_type": "process",
     },
     "run_tests": {
-        "description": "Run a test command and return the last part of its stdout, where pytest prints its pass/fail summary. Counts are not parsed, and stderr and the exit code are not shown.",
+        "description": "Run a test command and return its exit code, stdout and stderr. The middle of a long stream is left out. Counts are not parsed.",
         "params": {
             "command": "(Optional, default 'python -m pytest') Test command",
             "test_path": "(Optional) Specific test file or directory",
@@ -962,6 +963,8 @@ TIPS:
 - Combine commands with && for sequential: 'cd project && python3 main.py'
 - Use pipes for filtering: 'ls -la | grep ".py"'
 - Redirect output: 'command > output.txt' or 'command 2>&1' (include stderr)
+
+RESULT: the exit code, stdout and stderr. The middle of a long stream is left out.
 
 SAFETY: Some dangerous commands are blocked. If a command fails, check the error message.""",
         "params": {

@@ -362,7 +362,7 @@ def test_a_search_result_in_the_engage_template_is_kept() -> None:
 
 
 def test_headerless_sections_after_a_private_one_survive(tmp_path, monkeypatch) -> None:
-    """The realtime hint after the CWD listing, body state after the outcomes, prefetch after the carryover."""
+    """The realtime hint after the CWD listing, body state after the outcomes; the prefetched files are private too."""
     import maxim.utils.filesystem_policy as fsp
     from maxim.agents.bus import StructuredContext
     from maxim.agents.llm_worker import LLMWorker
@@ -384,8 +384,13 @@ def test_headerless_sections_after_a_private_one_survive(tmp_path, monkeypatch) 
     for marker in ("REAL-TIME DATA NEEDED", "SENTINEL_BODY", "SENTINEL_PREFETCH", "CWD Context", "SENTINEL_CARRY"):
         assert marker in prompt, marker
     user = _strict(_cloud_user(prompt)).user
-    assert "REAL-TIME DATA NEEDED" in user and "SENTINEL_BODY" in user and "SENTINEL_PREFETCH" in user
-    assert "SENTINEL_OUTCOME" not in user and "SENTINEL_CARRY" not in user and "notes.txt" not in user
+    assert "REAL-TIME DATA NEEDED" in user and "SENTINEL_BODY" in user
+    assert (
+        "SENTINEL_PREFETCH" not in user
+        and "SENTINEL_OUTCOME" not in user
+        and "SENTINEL_CARRY" not in user
+        and "notes.txt" not in user
+    )
 
 
 def test_a_forged_blank_line_in_a_private_body_does_not_end_it() -> None:
@@ -745,7 +750,7 @@ def _percept_prompt(*, transcript: str = "", cli_input: str = "", detections: An
 @pytest.mark.parametrize("field", ["transcript", "cli_input"])
 def test_strict_redacts_the_current_percepts_words(field: str) -> None:
     """The current percept's heard speech (a bystander's, when no wake word was said) and typed input were shown in
-    ``=== Current Observation ===``, which no rule matches, so strict sent them while it redacted the same classes
+    ``=== Current Observation ===``, which no rule matched then, so strict sent them while it redacted the same classes
     in Recent Speech and the exec prompt's RECENT CLI INPUTS."""
     prompt = _percept_prompt(**{field: f"the door code is {SECRET}"}, detections=[{"label": "cup"}])
     assert SECRET in prompt
@@ -753,7 +758,7 @@ def test_strict_redacts_the_current_percepts_words(field: str) -> None:
     assert SECRET not in result.user, result.user
     expected = "speech_transcripts" if field == "transcript" else "cli_inputs"
     assert expected in result.categories_redacted
-    assert "Visible objects: cup" in result.user  # what is seen stays public
+    assert "cup" not in result.user and "visible_objects" in result.categories_redacted  # what is seen is private too
 
 
 def test_relaxed_keeps_the_current_percepts_words() -> None:
@@ -828,7 +833,6 @@ def test_the_carried_request_comes_from_cycle_ones_request_and_is_not_a_fresh_in
 # classification someone made (or must make); a NEW field fails the sweep until it is added to one of the sets below.
 DECLARED_PUBLIC = frozenset(
     {
-        "percept.detections",  # what is seen (labels)
         "body_state",
         "auto_sense_context",
         "statistical_context",

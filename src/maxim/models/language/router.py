@@ -10,7 +10,7 @@ from typing import Any
 from maxim import _offline
 from maxim.utils import call_identity
 from maxim.utils.logging import info, log_swallowed_exception, warn
-from maxim.utils.net import redact_urls
+from maxim.utils.net import names_private_endpoint, redact_urls
 from maxim.utils.optional_deps import OptionalDependencyError
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,13 @@ from maxim.utils.structured_logging import log_agentic, log_structured
 from maxim.models.language import call_accounting
 from maxim.models.language.lane_metrics import record_session_call
 from maxim.models.language.cost_tracker import CostTracker
-from maxim.utils.cloud_redaction import CloudRedactionFilter, RedactionResult, note_dispatch, text_shape
+from maxim.utils.cloud_redaction import (
+    CloudRedactionFilter,
+    RedactionResult,
+    note_dispatch,
+    self_hosted_only_active,
+    text_shape,
+)
 from maxim.utils.cloud_audit import CloudAuditEntry, CloudAuditLogger
 
 # Internal imports — only symbols actually used by LLMRouter
@@ -495,6 +501,49 @@ class LLMRouter:
         provider_type = self._provider_type(provider_cfg)
         return provider_type in ANTHROPIC_TYPES or provider_type in OPENAI_TYPES
 
+    def _sends_to_cloud(self, provider_cfg: dict[str, Any]) -> bool:
+        """Whether this provider is treated as cloud: the opt-in gate, the redaction policy and the cost checks apply.
+
+        Self-hosted openai-compatible servers (llama-cpp-server, Ollama, vLLM) opt out by setting
+        ``allow_local_endpoints=True``. The flag is the operator's word: the URL check only refuses a cleartext public
+        address, so a public ``https://`` host with the flag set is not treated as cloud. ``_is_self_hosted`` is the
+        stricter question."""
+        return self._provider_is_cloud(provider_cfg) and not provider_cfg.get("allow_local_endpoints", False)
+
+    def _is_self_hosted(self, provider_cfg: dict[str, Any]) -> bool:
+        """Whether this provider may get a prompt no cloud model may see: an in-process model, a Maxim peer, or an
+        openai-compatible server flagged local whose URL can only reach a private network
+        (``utils/net.py::names_private_endpoint``). A cloud vendor's own type never is, whatever its flags say.
+
+        A peer's address is the operator's word (a leader behind a public tunnel looks like any public host), except
+        that an ``http://`` one a proxy carries does not qualify: the proxy would read the prompt (owner, 2026-12-28).
+        ``https://`` is tunnelled through a proxy unread. Only this verdict changes: other calls to that peer still
+        take the proxy (#921)."""
+        from maxim.utils.http import env_proxy_carries, provider_strict_address_check  # lazy: closure stays httpx-free
+
+        if not self._provider_is_cloud(provider_cfg):
+            url = str(provider_cfg.get("base_url") or "").strip()
+            if self._provider_in_process(provider_cfg) or not url.lower().startswith("http://"):
+                return True
+            return provider_strict_address_check(provider_cfg) or not env_proxy_carries(url)
+
+        return (
+            self._provider_type(provider_cfg) in OPENAI_TYPES
+            and not self._sends_to_cloud(provider_cfg)
+            and names_private_endpoint(provider_cfg.get("base_url"), strict=provider_strict_address_check(provider_cfg))
+        )
+
+    def _cloud_refused(self, provider_cfg: dict[str, Any]) -> bool:
+        """Whether the current call may not use this provider: it is cloud and cloud use is off, or the caller's prompt
+        may go to a self-hosted model only (``cloud_redaction.self_hosted_only``) and it is not one."""
+        if self_hosted_only_active() and not self._is_self_hosted(provider_cfg):
+            return True
+        return self._sends_to_cloud(provider_cfg) and not self._cloud_allowed
+
+    def has_self_hosted_provider(self) -> bool:
+        """Whether any configured provider is one ``self_hosted_only`` leaves usable."""
+        return any(self._is_self_hosted(cfg) for cfg in self._providers.values())
+
     def _provider_in_process(self, provider_cfg: dict[str, Any]) -> bool:
         return self._provider_type(provider_cfg) in _IN_PROCESS_TYPES
 
@@ -660,7 +709,7 @@ class LLMRouter:
     def _local_providers(self) -> list[str]:
         locals_only = []
         for key, cfg in self._providers.items():
-            if not self._provider_is_cloud(cfg):
+            if not self._cloud_refused(cfg) and not self._sends_to_cloud(cfg):
                 locals_only.append(key)
         return locals_only
 
@@ -736,14 +785,10 @@ class LLMRouter:
             if self._drain_constraint is not None and self._drain_constraint(key):
                 drained_keys.append(key)
                 continue
-            # Self-hosted openai-compatible servers (llama-cpp-server, Ollama,
-            # vLLM on a private IP) opt out of the cloud gate by setting
-            # allow_local_endpoints=True — the SSRF check in _OpenAIBackend
-            # still enforces that the URL actually resolves locally.
-            is_self_hosted = bool(cfg.get("allow_local_endpoints", False))
-            if self._provider_is_cloud(cfg) and not is_self_hosted:
-                if not self._cloud_allowed or (policy.require_cloud_opt_in and not self.cfg.cloud_enabled):
-                    continue
+            if self._cloud_refused(cfg):
+                continue
+            if self._sends_to_cloud(cfg) and policy.require_cloud_opt_in and not self.cfg.cloud_enabled:
+                continue
             state = self._provider_states.get(key)
             if state and state.backoff_until > now:
                 continue
@@ -1538,6 +1583,8 @@ class LLMRouter:
                     request_context=request_context,
                     drained_keys=self._last_drained_keys,
                 )
+            elif self_hosted_only_active():
+                logger.info("No self-hosted model is available now for a request that may not go to a cloud model")
             else:
                 warn(
                     "No eligible LLM providers for request. "
@@ -1660,8 +1707,7 @@ class LLMRouter:
               - ``"failed"`` — caller should try the next provider
         """
         provider_cfg = self._providers.get(provider_key, {})
-        is_self_hosted = bool(provider_cfg.get("allow_local_endpoints", False))
-        if self._provider_is_cloud(provider_cfg) and not is_self_hosted and not self._cloud_allowed:
+        if self._cloud_refused(provider_cfg):
             return None
 
         backend = self._get_backend_for_provider(provider_key)
@@ -1675,7 +1721,7 @@ class LLMRouter:
         # Cost checks + PII redaction only apply to real cloud providers,
         # not to self-hosted openai-compatible servers (llama-cpp-server,
         # Ollama, vLLM) running on a private IP.
-        treat_as_cloud = self._provider_is_cloud(provider_cfg) and not is_self_hosted
+        treat_as_cloud = self._sends_to_cloud(provider_cfg)
         budget_status = self._check_provider_budget(
             provider_key=provider_key,
             provider_cfg=provider_cfg,
@@ -1993,8 +2039,7 @@ class LLMRouter:
         ``usage`` is ``None`` for the legacy prompt-formatting path.
 
         ``treat_as_cloud`` is the caller's (``_try_provider``) already-computed
-        "genuinely metered cloud" predicate — ``_provider_is_cloud(cfg) and not
-        allow_local_endpoints``. It, and ONLY it, decides whether a missing
+        "genuinely metered cloud" predicate (``_sends_to_cloud``). It, and ONLY it, decides whether a missing
         pricing entry at record time is loud. Do NOT substitute the provider
         config's ``pricing_required`` flag here: lane_backends hardcodes
         ``pricing_required: False`` on every remote lane entry (including

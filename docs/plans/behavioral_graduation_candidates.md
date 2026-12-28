@@ -242,6 +242,25 @@ update.
   ATL relations, and the survival harnesses use the ATL only through `activate_substrate_node` (#812's
   caller grep).
 
+### Trigger walk — 2026-12-27, #2057 (a tool's result reaches the prompt)
+
+The follow-up after `bash`, `run_tests`, `read_file` and `search_code` now carries what the tool returned (exit code,
+stderr, matched lines, a notice where text was cut), framed as untrusted text. A parallel batch's follow-up is headed
+by the strictest class of the tools that ran. Three tool descriptions and `bash`'s long help changed to match. What is
+booked is unchanged: the follow-up's text is built apart from the text `learn()` and the outcome signature read
+(`tests/unit/test_tool_delivery_2057.py`).
+
+- **T1-2 (Exp 37) fires literally ("prompt construction change").** A sim's AUT is offered these tools, so its prompt
+  differs in their descriptions, and after any call to one of them. The row is already STALE and its re-fire is owed
+  (baseline_floors.md Stage B4), so nothing moves; the re-fire runs on this code.
+- **T1-4 "`record_outcome` credit change": not fired.** The credit calls and their arguments are unedited. The refusal
+  follow-up cap now recognises an autonomy rejection by a mark instead of its error's wording; the rejection is booked
+  as before, and only a command that printed that wording is treated differently (its turn no longer ends early).
+- **T1-16 (Exp 63): not fired.** It names the ranker, save/restore, the record shape and content keying; none is
+  touched. Its agent's prompt carries the new descriptions, but the claim is about which memories the ranker surfaces.
+- **No other row fires.** No other `Re-run on:` names a prompt, a follow-up or a file tool. The global table's
+  "prompt-builder change" names T3-11 and T3-12, both dropped 2026-08-30.
+
 ### Trigger walk — 2026-12-18, #1288 orch-stall-nudge (the stall nudge reads `ActionRecord.utterance`)
 
 `simulation/stall_detector.py::_build_stall_nudge_example` picks its "You have spoken" example from the AUT's last

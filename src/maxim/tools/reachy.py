@@ -208,7 +208,7 @@ class FocusInterestsTool(Tool):
         if target_class:
             class_name_to_id = {v.lower(): k for k, v in COCO_CLASSES.items()}
             target_class_id = class_name_to_id.get(str(target_class).lower().strip())
-            _logger.info("focus_interests: target_class='%s' mapped to class_id=%s", target_class, target_class_id)
+            _logger.info("focus_interests: target class known: %s", target_class_id is not None)
 
         paused = getattr(maxim, "_training_paused", None)
         pause_training = bool(getattr(maxim, "train", False)) and paused is not None
@@ -250,7 +250,7 @@ class FocusInterestsTool(Tool):
 
         # If we got detection info with a target, attempt to center on it
         if detection_info and detection_info.get("detection"):
-            _logger.info("focus_interests: detection found: %s", detection_info.get("detection"))
+            _logger.info("focus_interests: detection found")  # what it is stays out of the log
             # passive_observation returns target_u and target_v as separate keys
             target_u = detection_info.get("target_u")
             target_v = detection_info.get("target_v")
@@ -296,9 +296,8 @@ class FocusInterestsTool(Tool):
                 )
             else:
                 _logger.warning(
-                    "focus_interests: passive_observation returned None (target=%s, class_id=%s)",
-                    target_class,
-                    target_class_id,
+                    "focus_interests: passive_observation returned None (a target class was asked for: %s)",
+                    bool(target_class),
                 )
 
         _logger.info("focus_interests: total execution took %.2fs", _time.time() - _exec_start)
@@ -1949,7 +1948,6 @@ class NoveltyTrackTool(Tool):
                 "centered",
                 {
                     "track_id": target.track_id,
-                    "class": target.class_name,
                     "novelty": round(target.novelty_score, 3),
                     "is_new": target.is_new,
                     "seen_count": target.seen_count,

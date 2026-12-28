@@ -133,12 +133,13 @@ def sourced_line(
     return " ".join(part for part in (lead, label, f'"{words}"') if part)
 
 
-def frame_external(label: str, text: str) -> str:
+def frame_external(label: str, text: str, *, secret: bool = False, private: bool = False) -> str:
     """THE frame for stored text from outside the agent (#1444, #1519): ``frame_tool_output(..., external=True)``.
-    Every renderer of recalled or stored outside text calls this one helper."""
+    Every renderer of recalled or stored outside text calls this one helper. ``secret``: the text may hold a command's
+    output (``utils/command_text.py``). ``private``: it is remembered text shown where no private section holds it."""
     from maxim.utils.content_safety import frame_tool_output
 
-    return frame_tool_output(label, text, external=True)
+    return frame_tool_output(label, text, external=True, secret=secret, private=private)
 
 
 def _bounded_lines(text: str, limit: int) -> str:
@@ -165,10 +166,12 @@ def whole_frames(text: str) -> str:
     return _DANGLING_LABEL.sub("", kept) if dropped else kept
 
 
-def shown_text(text: str, provenance: Provenance, *, label: str, limit: int, keep_lines: bool = False) -> str:
+def shown_text(
+    text: str, provenance: Provenance, *, label: str, limit: int, keep_lines: bool = False, secret: bool = False
+) -> str:
     """``text`` as a prompt may show it, by its provenance, bounded after normalization; "" for empty text.
     ``OPERATOR``: defanged in place (a pasted marker cannot open or close a frame). ``EXTERNAL``: framed
-    (``frame_external``). ``INTERNAL``: cut, and any frame the cut broke dropped, so no frame body shows bare."""
+    (``frame_external``, with ``secret``). ``INTERNAL``: cut, and any frame the cut broke dropped, so no frame body shows bare."""
     from maxim.utils.content_safety import defang_frame_markers
 
     if provenance is Provenance.INTERNAL:
@@ -178,7 +181,7 @@ def shown_text(text: str, provenance: Provenance, *, label: str, limit: int, kee
         return ""
     if provenance is Provenance.OPERATOR:
         return defang_frame_markers(body)[0]
-    return frame_external(label, body)
+    return frame_external(label, body, secret=secret)
 
 
 def stored_percept_text(source: Any, text: str, *, origin: Any, limit: int = 100, keep_lines: bool = False) -> str:

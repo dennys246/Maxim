@@ -20,9 +20,11 @@ from typing import Any
 
 from maxim.exceptions import StoreOverwriteRefused
 from maxim.utils import code_tree
+from maxim.utils.command_text import frame_marks
 from maxim.utils.deadline import Deadline
 from maxim.utils.net import redact_urls, url_origin
 from maxim.utils.net import url_scrubbed as _url_scrubbed
+from maxim.utils.prompt_text import frame_external
 
 logger = logging.getLogger(__name__)
 
@@ -1074,9 +1076,11 @@ def _build_roundup_prompt(report: SimulationReport) -> str:
     if report.aut_nac_summary.get("top_links"):
         lines.append("  Top causal links:")
         for link in report.aut_nac_summary["top_links"][:3]:
-            lines.append(
-                f"    {link['event']} → {link['outcome']} (conf={link['confidence']}, obs={link['observations']})"
-            )
+            outcome = link["outcome"]
+            marks = frame_marks(event=link["event"])  # this prompt has no private section to hold it
+            if any(marks.values()):
+                outcome = frame_external("recalled_cause", outcome, **marks)
+            lines.append(f"    {link['event']} → {outcome} (conf={link['confidence']}, obs={link['observations']})")
 
     if report.cost_usd > 0:
         lines.append("")

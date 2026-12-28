@@ -121,7 +121,7 @@
     {
       "file": "src/maxim/runtime/bootstrap.py",
       "qualname": "build_tool_registry",
-      "lines": 258
+      "lines": 240
     },
     {
       "file": "src/maxim/runtime/lane_backends.py",
@@ -136,7 +136,7 @@
     {
       "file": "src/maxim/runtime/tool_dispatch.py",
       "qualname": "execute_and_learn",
-      "lines": 286
+      "lines": 276
     },
     {
       "file": "src/maxim/runtime/tool_dispatch.py",

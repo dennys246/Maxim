@@ -13,9 +13,11 @@ from typing import Any
 from maxim.utils.content_safety import (
     MARKER_TAIL_PATTERN,
     PLAIN_BOUNDARY_LINES,
+    frame_openers,
     frame_spans,
     is_blank_line,
     is_prompt_boundary_line,
+    opener_fields,
     split_lines,
 )
 from maxim.utils.seeding import stable_hash_32
@@ -68,6 +70,9 @@ INSPECT_AUT_SENSITIVITY: dict[str, DataSensitivity] = {
     "energy_status": DataSensitivity.INTERNAL,
     "system_stats": DataSensitivity.INTERNAL,
 }
+# Not a tool: what ``ActionFollowup.ran`` names when a tool's result repeats a command's output
+# (``utils/command_text.py::quotes_command_text``), so the result takes a command's class.
+COMMAND_TEXT = "command_text"
 _SENSITIVITY_RANK = (_PUBLIC, _INTERNAL, _PRIVATE, _SECRET)
 
 
@@ -110,11 +115,16 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "execute_file": _SECRET,
     "execute_sandbox_script": _SECRET,
     "run_tests": _SECRET,
+    COMMAND_TEXT: _SECRET,
     # messages and people
     "send_message": _PRIVATE,
     "call_user": _PRIVATE,
     "sense_presence": _PRIVATE,
     "focus_on_sound": _PRIVATE,
+    # the names of what the camera sees, as ``=== Current Observation ===`` shows them (``track_target`` names none)
+    "focus_interests": _PRIVATE,
+    "novelty_track": _PRIVATE,
+    "scene_summary": _PRIVATE,
     # memories and the agent's own reasoning
     "memory_recall": _PRIVATE,
     "similarity_search": _PRIVATE,
@@ -122,6 +132,7 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "causal_links": _PRIVATE,
     "temporal_patterns": _PRIVATE,
     "think": _PRIVATE,
+    "explain": _PRIVATE,  # a trace writes out concepts, learned links and the agent's reasoning
     # the agent's own state, controls and replies
     "respond": _INTERNAL,
     "maxim_command": _strictest(MAXIM_COMMAND_SENSITIVITY.values()),  # its strictest command (#1752)
@@ -131,13 +142,10 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "internet_access_toggle": _INTERNAL,
     "energy_status": _INTERNAL,
     "system_stats": _INTERNAL,
-    "explain": _INTERNAL,
     "math": _INTERNAL,
     "sleep": _INTERNAL,
     "pain_history": _INTERNAL,
     "sense_tools": _INTERNAL,
-    "focus_interests": _INTERNAL,
-    "novelty_track": _INTERNAL,
     "predict_outcome": _PRIVATE,  # NAc predicted outcomes: the Causal Predictions class (owner 2026-12-01)
     # embodied and simulated actions and worlds
     "move": _INTERNAL,
@@ -158,7 +166,6 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "browse_components": _INTERNAL,
     "browse_encounters": _INTERNAL,
     "set_scene": _INTERNAL,
-    "scene_summary": _INTERNAL,
     "generate_scenario": _INTERNAL,
     "emit_campaign": _INTERNAL,
     "extend_simulation": _INTERNAL,
@@ -171,13 +178,14 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
 }
 
 
-def tool_result_header(tool_name: str) -> str:
+def tool_result_header(tool_name: str, ran: tuple[str, ...] = ()) -> str:
     """The header a follow-up prompt puts above a tool's result. It names the tool's sensitivity
     (``TOOL_SENSITIVITY``), so the filter redacts the result by the class its tool belongs to. A tool missing from
     the table (or "", a follow-up that names no tool) is private: the filter fails closed. That includes, by intent
     (owner decision 2026-11-30, #1752), the tools generated per entity at run time (``sense_<entity>``): they read a
-    person's or creature's state, the same class as ``sense_presence``."""
-    sensitivity = TOOL_SENSITIVITY.get(tool_name, DataSensitivity.PRIVATE)
+    person's or creature's state, the same class as ``sense_presence``. ``ran``: the tools whose output the result
+    holds (a batch's members, an alias's target); the strictest class wins, so none of them is ever loosened."""
+    sensitivity = _strictest([TOOL_SENSITIVITY.get(name, DataSensitivity.PRIVATE) for name in (tool_name, *ran)])
     return f"=== Tool Result ({sensitivity.value}) ==="
 
 
@@ -245,6 +253,29 @@ def note_dispatch(result: RedactionResult | None) -> None:
         sink.append(result)
 
 
+# A prompt that must not leave the machines its owner runs, whatever the redaction policy: the safety review's, which
+# holds the code under review whole and has no section a policy could withhold. A context-local scope, carried into the
+# router's worker thread as ``_DISPATCHES`` is. The router reads it where it decides whether a provider may be used
+# (``LLMRouter._cloud_refused``); what counts as self-hosted is ``LLMRouter._is_self_hosted``. A leader or a local
+# server that itself forwards to a cloud model is outside what this process can see.
+_SELF_HOSTED_ONLY: ContextVar[bool] = ContextVar("maxim_self_hosted_only", default=False)
+
+
+@contextmanager
+def self_hosted_only() -> Iterator[None]:
+    """Refuse every cloud provider to the model calls made inside this block."""
+    token = _SELF_HOSTED_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _SELF_HOSTED_ONLY.reset(token)
+
+
+def self_hosted_only_active() -> bool:
+    """Whether the current context is inside :func:`self_hosted_only`."""
+    return _SELF_HOSTED_ONLY.get()
+
+
 # Section rules are pinned against the headers PromptBuilder ACTUALLY
 # emits (tests/unit/test_cloud_redaction_headers.py) — the 2026-08-12
 # privacy audit found the previous rule set had silently drifted from
@@ -271,6 +302,8 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     # Recent Speech history and the exec prompt's RECENT CLI INPUTS. Heard speech may be a bystander's.
     (re.compile(r"^=== What you heard just now ===$"), "speech_transcripts", DataSensitivity.PRIVATE),
     (re.compile(r"^=== The input you just received ===$"), "cli_inputs", DataSensitivity.PRIVATE),
+    # What the camera sees (turn/observation.py OBSERVATION_HEADER): the names of the objects around the robot.
+    (re.compile(r"^=== Current Observation ===$"), "visible_objects", DataSensitivity.PRIVATE),
     # workspace_manifest: legacy static header + the live parameterized
     # headers from build_workspace_manifest_sections (the CWD listing is
     # the same file-listing class as the workspace one).
@@ -282,6 +315,12 @@ _SECTION_RULES: list[tuple[re.Pattern, str, DataSensitivity]] = [
     ),
     (re.compile(r"^=== EXISTING WORKSPACE \(\d+ files?\) ===$"), "workspace_manifest", DataSensitivity.PRIVATE),
     (re.compile(r"^=== CWD Context \(read-only: .*\) ===$"), "workspace_manifest", DataSensitivity.PRIVATE),
+    # What prefetch read from the workspace for a typed line (prompt_builder.PREFETCHED_FILES_HEADER): file text,
+    # summaries, names and search results, the class of a ``read_file`` result.
+    (re.compile(r"^=== Files Read For This Request ===$"), "workspace_files", DataSensitivity.PRIVATE),
+    # The action a person asked to change (prompt_builder.PROPOSED_ACTION_HEADER): its parameters may hold a whole
+    # file's text, and its reasoning may quote what the model read.
+    (re.compile(r"^=== Proposed Action To Revise ===$"), "proposed_action", DataSensitivity.PRIVATE),
     (re.compile(r"^=== Context ===$"), "context_pool", DataSensitivity.PRIVATE),
     # memory_contents: live PromptBuilder header, the bio-enrichment
     # section (whose EnrichmentResult.memories lines are the same
@@ -385,7 +424,6 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
         "CORRECT FORMAT EXAMPLE 2",
         "CURRENT DATE/TIME (IMPORTANT)",
         "Correction",
-        "Current Observation",
         "DOCKER BEST PRACTICES",
         "END BATCHED RESULTS",
         "FILE WORKSPACE",
@@ -422,8 +460,6 @@ _KNOWN_HEADER_LITERALS: frozenset[str] = frozenset(
 )
 _KNOWN_HEADER_PATTERNS: tuple[re.Pattern, ...] = (
     re.compile(r"^=== Entity: .* ===$"),
-    re.compile(r"^=== DISCOVERY PLAN \(topics: .*\) ===$"),
-    re.compile(r"^=== FILE DISCOVERY \(topic: .*\) ===$"),
     re.compile(r"^=== Statistical Patterns \(\d+ active\) ===$"),
 )
 
@@ -436,6 +472,9 @@ _PATH_PATTERN = re.compile(rf"(?:(?:[A-Za-z]:\\)|/(?!{MARKER_TAIL_PATTERN}))[^ \
 _SECRET_PATTERN = re.compile(
     rf"(?i)(api[_-]?key|secret|token|bearer)\s*[:=]\s*(?!<</?{MARKER_TAIL_PATTERN})[^ \n\t\r]+"
 )
+
+
+_BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
 
 
 def _rule_for(line: str) -> tuple[str, DataSensitivity] | None:
@@ -548,6 +587,17 @@ def _section_end(lines: list[str], i: int, *, at_blank: bool, inside: list[bool]
     return i
 
 
+def _frame_sensitivity(opener: str) -> DataSensitivity:
+    """What a frame's opener says of its body, the strictest of its mark and its tool's class: SECRET when it names no
+    tool or carries a mark nothing here knows (fail-closed). An unmarked frame whose name is no listed tool
+    (``recalled_input``) is PUBLIC, sent as it is: the section around it has its own class."""
+    fields = opener_fields(opener)
+    if fields is None:
+        return _SECRET
+    tool, mark = fields
+    return _strictest([TOOL_SENSITIVITY.get(tool, _PUBLIC), {None: _PUBLIC, "private": _PRIVATE}.get(mark, _SECRET)])
+
+
 class CloudRedactionFilter:
     """Redacts sensitive sections before cloud dispatch."""
 
@@ -589,10 +639,12 @@ class CloudRedactionFilter:
         categories_redacted: set[str] = set()
         categories_sent: set[str] = set()
 
-        redacted_system, sys_redacted = self._redact_text(system)
-        if sys_redacted:
-            categories_redacted.update(sys_redacted)
+        framed_system, framed_redacted = self._redact_classed_frames(system)
+        redacted_system, sys_redacted = self._redact_text(framed_system)
+        categories_redacted.update(framed_redacted, sys_redacted)
         redacted_user, user_redacted = self._redact_sections(user)
+        redacted_user, framed_redacted = self._redact_classed_frames(redacted_user)
+        categories_redacted.update(framed_redacted)
         redacted_user, text_redacted = self._redact_text(redacted_user)
         categories_redacted.update(user_redacted)
         categories_redacted.update(text_redacted)
@@ -643,6 +695,34 @@ class CloudRedactionFilter:
             i += 1
         return "\n".join(out), redacted_categories
 
+    def _redact_classed_frames(self, text: str) -> tuple[str, set[str]]:
+        """Replace the body of every frame whose class the policy withholds (``_frame_sensitivity``): one that may hold
+        a command's output under every policy, one marked private where private sections are withheld. It reads the
+        whole text, so a section the policy sends keeps its other lines.
+
+        Fail-closed: a frame's body runs to the next closer of its id, a refused pair included (``frame_spans``'
+        regions); with no closer (a cut), to the next blank line or the end of the text."""
+        ends = dict(frame_spans(text).regions)
+        out: list[str] = []
+        done = 0
+        for opener in frame_openers(text):
+            if not self._should_redact(_frame_sensitivity(opener.group(0))):
+                continue
+            closed = ends.get(opener.start())
+            if closed is not None:
+                end = text.rindex("<</", 0, closed)
+            else:
+                blank = _BLANK_LINE.search(text, opener.end())
+                end = blank.start() if blank else len(text)
+            if end <= done:
+                continue  # inside a body already replaced
+            out.append(text[done : max(done, opener.end())])
+            out.append(
+                "\n[REDACTED: tool_outputs]\n" if "\n" in text[opener.end() : end] else " [REDACTED: tool_outputs] "
+            )
+            done = end
+        return ("".join([*out, text[done:]]), {"tool_outputs"}) if out else (text, set())
+
     def _redact_text(self, text: str) -> tuple[str, set[str]]:
         redacted: set[str] = set()
         new_text = text
@@ -674,6 +754,8 @@ __all__ = [
     "has_private_section",
     "note_dispatch",
     "record_dispatches",
+    "self_hosted_only",
+    "self_hosted_only_active",
     "tool_result_header",
     "text_shape",
     "tool_text_is_loggable",
