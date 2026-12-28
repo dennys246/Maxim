@@ -1001,6 +1001,9 @@ _CONTROL_PLANE_DATA_FILES: tuple[tuple[str, ...], ...] = (
     ("util", "key_responses.json"),
     ("util", "phrase_responses.json"),
     ("util", "whisper.json"),
+    # #1295: the published-advisory list `maxim doctor` and a run's start judge this install against; a planted fresh
+    # clean cache would silence an affected install's FAIL and its run-start WARNING
+    ("util", "advisory_cache.json"),
 )
 # The env-independent name rule: realpath components (folded) that END with one of these, or CONTAIN the pair.
 _CONTROL_PLANE_NAME_SUFFIXES: tuple[tuple[str, ...], ...] = tuple((".maxim", *f) for f in _CONTROL_PLANE_DATA_FILES)

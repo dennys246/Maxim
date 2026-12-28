@@ -907,7 +907,7 @@ If you export a cloud API key without setting any other LLM config, Maxim **auto
 | `MAXIM_LLM_CLOUD_ENABLED` | `1` | |
 | `MAXIM_MAX_CLOUD_LANES` | number of API keys found (max 3) | |
 | `MAXIM_LLM_REDACTION_POLICY` | `standard` | |
-| `MAXIM_CLOUD_SESSION_BUDGET` | `5.0` | USD |
+| `MAXIM_CLOUD_SESSION_BUDGET` | `cloud.session_budget_usd`, if set | USD; otherwise the $5.00 default cap applies |
 | `MAXIM_LLM_PROFILE` | best available profile | e.g. `claude-sonnet` if `ANTHROPIC_API_KEY` set |
 
 Priority order: Anthropic → OpenAI → Google → Groq → Together → Fireworks → Mistral → DeepSeek. The first available key wins the profile choice.

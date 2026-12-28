@@ -481,6 +481,7 @@ def _refusals() -> list[BaseException]:
     from maxim._offline import OfflineRefusal
     from maxim.exceptions import (
         AdventureStillEnding,
+        CloudBudgetInvalid,
         CloudLaneUnserved,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
@@ -498,6 +499,7 @@ def _refusals() -> list[BaseException]:
         UserProfilesInvalid("invalid"),
         LLMRoutingConfigInvalid("invalid"),
         CloudLaneUnserved("medium", source="--cloud-lane"),  # #1781
+        CloudBudgetInvalid("invalid"),  # #2043
         StopStillPending("test", refused="simulation"),
         LocalModelUnavailable("some-model"),
         AutRouterUnavailable("some-aut-model", reason="refused"),

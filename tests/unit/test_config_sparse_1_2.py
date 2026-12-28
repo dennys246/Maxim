@@ -83,7 +83,7 @@ def test_the_setup_verbs_pin_what_they_assign(tmp_path) -> None:
     from maxim.runtime.config_writer import apply_cloud_setup
 
     path = _file(tmp_path)
-    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test", monthly_budget_usd=5.0, path=path)
+    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test", session_budget_usd=5.0, path=path)
     assert _src(path, "cloud.session_budget_usd") == (5.0, "config")  # equal to the default, still the operator's
     assert _src(path, "cloud.enabled") == (True, "config")
     assert _src(path, "llm.n_ctx")[1] == "default"
