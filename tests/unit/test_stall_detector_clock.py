@@ -271,3 +271,10 @@ def test_the_narrators_finish_leaves_the_detector_nothing_to_nudge_1259(monkeypa
     detector._stop_event.set()  # a failing run must not leave the detector's thread behind
     assert not alive, "the detector's loop returns on the finish's stop"
     assert polls == [] and injected == [], f"the finished narrator was polled {len(polls)}x / nudged: {injected}"
+
+
+def test_a_nan_check_interval_is_the_default_not_the_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D9 (B2 #1352): "nan" parses and the clamp made it the 0.5 s floor; it is invalid input, so the 3 s default."""
+    monkeypatch.setenv("MAXIM_SIM_STALL_CHECK_INTERVAL_S", "nan")
+    detector, _, _ = _detector(monkeypatch, _Clock())
+    assert detector._check_interval_s == 3.0

@@ -153,6 +153,22 @@ def test_timeout_returns_fallback(blocking_backend):
         worker.stop()
 
 
+def test_a_timed_out_retry_reports_the_timeout_it_ran_under(blocking_backend):
+    """D9 (B2 #1352): the timeout marker reports the timeout the call ran under. Before, a retry with an override
+    reported the worker's base timeout, so the next retry offered to double the base again and never passed 2x."""
+    release, started, count, fake, diag = blocking_backend
+    router = _make_router()
+    worker = _make_worker(router, timeout_s=0.5)
+
+    try:
+        with patch.object(router, "_invoke_backend", side_effect=fake):
+            result = worker._call_llm_with_timeout(prompt="test", temperature=0.0, max_tokens=10, timeout_override=1.0)
+        assert result == {"_timeout": True, "_timeout_s": 1.0}
+    finally:
+        release.set()
+        worker.stop()
+
+
 def test_inference_lock_released_after_timeout(blocking_backend):
     """**Load-bearing regression guard for Plan 3.5.**
 
@@ -310,10 +326,12 @@ def test_default_llm_call_timeout_is_300s():
 
 
 def test_env_var_unset_returns_default(monkeypatch):
-    """Unset env var → fallback to the default."""
+    """Unset env var → fallback to the default, clamped like any value (D9, B2 #1352: a fallback below the floor
+    used to come back as is)."""
     monkeypatch.delenv("MAXIM_LLM_CALL_TIMEOUT_S", raising=False)
     assert _read_llm_call_timeout_env() == DEFAULT_LLM_CALL_TIMEOUT_S
-    assert _read_llm_call_timeout_env(fallback=42.0) == 42.0
+    assert _read_llm_call_timeout_env(fallback=420.0) == 420.0
+    assert _read_llm_call_timeout_env(fallback=42.0) == 300.0
 
 
 def test_env_var_parseable_value_wins(monkeypatch):

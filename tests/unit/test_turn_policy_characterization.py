@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import time
 from datetime import datetime
@@ -713,10 +714,15 @@ class TestFallbackText:
             ("who are you", "I don't have enough information to answer 'who are you' right now."),
             ("where am i", "I'm not certain about 'where am i'. Can I help with something else?"),
             ("when is lunch", "I don't have that information about 'when is lunch'."),
-            # A prefix match, not a word match: "whatever" is a "what" question.
+            # D9: a word match, not a prefix match: "whatever" is no "what" question, "what's" is.
             (
                 "whatever you like",
-                "I'm not sure how to answer 'whatever you like'. Could you rephrase that or ask something else?",
+                "I heard your question about 'whatever you like', but I'm having trouble processing it right now. "
+                "Could you try rephrasing?",
+            ),
+            (
+                "what's up",
+                "I'm not sure how to answer 'what's up'. Could you rephrase that or ask something else?",
             ),
             ("maxim 2 + 3", "2 + 3 = 5"),
             (
@@ -725,7 +731,18 @@ class TestFallbackText:
                 "trouble processing it right now. Could you try rephrasing?",
             ),
         ],
-        ids=["what", "how-wake", "why", "who", "where", "when", "prefix", "arithmetic", "generic-cut-50"],
+        ids=[
+            "what",
+            "how-wake",
+            "why",
+            "who",
+            "where",
+            "when",
+            "not-a-prefix",
+            "contraction",
+            "arithmetic",
+            "generic-cut-50",
+        ],
     )
     def test_each_branch_with_the_default_templates(self, _prompts_dir: Any, text: str, message: str) -> None:
         from maxim.agents.llm_fallback import generate_llm_fallback
@@ -814,15 +831,31 @@ class TestTimeoutRetry:
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", raw)
         assert _read_llm_call_timeout_env() == expected
 
-    def test_a_blank_or_bad_value_returns_the_given_fallback_unclamped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_blank_or_bad_value_returns_the_given_fallback_clamped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """D9 (B2 #1352): the fallback is clamped like a parsed value, and ``nan`` is unparseable (the fallback),
+        not a value the clamp turns into the floor."""
         from maxim.agents.llm_worker import _read_llm_call_timeout_env
 
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "")
-        assert _read_llm_call_timeout_env(fallback=7.0) == 7.0
+        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "ten")
-        assert _read_llm_call_timeout_env(fallback=7.0) == 7.0
+        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0
+        assert _read_llm_call_timeout_env(fallback=600.0) == 600.0
+        monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "nan")
+        assert _read_llm_call_timeout_env(fallback=600.0) == 600.0
         monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "5")
-        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0  # a parsed value is clamped, not the fallback
+        assert _read_llm_call_timeout_env(fallback=7.0) == 300.0  # a parsed value is clamped
+
+    def test_nan_is_reported_as_invalid_not_clamped(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from maxim.agents.llm_worker import _read_llm_call_timeout_env
+
+        monkeypatch.setenv("MAXIM_LLM_CALL_TIMEOUT_S", "nan")
+        with caplog.at_level(logging.WARNING):
+            _read_llm_call_timeout_env()
+        assert "is not a valid float" in caplog.text
+        assert "clamped" not in caplog.text.lower()
 
     def test_the_machine_answers_yes_twice_then_no(self) -> None:
         from maxim.runtime.tool_dispatch import MACHINE_TIMEOUT_RETRIES, _machine_timeout_answer
@@ -1437,6 +1470,7 @@ class TestRosterAndMode:
         assert operational_mode(_executor(None), live) == "live"
         assert operational_mode(None, live) == "live"
         assert operational_mode(None, SimpleNamespace(data={})) == "observe"  # DEFAULT_RUN_MODE
-        assert operational_mode(_executor(""), live) == ""  # an empty string is a string: returned as is
+        with pytest.raises(ValueError, match="empty mode"):  # D9: an empty mode is a broken stand-in, not a mode
+            operational_mode(_executor(""), live)
         with pytest.raises(TypeError, match="returned int, not str or None"):
             operational_mode(_executor(7), live)  # type: ignore[arg-type]

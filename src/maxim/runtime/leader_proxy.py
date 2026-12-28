@@ -349,6 +349,8 @@ def _resolve_keepalive_interval_s() -> float:
         value = float(raw)
     except (ValueError, TypeError):
         return _PROXY_KEEPALIVE_DEFAULT_INTERVAL_S
+    if value != value:  # "nan" parses but passes both bound checks: invalid input (D9, B2 #1352)
+        return _PROXY_KEEPALIVE_DEFAULT_INTERVAL_S
     if value < _PROXY_KEEPALIVE_MIN_INTERVAL_S:
         return _PROXY_KEEPALIVE_MIN_INTERVAL_S
     if value > _PROXY_KEEPALIVE_MAX_INTERVAL_S:

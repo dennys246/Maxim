@@ -23,7 +23,7 @@ person's reply (``runtime.approval.classify_yes_no``, which the caller passes in
 (``LLMWorker.retry_with_timeout``, worker plumbing). Of the timed call, the caller keeps its stop gate (the AUT's
 ``_calls_open``), its in-flight registry (``track_cancel`` / ``untrack_cancel``; ``LLMWorker.stop`` sets every
 registered Event), the logging of a failed or timed-out call, and the reply it makes of ``TIMED_OUT`` (the AUT's
-``{"_timeout": True, "_timeout_s": <its base timeout>}``). The loop glue around the timeout retry (the AUT's
+``{"_timeout": True, "_timeout_s": <the timeout the call ran under>}``, a retry's override included, D9). The loop glue around the timeout retry (the AUT's
 ``LoopController.handle_timeout_retry``: stash the pending retry, decide, re-ask or resubmit) is loop control each
 loop writes; it calls the functions here. The old names stay importable where they were.
 
@@ -36,6 +36,7 @@ import concurrent.futures
 import contextvars
 import itertools
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable
@@ -95,25 +96,31 @@ _LLM_CALL_TIMEOUT_MAX_S: float = 1800.0
 def read_llm_call_timeout_env(fallback: float = DEFAULT_LLM_CALL_TIMEOUT_S) -> float:
     """Read ``MAXIM_LLM_CALL_TIMEOUT_S`` with clamping to a sane range.
 
-    Returns ``fallback`` if the env var is unset or unparseable.
-    Clamps the parsed value to ``[300.0, 1800.0]`` — the floor matches
+    Uses ``fallback`` if the env var is unset, blank or unparseable (``nan`` included). Clamps the result, the
+    fallback too, to ``[300.0, 1800.0]`` — the floor matches
     the HTTP layer's ``_INFERENCE_PROXY_TIMEOUT_S`` so the agent-level
     safety net cannot be configured below the HTTP layer (which would
     re-introduce the Plan 3.5 stacked-timeout cascade). Operators who
     want a tighter cap should adjust the HTTP layer instead.
+
+    D9 (B2 #1352): ``nan`` used to pass the parse and come out of the clamp as 300 under a "clamped" warning, and a
+    blank or bad value returned the caller's fallback unclamped, so a fallback below the floor broke the contract.
     """
     raw = os.environ.get("MAXIM_LLM_CALL_TIMEOUT_S", "").strip()
-    if not raw:
-        return fallback
-    try:
-        value = float(raw)
-    except ValueError:
-        logger.warning(
-            "MAXIM_LLM_CALL_TIMEOUT_S=%r is not a valid float; using fallback %.1fs",
-            raw,
-            fallback,
-        )
-        return fallback
+    value, source = fallback, "fallback"
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = math.nan
+        if math.isnan(parsed):
+            logger.warning(
+                "MAXIM_LLM_CALL_TIMEOUT_S=%r is not a valid float; using fallback %.1fs",
+                raw,
+                fallback,
+            )
+        else:
+            value, source = parsed, "MAXIM_LLM_CALL_TIMEOUT_S"
     clamped = max(_HTTP_LAYER_TIMEOUT_FLOOR_S, min(value, _LLM_CALL_TIMEOUT_MAX_S))
     if clamped != value:
         if value < _HTTP_LAYER_TIMEOUT_FLOOR_S:
@@ -121,18 +128,20 @@ def read_llm_call_timeout_env(fallback: float = DEFAULT_LLM_CALL_TIMEOUT_S) -> f
             # below the HTTP layer, which would violate the Plan 3.5
             # 'HTTP fires first' contract. Tell them why we ignored it.
             logger.warning(
-                "MAXIM_LLM_CALL_TIMEOUT_S=%.1f is below the HTTP layer floor "
+                "%s=%.1f is below the HTTP layer floor "
                 "(%.1fs = _INFERENCE_PROXY_TIMEOUT_S). Clamped to %.1fs to "
                 "preserve the 'HTTP fires first' contract from Plan 3.5. To "
                 "use a tighter timeout, lower _INFERENCE_PROXY_TIMEOUT_S in "
                 "runtime/leader_proxy.py first.",
+                source,
                 value,
                 _HTTP_LAYER_TIMEOUT_FLOOR_S,
                 clamped,
             )
         else:
             logger.warning(
-                "MAXIM_LLM_CALL_TIMEOUT_S=%.1f clamped to %.1f (range %.1f-%.1f)",
+                "%s=%.1f clamped to %.1f (range %.1f-%.1f)",
+                source,
                 value,
                 clamped,
                 _HTTP_LAYER_TIMEOUT_FLOOR_S,
@@ -215,11 +224,12 @@ def after_llm_turn(reasoning: str, consecutive_failures: int) -> tuple[int, bool
 def new_time_limit(answer: str | None, response: str, timeout_s: float) -> float | None:
     """The time limit an answer to the timeout-retry prompt sets (#1185, owner decision C): ``answer`` is the
     yes/no classification of the reply (``approval.classify_yes_no``), ``response`` the reply lowered and stripped.
-    "yes" doubles ``timeout_s``; a whole number of minutes 1-10 sets it; anything else (a "no" included; the caller
-    handles "no" before this) is no limit, None."""
+    "yes" doubles ``timeout_s``, capped at ``_LLM_CALL_TIMEOUT_MAX_S`` (owner decision 2026-12-24, D9: once a retry
+    reports the limit it ran under, repeated "yes" would otherwise grow it without bound); a whole number of
+    minutes 1-10 sets it; anything else (a "no" included; the caller handles "no" before this) is no limit, None."""
     new_timeout_s = None
     if answer == "yes":
-        new_timeout_s = timeout_s * 2
+        new_timeout_s = min(timeout_s * 2, _LLM_CALL_TIMEOUT_MAX_S)
     else:
         try:
             minutes = int(response)
