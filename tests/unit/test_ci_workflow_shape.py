@@ -459,6 +459,16 @@ def test_llama_cpp_python_installs_exactly_pinned_and_portable():
     assert not offenders, offenders
 
 
+def test_the_unit_lane_installs_requests_so_the_sdk_proxy_tests_run():
+    """The robot SDK's HTTP client is in no extra, so a skip for it names no required extra and
+    ``--require-extras`` lets it pass: without this install the test asking the real ``requests`` for its proxy
+    (tests/unit/test_1806_pr1b_identity.py) would skip on every run again, silently."""
+    installs = [
+        _commands(s) for s in _steps("unit-tests") if re.search(r"\bpip install\b[^|;&]*\brequests\b", _commands(s))
+    ]
+    assert installs, "the unit-tests job no longer installs requests"
+
+
 def test_release_build_vendors_the_pinned_console_and_audits_it_without_a_waiver():
     """R4 (#1333): CI builds with the real pinned pulse bundle on the release path; the hand-written stub manifest and
     the audit's `--allow-missing-ui-dist` waiver are gone, and the freshness check runs on release PRs."""

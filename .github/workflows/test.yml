@@ -627,8 +627,10 @@ jobs:
           pip install -e .
           # No `|| echo`: a failed install fails here (roadmap 1.3.2 item 7, #940). Every package installed on
           # the 2026-10-05 main run; a skip for a missing backend would otherwise pass as green.
+          # requests: the robot SDK's HTTP client. Without it the tests that ask the SDK's own libraries for their
+          # proxy (tests/unit/test_1806_pr1b_identity.py) skipped on every run and a broken lookup passed as green.
           pip install faster-whisper ctranslate2 onnxruntime av numpy opencv-python scipy llama-cpp-python ddgs pyyaml \
-            -c .github/constraints/ci-backends.txt
+            requests -c .github/constraints/ci-backends.txt
 
       - name: Install the console + sign extras (the extras lane)
         if: steps.reuse.outputs.reuse != 'true'

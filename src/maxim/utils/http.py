@@ -993,18 +993,42 @@ class ClientProxies:
         return not self.proxied and not self.unanswered
 
 
+def _websockets_get_proxy() -> Callable[[Any], str | None] | None:
+    """``websockets``' own proxy resolver for the version actually imported: ``websockets.proxy.get_proxy`` from
+    16.0, ``websockets.uri.get_proxy`` in 15.x, ``None`` before 15.0 (no proxy support: it dials direct). The
+    version is the imported package's own ``websockets.version.version``, not distribution metadata a shadowing
+    copy can disagree with. A version that does not parse, or a resolver missing where its version keeps it,
+    raises, so the caller reports the library as unanswered and a fail-closed check refuses: a resolver that moves
+    again must never read as "direct"."""
+    import importlib
+
+    version = str(importlib.import_module("websockets.version").version)
+    major = version.split(".", 1)[0]
+    if not (major.isascii() and major.isdigit()):
+        raise LookupError(f"cannot read the major version of websockets {version!r}")
+    if int(major) < 15:
+        return None
+    where = "websockets.proxy" if int(major) >= 16 else "websockets.uri"
+    resolver = getattr(importlib.import_module(where), "get_proxy", None)
+    if not callable(resolver):
+        raise LookupError(f"websockets {version} has no get_proxy in {where}")
+    return resolver
+
+
 def sdk_client_proxies(ws_url: str, http_url: str) -> ClientProxies:
     """Whether a ``websockets`` client opening ``ws_url`` and a ``requests`` client opening ``http_url`` would go
     through a proxy, asked of each library's OWN resolver (#1806 PR 1b-ii, approach note §4.2).
 
     The two libraries resolve proxies DIFFERENTLY from each other and from httpx (``no_proxy`` CIDR, ``ws_proxy``,
     ``ip:port`` forms and macOS system proxies all disagree somewhere), so nothing here parses variable names:
-    ``websockets.uri.get_proxy(parse_uri(ws_url))`` and ``requests.utils.select_proxy(url, get_environ_proxies(url))``
+    ``get_proxy(parse_uri(ws_url))`` (``websockets.proxy`` from 16.0, ``websockets.uri`` in 15.x; see
+    :func:`_websockets_get_proxy`) and ``requests.utils.select_proxy(url, get_environ_proxies(url))``
     ("direct" is ``None``: the dict can be non-empty for an unrelated scheme). Not httpx's reading
     (:func:`_proxy_mounts` routes THIS module's own requests); this answers for a connection another library makes.
 
     A ``websockets`` older than 15.0 has no proxy support at all (``get_proxy`` arrived with it), so it dials
-    direct. Any other failure to ask, a missing library included, is ``unanswered``: a caller refusing unless
+    direct; that is decided by the installed version, never by the resolver being missing. Any other failure to
+    ask, a missing library or a moved resolver included, is ``unanswered``: a caller refusing unless
     :attr:`ClientProxies.direct` is fail-closed. Here because ``requests`` is an HTTP client module only this file
     may import (``scripts/lint_http_surface.py``).
     """
@@ -1013,7 +1037,7 @@ def sdk_client_proxies(ws_url: str, http_url: str) -> ClientProxies:
     try:
         import websockets.uri as ws_uri
 
-        get_proxy = getattr(ws_uri, "get_proxy", None)
+        get_proxy = _websockets_get_proxy()
         ws_proxy = get_proxy(ws_uri.parse_uri(ws_url)) if get_proxy is not None else None  # <15: never proxies
     except Exception as e:  # noqa: BLE001 - an unanswerable resolver is reported, and the caller refuses
         unanswered.append(f"websockets ({type(e).__name__}: {e})")
@@ -1303,8 +1327,7 @@ class Response:
     elapsed_ms: float
     endpoint: str
     request_id: str
-    # True when ``fetch_url(max_bytes=...)`` or ``request(max_bytes=...)`` stopped reading at the cap: ``content``
-    # is a prefix.
+    # True when ``fetch_url(max_bytes=...)`` stopped reading at the cap: ``content`` is a prefix.
     truncated: bool = False
 
     def json(self) -> Any:
@@ -1559,15 +1582,10 @@ def request(
     content: bytes | None = None,
     params: Mapping[str, Any] | None = None,
     timeout: TimeoutPolicy | float | None = None,
-    max_bytes: int | None = None,
 ) -> Response:
     """Low-level request primitive. Consumers typically call
-    :func:`get` / :func:`post`.
-
-    ``max_bytes`` (#1295): as on :func:`fetch_url`, the body is streamed and reading stops at the cap;
-    ``Response.truncated`` says so. ``None`` (every earlier caller) reads the whole body."""
+    :func:`get` / :func:`post`."""
     _refuse_two_bodies(json, content)
-    headers = _capped_read_headers(max_bytes, headers)
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
     final_headers = _build_headers(ep, context, headers)
@@ -1576,8 +1594,7 @@ def request(
 
     t0 = time.monotonic()
     try:
-        resp, body, truncated = _send_and_read(
-            client,
+        resp = client.request(
             method.upper(),
             path,
             headers=final_headers,
@@ -1585,8 +1602,6 @@ def request(
             content=content,
             params=params,
             timeout=timeout_obj,
-            max_bytes=max_bytes,
-            deadline_s=None,
         )
     except httpx.HTTPError as e:
         elapsed_ms = (time.monotonic() - t0) * 1000
@@ -1628,11 +1643,10 @@ def request(
     response = Response(
         status=resp.status_code,
         headers=dict(resp.headers),
-        content=body,
+        content=resp.content,
         elapsed_ms=elapsed_ms,
         endpoint=endpoint_name,
         request_id=used_ctx.request_id,
-        truncated=truncated,
     )
     err = _classify_status(endpoint_name, resp.status_code, resp.headers)
     if err is not None:
@@ -1693,16 +1707,6 @@ def _read_capped(resp: httpx.Response, max_bytes: int, chunk_size: int = 1 << 16
     return b"".join(chunks), False
 
 
-def _capped_read_headers(max_bytes: int | None, headers: Mapping[str, str] | None) -> Mapping[str, str] | None:
-    """Validate a ``max_bytes`` cap and, when set, ask only for encodings ``_read_capped`` can inflate with a bounded
-    output (a caller may override). Shared by :func:`request` and :func:`fetch_url` (#825, #1295)."""
-    if max_bytes is None:
-        return headers
-    if not isinstance(max_bytes, int) or max_bytes < 0:
-        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
-    return {"Accept-Encoding": "gzip, deflate", **(headers or {})}
-
-
 def _send_and_read(
     client: httpx.Client,
     method: str,
@@ -1714,10 +1718,8 @@ def _send_and_read(
     timeout: httpx.Timeout,
     max_bytes: int | None,
     deadline_s: float | None,
-    params: Mapping[str, Any] | None = None,
 ) -> tuple[httpx.Response, bytes, bool]:
-    """:func:`request`'s and :func:`fetch_url`'s request and body read: ``(response, body, truncated)``; with
-    ``max_bytes`` the body is streamed and reading stops at the cap.
+    """``fetch_url``'s request and body read: ``(response, body, truncated)``.
 
     Under ``deadline_s`` the request runs with the whole-request deadline set (``_REQUEST_DEADLINE``, read by every
     stream ``_DeadlineBackend`` opens) and the pool wait clamped to it, because the pool wait is not stream I/O.
@@ -1730,14 +1732,10 @@ def _send_and_read(
         token = _REQUEST_DEADLINE.set(time.monotonic() + deadline_s)
     try:
         if max_bytes is None:
-            resp = client.request(
-                method, url, headers=headers, json=json, content=content, params=params, timeout=timeout
-            )
+            resp = client.request(method, url, headers=headers, json=json, content=content, timeout=timeout)
             return resp, resp.content, False
         # Read inside the stream context: the body is only valid while it is open.
-        with client.stream(
-            method, url, headers=headers, json=json, content=content, params=params, timeout=timeout
-        ) as resp:
+        with client.stream(method, url, headers=headers, json=json, content=content, timeout=timeout) as resp:
             body, truncated = _read_capped(resp, max_bytes)
         return resp, body, truncated
     except httpx.PoolTimeout as e:
@@ -1792,7 +1790,8 @@ def fetch_url(
     ``https://`` proxy's TLS-in-TLS stream is a documented residual (docs/plans/http_deadline_1715.md).
     """
     _refuse_two_bodies(json, content)
-    headers = _capped_read_headers(max_bytes, headers)
+    if max_bytes is not None and (not isinstance(max_bytes, int) or max_bytes < 0):
+        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
     if deadline_s is not None and not (
         isinstance(deadline_s, (int, float)) and math.isfinite(deadline_s) and deadline_s > 0
     ):
@@ -1812,6 +1811,9 @@ def fetch_url(
         endpoint_name = _EXTERNAL_POLICY_ENDPOINTS[address_policy]
     ep = _registry.get(endpoint_name)
     client = _registry.get_client(endpoint_name)
+    if max_bytes is not None:
+        # Only encodings _read_capped can inflate with a bounded output (a caller may override).
+        headers = {"Accept-Encoding": "gzip, deflate", **(headers or {})}
     final_headers = _build_headers(ep, context, headers)
     used_ctx = context or current_context() or new_request_context()
     timeout_obj = _resolve_timeout(ep, timeout)
