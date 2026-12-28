@@ -150,7 +150,12 @@ def seam(monkeypatch, tmp_path):
 
     def load(profile_override=None):
         return SimpleNamespace(
-            enabled=True, backend="llama_cpp", model_path=str(tmp_path / "x.gguf"), profile="x-1658", model_base=""
+            enabled=True,
+            cloud_enabled=False,
+            backend="llama_cpp",
+            model_path=str(tmp_path / "x.gguf"),
+            profile="x-1658",
+            model_base="",
         )
 
     def ensure_available(profile, *, auto=None, interactive=None, logger=None):
@@ -205,7 +210,12 @@ def test_the_seam_records_a_primary_router_whose_model_it_refused(monkeypatch, t
     from maxim.runtime.lane_backends import build_run_router
 
     cfg = SimpleNamespace(
-        enabled=True, backend="llama_cpp", model_path=str(tmp_path / "gone.gguf"), profile="p-1658", model_base=""
+        enabled=True,
+        cloud_enabled=False,
+        backend="llama_cpp",
+        model_path=str(tmp_path / "gone.gguf"),
+        profile="p-1658",
+        model_base="",
     )
     monkeypatch.setattr(
         "maxim.runtime.lane_backends.build_primary_router", lambda **kw: (SimpleNamespace(cfg=cfg), _Manager())

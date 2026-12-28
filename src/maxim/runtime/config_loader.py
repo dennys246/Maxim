@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 # Schema constants (FROZEN at 1.0)
 # ─────────────────────────────────────────────────────────────────────────────
 
-CONFIG_FORMAT_VERSION: str = "1.7"
+CONFIG_FORMAT_VERSION: str = "1.8"
 """The config.json format version. Bumped per CC1 on shape changes AND on changes
 to what a key means: minor for additive fields or meanings (an older build reading
 a future minor tolerates the keys it does not know, with a warning), major (2.0)
@@ -76,7 +76,9 @@ read by "value != default" until it is rewritten (see
 (remote update stopped being on by default for leaders); 1.4 (2026-10-30) adds ``console.stop_budget_s`` (the
 console's bounded stop, #1438); 1.5 (2026-11-03) adds ``llm.offline`` (the atonia gate's offline latch, #1315
 item 10); 1.6 (2026-12-06) adds the ``voice`` section, ``voice.max_actions_per_minute`` (the voice-turn gate's rate
-cap, #1729); 1.7 (2026-12-17) adds ``sim.aut_turn_wait_for_park`` (B4 prereq 4: a turn bounded by action, not time).
+cap, #1729); 1.7 (2026-12-17) adds ``sim.aut_turn_wait_for_park`` (B4 prereq 4: a turn bounded by action, not time);
+1.8 (2026-12-21) adds the ``doctor`` section, ``doctor.advisory_check`` (the published-advisory check's off switch,
+#1295).
 Every field path is pinned per version in
 ``tests/fixtures/config_schema_by_version.json``, and how each version
 resolves in ``tests/fixtures/config_resolution_by_version.json``; a change
@@ -542,6 +544,21 @@ class VoiceConfigSection:
 
 
 @dataclass(frozen=True)
+class DoctorConfigSection:
+    """``maxim doctor``'s settings (#1295, config 1.8).
+
+    SHAPE-FROZEN at 1.0 (CC3) — path (b), like the other config sections: the shape is the schema
+    contract, a new field bumps ``CONFIG_FORMAT_VERSION``'s minor.
+
+    ``advisory_check`` — whether doctor checks the repository's published security advisories against this
+    install (``doctor/advisories.py``). On by default (owner decision D2); the check contacts api.github.com, and
+    this key is its off switch. Config-only: no env alias.
+    """
+
+    advisory_check: bool = True
+
+
+@dataclass(frozen=True)
 class MaximConfig:
     """Top-level Maxim instance config.
 
@@ -582,6 +599,7 @@ class MaximConfig:
     tools: ToolsConfigSection = field(default_factory=ToolsConfigSection)
     memory: MemoryConfigSection = field(default_factory=MemoryConfigSection)
     voice: VoiceConfigSection = field(default_factory=VoiceConfigSection)
+    doctor: DoctorConfigSection = field(default_factory=DoctorConfigSection)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -644,10 +662,11 @@ _FIELD_TO_ENV: dict[str, str] = {
     "voice.max_actions_per_minute": "MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE",
 }
 
-_CONFIG_ONLY_FIELDS: frozenset[str] = frozenset({"llm.offline", "sim.aut_turn_wait_for_park"})
+_CONFIG_ONLY_FIELDS: frozenset[str] = frozenset({"llm.offline", "sim.aut_turn_wait_for_park", "doctor.advisory_check"})
 """Scalar fields settable only in config.json, with no env alias: ``llm.offline`` (#1315 item 10a), whose env
 counterpart is the latch's own ``MAXIM_OFFLINE``; ``sim.aut_turn_wait_for_park`` (B4 prereq 4), which a run must take
-from its pinned config, never a stray env var."""
+from its pinned config, never a stray env var; ``doctor.advisory_check`` (#1295), the advisory check's off switch
+(no new env var, by the note's privacy section)."""
 
 SETTABLE_FIELDS: frozenset[str] = frozenset(_FIELD_TO_ENV) | _CONFIG_ONLY_FIELDS
 """Every scalar field path ``maxim config get/set/unset/list`` and :func:`resolve_setting` accept."""
@@ -898,6 +917,7 @@ def _coerce_for_field(raw: str, field_path: str) -> Any:
         "sim.drive_gate_enabled",
         "sim.aut_turn_wait_for_park",
         "console.sandbox",
+        "doctor.advisory_check",
     }:
         return _coerce_bool(raw, field_path)
     # Integer fields with range constraints
@@ -1990,6 +2010,7 @@ def _parse_config_dict(data: dict[str, Any]) -> MaximConfig:
     tools = _parse_typed_section(data.get("tools"), "tools", ToolsConfigSection, tolerate_unknown=is_future_minor)
     memory = _parse_typed_section(data.get("memory"), "memory", MemoryConfigSection, tolerate_unknown=is_future_minor)
     voice = _parse_typed_section(data.get("voice"), "voice", VoiceConfigSection, tolerate_unknown=is_future_minor)
+    doctor = _parse_typed_section(data.get("doctor"), "doctor", DoctorConfigSection, tolerate_unknown=is_future_minor)
 
     return MaximConfig(
         _format_version=version,
@@ -2005,6 +2026,7 @@ def _parse_config_dict(data: dict[str, Any]) -> MaximConfig:
         tools=tools,
         memory=memory,
         voice=voice,
+        doctor=doctor,
     )
 
 

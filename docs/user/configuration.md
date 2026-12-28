@@ -35,7 +35,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `llm.enabled` | bool | true | `MAXIM_LLM_ENABLED` |
 | `llm.profile` | string | none | `MAXIM_LLM_PROFILE` |
 | `llm.n_ctx` | int ≥ 256 | 8192 | `MAXIM_LLM_N_CTX` |
-| `llm.backend` | llama_cpp / pytorch | llama_cpp | `MAXIM_LLM_BACKEND` |
+| `llm.backend` (the engine for a local model; a cloud model keeps its own) | llama_cpp / pytorch | llama_cpp | `MAXIM_LLM_BACKEND` |
 | `memory.strategy` | access_based / importance_based / composite / strength | access_based | `MAXIM_MEMORY_STRATEGY` |
 | `memory.s_base` | float > 0 \| null | null (10 s of experience) | `MAXIM_MEMORY_S_BASE` |
 | `memory.k` | float ≥ 0 \| null | null (1.0) | `MAXIM_MEMORY_K` |
@@ -44,6 +44,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `llm.deliberation_max_cycles` | int ≥ 1 \| null | null (3 in sim, 2 live) | `MAXIM_LLM_DELIBERATION_MAX_CYCLES` |
 | `llm.offline` | bool | false | none (`MAXIM_OFFLINE` is the latch's own variable) |
 | `voice.max_actions_per_minute` | int ≥ 1 | 6 | `MAXIM_VOICE_MAX_ACTIONS_PER_MINUTE` (#1729: voice-origin actions per minute, follow-ups included; the next is refused "voice rate cap"; no "0 = unlimited") |
+| `doctor.advisory_check` | bool | true | none (#1295: `maxim doctor`'s published-security-advisory row; it contacts `api.github.com` at most once per 24 h, see [cli-reference.md](cli-reference.md); `false` makes the row INFO and silences the run-start warning) |
 
 `llm.max_response_tokens` is the agent loop's per-call `max_tokens` and the prompt budgeter's response reserve in one field (a value at or above `llm.n_ctx` collapses the prompt budget and logs a WARNING); it does not touch the router's direct completion calls, which read the legacy `MAXIM_LLM_MAX_TOKENS`. `llm.deliberation_max_cycles` caps the PFC deliberation cycles per turn (`1` = one LLM call per turn). Both are read when an agent loop starts, so `maxim serve` needs a restart to pick up a change — the same holds for `tools.allow` / `tools.deny`.
 
@@ -57,7 +58,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `cloud.enabled` | bool | false | `MAXIM_LLM_CLOUD_ENABLED` |
 | `cloud.max_lanes` | int ≥ 0 | 0 | `MAXIM_MAX_CLOUD_LANES` |
 | `cloud.fallback_model` | string \| null | null | `MAXIM_CLOUD_FALLBACK_MODEL` |
-| `cloud.session_budget_usd` | float ≥ 0 | 5.0 | `MAXIM_CLOUD_SESSION_BUDGET` |
+| `cloud.session_budget_usd` (0 = no cap) | float ≥ 0 | 5.0 | `MAXIM_CLOUD_SESSION_BUDGET` |
 | `cloud.redaction_policy` | standard / relaxed / strict | standard | `MAXIM_LLM_REDACTION_POLICY` |
 | `proxy.max_concurrent` | int ≥ 0 | 4 | `MAXIM_PROXY_MAX_CONCURRENT` |
 | `proxy.rate_limit_rpm` | int ≥ 0 | 0 | `MAXIM_PROXY_RATE_LIMIT_RPM` |
@@ -113,7 +114,7 @@ a setting you chose. An older build reading a 1.2 file keeps the values but forg
 
 ### Format version and downgrades
 
-`config.json` carries a `_format_version` (`"1.6"` since 2026-12-06, which added the `voice` section's `voice.max_actions_per_minute`; `"1.5"` since 2026-11-03, which added `llm.offline`; `"1.4"` since 2026-10-30, which added `console.stop_budget_s`; `"1.3"` since 2026-10-14, which added `proxy.allow_remote_update`; `"1.2"` since 2026-10-01; `"1.1"` before it). A build reading a file with a NEWER
+`config.json` carries a `_format_version` (`"1.8"` since 2026-12-21, which added the `doctor` section's `doctor.advisory_check`; `"1.7"` since 2026-12-17, which added `sim.aut_turn_wait_for_park`; `"1.6"` since 2026-12-06, which added the `voice` section's `voice.max_actions_per_minute`; `"1.5"` since 2026-11-03, which added `llm.offline`; `"1.4"` since 2026-10-30, which added `console.stop_budget_s`; `"1.3"` since 2026-10-14, which added `proxy.allow_remote_update`; `"1.2"` since 2026-10-01; `"1.1"` before it). A build reading a file with a NEWER
 minor version tolerates the sections and keys it does not know, with a warning, instead of refusing to
 start. The 1.3.2 bump covers what shipped under `"1.0"` without one:
 - the `console`, `tools`, `sim` and `memory` sections;

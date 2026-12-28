@@ -302,9 +302,16 @@ def test_every_doctor_check_is_wrapped() -> None:
 
     from maxim.doctor import checks
 
+    exempt = set()
     for name, fn in vars(checks).items():
         if name.startswith("check_") and inspect.isfunction(fn):
+            if getattr(fn, checks.OFFLINE_EXEMPT_ATTR, False):
+                exempt.add(name)
+                assert not hasattr(fn, "__wrapped__"), f"{name} is marked exempt but was wrapped"
+                continue
             assert hasattr(fn, "__wrapped__"), f"{name} is not wrapped for offline"
+    # The exemption's exact contents (#1295): a new exempt check is a reviewed change to this pin, never silent.
+    assert exempt == {"check_advisories"}
 
 
 def test_the_local_lane_builder_raises_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:

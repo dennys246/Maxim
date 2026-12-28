@@ -300,7 +300,7 @@ class TestSectionIntegration:
             mp.setattr("maxim.runtime.role._peer_yml_exists", lambda: False)
             mp.setattr("maxim.runtime.role._mesh_yml_exists", lambda: False)
             mp.setattr("maxim.runtime.role._config_json_role", lambda: None)
-            sections = run_all_checks(info, role="solo")
+            sections = run_all_checks(info, role="solo", allow_fetch=False)
         section_names = [name for name, _ in sections]
         assert "Resolved Config" in section_names
 
