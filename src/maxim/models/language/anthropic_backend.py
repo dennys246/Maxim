@@ -9,9 +9,16 @@ import time
 from typing import Any
 
 from maxim.utils.logging import warn
+from maxim.utils.net import redact_urls
 from maxim.utils.optional_deps import require_optional_dependency
 from maxim.utils.structured_logging import log_structured
-from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
+from maxim.models.language.cancellation import (
+    is_shutdown_requested,
+    note_abandoned,
+    retry_after_seconds,
+    wait_unless_abandoned,
+)
+from maxim.utils.cancellation import is_cancelled
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.types import LLMResponse, profile_field, resolved_entry_key
 
@@ -45,28 +52,6 @@ def _is_overloaded_error(err: Exception) -> bool:
 def _is_capacity_error(err: Exception) -> bool:
     """429 (rate) or 529 (overloaded) — both want aggressive backoff."""
     return _is_rate_limit_error(err) or _is_overloaded_error(err)
-
-
-def _retry_after_seconds(err: Exception) -> float | None:
-    """Best-effort extraction of the Retry-After header from an SDK error.
-
-    Anthropic 429s commonly carry Retry-After; honoring it is the correct way to
-    back off rather than guessing. Returns None when absent/unparseable.
-    """
-    resp = getattr(err, "response", None)
-    if resp is None:
-        return None
-    try:
-        headers = resp.headers
-        raw = headers.get("retry-after") or headers.get("Retry-After")
-    except Exception:
-        return None
-    if not raw:
-        return None
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -199,7 +184,7 @@ class _AnthropicBackend:
         """Exponential backoff with jitter for capacity errors, honoring
         Retry-After when present. Capped at 30s (60s if Retry-After demands it)."""
         backoff = min(2.0 * (2**attempt), 30.0)
-        retry_after = _retry_after_seconds(err)
+        retry_after = retry_after_seconds(err)
         if retry_after is not None:
             backoff = min(max(backoff, retry_after), 60.0)
         # Full jitter band to avoid synchronized retry storms across sub-sims.
@@ -245,7 +230,9 @@ class _AnthropicBackend:
             kwargs = self._client_endpoint_kwargs()
             if kwargs is None:
                 return None
-            self._client = Anthropic(api_key=api_key, timeout=self._get_timeout(), **kwargs)
+            # max_retries=0: the retry policy is this loop's (capacity budget, the cancel check); the SDK's own
+            # default of 2 retried a cancel the transport raised as a timeout, after its own backoff (#2016)
+            self._client = Anthropic(api_key=api_key, timeout=self._get_timeout(), max_retries=0, **kwargs)
             return self._client
         except Exception as e:
             warn("Failed to init Anthropic client: %s", e)
@@ -435,6 +422,10 @@ class _AnthropicBackend:
             # Abort if the process is shutting down. Previously a user Ctrl+C
             # mid-retry would run the loop to completion (up to ~8s of
             # uninterruptible backoff sleeps) while burning cloud credits.
+            # the call's own cancel first: when a process stop also set it, the call was abandoned (#2016)
+            if is_cancelled():  # the caller abandoned it (its timeout, a worker stop): retry for nobody (#2016)
+                note_abandoned(logger, "Anthropic", "before an attempt", last_err)
+                return LLMResponse(content="")
             if is_shutdown_requested():
                 warn("Anthropic call aborted: shutdown requested during retry loop")
                 return LLMResponse(content="")
@@ -448,6 +439,10 @@ class _AnthropicBackend:
                 last_err = e
                 if _is_auth_error(e):
                     self._client = None
+                # the error IS the cancel (the transport raised it): not a failure to retry (#2016)
+                if is_cancelled():
+                    note_abandoned(logger, "Anthropic", "during an attempt", None)
+                    return LLMResponse(content="")
                 # Capacity errors (429 rate / 529 overloaded) get a larger retry
                 # budget AND aggressive exponential backoff so a transient
                 # throttle/overload window doesn't fail the turn; everything else
@@ -460,15 +455,33 @@ class _AnthropicBackend:
                     backoff = self._capacity_backoff(attempt, e)
                 else:
                     backoff = 0.5 * (attempt + 1)
-                # shutdown_wait returns True early if shutdown fires
-                # mid-backoff; we bail out on the next iteration check.
-                if shutdown_wait(backoff):
-                    warn("Anthropic call aborted: shutdown requested during backoff")
+                # the provider's error is recorded when it happens: an abandon during this backoff logs at INFO only,
+                # so without this line a real 429, 529 or 500 would leave no WARNING anywhere (#2016)
+                warn(
+                    "Anthropic call error (%s), retry %d/%d in %.1fs: %s",
+                    self._provider_key,
+                    attempt + 1,
+                    limit,
+                    backoff,
+                    redact_urls(str(e))[:200],
+                )
+                # returns True early when shutdown fires or the caller abandons the call (#2016)
+                if wait_unless_abandoned(backoff):
+                    if is_cancelled():
+                        note_abandoned(logger, "Anthropic", "during a backoff", e)
+                    else:
+                        warn("Anthropic call aborted during backoff: shutdown requested")
                     return LLMResponse(content="")
                 attempt += 1
                 continue
 
-        warn("Anthropic call failed after %d attempt(s): %s", attempt + 1, last_err)
+        # reduce, then cut (#1801): the error text can carry a URL
+        warn(
+            "Anthropic call failed (%s) after %d attempt(s): %s",
+            self._provider_key,
+            attempt + 1,
+            redact_urls(str(last_err))[:200],
+        )
         return LLMResponse(content="")
 
     def _parse_response(self, resp: Any, model: str, start: float) -> LLMResponse:

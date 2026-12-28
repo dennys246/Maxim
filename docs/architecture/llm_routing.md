@@ -709,11 +709,11 @@ Current state: `_validate_remote_urls` ([lane_backends.py:1185](../../src/maxim/
 
 ### Shutdown interaction of retry loops [Present — load-bearing]
 
-`_OpenAIBackend` (current) has an internal retry loop. Each iteration checks `is_shutdown_requested()` before the HTTP call and during backoff sleeps via `shutdown_wait(backoff_s)`. This is why `Ctrl+C` during a cloud provider outage aborts the retry within seconds instead of burning the full ~50s.
+`_OpenAIBackend` and `_AnthropicBackend` each have an internal retry loop, and they own the retry policy: their SDK clients are built with `max_retries=0` (#2016), so the SDK retries nothing of its own. Each iteration checks `is_shutdown_requested()` and the call's own cancel (`utils/cancellation.py::is_cancelled`, set when the caller abandons the call: its timeout, a worker stop) before the HTTP call; an error raised while the call is cancelled is the cancel, not a failure; every backoff waits through `models/language/cancellation.py::wait_unless_abandoned`, which wakes on either; and wherever the call's cancel is seen (before an attempt, during one, after a backoff) the loop returns at once through `cancellation.note_abandoned`, at INFO, with no retry, no failure logged and no error trace (a real provider error before it was already logged at WARNING when it happened, with the planned wait). This is why `Ctrl+C` during a cloud provider outage aborts the retry within seconds instead of burning the full ~50s, and why an abandoned call returns within a read slice (#1902, #2016).
 
-**Load-bearing:** any future refactor that replaces the retry loop (or adds a new one) must preserve these cooperative cancellation points. Plan 3's `_MaximPeerBackend` has no retry loop so the problem doesn't exist; but if Plan 3's deferred multi-peer dispatch ever adds a client-side retry, it MUST also integrate `is_shutdown_requested()` or regress the Ctrl+C-responsiveness property.
+**Load-bearing:** any future refactor that replaces the retry loop (or adds a new one) must preserve these cooperative cancellation points, and must not hand the SDK a retry budget of its own: the transport raises a cancel as a timeout, which an SDK retries. Plan 3's `_MaximPeerBackend` has no retry loop so the problem doesn't exist; but if Plan 3's deferred multi-peer dispatch ever adds a client-side retry, it MUST also integrate `is_shutdown_requested()` and `is_cancelled()` or regress the Ctrl+C-responsiveness property.
 
-See [openai_backend.py:294-297](../../src/maxim/models/language/openai_backend.py#L294-L297) and [openai_backend.py:355](../../src/maxim/models/language/openai_backend.py#L355) for the existing integration.
+See `openai_backend.py::_OpenAIBackend.complete_with_usage` and `anthropic_backend.py::_AnthropicBackend.complete_with_usage` for the existing integration; the guard is `tests/unit/test_sdk_backend_cancel_2016.py`.
 
 ### `_candidate_providers` context-window filtering [Present]
 

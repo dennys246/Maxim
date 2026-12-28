@@ -12,7 +12,12 @@ from maxim.utils.optional_deps import require_optional_dependency
 from maxim.utils.structured_logging import log_structured
 
 log = logging.getLogger(__name__)
-from maxim.models.language.cancellation import is_shutdown_requested, shutdown_wait
+from maxim.models.language.cancellation import (
+    is_shutdown_requested,
+    note_abandoned,
+    retry_after_seconds,
+    wait_unless_abandoned,
+)
 from maxim.utils.cancellation import is_cancelled
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.types import LLMResponse, profile_field, resolved_entry_key
@@ -137,21 +142,6 @@ def _address_refusal(exc: BaseException) -> str | None:
             return str(cur)
         cur = cur.__cause__ or cur.__context__
     return None
-
-
-def _wait_unless_abandoned(seconds: float) -> bool:
-    """Sleep ``seconds`` between retries; True when cut short by a process shutdown OR the call's own cancel (its
-    caller abandoned it: a timeout, a worker stop). ``shutdown_wait`` alone woke only on the shutdown, so an abandoned
-    call slept out a gateway backoff of up to 20 s under the router's lock (#1902 delta review)."""
-    end = time.monotonic() + seconds
-    while True:
-        if is_cancelled():
-            return True
-        left = end - time.monotonic()
-        if left <= 0:
-            return False
-        if shutdown_wait(min(0.25, left)):
-            return True
 
 
 class _OpenAIBackend:
@@ -326,6 +316,9 @@ class _OpenAIBackend:
                 "api_key": api_key,
                 "base_url": endpoint,
                 "timeout": self._get_timeout(),
+                # the retry policy is this backend's loop (gateway budget, the cancel check); the SDK's own default
+                # of 2 retried a cancel the transport raised as a timeout, after its own backoff (#2016)
+                "max_retries": 0,
             }
             base_url = endpoint if configured else None  # the address check applies to a CONFIGURED endpoint
             # the request trace's base_url, read from the client's own build (never re-validated per call): "" for the
@@ -454,13 +447,13 @@ class _OpenAIBackend:
             # gateway retries with backoffs totalling ~50s), burning cloud
             # credits and holding up shutdown even though the user asked to
             # stop. See models/language/cancellation.py for the primitive.
+            # the call's own cancel first: when a process stop also set it, the call was abandoned (#2016)
+            if is_cancelled():  # the caller abandoned it (its timeout, a worker stop): retry for nobody (#1902)
+                note_abandoned(log, "OpenAI", "before an attempt", last_err, request_id)
+                return LLMResponse(content="")
             if is_shutdown_requested():
                 log.warning("OpenAI call aborted: shutdown requested during retry loop [req=%s]", request_id)
                 last_err = last_err or RuntimeError("shutdown requested")
-                break
-            if is_cancelled():  # the caller abandoned it (its timeout, a worker stop): retry for nobody (#1902)
-                log.info("OpenAI call abandoned by its caller during the retry loop [req=%s]", request_id)
-                last_err = last_err or RuntimeError("call abandoned by its caller")
                 break
             try:
                 if stream:
@@ -505,11 +498,15 @@ class _OpenAIBackend:
                 last_err = e
                 if _is_auth_error(e):
                     self._client = None  # the checked http client is retired, closed at unload (#921)
+                # the error IS the cancel (the transport raised it): no retry, no error trace (#2016)
+                if is_cancelled():
+                    note_abandoned(log, "OpenAI", "during an attempt", None, request_id)
+                    return LLMResponse(content="")
                 refused = _address_refusal(e)
                 if refused is not None:
                     # #921: the SDK reports a refused dial as a bare "Connection error."; say why and
-                    # take the normal final-failure path. This loop does not retry it (the SDK's own
-                    # max_retries has already re-tried the dial, each refused before any byte is sent).
+                    # take the normal final-failure path. A refusal is final: neither this loop nor the
+                    # SDK (built with max_retries=0, #2016) dials again, and nothing was sent.
                     log.warning("OpenAI-compatible backend %s: %s", self._provider_key, refused)
                     break
 
@@ -527,8 +524,13 @@ class _OpenAIBackend:
                     )
                     # The wait returns early when shutdown fires or the call is
                     # abandoned (#1902); either way the loop exits here.
-                    if _wait_unless_abandoned(backoff):
-                        log.warning("OpenAI call aborted during gateway backoff [req=%s]", request_id)
+                    if wait_unless_abandoned(backoff):
+                        if is_cancelled():
+                            note_abandoned(log, "OpenAI", "during a gateway backoff", e, request_id)
+                            return LLMResponse(content="")
+                        log.warning(
+                            "OpenAI call aborted during gateway backoff: shutdown requested [req=%s]", request_id
+                        )
                         break
                     # Don't consume a normal retry for gateway errors
                     continue
@@ -537,11 +539,26 @@ class _OpenAIBackend:
                     backoff = 0.5 * (attempt + 1)
                     if _is_rate_limit_error(e):
                         backoff = min(backoff * 4, 30.0)
-                    if _wait_unless_abandoned(backoff):
-                        log.warning(
-                            "OpenAI call aborted during rate-limit backoff [req=%s]",
-                            request_id,
-                        )
+                        # the server's Retry-After, which the SDK honoured before it retried nothing (#2016)
+                        retry_after = retry_after_seconds(e)
+                        if retry_after is not None:
+                            backoff = min(max(backoff, retry_after), 60.0)
+                    # the provider's error is recorded when it happens: an abandon during this backoff logs at INFO
+                    # only, so without this line a real 429 or 500 would leave no WARNING anywhere (#2016)
+                    log.warning(
+                        "OpenAI call error (HTTP %s), retry %d/%d in %.1fs [req=%s]: %s",
+                        _http_status_of(e),
+                        attempt + 1,
+                        max_retries,
+                        backoff,
+                        request_id,
+                        redact_urls(_sanitize_error_message(e))[:200],
+                    )
+                    if wait_unless_abandoned(backoff):
+                        if is_cancelled():
+                            note_abandoned(log, "OpenAI", "during a retry backoff", e, request_id)
+                            return LLMResponse(content="")
+                        log.warning("OpenAI call aborted during retry backoff: shutdown requested [req=%s]", request_id)
                         break
                     attempt += 1
                     continue

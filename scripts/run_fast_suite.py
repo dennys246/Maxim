@@ -71,7 +71,7 @@ CI_CLEAN = (
 CI_COV_ARGS = "--cov=src/maxim --cov-branch --cov-report=json:coverage.json --cov-report="
 CI_PYTEST_ARGS = (
     'tests/ -x -q -m "not slow" --tb=short --ignore=tests/integration/test_memory_hub.py '
-    f"--require-extras=console,sign --junitxml={JUNIT} {CI_COV_ARGS}"
+    f"--require-extras=console,sign,llm-openai,llm-anthropic --junitxml={JUNIT} {CI_COV_ARGS}"
 )
 CI_STEP_RUN = (
     f"{CI_CLEAN}\n"

@@ -1022,7 +1022,7 @@ _GATE = f"      - name: Coverage ratchet (roadmap 1.3.2 item 5)\n        {L.CI_L
         (" .coverage.* ", " ", "needs exactly one measuring step"),  # a stale shard data file would be combined
         ("--shards 4", "--shards 2", "needs exactly one measuring step"),
         ("scripts/run_fast_suite.py --shards 4 --", "-m pytest", "needs exactly one measuring step"),
-        (" --require-extras=console,sign", "", "needs exactly one measuring step"),
+        (" --require-extras=console,sign,llm-openai,llm-anthropic", "", "needs exactly one measuring step"),
         ('bash scripts/ci_netns.sh "$SUITE"', 'bash -c "$SUITE"', "needs exactly one measuring step"),
         ('ci_netns.sh "$SUITE"\n', 'ci_netns.sh "$SUITE" || true\n', "needs exactly one measuring step"),
         ("          fetch-depth: 0\n", "          fetch-depth: 1\n", "fetch-depth: 0"),

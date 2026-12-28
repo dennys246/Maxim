@@ -550,7 +550,7 @@ def test_a_cancelled_call_on_its_only_provider_logs_no_dispatch_failure(caplog: 
 def test_an_openai_retry_backoff_wakes_when_the_call_is_abandoned() -> None:
     """Delta review 2: a gateway backoff (up to 20 s) slept out its time under the router's lock after the caller
     abandoned the call; it ends on the cancel."""
-    from maxim.models.language.openai_backend import _wait_unless_abandoned
+    from maxim.models.language.cancellation import wait_unless_abandoned as _wait_unless_abandoned
 
     event = threading.Event()
     token = set_cancel_event(event)
