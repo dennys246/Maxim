@@ -1023,12 +1023,18 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   cancelled call should stop returning the empty dispatch-failure shape is a separate owner decision (Overdrive
   OD-I9), outside this fix.
 
-- **Typed failures from the cloud backends** (#2017, Overdrive OD-I9; owner direction 2026-12-19). The
-  OpenAI and Anthropic backends raise the `BackendError` hierarchy, including one type for an abandoned call, instead of
-  `LLMResponse(content="")`. The router keeps `("", None)` for every existing caller and records the typed outcome
-  where an opted-in host can read it. It replaces the cloud exception in `llm_path_fast_failover.md` through a
-  DECISIONS.md entry, and it covers OD-I9's retry budgets and complete usage counts too. **A design pass after #2016,
-  `src/` in 1.3.8, or 1.3.9 if the wire map is large.** It adds no gate item.
+- **Typed failures from the cloud backends** (#2017, Overdrive OD-I9; owner direction 2026-12-19; approach note v3.1
+  [typed_failures_2017.md](typed_failures_2017.md), design pass, three-lens round on v2 and delta round on v3 folded,
+  owner decisions Q1–Q4 on 2026-12-26; review rounds complete). The OpenAI and Anthropic backends raise the `BackendError` hierarchy,
+  including a new `BackendAbandoned` for a cancelled or shut-down call, instead of `LLMResponse(content="")`. The
+  router keeps `("", None)` for every existing caller and records the typed outcome in an opt-in context sink,
+  `call_accounting.record_call_outcomes()`. It replaces the cloud exception in `llm_path_fast_failover.md` through a
+  DECISIONS.md entry, and it covers OD-I9's retry budgets (the SDK stays at `max_retries=0`; a per-provider
+  `gateway_max_retries` key). Two cost defects the pass found (#2052, the Path B→C fall-through; #2053, Anthropic
+  token counts and prices) ship apart, in a small fix PR for the early 1.3.7 cut. **v3.1, two PRs (owner OK 2026-12-26):
+  PR A (the router, the peer side, the sink) after the #2052/#2053 PR, in 1.3.8; PR B (the cloud classifier and
+  both cloud backends) after #2016 and #2040, in 1.3.8 if #2040 merges by 2027-01-05, else 1.3.9.** It adds no gate
+  item.
 
 - **An `httpx2` client for the SDK backends** (#2040; approach note v5 [httpx2_port_2040.md](httpx2_port_2040.md),
   design pass, three-lens review and two delta rounds folded, owner decisions D1–D6 on 2026-12-24). `anthropic` 1.0 moved to `httpx2` and refuses
