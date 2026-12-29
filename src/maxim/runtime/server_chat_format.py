@@ -198,13 +198,14 @@ def _format_from_template(name: str, template: str, bos: str, eos: str) -> Serve
 
 def reused_server_warning(model_path: str, prompt_style: str, port: int) -> str | None:
     """What to tell the user about a server this process did not start, or None when its format is right: one left
-    running by Maxim 1.3.7 or older sends every model ChatML (#2071). Reads only; the server is never stopped."""
+    running by Maxim 1.3.7 or older sends every model ChatML (#2071). The server is never stopped or asked."""
     from maxim.runtime.llm_spawn_record import RecordsNotTrusted, identity_mismatch, process_argv, read_records
 
+    already = f"the model server already on port {port} was not started by this process"
     try:
         expected = resolve_server_chat_format(model_path, prompt_style)
-    except ServerChatFormatError as e:
-        return f"the model server on port {port} was started elsewhere, and its chat format can't be right: {e}"
+    except ServerChatFormatError as e:  # says nothing about the server: it may have been started with a right format
+        return f"{already}, and Maxim can't check its chat format: {e}"
     if expected == CHATML:
         return None
     running = None
@@ -215,10 +216,9 @@ def reused_server_warning(model_path: str, prompt_style: str, port: int) -> str 
                 running = argv[argv.index("--chat_format") + 1]
     except RecordsNotTrusted as e:
         logger.debug("chat format of the server on port %d not read: %s", port, e)
+    needs = f"{Path(model_path).name} needs `--chat_format {expected.args[1]}`"
+    if running is None:
+        return f"{already}, and Maxim can't check its chat format. {needs}; if it was started without that, restart it."
     if running == expected.args[1]:
         return None
-    was = f"uses the chat format {running!r}" if running else "has a chat format Maxim can't check"
-    return (
-        f"the model server already on port {port} {was}, and {Path(model_path).name} needs {expected.args[1]!r}. "
-        "Restart that server, or the model may get prompts in the wrong format."
-    )
+    return f"{already} and uses `--chat_format {running}`, but {needs}: restart it, or prompts have the wrong format."

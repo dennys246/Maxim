@@ -203,3 +203,18 @@ def test_a_leader_whose_model_server_never_started_is_not_ready(
     out = capsys.readouterr()
     assert ("LLM server ready" in out.out) is listening
     assert ("peers get no model" in out.err) is not listening
+
+
+@pytest.mark.parametrize("spawned", [False, True])
+def test_a_swap_is_offered_only_when_there_is_a_server_to_swap(
+    spawned: bool, server: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from maxim.runtime import llm_server
+
+    _with_proxy(monkeypatch)
+    monkeypatch.setattr(llm_server, "active_spawner", lambda: object() if spawned else None)
+    server["router"] = _Router(ready=False)
+    assert cli._run_server_mode(LOG) == 0
+    err = capsys.readouterr().err
+    assert ("maxim peer llm" in err) is spawned
+    assert "maxim peer update" in err
