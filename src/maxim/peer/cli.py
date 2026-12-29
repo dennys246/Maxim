@@ -193,10 +193,25 @@ def _print_peer_usage() -> None:
 # ─── connect ──────────────────────────────────────────────────────────────
 
 
+def _unknown_connect_arg(arg: str) -> str:
+    """The message for an argument ``connect`` does not take. It never repeats what was typed: that may be a key."""
+    name = arg.partition("=")[0]
+    if name in ("--key", "--model"):
+        return f"{name} needs a value after a space: {name} VALUE"
+    if name in ("--skip-test", "--cloud"):
+        return f"{name} takes no value"
+    return "Unknown option or extra argument after the URL (see `maxim peer connect --help`)"
+
+
 def _cmd_connect(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(CONNECT_USAGE)
         return 0 if argv else 2
+
+    if argv[0].startswith("-"):
+        # Not echoed: an option typed before the URL may hold the key.
+        print("The leader's URL comes first: maxim peer connect <url> [options]", file=sys.stderr)
+        return 2
 
     url = argv[0].rstrip("/")
     if not url.endswith("/v1"):
@@ -222,7 +237,7 @@ def _cmd_connect(argv: list[str]) -> int:
             # Read below as is_cloud. The parser used to reject it as an unknown option (#1780).
             i += 1
         else:
-            print(f"Unknown option: {a}", file=sys.stderr)
+            print(_unknown_connect_arg(a), file=sys.stderr)
             return 2
 
     if key is None:
@@ -672,10 +687,14 @@ def _is_public_url(url: str) -> bool:
 
 
 def _run_peer_test(url: str, key: str) -> int:
-    """Delegate to the existing `maxim peer test` implementation, with the key being connected with."""
-    from maxim.doctor.cli import run_peer_subcommand
+    """Run the existing `maxim peer test` checks against ``url`` with the key being connected with.
 
-    return run_peer_subcommand(["test", url, "--key", key])
+    Called directly, not through ``run_peer_subcommand``: an argument list would hold the URL, which the checks print,
+    next to the key, which they never do, and static analysis (CodeQL) then reports every printed URL as a key.
+    """
+    from maxim.doctor.cli import _peer_test
+
+    return _peer_test(url, key=key, model=None)
 
 
 def _cmd_update(argv: list[str]) -> int:
