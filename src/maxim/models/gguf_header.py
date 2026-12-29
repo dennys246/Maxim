@@ -53,6 +53,13 @@ def _read_string(fh: BinaryIO) -> bytes:
     return _read_exact(fh, n)
 
 
+def _skip(fh: BinaryIO, n: int) -> None:
+    """Move past ``n`` bytes, never past the end of the file (``seek`` alone would allow it, or overflow)."""
+    if n > os.fstat(fh.fileno()).st_size - fh.tell():
+        raise GGUFHeaderError("a GGUF length runs past the end of the file")
+    fh.seek(n, os.SEEK_CUR)
+
+
 def _read_value(fh: BinaryIO, vtype: int, *, keep_strings: bool = False) -> Any:
     if vtype in _GGUF_SCALARS:
         fmt, size = _GGUF_SCALARS[vtype]
@@ -63,12 +70,12 @@ def _read_value(fh: BinaryIO, vtype: int, *, keep_strings: bool = False) -> Any:
         item_type = _read_u(fh, "<I", 4)
         count = _read_u(fh, "<Q", 8)
         if item_type in _GGUF_SCALARS:  # skip a fixed-size array without reading it
-            fh.seek(count * _GGUF_SCALARS[item_type][1], os.SEEK_CUR)
+            _skip(fh, count * _GGUF_SCALARS[item_type][1])
         elif item_type == _GGUF_STRING and keep_strings:
             return [_read_string(fh) for _ in range(count)]
         elif item_type == _GGUF_STRING:
             for _ in range(count):
-                fh.seek(_read_u(fh, "<Q", 8), os.SEEK_CUR)
+                _skip(fh, _read_u(fh, "<Q", 8))
         else:
             raise GGUFHeaderError(f"a GGUF array of type {item_type}")
         return None

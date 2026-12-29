@@ -1838,6 +1838,10 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
         _srv_router.warmup()
         if not _srv_router.wait_ready(timeout=180.0):
             return "the LLM did not become ready within 180s"
+        from maxim.runtime.leader_proxy import peers_have_no_model_server
+
+        if peers_have_no_model_server():
+            return "no model server is running, so peers get no model; restart this leader with another model"
     except RUN_REFUSALS:
         raise
     except Exception as _srv_err:

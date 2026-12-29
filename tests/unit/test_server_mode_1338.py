@@ -182,3 +182,24 @@ def test_ping_payload_carries_the_server_llm_verdict(monkeypatch: pytest.MonkeyP
     leader_proxy._ProxyHandler._handle_debug_ping(_H())  # type: ignore[arg-type]
     assert sent["payload"]["llm_ready"] is False
     assert sent["payload"]["server_llm"]["ready"] is False
+
+
+@pytest.mark.parametrize("listening", [False, True])
+def test_a_leader_whose_model_server_never_started_is_not_ready(
+    listening: bool, server: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2071: the leader's own model was ready in process, so server mode said "ready" while every peer request failed."""
+    import socket
+    from types import SimpleNamespace
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))  # bound and not listening: a connection is refused
+        if listening:
+            sock.listen(1)
+        handler = SimpleNamespace(upstream_url=f"http://127.0.0.1:{sock.getsockname()[1]}")
+        monkeypatch.setattr(leader_proxy, "_leader_proxy_server", SimpleNamespace(RequestHandlerClass=handler))
+        server["router"] = _Router(ready=True)
+        assert cli._run_server_mode(LOG) == 0
+    out = capsys.readouterr()
+    assert ("LLM server ready" in out.out) is listening
+    assert ("peers get no model" in out.err) is not listening

@@ -3284,9 +3284,11 @@ def _auto_spawn_model(effective_profile: str, infer_cfg: Any, logger: Any | None
     return model_path, profile_cfg.prompt_style
 
 
-def _auto_spawn_chat_format(model_path: str, prompt_style: str, logger: Any | None) -> Any | None:
-    """The server's chat format (#2071), or None (warned) when none fits: the lane then runs in process, where the
-    prompt is built from the profile's own style. Never a guess at ChatML."""
+def _auto_spawn_chat_format(
+    model_path: str, prompt_style: str, lane_profile: str, role: str, logger: Any | None
+) -> Any | None:
+    """The server's chat format (#2071), or None (reported) when none fits: the lane then runs its own profile in
+    process, where the prompt is built from that profile's style. Never a guess at ChatML."""
     from maxim.exceptions import ServerChatFormatError
     from maxim.runtime.server_chat_format import resolve_server_chat_format
 
@@ -3294,8 +3296,22 @@ def _auto_spawn_chat_format(model_path: str, prompt_style: str, logger: Any | No
         return resolve_server_chat_format(model_path, prompt_style)
     except ServerChatFormatError as e:
         if logger is not None:
-            logger.warning("Auto-spawn skipped, falling back to in-process inference: %s", e)
+            logger.warning("Auto-spawn skipped, falling back to in-process inference with %s: %s", lane_profile, e)
+            if role == "leader":
+                logger.error("This leader has no model server, so peers get no model. Restart it with another model.")
         return None
+
+
+def _warn_reused_chat_format(model_path: str, prompt_style: str, port: int, logger: Any | None) -> None:
+    """Warn when a server this process did not start may be sending the model the wrong format (#2071)."""
+    ours = _server_mod._active_spawner
+    if logger is None or (ours is not None and ours.is_running and ours.base_url == f"http://127.0.0.1:{port}/v1"):
+        return
+    from maxim.runtime.server_chat_format import reused_server_warning
+
+    message = reused_server_warning(model_path, prompt_style, port)
+    if message:
+        logger.warning("%s", message)
 
 
 def _maybe_auto_spawn_server(
@@ -3393,6 +3409,7 @@ def _maybe_auto_spawn_server(
     existing_url = f"http://127.0.0.1:{port}/v1"
     decision = _existing_server_decision(existing_url, port, api_key, model_path, effective_profile, logger)
     if decision == "reuse":
+        _warn_reused_chat_format(model_path, prompt_style, port, logger)
         return _route_to_reused_server(
             lane_configs, _infer_tier, infer_cfg, existing_url, port, api_key, effective_profile, sources_out, logger
         )
@@ -3426,7 +3443,7 @@ def _maybe_auto_spawn_server(
         logger=logger,
     )
 
-    chat_format = _auto_spawn_chat_format(model_path, prompt_style, logger)
+    chat_format = _auto_spawn_chat_format(model_path, prompt_style, infer_cfg.model_profile, role_decision.role, logger)
     if chat_format is None:
         return lane_configs
     spawner = LocalServerSpawner(

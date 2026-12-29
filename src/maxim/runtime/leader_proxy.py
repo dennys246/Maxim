@@ -3452,6 +3452,21 @@ def leader_proxy_running() -> bool:
     return _leader_proxy_server is not None
 
 
+def peers_have_no_model_server() -> bool:
+    """True when this process's LeaderProxy forwards to a port nothing listens on: the leader's own model may be ready
+    in process while every peer request fails (#2071: a model no chat format fits starts no server)."""
+    if _leader_proxy_server is None:
+        return False
+    # The address is on the running server's own handler class, not on _ProxyHandler (start_leader_proxy).
+    target = urlsplit(_leader_proxy_server.RequestHandlerClass.upstream_url)
+    try:
+        socket.create_connection((target.hostname or "127.0.0.1", target.port or 80), timeout=2.0).close()
+    except OSError as e:
+        logger.debug("leader proxy: nothing listens on its upstream: %s", e)
+        return True
+    return False
+
+
 def set_server_llm_status(*, ready: bool, reason: str) -> None:
     """Record server mode's LLM startup verdict for ``/v1/debug/ping`` (#1338: not-ready is reported, not hidden)."""
     global _server_llm_status

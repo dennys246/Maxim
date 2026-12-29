@@ -63,7 +63,7 @@ Use this section to answer "what does this instance actually think it's configur
 **"Nothing responding at port 8100":**
 - Expected if you haven't started `maxim` yet — auto-spawn only fires during `maxim` startup
 - If `maxim` is running but port is dead: check for port conflicts (`lsof -i :8100`)
-- Manual start: `python -m llama_cpp.server --model <path.gguf> --host 127.0.0.1 --port 8100 --chat_format chat_template.default --interrupt_requests false` (`--chat_format` is needed because without it the server guesses, and its guess for Mistral drops the system prompt (#2071); #1609: without it a second request, a health check included, cuts a running stream short) with the key in the environment, never on the command line: `API_KEY="$(cat ~/.config/maxim/llm_server_key)"` (a leader's server: `~/.config/maxim/api_key`). Maxim refuses a server that answers without a key. See [peer_diagnosis_runbook.md](peer_diagnosis_runbook.md)
+- Manual start: `python -m llama_cpp.server --model <path.gguf> --host 127.0.0.1 --port 8100 --chat_format chat_template.default --interrupt_requests false` (`--chat_format` is needed because without it the server guesses, and its guess for Mistral drops the system prompt (#2071); a model whose template refuses a system message, such as Mistral 7B v0.2 or Gemma, needs the server Maxim starts itself; #1609: without it a second request, a health check included, cuts a running stream short) with the key in the environment, never on the command line: `API_KEY="$(cat ~/.config/maxim/llm_server_key)"` (a leader's server: `~/.config/maxim/api_key`). Maxim refuses a server that answers without a key. See [peer_diagnosis_runbook.md](peer_diagnosis_runbook.md)
 
 ### Role & Access
 
