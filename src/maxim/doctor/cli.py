@@ -486,6 +486,10 @@ def _print_auth_rejected(status: int | None, base_url: str, *, sent_key: bool) -
 
 
 def _peer_test(base_url: str, *, key: str | None, model: str | None) -> int:
+    """Check that a leader answers and accepts ``key``. Prints progress, never the key; returns 0, or 1 on a failure.
+
+    Also called by ``maxim peer connect`` (``peer/cli.py::_run_peer_test``).
+    """
     import socket
     import urllib.parse
 

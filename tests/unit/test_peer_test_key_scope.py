@@ -125,7 +125,8 @@ def test_an_explicit_key_wins(env_configured, sent) -> None:
 
 
 def test_connect_passes_the_key_it_connects_with(isolated, monkeypatch) -> None:
-    """`maxim peer connect`'s test run sends the key being paired, by --key, and leaves the environment alone."""
+    """`maxim peer connect`'s test run sends the key being paired, as an argument of its own, and leaves the
+    environment alone. The key never shares an argument list with the URL."""
     import os
 
     from maxim.doctor import cli as doctor_cli
@@ -133,9 +134,61 @@ def test_connect_passes_the_key_it_connects_with(isolated, monkeypatch) -> None:
 
     seen = []
     monkeypatch.setattr(doctor_cli, "_peer_test", lambda url, *, key, model: seen.append((url, key)) or 0)
+    monkeypatch.setattr(doctor_cli, "run_peer_subcommand", lambda argv: pytest.fail("the key went into an argv list"))
     assert peer_cli._run_peer_test("https://new-leader.test", "sk-new") == 0
     assert seen == [("https://new-leader.test", "sk-new")]
     assert "MAXIM_LANE_LARGE_REMOTE_API_KEY" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "--key=sk-typed",
+        "--key sk-typed",
+        "--key\u00a0sk-typed",
+        "--key:sk-typed",
+        "--keysk-typed",
+        "--kye=sk-typed",
+        "--sk-typed",
+        "-ksk-typed",
+        "sk-typed",
+        "--cloud=sk-typed",
+    ],
+)
+def test_connect_never_repeats_a_mistyped_key(isolated, capsys, arg) -> None:
+    from maxim.peer import cli as peer_cli
+
+    assert peer_cli._cmd_connect(["https://new-leader.test", arg]) == 2
+    out = capsys.readouterr()
+    assert "sk-typed" not in out.out + out.err
+    assert out.err.strip()
+
+
+@pytest.mark.parametrize("argv", [["--key=sk-typed"], ["--key", "sk-typed", "https://new-leader.test"], ["-ksk-typed"]])
+def test_connect_refuses_an_option_in_place_of_the_url(isolated, monkeypatch, capsys, argv) -> None:
+    from maxim.peer import cli as peer_cli
+
+    monkeypatch.setattr(peer_cli.getpass, "getpass", lambda *a: pytest.fail("asked for a key without a URL"))
+    assert peer_cli._cmd_connect(argv) == 2
+    out = capsys.readouterr()
+    assert "sk-typed" not in out.out + out.err
+    assert "URL comes first" in out.err
+
+
+@pytest.mark.parametrize(
+    ("arg", "message"),
+    [
+        ("--key", "--key needs a value after a space"),
+        ("--model=m", "--model needs a value after a space"),
+        ("--skip-test=1", "--skip-test takes no value"),
+        ("--bogus", "Unknown option"),
+    ],
+)
+def test_connect_says_what_is_wrong_with_an_argument(isolated, capsys, arg, message) -> None:
+    from maxim.peer import cli as peer_cli
+
+    assert peer_cli._cmd_connect(["https://new-leader.test", arg]) == 2
+    assert message in capsys.readouterr().err
 
 
 def _retry_peer_auth(monkeypatch, peer_url: str) -> list:
