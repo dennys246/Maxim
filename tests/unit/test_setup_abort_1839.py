@@ -387,3 +387,27 @@ def test_a_model_build_refusal_is_summarised_at_warning(tmp_path: Path, caplog: 
     summary = [r for r in records if "Simulation setup aborted" in r.getMessage()]
     assert len(summary) == 1 and summary[0].levelno == logging.WARNING
     assert not [r for r in records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.timeout(300)
+def test_a_resume_whose_memory_did_not_load_releases_setup_and_is_summarised_at_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#2066: the AUT store restore raises ``ResumeStoreUnloadable`` inside ``build_aut``, after the router, sandbox and
+    AUT instance are armed. The ledger releases what setup started (``_Checked``), the refusal reaches the caller
+    unchanged with its cause, and, an expected stop, it is summarised at WARNING with no ERROR."""
+    from maxim.exceptions import ResumeStoreUnloadable
+    from maxim.simulation import sim_aut_build
+
+    root = ValueError("corrupt")
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise ResumeStoreUnloadable("not loaded", session="prior", failures={"nac": "ValueError: corrupt"}) from root
+
+    with caplog.at_level(logging.DEBUG, logger="maxim.simulation.sim_abort"):
+        checked, info = _run_raising("narrator", tmp_path, ((sim_aut_build, "_restore_aut_from_session", refuse),))
+    assert isinstance(info.value, ResumeStoreUnloadable) and info.value.__cause__ is root
+    records = [r for r in caplog.records if r.name == "maxim.simulation.sim_abort"]
+    summary = [r for r in records if "Simulation setup aborted" in r.getMessage()]
+    assert len(summary) == 1 and summary[0].levelno == logging.WARNING
+    assert not [r for r in records if r.levelno >= logging.ERROR]

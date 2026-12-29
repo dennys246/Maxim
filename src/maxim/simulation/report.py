@@ -376,7 +376,8 @@ def resume_stamp(resume: dict[str, Any]) -> dict[str, Any]:
     equality below stays as a guard against a split. ``resume_loaded`` holds only when the prompt's
     context loaded from the SAME directory the stores were read from, that directory exists, and every store
     either loaded or was never written by the prior session (``absent``). A store written but not loaded
-    (``failed:<Exc>``, ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that
+    (``failed:<Exc>``, found only in reports written before #2066, which made a failed load refuse the run;
+    ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that
     never came (``owed``, #1867) makes it false.
     ``resumed_from_session`` names the resolved directory, and only when the resume loaded. A ``/new`` carry
     (``via``, #1454) has no resume prompt, so it loads on its stores alone, and at least one must have loaded."""
