@@ -387,8 +387,13 @@ def test_the_swap_server_is_built_with_the_format_it_is_given(monkeypatch):
 @pytest.mark.parametrize(
     ("template", "style", "argv", "says"),
     [
-        (LLAMA3, "llama3_instruct", ["--chat_format", "chatml"], "uses `--chat_format chatml`, but m.gguf needs"),
-        (LLAMA3, "llama3_instruct", None, "if it was started without that"),
+        (
+            LLAMA3,
+            "llama3_instruct",
+            ["--chat_format", "chatml"],
+            "but m.gguf needs `--chat_format chat_template.default`: stop it and let Maxim start it",
+        ),
+        (LLAMA3, "llama3_instruct", None, "if it was started without that, stop it and let Maxim start it"),
         (LLAMA3, "llama3_instruct", ["--chat_format", "chat_template.default"], None),
         (CHATML_FILE, "chatml", None, None),
         (None, "phi", None, "can't check its chat format: m.gguf has no chat template"),

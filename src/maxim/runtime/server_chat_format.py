@@ -217,8 +217,9 @@ def reused_server_warning(model_path: str, prompt_style: str, port: int) -> str 
     except RecordsNotTrusted as e:
         logger.debug("chat format of the server on port %d not read: %s", port, e)
     needs = f"{Path(model_path).name} needs `--chat_format {expected.args[1]}`"
+    fix = "stop it and let Maxim start it"
     if running is None:
-        return f"{already}, and Maxim can't check its chat format. {needs}; if it was started without that, restart it."
+        return f"{already}, and Maxim can't check its chat format. {needs}; if it was started without that, {fix}."
     if running == expected.args[1]:
         return None
-    return f"{already} and uses `--chat_format {running}`, but {needs}: restart it, or prompts have the wrong format."
+    return f"{already} and uses `--chat_format {running}`, but {needs}: {fix}, or prompts have the wrong format."

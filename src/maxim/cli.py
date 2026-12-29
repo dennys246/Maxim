@@ -1842,7 +1842,8 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
 
         if peers_have_no_model_server():
             return (
-                "no model server is running on this leader, so peers get no model; the 'Auto-spawn' log line says why"
+                "no model server is running on this leader, so peers get no model; if auto-spawn was tried, its log "
+                "line says why (it is skipped without a GPU, with a remote or cloud model, or when turned off)"
             )
     except RUN_REFUSALS:
         raise
