@@ -18,14 +18,24 @@ from typing import Any
 
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.turn.roster import build_own_tools_section, gate_on_roster
-from maxim.utils.cloud_redaction import tool_result_header
-from maxim.utils.content_safety import neutralize_section_body, render_headed_section
+from maxim.utils.cloud_redaction import COMMAND_TEXT, tool_result_header
+from maxim.utils.content_safety import (
+    neutralize_section_body,
+    render_headed_section,
+    section_mark_note,
+    split_classed_frames,
+)
 from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.prompt_text import source_label
 
 # The request a tool follow-up answers (#1943, owner decision 2026-12-10): its own headed section, so a multi-line
 # request keeps its lines and quotes (neutralized like every data section) with its label on the line above.
 ORIGINAL_REQUEST_HEADER = "=== Original Request ==="
+
+# The tools whose result the respond and engage templates may call "search results" (D9, B2 #1352): every other
+# tool that reaches them (an agent's own overlay entry declaring ``respond``/``engage``, or an unknown follow-up
+# type) is named as itself, so the model is never told it searched the internet when it did not.
+SEARCH_TOOLS = frozenset({"internet_search", "web_search"})
 
 
 @dataclass
@@ -50,6 +60,10 @@ class ActionFollowup:
     # Not ``origin`` above, which is the least-trusted composite the voice gate reads. Required and keyword-only: a
     # construction site that forgets it is a ``TypeError``, never an unlabelled line.
     query_origin: InputSource = field(kw_only=True)
+    # The tools that RAN (an alias's target; a batch's members, less those refused or switched off). The result's
+    # header takes the strictest class of ``tool`` and these, so a batch holding a command's output is withheld from a
+    # cloud lane as that output is (#2057).
+    ran: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,6 +84,7 @@ class FollowupView:
     framed_result: str  # frame_tool_output(...) of the result
     query: str
     query_origin: InputSource
+    ran: tuple[str, ...] = ()  # ``ActionFollowup.ran``: which tools' sensitivity the result's header takes
 
 
 def framed_followup(followup: Any) -> tuple[str, str]:
@@ -77,13 +92,27 @@ def framed_followup(followup: Any) -> tuple[str, str]:
     synthetic ``[ACTION_FOLLOWUP`` input line), so no producer can bypass the frame: the safe tool name, and the
     result framed as data (external for ``batched_exploration`` and a tool that declares ``untrusted_output``: either
     may carry fetched pages, recalled or stored text). The safe tool name is ``safe_tool_name``'s (#1549 review): a
-    refused follow-up names the tool the MODEL chose, which may carry a line break or a header."""
+    refused follow-up names the tool the MODEL chose, which may carry a line break or a header.
+
+    Unless the whole result is a command's, each part of it marked with a class follows in a frame of its own: one
+    frame around it all would take that class, and a cloud model would lose the present scene with the memory."""
     from maxim.modes.definitions import output_is_external
     from maxim.utils.content_safety import frame_tool_output, safe_tool_name
 
     tool = followup.tool
     external = output_is_external(tool, untrusted_output=followup.untrusted_output)
-    return safe_tool_name(tool), frame_tool_output(tool, followup.result or "", external=external)
+    # The frame says what the section's header says, so the class survives if the frame is ever shown elsewhere.
+    secret = tool_result_header(tool, tuple(followup.ran)) == tool_result_header(COMMAND_TEXT)
+    text = followup.result or ""
+    parts: list[tuple[str, str, bool]] = []
+    if not secret:
+        text, parts = split_classed_frames(text)
+    frames = [frame_tool_output(tool, text, external=external, secret=secret)]
+    frames += [
+        f"Part {i} of that result:\n{frame_tool_output(label, body, external=True, secret=hidden, private=True)}"
+        for i, (label, body, hidden) in enumerate(parts, 1)
+    ]
+    return safe_tool_name(tool), "\n".join(frames)
 
 
 def followup_view(followup: Any) -> FollowupView:
@@ -98,6 +127,7 @@ def followup_view(followup: Any) -> FollowupView:
         framed_result=framed,
         query=str(followup.original_query or ""),
         query_origin=as_input_source(followup.query_origin),
+        ran=tuple(followup.ran),
     )
 
 
@@ -139,6 +169,18 @@ def original_request_section(query: str, origin: Any) -> str:
     return render_headed_section(ORIGINAL_REQUEST_HEADER, request_body(query, origin))
 
 
+def shown_result(followup: FollowupView) -> str:
+    """The body of a follow-up's result section: the frame rule ABOVE the framed output (#823), and, below a file the
+    model may rewrite, the note on the display marks its lines carry in a section."""
+    from maxim.utils.content_safety import TOOL_OUTPUT_RULE
+
+    shown = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
+    if "read_file" not in (followup.tool, *followup.ran):
+        return shown
+    note = section_mark_note(followup.framed_result)
+    return f"{shown}\n{note}" if note else shown
+
+
 def build_followup_prompt(
     followup: FollowupView, *, tools: set[str] | None = None, port: PerceivedTime = HOST_PERCEIVED_TIME
 ) -> str:
@@ -154,13 +196,10 @@ def build_followup_prompt(
     followup_type, tool_name, mode_name = followup.followup_type, followup.tool, followup.mode
     query_section = original_request_section(followup.query, followup.query_origin)
 
-    # State the frame rule ABOVE the (framed) tool output, in every follow-up template (#823).
-    from maxim.utils.content_safety import TOOL_OUTPUT_RULE
-
-    result = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
+    result = shown_result(followup)
     # Every template shows the result as a section of its own, headed by its tool's sensitivity
     # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool is private).
-    section = render_headed_section(tool_result_header(tool_name), result)
+    section = render_headed_section(tool_result_header(tool_name, followup.ran), result)
 
     if followup_type == "refused":
         return refused_prompt(tool_name, query_section, section, tools=tools)
@@ -261,21 +300,40 @@ Respond with JSON:
     return f"TOOL_PROMPT|{prompt}\n\n{own}" if own else f"TOOL_PROMPT|{prompt}"
 
 
+def _result_framing(tool_name: str, search_opening: str) -> tuple[str, str, str, str]:
+    """The respond and engage templates' words for what ran: a search tool (``SEARCH_TOOLS``) keeps its search text
+    byte for byte; any other tool gets ``process_prompt``'s phrasing ("You just executed '<tool>'.", "Results from
+    <tool>:"), the one phrasing the roster guard and the forged-follow-up check read (D9, B2 #1352). Returns the
+    opening, the result label, the noun for the results and the example's reasoning tag."""
+    if tool_name in SEARCH_TOOLS:
+        return search_opening, "Search Results:", "search results", "synthesized_search_results"
+    ran = f"'{tool_name}'" if tool_name else "your last tool"
+    return (
+        f"You just executed {ran}.",
+        f"Results from {tool_name or 'your last tool'}:",
+        "results",
+        "synthesized_results",
+    )
+
+
 def respond_prompt(tool_name: str, query_section: str, section: str) -> str:
-    prompt = f"""You completed an internet search. Synthesize the results into a helpful response.
+    """The "answer the user from this result" follow-up. A search tool (``SEARCH_TOOLS``) is described as the
+    search it was; any other tool is named as itself (D9: the template used to say "internet search" for all)."""
+    opening, label, results, reasoning = _result_framing(tool_name, "You completed an internet search.")
+    prompt = f"""{opening} Synthesize the results into a helpful response.
 
 {query_section}
 
-Search Results:
+{label}
 {section}
 
 === Instructions ===
-Extract the most relevant information from the search results and answer the user's question clearly.
+Extract the most relevant information from the {results} and answer the user's question clearly.
 
 IMPORTANT: You MUST use the "respond" tool. Do NOT use any other tool name.
 
 Example JSON format:
-{{"action": {{"tool_name": "respond", "params": {{"message": "YOUR ANSWER HERE"}}}}, "confidence": 0.9, "reasoning": "synthesized_search_results"}}
+{{"action": {{"tool_name": "respond", "params": {{"message": "YOUR ANSWER HERE"}}}}, "confidence": 0.9, "reasoning": "{reasoning}"}}
 
 Your response (use tool_name "respond"):"""
 
@@ -304,15 +362,17 @@ def engage_prompt(
     else:
         engagement_instruction = "Optionally offer 1-2 relevant follow-up questions or related information."
 
-    prompt = f"""You just completed an internet search. Synthesize the results into a helpful response for the user.
+    opening, label, results, reasoning = _result_framing(tool_name, "You just completed an internet search.")
+
+    prompt = f"""{opening} Synthesize the results into a helpful response for the user.
 
 {date_block}{query_section}
 
-Search Results:
+{label}
 {section}
 
 === Instructions ===
-1. Extract the relevant information from the search results above
+1. Extract the relevant information from the {results} above
 2. Provide a clear, direct answer to the user's question
 3. {engagement_instruction}
 4. If results seem outdated or incomplete, acknowledge this
@@ -320,7 +380,7 @@ Search Results:
 IMPORTANT: You MUST use the "respond" tool to reply to the user. Do NOT use any other tool name.
 
 Example JSON format (COPY THIS STRUCTURE EXACTLY):
-{{"action": {{"tool_name": "respond", "params": {{"message": "The Broncos beat the Bills 31-7 in the AFC Divisional playoff. Would you like details on the top performers?"}}}}, "confidence": 0.9, "reasoning": "synthesized_search_results"}}
+{{"action": {{"tool_name": "respond", "params": {{"message": "The Broncos beat the Bills 31-7 in the AFC Divisional playoff. Would you like details on the top performers?"}}}}, "confidence": 0.9, "reasoning": "{reasoning}"}}
 
 Your response (use tool_name "respond"):"""
 

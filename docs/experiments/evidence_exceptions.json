@@ -81,5 +81,16 @@
     "reason": "Released STALE under the standing T1-2 rule for patches (owner, 2026-12-10, \"the wider rule\"; it supersedes D14's \"1.3.6 takes the last clause\"): until 1.4.0, a 1.3.x patch that moves no ledger row and makes no new behavioural claim may ship with T1-2 STALE, provided the README, the site and the release notes all show T1-2 as STALE. This gate holds one release per clause, so the rule is recorded as one clause per patch, each citing it; 1.4.0 takes no clause (B4 resolves T1-2, baseline_floors.md §Stages, T1-2's evidence path to 1.4.0). Checked by hand on origin/main 34eaa0f2d (2026-12-16) with scripts/_ledger.py::parse: 36 rows, T1-2 the only STALE row, 0 BROKEN (M25 unbuilt), and no row's status moved since v1.3.5 (the two ledger edits since are trigger walks, status unchanged). The README shows T1-2 STALE in its claims table (its displayed status is linted by lint_claims_sync.py; the row's presence is not); the site and the 1.3.6 release notes are the release session's to confirm at the cut, which also re-checks the ledger. T1-2 still carries no EARNED claim (its cross-session override claim was pulled in June), so its STALE status bounds no 1.3.6 claim. This clause covers 1.3.6 only.",
     "ref": "docs/plans/release_1_3_6.md, Exit items 3 and 4 and §Later decisions (2026-12-10); docs/plans/roadmap_1_3_x.md, §Path to 1.4.0",
     "date": "2026-12-16"
+  },
+  {
+    "id": "release-1.3.7-T1-2",
+    "kind": "release",
+    "row": "T1-2",
+    "status": "STALE",
+    "release": "1.3.7",
+    "owner": "Denny Schaedig (owner decision 2026-12-10, release_1_3_6.md §Later decisions (2026-12-10): the standing T1-2 rule for patches; release_1_3_7.md, amendment 2026-12-21: item 5's clause for the early 1.3.7)",
+    "reason": "Released STALE under the standing T1-2 rule for patches (owner, 2026-12-10): until 1.4.0, a 1.3.x patch that moves no ledger row and makes no new behavioural claim may ship with T1-2 STALE, provided the README, the site and the release notes all show T1-2 as STALE. Each patch commits its own clause; 1.4.0 takes none (B4 resolves T1-2, baseline_floors.md, T1-2's evidence path to 1.4.0). Checked by hand on origin/main 9295a06a9 (2026-12-28) with scripts/_ledger.py::parse: 36 rows, T1-2 the only STALE row, 0 BROKEN (M25 unbuilt), and no row's status differs from v1.3.6 (the one ledger edit since is a trigger walk). The README shows T1-2 STALE in its claims table; the site and the 1.3.7 release notes are the release session's to confirm at the cut, which also re-checks the ledger. T1-2 still carries no EARNED claim, so its STALE status bounds no 1.3.7 claim. This clause covers 1.3.7 only.",
+    "ref": "docs/plans/release_1_3_7.md, Amended 2026-12-21 and §Exit items 5 and 8; docs/plans/release_1_3_6.md §Later decisions (2026-12-10)",
+    "date": "2026-12-28"
   }
 ]

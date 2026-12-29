@@ -627,8 +627,10 @@ jobs:
           pip install -e .
           # No `|| echo`: a failed install fails here (roadmap 1.3.2 item 7, #940). Every package installed on
           # the 2026-10-05 main run; a skip for a missing backend would otherwise pass as green.
+          # requests: the robot SDK's HTTP client. Without it the tests that ask the SDK's own libraries for their
+          # proxy (tests/unit/test_1806_pr1b_identity.py) skipped on every run and a broken lookup passed as green.
           pip install faster-whisper ctranslate2 onnxruntime av numpy opencv-python scipy llama-cpp-python ddgs pyyaml \
-            -c .github/constraints/ci-backends.txt
+            requests -c .github/constraints/ci-backends.txt
 
       - name: Install the console + sign extras (the extras lane)
         if: steps.reuse.outputs.reuse != 'true'
@@ -1113,7 +1115,7 @@ jobs:
           # write_mesh_config / mesh_setup.py pattern: operator-
           # explicit one-shot setup verbs only — automatic runtime /
           # admin-API writes to declarative config files are forbidden.
-          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|mutate_config|set_field|unset_field|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
+          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|mutate_config|set_field|unset_field|save_leader|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
             | grep -vE "^src/maxim/runtime/config_writer\.py:" \
             | grep -vE "^src/maxim/runtime/config_cli\.py:" \
             | grep -vE "^src/maxim/runtime/config_loader\.py:.*written = write_config" \
@@ -1129,6 +1131,7 @@ jobs:
             | grep -vE "^tests/unit/test_config_downgrade_974\.py:" \
             | grep -vE "^tests/unit/test_config_sparse_1_2\.py:" \
             | grep -vE "^tests/unit/test_1806_pr2b_ii_embody\.py:" \
+            | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
             echo "ERROR: new caller of config_writer.write_config / mutate_config / set_field / downgrade_config / restore_preserved detected (config_unification.md IM2)"
@@ -1149,6 +1152,8 @@ jobs:
             | grep -vE "^tests/unit/test_console_launcher_seams\.py:" \
             | grep -vE "^tests/unit/test_config_sparse_1_2\.py:" \
             | grep -vE "^tests/unit/test_lane_env_reprojection_1411\.py:" \
+            | grep -vE "^tests/unit/test_console_cloud_setup_2043\.py:" \
+            | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
             || true)
           if [ -n "$SETUP_VERB_MATCHES" ]; then
             echo "ERROR: new caller of apply_mesh_setup / apply_cloud_setup detected (single-writer boundary, post-merge round 2026-07-26)"

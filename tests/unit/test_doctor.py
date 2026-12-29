@@ -449,28 +449,31 @@ class TestPeerCLI:
     def test_parse_key_from_flag(self):
         from maxim.doctor.cli import _parse_peer_opts
 
-        key, model = _parse_peer_opts(["--key", "abc123"])
+        key, model = _parse_peer_opts("https://leader.example/v1", ["--key", "abc123"])
         assert key == "abc123"
         assert model is None
 
     def test_parse_key_from_env(self, monkeypatch):
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", "https://leader.example/v1")
         monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", "env-key")
         from maxim.doctor.cli import _parse_peer_opts
 
-        key, _ = _parse_peer_opts([])
+        key, _ = _parse_peer_opts("https://leader.example/v1", [])
         assert key == "env-key"
 
     def test_flag_overrides_env(self, monkeypatch):
+        # The env pair names the tested URL, so the env key WOULD be the default: --key must still win.
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", "https://leader.example/v1")
         monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", "env-key")
         from maxim.doctor.cli import _parse_peer_opts
 
-        key, _ = _parse_peer_opts(["--key", "flag-key"])
+        key, _ = _parse_peer_opts("https://leader.example/v1", ["--key", "flag-key"])
         assert key == "flag-key"
 
     def test_parse_model_flag(self):
         from maxim.doctor.cli import _parse_peer_opts
 
-        _, model = _parse_peer_opts(["--model", "mistral-7b"])
+        _, model = _parse_peer_opts("https://leader.example/v1", ["--model", "mistral-7b"])
         assert model == "mistral-7b"
 
 

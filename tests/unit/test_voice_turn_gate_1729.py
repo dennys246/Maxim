@@ -1330,7 +1330,7 @@ def test_the_origin_is_copied_into_the_followup_and_the_pending_confirmation():
     )
     assert PendingConfirmation.from_proposal(proposal).origin is InputSource.VOICE
     followup = _tool_followup(SimpleNamespace(resolve_tool_name=lambda n: n, registry=ToolRegistry()), "move", "ok",
-                              proposal, "process", "active")  # fmt: skip
+                              proposal, "process", "active", output="ok")  # fmt: skip
     assert followup.origin is InputSource.VOICE
 
 

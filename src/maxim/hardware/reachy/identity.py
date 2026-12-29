@@ -102,6 +102,10 @@ def proxy_refusal(address: str) -> DeviceLocalRefused | None:
     exact URLs at ``address`` (the verified literal); a proxy that either would use refuses the connect, because it
     could answer for a robot it never reached. ``NO_PROXY`` covering the address is honoured by both. The fix
     names the address to add: for a tunnel that is its local end, ``127.0.0.1``, which a proxy would carry too.
+
+    The asymmetry with ``utils/http.py`` is intended: Maxim's own httpx clients never send a loopback request through
+    a proxy (``_Client``), but the SDK's two clients have their own resolvers, so a loopback daemon behind a proxy is
+    still refused here (fail-closed).
     """
     port = reachy_probe.DAEMON_PORT
     found = maxim_http.sdk_client_proxies(f"ws://{address}:{port}/ws/sdk", f"http://{address}:{port}/")

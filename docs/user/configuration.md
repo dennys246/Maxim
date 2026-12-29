@@ -35,7 +35,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `llm.enabled` | bool | true | `MAXIM_LLM_ENABLED` |
 | `llm.profile` | string | none | `MAXIM_LLM_PROFILE` |
 | `llm.n_ctx` | int ≥ 256 | 8192 | `MAXIM_LLM_N_CTX` |
-| `llm.backend` | llama_cpp / pytorch | llama_cpp | `MAXIM_LLM_BACKEND` |
+| `llm.backend` (the engine for a local model; a cloud model keeps its own) | llama_cpp / pytorch | llama_cpp | `MAXIM_LLM_BACKEND` |
 | `memory.strategy` | access_based / importance_based / composite / strength | access_based | `MAXIM_MEMORY_STRATEGY` |
 | `memory.s_base` | float > 0 \| null | null (10 s of experience) | `MAXIM_MEMORY_S_BASE` |
 | `memory.k` | float ≥ 0 \| null | null (1.0) | `MAXIM_MEMORY_K` |
@@ -58,7 +58,7 @@ This mirrors `kubeconfig`, `gh`, `npm`, and `pyproject.toml`. Mismatches between
 | `cloud.enabled` | bool | false | `MAXIM_LLM_CLOUD_ENABLED` |
 | `cloud.max_lanes` | int ≥ 0 | 0 | `MAXIM_MAX_CLOUD_LANES` |
 | `cloud.fallback_model` | string \| null | null | `MAXIM_CLOUD_FALLBACK_MODEL` |
-| `cloud.session_budget_usd` | float ≥ 0 | 5.0 | `MAXIM_CLOUD_SESSION_BUDGET` |
+| `cloud.session_budget_usd` (0 = no cap) | float ≥ 0 | 5.0 | `MAXIM_CLOUD_SESSION_BUDGET` |
 | `cloud.redaction_policy` | standard / relaxed / strict | standard | `MAXIM_LLM_REDACTION_POLICY` |
 | `proxy.max_concurrent` | int ≥ 0 | 4 | `MAXIM_PROXY_MAX_CONCURRENT` |
 | `proxy.rate_limit_rpm` | int ≥ 0 | 0 | `MAXIM_PROXY_RATE_LIMIT_RPM` |
@@ -165,7 +165,7 @@ Environment variables not on this list are **debug / experimental** — see the 
 | `MAXIM_AUTO_DOWNLOAD_MODELS` | Set to `1` to auto-download missing GGUFs. Same as `--auto-download`. | off |
 | `MAXIM_DATA_BUDGET_GB` | Soft cap on `~/.maxim/` disk usage. Auto-download preflight refuses if it would exceed the cap. | (unset) |
 | `MAXIM_DATA_HOME` | Override the base data directory (default `~/.maxim`). | `~/.maxim` |
-| `MAXIM_LLM_CALL_TIMEOUT_S` | LLMWorker agent-level call timeout (clamped 10-1800). | 300 |
+| `MAXIM_LLM_CALL_TIMEOUT_S` | LLMWorker agent-level call timeout (clamped 300-1800; blank or invalid, `nan` included, uses the default). | 300 |
 | `MAXIM_PROVENANCE_VERBOSITY` | Provenance tracing (0=off, 1=compact, 2=verbose). | 0 |
 | `MAXIM_LOG_FILE` | Path to JSONL log file. Dual-format: stdout stays human-readable, file is machine-parseable. | (unset) |
 

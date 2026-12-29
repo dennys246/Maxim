@@ -165,7 +165,8 @@ def test_the_carryover_and_context_pool_lines_drop_a_cut_frame(lead: str) -> Non
     summary = lead + "You recall: " + frame_tool_output("recalled_input", _ATTACK, external=True)
     assert "<<TOOL_OUTP" in summary[:100] and ">>" not in summary[summary.index("<<") : 100]  # the cut splits it
     line = ReasoningEntry(action_tool="examine", reasoning="", success=True, result_summary=summary).to_prompt_line()
-    assert not _leaks(line) and "<<TOOL" not in line
+    # ``examine`` can replay a command's output, so its line is one whole frame of its own; the cut one is gone.
+    assert not _leaks(line) and line.count("<<TOOL") == 1 and "tool=recalled_input" not in line
     pool = ContextPool()
     pool.add_outcome("examine", True, result_summary=summary)
     # The prompt's line (#1943 B7): the cut result framed whole as data on ONE line, the recalled fragment defanged

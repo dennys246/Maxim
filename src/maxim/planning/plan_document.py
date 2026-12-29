@@ -21,6 +21,17 @@ from maxim.agents.bus import FailureStrategy, GoalPriority, SubGoal, SubGoalStat
 logger = logging.getLogger(__name__)
 
 
+def _shown(text: Any, *tools: Any) -> str:
+    """What a tool returned, as the replan prompt shows it: framed as data, and withheld from a cloud model when one
+    of the *tools* it may come from is a command tool, or none is known (``utils/command_text.py``). A private tool's
+    is marked private: this prompt has no private section."""
+    from maxim.utils.command_text import may_hold_command_text, may_hold_private_text
+    from maxim.utils.prompt_text import frame_external
+
+    secret = not tools or any(map(may_hold_command_text, tools))
+    return frame_external("tool_result", str(text), secret=secret, private=any(map(may_hold_private_text, tools)))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Enums
 # ─────────────────────────────────────────────────────────────────────────────
@@ -277,7 +288,9 @@ class ReplanContext:
         sections.append(f"Original objective: {self.original_objective}\n")
 
         sections.append(f"### Failed Phase: {self.failed_phase.description}")
-        sections.append(f"Failure reason: {self.failure_reason}")
+        sections.append(
+            f"Failure reason: {_shown(self.failure_reason, *(sg.get('tool_name') for sg in self.attempted_sub_goals))}"
+        )
         sections.append(f"Failure type: {self.failure_type}")
         sections.append(f"Attempts on this phase: {self.attempt_count}")
 
@@ -287,13 +300,13 @@ class ReplanContext:
                 status = "FAILED" if sg.get("error") else "partial"
                 sections.append(
                     f"  - {sg['description']} [{sg['tool_name']}] → {status}: "
-                    f"{sg.get('error') or sg.get('result', 'no result')}"
+                    f"{_shown(sg.get('error') or sg.get('result', 'no result'), sg['tool_name'])}"
                 )
 
         if self.completed_phases:
             sections.append("\n### Completed Phases (PRESERVE):")
             for cp in self.completed_phases:
-                sections.append(f"  - {cp['description']} → {cp['result_summary']}")
+                sections.append(f"  - {cp['description']} → {_shown(cp['result_summary'])}")
 
         if self.remaining_phases:
             sections.append("\n### Remaining Phases:")
@@ -314,7 +327,7 @@ class ReplanContext:
             for pf in self.similar_past_failures[:3]:
                 sections.append(
                     f"  - {pf['objective']}: failed at {pf['failed_phase']} "
-                    f"→ resolution: {pf.get('resolution', 'none')}"
+                    f"→ resolution: {_shown(pf.get('resolution', 'none'))}"
                 )
 
         if self.pattern_warnings:
@@ -330,19 +343,19 @@ class ReplanContext:
                     cmd = tf.get("command", "unknown")
                     rc = tf.get("returncode", "?")
                     err = tf.get("error", "")
-                    sections.append(f"  - `{cmd}` (exit {rc}): {err[:300]}")
+                    sections.append(f"  - `{cmd}` (exit {rc}): {_shown(err[:300])}")
             if cc.build_errors:
                 sections.append("\n### Build Errors:")
                 for be in cc.build_errors:
                     cmd = be.get("command", "unknown")
                     err = be.get("error", "")
-                    sections.append(f"  - `{cmd}`: {err[:300]}")
+                    sections.append(f"  - `{cmd}`: {_shown(err[:300])}")
             if cc.lint_errors:
                 sections.append("\n### Lint Errors:")
                 for le in cc.lint_errors:
                     cmd = le.get("command", "unknown")
                     err = le.get("error", "")
-                    sections.append(f"  - `{cmd}`: {err[:300]}")
+                    sections.append(f"  - `{cmd}`: {_shown(err[:300])}")
             if cc.files_modified:
                 sections.append("\n### Files Modified This Attempt:")
                 for fm in cc.files_modified:
@@ -351,7 +364,7 @@ class ReplanContext:
         if self.prior_attempt_actions:
             sections.append(f"\n### Prior Plan Attempts ({len(self.prior_attempt_actions)} total — ALL FAILED):")
             for i, (actions, summary) in enumerate(zip(self.prior_attempt_actions, self.prior_attempt_summaries), 1):
-                sections.append(f"\n  Attempt {i}: {summary}")
+                sections.append(f"\n  Attempt {i}: {_shown(summary)}")
                 for a in actions[:10]:
                     tool = a.get("tool_name", "unknown")
                     sections.append(f"    - {tool}")

@@ -335,8 +335,8 @@ def test_a_follow_up_carries_the_executed_tools_untrusted_declaration_through_an
         registry=SimpleNamespace(find=lambda name: think if name == "think" else None),
     )
     proposal = SimpleNamespace(triggering_input="why?")
-    assert _tool_followup(executor, "reflect", "r", proposal, "process", "active").untrusted_output is True
-    assert _tool_followup(executor, "bash", "r", proposal, "process", "active").untrusted_output is False
+    assert _tool_followup(executor, "reflect", "r", proposal, "process", "active", output="r").untrusted_output is True
+    assert _tool_followup(executor, "bash", "r", proposal, "process", "active", output="r").untrusted_output is False
 
 
 # ── design review round 1 folds ─────────────────────────────────────────────────────────────────────────────────

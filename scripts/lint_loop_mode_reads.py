@@ -629,6 +629,7 @@ _E_SINKS: dict[str, tuple[int | None, str | None]] = {
     # ``execute_and_learn``'s follow-up builder (Session R): it forwards its mode slot to ``ActionFollowup(mode=)``,
     # so its callers' mode argument is checked here, at the call site.
     "_tool_followup": (5, "mode"),
+    "_queued_followup": (6, "mode"),  # hands it to _tool_followup (#2057)
 }
 # The sinks that are FUNCTIONS (the classes, ``ModeInfo`` / ``ActionFollowup`` / ``StructuredContext``, are named in
 # annotations and ``isinstance`` too, so only their calls are checked). A function sink may not be aliased.

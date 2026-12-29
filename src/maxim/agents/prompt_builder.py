@@ -32,6 +32,7 @@ from maxim.turn.followup import (  # noqa: F401
     refused_prompt,
     request_body as _request_body,
     respond_prompt,
+    shown_result,
 )
 from maxim.turn.observation import (  # noqa: F401
     HEARD_NOW_HEADER,
@@ -60,7 +61,13 @@ from maxim.agents.prompt_budgeter import (
     _truncate_tool_guidance,
 )
 from maxim.utils.coding_guidelines import build_coding_context
+from maxim.utils.command_text import (
+    event_may_hold_command_text,
+    may_hold_command_text,
+    record_quotes_command_text,
+)
 from maxim.utils.input_source import InputSource, as_input_source, with_origins
+from maxim.utils.prefetch_text import split_not_found_guidance
 from maxim.utils.prompt_text import frame_external, source_label, sourced_line, whole_frames
 from maxim.utils.cloud_redaction import tool_result_header
 from maxim.utils.content_safety import (
@@ -68,10 +75,10 @@ from maxim.utils.content_safety import (
     frame_spans,
     frame_tool_output,
     framed_section,
-    neutralize_section_body,
     outside_tool_output,
     render_headed_section,
     safe_tool_name,
+    section_mark_note,
 )
 
 if TYPE_CHECKING:
@@ -109,6 +116,10 @@ KNOWLEDGE_HEADER = "=== Semantic Knowledge ==="
 CAUSAL_HEADER = "=== Causal Predictions (learned from experience) ==="
 VALENCE_HEADER = "=== Learned Associations (from experience) ==="
 MOTOR_PROGRAMS_HEADER = "=== Available Motor Programs ==="
+# What prefetch read from the workspace (PRIVATE, as a ``read_file`` result is).
+PREFETCHED_FILES_HEADER = "=== Files Read For This Request ==="
+# The action a person asked to change: its parameters may hold a whole file's text (PRIVATE).
+PROPOSED_ACTION_HEADER = "=== Proposed Action To Revise ==="
 INBOUND_HEADER = "=== Inbound Messages (held until you act on them) ==="
 # The current percept's words (``HEARD_NOW_HEADER``, ``INPUT_NOW_HEADER``) and ``OBSERVATION_HEADER`` live with the
 # observation text in ``maxim.turn.observation`` (B2 #1352), imported above.
@@ -203,19 +214,14 @@ def build_planning_banner(autonomy_level: AutonomyLevel, *, tools: set[str] | fr
 
 
 def build_modification_section(mod: dict[str, Any]) -> str:
-    """Build the modification request section."""
+    """What the person asked to change, and the task. The action itself is ``proposed_action_body``, a private section
+    of its own, so this text must also read right to a model that is not shown the action."""
     lines = [
         "=" * 60,
         ">>> ACTION MODIFICATION REQUESTED <<<",
         "=" * 60,
         "",
-        "The user requested a modification to the following proposed action:",
-        "",
-        "ORIGINAL ACTION:",
-        f"  Tool: {mod.get('original_tool_name', 'unknown')}",
-        f"  Parameters: {_json.dumps(mod.get('original_action', {}).get('params', {}), indent=4)}",
-        # The model's own earlier reasoning may quote what it read: neutralized, so it cannot forge a line (#1753).
-        f"  Original reasoning: {neutralize_section_body(str(mod.get('original_reasoning', 'not provided')))}",
+        "The user asked for a change to an action you proposed. If that action is not shown, work from the request.",
         "",
         "USER'S MODIFICATION REQUEST:",
         # One line, tagged by who asked (#1943, O2); a missing origin is UNKNOWN (labelled), never trusted.
@@ -231,6 +237,18 @@ def build_modification_section(mod: dict[str, Any]) -> str:
         "=" * 60,
     ]
     return "\n".join(lines)
+
+
+def proposed_action_body(mod: dict[str, Any]) -> str:
+    """The action a person asked to change, as ``PROPOSED_ACTION_HEADER``'s body (the section renderer neutralizes it:
+    the model's own reasoning may quote what it read, #1753)."""
+    return "\n".join(
+        [
+            f"Tool: {mod.get('original_tool_name', 'unknown')}",
+            f"Parameters: {_json.dumps(mod.get('original_action', {}).get('params', {}), indent=4)}",
+            f"Original reasoning: {mod.get('original_reasoning', 'not provided')}",
+        ]
+    )
 
 
 def build_identity_section(mode: ModeInfo, request: LLMRequest) -> str:
@@ -1070,9 +1088,9 @@ def _outcome_result(outcome: dict[str, Any], result: str) -> str:
 
     if outcome.get("system_note"):
         return result
-    tool = str(outcome.get("tool", "?"))
+    tool = str(outcome.get("tool") or "?")  # a recorded None is a tool nobody knows, not one named "None"
     external = output_is_external(tool, untrusted_output=bool(outcome.get("untrusted_output")))
-    return frame_tool_output(tool, result, external=external)
+    return frame_tool_output(tool, result, external=external, secret=may_hold_command_text(tool))
 
 
 def _deferred_section(request: Any) -> str:
@@ -1094,6 +1112,57 @@ def _prefetch_priority(prefetch: str) -> SectionPriority:
     builder_text = outside_tool_output(prefetch)
     has_discovery = "DISCOVERY PLAN" in builder_text or "FILE DISCOVERY" in builder_text
     return SectionPriority.CRITICAL if has_discovery else SectionPriority.IMPORTANT
+
+
+def _one_call_hint(tools: set[str]) -> str:
+    """Builder text appended to data: gated here, since the section is source="data" (#1042)."""
+    return gate_on_roster(
+        "!" * 50
+        + "\n!!! ONE-CALL MODE: WRITE DIRECTLY !!!\n"
+        + "!" * 50
+        + "\n\nFile discovery is COMPLETE. Do NOT use 'glob' or 'read_file'."
+        + "\nProceed DIRECTLY to your action:"
+        + "\n- For EXISTING file: write_file with overwrite=True"
+        + "\n- For NEW file: write_file (no overwrite needed)"
+        + "\n\nYour response should be the write_file action, NOT exploration.",
+        tools,
+    )
+
+
+def _add_prefetch(budgeter: PromptBudgeter, request: LLMRequest, counter: Any) -> None:
+    """What prefetch found for a typed line. Everything read from disk is one section with its own private header, so
+    cloud redaction treats it as it treats a ``read_file`` result. The one-call hint sits inside it, so redaction
+    withholds the two together. The not-found guidance holds nothing from disk and stays outside, at the priority of
+    the text it came with."""
+    if not request.prefetch_context:
+        return
+    guidance, files = split_not_found_guidance(request.prefetch_context)
+    priority = _prefetch_priority(files)
+    if guidance:
+        budgeter.add("prefetch_not_found", guidance, priority, source="data", header=None)
+    if not files:
+        return  # nothing was read, so no section says it was
+    # The notes come last, so truncation (which drops the oldest lines) keeps them.
+    notes = [section_mark_note(files)] if frame_spans(files).spans else []
+    if request.skip_exploration:
+        notes.append(_one_call_hint(set(request.available_tools)))
+
+    def _cut(content: str, max_tokens: int) -> str:
+        """The section cut to fit. When no whole file text survives, the notes about it go too: they would tell the
+        model that files it cannot see were read."""
+        cut = _truncate_context_pool(content, max_tokens, counter)
+        return cut if frame_spans(cut).spans else _truncate_context_pool(files, max_tokens, counter)
+
+    budgeter.add(
+        "prefetch_context",
+        "\n\n".join([files, *(note for note in notes if note)]),
+        priority,
+        truncatable=True,
+        min_tokens=50,
+        truncate_fn=_cut,
+        source="data",
+        header=PREFETCHED_FILES_HEADER,
+    )
 
 
 class PromptBuilder:
@@ -1457,6 +1526,13 @@ class PromptBuilder:
                 SectionPriority.CRITICAL,
                 source="data",
                 header=None,
+            )
+            budgeter.add(
+                "proposed_action",
+                proposed_action_body(request.pending_modification),
+                SectionPriority.CRITICAL,
+                source="data",
+                header=PROPOSED_ACTION_HEADER,
             )
         budgeter.add(
             "identity",
@@ -1892,32 +1968,7 @@ class PromptBuilder:
                 header=ReasoningCarryover.PROMPT_HEADER,
             )
 
-        if request.prefetch_context:
-            prefetch = request.prefetch_context
-            if request.skip_exploration:
-                # Builder text appended to data: gated here, since the section is source="data" (#1042).
-                prefetch += "\n\n" + gate_on_roster(
-                    "!" * 50
-                    + "\n!!! ONE-CALL MODE: WRITE DIRECTLY !!!\n"
-                    + "!" * 50
-                    + "\n\nFile discovery is COMPLETE. Do NOT use 'glob' or 'read_file'."
-                    + "\nProceed DIRECTLY to your action:"
-                    + "\n- For EXISTING file: write_file with overwrite=True"
-                    + "\n- For NEW file: write_file (no overwrite needed)"
-                    + "\n\nYour response should be the write_file action, NOT exploration.",
-                    set(request.available_tools),
-                )
-            priority = _prefetch_priority(prefetch)
-            budgeter.add(
-                "prefetch_context",
-                prefetch,
-                priority,
-                truncatable=True,
-                min_tokens=50,
-                truncate_fn=lambda c, m: _truncate_context_pool(c, m, counter),
-                source="data",
-                header=None,
-            )
+        _add_prefetch(budgeter, request, counter)
 
         # Coding guidelines: prefer the user's question text, fall back to
         # pending_modification. Only when the roster can act on them — the
@@ -2105,8 +2156,6 @@ class PromptBuilder:
         followup = request.accompanying_followup
         if followup is None:
             return
-        from maxim.utils.content_safety import TOOL_OUTPUT_RULE
-
         budgeter.add(
             "accompanying_followup_request",
             _request_body(followup.query, followup.query_origin) if followup.query else "",
@@ -2123,10 +2172,10 @@ class PromptBuilder:
         )
         budgeter.add(
             "accompanying_tool_result",
-            f"{refused}{TOOL_OUTPUT_RULE}\n{followup.framed_result}",
+            f"{refused}{shown_result(followup)}",
             SectionPriority.IMPORTANT,
             source="data",
-            header=tool_result_header(followup.tool),
+            header=tool_result_header(followup.tool, followup.ran),
         )
 
     @staticmethod
@@ -2310,7 +2359,8 @@ def _render_relevant_memories(memories: list[Any]) -> str:
         if content.get("transcript"):
             parts.append(f'"{content["transcript"][:80]}"')
         summary = ", ".join(parts) if parts else str(content)[:80]
-        lines.append(f"- [{source}, salience={salience:.2f}] {frame_external('recalled_memory', summary)}")
+        shown = frame_external("recalled_memory", summary, secret=not parts and record_quotes_command_text(content))
+        lines.append(f"- [{source}, salience={salience:.2f}] {shown}")
         for pred in (mem.get("predictions") or [])[:2]:
             pred_tool = pred.get("tool", "?")
             pred_success = pred.get("success", "?")
@@ -2320,16 +2370,19 @@ def _render_relevant_memories(memories: list[Any]) -> str:
 
 
 def _render_relations(entry: dict[str, Any], label: str) -> list[str]:
-    return [
-        f"  → {rel.get('type', '?')} {frame_external(label, str(rel.get('target', '?')))}"
-        for rel in entry.get("relationships", [])[:2]
-    ]
+    lines = []
+    for rel in entry.get("relationships", [])[:2]:
+        target = str(rel.get("target", "?"))
+        shown = frame_external(label, target, secret=event_may_hold_command_text(target))
+        lines.append(f"  → {rel.get('type', '?')} {shown}")
+    return lines
 
 
 def _render_concepts(concepts: list[Any]) -> str:
     lines: list[str] = []  # the body; CONCEPTS_HEADER is passed apart
     for concept in concepts[:5]:
-        name = frame_external("recalled_concept", str(concept.get("name", "?")))
+        name = str(concept.get("name", "?"))
+        name = frame_external("recalled_concept", name, secret=event_may_hold_command_text(name))
         category = concept.get("category", "?")
         confidence = concept.get("confidence", 0)
         episodes = concept.get("episode_count", 0)
@@ -2341,7 +2394,9 @@ def _render_concepts(concepts: list[Any]) -> str:
 def _render_knowledge(entries: list[Any]) -> str:
     lines: list[str] = []  # the body; KNOWLEDGE_HEADER is passed apart
     for entry in entries[:5]:
-        text = frame_external("recalled_knowledge", f"{entry.get('concept_name', '?')}: {entry.get('definition', '')}")
+        name = entry.get("concept_name", "?")
+        secret = event_may_hold_command_text(name)
+        text = frame_external("recalled_knowledge", f"{name}: {entry.get('definition', '')}", secret=secret)
         lines.append(f"- {text} ({entry.get('source_layer', '?')}, confidence={entry.get('confidence', 0):.2f})")
         lines.extend(_render_relations(entry, "recalled_knowledge"))
     return "\n".join(lines)
@@ -2353,7 +2408,9 @@ def _render_causal(predictions: list[Any]) -> str:
         valence = pred.get("valence", "neutral")
         conf = pred.get("confidence", 0)
         ctx_match = pred.get("context_match", 0)
-        what = frame_external("recalled_cause", f"{pred.get('event', '?')} → {pred.get('outcome', '?')}")
+        event = pred.get("event", "?")
+        secret = event_may_hold_command_text(event)
+        what = frame_external("recalled_cause", f"{event} → {pred.get('outcome', '?')}", secret=secret)
         lines.append(f"- {what} (valence={valence}, confidence={conf:.2f}, context_match={ctx_match:.2f})")
     return "\n".join(lines)
 
@@ -2368,9 +2425,11 @@ def _render_valence(entries: list[Any]) -> str:
             sentiment = "positive (associated with success/benefit)"
         else:
             sentiment = "neutral"
-        concept = frame_external("recalled_association", str(entry.get("concept", "?")))
-        assoc = ", ".join(str(a) for a in entry.get("associations", [])[:3])
-        related = frame_external("recalled_association", assoc) if assoc else ""
+        name = str(entry.get("concept", "?"))
+        concept = frame_external("recalled_association", name, secret=event_may_hold_command_text(name))
+        others = [str(a) for a in entry.get("associations", [])[:3]]
+        secret = any(event_may_hold_command_text(a) for a in others)
+        related = frame_external("recalled_association", ", ".join(others), secret=secret) if others else ""
         lines.append(f"- {concept}: {sentiment} (valence={valence:+.2f}, related: {related})")
     return "\n".join(lines)
 

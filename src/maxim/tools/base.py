@@ -382,6 +382,12 @@ class ToolOutput:
     # None: ``tool_dispatch.record_outcome`` skips its own NEGATIVE for exactly that signature, so a failure
     # is booked once. Stamped by the executor; tools never set it. ``repr=False`` for the same reason as above.
     nac_failure_booked: str | None = field(default=None, repr=False)
+    # What the prompt may show beyond ``output`` (#2057), for the built-in tools ``turn/tool_evidence.py`` renders
+    # (``EVIDENCE_TOOLS``); that module is its only reader. From any other tool only ``NOT_RUN`` below is read. Not
+    # ``metadata``: a failure's metadata travels in its pain signal (``Executor._report_failure``) to NAc and memory.
+    # ``repr=False`` for the same reason as above. Never feed it to learning, memory or a log; it can hold a command's
+    # whole output, so a caller that serializes a result leaves it out.
+    prompt_evidence: dict[str, Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         # ``error`` is URL-reduced at construction (#1801 D5, option a): its text reaches the planning LLM's prompt
@@ -391,6 +397,10 @@ class ToolOutput:
         if self.error is not None:
             object.__setattr__(self, "error", redact_urls(str(self.error)))
 
+
+# The ``prompt_evidence`` of a command tool that is switched off: it ran nothing, so its text holds no command's output
+# (``turn/tool_evidence.py::ran_nothing``, #2057).
+NOT_RUN: dict[str, Any] = {"not_run": True}
 
 # Backward-compat alias — existing tools that import ToolResult keep working.
 ToolResult = ToolOutput
@@ -638,9 +648,10 @@ class Tool(ABC):
     # actually runs and records the words as ``ActionRecord.utterance``, which every reader of what an agent
     # said reads (never a tool-name list, never ``result_output``, which for ``respond`` is a receipt).
     speech_params: tuple[str, ...] = ()
-    # ``untrusted_output`` (Session R, #1444) — the output carries text from outside the agent replayed from memory
-    # (a recalled utterance, a stored reflection), so its follow-up is framed as EXTERNAL, untrusted content. Read
-    # off the tool a call actually runs (after alias resolution), stamped on the ``ActionFollowup`` at dispatch.
+    # ``untrusted_output`` (Session R, #1444) — the output carries text from outside the agent: replayed from memory
+    # (a recalled utterance, a stored reflection), or a repository's or a command's text (#2057), so its follow-up is
+    # framed as EXTERNAL, untrusted content. Read off the tool a call actually runs (after alias resolution), stamped
+    # on the ``ActionFollowup`` at dispatch.
     untrusted_output: bool = False
     # ``ends_run`` (#1451) — running this tool ends the run (the narrator's ``finish_simulation``). A planning loop
     # with liveness sets such an answer aside once when inputs arrived while it was being planned, so the agent reads

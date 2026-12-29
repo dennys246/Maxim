@@ -35,12 +35,16 @@ def operational_mode(executor: Any, state: Any) -> str:
 
     Call it per use; never cache it (on ``ctrl`` or anywhere): the grant and the run mode can change between ticks.
     Raises ``TypeError`` when the executor gives anything but a string or None (a stand-in executor must be
-    ``spec=Executor`` and say what it returns)."""
+    ``spec=Executor`` and say what it returns), and ``ValueError`` when it gives ``""``: ``Executor`` never does
+    (it refuses an empty grant and maps a mode source's ``""`` to ``DEFAULT_RUN_MODE``), so an empty mode is a
+    broken stand-in, not a mode the prompt and dispatch may read (D9, B2 #1352)."""
     mode = executor.effective_operational_mode() if executor is not None else None
     if mode is None:
         return run_mode(state) or DEFAULT_RUN_MODE
     if not isinstance(mode, str):
         raise TypeError(f"effective_operational_mode() returned {type(mode).__name__}, not str or None")
+    if not mode:
+        raise ValueError("effective_operational_mode() returned an empty mode; Executor never does")
     return mode
 
 

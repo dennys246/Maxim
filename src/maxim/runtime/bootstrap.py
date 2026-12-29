@@ -33,6 +33,8 @@ from maxim.utils.filesystem_policy import (
     ensure_workspace_exists,
     get_effective_cwd,
     get_mode_filesystem_config,
+    refuse_linked_root,
+    refuse_linked_workspace,
 )
 
 if TYPE_CHECKING:
@@ -55,6 +57,46 @@ if TYPE_CHECKING:
     from maxim.utils.response_output import ResponseOutput
 
 logger = logging.getLogger(__name__)
+
+
+def _containment_dirs(
+    *, operational_mode: str, cwd: str, mode_allowed_dirs: list[str], allowed_dirs_override: list[str] | None
+) -> list[str] | None:
+    """The file tools' roots, after creating the ``.maxim_workspace/`` scaffold under the containment root.
+
+    An override root that is a symbolic link is refused before anything is created, as a linked workspace is in
+    ``get_workspace_path``: the tools resolve their roots, so the link's target would become the allowed root (#1811).
+    """
+    for root in allowed_dirs_override or ():
+        refuse_linked_root(root, what="The containment root")
+    # The `.maxim_workspace/` scaffold lives under the containment root: an
+    # override root when one is given, the CWD otherwise. Before this the
+    # scaffold was ALWAYS created under the CWD, even when every filesystem
+    # tool was scoped elsewhere by `allowed_dirs_override` — so a caller that
+    # had deliberately kept the process CWD out of the agent's reach (the
+    # console handle; a read-only-root deployment) still wrote into it on the
+    # first registry build (sandbox-launch, 2026-09-03).
+    workspace_base = allowed_dirs_override[0] if allowed_dirs_override else cwd
+    if operational_mode == "passive":
+        workspace_path = ensure_workspace_exists(workspace_base)
+        logger.info("Passive mode: filesystem restricted to workspace: %s", workspace_path)
+    elif operational_mode == "active":
+        # Also ensure workspace exists (for any tools that need it)
+        ensure_workspace_exists(workspace_base)
+        logger.info("Active mode: filesystem restricted to %s", workspace_base)
+    else:
+        # No scaffold here, but a linked workspace or subfolder is still refused, as in the other modes (#1811);
+        # the plan writers' own no-follow opens are the second layer
+        refuse_linked_workspace(workspace_base)
+        logger.info("Singularity mode: full filesystem access")
+
+    # Get allowed_dirs — override takes priority (e.g., simulation sandbox)
+    if allowed_dirs_override is not None:
+        allowed_dirs = [os.path.realpath(d) for d in allowed_dirs_override]
+        logger.info("Filesystem override: restricted to %s", allowed_dirs)
+    else:
+        allowed_dirs = mode_allowed_dirs if mode_allowed_dirs else None
+    return allowed_dirs
 
 
 def build_tool_registry(
@@ -111,30 +153,12 @@ def build_tool_registry(
     cwd = get_effective_cwd()
     mode_config = get_mode_filesystem_config(operational_mode, cwd)
 
-    # The `.maxim_workspace/` scaffold lives under the containment root: an
-    # override root when one is given, the CWD otherwise. Before this the
-    # scaffold was ALWAYS created under the CWD, even when every filesystem
-    # tool was scoped elsewhere by `allowed_dirs_override` — so a caller that
-    # had deliberately kept the process CWD out of the agent's reach (the
-    # console handle; a read-only-root deployment) still wrote into it on the
-    # first registry build (sandbox-launch, 2026-09-03).
-    workspace_base = allowed_dirs_override[0] if allowed_dirs_override else cwd
-    if operational_mode == "passive":
-        workspace_path = ensure_workspace_exists(workspace_base)
-        logger.info("Passive mode: filesystem restricted to workspace: %s", workspace_path)
-    elif operational_mode == "active":
-        # Also ensure workspace exists (for any tools that need it)
-        ensure_workspace_exists(workspace_base)
-        logger.info("Active mode: filesystem restricted to %s", workspace_base)
-    else:
-        logger.info("Singularity mode: full filesystem access")
-
-    # Get allowed_dirs — override takes priority (e.g., simulation sandbox)
-    if allowed_dirs_override is not None:
-        allowed_dirs = [os.path.realpath(d) for d in allowed_dirs_override]
-        logger.info("Filesystem override: restricted to %s", allowed_dirs)
-    else:
-        allowed_dirs = mode_config.allowed_dirs if mode_config.allowed_dirs else None
+    allowed_dirs = _containment_dirs(
+        operational_mode=operational_mode,
+        cwd=cwd,
+        mode_allowed_dirs=mode_config.allowed_dirs,
+        allowed_dirs_override=allowed_dirs_override,
+    )
 
     # Register filesystem tools with mode-based containment
     registry.register(ReadFileTool(allowed_dirs=allowed_dirs))

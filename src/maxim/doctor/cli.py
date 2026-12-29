@@ -230,19 +230,10 @@ def _retry_loop(
     )
 
     # Map retry_id → callable that re-runs the check.
-    # Peer key is resolved once for peer checks.
-    import os
+    # Peer key is resolved once for peer checks: only the key configured FOR peer_url, as run_all_checks does.
+    from maxim.doctor.checks import _configured_peer_key_for
 
-    peer_key = os.environ.get("MAXIM_LANE_LARGE_REMOTE_API_KEY")
-    if not peer_key:
-        try:
-            from maxim.peer.config import read_peer_config
-
-            cfg = read_peer_config()
-            if cfg is not None:
-                peer_key = cfg.api_key
-        except Exception:
-            pass
+    peer_key = _configured_peer_key_for(peer_url) if peer_url else None
 
     retryable_fns: dict[str, object] = {
         "server": check_server_reachable,
@@ -409,7 +400,10 @@ Verify a peer/leader URL is reachable and authenticated. Runs:
   - Chat completion round-trip
 
 Options:
-  --key KEY     Bearer token (default: $MAXIM_LANE_LARGE_REMOTE_API_KEY)
+  --key KEY     Bearer token (default: the key configured for <url>:
+                $MAXIM_LANE_LARGE_REMOTE_URL/_API_KEY, config.json's
+                lanes.large, or peer.yml; none when <url> is not the
+                configured leader)
   --model M     Model name to send (default: auto-detect from /v1/models)
 
 Returns 0 on full success, 1 on any failure.
@@ -431,24 +425,18 @@ def run_peer_subcommand(argv: Sequence[str]) -> int:
         print("Missing <url>\n\n" + PEER_USAGE, file=sys.stderr)
         return 2
     url = argv[1]
-    key, model = _parse_peer_opts(list(argv[2:]))
+    key, model = _parse_peer_opts(url, list(argv[2:]))
     return _peer_test(url, key=key, model=model)
 
 
-def _parse_peer_opts(opts: list[str]) -> tuple[str | None, str | None]:
-    import os
+def _parse_peer_opts(url: str, opts: list[str]) -> tuple[str | None, str | None]:
+    """Return ``(key, model)`` from the ``maxim peer test`` options.
 
-    key = os.environ.get("MAXIM_LANE_LARGE_REMOTE_API_KEY")
-    # Fall back to peer config if no key in env or args
-    if not key:
-        try:
-            from maxim.peer.config import read_peer_config
+    ``--key`` wins, even when empty. Without it, the key is the one configured for ``url`` itself, or none.
+    """
+    from maxim.doctor.checks import _configured_peer_key_for
 
-            cfg = read_peer_config()
-            if cfg is not None:
-                key = cfg.api_key
-        except Exception:
-            pass
+    key: str | None = None
     model = None
     i = 0
     while i < len(opts):
@@ -460,7 +448,41 @@ def _parse_peer_opts(opts: list[str]) -> tuple[str | None, str | None]:
             i += 2
         else:
             i += 1
+    if key is None:
+        key = _configured_peer_key_for(url)
     return key, model
+
+
+def _leader_base(url: str) -> str:
+    """``url`` without a trailing slash and ``/v1``: the form ``maxim peer connect`` takes."""
+    base = url.rstrip("/")
+    return base[: -len("/v1")].rstrip("/") if base.endswith("/v1") else base
+
+
+def _print_auth_rejected(status: int | None, base_url: str, *, sent_key: bool) -> None:
+    """The 401/403 hint for ``maxim peer test``: no key sent, or the key sent was rejected (most often a stale one)."""
+    if not sent_key:
+        # A key is sent only to the URL it is configured for, so a leader typed another way gets none.
+        print(f"  ✗ HTTP {status}: auth rejected — no API key was sent (no usable key is configured for this URL)")
+        print("    → Pass the key: maxim peer test <url> --key KEY")
+        print(
+            "    → Or use the leader's URL exactly as configured "
+            "(MAXIM_LANE_LARGE_REMOTE_URL / config.json lanes.large.remote_url / peer.yml)"
+        )
+        return
+    # Key-drift detection (post-config-unification UX fold,
+    # 2026-06-03): the canonical 401 cause is "your stored key
+    # doesn't match the leader's current key." Direct the
+    # operator at rotate-and-re-paste rather than the generic
+    # "check the key" message. Aligns with the canonical
+    # classifier at peer/probe_classify.py.
+    # The key sent may be a --key or the one `maxim peer connect` is pairing with, not a stored one.
+    print(f"  ✗ HTTP {status}: auth rejected — the key sent was rejected")
+    print("    → On the leader, print the current key:")
+    print("        maxim tunnel key show")
+    print("    → Then re-pair this peer with the fresh key:")
+    print(f"        maxim peer connect {_leader_base(base_url)}")
+    print("        (paste the new key at the prompt)")
 
 
 def _peer_test(base_url: str, *, key: str | None, model: str | None) -> int:
@@ -538,18 +560,7 @@ def _peer_test(base_url: str, *, key: str | None, model: str | None) -> int:
         )
         data = resp.json()
     except _http.HTTPAuthError as e:
-        # Key-drift detection (post-config-unification UX fold,
-        # 2026-06-03): the canonical 401 cause is "your stored key
-        # doesn't match the leader's current key." Direct the
-        # operator at rotate-and-re-paste rather than the generic
-        # "check the key" message. Aligns with the canonical
-        # classifier at peer/probe_classify.py.
-        print(f"  ✗ HTTP {e.status}: auth rejected — your stored API key may be stale")
-        print("    → On the leader, print the current key:")
-        print("        maxim tunnel key show")
-        print("    → Then re-pair this peer with the fresh key:")
-        print(f"        maxim peer connect {base_url.rstrip('/v1').rstrip('/')}")
-        print("        (paste the new key at the prompt)")
+        _print_auth_rejected(e.status, base_url, sent_key=bool(key))
         return 1
     except _http.HTTPClientError as e:
         print(f"  ✗ HTTP {e.status}: {e.fix_hint}")

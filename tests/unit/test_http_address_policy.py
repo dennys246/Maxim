@@ -391,14 +391,14 @@ def test_the_openai_backend_hands_the_sdk_a_checked_client(
 
 
 def test_the_openai_backend_names_a_refusal_instead_of_connection_error() -> None:
-    from maxim.models.language.openai_backend import _address_refusal
+    from maxim.utils.http import address_refusal
 
     refusal = _http.PublicAddressRefused("refused: 'x' resolves to a public address")
     wrapped = RuntimeError("Connection error.")
     wrapped.__cause__ = ConnectionError("pool")
     wrapped.__cause__.__cause__ = refusal
-    assert _address_refusal(wrapped) == str(refusal)
-    assert _address_refusal(RuntimeError("other")) is None
+    assert address_refusal(wrapped) == str(refusal)
+    assert address_refusal(RuntimeError("other")) is None
 
 
 def test_a_refused_openai_call_takes_the_normal_failure_path(monkeypatch) -> None:

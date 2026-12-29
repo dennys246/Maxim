@@ -160,9 +160,10 @@ def test_setup_mesh_writes_ref_config(app, tmp_path, monkeypatch):
     assert conf.role == "peer" and conf.lanes.large.remote_url == "https://leader.example"
 
 
-def test_probe_cloud_shape_dispatches(app):
+def test_probe_cloud_shape_dispatches(app, monkeypatch):
     """PROBE now accepts the cloud shape (provider, no url): a missing key fails,
     a present key warns (no false-green — a live round-trip isn't faked)."""
+    monkeypatch.setattr("maxim.models.language.config.missing_backend_dependency", lambda backend: None)
     c = _client(app)
     r_missing = c.post("/api/probe", json={"provider": "anthropic"})
     assert r_missing.status_code == 200 and r_missing.json()["status"] == "fail"

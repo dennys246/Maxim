@@ -27,6 +27,7 @@ from maxim.runtime.loop_types import ActionFollowup
 from maxim.runtime.executor import VOICE_GATE_REFUSAL_KIND
 from maxim.turn import refusal as _turn_refusal
 from maxim.turn import timeout as _turn_timeout
+from maxim.turn.tool_evidence import ran_nothing, tool_evidence
 
 # Re-exports (B2 #1352): the values live in ``turn/timeout.py`` and are read there; a patch must target
 # ``maxim.turn.timeout``, patching these names here changes nothing.
@@ -39,6 +40,9 @@ from maxim.turn.refusal import (  # the refusal cap's policy, shared with the ba
     parent_of as _parent_of,
 )
 from maxim.tools.base import GATE_REFUSAL_KINDS, ToolErrorKind
+from maxim.tools.registry import TOOL_ALIASES
+from maxim.utils.command_text import COMMAND_TEXT, SELF_FRAMING_TOOLS, quotes_command_text
+from maxim.utils.content_safety import cut_beside_frames, holds_classed_frame
 from maxim.utils.input_source import InputSource
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.modality import AUDIO_TAG, INTEROCEPTION_MODALITY, fold_legacy_cluster_id
@@ -235,6 +239,13 @@ def _append_recent_outcome(
     recent_outcomes.append({**entry, "untrusted_output": bool(untrusted_output), "refused": refused is not None})
     if len(recent_outcomes) > max_recent:
         recent_outcomes.pop(0)
+
+
+def _mark_autonomy_rejected(recent_outcomes: list[dict[str, Any]]) -> None:
+    """Mark the outcome just booked as the autonomy level's rejection, for :func:`_is_refusal` (#2057). Not
+    ``refused``: a gate's refusal books no NAc and this one does (#1185)."""
+    if recent_outcomes:
+        recent_outcomes[-1]["autonomy_rejected"] = True
 
 
 def _note_outcome(
@@ -754,7 +765,52 @@ def _observe_energy_cost(nac: Any, tool_name: str, elapsed_s: float, agent_id: s
         log_swallowed_exception()
 
 
-def _parallel_entry(tool_name: str, parallel_action: dict[str, Any], result: Any) -> dict[str, Any]:
+#: How much of a result a single action's follow-up and a batched action's entry show, evidence and raw text alike.
+_FOLLOWUP_TEXT_MAX = 3000
+_BATCH_ENTRY_TEXT_MAX = 2000
+
+
+def _ran_name(executor: Any, tool_name: str) -> str:
+    """The name of the tool a call to *tool_name* RUNS (an alias's target), or *tool_name* when none is found."""
+    return str(getattr(tool_to_run(executor, tool_name), "name", tool_name))
+
+
+def _quoted_class(executor: Any, tool_name: str, output: Any) -> tuple[str, ...]:
+    """What ``ActionFollowup.ran`` gains when *output* repeats a command's output (``utils/command_text.py``): the
+    entry that gives the follow-up a command's class. Judged on the structured output, before it is made text."""
+    return (COMMAND_TEXT,) if quotes_command_text(_ran_name(executor, tool_name), output) else ()
+
+
+def _evidence_for(executor: Any, tool_name: str, result: Any, limit: int) -> str | None:
+    """The prompt's text for a repository tool's result (``turn.tool_evidence``), or None for any other tool: chosen by
+    the tool that RAN, so an alias shows what its target shows. Never a ``result_summary`` (#2057).
+
+    Never raises: it runs inside the dispatch ``try``, where a raise books a FAILURE for an action that succeeded. A
+    replacement tool registered under a rendered name may return any shape; the caller then keeps the raw text."""
+    try:
+        return tool_evidence(_ran_name(executor, tool_name), result, limit)
+    except Exception:
+        log_swallowed_exception(site="tool_dispatch.py:_evidence_for")
+        return None
+
+
+def _batch_text(parallel_results: list[dict[str, Any]]) -> str:
+    """A batch's results as its follow-up shows them (moved out of ``execute_parallel_actions``, #2057)."""
+    combined_parts = ["=== BATCHED EXPLORATION RESULTS ==="]
+    for pr in parallel_results:
+        tool = pr["tool"]
+        if pr.get("_evidence") is not None:
+            combined_parts.append(f"\n[{tool}] {'SUCCESS' if pr['success'] else 'FAILED'}:\n{pr['_evidence']}")
+        elif pr["success"]:
+            result_text = pr["result"] or "[no output]"
+            combined_parts.append(f"\n[{tool}] SUCCESS:\n{result_text}")
+        else:
+            combined_parts.append(f"\n[{tool}] FAILED: {pr.get('error', 'unknown error')}")
+    combined_parts.append("\n=== END BATCHED RESULTS ===")
+    return "\n".join(combined_parts)
+
+
+def _parallel_entry(executor: Any, tool_name: str, parallel_action: dict[str, Any], result: Any) -> dict[str, Any]:
     """One executed parallel action's result entry, carrying its learning fields (moved out of
     ``execute_parallel_actions``, #1315 item 3)."""
     success = getattr(result, "success", True)
@@ -774,7 +830,7 @@ def _parallel_entry(tool_name: str, parallel_action: dict[str, Any], result: Any
         "tool": tool_name,
         "params": parallel_action.get("params", {}),
         "success": success,
-        "result": str(output)[:2000] if output else None,
+        "result": _cut_result(tool_name, output, _BATCH_ENTRY_TEXT_MAX) if output else None,
         "error": error,
         "_embodiment_failed": _side.embodiment_failed,
         "_outcome_valence": _side.outcome_valence,
@@ -783,6 +839,11 @@ def _parallel_entry(tool_name: str, parallel_action: dict[str, Any], result: Any
         "_drive_relief_channel": _side.drive_relief_channel,
         "_failure_booked": getattr(result, "nac_failure_booked", None),
         "_refused": gate_refusal_of(result),  # executed branch only (#1315 item 3)
+        "_ran": gate_refusal_of(result) is None and not ran_nothing(result),
+        "_evidence": _evidence_for(
+            executor, tool_name, result, _BATCH_ENTRY_TEXT_MAX
+        ),  # prompt text only; "result" is booked (#2057)
+        "quoted": _quoted_class(executor, tool_name, output),
     }
 
 
@@ -889,6 +950,8 @@ def execute_parallel_actions(
                         "success": False,
                         "error": f"{AUTONOMY_REJECTION_PREFIX}: {reason}",
                         "result": None,
+                        "autonomy_rejected": True,
+                        "_ran": False,
                         # #1729 (review fold Executor 7): the voice gate's refusal (the batch cannot ask a typed
                         # confirmation) is a machine refusal, no NAc negative, booked as a ceiling refusal and spoken;
                         # the rate cap too (no gate kind of its own exists, so it rides POLICY_CEILING), told apart in
@@ -911,7 +974,7 @@ def execute_parallel_actions(
             autonomy_controller.book_voice_dispatch(origin)
             result = executor.execute(parallel_action)
             success = getattr(result, "success", True)
-            parallel_results.append(_parallel_entry(tool_name, parallel_action, result))
+            parallel_results.append(_parallel_entry(executor, tool_name, parallel_action, result))
 
             if not success:
                 all_succeeded = False
@@ -976,6 +1039,8 @@ def execute_parallel_actions(
             # the single-action path (two-lens review, both lenses CONFIRMED).
             drive_relief_only=drive_relief_only,
         )
+        if pr.get("autonomy_rejected"):
+            _mark_autonomy_rejected(recent_outcomes)
 
     log_agentic(
         "agent_loop",
@@ -984,23 +1049,17 @@ def execute_parallel_actions(
     )
 
     # Build combined result text for LLM context
-    combined_parts = ["=== BATCHED EXPLORATION RESULTS ==="]
-    for pr in parallel_results:
-        tool = pr["tool"]
-        if pr["success"]:
-            result_text = pr["result"] or "[no output]"
-            combined_parts.append(f"\n[{tool}] SUCCESS:\n{result_text}")
-        else:
-            combined_parts.append(f"\n[{tool}] FAILED: {pr.get('error', 'unknown error')}")
-    combined_parts.append("\n=== END BATCHED RESULTS ===")
-    combined_results = "\n".join(combined_parts)
+    combined_results = _batch_text(parallel_results)
 
     # The learning-tier fields are internal to the credit loop above; the
     # returned dicts have a documented shape (tool, success, result, error,
-    # params, refused) that callers and the LLM-facing history rely on.
+    # params, refused, ran, quoted, autonomy_rejected when it was) that callers and the LLM-facing history rely on.
     # ``refused``: a dispatch gate refused it, for the batch's refusal cap (``batch_followup``, #1549).
     for pr in parallel_results:
         pr["refused"] = pr.get("_refused") is not None
+        # False only where Maxim's own code knows nothing ran: a refusal, or a switched-off command tool (#2057). A
+        # dispatch that raised stamped nothing and counts as having run.
+        pr["ran"] = pr.get("_ran", True)
         for key in [k for k in pr if k.startswith("_")]:
             del pr[key]
 
@@ -1046,6 +1105,12 @@ def _reset_deliberation(executor: Any, tool_name: str) -> None:
         pass  # think tool not registered or not a ThinkTool
 
 
+def _cut_result(tool_name: str, output: Any, limit: int) -> str:
+    """*output* as text, cut to *limit*. The frames a self-framing tool wrote round its stored parts do not count."""
+    own = tool_name in SELF_FRAMING_TOOLS or TOOL_ALIASES.get(tool_name.lower()) in SELF_FRAMING_TOOLS
+    return cut_beside_frames(str(output), limit) if own else str(output)[:limit]
+
+
 def _followup_result_text(tool_name: str, output: Any, result: Any, limit: int) -> str | None:
     """The RAW text a tool result contributes (the follow-up AND ``result_summary``).
 
@@ -1064,7 +1129,7 @@ def _followup_result_text(tool_name: str, output: Any, result: Any, limit: int) 
                     )
             text = "\n\n".join(parts)[:limit]
         else:
-            text = str(output)[:limit]
+            text = _cut_result(tool_name, output, limit)
         # For empty results, include metadata message if available
         if not output and hasattr(result, "metadata"):
             msg = result.metadata.get("message", "")
@@ -1083,7 +1148,7 @@ def _followup_text_for(followup_type: str | None, tool_name: str, output: Any, r
     """A completed tool's result text for its follow-up, more of it (up to 3000 characters) for a follow-up type that
     processes the result (moved out of ``execute_and_learn``, rule T for #1519). The caller resolves the type itself,
     from the one mode it reads per tick (rule E of ``lint_loop_mode_reads``)."""
-    result_limit = 3000 if followup_type in ("process", "respond", "engage") else 100
+    result_limit = _FOLLOWUP_TEXT_MAX if followup_type in ("process", "respond", "engage") else 100
     return _followup_result_text(tool_name, output, result, result_limit)
 
 
@@ -1273,6 +1338,7 @@ def book_hard_rejection(
         bridge_booked=None,  # the tool never ran: nothing was bridge-booked
         refused=None,  # the autonomy level, not a dispatch gate: a hard rejection still books NAc (#1185)
     )
+    _mark_autonomy_rejected(ctrl.recent_outcomes)
     logger.info("Hard rejection recorded for LLM: %s", rejection_msg)
     return _refusal_followup(
         ctrl,
@@ -1376,13 +1442,18 @@ def batch_followup(
             timestamp=time.time(),
             origin=_origin_of(proposal),  # the parent's (#1729, O4)
             query_origin=query_origin,  # who said the shown query (#1943)
+            # A refused or disabled command must not hide the other tools' results as its own output would be.
+            ran=tuple(
+                name
+                for r in results
+                if r.get("ran", True)
+                for name in (_ran_name(ctrl.executor, str(r.get("tool"))), *r.get("quoted", ()))
+            ),
         )
     if not _is_refusal(previous):
         ctrl.rejection_followups = 0
     blocks = [
-        (str(r.get("tool")), str(r["error"]), r.get("params") or {})
-        for r in results
-        if str(r.get("error") or "").startswith(AUTONOMY_REJECTION_PREFIX)
+        (str(r.get("tool")), str(r["error"]), r.get("params") or {}) for r in results if r.get("autonomy_rejected")
     ]
     message = f"Refused (no tool in the batch ran):\n{combined}"
     return _refusal_followup(ctrl, aut_mode, proposal, "batched_exploration", message, blocks=blocks)
@@ -1411,11 +1482,11 @@ class ExecutionOutcome:
 
 
 def _tool_followup(
-    executor: Any, tool_name: str, result_str: str | None, proposal: Any, followup_type: str, mode: str
+    executor: Any, tool_name: str, result_str: str | None, proposal: Any, followup_type: str, mode: str, *, output: Any
 ) -> ActionFollowup:
     """The follow-up a completed tool queues, stamped with whether the tool it RAN declares untrusted output
     (``Tool.untrusted_output``, Session R): resolved through the executor's one alias resolver, so a ``reflect``
-    that ran as ``think`` carries ``think``'s declaration."""
+    that ran as ``think`` carries ``think``'s declaration. ``ran`` also says when *output* repeats a command's."""
     tool = tool_to_run(executor, tool_name)
     query, query_origin = _parent_of(proposal)
     return ActionFollowup(
@@ -1428,7 +1499,37 @@ def _tool_followup(
         timestamp=time.time(),
         untrusted_output=bool(getattr(tool, "untrusted_output", False)),
         origin=_origin_of(proposal),  # the parent's (#1729, O4)
+        ran=(_ran_name(executor, tool_name), *_quoted_class(executor, tool_name, output)),
     )
+
+
+def _queued_followup(
+    executor: Any,
+    tool_name: str,
+    result: Any,
+    result_str: str | None,
+    proposal: Any,
+    followup_type: str | None,
+    mode: str,
+    success: bool,
+) -> ActionFollowup | None:
+    """The follow-up LLM cycle a completed tool triggers, or None (moved out of ``execute_and_learn``, #2057).
+
+    The followup_type determines how the LLM should handle the results:
+      "process" - LLM processes results for next action (coding agent)
+      "respond" - LLM synthesizes results into user response
+      "engage"  - LLM responds AND offers proactive follow-ups
+    "process" followups fire even on failure so the LLM can learn from the error and retry with a different tool
+    (e.g. sim orchestrator's catch-all 'respond' rejects → LLM should immediately re-think, not stall for 60s).
+    It shows a repository tool's evidence, else ``result_str``, the text that was booked (#2057)."""
+    output = getattr(result, "output", None)
+    # Note: Use 'is not None' to handle empty lists [] which are falsy but still valid output
+    if not (followup_type and ((success and output is not None) or followup_type == "process")):
+        return None
+    shown = _evidence_for(executor, tool_name, result, _FOLLOWUP_TEXT_MAX) or result_str
+    queued = _tool_followup(executor, tool_name, shown, proposal, followup_type, mode, output=output)
+    _loop_logger.info("Tool %s completed with followup_type=%s, queuing follow-up", tool_name, followup_type)
+    return queued
 
 
 def _ack_inbound(proposal: Any) -> None:
@@ -1583,12 +1684,17 @@ def _stash_timeout_retry(action: dict[str, Any], sim: Any, state: Any) -> None:
 def log_tool_result(tool_name: str | None, output: Any) -> None:
     """Buffer a tool's result as the agentic ``tool_result`` event, which ``AbstractionBuffer`` prints to stdout
     (``[AGENTIC]``, on by default in the CLI). A PRIVATE or SECRET (or unclassified) tool's output is shown by
-    shape only; a PUBLIC or INTERNAL tool's dict stays whole and its text is cut to 100 characters (#1751)."""
+    shape only, and so is a result that repeats a command's output or holds a frame marked with a class; a PUBLIC or INTERNAL tool's dict stays whole and
+    its text is cut to 100 characters (#1751)."""
     if not output:
         return
     name = tool_name or ""
     shown: Any = output
-    if not (isinstance(output, dict) and tool_text_is_loggable(name)):
+    # Either tool the name may have run: ``internet_search`` is a tool and another name for ``memory_recall``.
+    names = (name, TOOL_ALIASES.get(name.lower(), name))
+    if any(quotes_command_text(n, output) for n in names) or holds_classed_frame(str(output)):
+        shown = text_shape(str(output))
+    elif not (isinstance(output, dict) and tool_text_is_loggable(name)):
         shown = loggable_tool_text(name, str(output), limit=100)
     log_agentic("agent_loop", "tool_result", {"tool": tool_name, "output": shown})
 
@@ -1857,19 +1963,9 @@ def execute_and_learn(
                 success=success and not _embodiment_failed,
             )
 
-        # If this tool has a followup_type, trigger a follow-up LLM cycle.
-        # The followup_type determines how the LLM should handle the results:
-        #   "process" - LLM processes results for next action (coding agent)
-        #   "respond" - LLM synthesizes results into user response
-        #   "engage"  - LLM responds AND offers proactive follow-ups
-        # "process" followups fire even on failure so the LLM can
-        # learn from the error and retry with a different tool
-        # (e.g. sim orchestrator's catch-all 'respond' rejects →
-        # LLM should immediately re-think, not stall for 60s).
-        # Note: Use 'is not None' to handle empty lists [] which are falsy but still valid output
-        if followup_type and ((success and output is not None) or followup_type == "process"):
-            queued_followup = _tool_followup(executor, tool_name, result_str, proposal, followup_type, current_mode)
-            _loop_logger.info("Tool %s completed with followup_type=%s, queuing follow-up", tool_name, followup_type)
+        queued_followup = _queued_followup(
+            executor, tool_name, result, result_str, proposal, followup_type, current_mode, success
+        )
 
         tool_name = _record_turn_after_effects(
             action=action, success=success, proposal=proposal, context_pool=context_pool

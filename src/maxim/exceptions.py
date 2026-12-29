@@ -155,6 +155,18 @@ class LeaderRefusal(MaximError, RuntimeError):
     """
 
 
+class ContainmentRootRefused(MaximError, RuntimeError):
+    """A file-tool containment root (the ``.maxim_workspace`` folder, or an override root) is a symbolic link.
+
+    Maxim would otherwise take the link's target as an allowed root, so the agent's file tools could read and write
+    outside the working directory (#1811). Raised before any directory is created through the link. A broad
+    ``except Exception`` around STARTING a run must re-raise it: a refused root is not a startup failure to degrade
+    around. A tool that meets it mid-run (``request_directory_change``) reports it as that tool's failure instead.
+    """
+
+    fix_hint = "Replace the link with a real directory, or remove it."
+
+
 class SandboxUnavailable(MaximError, RuntimeError):
     """A simulation's sandbox could not be built, so the run refuses to start (#1596).
 
@@ -174,14 +186,15 @@ class SandboxUnavailable(MaximError, RuntimeError):
 def _security_refusals() -> tuple[type[BaseException], ...]:
     from maxim._offline import OfflineRefusal  # a stdlib-only leaf: no cycle
 
-    return (LeaderRefusal, OfflineRefusal, SandboxUnavailable)
+    return (LeaderRefusal, OfflineRefusal, ContainmentRootRefused, SandboxUnavailable)
 
 
 SECURITY_REFUSALS: tuple[type[BaseException], ...] = _security_refusals()
 """What a broad ``except Exception`` around starting a run or building the LLM must re-raise before it degrades:
-:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a) and
-:class:`SandboxUnavailable` (a sim whose sandbox could not be built, #1596). None is an outage, so none may fall back
-to "run without the LLM", to another router, or to a run without its sandbox."""
+:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a),
+:class:`ContainmentRootRefused` (a file-tool root is a symbolic link, #1811) and :class:`SandboxUnavailable` (a sim
+whose sandbox could not be built, #1596). None is an outage, so none may fall back to "run without the LLM", to
+another router, or to a run without its containment or its sandbox."""
 
 
 class AdvisorError(MaximError):
@@ -939,6 +952,20 @@ class LLMRoutingConfigInvalid(InvalidConfigError):
     event = "llm_routing_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
+class CloudBudgetInvalid(InvalidConfigError):
+    """The cloud session budget cannot be read as an amount, so no run can know its spend cap (#2043).
+
+    Raised by ``models/language/config.py::with_cloud_settings`` when a router that may dispatch to a cloud is built.
+    In :data:`CONFIG_REFUSALS`, so no broad handler turns it into a run without the LLM.
+    """
+
+    fix_hint = (
+        "Set MAXIM_CLOUD_SESSION_BUDGET (or cloud.session_budget_usd) to an amount in USD, such as 5.0; if config.json "
+        "does not load, run `maxim doctor`."
+    )
+    event = "cloud_budget_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
 class CloudLaneUnserved(InvalidConfigError):
     """``--cloud-lane <tier> <model>`` (or ``MAXIM_CLOUD_LANE_<TIER>_MODEL``) names a tier no model call uses (#1781).
 
@@ -1131,8 +1158,13 @@ class AdventureStillEnding(MaximRuntimeError):
         super().__init__(message)
 
 
-CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid, CloudLaneUnserved)
-"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781). Each class carries a
+CONFIG_REFUSALS: tuple[type[BaseException], ...] = (
+    UserProfilesInvalid,
+    LLMRoutingConfigInvalid,
+    CloudLaneUnserved,
+    CloudBudgetInvalid,
+)
+"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781; a spend cap, #2043). Each class carries a
 static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
@@ -1236,6 +1268,7 @@ __all__ = [
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
     "CloudLaneUnserved",
+    "CloudBudgetInvalid",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
     "EXPECTED_RUN_STOPS",

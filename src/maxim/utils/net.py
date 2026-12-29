@@ -73,6 +73,39 @@ def primary_ipv4_address() -> str | None:
     return None if ip.is_loopback or ip.is_unspecified else address
 
 
+_IPV4_SHORTHAND = re.compile(r"^(0[xX][0-9a-fA-F]+|[0-9]+)(\.(0[xX][0-9a-fA-F]+|[0-9]+)){0,3}$")
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether a request to ``host`` stays on this machine, for ROUTING: such a request never goes through a proxy
+    (``utils/http.py``). No DNS: a name that merely resolves to loopback does not count, and neither does this box's
+    own LAN or Tailscale address (that host still uses a configured proxy, #921).
+
+    Wider than :func:`is_loopback_url` on purpose, because here a false "yes" only sends a request direct to this
+    machine. Covered: ``localhost`` and ``*.localhost`` (RFC 6761), in any case and with a trailing dot; an IPv4
+    literal in 127.0.0.0/8, including the shorthand forms ``getaddrinfo`` dials (``127.1``, ``0x7f000001``); ``::1``
+    (bracketed or not); an IPv4-mapped ``::ffff:127.x.x.x``; and the unspecified addresses ``0.0.0.0`` (also ``0``)
+    and ``::``, which a server binds to and which, dialled, reach this machine on Linux and macOS (owner,
+    2026-12-07)."""
+    name = host.strip().strip("[]").split("%", 1)[0].rstrip(".").lower()
+    if not name:
+        return False
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        if not _IPV4_SHORTHAND.match(name):
+            return False
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(name))
+        except OSError:
+            return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
 def is_loopback_url(url: str) -> bool:
     """True only when ``url``'s host is ``localhost`` or a literal loopback IP -- fail-closed.
 
@@ -106,6 +139,34 @@ def base_url_address_policy(base_url: str, allow_local: bool) -> AddressPolicy:
     if urlparse(base_url).scheme == "http":
         return "private"
     return "any"
+
+
+def names_private_endpoint(base_url: Any, *, strict: bool = False) -> bool:
+    """Whether a request to ``base_url`` can only reach a private network: a cleartext ``http://`` URL
+    (``base_url_address_policy`` holds the address dialled to a private one), or an ``https://`` URL whose host is
+    ``localhost`` or a private IP address (another ``https://`` host name may resolve anywhere). Never one a proxy
+    carries: the proxy dials for itself. ``strict`` is the provider's ``strict_address_check``, which uses no proxy."""
+    if not isinstance(base_url, str) or not base_url.strip():
+        return False
+    try:
+        parsed = urlparse(base_url.strip())
+        host = parsed.hostname
+    except ValueError:
+        return False
+    if not host or parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.scheme == "https" and host != "localhost":
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if is_public_address(host):
+            return False
+    if strict:
+        return True
+    from maxim.utils.http import env_proxy_carries
+
+    return not env_proxy_carries(base_url.strip())
 
 
 def validate_base_url(base_url: str, allow_local: bool) -> str | None:

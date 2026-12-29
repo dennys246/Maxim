@@ -47,6 +47,23 @@ def _is_capacity_error(err: Exception) -> bool:
     return _is_rate_limit_error(err) or _is_overloaded_error(err)
 
 
+def _usage_counts(usage: Any) -> tuple[int, int, int, int]:
+    """``(total, cache_read, cache_write, uncached)`` input tokens from an Anthropic usage object.
+
+    Anthropic's ``input_tokens`` is the UNCACHED part only: the prompt-cache reads (``cache_read_input_tokens``)
+    and writes (``cache_creation_input_tokens``) are reported beside it, never inside it, so the total is the sum
+    of the three (as ``_log_cache_usage`` already computes). Reading ``input_tokens`` as the total subtracted the
+    cache reads a second time and never billed the writes, so every cached Claude call was under-charged and the
+    router's cost ceilings were enforced against the low number.
+    """
+    if usage is None:
+        return 0, 0, 0, 0
+    uncached = max(0, int(getattr(usage, "input_tokens", 0) or 0))
+    cache_read = max(0, int(getattr(usage, "cache_read_input_tokens", 0) or 0))
+    cache_write = max(0, int(getattr(usage, "cache_creation_input_tokens", 0) or 0))
+    return uncached + cache_read + cache_write, cache_read, cache_write, uncached
+
+
 def _retry_after_seconds(err: Exception) -> float | None:
     """Best-effort extraction of the Retry-After header from an SDK error.
 
@@ -448,6 +465,12 @@ class _AnthropicBackend:
                 last_err = e
                 if _is_auth_error(e):
                     self._client = None
+                from maxim.utils.http import address_refusal  # lazy: the import closure stays httpx-free
+
+                refused = address_refusal(e)
+                if refused is not None:  # the SDK says only "Connection error."; a retry would be refused again
+                    warn("Anthropic call refused: %s", refused)
+                    break
                 # Capacity errors (429 rate / 529 overloaded) get a larger retry
                 # budget AND aggressive exponential backoff so a transient
                 # throttle/overload window doesn't fail the turn; everything else
@@ -474,20 +497,13 @@ class _AnthropicBackend:
     def _parse_response(self, resp: Any, model: str, start: float) -> LLMResponse:
         """Parse an Anthropic API response into LLMResponse."""
         usage = getattr(resp, "usage", None)
-        input_tokens = getattr(usage, "input_tokens", 0) if usage is not None else 0
         output_tokens = getattr(usage, "output_tokens", 0) if usage is not None else 0
-        cached = 0
-        cache_creation = 0
-        if usage is not None:
-            cached = getattr(usage, "cache_read_input_tokens", 0) or 0
-            cache_creation = getattr(usage, "cache_creation_input_tokens", 0) or 0
-            # Also count cache_creation_input_tokens as uncached
-        uncached = max(0, input_tokens - cached) if input_tokens else 0
+        input_tokens, cached, cache_creation, uncached = _usage_counts(usage)
 
         self._log_cache_usage(
-            input_tokens=int(input_tokens or 0),
-            cache_read=int(cached or 0),
-            cache_write=int(cache_creation or 0),
+            input_tokens=uncached,
+            cache_read=cached,
+            cache_write=cache_creation,
             request_id=getattr(resp, "id", None),
         )
 
@@ -529,8 +545,9 @@ class _AnthropicBackend:
             provider=self._provider_key,
             stop_reason=str(getattr(resp, "stop_reason", "")),
             tool_calls=tool_calls if tool_calls else None,
-            cached_input_tokens=int(cached or 0),
-            uncached_input_tokens=int(uncached or 0),
+            cached_input_tokens=cached,
+            uncached_input_tokens=uncached,
+            cache_write_input_tokens=cache_creation,
         )
 
     def _stream_response(self, create_kwargs: dict[str, Any], start: float) -> LLMResponse:
@@ -546,6 +563,7 @@ class _AnthropicBackend:
         output_tokens = 0
         cached_tokens = 0
         cache_creation_tokens = 0
+        uncached = 0
         request_id: str | None = None
         stop_reason = ""
 
@@ -563,9 +581,7 @@ class _AnthropicBackend:
                         request_id = getattr(msg, "id", None)
                         usage = getattr(msg, "usage", None)
                         if usage:
-                            input_tokens = getattr(usage, "input_tokens", 0) or 0
-                            cached_tokens = getattr(usage, "cache_read_input_tokens", 0) or 0
-                            cache_creation_tokens = getattr(usage, "cache_creation_input_tokens", 0) or 0
+                            input_tokens, cached_tokens, cache_creation_tokens, uncached = _usage_counts(usage)
 
                 elif event_type == "content_block_start":
                     block = getattr(event, "content_block", None)
@@ -606,13 +622,12 @@ class _AnthropicBackend:
                     if usage:
                         output_tokens = getattr(usage, "output_tokens", 0) or 0
 
-        uncached = max(0, input_tokens - cached_tokens) if input_tokens else 0
         content = "".join(text_parts).strip()
 
         self._log_cache_usage(
-            input_tokens=int(input_tokens or 0),
-            cache_read=int(cached_tokens or 0),
-            cache_write=int(cache_creation_tokens or 0),
+            input_tokens=uncached,
+            cache_read=cached_tokens,
+            cache_write=cache_creation_tokens,
             request_id=request_id,
         )
 
@@ -630,8 +645,9 @@ class _AnthropicBackend:
             provider=self._provider_key,
             stop_reason=stop_reason,
             tool_calls=tool_calls if tool_calls else None,
-            cached_input_tokens=int(cached_tokens or 0),
-            uncached_input_tokens=int(uncached or 0),
+            cached_input_tokens=cached_tokens,
+            uncached_input_tokens=uncached,
+            cache_write_input_tokens=cache_creation_tokens,
         )
 
     def complete_with_tools(

@@ -121,7 +121,7 @@ existing layer is therefore parametrised by flavour; nothing is redesigned. Two 
      from `self._fl`, or from the flavour parameter in the free functions. A test enumerates every class in each
      record and asserts it subclasses that flavour's httpcore base and its marker. A test per flavour drives a cancel
      and a deadline through a real client and asserts the flavour's httpx-level timeout in the cause chain.
-   - Every existing `isinstance` on a marker matches either flavour with no change: `openai_backend._address_refusal`'s
+   - Every existing `isinstance` on a marker matches either flavour with no change: `utils/http.py::address_refusal`'s
      cause walk, the marker check in `_classify_httpx_error` (request path only; its `httpx.ConnectError` check stays
      httpx-only, correctly), and `test_http_address_policy.py`'s three sites.
    - The Anthropic backend gets the same named refusal (another site of the pattern; today an Anthropic refusal

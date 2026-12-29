@@ -10,6 +10,7 @@ import fnmatch
 import os
 from dataclasses import dataclass, field
 from enum import Flag, auto
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -448,18 +449,76 @@ class ModeFilesystemConfig:
     accessible_folders: list[str] = field(default_factory=list)  # Additional allowed folders
 
 
+def _strip_trailing(path: str) -> str:
+    """``path`` without trailing separators or ``/.`` components (the root itself is kept; ``""`` is returned as is)."""
+    if not path:
+        return path
+    while True:
+        stripped = path.rstrip(os.sep) or os.sep
+        if stripped.endswith(os.sep + "."):
+            stripped = stripped[:-2] or os.sep
+        if stripped == path:
+            return path
+        path = stripped
+
+
+def refuse_linked_root(path: str, *, what: str) -> None:
+    """Raise :class:`~maxim.exceptions.ContainmentRootRefused` when ``path`` is a symbolic link (#1811).
+
+    The file tools resolve their roots, so a containment root must be a real directory. Only the final component is
+    checked; a parent directory the operator chose (macOS ``/tmp``) is theirs. The check and the tools' later
+    ``realpath`` are two steps: swapping the root in between needs code execution. Trailing ``/`` and ``/.`` are
+    stripped first (``islink`` follows a link when they trail it, so ``link/`` would otherwise pass); nothing else is
+    normalised, since a textual ``..`` collapse would check a different entry from the one the kernel reaches through
+    a linked parent.
+    """
+    if os.path.islink(_strip_trailing(path)):
+        from maxim.exceptions import ContainmentRootRefused
+
+        raise ContainmentRootRefused(
+            f"{what} {path} is a symbolic link; Maxim will not use it as a file-tool root (#1811)."
+        )
+
+
 def get_workspace_path(cwd: str | None = None) -> str:
     """Get the workspace folder path within the current working directory.
+
+    Every reader of the workspace folder goes through here (the tool registry's roots, ``ensure_workspace_exists``,
+    the plan dashboard and logger, the memory agent, the prompt builder), so a linked workspace FOLDER is refused for
+    all of them, before anything is created or written through it (#1811). Links INSIDE a real workspace are handled
+    by ``refuse_linked_workspace`` (its subfolders) and ``open_no_follow`` (the host's own reads and writes).
 
     Args:
         cwd: Current working directory. Uses os.getcwd() if not provided.
 
     Returns:
         Absolute path to the workspace folder.
+
+    Raises:
+        ContainmentRootRefused: the workspace folder is a symbolic link.
     """
     if cwd is None:
         cwd = os.getcwd()
-    return os.path.join(os.path.realpath(cwd), WORKSPACE_FOLDER_NAME)
+    workspace = os.path.join(os.path.realpath(cwd), WORKSPACE_FOLDER_NAME)
+    refuse_linked_root(workspace, what="The workspace folder")
+    return workspace
+
+
+_WORKSPACE_SUBFOLDERS = ("drafts", "notes", "plans", "scratch")
+
+
+def refuse_linked_workspace(cwd: str | None = None) -> str:
+    """Raise :class:`~maxim.exceptions.ContainmentRootRefused` when the workspace folder or one of its subfolders is a
+    symbolic link, creating nothing (#1811). Returns the workspace path.
+
+    Every operational mode checks the workspace it uses, not only the modes that create the scaffold: the plan
+    dashboard and logger write under ``plans/`` in any mode. With an explicit root (``maxim.run()``, the console),
+    that is the root's workspace; of the launch directory only the workspace folder itself is checked.
+    """
+    workspace = get_workspace_path(cwd)
+    for subdir in _WORKSPACE_SUBFOLDERS:
+        refuse_linked_root(os.path.join(workspace, subdir), what="The workspace subfolder")
+    return workspace
 
 
 def ensure_workspace_exists(cwd: str | None = None) -> str:
@@ -478,10 +537,57 @@ def ensure_workspace_exists(cwd: str | None = None) -> str:
     Returns:
         Absolute path to the created/existing workspace folder.
     """
-    workspace_path = get_workspace_path(cwd)
-    for subdir in ("", "drafts", "notes", "plans", "scratch"):
+    workspace_path = refuse_linked_workspace(cwd)  # before creating: makedirs(exist_ok=True) passes over a link
+    for subdir in ("", *_WORKSPACE_SUBFOLDERS):
         os.makedirs(os.path.join(workspace_path, subdir), exist_ok=True)
     return workspace_path
+
+
+_NO_FOLLOW_FLAGS = {
+    "r": os.O_RDONLY,
+    "w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+    "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+}
+
+
+def _refuse_links_under(path: str, base: str) -> None:
+    """Raise ``OSError`` unless ``path`` is under ``base`` with no existing component below ``base`` a link."""
+    import errno
+
+    rel = os.path.relpath(path, base)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        raise OSError(errno.EINVAL, f"{path} is not under {base}")
+    current = base
+    for part in rel.split(os.sep):
+        current = os.path.join(current, part)
+        if os.path.islink(current):  # the final component too: O_NOFOLLOW does not exist on Windows
+            raise OSError(errno.ELOOP, f"{current} is a symbolic link; Maxim does not open it (#1811)")
+
+
+def remove_no_follow(path: str, *, base: str) -> None:
+    """Remove a file under ``base`` (a workspace), never through a linked folder (#1811); a missing file is fine.
+
+    Raises ``OSError(ELOOP)`` for a link anywhere below ``base``, the final component included.
+    """
+    _refuse_links_under(path, base)
+    if os.path.lexists(path):
+        os.remove(path)
+
+
+def open_no_follow(path: str, mode: str, *, base: str) -> Any:
+    """Open a file under ``base`` (a workspace) for Maxim's OWN reads and writes, never through a symbolic link.
+
+    The memory agent's notes and the plan logger's and dashboard's files go through here (#1811). Every existing
+    component from ``base`` down to ``path`` must not be a link, and the final one is opened with ``O_NOFOLLOW``. A
+    link raises ``OSError(ELOOP)``; each caller reports it (the plan logger and dashboard log every
+    ``OSError``; the memory agent logs an ``ELOOP`` and reads no notes). ``mode`` is ``"r"``, ``"w"`` or ``"a"`` (text).
+    """
+    _refuse_links_under(path, base)
+    # O_NOFOLLOW overlaps the link check above (no test can tell them apart): it only matters if a link is swapped in
+    # between the two, and it keeps the open itself from following one.
+    flags = _NO_FOLLOW_FLAGS[mode] | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags, 0o644)
+    return os.fdopen(fd, mode)
 
 
 def get_mode_filesystem_config(
@@ -920,6 +1026,24 @@ _SCAN_SKIP_DIRS: frozenset[str] = frozenset(
         ".ipynb_checkpoints",
     }
 )
+
+
+def link_leads_to_hidden(found: str, real: str, homes: Iterable[str], *, skip: frozenset[str] = frozenset()) -> bool:
+    """Whether ``found`` is a link whose target ``real`` lies in a hidden file or directory, or in one named in ``skip``.
+
+    A directory walk skips those by the link's own name only. Both paths are absolute, ``real`` fully resolved. The
+    target is judged below the deepest directory that holds it, among ``homes`` and the closest one it shares with the
+    link: a project may itself sit under a hidden directory."""
+    if real == found:
+        return False
+    if os.path.splitdrive(real)[0] == os.path.splitdrive(found)[0]:
+        shared = os.path.commonpath([found, real])
+    else:
+        shared = os.path.splitdrive(real)[0] + os.sep
+    holding = (d for d in (*homes, shared) if d == real or real.startswith(d.rstrip(os.sep) + os.sep))
+    home = max(holding, key=len, default=shared)  # Windows: ``shared`` may differ from ``real`` in case only
+    parts = [] if home == real else real[len(home) :].strip(os.sep).split(os.sep)
+    return any(part.startswith(".") or part.lower() in skip for part in parts)
 
 
 def scan_cwd_tree(

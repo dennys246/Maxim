@@ -139,8 +139,9 @@ The shim skips when any of the three trigger conditions are unmet:
 - **cloudflared is installed:** the machine is treated as a potential leader and the
   shim intentionally does nothing. Manually set your role in `config.json` if needed:
   `maxim config set role peer`.
-- **peer.yml is missing or malformed:** run `maxim peer test <url>` to confirm your
-  peer is reachable, then create `~/.config/maxim/peer.yml` manually and restart.
+- **peer.yml is missing or malformed:** run `maxim peer test <url> --key KEY` to confirm
+  your peer is reachable (with no configured leader the command sends no key unless you
+  pass one), then create `~/.config/maxim/peer.yml` manually and restart.
 - **config.json already exists:** the migration only runs when the file is absent.
   Use `maxim config get` to inspect the existing config.
 

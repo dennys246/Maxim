@@ -24,6 +24,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
+from maxim.utils.command_text import event_may_hold_command_text
 from maxim.utils.prompt_text import frame_external
 
 # The coach's experience-derived sub-sections (owner decision 2026-12-01): what the agent learned from its own past
@@ -262,7 +263,9 @@ def _compose_nac_annotations(
             continue
         valence = pred.get("valence", "neutral")
         confidence = pred.get("confidence", 0.0)
-        outcome = frame_external("recalled_cause", str(pred.get("outcome", "unknown outcome")))
+        outcome = frame_external(
+            "recalled_cause", str(pred.get("outcome", "unknown outcome")), secret=event_may_hold_command_text(event)
+        )
 
         if confidence < 0.3:
             continue

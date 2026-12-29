@@ -68,6 +68,8 @@ def _cache_ttl() -> float:
         return _DEFAULT_CACHE_TTL_S
     try:
         val = float(raw)
+        if val != val:  # "nan" parses and min/max turns it into a bound: invalid (D9, B2 #1352)
+            raise ValueError(raw)
     except (ValueError, TypeError):
         return _DEFAULT_CACHE_TTL_S
     return max(_MIN_CACHE_TTL_S, min(_MAX_CACHE_TTL_S, val))
@@ -426,6 +428,8 @@ def _probe_interval() -> float:
         return _DEFAULT_PROBE_INTERVAL_S
     try:
         val = float(raw)
+        if val != val:  # "nan" parses and min/max turns it into a bound: invalid (D9, B2 #1352)
+            raise ValueError(raw)
     except (ValueError, TypeError):
         return _DEFAULT_PROBE_INTERVAL_S
     return max(_MIN_PROBE_INTERVAL_S, min(_MAX_PROBE_INTERVAL_S, val))

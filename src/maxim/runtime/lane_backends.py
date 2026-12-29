@@ -137,6 +137,9 @@ def _safe_float_env(
     except (ValueError, TypeError):
         logger.warning("Invalid %s=%r, using default %s", name, raw, default)
         return default
+    if value != value:  # "nan" parses but passes every bound check: invalid input (D9, B2 #1352)
+        logger.warning("Invalid %s=%r, using default %s", name, raw, default)
+        return default
     if min_value is not None and value < min_value:
         return min_value
     if max_value is not None and value > max_value:
@@ -217,6 +220,30 @@ _lane_env_written: dict[str, tuple[str | None, str]] = {}
 # One projection at a time (#1411 review): a long-lived process (maxim serve) builds routers on several threads, and
 # an undo-then-reproject must never be observed half done. Re-entrant: the projection's helpers call _project_env.
 _lane_env_lock = threading.RLock()
+# The env vars the solo cloud auto-detect exported at startup (``cli_utils.configure_cloud_solo_auto_detect``). It does
+# not fire on a box with a leader, so a leader chosen later in the same process withdraws them.
+_auto_detect_env: dict[str, str] = {}
+
+
+def record_auto_detect_env(name: str, value: str) -> None:
+    """Remember that the cloud auto-detect, not the operator, set ``name``."""
+    with _lane_env_lock:
+        _auto_detect_env[name] = value
+
+
+def _withdraw_cloud_auto_detect(cfg: Any, logger_obj: Any | None) -> None:
+    """Unset what the cloud auto-detect exported once a leader is configured, as a restart would: its cloud profile
+    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays."""
+    from maxim.runtime.config_loader import resolve_setting
+
+    if not _auto_detect_env or not resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+        return
+    for name, value in _auto_detect_env.items():
+        if os.environ.get(name) == value:
+            del os.environ[name]
+    if logger_obj is not None:
+        logger_obj.info("A leader is configured: withdrew the cloud auto-detect (%s)", ", ".join(_auto_detect_env))
+    _auto_detect_env.clear()
 
 
 def _reset_lane_env_applied() -> None:
@@ -235,6 +262,7 @@ def _reset_lane_env_applied() -> None:
     for name in _lane_env_written:  # only this module's marks: it is their one writer
         forget_derived_env(name)
     _lane_env_written.clear()
+    _auto_detect_env.clear()
 
 
 def _project_env(
@@ -491,6 +519,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
+    _withdraw_cloud_auto_detect(cfg, logger_obj)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -513,10 +542,11 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     )
     for field_path, env_name in _llm_env_map:
         try:
-            value, _ = resolve_setting(field_path, config=cfg)
+            value, source = resolve_setting(field_path, config=cfg)
         except Exception:
             continue
-        if value is None or value == "":
+        # A default backend is nobody's choice: exported, it overrode llm.json's and the profile's own (#2043).
+        if value is None or value == "" or (field_path == "llm.backend" and source == "default"):
             continue
         _project_env(env_name, str(value))
 
@@ -1275,7 +1305,7 @@ class LaneBackendManager:
         who get a fresh derivation.
         """
         try:
-            from maxim.models.language.config import load_llm_config
+            from maxim.models.language.config import load_llm_config, open_for_cloud, with_cloud_settings
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("Language model modules not available: %s", e)
@@ -1303,10 +1333,9 @@ class LaneBackendManager:
             # Exec #3; also removes that fold's silent except-pass, Arch #2).
             # An operator-exported env key still wins at the backend (env >
             # config precedence).
-            replace_kwargs: dict[str, Any] = {"cloud_enabled": True}
+            llm_config = open_for_cloud(llm_config)
             if primary.api_key:
-                replace_kwargs["api_key"] = primary.api_key
-            llm_config = dataclasses.replace(llm_config, **replace_kwargs)
+                llm_config = dataclasses.replace(llm_config, api_key=primary.api_key)
 
         if "MAXIM_LLM_N_GPU_LAYERS" not in os.environ:
             try:
@@ -1324,6 +1353,7 @@ class LaneBackendManager:
             llm_config = _inject_placement_tail(llm_config, cfg.placement[1:], lane_name=cfg.name, logger=logger)
         else:
             llm_config = self._maybe_inject_cloud_fallback(cfg, llm_config)
+        llm_config = with_cloud_settings(llm_config)
 
         # Plan 4 C4: inject drain constraint so drained mesh nodes are
         # skipped during dispatch. Returns None (no-op) for non-mesh
@@ -1383,7 +1413,7 @@ class LaneBackendManager:
             return llm_config
 
         try:
-            from maxim.models.language.config import get_profile
+            from maxim.models.language.config import get_profile, open_for_cloud
         except Exception:
             return llm_config
 
@@ -1418,20 +1448,7 @@ class LaneBackendManager:
             priority.append("cloud-fallback")
         routing["provider_priority"] = priority
 
-        # Apply session budget override if set
-        budget = os.environ.get("MAXIM_CLOUD_SESSION_BUDGET", "").strip()
-        if budget:
-            try:
-                routing["max_session_cost"] = float(budget)
-            except ValueError:
-                pass
-
-        return dataclasses.replace(
-            llm_config,
-            cloud_enabled=True,
-            providers=providers,
-            routing=routing,
-        )
+        return open_for_cloud(dataclasses.replace(llm_config, providers=providers, routing=routing))
 
     def _build_remote_backend(
         self, cfg: LaneConfig, primary: ProviderPlacement | None = None, kind: str | None = None
@@ -1453,7 +1470,7 @@ class LaneBackendManager:
         standalone/test callers, who get fresh derivations.
         """
         try:
-            from maxim.models.language.config import load_llm_config
+            from maxim.models.language.config import load_llm_config, open_for_cloud, with_cloud_settings
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("LLM modules not available for remote lane %s: %s", cfg.name, e)
@@ -1558,8 +1575,10 @@ class LaneBackendManager:
                 # long-context window is unreachable by construction).
                 n_ctx=(_served if _served > 0 else base.n_ctx),
                 # Self-hosted is not cloud; cloud lanes still require cloud_enabled.
-                cloud_enabled=(True if kind == "cloud" else base.cloud_enabled),
             )
+            if kind == "cloud":
+                # A peer lane is always on; a cloud one obeys the operator's off-switches (#2043).
+                remote_cfg = open_for_cloud(dataclasses.replace(remote_cfg, enabled=base.enabled))
         except Exception as e:
             logger.warning("Failed to build remote lane config for %s: %s", cfg.name, e)
             return None
@@ -1570,6 +1589,7 @@ class LaneBackendManager:
         # no-op.
         if cfg.placement:
             remote_cfg = _inject_placement_tail(remote_cfg, cfg.placement[1:], lane_name=cfg.name, logger=logger)
+        remote_cfg = with_cloud_settings(remote_cfg)
 
         try:
             return LLMRouter(remote_cfg)
@@ -1599,6 +1619,31 @@ def _config_placement_to_runtime(entry: Any, *, where: str) -> ProviderPlacement
     )
     validate_placement_coherence(p, where=where)
     return p
+
+
+def _warn_cloud_over_leader(lane_configs: dict[str, Any], log: Any | None, *, profile: str | None) -> None:
+    """Say that a saved cloud model can be used instead of the configured leader, unless this build runs another model
+    (``--llm <local>`` replaces it). The rule is ``config_writer.cloud_model_over_leader``."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import get_config
+    from maxim.runtime.config_writer import cloud_model_over_leader
+    from maxim.models.language.config import profile_cloud_flag
+
+    placement = getattr(lane_configs.get("large"), "placement", ())
+    if placement and placement[0].origin is not Origin.CLOUD:
+        return
+    if not placement and profile_cloud_flag(_build_profile(profile)) is not True:
+        return
+    try:
+        model = cloud_model_over_leader(get_config())
+    except (ConfigurationError, OSError):
+        return  # the config reader reports it
+    if model is not None:
+        (log or logging.getLogger(__name__)).warning(
+            "Lane 'large' can send text to a cloud provider (%s) instead of the configured leader: config.json still "
+            "names that cloud model. If you meant to use the leader, set it up again.",
+            model,
+        )
 
 
 def _apply_config_placements(
@@ -1890,18 +1935,10 @@ def _inject_placement_tail(
             priority.append(key)
         any_cloud = any_cloud or is_cloud
     routing["provider_priority"] = priority
-    budget = os.environ.get("MAXIM_CLOUD_SESSION_BUDGET", "").strip()
-    if budget:
-        try:
-            routing["max_session_cost"] = float(budget)
-        except ValueError:
-            pass
-    return dataclasses.replace(
-        llm_config,
-        providers=providers,
-        routing=routing,
-        cloud_enabled=(llm_config.cloud_enabled or any_cloud),
-    )
+    from maxim.models.language.config import open_for_cloud
+
+    compiled = dataclasses.replace(llm_config, providers=providers, routing=routing)
+    return open_for_cloud(compiled) if any_cloud else compiled
 
 
 def _refuse_unserved_cloud_lane_env() -> None:
@@ -2812,6 +2849,7 @@ def _primary_router_and_manager(
     # llama-cpp-server. For a derived lane this yields [<spawned/derived primary>,
     # CLOUD]; the tail-injection then builds the fallback once.
     lane_configs = _apply_cloud_fallback_override(lane_configs, logger, _has_peer_config)
+    _warn_cloud_over_leader(lane_configs, logger, profile=profile)
 
     fn_router = _function_router_for(lane_configs, _llm_json_func_config)
 

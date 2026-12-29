@@ -19,9 +19,11 @@ from typing import TYPE_CHECKING, Any
 from maxim.tools.base import Effect, Tool, ToolErrorKind, ToolOutput, current_policy
 from maxim.tools.registry import EffectAdmission
 from maxim.utils.call_identity import CallRole
+from maxim.utils.command_text import frame_marks
 from maxim.utils.deadline import Deadline
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.net import redact_urls
+from maxim.utils.prompt_text import frame_external
 
 if TYPE_CHECKING:
     from maxim.simulation.introspection import Observer
@@ -317,14 +319,17 @@ def _action_summary(a: Any, cap: int = 500) -> dict[str, Any]:
     """One AUT action as the narrator reads it: tool, outcome, output and, for speech, the words (#1261).
 
     ``output`` is the tool's result, which for ``respond`` is a delivery receipt; ``utterance`` is what the
-    agent said, so the narrator never has to recover it from the receipt. Both are cut to *cap* characters.
+    agent said, so the narrator never has to recover it from the receipt. Both are cut to *cap* characters. What a
+    private tool returned (a file, a memory) is framed as such: the tools that show this summary are INTERNAL.
     """
     summary: dict[str, Any] = {"tool": a.tool_name, "success": a.result_success}
     if a.blocked:
         summary["blocked"] = True
         summary["reason"] = a.block_reason
     if a.result_output:
-        summary["output"] = str(a.result_output)[:cap]
+        output = str(a.result_output)[:cap]
+        marks = frame_marks(a.tool_name)
+        summary["output"] = frame_external(a.tool_name or "tool", output, **marks) if any(marks.values()) else output
     if a.utterance:
         summary["utterance"] = a.utterance[:cap]
     return summary

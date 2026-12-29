@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 from maxim.agents.bus import ToolErrorKind
 from maxim.tools.code_tools import CodeSearchTool
@@ -131,3 +134,95 @@ class TestCodeSearchTool:
 
         assert result.success is False
         assert result.error_kind is ToolErrorKind.FILE_NOT_FOUND
+
+
+class TestLinksOutOfTheProject:
+    """Every hit is judged by the file it resolves to."""
+
+    def _found(self, root: Path, allowed: list[Path] | None, **kwargs) -> list[str]:
+        tool = CodeSearchTool(allowed_dirs=[str(d) for d in allowed] if allowed else None)
+        result = tool.execute(pattern="CANARY", path=str(root), **kwargs)
+        assert result.success is True
+        assert result.metadata["files_searched"] >= 1, "the project's own file was searched"
+        return [match["file"] for match in result.metadata["results"]]
+
+    def _project(self, tmp_path: Path) -> tuple[Path, Path]:
+        project, outside = tmp_path / "project", tmp_path / "outside"
+        project.mkdir()
+        outside.mkdir()
+        (project / "own.py").write_text("CANARY own\n", encoding="utf-8")
+        (outside / "secret.py").write_text("CANARY secret\n", encoding="utf-8")
+        return project, outside
+
+    def test_a_linked_file_outside_is_not_read(self, tmp_path: Path) -> None:
+        project, outside = self._project(tmp_path)
+        (project / "conf.py").symlink_to(outside / "secret.py")
+        assert self._found(project, [project]) == ["own.py"]
+
+    def test_a_linked_folder_outside_is_not_read(self, tmp_path: Path) -> None:
+        project, outside = self._project(tmp_path)
+        (project / "vendor").symlink_to(outside, target_is_directory=True)
+        assert self._found(project, [project]) == ["own.py"]
+        # a file pattern that names the link walks through it
+        (project / "vendor2").mkdir()
+        (project / "vendor2" / "own.py").write_text("CANARY\n", encoding="utf-8")
+        assert self._found(project, [project], file_pattern="vendor*/*.py") == ["vendor2/own.py"]
+
+    def test_a_linked_single_file_outside_is_refused(self, tmp_path: Path) -> None:
+        project, outside = self._project(tmp_path)
+        (project / "conf.py").symlink_to(outside / "secret.py")
+        result = CodeSearchTool(allowed_dirs=[str(project)]).execute(pattern="CANARY", path=str(project / "conf.py"))
+        assert result.success is False and result.error_kind == ToolErrorKind.PERMISSION_DENIED
+
+    def test_a_link_into_a_hidden_folder_is_skipped_like_the_folder(self, tmp_path: Path) -> None:
+        project, _ = self._project(tmp_path)
+        (project / ".git").mkdir()
+        (project / ".git" / "config").write_text("CANARY token\n", encoding="utf-8")
+        (project / "settings.txt").symlink_to(project / ".git" / "config")
+        assert self._found(project, [project]) == ["own.py"]
+
+    def test_a_link_inside_the_project_is_still_searched(self, tmp_path: Path) -> None:
+        """Also when the project itself sits under a hidden directory, and with no allowed directories set."""
+        base = tmp_path / ".worktrees"
+        base.mkdir()
+        project, outside = self._project(base)
+        (project / "alias.py").symlink_to(project / "own.py")
+        assert self._found(project, [project]) == ["alias.py", "own.py"]
+        assert self._found(project, None) == ["alias.py", "own.py"]
+        (tmp_path / "open").mkdir()
+        free, elsewhere = self._project(tmp_path / "open")
+        (free / "conf.py").symlink_to(elsewhere / "secret.py")
+        assert self._found(free, None) == ["conf.py", "own.py"]
+
+    def test_a_link_to_a_sibling_folder_is_found_below_a_hidden_parent(self, tmp_path: Path) -> None:
+        """The search starts in ``src/`` and the link leads to ``lib/``: judged below the directory they share."""
+        project = tmp_path / ".worktrees" / "p"
+        (project / "src").mkdir(parents=True)
+        (project / "lib").mkdir()
+        (project / "src" / "own.py").write_text("CANARY\n", encoding="utf-8")
+        (project / "lib" / "b.py").write_text("CANARY\n", encoding="utf-8")
+        (project / "src" / "link.py").symlink_to(project / "lib" / "b.py")
+        for allowed in (None, [tmp_path], [tmp_path, project], [project]):
+            assert self._found(project / "src", allowed) == ["link.py", "own.py"], allowed
+
+    def test_an_allowed_hidden_folder_can_be_linked_to(self, tmp_path: Path) -> None:
+        project, _ = self._project(tmp_path)
+        notes = tmp_path / ".notes"
+        notes.mkdir()
+        (notes / "n.py").write_text("CANARY\n", encoding="utf-8")
+        (project / "n.py").symlink_to(notes / "n.py")
+        assert self._found(project, [project, notes]) == ["n.py", "own.py"]
+        assert self._found(project, [tmp_path]) == ["own.py"]
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may enter any directory")
+    def test_a_link_that_cannot_be_followed_does_not_end_the_search(self, tmp_path: Path) -> None:
+        project, _ = self._project(tmp_path)
+        closed = tmp_path / "closed"
+        closed.mkdir()
+        (closed / "x.py").write_text("CANARY\n", encoding="utf-8")
+        (project / "a.py").symlink_to(closed / "x.py")
+        closed.chmod(0)
+        try:
+            assert self._found(project, [project]) == ["own.py"]
+        finally:
+            closed.chmod(0o700)

@@ -30,6 +30,9 @@ from maxim.turn.fallback import (  # noqa: F401
     evaluate_unary_math,
     generate_llm_fallback,
 )
+from maxim.utils.command_text import may_hold_command_text
+from maxim.utils.content_safety import one_line_text
+from maxim.utils.prompt_text import frame_external
 from maxim.utils.prompts import get_fallback_responses
 
 if TYPE_CHECKING:
@@ -62,6 +65,8 @@ class ReasoningEntry:
             from maxim.utils.content_safety import drop_unbalanced_frames
 
             summary = drop_unbalanced_frames(summary)[0]
+        if summary and may_hold_command_text(self.action_tool):  # framed on one line, so no truncator can cut it open
+            summary = frame_external(self.action_tool, one_line_text(summary), secret=True).replace("\n", " ")
         return f"- {self.action_tool}: {reason} [{status}: {summary}]"
 
 
