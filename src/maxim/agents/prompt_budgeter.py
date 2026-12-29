@@ -40,11 +40,10 @@ _UNSET = _Unset.UNSET
 # The header=None data sections allowed to open with a line that reads as a section boundary (#1753): builder-written
 # headers over the agent's own roster and learned annotations of it (the tool rosters, the hallucinated-tools hint,
 # the cluster-bias and grayscale annotations, whose lines are tool names and bands), the acting coach (several builder
-# headers), the foundational text (the packaged Constitution preamble, quoted verbatim, never a workspace file), and
-# prefetch (a builder banner over file contents and summaries that are framed, and file names, topics and patterns
-# each flattened to one line, ``runtime/prefetch.py::_one_line``). None carries outside text that can span a line
-# outside a frame. Every other data section that names its own header passes it as ``header=``, so its body is neutralized
-# and cannot forge a section line; ``PromptBudgeter.add`` refuses one that does not.
+# headers), and the foundational text (the packaged Constitution preamble, quoted verbatim, never a workspace file).
+# None carries outside text that can span a line outside a frame. Every other data section that names its own header
+# passes it as ``header=``, so its body is neutralized and cannot forge a section line; ``PromptBudgeter.add`` refuses
+# one that does not.
 SELF_HEADED_SECTIONS: frozenset[str] = frozenset(
     {
         "tools",
@@ -54,7 +53,6 @@ SELF_HEADED_SECTIONS: frozenset[str] = frozenset(
         "grayscale_tools",
         "acting_coach",
         "foundational",
-        "prefetch_context",
     }
 )
 

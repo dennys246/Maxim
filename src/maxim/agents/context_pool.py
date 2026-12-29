@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
+from maxim.utils.command_text import may_hold_command_text
 from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.net import redact_urls
-from maxim.utils.prompt_text import sourced_line
+from maxim.utils.prompt_text import frame_external, sourced_line
 
 if TYPE_CHECKING:
     from maxim.agents.bus import Percept
@@ -251,7 +252,8 @@ def render_entry(entry: ContextEntry, *, framed: bool = True) -> str:
     from maxim.utils.content_safety import one_line_text
 
     if entry.restored:
-        return sourced_line(entry.content, InputSource.UNKNOWN, restored=True)
+        line = sourced_line(entry.content, InputSource.UNKNOWN, restored=True)
+        return _secret_line("restored", line) if framed and _holds_command_text(entry) else line
     live = entry.live
     kind = live.get("kind")
     if kind == "percept":
@@ -264,10 +266,27 @@ def render_entry(entry: ContextEntry, *, framed: bool = True) -> str:
     if kind == "raw":
         return sourced_line(entry.content, InputSource.UNKNOWN)
     if kind == "summary":
-        return sourced_line(live["summary"], lead="[Previous context summary]", summary=True)
+        line = sourced_line(live["summary"], lead="[Previous context summary]", summary=True)
+        return _secret_line("summary", line) if framed and _holds_command_text(entry) else line
     if kind == "builder":
         return one_line_text(entry.content)
     return sourced_line(entry.content, InputSource.UNKNOWN)
+
+
+def _holds_command_text(entry: ContextEntry) -> bool:
+    """Whether *entry*'s text may hold a command's output (``utils/command_text.py``): an outcome by its tool, a
+    summary by what it summarized. An entry read back from disk no longer says what a summary was made of, so a
+    restored summary, and any type but the three that never hold a tool's text, counts as one that may."""
+    if entry.entry_type == "outcome":
+        return may_hold_command_text(entry.metadata.get("tool"))
+    if entry.restored:
+        return entry.entry_type not in ("percept", "agent_state", "conversation")
+    return bool(entry.live.get("secret"))
+
+
+def _secret_line(label: str, line: str) -> str:
+    """*line* inside a frame marked secret, still one physical line."""
+    return frame_external(f"context_{label}", line, secret=True).replace("\n", " ")
 
 
 def _render_percept(live: dict[str, Any]) -> str:
@@ -299,7 +318,8 @@ def _render_outcome(live: dict[str, Any], *, framed: bool) -> str:
     if not framed:
         return f"{head}: {text}"
     external = output_is_external(tool, untrusted_output=bool(live.get("untrusted_output")))
-    return f"{head}: {frame_tool_output(tool, text, external=external).replace(chr(10), ' ')}"
+    frame = frame_tool_output(tool, text, external=external, secret=may_hold_command_text(tool))
+    return f"{head}: {frame.replace(chr(10), ' ')}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -336,6 +356,7 @@ class ContextPool:
         self._entries: list[ContextEntry] = []
         self._summaries: list[str] = []  # Accumulated summaries
         self._restored_summaries = 0  # how many of ``_summaries`` (the first ones) were read back from disk (#1943 Q2)
+        self._secret_summaries: set[int] = set()  # which of ``_summaries`` may hold a command's output (this process)
         self._conversation_history: list[ConversationTurn] = []  # Conversation turns
         self._lock = threading.RLock()  # RLock for reentrant safety
         self._total_observations = 0
@@ -548,6 +569,9 @@ class ContextPool:
             summary = self._fallback_summarize(old_entries)
 
         # Store summary and replace entries
+        secret = any(_holds_command_text(e) for e in old_entries)
+        if secret:
+            self._secret_summaries.add(len(self._summaries))
         self._summaries.append(summary)
 
         # Create summary entry
@@ -556,7 +580,7 @@ class ContextPool:
             entry_type="summary",
             content=f"[Previous context summary] {summary}",
             metadata={"entries_summarized": len(old_entries)},
-            live={"kind": "summary", "summary": summary},
+            live={"kind": "summary", "summary": summary, "secret": secret},
         )
 
         self._entries = [summary_entry] + recent_entries
@@ -599,6 +623,12 @@ class ContextPool:
     # Context Retrieval
     # ─────────────────────────────────────────────────────────────────────────
 
+    def _summary_line(self, i: int) -> str:
+        """The *i*-th kept summary as one line, framed when it may hold a command's output (a restored one may)."""
+        restored = i < self._restored_summaries
+        line = sourced_line(self._summaries[i], summary=True, restored=restored)
+        return _secret_line("summary", line) if restored or i in self._secret_summaries else line
+
     def get_context_text(self, max_tokens: int | None = None) -> str:
         """Get the full context as text for LLM prompts, rendered at read time (``render_entry``, #1943 PR B): every
         line is one entry, tagged by its origin; a summary line carries the summary tag. Never cached: an outcome's
@@ -610,10 +640,7 @@ class ContextPool:
             if self._summaries:
                 parts.append("=== Historical Context ===")
                 start = max(0, len(self._summaries) - 3)  # Keep last 3 summaries; a restored one is tagged so
-                parts.extend(
-                    sourced_line(self._summaries[i], summary=True, restored=i < self._restored_summaries)
-                    for i in range(start, len(self._summaries))
-                )
+                parts.extend(self._summary_line(i) for i in range(start, len(self._summaries)))
 
             # Add current entries
             if self._entries:
@@ -718,6 +745,7 @@ class ContextPool:
             self._entries.clear()
             self._summaries.clear()
             self._restored_summaries = 0
+            self._secret_summaries.clear()
             self._conversation_history.clear()
             self._total_observations = 0
 

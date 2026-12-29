@@ -18,7 +18,9 @@ from maxim.decisions.nac import NAc
 from maxim.proprioception.pain import PainDetector, PainKind, PainSignal, PainType, failure_pain_kind
 from maxim.memory.encoding import EncodingContractError
 from maxim.utils.call_identity import CallRole, role_scope
+from maxim.utils.command_text import frame_marks
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.prompt_text import frame_external
 
 if TYPE_CHECKING:
     from maxim.decisions.temporal_credit import TemporalCreditDistributor
@@ -799,6 +801,12 @@ class ToolPainBridge:
             )
 
         # LLM-generated reflection
+        marks = frame_marks(tool_name)
+        if any(marks.values()):  # the context repeats the error, so both are framed
+            error = frame_external("tool_error", str(error), **marks)
+            shown_context = frame_external("tool_error", str(context), **marks)
+        else:
+            shown_context = str(context)
         prompt = (
             f"A tool execution failed unexpectedly. Briefly explain what "
             f"went wrong and what to try differently next time.\n"
@@ -806,7 +814,7 @@ class ToolPainBridge:
             f"Error: {error}\n"
             f"Expected outcome value: {surprising_links[0].predicted_value:.2f}\n"
             f"Actual: failure (RPE={surprising_links[0].last_rpe:.2f})\n"
-            f"Context: {context}\n"
+            f"Context: {shown_context}\n"
             f"Reply in 1-2 sentences."
         )
         try:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from maxim.memory.layer import activate_after_use
 from maxim.tools.base import Effect, Tool, ToolResult
+from maxim.utils.command_text import may_hold_command_text
 from maxim.utils.prompt_text import frame_external
 from maxim.utils.logging import log_swallowed_exception
 
@@ -363,7 +364,12 @@ class ExamineTool(Tool):
                 if not text or text.lower() in shown_now:
                     continue
                 # The recalled sentence is stored text from outside the agent: framed where it is produced (#1444).
-                line = f"You recall: {frame_external('recalled_input', text)}"
+                # A memory that names no tool is safe only for what it heard: a stored pain signal quotes a tool's error.
+                heard = str(getattr(m, "input_text", "") or "").replace("\n", " ")
+                heard_it = not m.tool_name and text.rstrip(".") in heard
+                secret = not heard_it and may_hold_command_text(m.tool_name)
+                # Marked private too: this result is INTERNAL, so nothing else keeps a memory from a cloud model.
+                line = f"You recall: {frame_external('recalled_input', text, secret=secret, private=True)}"
                 shown_now.add(text.lower())  # one line per sentence, whatever its case
                 observations.append(line)
                 recalled[line] = m.id

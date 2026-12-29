@@ -616,6 +616,28 @@ def _fresh_device_state_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_saved_model_per_test() -> Iterator[None]:
+    """Give every test an empty saved-model choice (``util/active_llm_model[.<role>].txt``).
+
+    ``maxim.run(model=...)``, ``research(model=...)`` and ``--llm`` save the model for the next session, and a router
+    build restores it. HOME is redirected once per PROCESS, so a model one test named was restored in every later
+    test's build: ``test_api_verbs``'s ``test-model`` outranked the cloud setup in ``test_mesh_setup_over_cloud``, in
+    the shard that runs both (the cost-ledger fixture's order-dependent class above).
+    """
+    util = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util"
+
+    def clear() -> None:
+        for state in util.glob("active_llm_model*.txt"):
+            state.unlink(missing_ok=True)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@pytest.fixture(autouse=True)
 def _advisory_check_stubbed() -> Iterator[None]:
     """The advisory check (#1295) in tests: no run-start read, no fetch, and a fresh cache in the test HOME.
 
@@ -829,6 +851,23 @@ def _scrub_sdk_base_url_env(monkeypatch):
     once when one is set, and doctor's cloud-endpoint rows report it. Tests that want one set it themselves."""
     for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _forget_built_client_proxies():
+    """``utils/http.py::env_proxy_carries`` remembers the proxy settings every SDK client of the process was built with:
+    a test that builds one behind a proxy must not change what a later test reads.
+
+    Restores by hand, never through ``monkeypatch``: asking for it here sets it up before the leak guards, so a test's
+    own patches would be undone only after the guards had already read them as leaks."""
+    http = sys.modules.get("maxim.utils.http")
+    if http is None:
+        yield
+        return
+    before = http._sdk_client_proxy_maps
+    http._sdk_client_proxy_maps = set()
+    yield
+    http._sdk_client_proxy_maps = before
 
 
 @pytest.fixture(autouse=True)

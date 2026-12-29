@@ -465,6 +465,12 @@ class _AnthropicBackend:
                 last_err = e
                 if _is_auth_error(e):
                     self._client = None
+                from maxim.utils.http import address_refusal  # lazy: the import closure stays httpx-free
+
+                refused = address_refusal(e)
+                if refused is not None:  # the SDK says only "Connection error."; a retry would be refused again
+                    warn("Anthropic call refused: %s", refused)
+                    break
                 # Capacity errors (429 rate / 529 overloaded) get a larger retry
                 # budget AND aggressive exponential backoff so a transient
                 # throttle/overload window doesn't fail the turn; everything else

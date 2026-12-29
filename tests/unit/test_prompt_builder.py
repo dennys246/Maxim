@@ -10,6 +10,7 @@ from maxim.agents.autonomy import AutonomyLevel
 from maxim.agents.prompt_builder import (
     build_planning_banner,
     build_modification_section,
+    proposed_action_body,
     build_identity_section,
     build_datetime_section,
     build_tools_section,
@@ -87,13 +88,14 @@ class TestBuildModificationSection:
             "user_modification": "search for Denver weather instead",
         }
         result = build_modification_section(mod)
-        assert "internet_search" in result
-        assert "weather" in result
-        assert "Denver" in result
+        action = proposed_action_body(mod)
+        assert "internet_search" in action
+        assert '"query": "weather"' in action and "user asked about weather" in action
+        assert "Denver" in result and "internet_search" not in result
         assert "ACTION MODIFICATION REQUESTED" in result
 
     def test_missing_keys_use_defaults(self):
-        result = build_modification_section({})
+        result = proposed_action_body({})
         assert "unknown" in result
         assert "not provided" in result
 

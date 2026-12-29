@@ -1001,7 +1001,7 @@ def test_a_recalled_texts_outcome_is_labelled_external_like_its_follow_up():
         outcomes, 5, {"tool": "memory_recall", "success": True, "result": "x"}, untrusted_output=True, refused=None
     )
     prompt = _prompt(_Context().inner, recent_outcomes=outcomes)
-    assert "tool=memory_recall source=external, untrusted" in prompt, prompt[-600:]
+    assert "tool=memory_recall class=secret source=external, untrusted" in prompt, prompt[-600:]
 
 
 def test_zero_width_inside_the_marker_word_is_neutralized_on_the_routers_pass():

@@ -421,7 +421,8 @@ class TestRefusalCap:
 
         for previous, after in (
             ({"refused": True}, None),
-            ({"error": "Rejected by autonomy: x"}, None),
+            ({"autonomy_rejected": True}, None),
+            ({"error": "Rejected by autonomy: x"}, 1),  # a command can print the words; only the mark counts (#2057)
             ({"success": True}, 1),
             (None, 1),
         ):
@@ -1209,7 +1210,7 @@ class TestFollowupRendering:
     def test_the_framing_source(self, tool: str, untrusted: bool, source: str) -> None:
         from maxim.runtime.loop_submit import _framed_followup
 
-        followup = SimpleNamespace(tool=tool, result=None, untrusted_output=untrusted)  # reads tool/result/untrusted
+        followup = SimpleNamespace(tool=tool, result=None, untrusted_output=untrusted, ran=())  # all it reads
         name, framed = _framed_followup(followup)
         assert name == tool
         assert re.sub(r"id=[0-9a-f]{8}", "id=N", framed) == (
@@ -1233,6 +1234,7 @@ class TestFollowupRendering:
             ("untrusted_output", False, False),
             ("origin", InputSource.UNKNOWN, False),
             ("query_origin", "REQUIRED", True),
+            ("ran", (), False),  # #2057: whose sensitivity the result takes
         ]
         with pytest.raises(TypeError):
             ActionFollowup("t", "r", "q", "process", "active", 0.0)  # type: ignore[call-arg]  # no query_origin
@@ -1247,6 +1249,7 @@ class TestFollowupRendering:
             "framed_result",
             "query",
             "query_origin",
+            "ran",
         ]
         assert FollowupView.__dataclass_params__.frozen is True  # type: ignore[attr-defined]
 

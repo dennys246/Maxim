@@ -406,6 +406,19 @@ always use a configured proxy. To keep one backend off every proxy regardless of
 applies. Only `maxim_peer` and `openai` provider entries read the key, and lanes configured with `maxim peer connect`
 or `maxim config set lanes.*` cannot set it.
 
+A proxy can read everything sent to an `http://` server, the prompts and the server's key included. That covers a Maxim
+leader on your network, unless its host is in `NO_PROXY`. The safety review of code is never sent that way: while a
+proxy carries an `http://` leader, the review uses its built-in patterns only. All other calls to the leader still go
+through the proxy. List the leader's host in `NO_PROXY` to send everything to it directly and get the model's review
+back.
+
+### Redirects
+
+Maxim sends a model server marked `allow_local_endpoints` your prompts unredacted, so it never lets that server pass
+them on. A redirect to another scheme, host or port is refused, and the log says where it pointed. If your server
+redirects `http://` to `https://`, or to another address, set `base_url` to the final URL. A redirect to another path on
+the same server works.
+
 ### Auto-spawn (Phase 6) — zero-terminal setup
 
 If you have a GPU and the `[llm-server]` extra installed, Maxim will **automatically launch a llama-cpp-server subprocess** at startup, wire the large lane to it, and shut it down when Maxim exits. No second terminal needed.
@@ -656,10 +669,10 @@ maxim peer test https://maxim.yourdomain.com/v1 --key sk-ant-xxx
 Runs four checks:
 1. DNS resolution
 2. HTTP(S) handshake
-3. `GET /v1/models` (401 → tells you the key is wrong)
+3. `GET /v1/models` (401 → says whether a key was sent: none sent → pass `--key` or use the leader's URL exactly as configured; key sent → it was rejected, re-pair with the current key)
 4. Chat completion round-trip with latency timing
 
-Uses `MAXIM_LANE_LARGE_REMOTE_API_KEY` from env if `--key` isn't passed. Exit code 0 = fully working, 1 = any failure.
+Without `--key`, it sends the key configured for that exact URL (`MAXIM_LANE_LARGE_REMOTE_URL` / `MAXIM_LANE_LARGE_REMOTE_API_KEY`, else config.json's `lanes.large`, written by `maxim peer connect`, else peer.yml), and no key to other URLs. The URL and the key are each read from the environment first, then from config.json, so if you override only the URL, the saved key goes with it. Exit code 0 = fully working, 1 = any failure.
 
 #### Interpreting peer-test failures
 

@@ -8,8 +8,8 @@
   },
   "packages": {
     "maxim/<root>": {
-      "percent": 80.2,
-      "missing": 944
+      "percent": 81.2,
+      "missing": 905
     },
     "maxim/advisor": {
       "percent": 98.9,
@@ -60,8 +60,8 @@
       "missing": 5
     },
     "maxim/doctor": {
-      "percent": 82.2,
-      "missing": 453
+      "percent": 83.5,
+      "missing": 435
     },
     "maxim/embodied_runtime": {
       "percent": 58.9,
@@ -96,15 +96,15 @@
       "missing": 486
     },
     "maxim/integration": {
-      "percent": 76.3,
-      "missing": 377
+      "percent": 77.5,
+      "missing": 368
     },
     "maxim/interactive": {
       "percent": 54.8,
       "missing": 361
     },
     "maxim/math": {
-      "percent": 45.1,
+      "percent": 46.2,
       "missing": 600
     },
     "maxim/memory": {
@@ -128,8 +128,8 @@
       "missing": 646
     },
     "maxim/planning": {
-      "percent": 81.0,
-      "missing": 283
+      "percent": 83.5,
+      "missing": 248
     },
     "maxim/prompts": {
       "percent": 88.4,
@@ -184,8 +184,8 @@
       "missing": 16
     },
     "maxim/utils": {
-      "percent": 75.3,
-      "missing": 1863
+      "percent": 77.1,
+      "missing": 1835
     }
   },
   "files": {
@@ -206,8 +206,8 @@
       "missing": 0
     },
     "src/maxim/models/language/router.py": {
-      "percent": 85.5,
-      "missing": 175
+      "percent": 87.4,
+      "missing": 159
     },
     "src/maxim/planning/plan_events.py": {
       "percent": 100.0,

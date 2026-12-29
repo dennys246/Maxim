@@ -507,10 +507,15 @@ def test_an_offline_refusal_is_a_security_refusal_too() -> None:
     """#1315 item 10a: the offline latch's refusal is not an outage either, so every "re-raise before degrading"
     handler re-raises it (``maxim.exceptions.SECURITY_REFUSALS``)."""
     from maxim import _offline
-    from maxim.exceptions import SECURITY_REFUSALS, LeaderRefusal, SandboxUnavailable
+    from maxim.exceptions import SECURITY_REFUSALS, ContainmentRootRefused, LeaderRefusal, SandboxUnavailable
     from maxim.utils.logging import warn_unless_refusal
 
-    assert set(SECURITY_REFUSALS) == {LeaderRefusal, _offline.OfflineRefusal, SandboxUnavailable}  # #1596
+    assert set(SECURITY_REFUSALS) == {
+        LeaderRefusal,
+        _offline.OfflineRefusal,
+        ContainmentRootRefused,  # #1811
+        SandboxUnavailable,  # #1596
+    }
     with pytest.raises(_offline.OfflineRefusal):
         warn_unless_refusal("x %s", _offline.OfflineRefusal("lane refused"))
 

@@ -377,6 +377,8 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
         logger.info("C7a auto-detect skipped: config.json sets llm.profile=%s (not a cloud profile)", configured)
         return
 
+    from maxim.runtime.lane_backends import record_auto_detect_env
+
     # Pick the highest-priority available profile
     chosen_env, chosen_profile = available[0]
     n_keys_present = len(available)
@@ -393,6 +395,8 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
         if value is None:
             return
         os.environ[name] = value
+        if name not in ("MAXIM_LLM_REDACTION_POLICY", "MAXIM_CLOUD_SESSION_BUDGET"):  # limits stay with a leader too
+            record_auto_detect_env(name, value)
         logger.info(
             "C7a auto-detect (solo + %s present): %s=%s%s",
             chosen_env,

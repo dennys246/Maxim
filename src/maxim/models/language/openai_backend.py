@@ -125,20 +125,6 @@ def _parse_processing_ms(headers: Any) -> float | None:
         return None
 
 
-def _address_refusal(exc: BaseException) -> str | None:
-    """The connect-time address refusal (#921) inside an SDK error's cause chain, if any."""
-    from maxim.utils.http import AddressRefused
-
-    cur: BaseException | None = exc
-    for _ in range(8):
-        if cur is None:
-            return None
-        if isinstance(cur, AddressRefused):
-            return str(cur)
-        cur = cur.__cause__ or cur.__context__
-    return None
-
-
 def _wait_unless_abandoned(seconds: float) -> bool:
     """Sleep ``seconds`` between retries; True when cut short by a process shutdown OR the call's own cancel (its
     caller abandoned it: a timeout, a worker stop). ``shutdown_wait`` alone woke only on the shutdown, so an abandoned
@@ -505,11 +491,13 @@ class _OpenAIBackend:
                 last_err = e
                 if _is_auth_error(e):
                     self._client = None  # the checked http client is retired, closed at unload (#921)
-                refused = _address_refusal(e)
+                from maxim.utils.http import address_refusal  # lazy: the import closure stays httpx-free
+
+                refused = address_refusal(e)
                 if refused is not None:
-                    # #921: the SDK reports a refused dial as a bare "Connection error."; say why and
-                    # take the normal final-failure path. This loop does not retry it (the SDK's own
-                    # max_retries has already re-tried the dial, each refused before any byte is sent).
+                    # #921: the SDK reports a refusal as a bare "Connection error."; say why and take the
+                    # normal final-failure path. This loop does not retry it (the SDK's own max_retries
+                    # already has).
                     log.warning("OpenAI-compatible backend %s: %s", self._provider_key, refused)
                     break
 

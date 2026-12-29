@@ -1505,14 +1505,37 @@ def test_d19_raises_before_the_latch_clears_and_undoes_its_own_media_release(sdk
     assert reacquired  # the refused connect's own release is undone
 
 
+def _requests_utils_or_stub(monkeypatch):
+    """The real ``requests.utils`` where it is installed, else a stub that never proxies, so a test of the
+    ``websockets`` half runs on a lane without ``requests`` instead of skipping (a skip for ``requests`` names no
+    required extra, so ``--require-extras`` would let it pass silently)."""
+    import importlib
+    import importlib.util
+    import sys
+    import types
+
+    if importlib.util.find_spec("requests") is not None:
+        return importlib.import_module("requests.utils")
+    stub = types.ModuleType("requests.utils")
+    stub.get_environ_proxies = lambda url, no_proxy=None: {}  # type: ignore[attr-defined]
+    stub.select_proxy = lambda url, proxies: None  # type: ignore[attr-defined]
+    stub.getproxies = stub.proxy_bypass = None  # type: ignore[attr-defined]  # replaced by _no_platform_proxies
+    parent = types.ModuleType("requests")
+    parent.utils = stub  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "requests", parent)
+    monkeypatch.setitem(sys.modules, "requests.utils", stub)
+    return stub
+
+
 def _no_platform_proxies(monkeypatch):
-    """Env-only resolution on any host (review W7): a Mac's system proxy must not leak into these tests. Skips where
-    the reachy extra's ``requests`` / ``websockets`` are not installed (the CI unit lane)."""
+    """Env-only resolution on any host (review W7): a Mac's system proxy must not leak into these tests. Needs the
+    real ``websockets`` (the console extra, so a skip here fails a ``--require-extras=console`` lane); ``requests``
+    is real where installed, else stubbed (:func:`_requests_utils_or_stub`)."""
     import os
     import urllib.request
 
-    pytest.importorskip("websockets.uri")
-    requests_utils = pytest.importorskip("requests.utils")
+    pytest.importorskip("websockets")
+    requests_utils = _requests_utils_or_stub(monkeypatch)
 
     for name in [n for n in os.environ if n.lower().endswith("_proxy")]:
         monkeypatch.delenv(name, raising=False)
@@ -1526,14 +1549,33 @@ def _urls(address):
     return f"ws://{address}:8000/ws/sdk", f"http://{address}:8000/"
 
 
-def test_sdk_client_proxies_asks_each_library_and_honours_no_proxy(monkeypatch):
+def _websockets_major() -> int:
+    import websockets.version
+
+    return int(str(websockets.version.version).split(".", 1)[0])
+
+
+def test_sdk_client_proxies_asks_the_real_websockets_and_honours_no_proxy(monkeypatch):
+    """The installed ``websockets``' OWN resolver, wherever its version keeps it: the guard that catches the
+    resolver moving again (16.0 moved it to ``websockets.proxy``, and the old lookup read that as "direct").
+    Before 15.0 ``websockets`` has no proxy support, so it never proxies."""
     _no_platform_proxies(monkeypatch)
     assert maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).direct
     monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
     monkeypatch.setenv("NO_PROXY", ROBOT_IP)
     assert maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).direct
-    proxied = maxim_http.sdk_client_proxies(*_urls("10.42.0.8")).proxied
-    assert any(p.startswith("websockets") for p in proxied) and any(p.startswith("requests") for p in proxied)
+    found = maxim_http.sdk_client_proxies(*_urls("10.42.0.8"))
+    assert not any(u.startswith("websockets") for u in found.unanswered)
+    assert any(p.startswith("websockets") for p in found.proxied) is (_websockets_major() >= 15)
+
+
+def test_sdk_client_proxies_asks_the_real_requests_and_honours_no_proxy(monkeypatch):
+    pytest.importorskip("requests.utils")  # the real library, not the stub
+    _no_platform_proxies(monkeypatch)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("NO_PROXY", ROBOT_IP)
+    assert not any(p.startswith("requests") for p in maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).proxied)
+    assert any(p.startswith("requests") for p in maxim_http.sdk_client_proxies(*_urls("10.42.0.8")).proxied)
 
 
 def test_sdk_client_proxies_reports_a_resolver_that_fails(monkeypatch):
@@ -1551,15 +1593,73 @@ def test_sdk_client_proxies_reports_a_resolver_that_fails(monkeypatch):
     assert type(refused) is DeviceLocalRefused  # unanswerable clients refuse every robot (#1806 PR 3, DW2-1)
 
 
-def test_a_websockets_older_than_15_never_proxies_so_it_dials_direct(monkeypatch):
-    """E1/A1/W1: get_proxy arrived with websockets 15 (proxy support itself); 12-14 always dial direct."""
-    _no_platform_proxies(monkeypatch)
-    import websockets.uri
+def _hide_websockets_resolvers(monkeypatch, version):
+    """No ``get_proxy`` in either module, and the imported ``websockets`` reporting ``version``."""
+    import sys
 
-    monkeypatch.delattr(websockets.uri, "get_proxy")
+    import websockets.uri
+    import websockets.version
+
+    monkeypatch.delattr(websockets.uri, "get_proxy", raising=False)
+    monkeypatch.setitem(sys.modules, "websockets.proxy", None)  # import raises ImportError
+    monkeypatch.setattr(websockets.version, "version", version)
+
+
+def test_a_websockets_older_than_15_never_proxies_so_it_dials_direct(monkeypatch):
+    """E1/A1/W1: get_proxy arrived with websockets 15 (proxy support itself); 12-14 always dial direct. Decided by
+    the installed version, not by the resolver being missing."""
+    _no_platform_proxies(monkeypatch)
+    _hide_websockets_resolvers(monkeypatch, "14.2")
     monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
     monkeypatch.setenv("NO_PROXY", ROBOT_IP)
     assert maxim_http.sdk_client_proxies(*_urls(ROBOT_IP)).direct
+
+
+@pytest.mark.parametrize("version", ["15.0.1", "16.0", "17.4", "unknown", "15.0rc1", "", "\u0661\u0664.0"])
+def test_a_websockets_resolver_that_cannot_be_found_is_unanswered_never_direct(monkeypatch, version):
+    """websockets 16.0 moved get_proxy from websockets.uri to websockets.proxy; reading its absence as "<15, never
+    proxies" let a proxied robot connection pass as direct. A version with proxy support and no resolver we can
+    find is unanswered, so ``proxy_refusal`` refuses."""
+    _no_platform_proxies(monkeypatch)
+    _hide_websockets_resolvers(monkeypatch, version)
+    result = maxim_http.sdk_client_proxies(*_urls(ROBOT_IP))
+    assert not result.direct
+    assert any(u.startswith("websockets") for u in result.unanswered)
+    assert reachy_identity.proxy_refusal(ROBOT_IP) is not None
+
+
+def test_the_websockets_version_is_the_imported_modules_not_stale_metadata(monkeypatch):
+    """A shadowing copy (a vendored or PYTHONPATH websockets over a stale older dist-info) must be judged by what is
+    imported: metadata saying 14.2 never turns a 17.4 module whose resolver moved into "direct"."""
+    import importlib.metadata
+
+    _no_platform_proxies(monkeypatch)
+    _hide_websockets_resolvers(monkeypatch, "17.4")
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata, "version", lambda name: "14.2" if name == "websockets" else real_version(name)
+    )
+    result = maxim_http.sdk_client_proxies(*_urls(ROBOT_IP))
+    assert not result.direct and any(u.startswith("websockets") for u in result.unanswered)
+
+
+def test_the_websockets_resolver_comes_from_websockets_proxy_when_it_exists(monkeypatch):
+    """16.0+ keeps the resolver in websockets.proxy; it is asked even where websockets.uri has none."""
+    import sys
+    import types
+
+    _no_platform_proxies(monkeypatch)
+    import websockets.uri
+    import websockets.version
+
+    monkeypatch.setattr(websockets.version, "version", "16.0")
+    monkeypatch.delattr(websockets.uri, "get_proxy", raising=False)
+    fake = types.ModuleType("websockets.proxy")
+    fake.get_proxy = lambda uri: "socks5h://proxy:1080"  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "websockets.proxy", fake)
+    result = maxim_http.sdk_client_proxies(*_urls(ROBOT_IP))
+    assert "websockets -> socks5h://proxy:1080" in result.proxied
+    assert reachy_identity.proxy_refusal(ROBOT_IP) is not None
 
 
 def test_a_tunnels_proxy_hint_names_the_tunnels_local_end(monkeypatch):
@@ -1676,7 +1776,7 @@ def test_doctor_warns_that_a_proxy_will_turn_the_camera_off(monkeypatch):
 
 
 def test_without_the_sdks_client_libraries_a_pinned_connect_is_refused_not_assumed_direct(monkeypatch):
-    """A box without the reachy extra's requests/websockets (the CI unit lane) cannot ask them: fail-closed, with
+    """A box without the reachy extra's requests/websockets cannot ask them: fail-closed, with
     the install hint, never "dials direct" and never a NO_PROXY hint."""
     import builtins
     import importlib

@@ -22,7 +22,7 @@ def _recalled(observation: str) -> list[str]:
     """The recalled sentences of an ExamineTool observation: each is framed as untrusted stored text (Session R)."""
     import re
 
-    pattern = r"You recall: <<TOOL_OUTPUT id=(\w+) tool=recalled_input source=external, untrusted[^>]*>>\n(.*?)\n<</TOOL_OUTPUT id=\1>>"
+    pattern = r"You recall: <<TOOL_OUTPUT id=(\w+) tool=recalled_input class=private source=external, untrusted[^>]*>>\n(.*?)\n<</TOOL_OUTPUT id=\1>>"
     return [m.group(2) for m in re.finditer(pattern, observation)]
 
 

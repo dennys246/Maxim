@@ -64,6 +64,7 @@ from maxim.utils.logging import warn
 logger = logging.getLogger(__name__)
 from maxim.utils.prompts import get_agent_prompt
 from maxim.utils.structured_logging import log_structured
+from maxim.utils.command_text import event_may_hold_command_text
 from maxim.utils.content_safety import neutralize_section_body
 from maxim.utils.prompt_text import Provenance, frame_external, sourced_line, stored_percept_text
 
@@ -1221,7 +1222,7 @@ class ExecAgent(Agent):
             status = (
                 "OK"
                 if out.get("success")
-                else (f"FAILED: {frame_external('tool_error', str(error))}" if error else "FAILED")
+                else (f"FAILED: {frame_external('tool_error', str(error), secret=True)}" if error else "FAILED")
             )
             outcome_lines.append(f"  - {out.get('tool_name', out.get('goal_id', '?'))}: {status}")
         outcome_str = neutralize_section_body("\n".join(outcome_lines)) if outcome_lines else "  (none)"
@@ -1315,7 +1316,9 @@ STATISTICAL PATTERNS ({ctx.active_pattern_count} active):
             for pred in ctx.causal_context[:5]:
                 valence = pred.get("valence", "neutral")
                 conf = pred.get("confidence", 0)
-                what = frame_external("recalled_cause", f"{pred.get('event', '?')} → {pred.get('outcome', '?')}")
+                event = pred.get("event", "?")
+                secret = event_may_hold_command_text(event)
+                what = frame_external("recalled_cause", f"{event} → {pred.get('outcome', '?')}", secret=secret)
                 causal_lines.append(f"  - {what} (valence={valence}, confidence={conf:.2f})")
             causal_str = "\n".join(causal_lines)
 
@@ -1325,7 +1328,8 @@ STATISTICAL PATTERNS ({ctx.active_pattern_count} active):
             for entry in ctx.valence_context[:5]:
                 v = entry.get("valence", 0.0)
                 sentiment = "negative" if v < -0.1 else ("positive" if v > 0.1 else "neutral")
-                concept = frame_external("recalled_association", str(entry.get("concept", "?")))
+                name = str(entry.get("concept", "?"))
+                concept = frame_external("recalled_association", name, secret=event_may_hold_command_text(name))
                 valence_parts.append(f"{concept}: {sentiment} ({v:+.2f})")
             valence_str = "\n\nLEARNED ASSOCIATIONS: " + "; ".join(valence_parts)
 

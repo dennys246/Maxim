@@ -17,6 +17,7 @@ import threading
 import time
 
 from maxim.planning.plan_events import join_writer, subscribe_plan_events, unsubscribe_plan_events
+from maxim.utils.filesystem_policy import open_no_follow
 from maxim.agents.bus import (
     AgentBus,
     PhaseCompleted,
@@ -164,7 +165,7 @@ class PlanLogger:
                 os.makedirs(plans_dir, exist_ok=True)
                 path = self._history_path
 
-                with open(path, "a") as f:
+                with open_no_follow(path, "a", base=self._workspace_path) as f:  # never through a link (#1811)
                     f.writelines(lines)
 
                 # Check line count for rolling
@@ -175,7 +176,7 @@ class PlanLogger:
     def _maybe_roll(self, path: str) -> None:
         """Roll the history file if it exceeds MAX_LINES."""
         try:
-            with open(path, "r") as f:
+            with open_no_follow(path, "r", base=self._workspace_path) as f:
                 all_lines = f.readlines()
 
             if len(all_lines) <= self.MAX_LINES:
@@ -190,12 +191,12 @@ class PlanLogger:
             archive_path = os.path.join(self._archive_dir, archive_name)
 
             # Move the old content to archive
-            with open(archive_path, "w") as f:
+            with open_no_follow(archive_path, "w", base=self._workspace_path) as f:
                 f.writelines(all_lines[: -self.MAX_LINES])
 
             # Keep only the last MAX_LINES
             tmp = path + ".tmp"
-            with open(tmp, "w") as f:
+            with open_no_follow(tmp, "w", base=self._workspace_path) as f:
                 f.writelines(all_lines[-self.MAX_LINES :])
             os.replace(tmp, path)
 

@@ -597,7 +597,26 @@ def check_resolved_config() -> list["CheckResult"]:
 
 def _lane_placement_rows(cfg) -> list["CheckResult"]:
     """``check_resolved_config``'s per-tier placement rows (moved verbatim for rule T, #1781)."""
+    from maxim.runtime.config_writer import cloud_model_over_leader
+    from maxim.utils.net import redact_urls
+
     results: list[CheckResult] = []
+    cloud_model = cloud_model_over_leader(cfg)
+    if cloud_model is not None:
+        results.append(
+            CheckResult(
+                name="lanes.large",
+                status="warn",
+                message=(
+                    f"lanes.large can send text to a cloud provider ({cloud_model}) instead of the configured leader: "
+                    f"config.json still names that cloud model"
+                ),
+                fix=(
+                    "If you meant to use the leader, set it up again in the console, or run:\n"
+                    "  maxim peer connect <url>"
+                ),
+            )
+        )
     # lane_capability_placement_split.md Phase 3c: surface the per-tier
     # capability × placement axis. For each tier with an explicit config.json
     # placement, show the ordered origins; WARN on legacy remote_* + placement
@@ -608,7 +627,7 @@ def _lane_placement_rows(cfg) -> list["CheckResult"]:
         placement = getattr(tier_cfg, "placement", ()) if tier_cfg is not None else ()
         if not placement:
             continue
-        chain = " → ".join(f"{p.origin}:{p.model or p.url or '?'}" for p in placement)
+        chain = " → ".join(f"{p.origin}:{p.model or redact_urls(p.url or '?')}" for p in placement)
         results.append(
             CheckResult(
                 name=f"lanes.{tier}.placement",
@@ -617,7 +636,7 @@ def _lane_placement_rows(cfg) -> list["CheckResult"]:
             )
         )
         legacy_set = any(getattr(tier_cfg, f, None) for f in ("remote_url", "remote_model", "remote_api_key_ref"))
-        if legacy_set:
+        if legacy_set and not (tier == "large" and cloud_model is not None):
             results.append(
                 CheckResult(
                     name=f"lanes.{tier}.placement",
@@ -948,6 +967,17 @@ def _unserved_lane_rows(cfg) -> list["CheckResult"]:
     return rows
 
 
+def _key_file_is_utf8(path) -> bool:
+    """False only when the key file reads but is not UTF-8 text; an unreadable file is the mode check's business."""
+    try:
+        path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    except OSError as e:
+        logger.debug("Could not read a lane key file to check its encoding: %s", type(e).__name__)
+    return True
+
+
 def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
     """Eager probe on every lane's api_key_ref — file missing /
     mode != 0600 / keyring not installed / inline pre-migration."""
@@ -1000,6 +1030,21 @@ def _check_lane_api_key_refs_health(cfg) -> list["CheckResult"]:
                         status="warn",
                         message=f"mode is {oct(mode)} (want 0o600): {path}",
                         fix=f"  chmod 0600 {path}",
+                    )
+                )
+            if not _key_file_is_utf8(path):
+                out.append(
+                    CheckResult(
+                        name=f"lanes.{tier}.remote_api_key_ref",
+                        status="warn",
+                        message=f"not UTF-8 text, so no key is sent: {path}",
+                        fix=(
+                            "Re-save the key as plain UTF-8 text. On Windows PowerShell, `>` writes UTF-16; use\n"
+                            f"  [IO.File]::WriteAllText('{str(path).replace(chr(39), chr(39) * 2)}', '<key>')\n"
+                            "Elsewhere:\n"
+                            f"  echo $LEADER_API_KEY > {path}\n"
+                            f"  chmod 0600 {path}"
+                        ),
                     )
                 )
         # Keyring URI: check keyring availability
@@ -4197,33 +4242,66 @@ def _check_one_robot_never_raises(info: PlatformInfo, robot: Any) -> CheckResult
         )
 
 
-def _configured_peer_key_for(peer_url: str) -> str | None:
-    """The configured API key whose configured URL IS ``peer_url`` (env pair, then peer.yml), else None."""
-    import os
-
+def _leader_identity(url: str | None) -> tuple[str, str, str] | None:
+    """``url`` as the leader it names: (scheme, host[:port], path), with scheme and host case-folded and a trailing
+    slash and ``/v1`` dropped. None for a URL with no host (``http:good.test`` parses with the host as its path)."""
     from urllib.parse import urlsplit
 
-    def _norm(url: str) -> str:
-        # Scheme and host are case-insensitive, and a leader is named with or without /v1.
+    if not url:
+        return None
+    try:
         parts = urlsplit(url.strip())
-        path = parts.path.rstrip("/")
-        path = path[: -len("/v1")] if path.endswith("/v1") else path
-        return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+    except ValueError:  # e.g. an unclosed IPv6 bracket: names no leader, so it matches none
+        return None
+    if not parts.netloc:
+        return None
+    path = parts.path.rstrip("/")
+    path = path[: -len("/v1")] if path.endswith("/v1") else path
+    return parts.scheme.lower(), parts.netloc.lower(), path
 
-    def _same(a: str | None, b: str | None) -> bool:
-        return bool(a) and bool(b) and _norm(a) == _norm(b)  # type: ignore[arg-type]
 
-    env_key = os.environ.get("MAXIM_LANE_LARGE_REMOTE_API_KEY")
-    if env_key and _same(os.environ.get("MAXIM_LANE_LARGE_REMOTE_URL"), peer_url):
-        return env_key
+def _same_leader(a: str | None, b: str | None) -> bool:
+    ident = _leader_identity(a)
+    return ident is not None and ident == _leader_identity(b)
+
+
+def _configured_peer_key_for(peer_url: str) -> str | None:
+    """The API key the runtime would send to the large lane's leader, when that leader IS ``peer_url``; else None.
+
+    Resolved as the runtime resolves the large lane (``lane_backends._apply_lane_config_to_env``): the URL and the
+    key each by ``resolve_setting`` (``MAXIM_LANE_LARGE_REMOTE_URL`` / ``_API_KEY`` over config.json's
+    ``lanes.large.remote_url`` / ``remote_api_key_ref``, the ref resolved by ``resolve_api_key_ref``), and peer.yml
+    only when no lane resolved a URL. A key goes only to the URL it is configured with (1.3.1 review). One case
+    differs from the runtime without leaving that leader: with only the env key set and peer.yml's URL in use, the
+    runtime sends the env key there and this returns peer.yml's own key."""
+    from maxim.runtime.config_loader import resolve_api_key_ref, resolve_setting
+
+    try:
+        url, _ = resolve_setting("lanes.large.remote_url")
+        ref, ref_source = resolve_setting("lanes.large.remote_api_key_ref")
+        other_lane_url = any(resolve_setting(f"lanes.{tier}.remote_url")[0] for tier in ("medium", "small"))
+    except Exception as e:  # ConfigDirUnreadable among them: no key rather than a guess
+        logger.debug("Could not resolve the large lane's leader for the peer key: %s", type(e).__name__)
+        return None
+    if url:
+        if not _same_leader(url, peer_url):
+            return None
+        if ref_source == "env":  # an inline key, read as lane_models reads it
+            return ref or None
+        key = resolve_api_key_ref(ref)
+        if ref and not key:
+            logger.debug("lanes.large.remote_api_key_ref is set but does not resolve: no peer key sent")
+        return key
+    if other_lane_url:
+        return None
     try:
         from maxim.peer.config import read_peer_config
 
         cfg = read_peer_config()
     except Exception as e:
-        logger.debug("Could not read peer config in run_all_checks: %s", e)
+        logger.debug("Could not read peer config for the peer key: %s", e)
         return None
-    if cfg is not None and cfg.api_key and _same(cfg.url, peer_url):
+    if cfg is not None and cfg.api_key and _same_leader(cfg.url, peer_url):
         return cfg.api_key
     return None
 

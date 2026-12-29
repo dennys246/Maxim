@@ -29,8 +29,8 @@ INPUT_NOW_HEADER = "=== The input you just received ==="
 
 def build_observation_section(percept: Any) -> str:
     """The body of ``OBSERVATION_HEADER`` (#1753: the header is passed apart): what is seen, or ''. The percept's
-    words are private sections of their own (``heard_now_body``, ``input_now_body``), never this one, which no
-    redaction rule matches."""
+    words are private sections of their own (``heard_now_body``, ``input_now_body``). This one is private too
+    (``cloud_redaction``'s ``visible_objects``): it names what is in the room."""
     if not percept.detections:
         return ""
     objects = [d.get("label", "?") for d in percept.detections[:5]]

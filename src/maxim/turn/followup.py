@@ -18,8 +18,13 @@ from typing import Any
 
 from maxim.time.agent_time import HOST_PERCEIVED_TIME, PerceivedTime
 from maxim.turn.roster import build_own_tools_section, gate_on_roster
-from maxim.utils.cloud_redaction import tool_result_header
-from maxim.utils.content_safety import neutralize_section_body, render_headed_section
+from maxim.utils.cloud_redaction import COMMAND_TEXT, tool_result_header
+from maxim.utils.content_safety import (
+    neutralize_section_body,
+    render_headed_section,
+    section_mark_note,
+    split_classed_frames,
+)
 from maxim.utils.input_source import InputSource, as_input_source
 from maxim.utils.prompt_text import source_label
 
@@ -55,6 +60,10 @@ class ActionFollowup:
     # Not ``origin`` above, which is the least-trusted composite the voice gate reads. Required and keyword-only: a
     # construction site that forgets it is a ``TypeError``, never an unlabelled line.
     query_origin: InputSource = field(kw_only=True)
+    # The tools that RAN (an alias's target; a batch's members, less those refused or switched off). The result's
+    # header takes the strictest class of ``tool`` and these, so a batch holding a command's output is withheld from a
+    # cloud lane as that output is (#2057).
+    ran: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,7 @@ class FollowupView:
     framed_result: str  # frame_tool_output(...) of the result
     query: str
     query_origin: InputSource
+    ran: tuple[str, ...] = ()  # ``ActionFollowup.ran``: which tools' sensitivity the result's header takes
 
 
 def framed_followup(followup: Any) -> tuple[str, str]:
@@ -82,13 +92,27 @@ def framed_followup(followup: Any) -> tuple[str, str]:
     synthetic ``[ACTION_FOLLOWUP`` input line), so no producer can bypass the frame: the safe tool name, and the
     result framed as data (external for ``batched_exploration`` and a tool that declares ``untrusted_output``: either
     may carry fetched pages, recalled or stored text). The safe tool name is ``safe_tool_name``'s (#1549 review): a
-    refused follow-up names the tool the MODEL chose, which may carry a line break or a header."""
+    refused follow-up names the tool the MODEL chose, which may carry a line break or a header.
+
+    Unless the whole result is a command's, each part of it marked with a class follows in a frame of its own: one
+    frame around it all would take that class, and a cloud model would lose the present scene with the memory."""
     from maxim.modes.definitions import output_is_external
     from maxim.utils.content_safety import frame_tool_output, safe_tool_name
 
     tool = followup.tool
     external = output_is_external(tool, untrusted_output=followup.untrusted_output)
-    return safe_tool_name(tool), frame_tool_output(tool, followup.result or "", external=external)
+    # The frame says what the section's header says, so the class survives if the frame is ever shown elsewhere.
+    secret = tool_result_header(tool, tuple(followup.ran)) == tool_result_header(COMMAND_TEXT)
+    text = followup.result or ""
+    parts: list[tuple[str, str, bool]] = []
+    if not secret:
+        text, parts = split_classed_frames(text)
+    frames = [frame_tool_output(tool, text, external=external, secret=secret)]
+    frames += [
+        f"Part {i} of that result:\n{frame_tool_output(label, body, external=True, secret=hidden, private=True)}"
+        for i, (label, body, hidden) in enumerate(parts, 1)
+    ]
+    return safe_tool_name(tool), "\n".join(frames)
 
 
 def followup_view(followup: Any) -> FollowupView:
@@ -103,6 +127,7 @@ def followup_view(followup: Any) -> FollowupView:
         framed_result=framed,
         query=str(followup.original_query or ""),
         query_origin=as_input_source(followup.query_origin),
+        ran=tuple(followup.ran),
     )
 
 
@@ -144,6 +169,18 @@ def original_request_section(query: str, origin: Any) -> str:
     return render_headed_section(ORIGINAL_REQUEST_HEADER, request_body(query, origin))
 
 
+def shown_result(followup: FollowupView) -> str:
+    """The body of a follow-up's result section: the frame rule ABOVE the framed output (#823), and, below a file the
+    model may rewrite, the note on the display marks its lines carry in a section."""
+    from maxim.utils.content_safety import TOOL_OUTPUT_RULE
+
+    shown = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
+    if "read_file" not in (followup.tool, *followup.ran):
+        return shown
+    note = section_mark_note(followup.framed_result)
+    return f"{shown}\n{note}" if note else shown
+
+
 def build_followup_prompt(
     followup: FollowupView, *, tools: set[str] | None = None, port: PerceivedTime = HOST_PERCEIVED_TIME
 ) -> str:
@@ -159,13 +196,10 @@ def build_followup_prompt(
     followup_type, tool_name, mode_name = followup.followup_type, followup.tool, followup.mode
     query_section = original_request_section(followup.query, followup.query_origin)
 
-    # State the frame rule ABOVE the (framed) tool output, in every follow-up template (#823).
-    from maxim.utils.content_safety import TOOL_OUTPUT_RULE
-
-    result = f"{TOOL_OUTPUT_RULE}\n{followup.framed_result}"
+    result = shown_result(followup)
     # Every template shows the result as a section of its own, headed by its tool's sensitivity
     # (utils/cloud_redaction.py ``tool_result_header``: an unknown tool is private).
-    section = render_headed_section(tool_result_header(tool_name), result)
+    section = render_headed_section(tool_result_header(tool_name, followup.ran), result)
 
     if followup_type == "refused":
         return refused_prompt(tool_name, query_section, section, tools=tools)

@@ -20,7 +20,9 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from maxim.tools.base import Effect, Tool, ToolOutput
+from maxim.utils.command_text import frame_marks
 from maxim.utils.logging import log_swallowed_exception
+from maxim.utils.prompt_text import frame_external
 
 if TYPE_CHECKING:
     from maxim.decisions.nac import NAc
@@ -527,7 +529,11 @@ class SenseToolsTool(Tool):
                 if best.outcome_valence == Valence.POSITIVE:
                     return "worked well before"
                 elif best.outcome_valence == Valence.NEGATIVE:
-                    return f"caution: {best.outcome_signature}"
+                    outcome = best.outcome_signature
+                    marks = frame_marks(tool_name)
+                    if any(marks.values()):
+                        outcome = frame_external("recalled_cause", outcome, **marks).replace("\n", " ")
+                    return f"caution: {outcome}"
 
         # 2. Substrate concept bias fallback (affordance transfer)
         if self._atl is not None:
