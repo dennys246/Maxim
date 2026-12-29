@@ -1540,6 +1540,36 @@ def _b4_attempts_section(repo: Path, records: list[dict], pins: Any, ancestors: 
     return "\n".join([*lines, ""])
 
 
+def _b4_verdict_flag_problem(args: argparse.Namespace) -> str | None:
+    """The verdict flags are never silently ignored: they need B4 rows and ``--b4-fence-pins``, and the named
+    verdicts need ``--write-verdict``."""
+    named = args.pilot_verdict is not None or args.engagement_verdict is not None
+    if not (args.write_verdict or named):
+        return None
+    if args.b4_fence_pins is None or not (args.in_path.is_file() and _has_b4_rows(args.in_path)):
+        return "--write-verdict, --pilot-verdict and --engagement-verdict are B4-only: they need B4 rows and --b4-fence-pins"
+    if named and not args.write_verdict:
+        return "--pilot-verdict and --engagement-verdict name a confirmatory's inputs: they need --write-verdict"
+    return None
+
+
+def _b4_write_verdict(args: argparse.Namespace) -> int:
+    """B4 prerequisite 7b: the fire's one verdict (``scripts/_b4_verdict.py``; approach note §14.6)."""
+    if args.b4_fence_pins_sha256 is None:
+        print("ERROR: --write-verdict needs --b4-fence-pins-sha256 (§14.6)", file=sys.stderr)
+        return 2
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _b4_verdict
+
+    return _b4_verdict.run(
+        args.b4_fence_pins,
+        args.b4_fence_pins_sha256,
+        args.in_path,
+        pilot=args.pilot_verdict,
+        engagement=args.engagement_verdict,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Exp 37 cross-session graduation analyzer")
     parser.add_argument(
@@ -1583,6 +1613,14 @@ def main(argv: list[str] | None = None) -> int:
         "--b4-fence-pins-sha256, the hash the prereg states.",
     )
     parser.add_argument("--b4-fence-pins-sha256", default=None)
+    parser.add_argument(
+        "--write-verdict",
+        action="store_true",
+        help="B4 only (prereq 7b): write the fire's one verdict to <data root>/<fire_id>.verdict.json, or refuse. "
+        "Without it the B4 path prints the record-only sections and never a value.",
+    )
+    parser.add_argument("--pilot-verdict", default=None, help="B4 confirmatory: the chosen pilot's verdict path.")
+    parser.add_argument("--engagement-verdict", default=None, help="B4 confirmatory: the engagement verdict path.")
     args = parser.parse_args(argv)
 
     arms = tuple(a.strip() for a in args.arms.split(",") if a.strip())
@@ -1599,11 +1637,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 6
 
+    if (why := _b4_verdict_flag_problem(args)) is not None:
+        print(f"ERROR: {why}", file=sys.stderr)
+        return 2
     if args.in_path.is_file() and _has_b4_rows(args.in_path):  # a missing file falls through to AnalyzerError
         # B4 rows are not Exp 37 rows: the June verdict must not grade them (prereq 7 owns their verdict).
         if args.b4_fence_pins is None:
             print("ERROR: the input holds B4 rows; the Exp 37 verdict does not grade them.", file=sys.stderr)
             return 2
+        if args.write_verdict:
+            return _b4_write_verdict(args)
         section = _b4_fence_section(args.in_path, args.b4_fence_pins, args.b4_fence_pins_sha256)
         if args.out is None:
             print(section)

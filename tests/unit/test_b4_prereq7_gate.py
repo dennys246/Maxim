@@ -97,9 +97,12 @@ def test_every_per_arm_pin_key_is_compared_per_arm() -> None:
 # ─── the pass table ──────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_the_pass_table_carries_the_three_b4_kinds_with_their_values_and_specs() -> None:
+def test_the_pass_table_carries_the_four_b4_kinds_with_their_values_and_specs() -> None:
     assert G.pass_table_problems(TABLE, "HEAD") == []
-    assert set(R.B4_KINDS) == {"b4_verdict", "b4_narrow_verdict", "b4_pilot_verdict"}
+    assert set(R.B4_KINDS) == {"b4_verdict", "b4_narrow_verdict", "b4_pilot_verdict", "b4_engagement_report"}
+    engagement = TABLE["b4_engagement_report"]
+    assert engagement["targets"] == {} and "obliges" not in engagement  # it decides nothing (decision 26)
+    assert engagement["complete"]["phase"] == "engagement" and set(engagement["complete"]["arms"]) <= set(F.B4_ARMS)
     conf, narrow, pilot = (TABLE[k] for k in ("b4_verdict", "b4_narrow_verdict", "b4_pilot_verdict"))
     assert conf["complete"]["phase"] == narrow["complete"]["phase"] == "confirmatory"
     assert sorted(conf["complete"]["arms"]) == sorted(F.B4_ARMS) == sorted(narrow["complete"]["arms"])
@@ -326,6 +329,13 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen.setdefault("judged", []).append((len(rows_), ctx.base))
 
     monkeypatch.setattr(E, "judge_row_file", judge_rows)
+    # 7b's steps (the recompute, the engagement binding, the freeze amendment, the candidate order) have their own
+    # rig in test_b4_prereq7b_gate.py; this 7a rig judges the fire's structure with them passing.
+    monkeypatch.setattr(E, "_acked", lambda rec, j, ctx: False)
+    monkeypatch.setattr(E, "_value_problems", lambda rec, pins, fire, j, ctx: seen.setdefault("fire_input", fire))
+    monkeypatch.setattr(E, "_engagement_problems", lambda rec, pins, pilot, fetched, j, ctx: "b4_engagement-1")
+    monkeypatch.setattr(E, "_freeze_problems", lambda rec, pins, j, ctx: None)
+    monkeypatch.setattr(E, "_order_problems", lambda rec, pins, pilot, fetched, j, ctx: None)
     return {
         "rec": rec,
         "rows": rows,
@@ -728,13 +738,14 @@ def test_the_append_only_rule_runs_in_the_obligation_lint(monkeypatch: pytest.Mo
     monkeypatch.setattr(B, "obligations", lambda table: {})
 
     monkeypatch.setattr(B, "b4_voids_problems", lambda repo, base: ["voids sentinel"])
+    monkeypatch.setattr(B, "b4_skips_problems", lambda repo, base: ["skips sentinel"])
 
     class Repo:
         def blob(self, ref: str, path: str) -> bytes:
             return b""
 
     ctx = type("C", (), {"table": {}})()
-    assert B.obligation_problems(Repo(), "BASE", ctx=ctx) == ["sentinel", "voids sentinel"]  # type: ignore[arg-type]
+    assert B.obligation_problems(Repo(), "BASE", ctx=ctx) == ["sentinel", "voids sentinel", "skips sentinel"]  # type: ignore[arg-type]
 
 
 def test_a_block_without_kinds_cannot_be_retargeted_at_other_kinds() -> None:
@@ -768,7 +779,7 @@ def _entry(fire: str) -> dict[str, str]:
 
 def test_every_other_fire_on_the_ledger_must_be_voided(rig: dict[str, Any]) -> None:
     rig["fires"]["b4_fire-0"] = [{"utc": _z(T0 - 3000)}]
-    _fails(rig, "neither this fire's pilot nor voided")
+    _fails(rig, "neither a fire this verdict names nor voided")
     _void(rig, _entry("b4_fire-0"))
     assert _judge(rig).status == R.ESTABLISHED, _judge(rig).reasons
 
@@ -776,7 +787,7 @@ def test_every_other_fire_on_the_ledger_must_be_voided(rig: dict[str, Any]) -> N
 def test_a_void_in_the_prs_own_head_supports_nothing(rig: dict[str, Any]) -> None:
     rig["fires"]["b4_fire-0"] = [{"utc": _z(T0 - 3000)}]
     _void(rig, _entry("b4_fire-0"), ref="HEAD")
-    _fails(rig, "neither this fire's pilot nor voided")
+    _fails(rig, "neither a fire this verdict names nor voided")
 
 
 @pytest.mark.parametrize("fire", [FIRE_ID, "b4_pilot-1"])
@@ -1069,3 +1080,10 @@ def test_base_row_reads_the_row_on_the_merge_base() -> None:
     row = B.base_row(Repo(text), "BASE", "T1-2")  # type: ignore[arg-type]
     assert row is not None and row.id == "T1-2"
     assert B.base_row(Repo(text), "BASE", "T9-99") is None  # type: ignore[arg-type]
+
+
+def test_an_incomplete_confirmatory_with_a_voided_pilot_refuses(rig: dict[str, Any]) -> None:
+    """A named fire must not be voided whatever the value (§14.3; 7b-1 review round 1, executor S6)."""
+    _void(rig, _entry("b4_pilot-1"))
+    rig["rec"]["verdict"] = "INCOMPLETE"
+    _fails(rig, "named pilot fire b4_pilot-1 is voided")

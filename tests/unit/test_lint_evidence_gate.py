@@ -3046,6 +3046,7 @@ def test_the_real_pass_table_scopes_match_each_rows_current_head() -> None:
         ("b4_verdict", "T1-2"): "T1-2 is STALE; b4_verdict targets the move out of it, not a re-date at STALE",
         ("b4_narrow_verdict", "T1-2"): "T1-2 is STALE; b4_narrow_verdict targets only PARTIAL (narrow)",
         ("b4_pilot_verdict", "T1-2"): "the pilot verdict targets nothing: it moves no row",
+        ("b4_engagement_report", "T1-2"): "the engagement report targets nothing: it decides nothing (decision 26)",
     }
     rows = {r.id: r for r in G.L.parse((REPO / G.L.LEDGER_PATH).read_text())[0]}
     skipped = set()

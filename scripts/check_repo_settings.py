@@ -76,6 +76,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,9 @@ API_HOST = "github.com"
 # scripts/_b4_attempts.py::LEDGER_BRANCH and scripts/_b4_block.py::LEDGER_PROTECTION_RULES.
 LEDGER_BRANCH = "b4-fire-ledger"
 LEDGER_REF = f"refs/heads/{LEDGER_BRANCH}"
+# The repo whose settings and ledger this checks. The nightly may read it from GITHUB_REPOSITORY; the B4 analyzer
+# reads only this one, so an environment value can never point its live activity read at another repo.
+CANONICAL_REPO = "dennys246/Maxim"
 LEDGER_PROTECTION_RULES = ("deletion", "non_fast_forward", "required_signatures")
 LEDGER_ALARM_ACTIVITY = ("force_push", "branch_deletion")
 ACK_CONSEQUENCES = ("fire_invalidated", "owner_exception")
@@ -115,7 +119,7 @@ class NotFound(CannotVerify):
     """HTTP 404. Fail-closed by default (it subclasses CannotVerify); only the environment read treats it as drift."""
 
 
-def _gh(path: str, *flags: str) -> Any:
+def _gh_stdout(path: str, *flags: str) -> str:
     r = subprocess.run(
         ["gh", "api", "--hostname", API_HOST, *flags, path],
         env=child_env(),
@@ -130,10 +134,18 @@ def _gh(path: str, *flags: str) -> Any:
         if "(HTTP 404)" in r.stderr:
             raise NotFound(f"gh api {path}: 404")
         raise CannotVerify(f"gh api {path}: {r.stderr.strip() or r.returncode}")
+    return r.stdout
+
+
+def _json(text: str, path: str) -> Any:
     try:
-        return json.loads(r.stdout)
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise CannotVerify(f"gh api {path}: unreadable JSON ({exc})") from exc
+
+
+def _gh(path: str, *flags: str) -> Any:
+    return _json(_gh_stdout(path, *flags), path)
 
 
 def gh_api(path: str) -> Any:
@@ -146,6 +158,30 @@ def gh_api_pages(path: str) -> list[Any]:
     if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
         raise CannotVerify(f"gh api {path}: pages are not lists")
     return [item for page in pages for item in page]
+
+
+def gh_api_dated(path: str) -> tuple[Any, float]:
+    """One read with its response headers (``gh api -i``): the JSON body and the ``Date`` header as epoch seconds.
+    The header is GitHub's clock, so a read time stamped from it does not depend on the reader's local clock. No
+    ``Date`` header, or one that is not an RFC 7231 date with a zone, is cannot verify."""
+    raw = _gh_stdout(path, "-i")
+    parts = re.split(r"\r?\n\r?\n", raw, maxsplit=1)
+    if len(parts) != 2:
+        raise CannotVerify(f"gh api -i {path}: no blank line between the headers and the body")
+    dates = [
+        v.strip()
+        for n, c, v in (ln.partition(":") for ln in parts[0].splitlines())
+        if c and n.strip().lower() == "date"
+    ]
+    if len(dates) != 1:
+        raise CannotVerify(f"gh api -i {path}: {len(dates)} Date headers, expected one")
+    try:
+        when = parsedate_to_datetime(dates[0])
+    except (TypeError, ValueError) as exc:
+        raise CannotVerify(f"gh api -i {path}: unreadable Date header {dates[0]!r}") from exc
+    if when.tzinfo is None:
+        raise CannotVerify(f"gh api -i {path}: a Date header without a zone {dates[0]!r}")
+    return _json(parts[1], path), when.timestamp()
 
 
 def _strip_urls(o: Any) -> Any:
@@ -204,20 +240,23 @@ def _bypasses(repo: str, ref: str, api: Callable[[str], Any]) -> list[dict[str, 
     ]
 
 
-def _ledger_activity(repo: str, kind: str, pages: Callable[[str], list[Any]]) -> list[dict[str, Any]]:
-    """The ledger ref's activity of one kind, every page, no ``time_period`` (all GitHub keeps). An entry for another
-    ref or kind means the filter was ignored: cannot verify."""
+def _activity_entries(entries: list[Any], kind: str | None) -> list[dict[str, Any]]:
+    """Ledger-ref activity entries, normalised and sorted by id. ``kind`` None reads every kind. An entry for another
+    ref (or, with ``kind``, another kind) means the filter was ignored: cannot verify."""
+    label = kind or "all kinds"
     out = []
-    for e in pages(f"repos/{repo}/activity?ref={LEDGER_REF}&activity_type={kind}&per_page=100"):
-        if not isinstance(e, dict) or e.get("ref") != LEDGER_REF or e.get("activity_type") != kind:
-            raise CannotVerify(f"ledger activity ({kind}): an entry for another ref or kind: {e!r:.200}")
+    for e in entries:
+        if not isinstance(e, dict) or e.get("ref") != LEDGER_REF or kind not in (None, e.get("activity_type")):
+            raise CannotVerify(f"ledger activity ({label}): an entry for another ref or kind: {e!r:.200}")
         actor = e.get("actor")
         if not isinstance(e.get("id"), int):
-            raise CannotVerify(f"ledger activity ({kind}): an entry without an integer id: {e!r:.200}")
+            raise CannotVerify(f"ledger activity ({label}): an entry without an integer id: {e!r:.200}")
+        if not isinstance(e.get("activity_type"), str):
+            raise CannotVerify(f"ledger activity ({label}): an entry without an activity type: {e!r:.200}")
         out.append(
             {
                 "id": e["id"],
-                "type": kind,
+                "type": e["activity_type"],
                 "before": e.get("before"),
                 "after": e.get("after"),
                 "at": e.get("timestamp"),
@@ -225,6 +264,11 @@ def _ledger_activity(repo: str, kind: str, pages: Callable[[str], list[Any]]) ->
             }
         )
     return sorted(out, key=lambda a: int(a["id"]))
+
+
+def _ledger_activity(repo: str, kind: str, pages: Callable[[str], list[Any]]) -> list[dict[str, Any]]:
+    """The ledger ref's activity of one kind, every page, no ``time_period`` (all GitHub keeps)."""
+    return _activity_entries(pages(f"repos/{repo}/activity?ref={LEDGER_REF}&activity_type={kind}&per_page=100"), kind)
 
 
 def _activity_sees_the_head(repo: str, api: Callable[[str], Any]) -> str:
@@ -279,6 +323,131 @@ def _observe_ledger(repo: str, api: Callable[[str], Any], pages: Callable[[str],
         "ledger_alarms": [a for kind in LEDGER_ALARM_ACTIVITY for a in _ledger_activity(repo, kind, pages)],
         "ledger_bypasses": _bypasses(repo, LEDGER_REF, api),
     }
+
+
+# The B4 window cap, copied from scripts/_evidence_b4.py::WINDOW_MAX_S (a test holds them equal; this checker stays
+# free of the evidence modules' imports). It is the shortest month, inside the bypass read's ``time_period=month``.
+B4_WINDOW_MAX_S = 28 * 86400
+ZERO_SHA = "0" * 40
+
+
+def _instant(value: Any, where: str) -> float:
+    """An ISO time WITH an explicit offset (or ``Z``) as epoch seconds; anything else is cannot verify."""
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError as exc:
+        raise CannotVerify(f"{where}: unreadable timestamp {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise CannotVerify(f"{where}: a timestamp without an offset {value!r}")
+    return parsed.timestamp()
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _first_push(
+    activity: list[dict[str, Any]], first_ledger_commit: str, is_ancestor: Callable[[str, str], bool]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The positive control: the one ``push`` entry whose ``before..after`` range holds the fire's first ledger commit
+    (an ancestor-or-equal of ``after``, and not of ``before`` unless ``before`` is the zero sha). Returns the entry, or
+    None and the problem."""
+    hits = []
+    for e in activity:
+        before, after = e["before"], e["after"]
+        if e["type"] != "push" or not isinstance(after, str) or not isinstance(before, str):
+            continue
+        if is_ancestor(first_ledger_commit, after) and (
+            before == ZERO_SHA or not is_ancestor(first_ledger_commit, before)
+        ):
+            hits.append(e)
+    if len(hits) == 1:
+        return hits[0], None
+    if not hits:
+        return (
+            None,
+            f"no push activity entry on {LEDGER_REF} carries the fire's first ledger commit {first_ledger_commit}",
+        )
+    return None, f"{len(hits)} push activity entries (ids {[e['id'] for e in hits]}) each carry {first_ledger_commit}"
+
+
+def b4_activity_read(
+    *,
+    repo: str,
+    first_ledger_commit: str,
+    earliest_block_utc: float,
+    is_ancestor: Callable[[str, str], bool],
+    api: Callable[[str], Any] = gh_api,
+    pages: Callable[[str], list[Any]] = gh_api_pages,
+    dated: Callable[[str], tuple[Any, float]] = gh_api_dated,
+) -> dict[str, Any]:
+    """The B4 analyzer's live activity read for one fire (approach note §14.6 step 3; §2 layer 1; §11.3).
+
+    Reads, in order: ``_activity_sees_the_head`` (must be ``PRESENT``); the ledger branch with its ``Date`` header
+    (the head id and the read time, GitHub's clock, never the local one); then ONE unfiltered, fully paginated read
+    of the ledger ref's activity (no ``activity_type``, no ``time_period``), so every entry up to the read time is in
+    it; then the live bypass read on the ledger ref (``_bypasses``: ``time_period=month``, GitHub's last month, which
+    covers any window this function accepts, since the window ends at the read and is at most 28 days long).
+
+    Returns ``{"window": {"start", "end"}, "activity_head", "read_at", "non_push", "bypasses", "problems"}``:
+
+    - ``window``: ISO UTC with an offset. ``start`` = min(the positive-control push's time, ``earliest_block_utc``);
+      ``end`` = ``read_at``. None when the positive control is missing or the ledger is MISSING.
+    - ``activity_head``: the ledger head sha from the branches read; ``read_at``: its ``Date`` header as ISO UTC.
+      These two are the verdict's activity stamp (§13.4 N1, §14.6). None only when the ledger is MISSING.
+    - ``non_push``: every non-``push`` activity entry at or after ``start`` (every one, when there is no start);
+      ``bypasses``: every bypass entry at or after ``start`` (every one, when there is no start). Both are returned,
+      not judged: the analyzer refuses each one that the committed acks do not name. Entries after ``end`` are kept
+      (a strict superset of the window); their ``at`` is normalised to ISO UTC.
+    - ``problems``: why the read cannot back a verdict (the analyzer refuses on any); empty when it can.
+
+    Raises :class:`CannotVerify` (no gh auth, any gh failure, an unreadable or undatable entry) and whatever
+    ``is_ancestor`` raises: no verdict, never a default. ``earliest_block_utc`` must be a finite number."""
+    if isinstance(earliest_block_utc, bool) or not isinstance(earliest_block_utc, (int, float)):
+        raise TypeError(f"earliest_block_utc must be epoch seconds, got {earliest_block_utc!r}")
+    if earliest_block_utc != earliest_block_utc or earliest_block_utc in (float("inf"), float("-inf")):
+        raise ValueError(f"earliest_block_utc must be finite, got {earliest_block_utc!r}")
+    out: dict[str, Any] = {
+        "window": None,
+        "activity_head": None,
+        "read_at": None,
+        "non_push": [],
+        "bypasses": [],
+        "problems": [],
+    }
+    if _activity_sees_the_head(repo, api) != "PRESENT":
+        out["problems"].append(f"the ledger branch {LEDGER_BRANCH} is MISSING (deleted?)")
+        return out
+    branch, read_at = dated(f"repos/{repo}/branches/{LEDGER_BRANCH}")
+    head = str(_field(_field(branch, "commit", "ledger branch"), "sha", "ledger head"))
+    out["activity_head"], out["read_at"] = head, _iso(read_at)
+    activity = _activity_entries(pages(f"repos/{repo}/activity?ref={LEDGER_REF}&per_page=100"), None)
+    for e in activity:
+        e["at"] = _iso(_instant(e["at"], f"ledger activity {e['id']}"))
+    bypasses = [
+        {**b, "at": _iso(_instant(b["at"], f"ledger bypass {b['id']}"))} for b in _bypasses(repo, LEDGER_REF, api)
+    ]
+    if not any(e["after"] == head for e in activity):
+        out["problems"].append(f"the activity read has no entry ending at the ledger head {head}")
+    control, problem = _first_push(activity, first_ledger_commit, is_ancestor)
+    start: float | None = None
+    if control is None:
+        out["problems"].append(str(problem))
+    else:
+        # Stamp first, then judge the stamped strings, so the cap holds on exactly what the gate will re-read.
+        window = {"start": _iso(min(_instant(control["at"], "push"), float(earliest_block_utc))), "end": _iso(read_at)}
+        start, end = _instant(window["start"], "window start"), _instant(window["end"], "window end")
+        out["window"] = window
+        if end < start:
+            out["problems"].append(f"the window ends ({window['end']}) before it starts ({window['start']})")
+        elif end - start > B4_WINDOW_MAX_S:
+            out["problems"].append(
+                f"the window {window['start']} .. {window['end']} is longer than {B4_WINDOW_MAX_S // 86400} days"
+            )
+    out["non_push"] = [e for e in activity if e["type"] != "push" and (start is None or _instant(e["at"], "") >= start)]
+    out["bypasses"] = [b for b in bypasses if start is None or _instant(b["at"], "") >= start]
+    return out
 
 
 def observe(
@@ -404,7 +573,13 @@ def _ack_id_and_time_problem(ack: dict[str, Any]) -> str | None:
     return None
 
 
-def ack_problem(ack: dict[str, Any], root: Path = REPO_ROOT, activity: dict[str, Any] | None = None) -> str | None:
+def ack_problem(
+    ack: dict[str, Any],
+    root: Path = REPO_ROOT,
+    activity: dict[str, Any] | None = None,
+    *,
+    read_file: Callable[[str], bytes | None] | None = None,
+) -> str | None:
     """Why an ``acknowledged_ledger_activity`` entry does not count, or None.
 
     It names the fire it concerns (``fire_id``: ``"all"`` or a ``b4_`` fire id), the activity's time (``at``) and a
@@ -427,13 +602,22 @@ def ack_problem(ack: dict[str, Any], root: Path = REPO_ROOT, activity: dict[str,
         return f"its consequence is not one of {ACK_CONSEQUENCES}"
     if consequence == "owner_exception":
         rel = str(ack.get("exception") or "")
-        path = (root / rel).resolve()
-        if not rel or not path.is_relative_to(root.resolve()) or not path.is_file():
-            return f"its exception {rel!r} is not a file in this checkout"
-        try:
-            exception = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return f"its exception {rel!r} is not readable JSON"
+        if read_file is not None:  # B4's analyzer: the file as committed where it read the acks, not on disk
+            raw = read_file(rel) if rel and not rel.startswith("/") and ".." not in Path(rel).parts else None
+            if raw is None:
+                return f"its exception {rel!r} is not a file at the acks commit"
+            try:
+                exception = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                return f"its exception {rel!r} is not readable JSON"
+        else:
+            path = (root / rel).resolve()
+            if not rel or not path.is_relative_to(root.resolve()) or not path.is_file():
+                return f"its exception {rel!r} is not a file in this checkout"
+            try:
+                exception = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return f"its exception {rel!r} is not readable JSON"
         # Machine-readable and about THIS activity and fire, so an unrelated JSON file cannot stand in for it. A local
         # run would accept an untracked file; the nightly's checkout holds tracked files only.
         if (
@@ -656,7 +840,7 @@ def _expected() -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    repo = os.environ.get("GITHUB_REPOSITORY", "dennys246/Maxim")
+    repo = os.environ.get("GITHUB_REPOSITORY", CANONICAL_REPO)
     try:
         expected = _expected()
         contexts = list(expected["protection"]["required_status_checks"]["contexts"])

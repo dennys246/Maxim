@@ -30,9 +30,12 @@ No ``maxim`` import.
 
 from __future__ import annotations
 
+import builtins
 import datetime as dt
 import json
 import math
+import re
+from pathlib import Path
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from types import MappingProxyType
@@ -40,7 +43,9 @@ from typing import Any
 
 import _b4_attempts as A
 import _b4_fence as F
+import _b4_order as O
 import _lint_git
+import lint_prereg_precedes_data as P
 from _evidence_records import (
     B4_KINDS,
     DATA_ROOT,
@@ -62,7 +67,14 @@ from _evidence_records import (
 PILOT_KIND = "b4_pilot_verdict"
 PILOT_CHOSEN = "MODEL_CHOSEN"
 # Each kind's incomplete value: the one value an ack in the fire's window leaves standing (executor review 2).
-INCOMPLETE_VALUES = frozenset({"INCOMPLETE", "INCOMPLETE (pilot)"})
+INCOMPLETE_VALUES = frozenset({"INCOMPLETE", "INCOMPLETE (pilot)", "INCOMPLETE (engagement)"})
+ENGAGEMENT_KIND = "b4_engagement_report"
+ENGAGEMENT_REPORTED = "ENGAGEMENT_REPORTED"
+# 7b (approach note §14.7): the analysis the gate recomputes, loaded as the blob at pins.commit, and the only imports
+# it may make there.
+ANALYSIS_PATH = "scripts/_b4_analysis.py"
+ANALYSIS_IMPORTS = frozenset({"__future__", "hashlib", "collections", "collections.abc", "fractions", "math", "typing"})
+PREREG_PATH = "docs/experiments/b4_exp37_floors_prereg.md"
 RULE = "b4_fire"
 # The confirmatory values that decide T1-2. A verdict with one counts only when every other fire on the ledger is its
 # pilot's or voided by the owner (approach note §12, owner 2026-12-17/18).
@@ -191,15 +203,15 @@ def b4_fire(rec: dict, rows: list[dict], scoped, counted, spec, j: Judgement, ct
         j.fail(f"b4_fire: trials outside the frozen set {extra[:5]}")
         return
     units: list[dict] = []
+    trials: list[dict[str, Any]] = []
     for pair in sorted(frozen, key=lambda k: (k[1], k[0])):
         state = A.trial_state(pair, rows, ledger, pins, ancestors=ancestors, evidence_judge=judge)
         if state.state not in (A.DECIDED, A.EXHAUSTED):
             j.fail(f"b4_fire: trial {pair} is {state.state}: the fire is not finished (S3)")
             return
-        if state.result == "pass":
-            consumed, _ = A.consumed_attempts(pair, rows, ledger)
-            final = (*pair, max(consumed))
-            units += [r for r in _ok_rows(rows) if A._attempt_key(r) == final]
+        trial, final_rows = trial_entry(pair, state, rows, ledger)
+        trials.append(trial)
+        units += final_rows
     if not units:
         j.fail("b4_fire: no trial's final attempt passed")
         return
@@ -212,10 +224,29 @@ def b4_fire(rec: dict, rows: list[dict], scoped, counted, spec, j: Judgement, ct
     known = [t for t in (unit_time(u) for u in units) if t is not None]
     j.time = min(known) if known else None
     _window_bounds_data(rec, rows, j)
+    fire = fire_input(pins, spec, trials, rows, acked=_acked(rec, j, ctx))
+    if fire is None or len(j.reasons) > before:
+        return
+    _value_problems(rec, pins, fire, j, ctx)
     if pins.phase == "confirmatory":
-        pilot_fire = _pilot_problems(rec, pins, fetched, j, ctx)
-        if pilot_fire is not None and rec.get("verdict") in JUDGED_VALUES:
-            _void_problems(rec, pilot_fire, fetched, j, ctx)
+        _confirmatory_problems(rec, pins, fetched, j, ctx)
+
+
+def _confirmatory_problems(
+    rec: Mapping[str, Any], pins: F.Pins, fetched: Mapping[str, Sequence[Mapping[str, Any]]], j: Judgement, ctx: Ctx
+) -> None:
+    """A confirmatory verdict's bindings (§14.3): its named pilot, its named engagement fire after that pilot, the
+    freeze amendment, and, for a judged value, every other ledger fire voided."""
+    pilot_fire = _pilot_problems(rec, pins, fetched, j, ctx)
+    if pilot_fire is None:
+        return
+    engagement_fire = _engagement_problems(rec, pins, pilot_fire, fetched, j, ctx)
+    if engagement_fire is None:
+        return
+    _freeze_problems(rec, pins, j, ctx)
+    _order_problems(rec, pins, pilot_fire, fetched, j, ctx)
+    if rec.get("verdict") in JUDGED_VALUES:
+        _void_problems(rec, (pilot_fire, engagement_fire), fetched, j, ctx)
 
 
 def fire_span(records: Sequence[Mapping[str, Any]]) -> tuple[float, float] | None:
@@ -267,31 +298,32 @@ def voids(repo: Repo, ref: str) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _iso_date(value: Any) -> bool:
-    try:
-        return isinstance(value, str) and dt.date.fromisoformat(value).isoformat() == value
-    except ValueError:
-        return False
+_iso_date = O._iso_date
 
 
 def _void_problems(
-    rec: Mapping[str, Any], pilot_fire: str, fetched: Mapping[str, Sequence[Mapping[str, Any]]], j: Judgement, ctx: Ctx
+    rec: Mapping[str, Any],
+    named: Sequence[str],
+    fetched: Mapping[str, Sequence[Mapping[str, Any]]],
+    j: Judgement,
+    ctx: Ctx,
 ) -> None:
-    """A judged confirmatory verdict counts only if every other fire on the ledger, at the fetched tip, is its named
-    pilot's or voided by the owner on the merge-base; a void naming either refuses (§12, owner 2026-12-17/18)."""
+    """A judged confirmatory verdict counts only if every other fire on the ledger, at the fetched tip, is one it
+    names (its pilot and its engagement fire, §14.3) or voided by the owner on the merge-base; a void naming this fire
+    or a named one refuses (§12, owner 2026-12-17/18)."""
     try:
         voided = voids(ctx.repo, ctx.base)
     except GateError as exc:
         j.fail(f"b4_fire: {exc}")
         return
     own = str(rec["fire_id"])
-    for fire in (own, pilot_fire):
+    for fire in (own, *named):
         if fire in voided:
             j.fail(f"b4_fire: fire {fire} is voided on main ({voided[fire]['reason']!r}), so it counts for nothing")
-    rest = sorted(set(fetched) - {own, pilot_fire} - set(voided))
+    rest = sorted(set(fetched) - {own, *named} - set(voided))
     if rest:
         j.fail(
-            f"b4_fire: {len(rest)} other fire(s) on the ledger are neither this fire's pilot nor voided on main "
+            f"b4_fire: {len(rest)} other fire(s) on the ledger are neither a fire this verdict names nor voided on main "
             f"({rest[:5]}): every other fire needs the owner's void (§12)"
         )
 
@@ -334,6 +366,8 @@ def _record_problems(rec: dict, rows: list[dict], spec, j: Judgement, ctx: Ctx) 
         j.fail(f"b4_fire: the pins' fire_id {pins.fire_id} is not the verdict's {fire_id}")
     if pins.phase != spec.get("phase"):
         j.fail(f"b4_fire: the pins' phase {pins.phase!r} is not {kind}'s frozen {spec.get('phase')!r}")
+    elif rec.get("verdict") not in F.PHASE_VALUES.get(pins.phase, ()):
+        j.fail(f"b4_fire: the value {rec.get('verdict')!r} is not one of the {pins.phase} phase's (§14.2)")
     if sorted(pins.arms) != sorted(spec.get("arms") or []):
         j.fail(f"b4_fire: the pins' arms {sorted(pins.arms)} are not {kind}'s frozen {sorted(spec.get('arms') or [])}")
     return pins
@@ -479,7 +513,8 @@ def _window_bounds_data(rec: Mapping[str, Any], rows: Sequence[Mapping[str, Any]
         j.fail("b4_fire: the ledger window or the fire's record times cannot be read")
     elif not (span[0] <= min(times) + PUSH_SLACK_S and max(times) <= span[1]):
         # The start is GitHub's push time, the first marker the box's own clock a moment later: the same slack as the
-        # ledger bound, on the start side only (wire review). 7b stamps start = min(push time, earliest record ts).
+        # ledger bound, on the start side only (wire review). 7b stamps start = min(push time, earliest ledger block-open
+        # utc) (§14.6 step 3).
         j.fail("b4_fire: the stamped ledger window does not cover the fire's records")
 
 
@@ -544,7 +579,24 @@ def _pilot_problems(
     if problems:
         j.fail("b4_fire: the confirmatory pins are not the chosen pilot's: " + "; ".join(problems[:3]))
         return None
+    if _voided_named(pilot_pins.fire_id, "pilot", j, ctx):
+        return None
     return _pilot_ledger_problems(rec, prec, pilot_pins, fetched, j, ctx)
+
+
+def _voided_named(fire_id: str, label: str, j: Judgement, ctx: Ctx) -> bool:
+    """Whether a named fire (the pilot, the engagement fire) is voided on main, failing the judgement if so (§14.3:
+    a named fire must not be voided, whatever this verdict's value; ``_void_problems`` adds the rest of the ledger
+    for judged values only)."""
+    try:
+        voided = voids(ctx.repo, ctx.base)
+    except GateError as exc:
+        j.fail(f"b4_fire: {exc}")
+        return True
+    if fire_id in voided:
+        j.fail(f"b4_fire: the named {label} fire {fire_id} is voided on main ({voided[fire_id]['reason']!r})")
+        return True
+    return False
 
 
 def _pilot_ledger_problems(
@@ -554,22 +606,431 @@ def _pilot_ledger_problems(
     fetched: Mapping[str, Sequence[Mapping[str, Any]]],
     j: Judgement,
     ctx: Ctx,
+    *,
+    label: str = "pilot",
 ) -> str | None:
+    """The earlier fire ``prec`` names (the pilot, or the engagement fire, §14.3) is wholly before this one on the
+    ledger, and pushed no block after its own stamped tip (§12.1 S3). Returns its fire id, or None after a fail."""
     fire = pilot_pins.fire_id
     tip = prec.get("ledger_tip")
     if not isinstance(tip, str) or not F._SHA40.fullmatch(tip):
-        j.fail(f"b4_fire: the pilot verdict's ledger_tip {tip!r} is not a full sha")
+        j.fail(f"b4_fire: the {label} verdict's ledger_tip {tip!r} is not a full sha")
         return None
     theirs, ours = fire_span(fetched.get(fire, [])), fire_span(fetched.get(str(rec["fire_id"]), []))
     if theirs is None or ours is None or not theirs[1] < ours[0]:
-        j.fail(f"b4_fire: the pilot fire {fire}'s last push does not precede this fire's first on the ledger")
+        j.fail(f"b4_fire: the {label} fire {fire}'s last push does not precede this fire's first on the ledger")
         return None
     try:
         stamped = ledger_fires_at(ctx.repo, pilot_pins.ledger_root, tip)
     except (A.LedgerUnavailable, GateError) as exc:
-        j.fail(f"b4_fire: the pilot's stamped ledger cannot be read: {exc}")
+        j.fail(f"b4_fire: the {label}'s stamped ledger cannot be read: {exc}")
         return None
     if _records(stamped.get(fire, [])) != _records(fetched.get(fire, [])):
-        j.fail(f"b4_fire: the pilot fire {fire} pushed blocks after its stamped ledger tip (§12.1)")
+        j.fail(f"b4_fire: the {label} fire {fire} pushed blocks after its stamped ledger tip (§12.1)")
         return None
     return fire
+
+
+# ─── 7b: the value, recomputed (approach note §14.6, §14.7) ──────────────────────────────────────────────────
+
+
+def trial_entry(
+    pair: tuple[str, int], state: A.TrialState, rows: Sequence[Mapping[str, Any]], ledger: Sequence[Mapping[str, Any]]
+) -> tuple[dict[str, Any], list[dict]]:
+    """One finished trial as the analysis reads it, and its passing final attempt's rows (empty when it failed).
+    Every consumed attempt but a passing final one counts as failed (owner decision 3)."""
+    consumed, _ = A.consumed_attempts(pair, rows, ledger)
+    passed = state.result == "pass"
+    final_rows: list[dict] = []
+    if passed:
+        final = (*pair, max(consumed))
+        final_rows = [r for r in _ok_rows(rows) if A._attempt_key(r) == final]
+    trial = {
+        "scenario": pair[0],
+        "trial": pair[1],
+        "final": "pass" if passed else "fail",
+        "failed_attempts": len(consumed) - (1 if passed else 0),
+        "rows": {str(r.get("arm")): r for r in final_rows},
+    }
+    return trial, final_rows
+
+
+def fire_input(
+    pins: F.Pins,
+    spec: Mapping[str, Any],
+    trials: Sequence[Mapping[str, Any]],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    acked: bool | None,
+) -> dict[str, Any] | None:
+    """The :func:`_b4_analysis.analyze` input, built the same way by the gate and the analyzer: the fire's frozen
+    trials, every record of the fire unshaped (the pinned analysis picks the sessions and reads their fields itself,
+    so a later edit here cannot change what a session means; §14.7), and whether an ack fell in its window. None
+    when ``acked`` could not be read (the caller has failed the judgement). The trials' attempt counts are
+    ``_b4_attempts``' and are not pinned: the residual Amendment 1 states (owner decision 28)."""
+    if acked is None:
+        return None
+    sessions = [dict(r) for r in rows]
+    return {
+        "phase": pins.phase,
+        "fire_id": pins.fire_id,
+        "seed_base": pins.data.get("seed_base"),
+        "n": len(spec["trials"]),
+        "acked": acked,
+        "trials": [dict(t) for t in trials],
+        "sessions": sessions,
+    }
+
+
+def _acked(rec: Mapping[str, Any], j: Judgement, ctx: Ctx) -> bool | None:
+    """Whether a committed ack, at the commit the analyzer read the acks at (``acks_commit``, an ancestor of main),
+    falls in the fire's window (decisions 16, 24): the analysis's ``acked`` input. None after a fail."""
+    commit, span = rec.get("acks_commit"), window(rec)
+    if not isinstance(commit, str) or not F._SHA40.fullmatch(commit) or span is None:
+        j.fail(f"b4_fire: acks_commit {commit!r} is not a full sha, or the window cannot be read")
+        return None
+    try:
+        on_main = ctx.repo.ancestry(commit, ctx.base)
+        ledger, bypass = acks(ctx.repo, [commit])
+    except (GateError, *MALFORMED_GIT) as exc:
+        j.fail(f"b4_fire: the acks at {commit[:12]} cannot be read: {exc}")
+        return None
+    if on_main is not True:
+        j.fail(f"b4_fire: acks_commit {commit[:12]} is not an ancestor of main (the merge-base)")
+        return None
+    return bool(refusing_acks(str(rec["fire_id"]), span, ledger, bypass))
+
+
+def load_analysis(repo: Repo, commit: str):
+    """``analyze`` from :data:`ANALYSIS_PATH` as the blob at ``commit`` (§14.7, decision 13), compiled into a fresh
+    namespace, so a later edit to the file never changes an earlier verdict's recompute.
+
+    This is NOT a containment boundary. The code it runs is trusted because ``commit`` is a reviewed first-parent commit of main
+    (the pins' checks), where the AST test held the file to the stdlib. The ``__import__`` allow-list
+    (:data:`ANALYSIS_IMPORTS`) and the dropped ``exec``/``eval``/``compile``/``open``/``input`` only catch drift
+    into a repo or other import at load time: an allowed module still re-exports ``sys``. Raises
+    :class:`GateError`."""
+    key = f"b4_analysis:{commit}"
+    if key in repo._cache:
+        return repo._cache[key]
+    raw = repo.blob(commit, ANALYSIS_PATH)
+    if raw is None:
+        raise GateError(f"{ANALYSIS_PATH} does not exist at the pinned commit {commit[:12]} (7b predates the pins)")
+    real_import = builtins.__import__
+
+    def guarded(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002 (the builtin's signature)
+        if level != 0 or name not in ANALYSIS_IMPORTS:
+            raise ImportError(f"{ANALYSIS_PATH} at {commit[:12]} may not import {name!r}")
+        return real_import(name, globals, locals, fromlist, level)
+
+    allowed = {k: v for k, v in vars(builtins).items() if k not in ("exec", "eval", "compile", "open", "input")}
+    allowed["__import__"] = guarded
+    namespace: dict[str, Any] = {"__name__": f"_b4_analysis_at_{commit[:12]}", "__builtins__": allowed}
+    try:
+        exec(compile(raw.decode("utf-8"), f"{commit[:12]}:{ANALYSIS_PATH}", "exec"), namespace)  # noqa: S102
+    except (SyntaxError, ImportError, UnicodeDecodeError) as exc:
+        raise GateError(f"{ANALYSIS_PATH} at {commit[:12]} does not load: {exc}") from exc
+    analyze = namespace.get("analyze")
+    if not callable(analyze):
+        raise GateError(f"{ANALYSIS_PATH} at {commit[:12]} has no analyze()")
+    repo._cache[key] = analyze
+    return analyze
+
+
+def _without_intervals(analysis: Mapping[str, Any]) -> Any:
+    """The analysis as JSON, with the reported-only bootstrap intervals dropped (never recomputed, §14.6 step 8)."""
+    out = json.loads(json.dumps(analysis))
+    if isinstance(out.get("reported"), dict):
+        out["reported"].pop("intervals", None)
+    return out
+
+
+def _changed(rec: Mapping[str, Any], j: Judgement, ctx: Ctx) -> bool:
+    """Whether this PR adds or changes the verdict or its data: only then is the value recomputed (§14.7). Otherwise
+    the append-only lint and the sha binding hold what an earlier PR's gate recomputed."""
+    return any(ctx.repo.blob(ctx.base, p) != ctx.repo.blob(ctx.ref, p) for p in (j.path, str(rec.get("data"))))
+
+
+def _value_problems(rec: Mapping[str, Any], pins: F.Pins, fire: Mapping[str, Any], j: Judgement, ctx: Ctx) -> None:
+    """The verdict's value is the analysis's at ``pins.commit`` (decisions 13, 14): the stamped analysis names the
+    value and the phase, the verdict ran there, and, in a PR that adds or changes it, a recompute over the bound
+    data equals the stamp."""
+    analysis = rec.get("analysis")
+    if not isinstance(analysis, dict) or analysis.get("verdict") != rec.get("verdict"):
+        j.fail("b4_fire: the verdict stamps no analysis whose value is its own (§14.6 step 10)")
+        return
+    if analysis.get("phase") != pins.phase or analysis.get("fire_id") != pins.fire_id:
+        j.fail("b4_fire: the stamped analysis is not this fire's phase and fire_id")
+        return
+    executed = as_dict(rec.get("provenance")).get("executed_git_hash")
+    if executed != pins.commit:
+        j.fail(f"b4_fire: the analyzer ran at {str(executed)[:12]}, not the pinned commit (decision 13)")
+        return
+    if not _changed(rec, j, ctx):
+        return
+    try:
+        analyze = load_analysis(ctx.repo, pins.commit)
+        got = analyze({**fire, "report_intervals": False})
+    except GateError as exc:
+        j.fail(f"b4_fire: {exc}")
+        return
+    except ValueError as exc:  # the blob's AnalysisError: the bound data is not a well-formed fire
+        j.fail(f"b4_fire: the analysis refuses the bound fire: {exc}")
+        return
+    if _without_intervals(got) != _without_intervals(analysis):
+        j.fail("b4_fire: the stamped analysis differs from the recompute at the pinned commit (§14.7)")
+
+
+# ─── 7b: the confirmatory fire's engagement fire and freeze amendment (§14.3, §14.7) ─────────────────────────
+
+
+def first_parent_added(repo: Repo, base: str, path: str) -> int | None:
+    """The first-parent merge time (``%ct``) at which ``path`` was added on ``base``'s line, as
+    ``lint_prereg_precedes_data`` dates a declaration; None when it never was."""
+    key = f"fp_added:{base}:{path}"
+    if key not in repo._cache:
+        repo._cache[key] = P.first_commit_time(repo.root, base, Path(path))
+    return repo._cache[key]  # type: ignore[return-value]
+
+
+def _engagement_problems(
+    rec: Mapping[str, Any],
+    pins: F.Pins,
+    pilot_fire: str,
+    fetched: Mapping[str, Sequence[Mapping[str, Any]]],
+    j: Judgement,
+    ctx: Ctx,
+) -> str | None:
+    """The named engagement fire (§14.3): its ``ENGAGEMENT_REPORTED`` verdict on main by sha, judged established,
+    committed by this fire's window start; its pins equal but for :data:`_b4_fence.ENGAGEMENT_FREE_KEYS` with
+    disjoint seeds; wholly after the pilot and before this fire on the ledger. Returns its fire id, or None."""
+    named = rec.get("engagement_verdict")
+    if not isinstance(named, dict) or set(named) != {"path", "sha256"} or not isinstance(named.get("path"), str):
+        j.fail("b4_fire: a confirmatory verdict names no engagement_verdict {path, sha256} (§14.3)")
+        return None
+    path = named["path"]
+    raw = ctx.repo.blob(ctx.base, path)
+    if raw is None or sha256(raw) != named["sha256"]:
+        j.fail(f"b4_fire: the engagement verdict {path} is not on main (the merge-base) with its stamped sha256")
+        return None
+    try:
+        erec = json.loads(raw)
+    except ValueError:
+        j.fail(f"b4_fire: the engagement verdict {path} is not JSON")
+        return None
+    if not isinstance(erec, dict) or erec.get("kind") != ENGAGEMENT_KIND or erec.get("verdict") != ENGAGEMENT_REPORTED:
+        j.fail(f"b4_fire: {path} is not a {ENGAGEMENT_KIND} reading {ENGAGEMENT_REPORTED}")
+        return None
+    added, span = first_parent_added(ctx.repo, ctx.base, path), window(rec)
+    if added is None or span is None or added > span[0]:
+        j.fail(f"b4_fire: the engagement verdict {path} was not merged on main by this fire's window start")
+        return None
+    judged = judge_entry(path, ctx)  # an engagement kind's rule names no pilot or engagement of its own
+    if judged.status != ESTABLISHED:
+        j.fail(f"b4_fire: the engagement verdict {path} is {judged.status}: " + "; ".join(judged.reasons[:2]))
+        return None
+    epins = _pins(erec, j, ctx)
+    if epins is None:
+        return None
+    problems = F.engagement_equality_problems(epins.data, pins.data) + F.seed_overlap_problems(
+        epins.data,
+        pins.data,
+        as_dict(as_dict(ctx.table.get(ENGAGEMENT_KIND)).get("complete")).get("trials") or [],
+        as_dict(as_dict(ctx.table.get(str_field(rec, "kind") or "")).get("complete")).get("trials") or [],
+    )
+    if problems:
+        j.fail("b4_fire: the confirmatory pins are not its engagement fire's: " + "; ".join(problems[:3]))
+        return None
+    if _voided_named(epins.fire_id, "engagement", j, ctx):
+        return None
+    theirs, pilot = fire_span(fetched.get(epins.fire_id, [])), fire_span(fetched.get(pilot_fire, []))
+    if theirs is None or pilot is None or not pilot[1] < theirs[0]:
+        j.fail(f"b4_fire: the pilot fire's last push does not precede the engagement fire {epins.fire_id}'s first")
+        return None
+    return _pilot_ledger_problems(rec, erec, epins, fetched, j, ctx, label="engagement")
+
+
+def _amendment_text(text: str, number: int) -> str:
+    """Amendment ``number``'s body, as ``lint_prereg_precedes_data`` reads it (:func:`P.amendment_body`)."""
+    return P.amendment_body(text, number)
+
+
+def amendment_histories(repo: Repo, base: str) -> dict[int, P.AmendmentHistory]:
+    """The prereg's amendments on ``base``'s first-parent line (``P.amendment_history``), read once per base."""
+    key = f"amendment_history:{base}"
+    if key not in repo._cache:
+        repo._cache[key] = P.amendment_history(repo.root, base, Path(PREREG_PATH))
+    return repo._cache[key]  # type: ignore[return-value]
+
+
+def frozen_amendments(repo: Repo, base: str) -> dict[int, tuple[int, str]]:
+    """Each amendment unchanged since it first appeared on ``base``'s line: ``{number: (first time, its body)}``. An
+    amendment edited or removed after it first appeared is left out: a pre-data statement edited after data is not
+    pre-data (§14.7; review round 1, the freeze sha and the candidate list)."""
+    return {n: (h.first_time, h.versions[0]) for n, h in amendment_histories(repo, base).items() if h.frozen}
+
+
+def _freeze_problems(rec: Mapping[str, Any], pins: F.Pins, j: Judgement, ctx: Ctx) -> None:
+    """The freeze amendment (N-8 as §11.2 corrects it; §14.7): the prereg at the merge-base holds a scoped PRE-DATA
+    amendment naming ``<fire_id>.jsonl`` whose text states the confirmatory pins' sha256, declared on main's first
+    parent line at or before the window start."""
+    span, entry = window(rec), f"{pins.fire_id}.jsonl"
+    try:
+        history = P.declaration_history(ctx.repo.root, ctx.base, Path(PREREG_PATH))
+        frozen = frozen_amendments(ctx.repo, ctx.base)
+    except (P.LintError, *MALFORMED_GIT) as exc:
+        j.fail(f"b4_fire: the prereg's amendments cannot be read: {exc}")
+        return
+    # The sha must be in the amendment's text as first declared and never edited since: a sha written into an
+    # amendment after data would otherwise pass (review round 1, wire S3).
+    times = [  # a scope is part of its amendment, so it is declared no earlier than the amendment first appeared
+        t
+        for (number, named), t in history.get("scoped", {}).items()
+        if named == entry and number in frozen and pins.sha256 in frozen[number][1]
+    ]
+    if span is None or not times or min(times) > span[0]:
+        j.fail(
+            f"b4_fire: no scoped PRE-DATA amendment for {entry} stating the pins sha {pins.sha256[:12]} was on main by "
+            "the window start (the freeze amendment)"
+        )
+
+
+# ─── 7b: the candidate order (decisions 10, 22, 27 and 30; §14.5) ────────────────────────────────────────────
+
+
+def _skip_commits(repo: Repo, base: str) -> dict[str, str]:
+    """Each skipped candidate's first first-parent commit on ``base`` whose skips registry names it. Raises
+    :class:`_b4_order.OrderError` on a malformed historical registry."""
+    out: dict[str, str] = {}
+    for sha in repo.git("log", "--first-parent", "--reverse", "--format=%H", base, "--", O.SKIPS_PATH).split():
+        for candidate in O.parse_skips(repo.blob(sha, O.SKIPS_PATH), sha):
+            out.setdefault(candidate, sha)
+    return out
+
+
+def _order_verdicts(
+    rec_path: str, fetched: Mapping[str, Sequence[Mapping[str, Any]]], j: Judgement, ctx: Ctx
+) -> list[O.OrderVerdict] | None:
+    """Every committed pilot and confirmatory B4 verdict on main that judges established, voided or not (§14.5: a
+    void releases only the cross-fire rule), as the order reads it. They are judged with ``reading_order`` set, so
+    their own order is not re-read and two verdicts never judge each other in a loop (a verdict judged that way is
+    still judged in full when the gate reaches it on its own). None after a fail."""
+    out: list[O.OrderVerdict] = []
+    inner = replace(ctx, reading_order=True)
+    for path, v in sorted(b4_verdicts(ctx.repo, ctx.base).items()):
+        if path == rec_path or v.get("kind") not in (PILOT_KIND, "b4_verdict", "b4_narrow_verdict"):
+            continue
+        if judge_entry(path, inner).status != ESTABLISHED:
+            continue  # an unestablished verdict passes no candidate: the order fails closed
+        vpins = _pins(v, Judgement(path=path), ctx)
+        span = fire_span(fetched.get(vpins.fire_id, [])) if vpins is not None else None
+        identity = O.candidate_key(vpins.data) if vpins is not None else None
+        if vpins is None or span is None or identity is None:
+            j.fail(f"b4_fire: the established verdict {path} has no readable pins, identity or ledger span")
+            return None
+        out.append(O.OrderVerdict(identity, vpins.phase, str(v.get("verdict")), span[0], vpins.fire_id))
+    return out
+
+
+_CANDIDATES_LINE = re.compile(r"^\s*B4 candidates \(machine-readable\): `(.*)`\s*$", re.M)
+
+
+def prereg_candidates(
+    history: Mapping[int, P.AmendmentHistory], declared: Sequence[int]
+) -> tuple[list[str], int] | None:
+    """The prereg's candidate list (decisions 22, 30): the JSON array on the ``B4 candidates (machine-readable)`` line
+    of the highest-numbered amendment that has EVER carried one, with that amendment's first time. That amendment must
+    be a declared PRE-DATA one (``declared``) and unchanged since it first appeared: a later list that was edited or
+    removed never lets an earlier one count again (delta review, S1). None otherwise, or when the line is not a list
+    of distinct non-empty strings."""
+    carriers = [n for n, h in history.items() if any(_CANDIDATES_LINE.search(v) for v in h.versions)]
+    if not carriers:
+        return None
+    number = max(carriers)
+    h = history[number]
+    if not h.frozen or number not in declared:
+        return None
+    found = _CANDIDATES_LINE.findall(h.versions[0])
+    if not found:
+        return None
+    try:
+        value = json.loads(found[-1])
+    except ValueError:
+        return None
+    ok = isinstance(value, list) and all(isinstance(c, str) and c for c in value) and len(set(value)) == len(value)
+    return (value, h.first_time) if ok else None
+
+
+def _stated_candidates(fetched: Mapping[str, Sequence[Mapping[str, Any]]], j: Judgement, ctx: Ctx) -> list[str] | None:
+    """The time-bound candidate list (decision 30): stated in a frozen PRE-DATA amendment first merged before the
+    first block-open on the whole B4 ledger. None after a fail."""
+    try:
+        amendments = amendment_histories(ctx.repo, ctx.base)
+        history = P.declaration_history(ctx.repo.root, ctx.base, Path(PREREG_PATH))
+    except (P.LintError, *MALFORMED_GIT) as exc:
+        j.fail(f"b4_fire: the prereg's amendments cannot be read: {exc}")
+        return None
+    declared = sorted({*history.get("unscoped", {}), *(n for n, _ in history.get("scoped", {}))})
+    stated = prereg_candidates(amendments, declared)
+    spans = [fire_span(recs) for recs in fetched.values()]
+    if any(span is None for span in spans):  # an undatable fire could be the first: never skip it (delta review)
+        j.fail("b4_fire: a fire on the ledger has an undatable block-open, so the first B4 block-open is unknown")
+        return None
+    opens = [span[0] for span in spans if span is not None]
+    if stated is None or not opens or stated[1] > min(opens):
+        j.fail(
+            "b4_fire: the prereg states no candidate list in a PRE-DATA amendment, unchanged since declared and on "
+            "main before the first B4 block-open (decision 30)"
+        )
+        return None
+    return stated[0]
+
+
+def _order_problems(
+    rec: Mapping[str, Any],
+    pins: F.Pins,
+    pilot_fire: str,
+    fetched: Mapping[str, Sequence[Mapping[str, Any]]],
+    j: Judgement,
+    ctx: Ctx,
+) -> None:
+    """The confirmatory's model is the prereg's first candidate not passed, its latest pilot the named
+    ``MODEL_CHOSEN`` one, and every skip landed before the later candidates' fires (§14.5)."""
+    if ctx.reading_order:
+        return  # judged for another verdict's order: that verdict reads the order once, for all
+    chosen = O.candidate_key(pins.data)
+    candidates = as_dict(as_dict(ctx.table.get(PILOT_KIND)).get("complete")).get("candidates") or []
+    if chosen is None:
+        j.fail("b4_fire: the confirmatory pins name no served_identity, so the candidate order cannot be read")
+        return
+    try:
+        skipped = O.skips(ctx.repo, ctx.base)
+        added = _skip_commits(ctx.repo, ctx.base)
+        voided = voids(ctx.repo, ctx.base)
+    except (O.OrderError, GateError, *MALFORMED_GIT) as exc:
+        j.fail(f"b4_fire: the candidate order cannot be read: {exc}")
+        return
+    stated = _stated_candidates(fetched, j, ctx)
+    if stated is None:
+        return
+    if stated != candidates:
+        j.fail(f"b4_fire: the pass table's candidates {candidates!r} are not the prereg's stated list {stated!r}")
+        return
+    verdicts = _order_verdicts(j.path, fetched, j, ctx)
+    if verdicts is None:
+        return
+    problems = O.order_problems(chosen, candidates, verdicts, skipped, pilot_fire=pilot_fire)
+    owner = {v.fire_id: v.candidate for v in verdicts}
+    unverdicted = [f for f in fetched if f not in owner and f not in voided]
+    later: dict[str, list[str]] = {}
+    for c in candidates:  # an unverdicted fire counts as every candidate's (§14.5: later than any skip)
+        fires = [f for f in fetched if f not in voided and (owner.get(f) == c or f in unverdicted)]
+        later[c] = sorted({str(e.get("commit")) for f in fires for e in fetched[f]})
+    problems += O.skip_timing_problems(
+        {c: added.get(c, "") for c in skipped},
+        later,
+        candidates,
+        lambda a, b: a in ctx.repo.first_parents(b),
+    )
+    if problems:
+        j.fail("b4_fire: the candidate order (§14.5): " + "; ".join(problems[:3]))

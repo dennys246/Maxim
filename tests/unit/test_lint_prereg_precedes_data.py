@@ -1221,3 +1221,14 @@ def test_a_verdict_bound_to_rows_with_an_unhashable_kind_names_the_condition(rep
     """A non-string `record_kind` is coerced as the gate's `kind_of` does: the lint names the condition, never crashes."""
     _bound_rerun(repo, rows=_rows(2) + [{"record_kind": ["harness_row"], "ts": T0 + 310}])
     assert "verdict-data sets" in _fails_ts_rule(repo, capsys)
+
+
+def test_a_hung_git_is_a_lint_error_not_a_traceback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Delta review 3 on B4 7b-1: the gate's amendment walks catch LintError, so a timeout must arrive as one."""
+
+    def hang(*a: object, **k: object) -> None:
+        raise subprocess.TimeoutExpired(cmd="git", timeout=120)
+
+    monkeypatch.setattr(L.subprocess, "run", hang)
+    with pytest.raises(L.LintError, match="timed out"):
+        L._git(tmp_path, "log")
