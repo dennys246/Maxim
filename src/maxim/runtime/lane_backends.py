@@ -231,6 +231,17 @@ def record_auto_detect_env(name: str, value: str) -> None:
         _auto_detect_env[name] = value
 
 
+def exported_by_maxim(name: str) -> bool:
+    """Whether ``name``'s value is one this process exported itself (config.json's, or the cloud auto-detect's), not
+    the operator's. A value changed since is the operator's."""
+    value = os.environ.get(name)
+    with _lane_env_lock:
+        written = _lane_env_written.get(name)
+        return value is not None and (
+            value == _auto_detect_env.get(name) or (written is not None and value == written[1])
+        )
+
+
 def _withdraw_cloud_auto_detect(cfg: Any, logger_obj: Any | None) -> None:
     """Unset what the cloud auto-detect exported once a leader is configured, as a restart would: its cloud profile
     otherwise clears the leader's URL in this process. A value changed since is the operator's and stays."""
@@ -1621,28 +1632,27 @@ def _config_placement_to_runtime(entry: Any, *, where: str) -> ProviderPlacement
     return p
 
 
-def _warn_cloud_over_leader(lane_configs: dict[str, Any], log: Any | None, *, profile: str | None) -> None:
-    """Say that a saved cloud model can be used instead of the configured leader, unless this build runs another model
-    (``--llm <local>`` replaces it). The rule is ``config_writer.cloud_model_over_leader``."""
+def _warn_cloud_over_leader(log: Any | None, *, profile: str | None, capabilities: Any | None = None) -> None:
+    """Say that a saved cloud model can be used instead of the configured leader, unless the caller named the model of
+    this build. The rule is ``leader_report.cloud_model_over_leader``."""
     from maxim.exceptions import ConfigurationError
     from maxim.runtime.config_loader import get_config
-    from maxim.runtime.config_writer import cloud_model_over_leader
-    from maxim.models.language.config import profile_cloud_flag
+    from maxim.runtime.leader_report import cloud_report
 
-    placement = getattr(lane_configs.get("large"), "placement", ())
-    if placement and placement[0].origin is not Origin.CLOUD:
-        return
-    if not placement and profile_cloud_flag(_build_profile(profile)) is not True:
+    if profile:
         return
     try:
-        model = cloud_model_over_leader(get_config())
+        config = get_config()
     except (ConfigurationError, OSError):
         return  # the config reader reports it
-    if model is not None:
+    found = cloud_report(config, capabilities)
+    if found is not None:
         (log or logging.getLogger(__name__)).warning(
-            "Lane 'large' can send text to a cloud provider (%s) instead of the configured leader: config.json still "
-            "names that cloud model. If you meant to use the leader, set it up again.",
-            model,
+            "Lane 'large' can send text to a cloud provider (%s) instead of the configured leader: %s names that "
+            "cloud model. If you meant to use only the leader, %s",
+            found.model,
+            found.named_in,
+            found.fix,
         )
 
 
@@ -2849,7 +2859,7 @@ def _primary_router_and_manager(
     # llama-cpp-server. For a derived lane this yields [<spawned/derived primary>,
     # CLOUD]; the tail-injection then builds the fallback once.
     lane_configs = _apply_cloud_fallback_override(lane_configs, logger, _has_peer_config)
-    _warn_cloud_over_leader(lane_configs, logger, profile=profile)
+    _warn_cloud_over_leader(logger, profile=profile, capabilities=capabilities)
 
     fn_router = _function_router_for(lane_configs, _llm_json_func_config)
 
