@@ -12,13 +12,27 @@ maxim
 maxim --sim scenarios/campaigns/heist_v1.yaml
 ```
 
-`--dm` is accepted but does less than its help text says. With a YAML path it is
-redundant — a campaign is auto-detected from the `campaign:` + `encounters:` keys. With a
-goal string (`maxim --sim "run a heist" --dm`) it starts the **generative narrative
-campaign** runner — the same one a plain `--sim "<goal>"` uses — with `dm` recorded as the
-flow-shape label (`cli.py::_main_impl`, the `_wants_dm and _is_goal_string` branch →
-`start_simulation_mode(mode="dm", generative=True)`). It does **not** author campaign YAML:
-the architect-writes-a-campaign design is not implemented.
+With a DM-campaign YAML `--dm` is redundant — a campaign is auto-detected from the
+`campaign:` + `encounters:` keys. With a goal string that selects a builtin arc
+(`maxim --sim "memory recall" --dm`) it starts the **generative narrative campaign** runner
+on that arc — the same one a plain `--sim "<goal>"` uses when the goal selects an arc —
+with `dm` recorded as the flow-shape label (`cli.py::_run_goal_sim` →
+`start_simulation_mode(mode="dm", generative=True)`); the goal sim's other options
+(`--resume-sim`, the turn caps, the sandbox flags) still apply. A goal that selects no
+builtin arc is refused (exit 1) and the error lists the arcs and keywords. A goal selects an
+arc by the arc's name as the whole goal (`cradle_mother`) or by a keyword (`memory`, `causal`,
+`safety`, `skill`, `cradle`, ...); an arc name inside a longer sentence is matched by keyword
+only, and may select a different arc. Every generative run refuses such a goal
+(`NoArcForGoal`, checked at `start_simulation_mode`'s entry before any model is built)
+instead of falling back to the `memory_recall` arc, so the same holds for the Python API,
+for a goal typed at `/new` after a `--dm` run (the run ends with a printed message naming the
+arcs) and for the console's premise runs (`MaximHandle.play_premise`, and `POST /api/run`
+with `input`, which answers 422). `--dm` is also refused (exit 1) with `--sim agent`,
+`interactive`, `benchmark`, a YAML that is not a DM campaign, or no `--sim`, and (exit 2)
+with `--research` under llm-primary. Before this fix the goal path ignored `--dm` and ran a
+plain sim. `--dm` turns interactive mode on by default, so pass `--interactive false` in
+scripts. It does **not** author campaign YAML: the architect-writes-a-campaign design is
+not implemented.
 
 **Interactive mode is ON by default for DM campaigns** (since 0.4). When running interactively, the human picks choices via numbered prompts and can type free-text roleplay between choices. The campaign runs: scene delivery → human choice (or AUT choice if `--interactive false`) → branch resolution → next encounter → repeat until `__END__`.
 

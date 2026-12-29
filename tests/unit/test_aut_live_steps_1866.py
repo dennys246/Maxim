@@ -459,8 +459,35 @@ class TestConsole409:
         monkeypatch.setattr(srv, "_get_handle", lambda: Ending())
         before = srv._active_run["thread"]
         with self._client() as c:
-            r = c.post("/api/run", json={"mode": "adventure", "input": "a heist"})
+            r = c.post(
+                "/api/run", json={"mode": "adventure", "input": "a heist where the crew must remember the vault code"}
+            )
         assert r.status_code == 409 and "a new adventure is unavailable" in r.json()["detail"]
+        assert srv._active_run["thread"] is before, "a thread was started"
+
+    def test_a_premise_with_no_arc_is_refused_422_before_the_ending_check(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from maxim.console import server as srv
+
+        registry = _Registry()
+
+        class Ending:
+            agent_id = "console_agent"
+            instance = SimpleNamespace(tool_registry=registry)
+
+            def raise_if_adventure_still_ending(self) -> None:
+                raise AdventureStillEnding("console_agent")
+
+            def play_premise(self, premise: str, **kw: Any) -> Any:  # pragma: no cover
+                raise AssertionError("no run starts while the previous one still ends")
+
+        monkeypatch.setattr(srv, "_get_handle", lambda: Ending())
+        before = srv._active_run["thread"]
+        with self._client() as c:
+            r = c.post("/api/run", json={"mode": "adventure", "input": "a heist"})
+        # The request is checked before state: a premise that selects no arc is a 422 even while an adventure ends.
+        assert r.status_code == 422 and "selects no builtin narrative arc" in r.json()["detail"]
         assert srv._active_run["thread"] is before, "a thread was started"
 
 

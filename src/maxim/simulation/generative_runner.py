@@ -107,10 +107,9 @@ def _send_aut_turn(bridge: Any, narrative: str) -> dict[str, Any]:
 
 
 from maxim.simulation.arcs import (
-    BUILTIN_ARCS,
     NarrativeArc,
     load_arc_yaml,
-    select_arc_for_goal,
+    require_arc_for_goal,
 )
 from maxim.simulation.narrator import Narrator
 from maxim.simulation.sim_logger import sim_log
@@ -504,10 +503,8 @@ def run_generative_campaign(
                 planner_state,
                 memory_context,
             )
-        else:
-            arc = select_arc_for_goal(goal)
-        if arc is None:
-            arc = BUILTIN_ARCS["memory_recall"]
+        if arc is None:  # keyword match; NoArcForGoal, never a silent memory_recall run (owner decision)
+            arc = require_arc_for_goal(goal)
 
     log.info(
         "Starting generative campaign: goal=%r, arc=%s (%s), turns=%d-%d",

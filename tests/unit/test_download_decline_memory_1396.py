@@ -274,7 +274,8 @@ def _calls_in(callee: str) -> set[str]:
 def test_only_the_cli_run_sites_open_or_arm_the_memory() -> None:
     """A new scope or arm site widens what a "no" refuses: it must be a deliberate, reviewed change."""
     assert _calls_in("download_decline_scope") == {"cli.py::_main_guarded", "cli.py::_run_menu_choice"}
-    assert _calls_in("arm_download_decline_memory") == {"cli.py::_main_impl"}
+    # the CLI arms it in the early dispatch, moved out of _main_impl with the --sim refusal (rule T)
+    assert _calls_in("arm_download_decline_memory") == {"cli.py::_dispatch_early_commands"}
     assert "cli.py::_bare_maxim_menu" in _calls_in("_run_menu_choice")
     assert "cli.py::_bare_maxim_menu" not in _calls_in("_run_menu_sim")
 

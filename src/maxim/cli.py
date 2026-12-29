@@ -882,6 +882,25 @@ _NO_AGENT_ACTIONS = ("list_models", "delete_model", "clear_memory", "generate_si
 _ELSEWHERE_RUNS = ("sim", "research", "benchmark", "foundry")
 
 
+def _given_run_flags(args: Any, dests: Sequence[str]) -> list[str]:
+    """The ``dests`` given in this invocation, each by the test its dispatch uses: an early command's own
+    ``_EARLY_COMMANDS`` test (``--clear-memory ""`` runs, so it counts), ``--sim`` once set (its dispatch reads
+    ``is not None``), any other flag by truthiness. The launch-grant refusals read it, so a value the dispatch runs
+    is never one the refusal misses."""
+    early = {dest for dest, _flag, _given in _EARLY_COMMANDS}
+    given = []
+    for dest in dests:
+        if dest in early:
+            hit = _early_command_given(args, dest)
+        elif dest == "sim":
+            hit = getattr(args, dest, None) is not None
+        else:
+            hit = bool(getattr(args, dest, None))
+        if hit:
+            given.append(dest)
+    return given
+
+
 def _explicit_mode_flag(raw_argv: Sequence[str] | None) -> bool:
     """Whether the operator passed ``--mode`` explicitly, in either ``--mode X`` or ``--mode=X`` form."""
     return _explicit_flag(raw_argv, "--mode")
@@ -1009,8 +1028,8 @@ def _validate_operational_grant(args: Any, raw_argv: Sequence[str] | None) -> in
     granted = getattr(args, "operational_mode", None)
     if not granted:
         return None
-    ignoring = [flag for flag in _ELSEWHERE_RUNS if getattr(args, flag, None)]
-    no_agent = [flag for flag in _NO_AGENT_ACTIONS if getattr(args, flag, None)]
+    ignoring = _given_run_flags(args, _ELSEWHERE_RUNS)
+    no_agent = _given_run_flags(args, _NO_AGENT_ACTIONS)
     reason = None
     if ignoring:
         reason = f"--operational-mode is not honoured with --{ignoring[0]} (its agent runs in active mode by design)"
@@ -1044,8 +1063,8 @@ def _validate_media_requirement(args: Any, raw_argv: Sequence[str] | None) -> in
         return None
     from maxim.modes.definitions import EMBODIED_RUN_MODES
 
-    elsewhere = [flag for flag in _ELSEWHERE_RUNS if getattr(args, flag, None)]
-    no_agent = [flag for flag in _NO_AGENT_ACTIONS if getattr(args, flag, None)]
+    elsewhere = _given_run_flags(args, _ELSEWHERE_RUNS)
+    no_agent = _given_run_flags(args, _NO_AGENT_ACTIONS)
     mode = str(getattr(args, "mode", "") or "")
     reason = None
     if elsewhere:
@@ -1438,14 +1457,19 @@ def _run_goal_sim(
     pre_campaign_turns: list[dict[str, Any]] | None,
 ) -> None:
     """The plain goal-string sim (``--sim "<goal>"`` without ``--research``): the orchestrator, then exit with its
-    result. ``pre_campaign_turns`` is ``--sim-script``'s (``_sim_script_turns``), delivered before the narrator."""
+    result. ``pre_campaign_turns`` is ``--sim-script``'s (``_sim_script_turns``), delivered before the narrator.
+    With ``--dm`` it runs the generative narrative campaign labelled ``dm`` (``mode="dm"``, the campaign runner on the
+    goal's builtin arc; ``_refuse_dropped_dm`` refuses a goal that selects none); before, this path ran first, ignored
+    ``--dm`` and exited, so the ``--dm`` branch in ``_main_impl`` was never reached and ``--dm`` with a goal ran a
+    plain sim."""
     # Pure generative campaign — use the orchestrator.
     # When the goal matches a builtin narrative arc (cradle,
     # memory_recall, etc.), enable the generative campaign runner
     # so the narrator drives multi-turn structured phases.
     from maxim.simulation.orchestrator import start_simulation_mode
 
-    mode = _resolve_mode(args)
+    wants_dm = bool(getattr(args, "dm", False))
+    mode = "dm" if wants_dm else _resolve_mode(args)
     debug = bool(debug_raw)
     resume_sim = getattr(args, "resume_sim", None)
 
@@ -1476,7 +1500,7 @@ def _run_goal_sim(
         **_sim_turn_caps(args),
         entity_ref=entity_ref,
         pre_campaign_turns=pre_campaign_turns,
-        generative=_use_generative,
+        generative=wants_dm or _use_generative,
         llm_profile=_cli_llm_profile(args),
     )
     sys.exit(_simulation_result_exit_code(result))
@@ -1501,6 +1525,7 @@ _RESEARCH_DROPPED_OPTIONS = frozenset(
         "sandbox_network",
         "resume_sim",
         "sim_script",
+        "dm",
     }
 )
 
@@ -1590,11 +1615,13 @@ def _run_research_from_cli(args: Any, goal: str, *, debug_raw: Any) -> NoReturn:
 
 def _validate_sim_only_flags(args: Any) -> None:
     """Refuse simulation-only flags without a sim to take them, before any dispatch runs (the management commands,
-    ``--foundry``, ``--generate-simulation`` and ``--benchmark`` included, #932): the research protocol's
-    dropped options first (``CliOptionsRefused``, exit 2; before curation and the ``--sim-mode`` guard, #1680), then
-    ``--goal``, ``--sim-mode`` and ``--resume-sim`` without ``--sim agent``/``--sim research`` (exit 1), then
-    ``--resume-sim`` on a sim that does not use it and a session that does not resolve (exit 1, #932). Moved out of
-    ``_main_impl`` (rule T)."""
+    ``--foundry``, ``--generate-simulation`` and ``--benchmark`` included, #932). In order: ``--sim`` with a command
+    that runs instead of it (``_EARLY_COMMANDS``, exit 1); the research protocol's dropped options
+    (``CliOptionsRefused``, exit 2; before curation and the ``--sim-mode`` guard, #1680); ``--goal``, ``--sim-mode``
+    and ``--resume-sim`` without ``--sim agent``/``--sim research`` (exit 1); ``--resume-sim`` on a sim that does not
+    use it and a session that does not resolve (exit 1, #932); ``--dm`` where no DM campaign runs (exit 1). Moved
+    out of ``_main_impl`` (rule T)."""
+    _refuse_sim_with_early_command(args)
     _refuse_dropped_research_options(args)
     sim_path = getattr(args, "sim", None)
     _sim_mode = str(sim_path).strip().lower() if sim_path is not None else ""
@@ -1616,6 +1643,148 @@ def _validate_sim_only_flags(args: Any) -> None:
             sys.exit(1)
     _refuse_dropped_resume_sim(args)
     _refuse_unknown_resume_session(getattr(args, "resume_sim", None))
+    _refuse_dropped_dm(args)
+
+
+def _is_set(value: Any) -> bool:
+    """An optional-value command counts as given once the parser sets it, even to ``""`` (its dispatch reads
+    ``is not None``)."""
+    return value is not None
+
+
+#: The commands that run instead of the sim, as (dest, flag, given): each returns or exits before the sim path
+#: (``_dispatch_early_commands``), or, for ``--audit-architecture``, after a scenario-YAML or ``interactive`` sim
+#: falls through to the main loop without running. ``given`` is the test the dispatch itself uses
+#: (``_early_command_given``), so the refusal and the dispatch cannot disagree about a value such as ``""``.
+#: ``--benchmark`` here is the top-level command, not the legacy ``--sim benchmark`` alias.
+_EARLY_COMMANDS: tuple[tuple[str, str, Callable[[Any], bool]], ...] = (
+    ("list_models", "--list-models", bool),
+    ("delete_model", "--delete-model", bool),
+    ("clear_memory", "--clear-memory", _is_set),
+    ("foundry", "--foundry", bool),
+    ("generate_simulation", "--generate-simulation", _is_set),
+    ("benchmark", "--benchmark", _is_set),
+    ("audit_architecture", "--audit-architecture", bool),
+)
+
+
+def _early_command_given(args: Any, dest: str) -> bool:
+    """Whether the early command ``dest`` was given, by its own ``_EARLY_COMMANDS`` test: the one test both the
+    dispatch and ``_refuse_sim_with_early_command`` read."""
+    for name, _flag, given in _EARLY_COMMANDS:
+        if name == dest:
+            return given(getattr(args, dest, None))
+    raise KeyError(f"{dest!r} is not an early command")
+
+
+def _refuse_sim_with_early_command(args: Any) -> None:
+    """``--sim`` with a command that runs instead of it (``_EARLY_COMMANDS``): the command ran, the sim was dropped in
+    silence and the exit was the command's. Now the CLI prints the error and exits 1."""
+    if getattr(args, "sim", None) is None:
+        return
+    given = [flag for dest, flag, _given in _EARLY_COMMANDS if _early_command_given(args, dest)]
+    if not given:
+        return
+    print(f"Error: --sim cannot be combined with {', '.join(given)}: that command runs instead of the sim.")
+    print("  Run the command and the sim as two invocations.")
+    sys.exit(1)
+
+
+#: The saved-run flags ``_main_impl`` reads from the raw argv before parsing: ``--show-last`` and ``--clear-last``
+#: return at once and ``--last`` replaces the whole argv, so a ``--sim`` given with one never ran.
+_SAVED_RUN_FLAGS = ("--show-last", "--clear-last", "--last")
+
+
+def _refuse_sim_with_saved_run_flag(raw_argv: Sequence[str]) -> None:
+    """``--sim`` with a saved-run flag (``_SAVED_RUN_FLAGS``) prints the error and exits 1, before either runs. Only
+    ``--sim`` is refused: the saved-run flags drop every other parsed option too (``--goal``, ``--sim-max-turns``),
+    which this does not cover."""
+    given = [flag for flag in _SAVED_RUN_FLAGS if flag in raw_argv]
+    if not given or not any(a == "--sim" or a.startswith("--sim=") for a in raw_argv):
+        return
+    print(f"Error: --sim cannot be combined with {', '.join(given)}: that flag runs instead of the sim.")
+    print("  Run the saved-run command and the sim as two invocations.")
+    sys.exit(1)
+
+
+def _dispatch_early_commands(args: Any, raw_argv: Sequence[str]) -> int | None:
+    """The commands ``_main_impl`` dispatches before the sim path, in order, with the steps between them: the
+    management commands, the model-config check, ``--foundry``, the download-decline arming, the report flags,
+    ``--generate-simulation`` and the top-level ``--benchmark``. Returns a command's exit code, exits, or returns
+    ``None`` to go on to the sim path. Moved out of ``_main_impl`` (rule T); each command is tested with
+    ``_early_command_given``, the test ``_refuse_sim_with_early_command`` reads."""
+    # ── Discrete management subcommands (each returns 0 on completion) ──
+    if _early_command_given(args, "list_models"):
+        return _handle_list_models()
+
+    if _early_command_given(args, "delete_model"):
+        return _handle_delete_model(args.delete_model)
+
+    _handle_clear_cache(args)
+
+    if _early_command_given(args, "clear_memory"):
+        return _handle_clear_memory(args.clear_memory, args, raw_argv)
+
+    _require_valid_model_config()  # profiles.yml + llm.json refuse HERE; the repair commands dispatched above
+
+    # ── Asset Foundry dispatch ──────────────────────────────────────────
+    if _early_command_given(args, "foundry"):
+        return _handle_foundry(args, args.foundry)
+
+    # ── The run modes: from here a "no" to a model download is asked once per run (#1396) ──
+    from maxim.models.download import arm_download_decline_memory
+
+    arm_download_decline_memory()
+    _report_flags_rc = _apply_sim_report_flags(args)
+    if _report_flags_rc is not None:
+        return _report_flags_rc
+
+    # Scenario generation if requested
+    if _early_command_given(args, "generate_simulation"):
+        _handle_generate_simulation(args, args.generate_simulation)
+
+    # ── Top-level --benchmark command ─────────────────────────────────
+    if _early_command_given(args, "benchmark"):
+        _run_top_level_benchmark(args, args.benchmark)
+    return None
+
+
+def _refuse_dropped_dm(args: Any) -> None:
+    """``--dm`` runs only where a DM campaign runs: a goal string that selects a builtin arc (the generative
+    narrative campaign labelled ``dm``, ``_run_goal_sim``) or a DM-campaign YAML (auto-detected; ``--dm`` is
+    redundant there). Anywhere else it was ignored in silence, and a goal that selects no arc fell back to the
+    ``memory_recall`` arc, so the CLI prints the error and exits 1 (owner decision). ``--research`` under llm-primary
+    refuses it earlier, with the protocol's other dropped options."""
+    if not getattr(args, "dm", False):
+        return
+    sim_path = getattr(args, "sim", None)
+    if sim_path is None:
+        print("Error: --dm requires --sim (a goal string or a DM campaign YAML).")
+        print('  Usage: maxim --sim "memory recall" --dm')
+        sys.exit(1)
+    kind = _sim_value_kind(str(sim_path))
+    if kind == "goal":
+        from maxim.exceptions import NoArcForGoal
+        from maxim.simulation.arcs import require_arc_for_goal
+
+        # Unguarded on purpose: the arc probe in _run_goal_sim swallows a raise (grandfathered); this one may not.
+        try:
+            require_arc_for_goal(str(sim_path))
+        except NoArcForGoal as e:
+            print(f"Error: --dm with --sim {sim_path!r}: the goal selects no builtin arc, so no DM campaign would run.")
+            print(f"  {e.fix_hint}")
+            sys.exit(1)
+        return
+    if kind == "yaml":
+        from pathlib import Path
+
+        path = Path(str(sim_path))
+        if not path.exists() or _is_dm_campaign_yaml(path):  # a missing file fails on the sim path, as without --dm
+            return
+        print(f"Error: --dm with --sim {sim_path}: the YAML is not a DM campaign (no campaign: and encounters: keys).")
+        sys.exit(1)
+    print(f"Error: --dm is not used by --sim {sim_path}: only a goal string or a DM campaign YAML runs a DM campaign.")
+    sys.exit(1)
 
 
 def _refuse_dropped_resume_sim(args: Any) -> None:
@@ -2620,6 +2789,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         return run_peer_subcommand(raw_argv[1:])
 
     # Handle --last, --show-last, --clear-last before full parse
+    _refuse_sim_with_saved_run_flag(raw_argv)
     if "--show-last" in raw_argv:
         print(format_all_runs())
         return 0
@@ -2668,44 +2838,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     if should_save(raw_argv):
         save_last_run(raw_argv)
 
-    # ── Discrete management subcommands (each returns 0 on completion) ──
-    if bool(getattr(args, "list_models", False)):
-        return _handle_list_models()
-
-    delete_model_name = getattr(args, "delete_model", None)
-    if delete_model_name:
-        return _handle_delete_model(delete_model_name)
-
-    _handle_clear_cache(args)
-
-    clear_memory = getattr(args, "clear_memory", None)
-    if clear_memory is not None:
-        return _handle_clear_memory(clear_memory, args, raw_argv)
-
-    _require_valid_model_config()  # profiles.yml + llm.json refuse HERE; the repair commands dispatched above
-
-    # ── Asset Foundry dispatch ──────────────────────────────────────────
-    _foundry_theme = getattr(args, "foundry", None)
-    if _foundry_theme:
-        return _handle_foundry(args, _foundry_theme)
-
-    # ── The run modes: from here a "no" to a model download is asked once per run (#1396) ──
-    from maxim.models.download import arm_download_decline_memory
-
-    arm_download_decline_memory()
-    _report_flags_rc = _apply_sim_report_flags(args)
-    if _report_flags_rc is not None:
-        return _report_flags_rc
-
-    # Scenario generation if requested
-    gen_description = getattr(args, "generate_simulation", None)
-    if gen_description is not None:
-        _handle_generate_simulation(args, gen_description)
-
-    # ── Top-level --benchmark command ─────────────────────────────────
-    _benchmark_arg = getattr(args, "benchmark", None)
-    if _benchmark_arg is not None:
-        _run_top_level_benchmark(args, _benchmark_arg)
+    _early_rc = _dispatch_early_commands(args, raw_argv)
+    if _early_rc is not None:
+        return _early_rc
 
     sim_path = getattr(args, "sim", None)
 
@@ -3004,29 +3139,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
         # ── Auto-detect DM campaigns from YAML ──
         # If --sim points to a YAML with 'campaign:' + 'encounters:' keys, it's a DM campaign.
-        # Also triggered by --dm flag with a goal string (future: generative DM).
-        _wants_dm = getattr(args, "dm", False)
+        # (--dm with a goal string runs in _run_goal_sim, above.)
         if _is_yaml:
             _maybe_run_dm_campaign(Path(sim_path).resolve(), args, debug=bool(_debug_raw), entity_ref=_sim_entity_ref)
-
-        # --dm flag with a goal string = generative narrative campaign
-        if _wants_dm and _is_goal_string:
-            from maxim.simulation.orchestrator import start_simulation_mode
-
-            debug = bool(_debug_raw)
-            result = start_simulation_mode(
-                goal=sim_path,  # The goal string
-                mode="dm",
-                debug=debug,
-                no_sim_env=bool(getattr(args, "no_sim_env", False)),
-                sandbox_backend=getattr(args, "sandbox_backend", "auto"),
-                generative=True,  # Use generative campaign runner
-                arc_yaml=getattr(args, "arc", None),
-                **_sim_turn_caps(args),
-                entity_ref=_sim_entity_ref,
-                llm_profile=_cli_llm_profile(args),
-            )
-            sys.exit(_simulation_result_exit_code(result))
 
         # Check for interactive mode
         if _is_interactive:
@@ -3101,7 +3216,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         # The agentic block will detect args._sim_source and wire it in
 
     # Architecture audit if requested
-    if getattr(args, "audit_architecture", False):
+    if _early_command_given(args, "audit_architecture"):
         from maxim.utils.audit import (
             BASELINE_PATH,
             BaselineFormatError,

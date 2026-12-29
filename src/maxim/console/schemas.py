@@ -240,8 +240,9 @@ class RunRequest(BaseModel):
     #             wire change for the generated TS client.
     mode: Literal["talk", "adventure", "sim", "rest"]
     # mode="talk": the user's utterance.
-    # mode="adventure": a free-text premise — "describe an adventure and let
-    #   Maxim imagine it" (generative campaign). Exactly one of input/campaign.
+    # mode="adventure": a premise for a generative campaign; it must select a
+    #   builtin arc (an arc name, or a keyword such as "memory"), else 422.
+    #   Exactly one of input/campaign.
     input: str | None = None
     campaign: str | None = None  # for mode="adventure": a campaign YAML path
 

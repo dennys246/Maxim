@@ -52,6 +52,8 @@ from maxim.simulation.sim_teardown import (  # noqa: E402
     end_run,
     finish_run,
     generative_for_new_goal,
+    new_goal_refused,
+    refuse_goal_without_arc,
     save_session_aut_state,
 )
 from maxim.simulation.sim_types import (  # noqa: E402
@@ -993,6 +995,14 @@ def _refuse_unknown_resume(resume_session: str | None) -> None:
         resolve_sim_session(resume_session)
 
 
+def _refuse_at_entry(*, resume_session: str | None, goal: str, generative: bool, arc_yaml: str | None) -> None:
+    """The run's entry refusals, before any model is built, for every caller: an unknown ``--resume-sim`` session
+    (:func:`_refuse_unknown_resume`), then a generative goal that selects no builtin arc
+    (``sim_teardown.refuse_goal_without_arc``, owner decision 2026-12-24)."""
+    _refuse_unknown_resume(resume_session)
+    refuse_goal_without_arc(goal, generative=generative, arc_yaml=arc_yaml)
+
+
 def _adopt_early(*, persistent_agent: Any, entity_ref: str | None, setup_abort: Any) -> _AdoptedAgent | None:
     """HANDLE seam (a): adopt an injected persistent agent EARLY, so a mis-built instance fails loud and first, before
     any heavy construction (LLM router, sandbox). The adopted bindings replace the sim_aut factory path. ``None`` when
@@ -1377,7 +1387,7 @@ def start_simulation_mode(
         setup_abort=setup_abort, scenario_objects=(dm_campaign, pre_campaign_turns)
     )
 
-    _refuse_unknown_resume(resume_session)
+    _refuse_at_entry(resume_session=resume_session, goal=goal, generative=generative, arc_yaml=arc_yaml)
     _adopted = _adopt_early(persistent_agent=persistent_agent, entity_ref=entity_ref, setup_abort=setup_abort)
     _aut_agent_id = _adopted.agent_id if _adopted is not None else "sim_aut"
     if _adopted is not None:
@@ -2170,17 +2180,9 @@ def start_simulation_mode(
     setup_abort.handoff(_tail)
     report, report_dir, duration, finish_reason = end_run(_tail)
 
-    _new_goal = ""
-    if _prompt_unless_stopped(_tail):
-        _new_goal = _read_new_goal(report, report_dir)
-    if _new_goal:
-        # This recurses: _carried_settings says why that is bounded, and why persistent_agent carries.
-        return start_simulation_mode(
-            goal=_new_goal,
-            **_new_run_settings,
-            generative=generative_for_new_goal(_new_goal, generative=generative, mode=mode, arc_yaml=arc_yaml),
-            carry_aut_from=_save_for_new(_tail, report, report_dir),
-        )
+    _new_run = _run_new_goal(_tail, report, report_dir, _new_run_settings, generative, mode, arc_yaml)
+    if _new_run is not None:
+        return _new_run
     show_report = not _prompt_unless_stopped(_tail)
     return finish_run(_tail, report, report_dir, duration, finish_reason, show_report=show_report)
 
@@ -2203,6 +2205,36 @@ def _run_pre_campaign(
         )
         _finish_runner(bridge, stop_event, "precampaign_runner", campaign_analysis)
     return campaign_analysis
+
+
+def _run_new_goal(
+    tail: SimTail,
+    report: Any,
+    report_dir: str,
+    settings: dict[str, Any],
+    generative: bool,
+    mode: str,
+    arc_yaml: str | None,
+) -> SimulationResult | None:
+    """The ``/new`` re-entry: ask for a new goal and run it, or ``None`` to finish this run. Moved out of
+    ``start_simulation_mode`` (rule T), carrying the arc check: a generative ``/new`` run (a ``--dm`` run carries
+    generative whatever the new goal says) whose goal selects no builtin arc is refused with a printed message naming
+    the arcs (``sim_teardown.new_goal_refused``), never run as the ``memory_recall`` arc (owner decision)."""
+    new_goal = ""
+    if _prompt_unless_stopped(tail):
+        new_goal = _read_new_goal(report, report_dir)
+    if not new_goal:
+        return None
+    new_generative = generative_for_new_goal(new_goal, generative=generative, mode=mode, arc_yaml=arc_yaml)
+    if new_goal_refused(new_goal, generative=new_generative, arc_yaml=arc_yaml):
+        return None
+    # This recurses: _carried_settings says why that is bounded, and why persistent_agent carries.
+    return start_simulation_mode(
+        goal=new_goal,
+        **settings,
+        generative=new_generative,
+        carry_aut_from=_save_for_new(tail, report, report_dir),
+    )
 
 
 def _prompt_unless_stopped(tail: SimTail) -> bool:

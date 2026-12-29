@@ -38,7 +38,7 @@ if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tests.unit._orch_harness import run_arm  # noqa: E402
-from tests.unit._orchestrator_source import start_simulation_mode_def  # noqa: E402
+from tests.unit._orchestrator_source import part_def, start_simulation_mode_def  # noqa: E402
 
 
 @pytest.mark.timeout(240)
@@ -94,5 +94,8 @@ def test_the_run_hands_its_reader_to_the_tail_and_ends_before_the_post_sim_promp
     (tail,) = [c for c in calls if ast.unparse(c.func) == "SimTail"]
     assert "stdin_thread=stdin_thread" in [ast.unparse(k) for k in tail.keywords], "the tail joins THIS run's reader"
     (end,) = [c.lineno for c in calls if ast.unparse(c.func) == "end_run"]
-    (prompt,) = [c.lineno for c in calls if ast.unparse(c.func) == "_read_new_goal"]
-    assert end < prompt, "the run ends (and joins its reader) before the post-sim prompt reads stdin"
+    # The /new prompt moved into _run_new_goal (rule T): the run ends before that call, and the prompt is read there.
+    (new_goal,) = [c.lineno for c in calls if ast.unparse(c.func) == "_run_new_goal"]
+    assert end < new_goal, "the run ends (and joins its reader) before the post-sim prompt reads stdin"
+    reentry = part_def("orchestrator.py", "_run_new_goal")
+    assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "_read_new_goal" for n in ast.walk(reentry))

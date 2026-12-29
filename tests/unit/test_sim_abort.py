@@ -486,6 +486,9 @@ def _refusals() -> list[BaseException]:
         ContainmentRootRefused,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
+        NoArcForGoal,
+        RunDirAmbiguous,
+        RunDirNotFound,
         SandboxUnavailable,
         StopStillPending,
         UserProfilesInvalid,
@@ -505,6 +508,9 @@ def _refusals() -> list[BaseException]:
         StopStillPending("test", refused="simulation"),
         LocalModelUnavailable("some-model"),
         AutRouterUnavailable("some-aut-model", reason="refused"),
+        RunDirNotFound("directory not found: x"),  # #932: the run's entry resume check
+        RunDirAmbiguous("'a' names more than one directory"),
+        NoArcForGoal(goal="write me a poem", arcs=("memory_recall",)),  # the run's entry arc check
     ]
     assert {type(e) for e in found} == set(sim_abort.setup_refusals()), "a refusal class is not built here"
     return found

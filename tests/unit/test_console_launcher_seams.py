@@ -107,6 +107,8 @@ fastapi = pytest.importorskip("fastapi", reason="requires the `console` extra (f
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+PREMISE_WITH_ARC = "a heist where the crew must remember the vault code"  # selects the memory_recall arc
+
 from maxim.console.server import build_app  # noqa: E402
 
 _TOKEN = "mxc_" + "t" * 43
@@ -262,12 +264,59 @@ class TestAdventurePremise:
 
         monkeypatch.setattr(srv, "_get_handle", lambda: FakeHandle())
         with TestClient(build_app(None, auth_token=_TOKEN), headers=_AUTH) as c:
-            r = c.post("/api/run", json={"mode": "adventure", "input": "a heist on a moon base"})
+            r = c.post("/api/run", json={"mode": "adventure", "input": PREMISE_WITH_ARC})
             assert r.status_code == 200
             assert r.json()["status"] == "started"
             srv._active_run["thread"].join(timeout=10)
-        assert seen.get("premise") == "a heist on a moon base"
+        assert seen.get("premise") == PREMISE_WITH_ARC
         assert "campaign" not in seen
+
+    def test_a_premise_that_selects_no_arc_is_refused_before_a_run_starts(self, monkeypatch):
+        # No planner builds an arc from free text: a premise naming no builtin arc used to run memory_recall in
+        # silence. Refused with 422 before any run thread exists (owner decision).
+        from maxim.console import server as srv
+
+        class FakeHandle:  # pragma: no cover - never reached
+            agent_id = "console_agent"
+
+            def raise_if_adventure_still_ending(self):
+                return None
+
+            def play_premise(self, premise, **kw):
+                raise AssertionError("a premise with no arc reached play_premise")
+
+        monkeypatch.setattr(srv, "_get_handle", lambda: FakeHandle())
+        with TestClient(build_app(None, auth_token=_TOKEN), headers=_AUTH) as c:
+            r = c.post("/api/run", json={"mode": "adventure", "input": "a heist on a moon base"})
+        assert r.status_code == 422
+        assert "selects no builtin narrative arc" in r.json()["detail"] and "memory_recall" in r.json()["detail"]
+
+    def test_a_long_premise_is_echoed_shortened_in_the_422(self, monkeypatch):
+        # ``input`` has no length cap: the 422 echoes at most 80 characters of it, never the whole body.
+        from maxim.console import server as srv
+
+        class FakeHandle:  # pragma: no cover - never reached
+            agent_id = "console_agent"
+
+            def raise_if_adventure_still_ending(self):
+                return None
+
+        monkeypatch.setattr(srv, "_get_handle", lambda: FakeHandle())
+        premise = "a quiet walk " + "x" * 5000
+        with TestClient(build_app(None, auth_token=_TOKEN), headers=_AUTH) as c:
+            r = c.post("/api/run", json={"mode": "adventure", "input": premise})
+        assert r.status_code == 422
+        detail = r.json()["detail"]
+        assert repr(premise[:77] + "...") in detail and "x" * 78 not in detail
+
+    def test_handle_refuses_a_premise_that_selects_no_arc(self):
+        from maxim.console.handle import MaximHandle
+        from maxim.exceptions import NoArcForGoal
+
+        handle = MaximHandle.__new__(MaximHandle)  # no agent construction
+        handle._stopped = False
+        with pytest.raises(NoArcForGoal):
+            handle.play_premise("a heist on a moon base")
 
     def test_handle_rejects_empty_premise(self):
         from maxim.console.handle import MaximHandle

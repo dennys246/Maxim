@@ -707,6 +707,23 @@ def select_arc_for_goal(goal: str) -> NarrativeArc | None:
     return None
 
 
+def require_arc_for_goal(goal: str) -> NarrativeArc:
+    """The builtin arc ``goal`` selects (:func:`select_arc_for_goal`), or :class:`~maxim.exceptions.NoArcForGoal`.
+
+    The one check for a generative run with no arc YAML: ``start_simulation_mode``'s entry
+    (``sim_teardown.refuse_goal_without_arc``), and before it, for a clearer message, the CLI (``--sim "<goal>"
+    --dm``), the ``/new`` re-entry, ``MaximHandle.play_premise`` and the console's 422; and
+    ``generative_runner.run_generative_campaign`` for its direct callers. None of them falls back to the
+    ``memory_recall`` arc in silence (owner decision)."""
+    arc = select_arc_for_goal(goal)
+    if arc is None:
+        from maxim.exceptions import NoArcForGoal
+
+        keywords = tuple(dict.fromkeys(kw for kws in _ARC_KEYWORDS.values() for kw in kws))
+        raise NoArcForGoal(goal=goal, arcs=tuple(sorted(BUILTIN_ARCS)), keywords=keywords)
+    return arc
+
+
 # ---------------------------------------------------------------------------
 # YAML arc loader
 # ---------------------------------------------------------------------------

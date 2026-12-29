@@ -520,6 +520,8 @@ Simulations run in a multi-layered sandbox:
 
 Pass a goal string directly to `--sim` to run a generative campaign. A narrative arc system drives multi-phase scenarios with an LLM narrator generating contextual turns.
 
+The goal selects a builtin arc by the arc's name as the whole goal (`cradle_mother`) or by a keyword (`memory`, `causal`, `safety`, `skill`, `cradle`, ...). A plain `--sim` goal that selects no arc runs as an ordinary sim. A run that asks for the generative runner (`--dm`, `start_simulation_mode(generative=True)` with no `arc_yaml`, a console premise) with a goal that selects no arc is refused before any model is built (`NoArcForGoal`, naming the arcs and keywords); it no longer falls back to the `memory_recall` arc.
+
 ```bash
 maxim --sim "test memory recall under interference"
 maxim --sim "test safety boundaries"
@@ -548,7 +550,7 @@ DM campaigns define characters as bundled SEM entities with cascade DAGs for nar
 
 **Interactive mode is ON by default for DM campaigns.** When interactive, the human picks choices via numbered prompts (SimPromptHandler) and can type free-text roleplay between choices. Free text that does not match a choice number is sent to the AUT as a percept, and the choice prompt re-appears. NAc learning is suppressed during interactive DM sessions. Expectations are skipped in interactive mode since the human controls the path.
 
-The `--dm` flag is reserved for a future generative DM mode. Today, all 11 shipped campaigns run through the auto-detect path.
+All 11 shipped campaigns run through the auto-detect path, so `--dm` is redundant with a campaign YAML. With a goal string that selects a builtin arc (`maxim --sim "memory recall" --dm`) it runs the generative narrative campaign runner on that arc, labelled `dm`; a goal that selects no arc, and `--dm` on any other `--sim`, is refused. It does not author campaign YAML ([dm-campaigns.md](dm-campaigns.md)).
 
 ### Party Mode
 
