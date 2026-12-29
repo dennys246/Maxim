@@ -30,6 +30,7 @@ from pathlib import Path
 
 from maxim.exceptions import LeaderRefusal, LLMServerPortBusy
 from maxim.runtime.llm_spawn_record import remove_spawn_record, write_spawn_record
+from maxim.runtime.server_chat_format import ServerChatFormat
 from maxim.utils.cancellation import child_groups, spawn_registered, stop_child_group, unregister_child
 from maxim.utils.gpu_compat import get_original_cuda_devices
 from maxim.utils.child_env import child_env
@@ -305,21 +306,24 @@ class LocalServerSpawner:
     """Manage a llama-cpp-python server subprocess.
 
     Lifecycle:
-        spawner = LocalServerSpawner(model_path=..., port=8100, bind_host="127.0.0.1")
+        spawner = LocalServerSpawner(model_path=..., chat_format=..., port=8100)
         url = spawner.start()  # returns base URL or None on failure
         ...
         spawner.stop()         # called manually or via atexit
+
+    ``chat_format`` is required (#2071): a default here sent every model ChatML. Get it from
+    ``server_chat_format.resolve_server_chat_format``.
     """
 
     def __init__(
         self,
         *,
         model_path: str,
+        chat_format: ServerChatFormat,
         port: int = DEFAULT_PORT,
         bind_host: str = "127.0.0.1",
         n_ctx: int = DEFAULT_N_CTX,
         n_gpu_layers: int = -1,
-        chat_format: str = "chatml",
         api_key: str | None = None,
         kv_quant_mode: str = "f16",
     ) -> None:
@@ -509,8 +513,7 @@ class LocalServerSpawner:
             str(self._port),
             "--n_ctx",
             str(self._n_ctx),
-            "--chat_format",
-            self._chat_format,
+            *self._chat_format.args,
             # llama-cpp-server's default (`interrupt_requests: True`) ends a running stream as soon as any request
             # takes its lock, a keyed GET /v1/models health check included, so one peer's probe cut another peer's
             # completion short (#1609). The flag and its bool parser exist from 0.3.8, our floor.

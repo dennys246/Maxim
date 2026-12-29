@@ -615,6 +615,16 @@ class ModelLoadError(ModelError):
     pass
 
 
+class GGUFHeaderError(ModelLoadError, ValueError):
+    """A model file's GGUF header can't be read: not a GGUF, damaged, or past the reader's bounds
+    (``maxim.models.gguf_header``)."""
+
+
+class ServerChatFormatError(ModelLoadError, ValueError):
+    """No chat format is known to carry both the system and the user text to this model, so no server is started for
+    it (#2071). Raised by ``maxim.runtime.server_chat_format``. A ``ValueError``: a hot-swap answers 400."""
+
+
 class ClosedLocalError(ModelLoadError, ValueError):
     """The atonia observer's closed backend will not load this model file (#1315 item 1): not a regular file, not a
     readable GGUF, or a non-positive ``n_ctx``. Raised by ``maxim.models.language.closed_local``."""

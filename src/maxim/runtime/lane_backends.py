@@ -3260,6 +3260,44 @@ def _auto_spawn_profile(infer_cfg: Any, profile: str | None, logger: Any | None)
     return effective_profile
 
 
+def _auto_spawn_model(effective_profile: str, infer_cfg: Any, logger: Any | None) -> tuple[str, str] | None:
+    """The profile's GGUF path and prompt style, or None (warned) when there is no file to serve."""
+    # Resolve the profile's GGUF path
+    try:
+        from maxim.models.language.config import load_llm_config
+
+        profile_cfg = load_llm_config(profile_override=effective_profile)
+        model_path = getattr(profile_cfg, "model_path", "")
+    except Exception as e:
+        if logger is not None:
+            logger.warning("Auto-spawn: failed to resolve model profile %r: %s", effective_profile, e)
+        return None
+    if not model_path or not Path(model_path).is_file():
+        if logger is not None:
+            logger.warning(
+                "Auto-spawn skipped: GGUF file not found at %s (profile=%s). "
+                "Run: maxim --list-models to see download status, or set MAXIM_LLM_PROFILE.",
+                model_path,
+                infer_cfg.model_profile,
+            )
+        return None
+    return model_path, profile_cfg.prompt_style
+
+
+def _auto_spawn_chat_format(model_path: str, prompt_style: str, logger: Any | None) -> Any | None:
+    """The server's chat format (#2071), or None (warned) when none fits: the lane then runs in process, where the
+    prompt is built from the profile's own style. Never a guess at ChatML."""
+    from maxim.exceptions import ServerChatFormatError
+    from maxim.runtime.server_chat_format import resolve_server_chat_format
+
+    try:
+        return resolve_server_chat_format(model_path, prompt_style)
+    except ServerChatFormatError as e:
+        if logger is not None:
+            logger.warning("Auto-spawn skipped, falling back to in-process inference: %s", e)
+        return None
+
+
 def _maybe_auto_spawn_server(
     capabilities: Any,
     lane_configs: dict[str, Any],
@@ -3323,24 +3361,10 @@ def _maybe_auto_spawn_server(
 
     effective_profile = _auto_spawn_profile(infer_cfg, profile, logger)
 
-    # Resolve the profile's GGUF path
-    try:
-        from maxim.models.language.config import load_llm_config
-
-        profile_cfg = load_llm_config(profile_override=effective_profile)
-        model_path = getattr(profile_cfg, "model_path", "")
-    except Exception as e:
-        logger.warning("Auto-spawn: failed to resolve model profile %r: %s", effective_profile, e)
+    resolved_model = _auto_spawn_model(effective_profile, infer_cfg, logger)
+    if resolved_model is None:
         return lane_configs
-    if not model_path or not Path(model_path).is_file():
-        if logger is not None:
-            logger.warning(
-                "Auto-spawn skipped: GGUF file not found at %s (profile=%s). "
-                "Run: maxim --list-models to see download status, or set MAXIM_LLM_PROFILE.",
-                model_path,
-                infer_cfg.model_profile,
-            )
-        return lane_configs
+    model_path, prompt_style = resolved_model
 
     # Decide bind host + port from role
     try:
@@ -3402,8 +3426,12 @@ def _maybe_auto_spawn_server(
         logger=logger,
     )
 
+    chat_format = _auto_spawn_chat_format(model_path, prompt_style, logger)
+    if chat_format is None:
+        return lane_configs
     spawner = LocalServerSpawner(
         model_path=model_path,
+        chat_format=chat_format,
         port=port,
         bind_host="127.0.0.1",
         n_ctx=resolved_n_ctx,
@@ -3672,6 +3700,7 @@ def _start_swap_server(
     *,
     cfg: Any,
     model_path: str,
+    chat_format: Any,
     api_key: str,
     port: int,
     logger_obj: Any | None,
@@ -3700,6 +3729,7 @@ def _start_swap_server(
         n_ctx = _estimate_swap_n_ctx(cfg, fallback=8192)
     spawner = LocalServerSpawner(
         model_path=model_path,
+        chat_format=chat_format,
         port=port,
         bind_host=bind_host,
         n_ctx=n_ctx,
@@ -3776,12 +3806,18 @@ def swap_llm_server(
 
         previous_model = _server_mod._active_model or "none"
 
+        # Before the running server stops: a model no chat format fits is refused while the old one serves (#2071).
+        from maxim.runtime.server_chat_format import resolve_server_chat_format
+
+        chat_format = resolve_server_chat_format(model_path, cfg.prompt_style)
+
         _drain_in_flight_requests(deadline_s=5.0, in_flight=in_flight)
         _stop_active_server(logger)
 
         spawner, startup_s, n_ctx = _start_swap_server(
             cfg=cfg,
             model_path=model_path,
+            chat_format=chat_format,
             api_key=api_key,
             port=port,
             logger_obj=logger,

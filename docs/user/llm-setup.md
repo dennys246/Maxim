@@ -517,13 +517,19 @@ pip install 'llama-cpp-python[server]'
 
 # Serve a model — adjust --model path and --n_gpu_layers to your hardware
 python -m llama_cpp.server \
-    --model ~/models/mistral-7b-instruct-v0.2.Q4_K_M.gguf \
+    --model ~/models/qwen2.5-14b-instruct-q4_k_m.gguf \
     --n_gpu_layers -1 \
     --host 0.0.0.0 \
     --port 8000 \
-    --chat_format chatml \
+    --chat_format chat_template.default \
     --interrupt_requests false
 ```
+
+`--chat_format chat_template.default` uses the chat template stored in the model file. Always name a format: without
+the flag the server guesses, and for some models (Mistral among them) its guess drops the system prompt. Older versions
+of this page gave `chatml` for a Mistral model, which sends it markers it was not trained on (#2071). Some templates
+(Mistral 7B v0.2, Gemma) refuse a system message; let Maxim start the server for those, since it moves the system
+prompt into the first user message. A server left running by Maxim 1.3.7 or older keeps `chatml` until you restart it.
 
 `--interrupt_requests false` stops any second request, a `/v1/models` health check included, from cutting a
 running stream short (#1609): the second request waits for the first instead. The server Maxim spawns itself always
@@ -539,8 +545,8 @@ On the client machine, point a lane at the server via environment overrides
 ```bash
 # Quick test — one-shot remote lane
 MAXIM_LANE_LARGE_REMOTE_URL=http://192.168.1.10:8000/v1 \
-MAXIM_LANE_LARGE_REMOTE_MODEL=mistral-7b-instruct-v0.2 \
-maxim --language-model mistral-7b
+MAXIM_LANE_LARGE_REMOTE_MODEL=qwen2.5-14b-instruct \
+maxim --language-model qwen2.5-14b
 ```
 
 Or pin it persistently via `maxim config set`:

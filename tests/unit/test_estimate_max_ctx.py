@@ -29,6 +29,7 @@ from maxim.runtime.lane_models import (
     estimate_max_ctx,
 )
 from maxim.runtime.local_server_spawner import LocalServerSpawner
+from maxim.runtime.server_chat_format import CHATML
 
 
 # ─── estimate_max_ctx ────────────────────────────────────────────────────────
@@ -188,7 +189,7 @@ class TestSpawnerCmdline:
     def test_n_ctx_appears_in_cmd(self, tmp_path):
         fake_model = tmp_path / "model.gguf"
         fake_model.write_bytes(b"fake")
-        spawner = LocalServerSpawner(model_path=str(fake_model), n_ctx=4096)
+        spawner = LocalServerSpawner(chat_format=CHATML, model_path=str(fake_model), n_ctx=4096)
         cmd = spawner._build_cmd()
         assert "--n_ctx" in cmd
         idx = cmd.index("--n_ctx")
@@ -199,7 +200,7 @@ class TestSpawnerCmdline:
         to stay backward-compatible with older llama_cpp_python builds."""
         fake_model = tmp_path / "model.gguf"
         fake_model.write_bytes(b"fake")
-        spawner = LocalServerSpawner(model_path=str(fake_model), kv_quant_mode="f16")
+        spawner = LocalServerSpawner(chat_format=CHATML, model_path=str(fake_model), kv_quant_mode="f16")
         cmd = spawner._build_cmd()
         assert "--type_k" not in cmd
         assert "--type_v" not in cmd
@@ -207,7 +208,7 @@ class TestSpawnerCmdline:
     def test_kv_quant_q4_0_emits_both_flags(self, tmp_path):
         fake_model = tmp_path / "model.gguf"
         fake_model.write_bytes(b"fake")
-        spawner = LocalServerSpawner(model_path=str(fake_model), kv_quant_mode="q4_0")
+        spawner = LocalServerSpawner(chat_format=CHATML, model_path=str(fake_model), kv_quant_mode="q4_0")
         cmd = spawner._build_cmd()
         assert "--type_k" in cmd
         assert "--type_v" in cmd
@@ -219,7 +220,7 @@ class TestSpawnerCmdline:
     def test_kv_quant_q8_0_emits_both_flags(self, tmp_path):
         fake_model = tmp_path / "model.gguf"
         fake_model.write_bytes(b"fake")
-        spawner = LocalServerSpawner(model_path=str(fake_model), kv_quant_mode="q8_0")
+        spawner = LocalServerSpawner(chat_format=CHATML, model_path=str(fake_model), kv_quant_mode="q8_0")
         cmd = spawner._build_cmd()
         assert "--type_k" in cmd
         assert cmd[cmd.index("--type_k") + 1] == "q8_0"
