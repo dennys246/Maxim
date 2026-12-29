@@ -43,7 +43,7 @@ ledger states each claim's exact scope, its evidence, its current status and wha
 
 | Result | What was measured |
 |---|---|
-| <!-- claim: T1-16 --> **Memory carried across sessions takes part in recall** ([Exp 63c](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp63c_scripted_recall_prereg.md), LLM harness, scripted narrator; **EARNED 2026-11-13** (narrow: cued by a fixed script whose phase-2 cues reuse words it planted in phase 1; content-key overlap, not meaning; one 8-turn resume, one model; under an LLM narrator, [Exp 63b](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp63b_carried_recall_prereg.md), no carried memory displaced a new one. The row was out of date from 2026-10-25, when 1.3.4's recall fix replaced the ranker it measured, and Exp 63c restored it by an owner reading of the baseline-floor rule, not its letter. That rule keeps the status only of rows that were earned, and this one was out of date when Exp 63c ran. The test that decided it is new in Exp 63b and 63c: Exp 63b passed every other check but read not shown. The raise rests on Exp 63c's pre-registration, frozen on 2026-11-10 before any data existed, which committed a pass to a narrow earned status; a stricter reading taken on 2026-11-13 was replaced on 2026-11-16. First earned 2026-10-04 on [Exp 63](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp63_carried_recall_prereg.md), on a ranker that no longer ships; it supersedes Exp 10, whose 2026-09-27 re-run ended in typed aborts) | All 16 memories carried from one session reload unchanged (the restored store's digest equals the saved one), and the first resumed turn surfaces 3 of them. On all 4 cue turns a carried memory displaced a newer one because it held more of the cue's words outside the goal, uncontested. That was close to guaranteed by design, since each cue reuses the words it planted; what could have failed was the live agent echoing those words into new memories, measured at 0. The agent's own restatements of the facts also won on 3 cue turns (one tied the planted fact), and two facts surfaced before their cue: one through the agent's own restatement of it, not its planted memory, and one on a control turn. This one run is the sole evidence; its code, context size and model file are machine-stamped (every accounted model call was the pinned model file), but the agent's own slot was not separately established. Floor: not measured; the comparison with a bare LLM is owed, and losing it narrows the row. Exp 63 (2026-10-03) showed 84 carried memories reloading unchanged and taking part in recall on the ranker of that time. It does not show that recalled memories change what the agent does, that the agent selected the right memory, recall from a paraphrase, or that NAc causal links reach the prompt |
+| <!-- claim: T1-16 --> **Memory carried across sessions takes part in recall** ([Exp 63c](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp63c_scripted_recall_prereg.md), LLM harness, scripted narrator; **EARNED 2026-11-13** (narrow: cued by a fixed script whose phase-2 cues reuse words it planted in phase 1; content-key overlap, not meaning; one 8-turn resume, one model; under an LLM narrator, [Exp 63b](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp63b_carried_recall_prereg.md), no carried memory displaced a new one)) | All 16 memories carried from one session reload unchanged, and 3 of them surface on the first resumed turn. On all 4 cue turns a carried memory displaced a newer one because it held more of the cue's words outside the goal, which was close to guaranteed by design. This one run is the sole evidence, and the comparison with a bare LLM is still owed; losing it narrows the row. It does not show that recalled memories change what the agent does, that the agent selected the right memory, recall from a paraphrase, or that NAc causal links reach the prompt. How the row was graded, including the owner reading that restored it, is on the ledger |
 | <!-- claim: T1-11 --> **A taught want transfers between agents** ([Exp 56](https://github.com/dennys246/Maxim/blob/main/docs/experiments/56_four_arm_sharing.md), 1.2, substrate-primary; **RE-VALIDATED 2026-09-19** on Paper 1.20.4) | An agent that ingests another's exported substrate acts on what that agent was taught on first contact, in a live Minecraft world |
 | <!-- claim: T1-13 --> **Anticipatory avoidance from game-native pain** ([Exp 60](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp60_drowning_avoidance_prereg.md), 1.3, substrate-primary; **PARTIAL 2026-10-14** (narrow: floor matched, [B1](https://github.com/dennys246/Maxim/blob/main/docs/experiments/b1_exp60_floor_prereg.md))) | An agent that felt air-hunger underwater leaves the water *before* the pain on later submersions; its yoked twin without the fear pathway never does. A tabular Q-learner on the same state keys, which the harness arms only in water, also surfaced 8/8 at the first post placement (FEAR > Q not shown), so the first escape is not shown to be beyond a non-bio learner; the learned *when* rests on the yoked twin |
 | <!-- claim: T1-14 --> **That fear transfers** ([Exp 61](https://github.com/dennys246/Maxim/blob/main/docs/experiments/exp61_shared_fear_prereg.md), 1.3, substrate-primary; **PARTIAL 2026-10-15** (narrow: floor matched, analytical)) | A receiver that never felt the pain leaves the water on its first submersion — 12/12, against 0 of 60 across the three control arms. What it shows is the transport of the fear between agents; a tabular learner given the same prior would match it by construction (argued after [B1](https://github.com/dennys246/Maxim/blob/main/docs/experiments/b1_exp60_floor_prereg.md), not run) |
@@ -188,6 +188,25 @@ pip install pymaxim
 > **Note:** `[all]` does **not** include `[semantic]`. Without it, memory recall and substrate encoding
 > fall back to bag-of-words hashing. For full memory quality: `pip install 'pymaxim[all,semantic]'`.
 
+## Security and privacy
+
+With a cloud model, the agent's prompts leave your machine. `cloud.redaction_policy` sets what is withheld from them:
+`standard` (the default) and `strict` currently withhold the same parts (files, memories, speech and other private
+sections), and `relaxed` sends those. A command's output is withheld under all three, unless it was saved to a file and
+read back. Redaction has other limits too: a model's own rewording of private text, for one, is not detected. The
+[1.3.7 release notes](https://github.com/dennys246/Maxim/blob/main/docs/announcements/release_1_3_7.md#limits-to-know-about)
+list them.
+
+To keep prompts on hardware you control, use a local model, or your own
+[leader](https://github.com/dennys246/Maxim/blob/main/docs/user/peer-setup.md) reached over your own network.
+Prompts to a leader are not redacted, and a leader behind a Cloudflare tunnel sends them through Cloudflare.
+
+Upgrade to 1.3.7 or later: earlier versions are affected by
+[published security advisories](https://github.com/dennys246/Maxim/security/advisories). From 1.3.7 on, `maxim doctor`
+checks your install against them, with one request to `api.github.com` at most once a day and no version or host detail
+(`maxim config set doctor.advisory_check false` turns it off). To report a vulnerability, see
+[SECURITY.md](https://github.com/dennys246/Maxim/blob/main/SECURITY.md).
+
 ## Python API
 
 21 verb-based functions give programmatic access to the same runtime:
@@ -285,17 +304,11 @@ URLs redirect):
 | Technical deep dive | [pymaxim.bio/concepts/architecture/](https://pymaxim.bio/concepts/architecture/) |
 | Experiments & results | [pymaxim.bio/research/experiments/](https://pymaxim.bio/research/experiments/) |
 | Overview | [pymaxim.bio/getting-started/](https://pymaxim.bio/getting-started/) |
-
-Five reference-flavoured pages are still served on dennyschaedig.com only until their
-pymaxim.bio equivalents deploy; delete a row here when the page is retired:
-
-| Held page | Retires to |
-|---|---|
-| [DM campaigns](https://www.dennyschaedig.com/maxim/dm-campaigns) | [pymaxim.bio/guides/dm-campaigns/](https://pymaxim.bio/guides/dm-campaigns/) |
-| [Benchmarks](https://www.dennyschaedig.com/maxim/benchmarks) | [pymaxim.bio/guides/benchmarks/](https://pymaxim.bio/guides/benchmarks/) |
-| [Prompt system & tool injection](https://www.dennyschaedig.com/maxim/prompt-system) | [pymaxim.bio/concepts/prompt-system/](https://pymaxim.bio/concepts/prompt-system/) |
-| [Concept decomposition](https://www.dennyschaedig.com/maxim/concept-decomposition) | [pymaxim.bio/systems/concept-decomposition/](https://pymaxim.bio/systems/concept-decomposition/) |
-| [Component library (interactive catalog)](https://www.dennyschaedig.com/maxim/component-library) | [pymaxim.bio/reference/components/](https://pymaxim.bio/reference/components/) |
+| DM campaigns | [pymaxim.bio/guides/dm-campaigns/](https://pymaxim.bio/guides/dm-campaigns/) |
+| Benchmarks | [pymaxim.bio/guides/benchmarks/](https://pymaxim.bio/guides/benchmarks/) |
+| Prompt system & tool injection | [pymaxim.bio/concepts/prompt-system/](https://pymaxim.bio/concepts/prompt-system/) |
+| Concept decomposition | [pymaxim.bio/systems/concept-decomposition/](https://pymaxim.bio/systems/concept-decomposition/) |
+| Component library (interactive catalog) | [pymaxim.bio/reference/components/](https://pymaxim.bio/reference/components/) |
 
 ## Contributing
 
