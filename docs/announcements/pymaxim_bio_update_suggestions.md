@@ -1,4 +1,80 @@
-# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05 · grounding corrections 2026-12-05 · 1.3.6 refresh 2026-12-17)
+# pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05 · grounding corrections 2026-12-05 · 1.3.6 refresh 2026-12-17 · 1.3.7 refresh 2026-12-29)
+
+## 1.3.7 refresh — 2026-12-29 ("What stays home"; PyPI `upload_time` 2026-12-29T19:18Z, signed tag `v1.3.7` @ `de7ea4ff`)
+
+**Framing rule.** 1.3.7 is an early security release. It tightens what may be sent to a cloud model, what a link in a
+project folder can reach, and which requests may go through a proxy. It also makes Claude work again on a fresh
+install, counts Claude spend in full, and shows the model what `search_code`, `bash` and `run_tests` returned. **It
+carries no new behavioural claim, and no ledger row changes status.** Security copy links the five published
+advisories and describes each with its own title, severity and version range, with no reproduction steps. The upgrade
+notes open with the release notes' "Check these first" list, complete and in order, every condition kept. The doctor
+advisory check exists from 1.3.7 on, and the site never implies that an older install is warned by it. The device
+commands are **experimental**. The Console is maxim-pulse v0.4.4 (`9af8a57`), unchanged. GL0 holds (no cross-modal or
+affordance-transfer framing), and nothing implies the bare-LLM floor B2 has run. Release links:
+[GitHub Release](https://github.com/dennys246/Maxim/releases/tag/v1.3.7) ·
+[PyPI 1.3.7](https://pypi.org/project/pymaxim/1.3.7/) ·
+[GHSA-x354-cxr9-mxj4](https://github.com/dennys246/Maxim/security/advisories/GHSA-x354-cxr9-mxj4) ·
+[GHSA-jq4q-vjgq-jhx6](https://github.com/dennys246/Maxim/security/advisories/GHSA-jq4q-vjgq-jhx6) ·
+[GHSA-3r8x-x4r3-wg3w](https://github.com/dennys246/Maxim/security/advisories/GHSA-3r8x-x4r3-wg3w) ·
+[GHSA-h2w5-rc4p-4h5v](https://github.com/dennys246/Maxim/security/advisories/GHSA-h2w5-rc4p-4h5v) ·
+[GHSA-pgv2-p7g7-2gpg](https://github.com/dennys246/Maxim/security/advisories/GHSA-pgv2-p7g7-2gpg). Site fix:
+**maxim-web `docs/1-3-7` ([#50](https://github.com/dennys246/Maxim-web/pull/50))**. This section is its engine
+companion, and **merges first**.
+
+**Engine truth, read from the files at `v1.3.7`, not from memory.** `docs/announcements/release_1_3_7.md`; CHANGELOG
+`[1.3.7]`; the ledger `docs/plans/behavioral_graduation_candidates.md` (v1.3.6 → v1.3.7: two trigger walks, no status
+change); `docs/experiments/evidence_exceptions.json` (`release-1.3.7-T1-2`); `docs/plans/silent_wrong_exceptions.json`;
+the five advisories' published records; `docs/user/cli-reference.md`, `configuration.md`, `safety.md` and `README.md`.
+#2056 was an open draft when this was written, so the site says "is being withdrawn".
+
+### Findings (route → claim before → truth source → fix)
+
+| Route | Before | Truth source | Fix |
+|---|---|---|---|
+| `/getting-started/` | Current release 1.3.6 "Who said it", 2026-12-17 | `release_1_3_7.md` header; PyPI `upload_time`; the advisories | 1.3.7 "What stays home", 2026-12-29 UTC, with the Release, CHANGELOG and PyPI links. A danger box links the five advisories and names the three setups that upgrading alone does not fix. The evidence line follows the notes. 1.3.6 moves to the release history, its evidence line in the past tense; the older advisory boxes stay |
+| `/installation/` | "Upgrading to 1.3.6" first; #1825 listed as open | `release_1_3_7.md`, every section; `[1.3.7]` Breaking for the migrations | New **Upgrading to 1.3.7**: Check these first, Breaking changes (#932, #835, #1305), Also changed, Security with the five advisories, Limits to know about, cloud models, what the agent sees, simulation reports, devices, the Console, New warnings, Known open defects (#1788, #1811, #1969, #2055, #2058; #1342, #1632). The older sections' #1825 lines gain "fixed in 1.3.7". Repeated headings shift by one (`#breaking-changes` → `-1`, and so on), and the links follow |
+| `/configuration/` | "Read from (pymaxim 1.3.6)"; response files read only from the launch directory; #1825 open; no `cloud.*` or `doctor.*` settings | `[1.3.7]` Security (#1825) and Fixed (#2043, #2053); the wheel | `$MAXIM_…` variable, then `~/.maxim/util/`; never the launch directory; no `.env` in the webhook API server. Adds `doctor.advisory_check`, `cloud.session_budget_usd`, `cloud.redaction_policy`, `cloud.enabled` and the 8192 `llm.n_ctx` limit (#2045) |
+| `/guides/networking/` | "To pin Claude on the large lane": `lanes.large.remote_url https://api.anthropic.com/v1` | Notes §Limits; `safety.md`; `README.md` and `cli-reference.md` (`maxim --llm claude-sonnet`) | `maxim --llm claude-sonnet`, plus a caution never to put a cloud vendor's address in a lane's remote URL, with the `config unset` commands for anyone who copied the example. Adds the key scope of `peer test` and `doctor --retry`, `--key`, setting the leader up again after a cloud model, the proxy rule and the LeaderProxy connection limits. Corrects older text: the model server listens on `127.0.0.1` and holds its own key (#1632), and a leader's public hostname is not treated as cloud |
+| `/reference/cli/` | No advisory check; no `embody`, `discover`, `relocate`, `--require-media`; Console and `phrase_responses.json` lines at 1.3.6 | Notes §Security, §Devices, §The Console; `[1.3.7]` Breaking (#932); the wheel's `--help` | A **Security-advisory check** section (from 1.3.7 on), the sim-only flag errors, the new device commands as experimental, `--cloud-budget`, `--llm-n-ctx`; the Console is the same v0.4.4 |
+| `/guides/simulation/cli/`, `/orchestrator/`, `/sandboxing/` | `--cloud-budget` "alone it does nothing"; `--resume-sim` prefix matching; `auto` falls back to a temp directory | `[1.3.7]` #2043, #932, #1596, #2040 | The budget works alone and caps every router; unknown or ambiguous sessions are errors; a sandbox that cannot be built refuses with exit 2; `anthropic<1` |
+| `/guides/simulation/outputs/` | Lane and latency figures "populated by the leader proxy's metrics"; `provenance_schema` 4; an unmatched session "starts fresh" | `[1.3.7]` #1265, #1944 B3/B5, the B4 stamps, #2053, #932; `simulation/report.py` on the wheel; `docs/agents/simulation-experiments.md` | The session's own calls, `lane_metrics_scope` and `lane_metrics_unattributed_calls`; `provenance_schema` 5 with `operator_injections`, `aut_state_origin`, `inherited_from`, `end_stores_sha256`, `semantic_components` and `aut_turn`; Claude token totals are not comparable; the log recipe reads the `sim_exec` submit lines |
+| `/systems/fear-circuit/`, `/reference/tools/`, `/concepts/architecture/`, `/concepts/operating-modes/` | A model reviews code "if a language model is available"; `run_tests` returns "structured pass/fail results"; the workspace is always writable | Notes §Security, §What the agent sees; `[1.3.7]` Fixed (`run_tests` description) | The review of code uses self-hosted models only; the tool shows the exit code and the start and end of the output; a linked workspace is refused |
+| `/research/evidence/` | T1-2 stale under `release-1.3.6-T1-2`; no 1.3.7 comparability note | `evidence_exceptions.json`; notes §Evidence | Adds `release-1.3.7-T1-2` and a "Comparing runs across 1.3.7" section with the notes' three reasons (#1305, #2057, #2053) |
+| `/research/evidence/`, `/research/experiments/roy-harness/`, `/research/experiments/cross-session-learning/`, `/research/experiments/` (index), `/embodiment/sem-protocol/`, `/systems/fear-circuit/`, `/systems/nucleus-accumbens/`, `/systems/anterior-temporal-lobe/`, the homepage, `src/data/experiments.json` (`exp-38`, `exp-40`, the `prior` line) | The Exp 38 and Exp 40 "dominance" result, with no notice | Notes §Evidence (#2056) | A visible notice at each place: being withdrawn, the harm never reached the agent, do not cite. The records and numbers stay, and so does the `null` status until #2056 merges. `sync:experiments` never writes the manifest, so a sync cannot erase the notice |
+| `/research/experiments/cross-session-learning/` | "Current as of 2026-12-17 (pymaxim 1.3.6)" | Ledger: no status change | "Current as of 2026-12-29 (pymaxim 1.3.7)" |
+| `/reference/components/` | Generated from the 1.3.6 wheel | The 1.3.7 wheel | Regenerated: 97 components, identical content; label and source links now `v1.3.7` |
+
+**Left for the owner.**
+- `docs/user/llm-setup.md` at `v1.3.7` still shows `lanes.*.remote_url https://api.anthropic.com/v1` in two places
+  ("all three tiers via cloud API" and "Cloud providers"). The notes and `safety.md` forbid it. This record does not
+  change that file.
+- `--sim-mode generative` (the default value) without a simulation is not refused on the wheel; any other value is. The
+  site keeps the notes' sentence.
+- #2056's text says Exp 37 had the same missing scene effects. The 1.3.7 notes do not, so the site does not say it yet.
+- When #2056 merges, the site's "is being withdrawn" becomes "withdrawn", and the two manifest entries change status.
+
+### Acceptance checks — 1.3.7
+
+- [x] Version line 1.3.7 "What stays home", 2026-12-29 (UTC upload time), in the `live-site-check` line format.
+- [x] Five advisories linked, with their published severities and ranges; no reproduction steps.
+- [x] No ledger status moved; T1-16 EARNED (narrow); T1-2 STALE under `release-1.3.7-T1-2`; T1-13/14/15 PARTIAL.
+- [x] **On the wheel:** clean venv, `pip install 'pymaxim[console]==1.3.7'` from PyPI, scratch HOME: `--resume-sim`,
+  `--goal` and `--sim-mode` refusals (exit 1); `--require-media` without an embodied `--mode` (exit 2); `embody`,
+  `discover`, `device` and `peer test` help; the doctor advisory row; the config read paths and the ignored-file
+  warnings; a cloud setup followed by a mesh setup resolves to the mesh; `rng=` keyword-only; `PROVENANCE_SCHEMA = 5`;
+  contract 0.6.0 and bundle v0.4.4 @ `9af8a57`; `anthropic<1` in the metadata; components equal to `list_refs()` (97).
+- [x] Site build clean (164 pages); every internal link and fragment in `dist/` resolves.
+- [x] Two different readers checked the changed claims against the notes, CHANGELOG, advisories, engine docs and the wheel,
+  and reported 13 and 15 points. Folded: the Exp 38/40 notice on six more places (homepage, NAc, ATL, the experiments
+  index, the research-line intro, the cross-session page's limits); `fresh` and `imported` as harness-only states;
+  where `--require-media` is enforced; the resumed-run stall; and older text 1.3.7 contradicts (the `ACTION_FOLLOWUP`
+  log recipe, the model server's bind address and key, `is_cloud`, the unenforced mode limits). Not folded: two
+  optional wording points in older text (what the review's model step covers; `run_tests`' default timeout).
+- [x] Not run: a live Claude call, a real robot or a real proxy. Those lines rest on the notes and CHANGELOG.
+- [ ] **Merge order:** this companion merges first, then the site PR (the owner merges both).
+- [ ] **After deploy:** re-crawl the live sitemap; confirm the version line via `live-site-check`; spot-check
+  `/installation/#check-these-first`, `/installation/#security`, `/guides/networking/` and `/research/evidence/`.
+- [ ] **Human-only (carried):** visual, mobile and keyboard pass in a real browser of the new boxes.
 
 ## 1.3.6 refresh — 2026-12-17 ("Who said it"; PyPI `upload_time` 2026-12-17T05:06Z, signed tag `v1.3.6` @ `dbbb75fd`)
 
