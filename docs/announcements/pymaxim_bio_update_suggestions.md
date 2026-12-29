@@ -1,5 +1,15 @@
 # pymaxim.bio — website handoff (1.0.9 live audit 2026-08-19 · 1.1 audit 2026-08-25 · 1.1.4 refresh 2026-09-05 · 1.3.0 refresh 2026-09-19 · 1.3.1 refresh 2026-09-27 · 1.3.2 corrections 2026-10-15 · 1.3.2 refresh 2026-10-16 · 1.3.3 refresh 2026-10-24 · 1.3.4 refresh 2026-11-22 · #1461 caveats 2026-11-22 · 1.3.5 refresh 2026-12-05 · grounding corrections 2026-12-05 · 1.3.6 refresh 2026-12-17)
 
+## Exp 38/40 withdrawal — 2026-12-26 (OWED on the site)
+
+Exp 38 and Exp 40 are withdrawn for every model: the hearth's harm never reached the agent
+([account](../experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)). Replace every "dominance" statement, including the bounded wording this file prescribed
+on 2026-10-25, with: "In June 2026 we ran a counter-prior design on five models; a wiring defect meant the harmful
+consequence was never delivered, so it does not test the question." Pages this file lists as carrying it, not re-checked
+live: `/`, `/research/evidence/`, `/research/experiments/roy-harness/`, `/systems/anterior-temporal-lobe/`,
+`/systems/nucleus-accumbens/`, `/embodiment/sem-protocol/`; check `/research/experiments/cross-session-learning/` too.
+Outside the site: the 1.0 essay on dennyschaedig.com and the 1.0.0 GitHub release notes.
+
 ## 1.3.6 refresh — 2026-12-17 ("Who said it"; PyPI `upload_time` 2026-12-17T05:06Z, signed tag `v1.3.6` @ `dbbb75fd`)
 
 **Framing rule.** 1.3.6 is the provenance release: the lines that reach the agent's prompt say who their words came
@@ -1214,7 +1224,7 @@ findings. See [Exp 44](../experiments/44_substrate_counterfactual.md) and the
 - Oasis as a live/available feature — it's the *next build*, not shipped. "Coming: peer
   substrate sharing (Oasis)" at most, clearly future.
 - Any "the agent has memory of you across sessions that changes its behavior" claim
-  without the Goldilocks limits — Exp 37/38 showed the naive version over-claims.
+  without the Goldilocks limits — Exp 37 showed the naive version over-claims (Exp 38 is withdrawn).
   Exp 44 is exploratory and Exp 44b has unresolved control/interpretation findings.
 - Benchmark/leaderboard-style numbers — the results are mechanism demonstrations at
   modest N, not competitive benchmarks. Presenting them as benchmarks invites the wrong

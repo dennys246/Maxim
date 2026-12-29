@@ -101,7 +101,7 @@ Tell them apart by the plan or version in scope: "P2 Stage 2" + substrate → re
 | `Wire-A / Wire 1 / 2 / 3` | Substrate→LLM-context annotation mechanisms (0.9.1): Wire-A cluster-bias, Wire 1 variance, Wire 2 imagination-signal, Wire 3 |
 | `Wire 4` | Situation-keyed fear (Exp 58, 1.3 Phase 1): pain→cluster negative valence in `NAc._cluster_fear`, read as an anticipatory threat need; consumer is the `flee` affordance |
 | `Exp N` | Numbered experiments in [docs/experiments/](../experiments/) (e.g. Exp 42 substrate-primary GRADUATE, Exp 44 LLM-primary choice) |
-| Goldilocks zone | The Exp 37/38/40 finding: substrate helps only where the LLM prior leaves headroom |
+| Goldilocks zone | The Exp 37 finding (cite with [L8](../limits/README.md)'s caveat): substrate helps only where the LLM prior leaves headroom. Exp 38/40, once cited here, were withdrawn 2026-12-26 |
 | cradle | Sensorimotor developmental sim (infant body, narrative acts) |
 | `cradle_mother` / reactive mother | **The teacher mother** — the operant-conditioning caregiver NPC that feeds + credits the infant AUT to shape orienting (`NAc.credit_operant_reward`). SUPERSEDED/DORMANT; operant claim validated on scripted substrate + Exp 46/48. **Unrelated to "Mother Maxim."** |
 | LLM-AUT mode | The default individual agent — an LLM as action selector over the bio-substrate. The perpetual *data source* feeding Oases (1.1→1.2). |

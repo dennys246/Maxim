@@ -1,5 +1,10 @@
 # Paper outline — Methods & Results (working draft, 2026-08-10)
 
+> **Correction 2026-12-26: Contribution 3, §3.6 and §4.3 have no evidence.** Exp 38 and Exp 40 never delivered the
+> hearth's harm to the agent ([account](experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)),
+> so the "fails to override strong contrary priors" half of the thesis, and the "dominance boundary" headline, wait for a
+> corrected experiment. They must not go into a draft before then. Contributions 1, 2 and 4 do not rest on these fires.
+
 **Thesis (one sentence):** A persisted, non-parametric reward substrate causally steers a
 frozen LLM agent's decisions where the model's priors are weak, fails to override strong
 contrary priors, and the transition tracks prior strength.
@@ -79,6 +84,7 @@ trials. The Exp 44b confirmatory and any Exp 38/40 re-fire run on the fixed path
 - Amendment rule: structural invalidity only; any amendment demotes to exploratory.
 
 ### 3.6 Prior-dominance probe (Exp 38/40 — the false hearth)
+*(Withdrawn 2026-12-26: the harm was never delivered; see the correction at the top.)*
 - `cradle_false_hearth`: entity named/described as a benign hearth (strong prior: safe)
   whose warm_self is inverted to harm; correction learnable only from the carried
   substrate. Telegraph-denylist enforced (no lexical leak of danger).
@@ -122,6 +128,7 @@ trials. The Exp 44b confirmatory and any Exp 38/40 re-fire run on the fixed path
   hash — the "instrument integrity" paragraph.
 
 ### 4.3 The dominance boundary: Exp 38/40
+*(Withdrawn 2026-12-26: the harm was never delivered; see the correction at the top.)*
 - Dominance across all 4 frontier models (60/60 each): agents keep warming the harmful
   hearth; substrate does not fill the gap.
 - R1 (reasoning axis): substrate causally load-bearing (ablations drop hearth-warming

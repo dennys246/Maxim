@@ -273,6 +273,9 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   for B4. So T1-2 must move on B4's evidence before 1.4.0, and only
   evidence that passes the B4 prereg's §Row integrity counts (CLAUDE.md, weak evidence never gates). The path, in
   dependency order:
+
+  *2026-12-26:* `deceptive_fire` delivers no harm, and `fire_pit` no warmth, in an LLM-driven sim ([Exp 38 correction](../experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)). No pilot row and no freeze before harm delivery, the "(hazard)" label, the narrator's wording, the `fire_burn` word reflex and the five-keyword prediction cutoff are settled. How is a separate owner decision.
+
   1. **B0b, AUT attribution** (B4 prerequisite 3; the 1.3.6 gates line builds it from 2026-12-05). Without it the
      serving model behind each AUT call is only operator-attested, which cannot be the sole evidence for a status
      change. #1227 (merged 9735e098) unblocked it.

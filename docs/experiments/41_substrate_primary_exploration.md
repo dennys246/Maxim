@@ -1,5 +1,9 @@
 # Exp 41 — Substrate-Primary Exploration: Can the unmasked substrate override its own prior? (pre-registration)
 
+> **Correction 2026-12-26:** Exp 38 and Exp 40, cited below as "dominance", are withdrawn: the hearth's harm never
+> reached the agent ([account](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)).
+> This experiment's own result does not rest on them: it ran substrate-primary, where the effect is connected.
+
 **Status:** FIRED 2026-06-19 → **VOID** (mechanism real, design inconclusive; see §9 + Results). Pre-registration metrics FROZEN at write time and NOT re-tuned post-hoc.
 **Graduates:** [behavioral_graduation_candidates.md](../plans/behavioral_graduation_candidates.md) Tier 1 row **#6** (substrate-primary AUT mode) — the strong-thesis row reframed-settled at 1.0. (Unmoved by this run; see §9.)
 **Builds on:** [39_substrate_primary_counter_prior.md](39_substrate_primary_counter_prior.md) (harness + deceptive arc + the fixation finding) and the exploration policy shipped per [../plans/substrate_exploration_policy.md](../plans/archive/substrate_exploration_policy.md).

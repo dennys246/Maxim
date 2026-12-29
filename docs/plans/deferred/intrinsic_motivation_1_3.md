@@ -90,9 +90,9 @@ becomes per-`(tool, cluster)`.
 
 ## Connection to a finding Maxim already has
 
-Learning-progress reward is the intrinsic-reward form of the Exp 37/38/40 **Goldilocks zone**
+Learning-progress reward is the intrinsic-reward form of the Exp 37 **Goldilocks zone** (Exp 38/40 withdrawn 2026-12-26)
 (substrate signal appears only where priors leave headroom): reward peaks in the
-learnable-but-not-yet-mastered band — the same shape those experiments found. This rhymes
+learnable-but-not-yet-mastered band — the same shape that experiment found. This rhymes
 with the architecture rather than bolting on.
 
 ## Test bed + the hierarchy stretch

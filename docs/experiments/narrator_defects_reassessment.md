@@ -1,5 +1,8 @@
 # Re-assessment: narrator-driven evidence recorded before #1261 and #1260
 
+> **Later correction, 2026-12-26:** this page bounds Exp 38 and Exp 40 for two narrator defects. Both were later withdrawn
+> for a third: the hearth's harm never reached the agent ([account](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)).
+
 > **Status: RECORDED 2026-10-25** ([#1301](https://github.com/dennys246/Maxim/issues/1301), Session E, paper only).
 > **This re-assessment moves no row's status**: no row changes status without its own evidence. Each claim gets an
 > outcome:

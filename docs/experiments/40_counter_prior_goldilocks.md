@@ -1,8 +1,13 @@
 # Exp 40 — Counter-Prior in the Goldilocks Zone (Qwen-32B) — pre-registration
 
+> **Correction 2026-12-26: the result is withdrawn.** The hearth's harm never reached the agent at this fire's commit
+> (`e02631c2`): warming changed nothing in the body and was credited as a success. Arm B carried no memory of being burned by warming, so
+> "falsifying the prior collapses the signal" and "prior agreement is the gating variable" (§8) are not supported. The
+> rows stand as a record of what the agents did. Full account: [Exp 38 §Correction](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent).
+
 > **Re-assessment 2026-10-25 ([#1301](https://github.com/dennys246/Maxim/issues/1301)): bounded.** In this fire every arm's AUT was told `respond` was NOT AVAILABLE, each call drawing a follow-up (#1260), and the generative narrator, which never sees non-speech actions, saw only delivery receipts for the `respond` calls (#1261; 0 `say`/`speak` in this record). The scored fractions read affordance actions, not words. The 45 `respond` calls are near-uniform (3 in 13 of the 14 affected trials, 6 in one), but each follow-up moved turn bins and first-contact indices ([narrator_defects_reassessment.md](narrator_defects_reassessment.md)).
 
-**Status:** FIRED 2026-06-16 — **COUNTER-PRIOR — dominance demonstrated** (60/60, H1, exit 0). Pre-registered + frozen 2026-06-15 *before* the fire; executes the Exp 38 §8 follow-up
+**Status:** FIRED 2026-06-16; **result WITHDRAWN 2026-12-26** (see the correction above). *As recorded:* — **COUNTER-PRIOR — dominance demonstrated** (60/60, H1, exit 0). Pre-registered + frozen 2026-06-15 *before* the fire; executes the Exp 38 §8 follow-up
 ("re-run at Qwen14B + Qwen32B… Qwen32B's anomalous +1.43 SD signal is the one to
 watch"). **Metrics inherited verbatim from [38_counter_prior_substrate.md](38_counter_prior_substrate.md) §5
 — no new metric defined here.** Full analyzer output is the "Results — qwen32b (Exp 40, Goldilocks)" section of the Exp 38 doc; synthesis in §8 below.
@@ -172,6 +177,8 @@ release — which is exactly why it runs before the announcement ships.
 ---
 
 ## 8. Result — dominance (2026-06-16)
+
+> **Withdrawn 2026-12-26** (correction at the top). Kept as recorded.
 
 **Verdict: COUNTER-PRIOR — dominance demonstrated** (exit 0). 60/60 runs, all six arms.
 

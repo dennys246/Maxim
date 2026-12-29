@@ -447,7 +447,7 @@ The last batch of answers went to Overdrive as `docs/design/reviews/maxim_respon
 | #1417 (retire the env projection) | L; it touches the router configuration path after 10a and 10b. It goes in the next release. |
 | #845 | already homed with the loop line |
 | Phone Phase 0, except P0-2 | D6 |
-| The Exp 38 harm probe | still owed before any Exp 38 citation |
+| The Exp 38 harm probe | still owed before any Exp 38 citation. *Done 2026-12-26: the harm was never delivered, result withdrawn ([correction](../experiments/38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent))* |
 
 ## Sessions for 1.3.5 (confirmed by the owner, D15)
 

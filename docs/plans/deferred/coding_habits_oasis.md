@@ -291,7 +291,7 @@ not pursued now, revisitable if the hand-authored band proves too narrow.
 
 ## 8. Long-horizon note — the skill half (recorded, no claim)
 
-The project's direction of travel is substrate-primary because LLM priors dominate
+The project's direction of travel is substrate-primary because LLM priors may dominate
 elsewhere; the long-term hope is that substrate-primary operation becomes sufficient
 even for coding tasks. The recorded ladder, each rung measurable with existing
 machinery and none requiring a new mechanism class until the last:

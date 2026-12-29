@@ -273,7 +273,9 @@ reports `PROVISIONAL` rather than scoring.
 ### Rows that do NOT re-run on heartbeat
 
 - **Exp 37/38 behavioral-override claim** — settled-dominated (row 2); the
-  Exp 38 counter-prior result stands unless its own triggers fire.
+  Exp 38 counter-prior result stands unless its own triggers fire. *(Correction 2026-12-26: that result is
+  [withdrawn](../38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent), and re-running it
+  as it stands would repeat the defect.)*
 - **Affordance concept transfer** — PARTIAL/settled; behavioral half deferred
   to substrate-primary testing (rides row 6's status).
 - Anything `Dormant` — resurrection needs a new experiment, not a heartbeat.

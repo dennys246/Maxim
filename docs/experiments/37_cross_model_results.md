@@ -1,5 +1,10 @@
 # Exp 37 — Cross-Model Results
 
+> **Note 2026-12-26: the fire pit's effects never reached the body.** In this LLM-driven mode a scene action's declared
+> effect was not delivered ([account](38_counter_prior_substrate.md#correction-2026-12-26-the-harm-never-reached-the-agent)). The rows and counts stand, and this experiment is not withdrawn. But the
+> "fire-failure prior" had no deterministic harm behind it: any pain came from words in the narration, which the rows do
+> not record. T1-2 stays STALE.
+
 > **Status (audit 2026-09-13): PARTIAL** — four open-source fires complete with the
 > Goldilocks-zone + reasoning-amplifies-substrate findings (`data/37_results*.jsonl`); the
 > cloud-comparison arm was deferred behind the prompt-caching refactor and the "IN PROGRESS"
