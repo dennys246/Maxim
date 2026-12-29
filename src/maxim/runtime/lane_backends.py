@@ -223,6 +223,10 @@ _lane_env_lock = threading.RLock()
 # The env vars the solo cloud auto-detect exported at startup (``cli_utils.configure_cloud_solo_auto_detect``). It does
 # not fire on a box with a leader, so a leader chosen later in the same process withdraws them.
 _auto_detect_env: dict[str, str] = {}
+# The small model a GPU-less start picked for itself, and the value of MAXIM_LLM_PROFILE while that is still why it is
+# set (None: no such default). See ``export_cpu_default_profile``.
+CPU_DEFAULT_PROFILE = "smollm-1.7b-instruct"
+_cpu_default_env: str | None = None
 
 
 def record_auto_detect_env(name: str, value: str) -> None:
@@ -254,7 +258,8 @@ def _reset_lane_env_applied() -> None:
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned, _cpu_default_env
+    _cpu_default_env = None
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
@@ -310,6 +315,24 @@ def apply_llm_profile_pin() -> bool:
         return False
     _project_env("MAXIM_LLM_PROFILE", profile, derived=True)
     return True
+
+
+def export_cpu_default_profile() -> None:
+    """Export the GPU-less default model, remembering that Maxim, not the operator, chose it.
+
+    For both CPU fallbacks, after :func:`apply_llm_profile_pin` found no operator pin. The served model on a GPU-less
+    box comes from ``load_llm_config``, whose only input for this default is the env, so it still reads as pinned:
+    offline a missing default refuses by name (owner decision V31, fail closed; the lane-built router is #1737). It is
+    not a request to run locally, though: :func:`_apply_local_llm_override` leaves a configured leader in place."""
+    global _cpu_default_env
+    with _lane_env_lock:
+        _cpu_default_env = CPU_DEFAULT_PROFILE
+        os.environ["MAXIM_LLM_PROFILE"] = CPU_DEFAULT_PROFILE
+
+
+def cpu_default_exported() -> bool:
+    """Whether ``MAXIM_LLM_PROFILE`` holds :func:`export_cpu_default_profile`'s value, not an operator's choice."""
+    return _cpu_default_env is not None and os.environ.get("MAXIM_LLM_PROFILE") == _cpu_default_env
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
@@ -1470,7 +1493,12 @@ class LaneBackendManager:
         standalone/test callers, who get fresh derivations.
         """
         try:
-            from maxim.models.language.config import load_llm_config, open_for_cloud, with_cloud_settings
+            from maxim.models.language.config import (
+                load_llm_config,
+                open_for_cloud,
+                saved_llm_profile,
+                with_cloud_settings,
+            )
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("LLM modules not available for remote lane %s: %s", cfg.name, e)
@@ -1482,8 +1510,10 @@ class LaneBackendManager:
             kind = self._classify(cfg)
         try:
             # The build's profile (#1538): the lane's prompt format, stop tokens, sampling and fallback window are the
-            # model's it serves, not the session's.
-            base = load_llm_config(profile_override=self.profile_override)
+            # model's it serves, not the session's. The GPU-less default is for a model that runs here: a leader gets
+            # neither its name nor its context window.
+            unpinned = not self.profile_override and cpu_default_exported()
+            base = load_llm_config(profile_override=saved_llm_profile() if unpinned else self.profile_override)
         except Exception as e:
             logger.warning("Failed to load LLM config for remote lane %s: %s", cfg.name, e)
             return None
@@ -2282,6 +2312,10 @@ def _apply_local_llm_override(
     +---------------------------+-------------------------------------+
     | No ``--llm``, peer config | Peer wins (unchanged behavior).     |
     +---------------------------+-------------------------------------+
+    | No ``--llm``, no GPU      | Peer wins. The GPU-less default     |
+    | + peer config             | serves only if the leader is        |
+    |                           | dropped as unreachable.             |
+    +---------------------------+-------------------------------------+
 
     Scoped to the ``large`` tier by design. Medium/small lanes do not
     have remote_url set today; if a future feature distributes them
@@ -2308,6 +2342,11 @@ def _apply_local_llm_override(
     target_lane = "large"
     cfg = out.get(target_lane)
     if cfg is None:
+        return lane_configs
+
+    # The GPU-less default is Maxim's pick for a model that runs here, not the operator's "run it here".
+    on_leader = cfg.placement[0].origin is Origin.PEER if cfg.placement else bool(cfg.remote_url)
+    if on_leader and not (profile or "").strip() and cpu_default_exported():
         return lane_configs
 
     # Phase 3c: if the lane carries an explicit placement (config.json /

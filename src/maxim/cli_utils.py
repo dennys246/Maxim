@@ -467,24 +467,23 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         return
 
     os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-    from maxim.runtime.lane_backends import apply_llm_profile_pin
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, apply_llm_profile_pin, export_cpu_default_profile
 
     if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
         return
     logger.warning(
-        "No GPU detected; falling back to smaller model (smollm-1.7b-instruct) "
-        "with CPU inference. Performance may be reduced."
+        "No GPU detected; a model run on this machine will be the smaller %s, with CPU inference. "
+        "Performance may be reduced. A leader you have set up is still used.",
+        CPU_DEFAULT_PROFILE,
     )
     print(
-        "  INFO: No GPU detected — using smollm-1.7b-instruct (CPU mode).\n"
+        f"  INFO: No GPU detected — a model run on this machine will be {CPU_DEFAULT_PROFILE} (CPU mode).\n"
+        "  A leader you have set up is still used.\n"
         "  For better results, set a cloud API key (e.g. export ANTHROPIC_API_KEY=...)\n"
         "  or install GPU support: pip install 'pymaxim[llm-torch]'",
         file=sys.stderr,
     )
-    # The served model on a GPU-less box comes from load_llm_config, whose only input for this default is the env, so
-    # it reads as the operator's pin: offline a missing default refuses by name (owner decision V31, fail closed).
-    # A GPU-less router built from the lane system, where it could fall back, is #1737.
-    os.environ["MAXIM_LLM_PROFILE"] = "smollm-1.7b-instruct"
+    export_cpu_default_profile()
 
 
 def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
@@ -571,7 +570,12 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
         argv.append("--enable-embeddings")
     if operational:
         argv.extend(["--operational-mode", operational])
-    os.execve(sys.executable, argv, child_env())  # not execv: see maxim.utils.child_env (#1593)
+    from maxim.runtime.lane_backends import cpu_default_exported
+
+    # The child picks its own GPU-less default; inherited, this process's would read as the operator's model.
+    dropped = "MAXIM_LLM_PROFILE" if cpu_default_exported() else None
+    inherited = {name: value for name, value in os.environ.items() if name != dropped}
+    os.execve(sys.executable, argv, child_env(inherited))  # not execv: see maxim.utils.child_env (#1593)
 
 
 # Memory targets for --clear-memory, as glob patterns relative to the data home (``utils/paths.py::data_home``).

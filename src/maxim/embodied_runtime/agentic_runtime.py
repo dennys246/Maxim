@@ -1304,15 +1304,12 @@ class AgenticRuntimeMixin:
             self.log.warning("No GPU available - agentic runtime will use CPU (slower)")
 
         os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-        from maxim.runtime.lane_backends import apply_llm_profile_pin
+        from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, apply_llm_profile_pin, export_cpu_default_profile
 
         if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
             return
-        # The served model here comes from build_run_router's load_llm_config fallback (a GPU-less box has no large
-        # lane), whose only input for this default is the env, so it reads as a pin: offline a missing default
-        # refuses by name (owner decision V31, fail closed; a GPU-less router from the lane system is #1737).
-        os.environ["MAXIM_LLM_PROFILE"] = "smollm-1.7b-instruct"
-        self.log.info("Using CPU-friendly LLM: smollm-1.7b-instruct")
+        export_cpu_default_profile()
+        self.log.info("CPU-friendly LLM for this machine: %s (a configured leader is still used)", CPU_DEFAULT_PROFILE)
 
     def _close_robot_default_network(self, default_network: Any) -> None:
         """The robot DefaultNetwork's terminal close (#1866 Q5 (a)), its owner's close: the DN is built

@@ -1144,6 +1144,15 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, redaction=redaction, routing=routing)
 
 
+def _saved_profile(raw: dict[str, Any]) -> Any:
+    return raw.get("profile") or raw.get("model") or LLMConfig().profile
+
+
+def saved_llm_profile() -> str:
+    """The profile :func:`load_llm_config` serves when neither its caller nor ``MAXIM_LLM_PROFILE`` names one."""
+    return str(_saved_profile(_read_discovered_llm_config()))
+
+
 def load_llm_config(profile_override: str | None = None) -> LLMConfig:
     default = LLMConfig()
 
@@ -1151,7 +1160,7 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
 
     profile_raw = profile_override or os.getenv("MAXIM_LLM_PROFILE")
     if profile_raw is None:
-        profile_raw = raw.get("profile") or raw.get("model") or default.profile
+        profile_raw = _saved_profile(raw)
     profile = _normalize_profile(profile_raw) or default.profile
 
     profiles_raw = raw.get("profiles")
