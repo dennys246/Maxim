@@ -318,6 +318,21 @@ def test_a_backend_removed_from_config_json_is_not_read_from_the_last_build() ->
     assert _reaches_cloud()
 
 
+@pytest.mark.parametrize("hardware", ["cuda", "mps"])
+def test_a_cleared_model_is_not_read_from_the_last_build(hardware, monkeypatch, caplog, capsys) -> None:
+    from maxim.runtime.config_writer import unset_field
+
+    apply_mesh_setup(DOWN, MESH_KEY)
+    _llm_json(**OPEN)
+    set_field("llm.profile", CLOUD)
+    _hardware(monkeypatch, hardware)
+    assert _reaches_cloud() and os.environ["MAXIM_LLM_PROFILE"] == CLOUD
+    assert len(_doctor_rows()) == 1
+    unset_field("llm.profile")
+    assert _said(caplog, capsys) == (False, False, False)
+    assert not _reaches_cloud()
+
+
 def test_an_exported_switch_is_mentioned_when_setting_up_again_is_not_enough(monkeypatch) -> None:
     apply_mesh_setup(DOWN, MESH_KEY)
     set_field("llm.profile", CLOUD)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -145,11 +146,20 @@ def _large_lane_model(capabilities: RuntimeCapabilities | None) -> str | None:
     """The model of the large lane that the hardware or llm.json's ``tiers`` picks, as ``build_primary_router`` does;
     None when neither does and llm.json's own model is served."""
     from maxim.runtime.lane_backends import _capabilities_or_detected, _profile_has_local_file
-    from maxim.runtime.lane_models import apply_tier_config_overrides, detect_tiers, require_valid_llm_routing
+    from maxim.runtime.lane_models import (
+        _pick_infer_profile_with_ctx,
+        apply_tier_config_overrides,
+        detect_tiers,
+        require_valid_llm_routing,
+    )
     from maxim.runtime.worker_pool import LaneConfig
 
     capabilities = _capabilities_or_detected(capabilities)
     lanes = detect_tiers(capabilities, profile_available=_profile_has_local_file)
+    if "large" in lanes:
+        # detect_tiers prefers an exported model. Here none is the operator's, so one can only be an earlier build's.
+        picked, _n_ctx = _pick_infer_profile_with_ctx(capabilities.vram_gb, profile_available=_profile_has_local_file)
+        lanes["large"] = replace(lanes["large"], model_profile=picked)
     # The build adds this lane for the leader's URL when the hardware gives none.
     lanes.setdefault("large", LaneConfig(name="large", max_workers=1, requires_gpu=False))
     tiers, _functions = require_valid_llm_routing()
