@@ -5,6 +5,7 @@ Each case checks the large lane of the router the entry point really builds. No 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -91,9 +92,10 @@ def test_a_saved_cloud_model_answers(built, entry: str, remembered: bool) -> Non
 @pytest.mark.parametrize("remembered", [False, True])
 @pytest.mark.parametrize("entry", ENTRY_POINTS)
 def test_a_configured_leader_answers(built, entry: str, remembered: bool) -> None:
-    if remembered:
-        _remember()
     apply_mesh_setup(LEADER, MESH_KEY)
+    if remembered:  # after the setup: the file is per role, which the setup changes
+        _remember()
+        assert _remembered() == REMEMBERED
     assert built(entry)[0][0] == "peer"
 
 
@@ -163,22 +165,149 @@ def test_a_build_with_no_backend_names_the_saved_setup(monkeypatch) -> None:
     from maxim.exceptions import ConfigurationError
 
     monkeypatch.setattr("maxim.runtime.lane_backends.build_primary_router", lambda *a, **k: (None, None))
-    with pytest.raises(ConfigurationError, match="the saved large lane"):
+    with pytest.raises(ConfigurationError, match="the saved model or leader"):
         api._build_run_router(None)
 
 
-@pytest.mark.parametrize("model, recorded", [(None, ""), ("mistral-7b", "mistral-7b")])
-def test_the_session_names_only_a_model_the_caller_passed(monkeypatch, model, recorded: str) -> None:
-    from maxim import api
-    from maxim.session import Session
+@pytest.mark.parametrize("model, recorded", [(None, "claude-sonnet-served"), ("mistral-7b", "mistral-7b")])
+def test_the_session_names_the_model_that_served(monkeypatch, model, recorded: str) -> None:
+    from maxim.simulation.sim_types import SimulationResult
 
     seen: dict[str, Any] = {}
-    monkeypatch.setattr("maxim.simulation.orchestrator.start_simulation_mode", lambda **k: seen.update(k))
-    monkeypatch.setattr(Session, "from_result", classmethod(lambda cls, result, model: model))
-    monkeypatch.setattr(api, "_validate_model", lambda model: None)
+
+    def _sim(**kwargs: Any) -> SimulationResult:
+        seen.update(kwargs)
+        return SimulationResult("g", "m", 0, 0, 0, 0.0, language_model="claude-sonnet-served")
+
+    monkeypatch.setattr("maxim.simulation.orchestrator.start_simulation_mode", _sim)
     apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
-    assert maxim.imagine("g", model=model) == recorded
+    assert maxim.imagine("g", model=model).model == recorded
     assert seen["llm_profile"] == model
+
+
+@pytest.mark.parametrize("aut_model, recorded", [(None, "served"), ("smollm-1.7b", "")])
+def test_a_research_run_names_the_model_that_served(monkeypatch, tmp_path: Path, aut_model, recorded: str) -> None:
+    """The sim's result holds the AUT's model, which is the orchestrator's only when the AUT has none of its own."""
+    from maxim.simulation import research_orchestrator as ro
+    from maxim.simulation.sim_types import SimulationResult
+
+    monkeypatch.setattr(ro, "_build_research_llm", lambda *a: None)
+    monkeypatch.setattr("maxim.simulation.sim_types.is_simulation_run_failure", lambda reason: True)
+    monkeypatch.setattr(
+        ro, "_run_research_sim", lambda **k: SimulationResult("g", "m", 0, 0, 0, 0.0, language_model="served")
+    )
+    result = ro.start_research_mode(goal="g", aut_model=aut_model)
+    assert (result.review_verdict, result.orchestrator_model) == ("aborted", recorded)
+
+
+# ── a saved setup that cannot answer ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "why, says", [("key", "API key|API_KEY"), ("switch", "switched off"), ("sdk", "not installed")]
+)
+@pytest.mark.parametrize("entry", ENTRY_POINTS)
+def test_a_saved_cloud_model_that_cannot_be_reached_is_refused_first(
+    built, monkeypatch, tmp_path: Path, entry: str, why: str, says: str
+) -> None:
+    """The router builds either way, and then fails every call of a run that is already going."""
+    from maxim.exceptions import ConfigurationError
+
+    key_file, _config = apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
+    if why == "key":
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        key_file.unlink()
+    elif why == "switch":
+        set_field("cloud.enabled", False)
+    else:
+        monkeypatch.setattr("maxim.models.language.config.missing_backend_dependency", lambda b: ("anthropic", "llm"))
+    with pytest.raises(ConfigurationError, match=says):
+        built(entry)
+
+
+def test_a_fallback_or_a_local_choice_lifts_the_refusal(monkeypatch) -> None:
+    from maxim.runtime.config_loader import LaneTierPlacement
+    from maxim.runtime.config_writer import mutate_config
+    from maxim.runtime.lane_backends import saved_cloud_model_refusal
+
+    def place(*placed: LaneTierPlacement) -> None:
+        def put(cfg: Any) -> Any:
+            return replace(cfg, lanes=replace(cfg.lanes, large=replace(cfg.lanes.large, placement=placed)))
+
+        mutate_config(put, assigned=frozenset({"lanes.large.placement"}))
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    cloud = LaneTierPlacement(origin="cloud", model="claude-sonnet")
+    place(cloud)
+    assert saved_cloud_model_refusal()
+    monkeypatch.setenv("MAXIM_LLM_PROFILE", "smollm-1.7b")
+    assert saved_cloud_model_refusal() is None
+    monkeypatch.delenv("MAXIM_LLM_PROFILE")
+    place(cloud, LaneTierPlacement(origin="local", model="smollm-1.7b"))
+    assert saved_cloud_model_refusal() is None
+
+
+@pytest.mark.parametrize("entry", ["imagine", "campaign", "research"])
+def test_a_run_whose_build_finds_no_model_refuses(monkeypatch, tmp_path: Path, entry: str) -> None:
+    """A leader is set up, and by build time nothing serves. The sim would go on with no LLM."""
+    from maxim.models.language.types import LocalModelUnavailable
+    from maxim.runtime import lane_backends
+
+    monkeypatch.setattr(lane_backends, "build_primary_router", lambda *a, **k: (None, None))
+    monkeypatch.setattr(
+        "maxim.models.download.consented_router", lambda *a, **k: (None, LocalModelUnavailable.NOT_DOWNLOADED)
+    )
+    apply_mesh_setup(LEADER, MESH_KEY)
+    calls = {
+        "imagine": lambda: maxim.imagine("g"),
+        "campaign": lambda: maxim.campaign(_campaign_yaml(tmp_path)),
+        "research": lambda: maxim.research("q"),
+    }
+    with pytest.raises(LocalModelUnavailable):
+        calls[entry]()
+    assert lane_backends.build_run_router() == (None, None)  # outside the API, an unnamed build keeps its no-LLM path
+
+
+# ── what goes before the saved setup, as on the command line ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("setup", ["cloud", "leader"])
+@pytest.mark.parametrize("source", ["env", "config"])
+def test_a_local_profile_chosen_after_the_setup_goes_before_it(built, monkeypatch, setup: str, source: str) -> None:
+    if setup == "cloud":
+        apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
+    else:
+        apply_mesh_setup(LEADER, MESH_KEY)
+    if source == "env":
+        monkeypatch.setenv("MAXIM_LLM_PROFILE", REMEMBERED)
+    else:
+        set_field("llm.profile", REMEMBERED)
+    assert built("run")[0] == ("local", REMEMBERED)
+
+
+@pytest.mark.parametrize("then", ["leader", "none"])
+def test_a_setup_changed_by_another_process_is_seen(built, then: str) -> None:
+    """``maxim peer connect`` in a terminal beside an open notebook: this process still holds the old config."""
+    from maxim.runtime.config_loader import config_path, get_config
+
+    if then == "none":
+        apply_mesh_setup(LEADER, MESH_KEY)
+    before = config_path().read_bytes() if config_path().exists() else b"{}"
+    built("run")
+    if then == "leader":
+        apply_mesh_setup(LEADER, MESH_KEY)
+        after = config_path().read_bytes()
+        config_path().write_bytes(before)
+        from maxim.runtime.config_loader import invalidate_config_cache
+
+        invalidate_config_cache()
+        built("run")  # this process now holds the config with no leader
+        config_path().write_bytes(after)
+        assert not get_config().lanes.large.remote_url and not get_config().lanes.large.placement
+        assert built("run")[0][0] == "peer"
+    else:
+        config_path().write_bytes(b"{}")
+        assert built("run")[0] == ("local", DEFAULT)
 
 
 @pytest.mark.parametrize("model, profile", [(None, "mistral-7b"), ("claude-sonnet", "claude-sonnet")])

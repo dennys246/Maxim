@@ -25,7 +25,9 @@ import socket
 import threading
 import time
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -2469,10 +2471,11 @@ def _build_profile(profile: str | None) -> str:
 
 
 def _setup_outranks_local(cfg: Any | None, has_remote: bool) -> bool:
-    """The one test of whether a setup goes before any local profile Maxim picks for itself (#2075): a saved
+    """Whether a setup goes before any local profile Maxim picks for itself (#2075): a saved
     large-lane placement in ``cfg``, or ``has_remote``, a remote URL on ANY tier (env, config.json or the peer.yml
     fallback, as the projection resolves it). Read by :func:`_a_saved_setup_answers` (the restore) and
-    :func:`persisted_model_in_use` (what doctor reports)."""
+    :func:`persisted_model_in_use` (what doctor reports). The Python API asks a narrower question, whether the setup
+    serves the LARGE lane: :func:`large_lane_is_set_up`."""
     return bool(has_remote or (cfg is not None and cfg.lanes.large.placement))
 
 
@@ -2567,14 +2570,74 @@ def _resolves_remote_routing(cfg: Any) -> bool:
     ``MAXIM_DISABLE_PEER_CONFIG`` (the projection routes no lane remote then), else a remote URL on any tier (env or
     config.json) or, failing that, a peer.yml (the ``_project_peer_yml_fallback`` test). For
     :func:`persisted_model_in_use`; raises what ``read_peer_config`` raises."""
+    if _peer_config_disabled():
+        return False
+    return bool(_remote_url_tiers(cfg))
+
+
+def _remote_url_tiers(cfg: Any) -> frozenset[str]:
+    """The tiers a remote URL resolves for (env, then config.json). With none, a peer.yml is the large tier's."""
     from maxim.peer.config import read_peer_config
     from maxim.runtime.config_loader import resolve_setting
 
-    if _peer_config_disabled():
-        return False
-    if any(resolve_setting(f"lanes.{tier}.remote_url", config=cfg)[0] for tier in ("large", "medium", "small")):
+    tiers = {t for t in ("large", "medium", "small") if resolve_setting(f"lanes.{t}.remote_url", config=cfg)[0]}
+    return frozenset(tiers or ({"large"} if read_peer_config() is not None else ()))
+
+
+def _config_as_saved() -> Any:
+    """config.json as it is on disk now. When another process changed it (``maxim peer connect`` beside an open
+    notebook), this process's cached copy is dropped, so the build that follows reads the same config."""
+    from maxim.runtime.config_loader import get_config, invalidate_config_cache, load_config
+
+    cfg = load_config()
+    if cfg != get_config():
+        invalidate_config_cache()
+        with _lane_env_lock:
+            _undo_lane_env_projection()  # URLs projected from the old config would read as exported ones
+    return cfg
+
+
+def large_lane_is_set_up() -> bool:
+    """Whether the user set up what serves the large lane: a saved placement, or a leader. With one, a Python entry point
+    called with no model hands its build none (#2087). Unlike :func:`_setup_outranks_local`, a URL on the medium or small
+    lane alone does not count, since the build would then pick a large model of its own; and an exported large URL counts
+    while ``MAXIM_DISABLE_PEER_CONFIG`` keeps the saved leader out, since the lane reads it from the environment."""
+    cfg = _config_as_saved()
+    if cfg.lanes.large.placement:
         return True
-    return read_peer_config() is not None
+    if _peer_config_disabled():
+        return bool(os.environ.get("MAXIM_LANE_LARGE_REMOTE_URL", "").strip())
+    return "large" in _remote_url_tiers(cfg)
+
+
+def saved_cloud_model_refusal() -> str | None:
+    """Why the large lane's saved cloud model cannot answer, or None: the cloud switched off, no API key, or its SDK
+    missing. Asked before a run, since the router builds either way and then fails every call. Only for a lane with that
+    one placement (a second one is its fallback), and not when a local profile goes before it."""
+    from maxim.models.language.config import (
+        cloud_profile_refusal,
+        cloud_switch,
+        get_profile,
+        normalize_llm_profile,
+        profile_cloud_flag,
+    )
+    from maxim.runtime.config_loader import load_config, resolve_api_key_ref, resolve_setting
+
+    cfg = load_config()
+    placed = cfg.lanes.large.placement
+    if len(placed) != 1 or placed[0].origin != Origin.CLOUD.value or not placed[0].model:
+        return None
+    chosen = resolve_setting("llm.profile", config=cfg)[0]
+    if chosen and profile_cloud_flag(chosen) is not True:
+        return None
+    saved = f"The cloud model you set up, {placed[0].model!r},"
+    if cloud_switch() is False:
+        return f"{saved} is switched off.\n  Fix: maxim config set cloud.enabled true, or pass model= a local one"
+    profile = dict(get_profile(normalize_llm_profile(placed[0].model)) or {})
+    if resolve_api_key_ref(placed[0].api_key_ref):
+        profile["api_key_env"] = ""  # the placement brings its own key
+    reason = cloud_profile_refusal(profile)
+    return None if reason is None else f"{saved} {reason}"
 
 
 def _require_valid_user_profiles() -> None:
@@ -2924,6 +2987,21 @@ def build_primary_router(
     )
 
 
+_REFUSE_WITHOUT_A_MODEL: ContextVar[bool] = ContextVar("maxim_refuse_without_a_model", default=False)
+
+
+@contextmanager
+def refuse_without_a_model() -> Iterator[None]:
+    """In this scope a run whose build finds no usable model refuses, whether or not the caller named one (#2087). The
+    Python API enters it: a call with no ``model`` serves the saved setup, and when that is gone (a leader that is down,
+    no local model) the run must not go on with no LLM. The CLI's unnamed runs keep their no-LLM path."""
+    token = _REFUSE_WITHOUT_A_MODEL.set(True)
+    try:
+        yield
+    finally:
+        _REFUSE_WITHOUT_A_MODEL.reset(token)
+
+
 def build_run_router(
     capabilities: Any | None = None,
     *,
@@ -2951,6 +3029,7 @@ def build_run_router(
     preflight already refuses a named registry model it could not download. Without ``profile``, ``(None, manager)``:
     the caller's own no-LLM path. An implicit build whose profile comes from ``MAXIM_LLM_PROFILE`` and is declined
     lands here too, with no LLM: the manager serves that env profile, not the preflight's re-walk (a filed residual).
+    Inside :func:`refuse_without_a_model` (the Python API's runs) a build with no ``profile`` refuses the same way.
     """
     from maxim.models.download import LLM_DISABLED, consent_interactive, consented_router, router_model_problem
     from maxim.models.language.router import load_llm_config
@@ -2978,8 +3057,8 @@ def build_run_router(
         return router, manager
     if manager is not None and checked:  # the refused model, for a caller that names it (talk; #1658 review round)
         manager.unusable_models.setdefault(checked, cause or LocalModelUnavailable.NOT_DOWNLOADED)
-    if named is not None:
-        raise LocalModelUnavailable(named, cause=cause or LocalModelUnavailable.NOT_DOWNLOADED)
+    if named is not None or _REFUSE_WITHOUT_A_MODEL.get():
+        raise LocalModelUnavailable(named or checked or "none", cause=cause or LocalModelUnavailable.NOT_DOWNLOADED)
     return None, manager
 
 

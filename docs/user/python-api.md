@@ -556,7 +556,7 @@ except MaximError as e:
 |----------|---------|---------|
 | `MAXIM_DATA_HOME` | User data directory | `~/.maxim` |
 | `MAXIM_LLM_ENABLED` | Enable LLM inference | `1` |
-| `MAXIM_LLM_PROFILE` | Default model profile | `mistral-7b` |
+| `MAXIM_LLM_PROFILE` | Model profile for the CLI. `run()`, `imagine()`, `campaign()` and `research()` read it only when called with no `model` and a cloud model or leader is set up: a local profile then goes first | none |
 | `ANTHROPIC_API_KEY` | Claude API key | — |
 | `OPENAI_API_KEY` | OpenAI API key | — |
 | `GOOGLE_API_KEY` | Gemini API key | — |
