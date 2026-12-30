@@ -342,7 +342,9 @@ def apply_llm_profile_pin() -> bool:
     here makes an unreadable config directory (``ConfigDirUnreadable``) refuse the start, fail closed as #1403 does."""
     from maxim.runtime.config_loader import resolve_setting
 
-    if "MAXIM_LLM_PROFILE" in os.environ:
+    if os.environ.get(
+        "MAXIM_LLM_PROFILE", ""
+    ).strip():  # an empty export is no pin: :func:`_reexport_cpu_default` agrees
         return True
     value, source = resolve_setting("llm.profile")
     profile = str(value or "").strip()
@@ -355,7 +357,8 @@ def apply_llm_profile_pin() -> bool:
 def export_cpu_default_profile() -> None:
     """Export the GPU-less default model, remembering that Maxim, not the operator, chose it.
 
-    For both CPU fallbacks, after :func:`apply_llm_profile_pin` found no operator pin. The served model on a GPU-less
+    For both CPU fallbacks (:func:`choose_cpu_default`), after :func:`apply_llm_profile_pin` found no operator pin, and
+    after any later projection that leaves the variable unset (:func:`_reexport_cpu_default`). The served model on a GPU-less
     box comes from ``load_llm_config``, whose only input for this default is the env, so it still reads as pinned:
     offline a missing default refuses by name (owner decision V31, fail closed; the lane-built router is #1737). It is
     not a request to run locally, though: see :func:`_outranks_cpu_default` for what it leaves in place."""
@@ -383,8 +386,10 @@ def _reexport_cpu_default() -> None:
     restart would pick it. The profile that kept it out at the start can go in the same process: a setup that clears
     ``llm.profile`` (``save_leader``, ``apply_cloud_setup``, #2075), ``unset llm.profile``, or a leader withdrawing
     the cloud auto-detect's profile (:func:`_withdraw_cloud_auto_detect`, also at startup with a saved leader and a
-    key). Without it the box had no model at all while the leader was down."""
-    if _gpu_less_start and not os.environ.get("MAXIM_LLM_PROFILE", "").strip():
+    key). Without it the box had no model at all while the leader was down. It re-runs the fallback's own choice, so a
+    saved ``llm.profile`` still goes first: the ``MAXIM_DISABLE_PEER_CONFIG`` projection undoes the fallback's pin
+    without projecting it again (#2075 delta review)."""
+    if _gpu_less_start and not os.environ.get("MAXIM_LLM_PROFILE", "").strip() and not apply_llm_profile_pin():
         export_cpu_default_profile()
 
 
@@ -830,7 +835,8 @@ def _maybe_pin_pre_upgrade_profile(
 
     1. The user has NOT set MAXIM_LLM_PROFILE (no explicit current-session
        override), and the build was not handed a ``profile`` (#1538).
-    2. The persisted-model file is absent (nothing has pinned it yet).
+    2. The persisted-model file is absent (nothing has pinned it yet), and no setup saved in config.json answers
+       the large lane (a placement or a leader URL, :func:`_a_saved_setup_answers`; #2075).
     3. The pin marker file is absent (this migration has not run before).
     4. The data_home has at least one non-hidden child (indicates this
        machine has run Maxim before — new installs are skipped).
@@ -852,6 +858,14 @@ def _maybe_pin_pre_upgrade_profile(
 
         # (1) Skip if the build was handed a profile, or the user set an explicit one via env
         if _build_profile(profile):
+            return
+
+        # (1b) Skip, for good, when a saved setup answers the large lane: the pin exports MAXIM_LLM_PROFILE, which
+        # would go before a saved placement or leader for this run and keep a local model in the persisted file.
+        # Without it a second build in one process (util/ filled by the first) pinned a local model over a cloud
+        # placement just set up (#2075 delta round).
+        if _a_saved_setup_answers(_lane_env_has_remote):
+            _write_pin_marker(marker)
             return
 
         # (2) Skip if a persisted model already exists (existing pin)
@@ -2549,6 +2563,15 @@ def _build_profile(profile: str | None) -> str:
     return build_profile(profile)
 
 
+def _a_saved_setup_answers(has_peer_config: bool) -> bool:
+    """Whether a setup saved in config.json answers the large lane, so no local profile Maxim picks for itself may go
+    before it: a remote URL on any tier (``has_peer_config``, the projection's result) or a saved large-lane
+    placement in the config this projection read (#2075). Read by :func:`_restore_persisted_profile` and
+    :func:`_maybe_pin_pre_upgrade_profile`."""
+    with _lane_env_lock:
+        return bool(has_peer_config or (_lane_env_cfg is not None and _lane_env_cfg.lanes.large.placement))
+
+
 def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> None:
     """Restore persisted model preference (from --llm or maxim.run(model=...))
     when no explicit MAXIM_LLM_PROFILE is set for this session.
@@ -2573,7 +2596,7 @@ def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> Non
     _persisted = _read_persisted_model()
     if not _persisted:
         return
-    if _lane_env_cfg is not None and _lane_env_cfg.lanes.large.placement:  # the config this projection read
+    if _a_saved_setup_answers(has_peer_config):
         if logger is not None:
             logger.info("Persisted model preference %s not restored: a large-lane placement is saved", _persisted)
         return

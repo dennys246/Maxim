@@ -324,3 +324,50 @@ def test_a_remembered_model_and_a_cloud_placement_on_a_gpu_less_box_serve_the_pl
     _cloud()
     _gpu_less_start(monkeypatch)
     assert _large()[0][0] == "cloud"
+
+
+def _gpu_large(monkeypatch) -> str:
+    """The large lane's first origin, built with an explicit CUDA GPU (the pre-upgrade pin needs one)."""
+    from maxim.runtime import lane_backends
+    from maxim.runtime.capabilities import RuntimeCapabilities
+    from maxim.runtime.lane_backends import build_run_router, derive_placement
+
+    monkeypatch.setattr(lane_backends, "_profile_has_local_file", lambda profile: True)
+    monkeypatch.setattr("maxim.models.download.router_model_problem", lambda *a, **k: None)
+    gpu = RuntimeCapabilities(has_gpu=True, gpu_type="cuda", vram_gb=16.0, ram_gb=32.0)
+    _router, manager = build_run_router(gpu, interactive=False)
+    return derive_placement(manager._configs["large"], peer_owned=manager._peer_owned)[0].origin.value
+
+
+def test_a_second_build_on_a_gpu_keeps_the_cloud_placement(monkeypatch) -> None:
+    """The first build fills util/, so the one-time pre-upgrade pin took the second build for a machine's first run
+    after an upgrade and exported a local profile over the cloud placement just set up (#2075 delta round)."""
+    _cloud()
+    assert _gpu_large(monkeypatch) == "cloud"
+    assert _gpu_large(monkeypatch) == "cloud"
+
+
+def test_a_saved_llm_profile_survives_the_re_export_with_peer_config_disabled(monkeypatch) -> None:
+    """That projection undoes the GPU-less fallback's pin without projecting ``llm.profile`` again; the re-export
+    re-runs the fallback's own choice, so the saved model, not the CPU default, is exported."""
+    import os
+
+    from maxim.runtime.lane_backends import build_run_router, cpu_default_exported
+
+    set_field("llm.profile", LOCAL)
+    monkeypatch.setenv("MAXIM_DISABLE_PEER_CONFIG", "1")
+    _gpu_less_start(monkeypatch)
+    build_run_router(interactive=False)
+    assert os.environ.get("MAXIM_LLM_PROFILE") == LOCAL
+    assert not cpu_default_exported()
+
+
+def test_an_empty_profile_export_is_no_pin_at_a_gpu_less_start(monkeypatch) -> None:
+    """The fallback and the re-export read ``MAXIM_LLM_PROFILE=""`` the same way: unset, so the default is chosen at
+    the start, with its announcement, not silently at the first build."""
+    from maxim.runtime.lane_backends import choose_cpu_default, cpu_default_exported
+
+    monkeypatch.setattr("maxim.models.language.config.configured_profile_uses_llama_cpp", lambda: False)
+    monkeypatch.setenv("MAXIM_LLM_PROFILE", "")
+    assert choose_cpu_default()
+    assert cpu_default_exported()
